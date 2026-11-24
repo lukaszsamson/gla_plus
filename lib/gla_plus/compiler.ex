@@ -66,6 +66,16 @@ defmodule GlaPlus.Compiler do
 
   defstruct defs: [], segments: [], diagnostics: [], assumptions: []
 
+  @doc "Whether a remote call is translated by the compiler itself."
+  def supported_call?(mod, fun, arity) do
+    (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
+      (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
+      {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
+      (mod == :erlang and fun in [:error, :exit, :throw] and arity == 1) or
+      (mod in [GenServer, :gen_server] and
+         {fun, arity} in [{:call, 2}, {:call, 3}, {:cast, 2}, {:reply, 2}])
+  end
+
   # ---------------------------------------------------------------------
   # Public API. All calls must happen inside `session/2`.
 

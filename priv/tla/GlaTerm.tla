@@ -34,6 +34,11 @@ Bool(b) == IF b THEN True ELSE False
 Ok(v)  == [ok |-> TRUE,  v |-> v]
 Err(r) == [ok |-> FALSE, v |-> r]
 
+(* Code that can change the process's private ETS tables (closures,        *)
+(* recursive functions, ETS calls) also returns the heap.                  *)
+OkH(v, h) == [ok |-> TRUE, v |-> v, h |-> h]
+EmptyHeap == [next |-> 0, tabs |-> <<>>]
+
 IntOverflow == TAtom("$gla_int_overflow")
 InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
 
@@ -134,16 +139,17 @@ MapFromPairs(ps) == IF ps = <<>> THEN EmptyMap
 (* Every outcome is at most one enqueue (see HLD 4.3).                     *)
 (*   k    the segment that continues afterwards                            *)
 (*   env  the live variables of that segment                               *)
+(*   h    the process's heap (its private ETS tables) after the step       *)
 (*   loc  "file:line" for the trace                                        *)
-ORet(v, loc)                  == [tag |-> "ret",  val |-> v, loc |-> loc]
-OExit(r, loc)                 == [tag |-> "exit", reason |-> r, loc |-> loc]
-OCall(to, req, k, env, loc)   == [tag |-> "call", to |-> to, req |-> req,
-                                  k |-> k, env |-> env, loc |-> loc]
-OCast(to, req, k, env, loc)   == [tag |-> "cast", to |-> to, req |-> req,
-                                  k |-> k, env |-> env, loc |-> loc]
-OSend(to, msg, k, env, loc)   == [tag |-> "send", to |-> to, msg |-> msg,
-                                  k |-> k, env |-> env, loc |-> loc]
-OReply(from, val, k, env, loc) == [tag |-> "reply", from |-> from, val |-> val,
-                                   k |-> k, env |-> env, loc |-> loc]
+ORet(v, h, loc)                 == [tag |-> "ret",  val |-> v, h |-> h, loc |-> loc]
+OExit(r, loc)                   == [tag |-> "exit", reason |-> r, loc |-> loc]
+OCall(to, req, k, env, h, loc)  == [tag |-> "call", to |-> to, req |-> req,
+                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
+OCast(to, req, k, env, h, loc)  == [tag |-> "cast", to |-> to, req |-> req,
+                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
+OSend(to, msg, k, env, h, loc)  == [tag |-> "send", to |-> to, msg |-> msg,
+                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
+OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> val,
+                                      k |-> k, env |-> env, h |-> h, loc |-> loc]
 OUnsup(id, loc)               == [tag |-> "unsupported", id |-> id, loc |-> loc]
 =============================================================================

@@ -170,6 +170,7 @@ defmodule GlaPlus.Compiler do
       atoms: MapSet.new()
     })
 
+    Process.put(:gla_heap, "h")
     Process.put(:gla_recops, %{})
     Process.put(:gla_callees, %{})
     Process.put(:gla_mods, MapSet.new(modules))
@@ -201,7 +202,9 @@ defmodule GlaPlus.Compiler do
             :gla_entries,
             :gla_deferred_reply,
             :gla_recops,
-            :gla_callees
+            :gla_callees,
+            :gla_heap,
+            :gla_pattern_fv
           ],
           do: Process.delete(key)
     end
@@ -245,7 +248,10 @@ defmodule GlaPlus.Compiler do
         params = for _ <- args, do: fresh("x")
         env = bind_params(:cerl.fun_vars(def), params)
         set_loc(def, mod)
-        {body, _fv} = comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, length(args)}), tail_k())
+        {body, _fv} =
+          with_heap("h", fn ->
+            comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, length(args)}), tail_k())
+          end)
         add_segment(name, params, "r", body, "#{inspect(mod)}.#{fun}/#{length(args)}")
         {name, params}
 
@@ -269,7 +275,10 @@ defmodule GlaPlus.Compiler do
 
           env = bind_params(:cerl.fun_vars(def), params)
           set_loc(def, mod)
-          {body, _fv} = comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, arity}), tail_k())
+          {body, _fv} =
+            with_heap("h", fn ->
+              comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, arity}), tail_k())
+            end)
           body
 
         :error ->
@@ -279,8 +288,8 @@ defmodule GlaPlus.Compiler do
 
     add_def(
       name,
-      arity + 1,
-      "\\* #{inspect(mod)}.#{fun}/#{arity}\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+      arity + 2,
+      "\\* #{inspect(mod)}.#{fun}/#{arity}\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
     )
 
     name
@@ -288,8 +297,8 @@ defmodule GlaPlus.Compiler do
     {:gla_default, {name, params, body}} ->
       add_def(
         name,
-        length(params) + 1,
-        "\\* #{inspect(mod)}.#{fun}/#{arity}: default injected by `use GenServer`\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+        length(params) + 2,
+        "\\* #{inspect(mod)}.#{fun}/#{arity}: default injected by `use GenServer`\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
       )
 
       name
@@ -313,7 +322,7 @@ defmodule GlaPlus.Compiler do
     do: "OExit(TTup(<<TAtom(\"bad_cast\"), #{msg}>>), \"use GenServer default\")"
 
   defp default_body(:handle_info, [_msg, s]),
-    do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), \"use GenServer default\")"
+    do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), h, \"use GenServer default\")"
 
   defp default_body(_other, _params), do: "OUnsup(0, \"use GenServer default\")"
 
@@ -347,7 +356,7 @@ defmodule GlaPlus.Compiler do
         do: "",
         else: "LET " <> Enum.map_join(env_vars, "\n    ", &"#{&1} == e.#{&1}") <> "\nIN\n"
 
-    add_def(name, 3, "\\* #{what}\n#{name}(self, e, #{r}) ==\n#{indent(lets <> body)}")
+    add_def(name, 4, "\\* #{what}\n#{name}(self, e, #{r}, h) ==\n#{indent(lets <> body)}")
     update(&%{&1 | segments: [name | &1.segments]})
   end
 
@@ -416,6 +425,22 @@ defmodule GlaPlus.Compiler do
 
   defp loc, do: str(Process.get(:gla_loc))
 
+  # The TLA+ expression for the process's heap at the point being compiled.
+  # Every generated operator takes the heap as its parameter `h`; code that
+  # can change it (closures, recursive functions, ETS) returns a new one.
+  defp heap, do: Process.get(:gla_heap)
+
+  defp with_heap(expr, fun) do
+    previous = Process.get(:gla_heap)
+    Process.put(:gla_heap, expr)
+
+    try do
+      fun.()
+    after
+      Process.put(:gla_heap, previous)
+    end
+  end
+
   # ---------------------------------------------------------------------
   # Values and continuations
   #
@@ -423,7 +448,7 @@ defmodule GlaPlus.Compiler do
   # A continuation is `{:small | :big, fun}`; big ones are turned into join
   # points before being used in more than one branch.
 
-  defp tail_k, do: {:small, fn {v, fv} -> {"ORet(#{v}, #{loc()})", fv} end}
+  defp tail_k, do: {:small, fn {v, fv} -> {"ORet(#{v}, #{heap()}, #{loc()})", fv} end}
 
   defp big(fun), do: {:big, fun}
 
@@ -439,7 +464,7 @@ defmodule GlaPlus.Compiler do
   defp on_err(%{mode: :fun}, {reason, fv}), do: {"Err(#{reason})", fv}
   defp on_err(_ctx, {reason, fv}), do: {"OExit(#{reason}, #{loc()})", fv}
 
-  defp fun_tail, do: {:small, fn {v, fv} -> {"Ok(#{v})", fv} end}
+  defp fun_tail, do: {:small, fn {v, fv} -> {"OkH(#{v}, #{heap()})", fv} end}
 
   defp unsup(what, %{mode: :guard}), do: throw({:gla_unsupported, what})
 
@@ -466,18 +491,18 @@ defmodule GlaPlus.Compiler do
   defp reify({:big, fun}) do
     name = fresh("J")
     r = fresh("x")
-    {body, fv} = fun.({r, MapSet.new([r])})
+    {body, fv} = with_heap("h", fn -> fun.({r, MapSet.new([r])}) end)
     params = fv |> MapSet.delete(r) |> Enum.sort()
 
     add_def(
       name,
-      length(params) + 2,
-      "#{name}(#{Enum.join(["self" | params] ++ [r], ", ")}) ==\n#{indent(body)}"
+      length(params) + 3,
+      "#{name}(#{Enum.join(["self" | params] ++ ["h", r], ", ")}) ==\n#{indent(body)}"
     )
 
     {:small,
      fn {v, vfv} ->
-       {"#{name}(#{Enum.join(["self" | params] ++ [v], ", ")})",
+       {"#{name}(#{Enum.join(["self" | params] ++ [heap(), v], ", ")})",
         MapSet.union(MapSet.new(params), vfv)}
      end}
   end
@@ -551,12 +576,7 @@ defmodule GlaPlus.Compiler do
         else
           _ ->
             comp_list([op | :cerl.apply_args(node)], env, ctx, fn [f | args] ->
-              bif(
-                "ApplyFun",
-                [{"self", no_fv()}, f, {"<<" <> codes(args) <> ">>", fvs(args)}],
-                ctx,
-                k
-              )
+              hbif("ApplyFun", [{"self", no_fv()}, f, {"<<" <> codes(args) <> ">>", fvs(args)}], ctx, k)
             end)
         end
 
@@ -682,6 +702,8 @@ defmodule GlaPlus.Compiler do
 
   defp clauses([clause | rest], vs, env, ctx, k) do
     set_loc(clause)
+    # each clause starts from the heap as it was when the case was entered
+    heap_at_case = heap()
 
     try do
       pats = :cerl.clause_pats(clause)
@@ -744,7 +766,7 @@ defmodule GlaPlus.Compiler do
         if tests == [] do
           {"(#{lets}#{body})", own}
         else
-          {rc, rfv} = clauses(rest, vs, env, ctx, k)
+          {rc, rfv} = with_heap(heap_at_case, fn -> clauses(rest, vs, env, ctx, k) end)
 
           {"(IF #{Enum.join(tests, " /\\ ")}\n THEN (#{lets}#{body})\n ELSE #{rc})",
            MapSet.union(own, rfv)}
@@ -862,8 +884,12 @@ defmodule GlaPlus.Compiler do
         end
 
         args = Enum.take(vs, take)
-        args = if self?, do: [{"self", no_fv()} | args], else: args
-        if args == [], do: bif_value(op, ctx, k), else: bif(op, args, ctx, k)
+
+        cond do
+          self? -> hbif(op, [{"self", no_fv()} | args], ctx, k)
+          args == [] -> bif_value(op, ctx, k)
+          true -> bif(op, args, ctx, k)
+        end
 
       {mod, fun, arity} == {:erlang, :error, 2} ->
         on_err(ctx, hd(vs))
@@ -910,6 +936,19 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # An operator that may change the heap: it takes the current heap as its
+  # last argument and returns OkH(value, heap) or Err(reason).
+  defp hbif(op, vs, ctx, {_, kf}) do
+    r = fresh("x")
+    rv = {"#{r}.v", MapSet.new([r])}
+    call = "#{op}(#{codes(vs)}, #{heap()})"
+    {kc, kfv} = with_heap("#{r}.h", fn -> kf.(rv) end)
+    {ec, efv} = on_err(ctx, rv)
+
+    {"(LET #{r} == #{call}\n IN  IF #{r}.ok\n     THEN #{kc}\n     ELSE #{ec})",
+     kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+  end
+
   # A zero-argument operator that returns a Result.
   defp bif_value(op, ctx, {_, kf}) do
     r = fresh("x")
@@ -948,7 +987,8 @@ defmodule GlaPlus.Compiler do
       )
 
     here = Process.get(:gla_loc)
-    {body, _} = comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail())
+    {body, _} =
+      with_heap("h", fn -> comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail()) end)
     Process.put(:gla_loc, here)
 
     id = register_fun(length(vars), cap_params ++ arg_params, body, "fn at #{here}")
@@ -960,7 +1000,7 @@ defmodule GlaPlus.Compiler do
     params = for _ <- 1..a//1, do: fresh("x")
     here = Process.get(:gla_loc)
     args = Enum.map(params, &{&1, MapSet.new([&1])})
-    {body, _} = inline(mod, f, a, args, %{ctx | mode: :fun}, fun_tail())
+    {body, _} = with_heap("h", fn -> inline(mod, f, a, args, %{ctx | mode: :fun}, fun_tail()) end)
     Process.put(:gla_loc, here)
     id = register_fun(a, params, body, "&#{f}/#{a}")
     {"TFun(#{id}, #{a}, <<>>)", no_fv()}
@@ -975,8 +1015,8 @@ defmodule GlaPlus.Compiler do
 
     add_def(
       op,
-      length(params) + 1,
-      "\\* #{what}\n#{op}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+      length(params) + 2,
+      "\\* #{what}\n#{op}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
     )
 
     id
@@ -998,19 +1038,21 @@ defmodule GlaPlus.Compiler do
         set_loc(def, mod)
 
         {body, _} =
-          comp(
-            :cerl.fun_body(def),
-            bind_params(:cerl.fun_vars(def), params),
-            %{mod: mod, stack: [mfa | ctx.stack], mode: :fun, rec: true},
-            fun_tail()
-          )
+          with_heap("h", fn ->
+            comp(
+              :cerl.fun_body(def),
+              bind_params(:cerl.fun_vars(def), params),
+              %{mod: mod, stack: [mfa | ctx.stack], mode: :fun, rec: true},
+              fun_tail()
+            )
+          end)
 
         Process.put(:gla_loc, here)
 
         add_def(
           name,
-          arity + 1,
-          "\\* #{inspect(mod)}.#{fun}/#{arity} (recursive)\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+          arity + 2,
+          "\\* #{inspect(mod)}.#{fun}/#{arity} (recursive)\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
         )
 
         name
@@ -1111,11 +1153,17 @@ defmodule GlaPlus.Compiler do
     name = fresh("S")
     r = fresh("x")
 
+    # the heap as it is when the effect happens; the continuation gets it
+    # back from the kernel as its parameter
+    heap_now = heap()
+
     {body, fv} =
-      case value do
-        :result -> kf.({r, MapSet.new([r])})
-        v -> kf.(v)
-      end
+      with_heap("h", fn ->
+        case value do
+          :result -> kf.({r, MapSet.new([r])})
+          v -> kf.(v)
+        end
+      end)
 
     env_vars = fv |> MapSet.delete(r) |> Enum.sort()
     add_segment(name, env_vars, r, body, "continues after #{op} at #{here_text}")
@@ -1125,7 +1173,7 @@ defmodule GlaPlus.Compiler do
         do: "<<>>",
         else: "[" <> Enum.map_join(env_vars, ", ", &"#{&1} |-> #{&1}") <> "]"
 
-    {"#{op}(#{codes(vs)}, #{str(name)}, #{env_code}, #{here})",
+    {"#{op}(#{codes(vs)}, #{str(name)}, #{env_code}, #{heap_now}, #{here})",
      MapSet.union(MapSet.new(env_vars), fvs(vs))}
   end
 
@@ -1134,7 +1182,7 @@ defmodule GlaPlus.Compiler do
 
     cond do
       recursive?(mfa) ->
-        bif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k)
+        hbif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k)
 
       mfa in ctx.stack ->
         unsup("recursive call to #{inspect(mod)}.#{fun}/#{arity}", ctx)

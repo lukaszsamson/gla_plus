@@ -7,10 +7,11 @@
 (*   Procs, Servers, Clients      sets of process ids (model values)       *)
 (*   Resolve(term)                pid/name term -> process id or NoProc    *)
 (*   InitFrame(p)                 initial frame of p                       *)
-(*   Step(self, pc, env, r)       run segment pc; r is the resumed value   *)
-(*   HandleCall(p, req, from, s)  outcome of the callback                  *)
-(*   HandleCast(p, req, s)                                                 *)
-(*   HandleInfo(p, msg, s)                                                 *)
+(*   Step(self, pc, env, r, h)    run segment pc; r is the resumed value,  *)
+(*                                h the process's heap                     *)
+(*   HandleCall(p, req, from, s, h)  outcome of the callback               *)
+(*   HandleCast(p, req, s, h)                                              *)
+(*   HandleInfo(p, msg, s, h)                                              *)
 (*                                                                         *)
 (* Delivery assumption: one arrival-ordered mailbox per receiver, enqueue  *)
 (* at send time (on-heap queues, one node). Each action enqueues at most   *)
@@ -26,11 +27,12 @@ VARIABLES
   mbox,     \* messages in arrival order
   result,   \* return value of a finished client
   refc,     \* per-process reference counter
+  heap,     \* private ETS tables of each process
   halt,     \* <<>> or why exploration stopped (overflow / unsupported)
   last      \* what the last action did; for traces only, not in the VIEW
 
-vars == <<status, st, frame, mbox, result, refc, halt, last>>
-view == <<status, st, frame, mbox, result, refc, halt>>
+vars == <<status, st, frame, mbox, result, refc, heap, halt, last>>
+view == <<status, st, frame, mbox, result, refc, heap, halt>>
 
 NoProc  == "noproc"
 NoneT   == TAtom("$none")
@@ -164,7 +166,7 @@ Return(p, v, mb, ctx, lst) ==
          ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
          ELSE BadReturn(p, v, mb, lst)
 
-Apply(p, o, mb, ctx, lst) ==
+ApplyOutcome(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
     [] o.tag = "exit" ->
          IF o.reason = IntOverflow
@@ -211,6 +213,15 @@ Apply(p, o, mb, ctx, lst) ==
                          mb, Continue(o, ctx), lst)
          ELSE DoExit(p, TAtom("badarg"), mb, lst)
 
+(* The heap the step left behind becomes the process's heap. A process    *)
+(* that died loses its tables.                                             *)
+Apply(p, o, mb, ctx, lst) ==
+  /\ ApplyOutcome(p, o, mb, ctx, lst)
+  /\ heap' = [heap EXCEPT ![p] =
+                IF ~status'[p].alive THEN EmptyHeap
+                ELSE IF o.tag \in {"exit", "unsupported"} THEN heap[p]
+                ELSE o.h]
+
 -----------------------------------------------------------------------------
 (* Actions *)
 
@@ -221,6 +232,7 @@ Init ==
   /\ mbox   = [p \in Procs |-> <<>>]
   /\ result = [p \in Procs |-> NoneT]
   /\ refc   = [p \in Procs |-> 0]
+  /\ heap   = [p \in Procs |-> EmptyHeap]
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
 
@@ -229,7 +241,7 @@ Run(p) ==
   /\ halt = <<>> /\ Alive(p)
   /\ frame[p].pc \notin {"idle", "done", "exited"}
   /\ ~frame[p].wait.w
-  /\ LET o == Step(p, frame[p].pc, frame[p].env, TAtom("ok"))
+  /\ LET o == Step(p, frame[p].pc, frame[p].env, TAtom("ok"), heap[p])
      IN  Apply(p, o, mbox, frame[p].ctx,
                [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
@@ -241,11 +253,11 @@ Receive(p) ==
          mb  == [mbox EXCEPT ![p] = Tail(@)]
          o   == CASE m.k = "call" ->
                        HandleCall(p, m.req,
-                                  TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>), st[p])
-                  [] m.k = "cast" -> HandleCast(p, m.req, st[p])
-                  [] m.k = "info" -> HandleInfo(p, m.msg, st[p])
+                                  TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>), st[p], heap[p])
+                  [] m.k = "cast" -> HandleCast(p, m.req, st[p], heap[p])
+                  [] m.k = "info" -> HandleInfo(p, m.msg, st[p], heap[p])
                   [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
-                       HandleInfo(p, TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>), st[p])
+                       HandleInfo(p, TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>), st[p], heap[p])
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
                   [] m.k = "cast" -> [k |-> "cast"]
                   [] OTHER        -> [k |-> "info"]
@@ -259,7 +271,7 @@ Resume(p) ==
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
-                o == Step(p, frame[p].pc, frame[p].env, m.val)
+                o == Step(p, frame[p].pc, frame[p].env, m.val, heap[p])
             IN  Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
                       [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
@@ -272,6 +284,7 @@ CallerDown(p) ==
   /\ LET r == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
      IN  DoExit(p, r, mbox,
                 [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""])
+  /\ heap' = [heap EXCEPT ![p] = EmptyHeap]
 
 (* Legitimate quiescence: nobody has anything left to do. *)
 Quiet(p) ==

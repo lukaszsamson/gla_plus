@@ -3,7 +3,7 @@
 \* generated definitions that come before it:
 \*   AtomRank(s)   position of an atom in Erlang's atom order
 \*   PidRank(p)    an order on the scenario's processes
-\*   ApplyFun(self, f, args)   calls a closure; declared RECURSIVE above
+\*   ApplyFun(self, f, args, h)   calls a closure; declared RECURSIVE above
 \* ===========================================================================
 
 \* ---- Erlang term order ----------------------------------------------------
@@ -142,76 +142,85 @@ ToSeq(x) ==
 
 Truthy(v) == v # False /\ v # TAtom("nil")
 
-RECURSIVE FoldSeq(_, _, _, _), FoldWhile(_, _, _, _), MapSeq(_, _, _, _),
-          FindSeq(_, _, _, _), FilterSeq(_, _, _, _), FoldMap(_, _, _, _, _),
-          MergeWith(_, _, _, _, _), AllSeq(_, _, _), AnySeq(_, _, _)
+RECURSIVE FoldSeq(_, _, _, _, _), FoldWhile(_, _, _, _, _), MapSeq(_, _, _, _, _),
+          FindSeq(_, _, _, _, _), FilterSeq(_, _, _, _, _), FoldMap(_, _, _, _, _, _),
+          MergeWith(_, _, _, _, _, _), AllSeq(_, _, _, _), AnySeq(_, _, _, _)
 
-FoldSeq(self, s, acc, f) ==          \* f.(element, acc)
-  IF s = <<>> THEN Ok(acc)
-  ELSE LET r == ApplyFun(self, f, <<Head(s), acc>>)
-       IN  IF r.ok THEN FoldSeq(self, Tail(s), r.v, f) ELSE r
+\* Each of these calls a closure, which may change the heap h, so the heap is
+\* passed along and returned: OkH(value, heap) or Err(reason).
 
-FoldWhile(self, s, acc, f) ==        \* f returns {:cont, acc} or {:halt, acc}
-  IF s = <<>> THEN Ok(acc)
-  ELSE LET r == ApplyFun(self, f, <<Head(s), acc>>)
+FoldSeq(self, s, acc, f, h) ==          \* f.(element, acc)
+  IF s = <<>> THEN OkH(acc, h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s), acc>>, h)
+       IN  IF r.ok THEN FoldSeq(self, Tail(s), r.v, f, r.h) ELSE r
+
+FoldWhile(self, s, acc, f, h) ==        \* f returns {:cont, acc} or {:halt, acc}
+  IF s = <<>> THEN OkH(acc, h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s), acc>>, h)
        IN  IF ~r.ok THEN r
            ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) = TAtom("cont")
-           THEN FoldWhile(self, Tail(s), Elem(r.v, 2), f)
-           ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) = TAtom("halt") THEN Ok(Elem(r.v, 2))
+           THEN FoldWhile(self, Tail(s), Elem(r.v, 2), f, r.h)
+           ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) = TAtom("halt") THEN OkH(Elem(r.v, 2), r.h)
            ELSE Err(TAtom("case_clause"))
 
-MapSeq(self, s, f, done) ==
-  IF s = <<>> THEN Ok(TList(done))
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>)
-       IN  IF r.ok THEN MapSeq(self, Tail(s), f, Append(done, r.v)) ELSE r
+MapSeq(self, s, f, done, h) ==
+  IF s = <<>> THEN OkH(TList(done), h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
+       IN  IF r.ok THEN MapSeq(self, Tail(s), f, Append(done, r.v), r.h) ELSE r
 
-FilterSeq(self, s, f, done) ==
-  IF s = <<>> THEN Ok(TList(done))
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>)
+FilterSeq(self, s, f, done, h) ==
+  IF s = <<>> THEN OkH(TList(done), h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
        IN  IF ~r.ok THEN r
-           ELSE FilterSeq(self, Tail(s), f, IF Truthy(r.v) THEN Append(done, Head(s)) ELSE done)
+           ELSE FilterSeq(self, Tail(s), f,
+                          IF Truthy(r.v) THEN Append(done, Head(s)) ELSE done, r.h)
 
-FindSeq(self, s, default, f) ==
-  IF s = <<>> THEN Ok(default)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>)
+FindSeq(self, s, default, f, h) ==
+  IF s = <<>> THEN OkH(default, h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
        IN  IF ~r.ok THEN r
-           ELSE IF Truthy(r.v) THEN Ok(Head(s)) ELSE FindSeq(self, Tail(s), default, f)
+           ELSE IF Truthy(r.v) THEN OkH(Head(s), r.h)
+           ELSE FindSeq(self, Tail(s), default, f, r.h)
 
-AllSeq(self, s, f) ==
-  IF s = <<>> THEN Ok(True)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>)
-       IN  IF ~r.ok THEN r ELSE IF Truthy(r.v) THEN AllSeq(self, Tail(s), f) ELSE Ok(False)
+AllSeq(self, s, f, h) ==
+  IF s = <<>> THEN OkH(True, h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
+       IN  IF ~r.ok THEN r
+           ELSE IF Truthy(r.v) THEN AllSeq(self, Tail(s), f, r.h) ELSE OkH(False, r.h)
 
-AnySeq(self, s, f) ==
-  IF s = <<>> THEN Ok(False)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>)
-       IN  IF ~r.ok THEN r ELSE IF Truthy(r.v) THEN Ok(True) ELSE AnySeq(self, Tail(s), f)
+AnySeq(self, s, f, h) ==
+  IF s = <<>> THEN OkH(False, h)
+  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
+       IN  IF ~r.ok THEN r
+           ELSE IF Truthy(r.v) THEN OkH(True, r.h) ELSE AnySeq(self, Tail(s), f, r.h)
 
 \* maps:fold/3: f.(key, value, acc), over keys in order
-FoldMap(self, ks, m, acc, f) ==
-  IF ks = <<>> THEN Ok(acc)
-  ELSE LET r == ApplyFun(self, f, <<Head(ks), m.m[Head(ks)], acc>>)
-       IN  IF r.ok THEN FoldMap(self, Tail(ks), m, r.v, f) ELSE r
+FoldMap(self, ks, m, acc, f, h) ==
+  IF ks = <<>> THEN OkH(acc, h)
+  ELSE LET r == ApplyFun(self, f, <<Head(ks), m.m[Head(ks)], acc>>, h)
+       IN  IF r.ok THEN FoldMap(self, Tail(ks), m, r.v, f, r.h) ELSE r
 
 \* maps:merge_with/3: f.(key, value1, value2) for keys in both
-MergeWith(self, ks, a, acc, f) ==
-  IF ks = <<>> THEN Ok(acc)
+MergeWith(self, ks, a, acc, f, h) ==
+  IF ks = <<>> THEN OkH(acc, h)
   ELSE LET k == Head(ks)
-       IN  IF ~HasKey(a, k) THEN MergeWith(self, Tail(ks), a, acc, f)
-           ELSE LET r == ApplyFun(self, f, <<k, a.m[k], acc.m[k]>>)
-                IN  IF r.ok THEN MergeWith(self, Tail(ks), a, MapPutRaw(acc, k, r.v), f) ELSE r
+       IN  IF ~HasKey(a, k) THEN MergeWith(self, Tail(ks), a, acc, f, h)
+           ELSE LET r == ApplyFun(self, f, <<k, a.m[k], acc.m[k]>>, h)
+                IN  IF r.ok THEN MergeWith(self, Tail(ks), a, MapPutRaw(acc, k, r.v), f, r.h)
+                    ELSE r
 
 WithSeq(x, Op(_)) == LET s == ToSeq(x) IN IF s.ok THEN Op(s.v) ELSE s
 
-EnumReduce(self, en, acc, f)      == WithSeq(en, LAMBDA s : FoldSeq(self, s, acc, f))
-EnumReduceWhile(self, en, acc, f) == WithSeq(en, LAMBDA s : FoldWhile(self, s, acc, f))
-EnumMap(self, en, f)              == WithSeq(en, LAMBDA s : MapSeq(self, s, f, <<>>))
-EnumFilter(self, en, f)           == WithSeq(en, LAMBDA s : FilterSeq(self, s, f, <<>>))
-EnumFind(self, en, f)             == WithSeq(en, LAMBDA s : FindSeq(self, s, TAtom("nil"), f))
-EnumAll(self, en, f)              == WithSeq(en, LAMBDA s : AllSeq(self, s, f))
-EnumAny(self, en, f)              == WithSeq(en, LAMBDA s : AnySeq(self, s, f))
-EnumEach(self, en, f) ==
-  WithSeq(en, LAMBDA s : LET r == MapSeq(self, s, f, <<>>) IN IF r.ok THEN Ok(TAtom("ok")) ELSE r)
+EnumReduce(self, en, acc, f, h)      == WithSeq(en, LAMBDA s : FoldSeq(self, s, acc, f, h))
+EnumReduceWhile(self, en, acc, f, h) == WithSeq(en, LAMBDA s : FoldWhile(self, s, acc, f, h))
+EnumMap(self, en, f, h)              == WithSeq(en, LAMBDA s : MapSeq(self, s, f, <<>>, h))
+EnumFilter(self, en, f, h)           == WithSeq(en, LAMBDA s : FilterSeq(self, s, f, <<>>, h))
+EnumFind(self, en, f, h)             == WithSeq(en, LAMBDA s : FindSeq(self, s, TAtom("nil"), f, h))
+EnumAll(self, en, f, h)              == WithSeq(en, LAMBDA s : AllSeq(self, s, f, h))
+EnumAny(self, en, f, h)              == WithSeq(en, LAMBDA s : AnySeq(self, s, f, h))
+EnumEach(self, en, f, h) ==
+  WithSeq(en, LAMBDA s : LET r == MapSeq(self, s, f, <<>>, h)
+                         IN  IF r.ok THEN OkH(TAtom("ok"), r.h) ELSE r)
 EnumCount(en)   == WithSeq(en, LAMBDA s : Ok(TInt(Len(s))))
 EnumToList(en)  == WithSeq(en, LAMBDA s : Ok(TList(s)))
 EnumReverse(en) == WithSeq(en, LAMBDA s : Ok(TList(Rev(s))))
@@ -219,13 +228,14 @@ EnumSort(en)    == WithSeq(en, LAMBDA s : Ok(TList(SortTerms(s))))
 EnumMember(en, x) == WithSeq(en, LAMBDA s : Ok(Bool(\E i \in 1..Len(s) : s[i] = x)))
 EnumEmpty(en)   == WithSeq(en, LAMBDA s : Ok(Bool(s = <<>>)))
 
-ListsFoldl(self, f, acc, l) == IF IsList(l) THEN FoldSeq(self, l.l, acc, f) ELSE BadArg
-ListsMap(self, f, l)        == IF IsList(l) THEN MapSeq(self, l.l, f, <<>>) ELSE BadArg
-ListsFilter(self, f, l)     == IF IsList(l) THEN FilterSeq(self, l.l, f, <<>>) ELSE BadArg
-MapsFold(self, f, acc, m)   == IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), m, acc, f) ELSE BadMap(m)
-MapsMergeWith(self, f, a, b) ==
+ListsFoldl(self, f, acc, l, h) == IF IsList(l) THEN FoldSeq(self, l.l, acc, f, h) ELSE BadArg
+ListsMap(self, f, l, h)        == IF IsList(l) THEN MapSeq(self, l.l, f, <<>>, h) ELSE BadArg
+ListsFilter(self, f, l, h)     == IF IsList(l) THEN FilterSeq(self, l.l, f, <<>>, h) ELSE BadArg
+MapsFold(self, f, acc, m, h)   == IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), m, acc, f, h)
+                                  ELSE BadMap(m)
+MapsMergeWith(self, f, a, b, h) ==
   IF ~IsMap(a) THEN BadMap(a) ELSE IF ~IsMap(b) THEN BadMap(b)
-  ELSE LET both == MapsMerge(a, b) IN MergeWith(self, MapKeysSeq(b), a, both.v, f)
+  ELSE LET both == MapsMerge(a, b) IN MergeWith(self, MapKeysSeq(b), a, both.v, f, h)
 \* ===========================================================================
 
 \* map.field on something whose shape the compiler could not see

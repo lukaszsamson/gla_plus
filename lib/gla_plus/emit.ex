@@ -65,18 +65,18 @@ defmodule GlaPlus.Emit do
 
     #{apply_fun(compiled)}
 
-    Step(self, pc, e, r) ==
-      #{cases(Enum.map(compiled.segments, &"pc = \"#{&1}\" -> #{&1}(self, e, r)"))}
+    Step(self, pc, e, r, h) ==
+      #{cases(Enum.map(compiled.segments, &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
 
     InitFrame(p) ==
       CASE #{Enum.map_join(server_parts ++ client_parts, "\n    [] ", &"p = #{&1.name} -> #{&1.init}")}
 
-    HandleCall(p, req, from, s) ==
-      #{dispatch(server_parts, :call, "req, from, s")}
-    HandleCast(p, req, s) ==
-      #{dispatch(server_parts, :cast, "req, s")}
-    HandleInfo(p, msg, s) ==
-      #{dispatch(server_parts, :info, "msg, s")}
+    HandleCall(p, req, from, s, h) ==
+      #{dispatch(server_parts, :call, "req, from, s, h")}
+    HandleCast(p, req, s, h) ==
+      #{dispatch(server_parts, :cast, "req, s, h")}
+    HandleInfo(p, msg, s, h) ==
+      #{dispatch(server_parts, :info, "msg, s, h")}
     =============================================================================
     """
 
@@ -123,7 +123,7 @@ defmodule GlaPlus.Emit do
   end
 
   defp recursive_declarations(compiled) do
-    ops = [{"ApplyFun", 3} | compiled.ops]
+    ops = [{"ApplyFun", 4} | compiled.ops]
 
     Enum.map_join(ops, "\n", fn {name, n} ->
       "RECURSIVE #{name}(#{Enum.map_join(1..n//1, ", ", fn _ -> "_" end)})"
@@ -136,7 +136,7 @@ defmodule GlaPlus.Emit do
         caps = for i <- 1..f.ncap//1, do: "f.f[3][#{i}]"
         args = for i <- 1..f.arity//1, do: "args[#{i}]"
 
-        "f.f[1] = #{f.id} /\\ Len(args) = #{f.arity} -> #{f.op}(#{Enum.join(["self"] ++ caps ++ args, ", ")})"
+        "f.f[1] = #{f.id} /\\ Len(args) = #{f.arity} -> #{f.op}(#{Enum.join(["self"] ++ caps ++ args ++ ["h"], ", ")})"
       end)
 
     body =
@@ -149,7 +149,7 @@ defmodule GlaPlus.Emit do
               "\n         [] "
             )
 
-    "\\* Calls a closure with a sequence of arguments.\nApplyFun(self, f, args) ==\n  #{body}"
+    "\\* Calls a closure with a sequence of arguments.\nApplyFun(self, f, args, h) ==\n  #{body}"
   end
 
   defp dispatch(server_parts, key, args) do

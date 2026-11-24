@@ -12,37 +12,37 @@ Clients == {a, b}
 Resolve(t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN PidOf(t) ELSE "noproc"
 
 \* Counter.init/1                                   counter.ex:4
-S1(self, e, r) == ORet(TTup(<<TAtom("ok"), e.n>>), "counter.ex:4")
+S1(self, e, r, h) == ORet(TTup(<<TAtom("ok"), e.n>>), h, "counter.ex:4")
 
 \* Counter.handle_call/3                            counter.ex:5-6
-EHandleCall(self, req, from, n) ==
+EHandleCall(self, req, from, n, h) ==
   IF req = TAtom("read")
-  THEN ORet(TTup(<<TAtom("reply"), n, n>>), "counter.ex:5")
+  THEN ORet(TTup(<<TAtom("reply"), n, n>>), h, "counter.ex:5")
   ELSE IF IsTup(req, 2) /\ Elem(req, 1) = TAtom("write")
-  THEN ORet(TTup(<<TAtom("reply"), TAtom("ok"), Elem(req, 2)>>), "counter.ex:6")
+  THEN ORet(TTup(<<TAtom("reply"), TAtom("ok"), Elem(req, 2)>>), h, "counter.ex:6")
   ELSE OExit(TAtom("function_clause"), "counter.ex:5")
 
 \* CounterClient.increment/1                        counter.ex:12-15
-S2(self, e, r) == OCall(e.pid, TAtom("read"), "S3", [pid |-> e.pid], "counter.ex:13")
-S3(self, e, r) ==
+S2(self, e, r, h) == OCall(e.pid, TAtom("read"), "S3", [pid |-> e.pid], h, "counter.ex:13")
+S3(self, e, r, h) ==
   LET s == BifAdd(r, TInt(1))
   IN  IF s.ok
-      THEN OCall(e.pid, TTup(<<TAtom("write"), s.v>>), "S4", <<>>, "counter.ex:14")
+      THEN OCall(e.pid, TTup(<<TAtom("write"), s.v>>), "S4", <<>>, h, "counter.ex:14")
       ELSE OExit(s.v, "counter.ex:14")
-S4(self, e, r) == ORet(r, "counter.ex:14")
+S4(self, e, r, h) == ORet(r, h, "counter.ex:14")
 
-Step(self, pc, e, r) ==
-  CASE pc = "S1" -> S1(self, e, r)
-    [] pc = "S2" -> S2(self, e, r)
-    [] pc = "S3" -> S3(self, e, r)
-    [] pc = "S4" -> S4(self, e, r)
+Step(self, pc, e, r, h) ==
+  CASE pc = "S1" -> S1(self, e, r, h)
+    [] pc = "S2" -> S2(self, e, r, h)
+    [] pc = "S3" -> S3(self, e, r, h)
+    [] pc = "S4" -> S4(self, e, r, h)
 
 InitFrame(p) ==
   IF p = srv
   THEN [pc |-> "S1", env |-> [n |-> TInt(0)], wait |-> [w |-> FALSE], ctx |-> [k |-> "init"]]
   ELSE [pc |-> "S2", env |-> [pid |-> TPid(srv)], wait |-> [w |-> FALSE], ctx |-> [k |-> "script"]]
 
-HandleCall(p, req, from, s) == EHandleCall(p, req, from, s)
-HandleCast(p, req, s)       == OExit(TAtom("function_clause"), "counter.ex")
-HandleInfo(p, msg, s)       == ORet(TTup(<<TAtom("noreply"), s>>), "counter.ex")
+HandleCall(p, req, from, s, h) == EHandleCall(p, req, from, s, h)
+HandleCast(p, req, s, h)    == OExit(TAtom("function_clause"), "counter.ex")
+HandleInfo(p, msg, s, h)    == ORet(TTup(<<TAtom("noreply"), s>>), h, "counter.ex")
 =============================================================================

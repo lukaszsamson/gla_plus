@@ -79,6 +79,8 @@ defmodule GlaPlus.Compiler do
     {Enum, :sort, 1} => {"EnumSort", false, 1},
     {Enum, :member?, 2} => {"EnumMember", false, 2},
     {Enum, :empty?, 1} => {"EnumEmpty", false, 1},
+    {Enum, :with_index, 1} => {"EnumWithIndex", false, 1},
+    {:lists, :duplicate, 2} => {"ListsDuplicate", false, 2},
     {:lists, :reverse, 1} => {"ListsReverse", false, 1},
     {:lists, :reverse, 2} => {"ListsReverse2", false, 2},
     {:lists, :member, 2} => {"ListsMember", false, 2},
@@ -135,7 +137,7 @@ defmodule GlaPlus.Compiler do
 
   # Elixir modules that are thin layers over the above: translated from
   # their own Core Erlang like application code.
-  @library [Map, MapSet, Keyword, List, Tuple]
+  @library [Map, MapSet, Keyword, List, Tuple, Access]
 
   @maps_bifs %{
     {:get, 2} => "BifMapGet",
@@ -164,6 +166,7 @@ defmodule GlaPlus.Compiler do
       (mod == :ets and is_map_key(@ets, {fun, arity})) or
       (mod in @library and Loader.core(mod) != :error) or
       {mod, fun, arity} == {:erlang, :error, 2} or
+      {mod, fun, arity} == {Logger, :__should_log__, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       (mod == :erlang and fun in [:error, :exit, :throw] and arity == 1) or
@@ -270,10 +273,12 @@ defmodule GlaPlus.Compiler do
         params = for _ <- args, do: fresh("x")
         env = bind_params(:cerl.fun_vars(def), params)
         set_loc(def, mod)
+
         {body, _fv} =
           with_heap("h", fn ->
             comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, length(args)}), tail_k())
           end)
+
         add_segment(name, params, "r", body, "#{inspect(mod)}.#{fun}/#{length(args)}")
         {name, params}
 
@@ -297,10 +302,12 @@ defmodule GlaPlus.Compiler do
 
           env = bind_params(:cerl.fun_vars(def), params)
           set_loc(def, mod)
+
           {body, _fv} =
             with_heap("h", fn ->
               comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, arity}), tail_k())
             end)
+
           body
 
         :error ->
@@ -598,7 +605,12 @@ defmodule GlaPlus.Compiler do
         else
           _ ->
             comp_list([op | :cerl.apply_args(node)], env, ctx, fn [f | args] ->
-              hbif("ApplyFun", [{"self", no_fv()}, f, {"<<" <> codes(args) <> ">>", fvs(args)}], ctx, k)
+              hbif(
+                "ApplyFun",
+                [{"self", no_fv()}, f, {"<<" <> codes(args) <> ">>", fvs(args)}],
+                ctx,
+                k
+              )
             end)
         end
 
@@ -662,7 +674,7 @@ defmodule GlaPlus.Compiler do
     {kc, kfv} = kf.(rv)
     {ec, efv} = on_err(ctx, rv)
 
-    {"(LET #{r} == #{op}(#{codes(vs)})\n IN  IF #{r}.ok\n     THEN #{kc}\n     ELSE #{ec})",
+    {bind_result(r, "#{op}(#{codes(vs)})", kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
   end
 
@@ -916,6 +928,12 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:erlang, :error, 2} ->
         on_err(ctx, hd(vs))
 
+      # What the Logger macros expand to: "is this level enabled here?".
+      # Answering no skips the message; logging has no effect on the model.
+      {mod, fun, arity} == {Logger, :__should_log__, 2} ->
+        assume("Logger calls are skipped")
+        kf.({"TAtom(\"nil\")", no_fv()})
+
       mod == :ets and is_map_key(@ets, {fun, arity}) ->
         assume(
           "ETS tables are private to the process that creates them (use by another process stops the check as unsupported); set tables are traversed in key order; select/3 returns everything in one batch"
@@ -974,8 +992,21 @@ defmodule GlaPlus.Compiler do
     {kc, kfv} = with_heap("#{r}.h", fn -> kf.(rv) end)
     {ec, efv} = on_err(ctx, rv)
 
-    {"(LET #{r} == #{call}\n IN  IF #{r}.ok\n     THEN #{kc}\n     ELSE #{ec})",
+    {bind_result(r, call, kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+  end
+
+  # Binds the result of a call and branches on it.
+  #
+  # Not with LET: TLC binds LET lazily, and the first time it forces such a
+  # value while computing successor states it analyses the "level" of the
+  # bound expression by walking, without memoising, into every operator
+  # that expression calls. For compiled code (long chains of bindings over
+  # large operators) that is exponential. A variable bound by ranging over
+  # a set is an evaluated value, so it is analysed in constant time. Hence
+  # "the only element of { body : r \in {call} }".
+  defp bind_result(r, call, ok_code, err_code) do
+    "(CHOOSE gla_c \\in {(IF #{r}.ok\n     THEN #{ok_code}\n     ELSE #{err_code}) : #{r} \\in {#{call}}} : TRUE)"
   end
 
   # A zero-argument operator that returns a Result.
@@ -985,8 +1016,7 @@ defmodule GlaPlus.Compiler do
     {kc, kfv} = kf.(rv)
     {ec, efv} = on_err(ctx, rv)
 
-    {"(LET #{r} == #{op}\n IN  IF #{r}.ok\n     THEN #{kc}\n     ELSE #{ec})",
-     kfv |> MapSet.union(efv) |> MapSet.delete(r)}
+    {bind_result(r, op, kc, ec), kfv |> MapSet.union(efv) |> MapSet.delete(r)}
   end
 
   # ---------------------------------------------------------------------
@@ -1016,8 +1046,10 @@ defmodule GlaPlus.Compiler do
       )
 
     here = Process.get(:gla_loc)
+
     {body, _} =
       with_heap("h", fn -> comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail()) end)
+
     Process.put(:gla_loc, here)
 
     id = register_fun(length(vars), cap_params ++ arg_params, body, "fn at #{here}")

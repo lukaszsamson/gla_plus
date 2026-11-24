@@ -141,7 +141,9 @@ defmodule GlaPlus.Emit do
   end
 
   defp ranked([], default), do: default
-  defp ranked(arms, default), do: "CASE " <> Enum.join(arms ++ ["OTHER -> #{default}"], "\n    [] ")
+
+  defp ranked(arms, default),
+    do: "CASE " <> Enum.join(arms ++ ["OTHER -> #{default}"], "\n    [] ")
 
   defp recursive_declarations(compiled) do
     ops = [{"ApplyFun", 4} | compiled.ops]

@@ -46,7 +46,9 @@ defmodule GlaPlus.Step6EtsTest do
     test "#{fun}: BEAM and model agree on #{length(inputs)} inputs" do
       fun = unquote(fun)
       inputs = unquote(Macro.escape(inputs))
-      clients = for {args, i} <- Enum.with_index(inputs, 1), do: {:"c#{i}", {Fix.EtsOps, fun, args}}
+
+      clients =
+        for {args, i} <- Enum.with_index(inputs, 1), do: {:"c#{i}", {Fix.EtsOps, fun, args}}
 
       r =
         Check.run(%{

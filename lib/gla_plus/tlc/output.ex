@@ -24,6 +24,9 @@ defmodule GlaPlus.TLC.Output do
 
   defp outcome(raw) do
     cond do
+      raw =~ "StackOverflowError" ->
+        {:error, "TLC ran out of stack while evaluating an expression"}
+
       m = Regex.run(~r/Error: Invariant (\S+) is violated/, raw) ->
         {:invariant, Enum.at(m, 1)}
 

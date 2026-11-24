@@ -153,65 +153,58 @@ RECURSIVE FoldSeq(_, _, _, _, _), FoldWhile(_, _, _, _, _), MapSeq(_, _, _, _, _
 
 FoldSeq(self, s, acc, f, h) ==          \* f.(element, acc)
   IF s = <<>> THEN OkH(acc, h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s), acc>>, h)
-       IN  IF r.ok THEN FoldSeq(self, Tail(s), r.v, f, r.h) ELSE r
+  ELSE CHOOSE gla_c \in {(IF r.ok THEN FoldSeq(self, Tail(s), r.v, f, r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(s), acc>>, h)}} : TRUE
 
 FoldWhile(self, s, acc, f, h) ==        \* f returns {:cont, acc} or {:halt, acc}
   IF s = <<>> THEN OkH(acc, h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s), acc>>, h)
-       IN  IF ~r.ok THEN r
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
            ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) = TAtom("cont")
            THEN FoldWhile(self, Tail(s), Elem(r.v, 2), f, r.h)
            ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) = TAtom("halt") THEN OkH(Elem(r.v, 2), r.h)
-           ELSE Err(TAtom("case_clause"))
+           ELSE Err(TAtom("case_clause"))) : r \in {ApplyFun(self, f, <<Head(s), acc>>, h)}} : TRUE
 
 MapSeq(self, s, f, done, h) ==
   IF s = <<>> THEN OkH(TList(done), h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
-       IN  IF r.ok THEN MapSeq(self, Tail(s), f, Append(done, r.v), r.h) ELSE r
+  ELSE CHOOSE gla_c \in {(IF r.ok THEN MapSeq(self, Tail(s), f, Append(done, r.v), r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 FilterSeq(self, s, f, done, h) ==
   IF s = <<>> THEN OkH(TList(done), h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
-       IN  IF ~r.ok THEN r
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
            ELSE FilterSeq(self, Tail(s), f,
-                          IF Truthy(r.v) THEN Append(done, Head(s)) ELSE done, r.h)
+                          IF Truthy(r.v) THEN Append(done, Head(s)) ELSE done, r.h)) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 FindSeq(self, s, default, f, h) ==
   IF s = <<>> THEN OkH(default, h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
-       IN  IF ~r.ok THEN r
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
            ELSE IF Truthy(r.v) THEN OkH(Head(s), r.h)
-           ELSE FindSeq(self, Tail(s), default, f, r.h)
+           ELSE FindSeq(self, Tail(s), default, f, r.h)) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 AllSeq(self, s, f, h) ==
   IF s = <<>> THEN OkH(True, h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
-       IN  IF ~r.ok THEN r
-           ELSE IF Truthy(r.v) THEN AllSeq(self, Tail(s), f, r.h) ELSE OkH(False, r.h)
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
+           ELSE IF Truthy(r.v) THEN AllSeq(self, Tail(s), f, r.h) ELSE OkH(False, r.h)) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 AnySeq(self, s, f, h) ==
   IF s = <<>> THEN OkH(False, h)
-  ELSE LET r == ApplyFun(self, f, <<Head(s)>>, h)
-       IN  IF ~r.ok THEN r
-           ELSE IF Truthy(r.v) THEN OkH(True, r.h) ELSE AnySeq(self, Tail(s), f, r.h)
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
+           ELSE IF Truthy(r.v) THEN OkH(True, r.h) ELSE AnySeq(self, Tail(s), f, r.h)) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 \* maps:fold/3: f.(key, value, acc), over keys in order
 FoldMap(self, ks, m, acc, f, h) ==
   IF ks = <<>> THEN OkH(acc, h)
-  ELSE LET r == ApplyFun(self, f, <<Head(ks), m.m[Head(ks)], acc>>, h)
-       IN  IF r.ok THEN FoldMap(self, Tail(ks), m, r.v, f, r.h) ELSE r
+  ELSE CHOOSE gla_c \in {(IF r.ok THEN FoldMap(self, Tail(ks), m, r.v, f, r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(ks), m.m[Head(ks)], acc>>, h)}} : TRUE
 
 \* maps:merge_with/3: f.(key, value1, value2) for keys in both
 MergeWith(self, ks, a, acc, f, h) ==
   IF ks = <<>> THEN OkH(acc, h)
   ELSE LET k == Head(ks)
        IN  IF ~HasKey(a, k) THEN MergeWith(self, Tail(ks), a, acc, f, h)
-           ELSE LET r == ApplyFun(self, f, <<k, a.m[k], acc.m[k]>>, h)
-                IN  IF r.ok THEN MergeWith(self, Tail(ks), a, MapPutRaw(acc, k, r.v), f, r.h)
-                    ELSE r
+           ELSE CHOOSE gla_c \in {(IF r.ok THEN MergeWith(self, Tail(ks), a, MapPutRaw(acc, k, r.v), f, r.h)
+                    ELSE r) : r \in {ApplyFun(self, f, <<k, a.m[k], acc.m[k]>>, h)}} : TRUE
 
-WithSeq(x, Op(_)) == LET s == ToSeq(x) IN IF s.ok THEN Op(s.v) ELSE s
+\* Results are bound by ranging over a singleton set, not with LET: see the
+\* note on bind_result in the compiler (TLC's level analysis of lazy values).
+WithSeq(x, Op(_)) == CHOOSE gla_c \in {(IF s.ok THEN Op(s.v) ELSE s) : s \in {ToSeq(x)}} : TRUE
 
 EnumReduce(self, en, acc, f, h)      == WithSeq(en, LAMBDA s : FoldSeq(self, s, acc, f, h))
 EnumReduceWhile(self, en, acc, f, h) == WithSeq(en, LAMBDA s : FoldWhile(self, s, acc, f, h))
@@ -221,8 +214,9 @@ EnumFind(self, en, f, h)             == WithSeq(en, LAMBDA s : FindSeq(self, s, 
 EnumAll(self, en, f, h)              == WithSeq(en, LAMBDA s : AllSeq(self, s, f, h))
 EnumAny(self, en, f, h)              == WithSeq(en, LAMBDA s : AnySeq(self, s, f, h))
 EnumEach(self, en, f, h) ==
-  WithSeq(en, LAMBDA s : LET r == MapSeq(self, s, f, <<>>, h)
-                         IN  IF r.ok THEN OkH(TAtom("ok"), r.h) ELSE r)
+  WithSeq(en, LAMBDA s :
+    CHOOSE gla_c \in {(IF r.ok THEN OkH(TAtom("ok"), r.h) ELSE r) :
+                       r \in {MapSeq(self, s, f, <<>>, h)}} : TRUE)
 EnumCount(en)   == WithSeq(en, LAMBDA s : Ok(TInt(Len(s))))
 EnumToList(en)  == WithSeq(en, LAMBDA s : Ok(TList(s)))
 EnumReverse(en) == WithSeq(en, LAMBDA s : Ok(TList(Rev(s))))
@@ -237,7 +231,7 @@ MapsFold(self, f, acc, m, h)   == IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), 
                                   ELSE BadMap(m)
 MapsMergeWith(self, f, a, b, h) ==
   IF ~IsMap(a) THEN BadMap(a) ELSE IF ~IsMap(b) THEN BadMap(b)
-  ELSE LET both == MapsMerge(a, b) IN MergeWith(self, MapKeysSeq(b), a, both.v, f, h)
+  ELSE MergeWith(self, MapKeysSeq(b), a, MapsMerge(a, b).v, f, h)
 \* ===========================================================================
 
 \* map.field on something whose shape the compiler could not see
@@ -465,3 +459,9 @@ EtsSelectDelete(self, t, ms, h) ==
     IF ~IsList(ms) THEN BadArg
     ELSE LET r == MsKeep(tab.objs, ms.l, <<>>, 0)
          IN  IF r.ok THEN OkH(TInt(r.v[2]), SetTab(h, t, [tab EXCEPT !.objs = r.v[1]])) ELSE r)
+
+\* ---- a few more list operations -------------------------------------------
+EnumWithIndex(en) ==
+  WithSeq(en, LAMBDA s : Ok(TList([i \in 1..Len(s) |-> TTup(<<s[i], TInt(i - 1)>>)])))
+ListsDuplicate(n, x) ==
+  IF IsInt(n) /\ n.i >= 0 THEN Ok(TList([i \in 1..n.i |-> x])) ELSE BadArg

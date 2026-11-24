@@ -78,6 +78,8 @@ defmodule GlaPlus.TLC do
 
     java_args = [
       "-XX:+UseParallelGC",
+      # a long stretch of pure code is one deeply nested expression
+      "-Xss1g",
       "-cp",
       jar!(),
       "tlc2.TLC",

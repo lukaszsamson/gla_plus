@@ -34,6 +34,15 @@ VARIABLES
 vars == <<status, st, frame, mbox, result, refc, heap, halt, last>>
 view == <<status, st, frame, mbox, result, refc, heap, halt>>
 
+(* Calls into the generated code go through an operator PARAMETER. At      *)
+(* startup TLC computes a "level" for every definition without parameters  *)
+(* (Next, the invariants) by walking, without memoising, into everything   *)
+(* it calls; through a parameter it does not look, which keeps that walk   *)
+(* out of the generated code. Without this, startup time grows             *)
+(* exponentially with the size of the compiled program.                    *)
+Via4(Op(_, _, _, _), g1, g2, g3, g4)        == Op(g1, g2, g3, g4)
+Via5(Op(_, _, _, _, _), g1, g2, g3, g4, g5) == Op(g1, g2, g3, g4, g5)
+
 NoProc  == "noproc"
 NoneT   == TAtom("$none")
 NoWait  == [w |-> FALSE]
@@ -241,9 +250,11 @@ Run(p) ==
   /\ halt = <<>> /\ Alive(p)
   /\ frame[p].pc \notin {"idle", "done", "exited"}
   /\ ~frame[p].wait.w
-  /\ LET o == Step(p, frame[p].pc, frame[p].env, TAtom("ok"), heap[p])
-     IN  Apply(p, o, mbox, frame[p].ctx,
-               [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
+  \* The outcome is bound by ranging over a singleton set rather than with
+  \* LET, so that TLC holds it as a value (see bind_result in the compiler).
+  /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, TAtom("ok"), heap[p])} :
+       Apply(p, o, mbox, frame[p].ctx,
+             [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
@@ -251,18 +262,20 @@ Receive(p) ==
   /\ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ LET m   == Head(mbox[p])
          mb  == [mbox EXCEPT ![p] = Tail(@)]
-         o   == CASE m.k = "call" ->
-                       HandleCall(p, m.req,
-                                  TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>), st[p], heap[p])
-                  [] m.k = "cast" -> HandleCast(p, m.req, st[p], heap[p])
-                  [] m.k = "info" -> HandleInfo(p, m.msg, st[p], heap[p])
-                  [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
-                       HandleInfo(p, TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>), st[p], heap[p])
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
                   [] m.k = "cast" -> [k |-> "cast"]
                   [] OTHER        -> [k |-> "info"]
-     IN  Apply(p, o, mb, ctx,
-               [act |-> "recv", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
+     IN  \E o \in {CASE m.k = "call" ->
+                         Via5(HandleCall, p, m.req,
+                              TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>),
+                              st[p], heap[p])
+                    [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], heap[p])
+                    [] m.k = "info" -> Via4(HandleInfo, p, m.msg, st[p], heap[p])
+                    [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
+                         Via4(HandleInfo, p, TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>),
+                              st[p], heap[p])} :
+           Apply(p, o, mb, ctx,
+                 [act |-> "recv", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
@@ -271,9 +284,9 @@ Resume(p) ==
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
-                o == Step(p, frame[p].pc, frame[p].env, m.val, heap[p])
-            IN  Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
-                      [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
+            IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, m.val, heap[p])} :
+                  Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
+                        [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
 (* The callee died before replying: the caller exits with its reason. *)
 CallerDown(p) ==

@@ -104,7 +104,9 @@ defmodule GlaPlus.Check do
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
           ["unsupported", -1] ->
-            text = "an ETS table was used by a process that does not own it (shared tables are not modelled yet)"
+            text =
+              "an ETS table was used by a process that does not own it (shared tables are not modelled yet)"
+
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
           ["unsupported", -2] ->

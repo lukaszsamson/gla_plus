@@ -38,8 +38,11 @@ defmodule Fix.EtsOps do
 
   def match_object(who) do
     t = :ets.new(:t, [:ordered_set])
+
     :ets.insert(t, [{{"t", :p1, "a"}, %{n: 1}, {who, 1}}, {{"t", :p2, "b"}, %{n: 2}, {:other, 5}}])
-    {:ets.match_object(t, {:_, :_, {who, :_}}), :ets.match_object(t, {{"t", :"$1", :"$1"}, :_, :_})}
+
+    {:ets.match_object(t, {:_, :_, {who, :_}}),
+     :ets.match_object(t, {{"t", :"$1", :"$1"}, :_, :_})}
   end
 
   def select(down) do
@@ -92,9 +95,15 @@ defmodule Fix.EtsOps do
     t = :ets.new(:t, [:set])
 
     case which do
-      :not_a_tuple -> :ets.insert(t, :oops)
-      :no_table -> :ets.lookup(:gla_no_such_table, 1)
-      :deleted -> (:ets.delete(t); :ets.lookup(t, 1))
+      :not_a_tuple ->
+        :ets.insert(t, :oops)
+
+      :no_table ->
+        :ets.lookup(:gla_no_such_table, 1)
+
+      :deleted ->
+        :ets.delete(t)
+        :ets.lookup(t, 1)
     end
   end
 end

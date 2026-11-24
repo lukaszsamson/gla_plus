@@ -53,8 +53,71 @@ defmodule GlaPlus.Compiler do
     {:length, 1} => "BifLength",
     {:map_get, 2} => "BifMapGet",
     {:is_map_key, 2} => "BifIsMapKey",
-    {:map_size, 1} => "BifMapSize"
+    {:map_size, 1} => "BifMapSize",
+    {:++, 2} => "BifAppend",
+    {:--, 2} => "BifSubtract",
+    {:max, 2} => "BifMax",
+    {:min, 2} => "BifMin",
+    {:is_function, 1} => "BifIsFunction",
+    {:is_function, 2} => "BifIsFunction2"
   }
+
+  # Library calls implemented by an operator in GlaLib.inc:
+  # {operator, needs self (it calls closures), how many leading arguments it takes}
+  @intrinsics %{
+    {Enum, :reduce, 3} => {"EnumReduce", true, 3},
+    {Enum, :reduce_while, 3} => {"EnumReduceWhile", true, 3},
+    {Enum, :map, 2} => {"EnumMap", true, 2},
+    {Enum, :filter, 2} => {"EnumFilter", true, 2},
+    {Enum, :find, 2} => {"EnumFind", true, 2},
+    {Enum, :all?, 2} => {"EnumAll", true, 2},
+    {Enum, :any?, 2} => {"EnumAny", true, 2},
+    {Enum, :each, 2} => {"EnumEach", true, 2},
+    {Enum, :count, 1} => {"EnumCount", false, 1},
+    {Enum, :to_list, 1} => {"EnumToList", false, 1},
+    {Enum, :reverse, 1} => {"EnumReverse", false, 1},
+    {Enum, :sort, 1} => {"EnumSort", false, 1},
+    {Enum, :member?, 2} => {"EnumMember", false, 2},
+    {Enum, :empty?, 1} => {"EnumEmpty", false, 1},
+    {:lists, :reverse, 1} => {"ListsReverse", false, 1},
+    {:lists, :reverse, 2} => {"ListsReverse2", false, 2},
+    {:lists, :member, 2} => {"ListsMember", false, 2},
+    {:lists, :sort, 1} => {"ListsSort", false, 1},
+    {:lists, :foldl, 3} => {"ListsFoldl", true, 3},
+    {:lists, :map, 2} => {"ListsMap", true, 2},
+    {:lists, :filter, 2} => {"ListsFilter", true, 2},
+    {:maps, :keys, 1} => {"MapsKeys", false, 1},
+    {:maps, :values, 1} => {"MapsValues", false, 1},
+    {:maps, :to_list, 1} => {"MapsToList", false, 1},
+    {:maps, :remove, 2} => {"MapsRemove", false, 2},
+    {:maps, :find, 2} => {"MapsFind", false, 2},
+    {:maps, :get, 3} => {"MapsGet3", false, 3},
+    {:maps, :merge, 2} => {"MapsMerge", false, 2},
+    {:maps, :with, 2} => {"MapsWith", false, 2},
+    {:maps, :without, 2} => {"MapsWithout", false, 2},
+    {:maps, :new, 0} => {"MapsNew", false, 0},
+    {:maps, :from_list, 1} => {"MapsFromList", false, 1},
+    {:maps, :fold, 3} => {"MapsFold", true, 3},
+    {:maps, :merge_with, 3} => {"MapsMergeWith", true, 3},
+    {:sets, :new, 0} => {"SetsNew", false, 0},
+    {:sets, :new, 1} => {"SetsNew", false, 0},
+    {:sets, :from_list, 1} => {"SetsFromList", false, 1},
+    {:sets, :from_list, 2} => {"SetsFromList", false, 1},
+    {:sets, :is_element, 2} => {"SetsIsElement", false, 2},
+    {:sets, :add_element, 2} => {"SetsAddElement", false, 2},
+    {:sets, :del_element, 2} => {"SetsDelElement", false, 2},
+    {:sets, :size, 1} => {"SetsSize", false, 1},
+    {:sets, :to_list, 1} => {"SetsToList", false, 1},
+    {:sets, :union, 2} => {"SetsUnion", false, 2},
+    {:sets, :subtract, 2} => {"SetsSubtract", false, 2},
+    {:sets, :intersection, 2} => {"SetsIntersection", false, 2},
+    {:sets, :is_subset, 2} => {"SetsIsSubset", false, 2},
+    {:elixir_erl_pass, :no_parens_remote, 2} => {"NoParensRemote", false, 2}
+  }
+
+  # Elixir modules that are thin layers over the above: translated from
+  # their own Core Erlang like application code.
+  @library [Map, MapSet, Keyword, List, Tuple]
 
   @maps_bifs %{
     {:get, 2} => "BifMapGet",
@@ -64,11 +127,23 @@ defmodule GlaPlus.Compiler do
     {:size, 1} => "BifMapSize"
   }
 
-  defstruct defs: [], segments: [], diagnostics: [], assumptions: [], deferred_reply: false
+  defstruct defs: [],
+            segments: [],
+            diagnostics: [],
+            assumptions: [],
+            deferred_reply: false,
+            # closures: %{id, arity, ncap, op}
+            funs: [],
+            # every generated operator as {name, number of parameters}
+            ops: [],
+            atoms: []
 
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
+      is_map_key(@intrinsics, {mod, fun, arity}) or
+      (mod in @library and Loader.core(mod) != :error) or
+      {mod, fun, arity} == {:erlang, :error, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       (mod == :erlang and fun in [:error, :exit, :throw] and arity == 1) or
@@ -84,7 +159,19 @@ defmodule GlaPlus.Compiler do
   functions may be inlined. Returns `{fun_result, %Compiler{}}`.
   """
   def session(modules, fun) do
-    Process.put(:gla_state, %{n: 0, defs: [], segments: [], diags: [], assumptions: MapSet.new()})
+    Process.put(:gla_state, %{
+      n: 0,
+      defs: [],
+      segments: [],
+      diags: [],
+      assumptions: MapSet.new(),
+      funs: [],
+      ops: [],
+      atoms: MapSet.new()
+    })
+
+    Process.put(:gla_recops, %{})
+    Process.put(:gla_callees, %{})
     Process.put(:gla_mods, MapSet.new(modules))
     Process.put(:gla_loc, "")
     Process.put(:gla_cores, %{})
@@ -100,10 +187,22 @@ defmodule GlaPlus.Compiler do
          segments: Enum.reverse(st.segments),
          diagnostics: Enum.reverse(st.diags),
          assumptions: Enum.sort(st.assumptions),
+         funs: Enum.reverse(st.funs),
+         ops: Enum.reverse(st.ops),
+         atoms: Enum.sort(st.atoms),
          deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
-      for key <- [:gla_state, :gla_mods, :gla_loc, :gla_cores, :gla_entries, :gla_deferred_reply],
+      for key <- [
+            :gla_state,
+            :gla_mods,
+            :gla_loc,
+            :gla_cores,
+            :gla_entries,
+            :gla_deferred_reply,
+            :gla_recops,
+            :gla_callees
+          ],
           do: Process.delete(key)
     end
   end
@@ -179,6 +278,8 @@ defmodule GlaPlus.Compiler do
       end
 
     add_def(
+      name,
+      arity + 1,
       "\\* #{inspect(mod)}.#{fun}/#{arity}\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
     )
 
@@ -186,6 +287,8 @@ defmodule GlaPlus.Compiler do
   catch
     {:gla_default, {name, params, body}} ->
       add_def(
+        name,
+        length(params) + 1,
         "\\* #{inspect(mod)}.#{fun}/#{arity}: default injected by `use GenServer`\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
       )
 
@@ -233,7 +336,10 @@ defmodule GlaPlus.Compiler do
     "#{prefix}#{st.n + 1}"
   end
 
-  defp add_def(text), do: update(&%{&1 | defs: [text | &1.defs]})
+  # Every generated operator is declared RECURSIVE up front, so definitions
+  # may refer to each other in any order.
+  defp add_def(name, nparams, text),
+    do: update(&%{&1 | defs: [text | &1.defs], ops: [{name, nparams} | &1.ops]})
 
   defp add_segment(name, env_vars, r, body, what) do
     lets =
@@ -241,13 +347,13 @@ defmodule GlaPlus.Compiler do
         do: "",
         else: "LET " <> Enum.map_join(env_vars, "\n    ", &"#{&1} == e.#{&1}") <> "\nIN\n"
 
-    add_def("\\* #{what}\n#{name}(self, e, #{r}) ==\n#{indent(lets <> body)}")
+    add_def(name, 3, "\\* #{what}\n#{name}(self, e, #{r}) ==\n#{indent(lets <> body)}")
     update(&%{&1 | segments: [name | &1.segments]})
   end
 
   defp assume(text), do: update(&%{&1 | assumptions: MapSet.put(&1.assumptions, text)})
 
-  defp ctx(mod, mfa), do: %{mod: mod, stack: List.wrap(mfa), mode: :code}
+  defp ctx(mod, mfa), do: %{mod: mod, stack: List.wrap(mfa), mode: :code, rec: false}
 
   defp fun_def(mod, fun, arity) do
     cores = Process.get(:gla_cores)
@@ -329,7 +435,11 @@ defmodule GlaPlus.Compiler do
   # A failing guard expression is false, except when what failed is the
   # model's own integer bound: GuardErr stops the check in that case.
   defp on_err(%{mode: :guard}, {reason, fv}), do: {"GuardErr(#{reason})", fv}
+  # Inside a closure or recursive function the result is Ok(v) or Err(reason).
+  defp on_err(%{mode: :fun}, {reason, fv}), do: {"Err(#{reason})", fv}
   defp on_err(_ctx, {reason, fv}), do: {"OExit(#{reason}, #{loc()})", fv}
+
+  defp fun_tail, do: {:small, fn {v, fv} -> {"Ok(#{v})", fv} end}
 
   defp unsup(what, %{mode: :guard}), do: throw({:gla_unsupported, what})
 
@@ -345,7 +455,10 @@ defmodule GlaPlus.Compiler do
     }
 
     Process.put(:gla_state, %{st | diags: [diag | st.diags]})
-    {"OUnsup(#{id}, #{loc()})", no_fv()}
+
+    if ctx.mode == :fun,
+      do: {"Err(Unsupported(#{id}))", no_fv()},
+      else: {"OUnsup(#{id}, #{loc()})", no_fv()}
   end
 
   defp reify({:small, _} = k), do: k
@@ -355,7 +468,12 @@ defmodule GlaPlus.Compiler do
     r = fresh("x")
     {body, fv} = fun.({r, MapSet.new([r])})
     params = fv |> MapSet.delete(r) |> Enum.sort()
-    add_def("#{name}(#{Enum.join(["self" | params] ++ [r], ", ")}) ==\n#{indent(body)}")
+
+    add_def(
+      name,
+      length(params) + 2,
+      "#{name}(#{Enum.join(["self" | params] ++ [r], ", ")}) ==\n#{indent(body)}"
+    )
 
     {:small,
      fn {v, vfv} ->
@@ -378,10 +496,15 @@ defmodule GlaPlus.Compiler do
         end
 
       :var ->
-        case Map.fetch(env, :cerl.var_name(node)) do
-          {:ok, v} -> kf.(v)
-          :error -> unsup("reference to #{inspect(:cerl.var_name(node))}", ctx)
+        case {Map.fetch(env, :cerl.var_name(node)), :cerl.var_name(node)} do
+          {{:ok, v}, _} -> kf.(v)
+          # a local function used as a value: &name/arity
+          {:error, {f, a}} when is_atom(f) and is_integer(a) -> kf.(local_fun(ctx.mod, f, a, ctx))
+          {:error, name} -> unsup("reference to #{inspect(name)}", ctx)
         end
+
+      :fun ->
+        kf.(comp_fun(node, env, ctx))
 
       :tuple ->
         comp_list(:cerl.tuple_es(node), env, ctx, fn vs ->
@@ -426,7 +549,15 @@ defmodule GlaPlus.Compiler do
             inline(ctx.mod, f, a, vs, ctx, k)
           end)
         else
-          _ -> unsup("call of a function value", ctx)
+          _ ->
+            comp_list([op | :cerl.apply_args(node)], env, ctx, fn [f | args] ->
+              bif(
+                "ApplyFun",
+                [{"self", no_fv()}, f, {"<<" <> codes(args) <> ">>", fvs(args)}],
+                ctx,
+                k
+              )
+            end)
         end
 
       :primop ->
@@ -597,7 +728,18 @@ defmodule GlaPlus.Compiler do
 
         tests = conds ++ if(guard_c, do: ["(#{lets}#{elem(guard_c, 0)})"], else: [])
         gfv = if guard_c, do: elem(guard_c, 1), else: no_fv()
-        own = bfv |> MapSet.union(gfv) |> MapSet.difference(bound) |> MapSet.union(fvs(vs))
+
+        pinned =
+          for c <- Process.delete(:gla_pattern_fv) || [],
+              c =~ ~r/^\w+/,
+              do: hd(Regex.run(~r/^\w+/, c))
+
+        own =
+          bfv
+          |> MapSet.union(gfv)
+          |> MapSet.difference(bound)
+          |> MapSet.union(fvs(vs))
+          |> MapSet.union(MapSet.new(pinned))
 
         if tests == [] do
           {"(#{lets}#{body})", own}
@@ -651,12 +793,26 @@ defmodule GlaPlus.Compiler do
         Enum.reduce(:cerl.map_es(pat), {["IsMap(#{v})"], [], env}, fn pair, {cs, bs, e} ->
           key = :cerl.map_pair_key(pair)
 
-          with true <- :cerl.is_literal(key), {:ok, kc} <- lit(:cerl.concrete(key)) do
-            {cs2, bs2, e2} = match(:cerl.map_pair_val(pair), "MapGet(#{v}, #{kc})", e)
-            {cs ++ ["HasKey(#{v}, #{kc})"] ++ cs2, bs ++ bs2, e2}
-          else
-            _ -> throw({:gla_unsupported, "map pattern with a non-literal key"})
-          end
+          kc =
+            cond do
+              :cerl.is_literal(key) ->
+                case lit(:cerl.concrete(key)) do
+                  {:ok, kc} -> kc
+                  :error -> throw({:gla_unsupported, "map pattern key"})
+                end
+
+              # a key bound earlier (the pin operator)
+              :cerl.type(key) == :var and is_map_key(e, :cerl.var_name(key)) ->
+                {kc, _} = e[:cerl.var_name(key)]
+                Process.put(:gla_pattern_fv, [kc | Process.get(:gla_pattern_fv, [])])
+                kc
+
+              true ->
+                throw({:gla_unsupported, "map pattern with a computed key"})
+            end
+
+          {cs2, bs2, e2} = match(:cerl.map_pair_val(pair), "MapGet(#{v}, #{kc})", e)
+          {cs ++ ["HasKey(#{v}, #{kc})"] ++ cs2, bs ++ bs2, e2}
         end)
 
       other ->
@@ -696,6 +852,22 @@ defmodule GlaPlus.Compiler do
       mod == :maps and is_map_key(@maps_bifs, {fun, arity}) ->
         bif(@maps_bifs[{fun, arity}], vs, ctx, k)
 
+      is_map_key(@intrinsics, {mod, fun, arity}) ->
+        {op, self?, take} = @intrinsics[{mod, fun, arity}]
+
+        if mod == Enum do
+          assume(
+            "maps and MapSets are enumerated in key order (what the BEAM does for up to 32 non-atom keys; not a language guarantee)"
+          )
+        end
+
+        args = Enum.take(vs, take)
+        args = if self?, do: [{"self", no_fv()} | args], else: args
+        if args == [], do: bif_value(op, ctx, k), else: bif(op, args, ctx, k)
+
+      {mod, fun, arity} == {:erlang, :error, 2} ->
+        on_err(ctx, hd(vs))
+
       {mod, fun, arity} == {:erlang, :self, 0} ->
         kf.({"TPid(self)", no_fv()})
 
@@ -730,7 +902,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} in [{:erlang, :send, 2}, {:erlang, :!, 2}] ->
         effect("OSend", vs, ctx, k, List.last(vs))
 
-      MapSet.member?(Process.get(:gla_mods), mod) ->
+      MapSet.member?(Process.get(:gla_mods), mod) or mod in @library ->
         inline(mod, fun, arity, vs, ctx, k)
 
       true ->
@@ -738,9 +910,200 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # A zero-argument operator that returns a Result.
+  defp bif_value(op, ctx, {_, kf}) do
+    r = fresh("x")
+    rv = {"#{r}.v", MapSet.new([r])}
+    {kc, kfv} = kf.(rv)
+    {ec, efv} = on_err(ctx, rv)
+
+    {"(LET #{r} == #{op}\n IN  IF #{r}.ok\n     THEN #{kc}\n     ELSE #{ec})",
+     kfv |> MapSet.union(efv) |> MapSet.delete(r)}
+  end
+
+  # ---------------------------------------------------------------------
+  # Closures and recursive functions
+  #
+  # Both become TLA+ operators that return Ok(value) or Err(reason) and
+  # contain no effects. A closure value records which operator it is, its
+  # arity and the values it captured; the generated ApplyFun dispatches.
+
+  defp comp_fun(node, env, ctx) do
+    vars = :cerl.fun_vars(node)
+
+    free =
+      node
+      |> :cerl_trees.free_variables()
+      |> Enum.filter(&is_map_key(env, &1))
+      |> Enum.sort_by(&inspect/1)
+
+    caps = Enum.map(free, &Map.fetch!(env, &1))
+    cap_params = for _ <- free, do: fresh("x")
+    arg_params = for _ <- vars, do: fresh("x")
+
+    env2 =
+      Map.merge(
+        Map.new(Enum.zip(free, cap_params), fn {n, x} -> {n, {x, MapSet.new([x])}} end),
+        bind_params(vars, arg_params)
+      )
+
+    here = Process.get(:gla_loc)
+    {body, _} = comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail())
+    Process.put(:gla_loc, here)
+
+    id = register_fun(length(vars), cap_params ++ arg_params, body, "fn at #{here}")
+    {"TFun(#{id}, #{length(vars)}, <<#{codes(caps)}>>)", fvs(caps)}
+  end
+
+  # &name/arity of a local function, as a closure that captures nothing.
+  defp local_fun(mod, f, a, ctx) do
+    params = for _ <- 1..a//1, do: fresh("x")
+    here = Process.get(:gla_loc)
+    args = Enum.map(params, &{&1, MapSet.new([&1])})
+    {body, _} = inline(mod, f, a, args, %{ctx | mode: :fun}, fun_tail())
+    Process.put(:gla_loc, here)
+    id = register_fun(a, params, body, "&#{f}/#{a}")
+    {"TFun(#{id}, #{a}, <<>>)", no_fv()}
+  end
+
+  defp register_fun(arity, params, body, what) do
+    st = Process.get(:gla_state)
+    id = length(st.funs) + 1
+    op = "F#{id}"
+    ncap = length(params) - arity
+    Process.put(:gla_state, %{st | funs: [%{id: id, arity: arity, ncap: ncap, op: op} | st.funs]})
+
+    add_def(
+      op,
+      length(params) + 1,
+      "\\* #{what}\n#{op}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+    )
+
+    id
+  end
+
+  # The operator for a recursive function, compiled on first use. Its name
+  # is registered before its body is compiled, so it can call itself.
+  defp rec_operator({mod, fun, arity} = mfa, ctx) do
+    case Process.get(:gla_recops) do
+      %{^mfa => name} ->
+        name
+
+      ops ->
+        name = fresh("R")
+        Process.put(:gla_recops, Map.put(ops, mfa, name))
+        {:ok, def} = fun_def(mod, fun, arity)
+        params = for _ <- 1..arity//1, do: fresh("x")
+        here = Process.get(:gla_loc)
+        set_loc(def, mod)
+
+        {body, _} =
+          comp(
+            :cerl.fun_body(def),
+            bind_params(:cerl.fun_vars(def), params),
+            %{mod: mod, stack: [mfa | ctx.stack], mode: :fun, rec: true},
+            fun_tail()
+          )
+
+        Process.put(:gla_loc, here)
+
+        add_def(
+          name,
+          arity + 1,
+          "\\* #{inspect(mod)}.#{fun}/#{arity} (recursive)\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+        )
+
+        name
+    end
+  end
+
+  # Can the function reach itself through translatable calls?
+  defp recursive?(mfa), do: reaches?(callees(mfa), mfa, MapSet.new())
+
+  defp reaches?([], _target, _seen), do: false
+
+  defp reaches?([mfa | rest], target, seen) do
+    cond do
+      mfa == target -> true
+      MapSet.member?(seen, mfa) -> reaches?(rest, target, seen)
+      true -> reaches?(callees(mfa) ++ rest, target, MapSet.put(seen, mfa))
+    end
+  end
+
+  defp callees({mod, fun, arity} = mfa) do
+    cache = Process.get(:gla_callees)
+
+    case cache do
+      %{^mfa => list} ->
+        list
+
+      _ ->
+        list =
+          case fun_def(mod, fun, arity) do
+            {:ok, def} ->
+              :cerl_trees.fold(
+                fn node, acc ->
+                  case :cerl.type(node) do
+                    :apply ->
+                      op = :cerl.apply_op(node)
+
+                      with :var <- :cerl.type(op),
+                           {f, a} <- :cerl.var_name(op),
+                           do: [{mod, f, a} | acc],
+                           else: (_ -> acc)
+
+                    :var ->
+                      case :cerl.var_name(node) do
+                        {f, a} when is_atom(f) and is_integer(a) -> [{mod, f, a} | acc]
+                        _ -> acc
+                      end
+
+                    :call ->
+                      m = :cerl.call_module(node)
+                      f = :cerl.call_name(node)
+
+                      if :cerl.is_literal(m) and :cerl.is_literal(f) and
+                           translated?(
+                             :cerl.concrete(m),
+                             :cerl.concrete(f),
+                             length(:cerl.call_args(node))
+                           ),
+                         do: [
+                           {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))}
+                           | acc
+                         ],
+                         else: acc
+
+                    _ ->
+                      acc
+                  end
+                end,
+                [],
+                :cerl.fun_body(def)
+              )
+              |> Enum.uniq()
+
+            :error ->
+              []
+          end
+
+        Process.put(:gla_callees, Map.put(Process.get(:gla_callees), mfa, list))
+        list
+    end
+  end
+
+  # Calls that are compiled from the callee's own Core Erlang.
+  defp translated?(mod, fun, arity) do
+    not is_map_key(@intrinsics, {mod, fun, arity}) and
+      (MapSet.member?(Process.get(:gla_mods), mod) or mod in @library)
+  end
+
   # An effect ends the current action. The continuation becomes a segment;
   # `value` is what the effect evaluates to there (`:result` = resumed value).
   defp effect(_op, _vs, %{mode: :guard} = ctx, _k, _value), do: unsup("effect in a guard", ctx)
+
+  defp effect(op, _vs, %{mode: :fun} = ctx, _k, _value),
+    do: unsup("#{op} effect inside a closure or a recursive function", ctx)
 
   defp effect(op, vs, _ctx, {_, kf}, value) do
     here = loc()
@@ -770,6 +1133,9 @@ defmodule GlaPlus.Compiler do
     mfa = {mod, fun, arity}
 
     cond do
+      recursive?(mfa) ->
+        bif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k)
+
       mfa in ctx.stack ->
         unsup("recursive call to #{inspect(mod)}.#{fun}/#{arity}", ctx)
 
@@ -891,7 +1257,13 @@ defmodule GlaPlus.Compiler do
       else: :error
   end
 
-  defp str_atom(a), do: "TAtom(#{str(Atom.to_string(a))})"
+  defp str_atom(a) do
+    # remembered so the emitter can generate Erlang's atom order
+    if st = Process.get(:gla_state),
+      do: Process.put(:gla_state, %{st | atoms: MapSet.put(st.atoms, a)})
+
+    "TAtom(#{str(Atom.to_string(a))})"
+  end
 
   @doc "A TLA+ string literal."
   def str(s) do

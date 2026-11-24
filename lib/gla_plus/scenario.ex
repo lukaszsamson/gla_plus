@@ -14,6 +14,9 @@ defmodule GlaPlus.Scenario do
         observe: true
       }
 
+  `ebin` lists directories of already compiled code to load `modules` from
+  (for checking a dependency without copying its source).
+
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
@@ -25,6 +28,7 @@ defmodule GlaPlus.Scenario do
   defstruct name: nil,
             files: [],
             modules: [],
+            ebin: [],
             servers: [],
             clients: [],
             registered: [],

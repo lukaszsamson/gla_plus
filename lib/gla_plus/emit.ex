@@ -55,7 +55,15 @@ defmodule GlaPlus.Emit do
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
     #{Enum.map_join(scenario.registered, "", fn n -> "  ELSE IF t = TAtom(#{Compiler.str(to_string(n))}) THEN #{n}\n" end)}  ELSE "noproc"
 
+    #{order_definitions(names, compiled)}
+
+    #{recursive_declarations(compiled)}
+
+    #{File.read!(Path.join(GlaPlus.RunDir.priv(), "tla/GlaLib.inc"))}
+
     #{Enum.join(compiled.defs, "\n\n")}
+
+    #{apply_fun(compiled)}
 
     Step(self, pc, e, r) ==
       #{cases(Enum.map(compiled.segments, &"pc = \"#{&1}\" -> #{&1}(self, e, r)"))}
@@ -73,6 +81,75 @@ defmodule GlaPlus.Emit do
     """
 
     {text, compiled}
+  end
+
+  # Erlang's atom order for every atom the program can contain, and an
+  # order on the scenario's processes (the real one depends on creation).
+  defp order_definitions(names, compiled) do
+    static =
+      (Path.wildcard(Path.join(GlaPlus.RunDir.priv(), "tla/*")) |> Enum.map(&File.read!/1)) ++
+        [Enum.join(compiled.defs, "\n")]
+
+    atoms =
+      static
+      |> Enum.flat_map(
+        &Regex.scan(~r/TAtom\("((?:[^"\\\\]|\\\\.)*)"\)/, &1, capture: :all_but_first)
+      )
+      |> List.flatten()
+      |> Enum.map(
+        &(&1
+          |> String.replace("\\\"", "\"")
+          |> String.replace("\\\\", "\\")
+          |> String.to_atom())
+      )
+      |> Kernel.++(compiled.atoms)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    atom_arms =
+      atoms
+      |> Enum.with_index(1)
+      |> Enum.map(fn {a, i} -> "s = #{Compiler.str(Atom.to_string(a))} -> #{i}" end)
+
+    pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
+
+    """
+    AtomRank(s) ==
+      CASE #{Enum.join(atom_arms ++ ["OTHER -> Assert(FALSE, \"GLA_UNSUPPORTED order of an atom the compiler did not see\")"], "\n    [] ")}
+
+    PidRank(p) ==
+      CASE #{Enum.join(pid_arms ++ ["OTHER -> 0"], "\n    [] ")}
+    """
+  end
+
+  defp recursive_declarations(compiled) do
+    ops = [{"ApplyFun", 3} | compiled.ops]
+
+    Enum.map_join(ops, "\n", fn {name, n} ->
+      "RECURSIVE #{name}(#{Enum.map_join(1..n//1, ", ", fn _ -> "_" end)})"
+    end)
+  end
+
+  defp apply_fun(compiled) do
+    arms =
+      Enum.map(compiled.funs, fn f ->
+        caps = for i <- 1..f.ncap//1, do: "f.f[3][#{i}]"
+        args = for i <- 1..f.arity//1, do: "args[#{i}]"
+
+        "f.f[1] = #{f.id} /\\ Len(args) = #{f.arity} -> #{f.op}(#{Enum.join(["self"] ++ caps ++ args, ", ")})"
+      end)
+
+    body =
+      if arms == [],
+        do: "Err(TTup(<<TAtom(\"badfun\"), f>>))",
+        else:
+          "IF ~IsFun(f) THEN Err(TTup(<<TAtom(\"badfun\"), f>>))\n  ELSE CASE " <>
+            Enum.join(
+              arms ++ ["OTHER -> Err(TTup(<<TAtom(\"badarity\"), f>>))"],
+              "\n         [] "
+            )
+
+    "\\* Calls a closure with a sequence of arguments.\nApplyFun(self, f, args) ==\n  #{body}"
   end
 
   defp dispatch(server_parts, key, args) do

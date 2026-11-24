@@ -59,6 +59,107 @@ defmodule GlaPlus.Survey do
     end
   end
 
+  @doc """
+  Prices a concrete path: everything the given entry functions can reach
+  inside the application, with each unsupported site's exact call or
+  construct. Returns `[%{tier, category, detail, sites}]`, where `sites`
+  are `"Mod.fun/arity:line"` strings.
+  """
+  def price(ebin, entries) do
+    Code.prepend_path(ebin)
+
+    modules =
+      ebin
+      |> Path.join("*.beam")
+      |> Path.wildcard()
+      |> Enum.map(&(&1 |> Path.basename(".beam") |> String.to_atom()))
+
+    defs = Map.new(modules, &{&1, load(&1)})
+    app = MapSet.new(modules)
+
+    entries
+    |> price_reach(MapSet.new(), [], defs, app)
+    |> Enum.group_by(fn {tier, cat, detail, _site} -> {tier, cat, detail} end, &elem(&1, 3))
+    |> Enum.map(fn {{tier, cat, detail}, sites} ->
+      %{tier: tier, category: cat, detail: detail, sites: Enum.uniq(sites)}
+    end)
+    |> Enum.sort_by(&{&1.tier, &1.category, -length(&1.sites), &1.detail})
+  end
+
+  defp price_reach([], _seen, found, _defs, _app), do: found
+
+  defp price_reach([{mod, name, arity} = mfa | rest], seen, found, defs, app) do
+    cond do
+      MapSet.member?(seen, mfa) ->
+        price_reach(rest, seen, found, defs, app)
+
+      def = defs[mod][:funs][{name, arity}] ->
+        where = "#{inspect(mod)}.#{name}/#{arity}"
+
+        {sites, calls} =
+          :cerl_trees.fold(
+            fn node, {sites, calls} ->
+              case classify(node, mod, {app, app}) do
+                :ok ->
+                  {sites, calls}
+
+                {:call, callee} ->
+                  {sites, [callee | calls]}
+
+                {:issue, {tier, cat}} ->
+                  {[{tier, cat, detail(node), "#{where}:#{line(node)}"} | sites], calls}
+              end
+            end,
+            {[], []},
+            :cerl.fun_body(def)
+          )
+
+        recursion =
+          if mfa in calls or reaches?(calls, mfa, defs, {app, app}, MapSet.new()),
+            do: [{:language, "recursion", where, where}],
+            else: []
+
+        price_reach(calls ++ rest, MapSet.put(seen, mfa), recursion ++ sites ++ found, defs, app)
+
+      String.contains?(Atom.to_string(name), "$^") ->
+        price_reach(rest, MapSet.put(seen, mfa), found, defs, app)
+
+      true ->
+        site = {:language, "no Core Erlang", "#{inspect(mod)}.#{name}/#{arity}", "-"}
+        price_reach(rest, MapSet.put(seen, mfa), [site | found], defs, app)
+    end
+  end
+
+  defp detail(node) do
+    case :cerl.type(node) do
+      :call ->
+        m = :cerl.call_module(node)
+        f = :cerl.call_name(node)
+
+        if :cerl.is_literal(m) and :cerl.is_literal(f),
+          do:
+            "#{inspect(:cerl.concrete(m))}.#{:cerl.concrete(f)}/#{length(:cerl.call_args(node))}",
+          else: "computed call"
+
+      :primop ->
+        "primop #{:cerl.concrete(:cerl.primop_name(node))}"
+
+      :literal ->
+        "literal #{inspect(:cerl.concrete(node), limit: 3)}"
+
+      other ->
+        to_string(other)
+    end
+  end
+
+  defp line(node) do
+    Enum.find_value(:cerl.get_ann(node), "?", fn
+      {l, _} when is_integer(l) -> l
+      l when is_integer(l) -> l
+      _ -> nil
+    end)
+  end
+
   defp load(mod) do
     case Loader.core(mod) do
       {:ok, core} ->

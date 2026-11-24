@@ -22,6 +22,8 @@ TMap(f)    == [m |-> f]
 TPid(p)    == [p |-> p]
 TRef(p, n) == [r |-> <<p, n>>]
 TBin(s)    == [b |-> s]
+(* A closure: which fn it is, its arity, and the values it captured. *)
+TFun(id, arity, caps) == [f |-> <<id, arity, caps>>]
 
 Nil    == TList(<<>>)
 True   == TAtom("true")
@@ -35,12 +37,6 @@ Err(r) == [ok |-> FALSE, v |-> r]
 IntOverflow == TAtom("$gla_int_overflow")
 InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
 
-(* An error inside a guard makes the guard false. Running out of the       *)
-(* model's integer range is not an Erlang error: it must stop the check.   *)
-GuardErr(r) == IF r = IntOverflow
-               THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
-               ELSE FALSE
-
 -----------------------------------------------------------------------------
 (* Tests and accessors, used by compiled pattern matching *)
 Is(x, tag)  == DOMAIN x = {tag}
@@ -53,6 +49,7 @@ IsCons(x)   == Is(x, "l") /\ Len(x.l) > 0
 IsMap(x)    == Is(x, "m")
 IsPid(x)    == Is(x, "p")
 IsRef(x)    == Is(x, "r")
+IsFun(x)    == Is(x, "f")
 IsBool(x)   == Is(x, "a") /\ x.a \in {"true", "false"}
 Elem(x, n)  == x.t[n]
 Hd(x)       == Head(x.l)
@@ -63,6 +60,16 @@ IntOf(x)    == x.i
 PidOf(x)    == x.p
 RefOf(x)    == x.r
 AtomIs(x, s) == Is(x, "a") /\ x.a = s
+
+(* An error inside a guard makes the guard false. Running out of the       *)
+(* model's integer range is not an Erlang error: it must stop the check.   *)
+Unsupported(id) == TTup(<<TAtom("$gla_unsupported"), TInt(id)>>)
+IsUnsupported(r) == Is(r, "t") /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported")
+GuardErr(r) == IF r = IntOverflow
+               THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
+               ELSE IF IsUnsupported(r)
+               THEN Assert(FALSE, "GLA_UNSUPPORTED code reached inside a guard")
+               ELSE FALSE
 
 -----------------------------------------------------------------------------
 (* BIFs. Each returns Ok(term) or Err(reason). *)
@@ -80,19 +87,6 @@ BifNeg(a)    == IF IsInt(a) THEN InRange(-a.i) ELSE Err(TAtom("badarith"))
 BifEq(a, b)  == Ok(Bool(a = b))
 BifNe(a, b)  == Ok(Bool(a # b))
 
-(* Erlang term order: number < atom < reference < pid < tuple < map < list. *)
-(* Only integers are ordered within a type; anything else stops the check. *)
-Rank(x) == CASE IsInt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3
-             [] IsPid(x) -> 4 [] IsTuple(x) -> 5 [] IsMap(x) -> 6
-             [] IsList(x) -> 7 [] OTHER -> 8
-Less(a, b) == IF IsInt(a) /\ IsInt(b) THEN a.i < b.i
-              ELSE IF Rank(a) # Rank(b) THEN Rank(a) < Rank(b)
-              ELSE Assert(FALSE, "GLA_UNSUPPORTED ordering comparison of non-integer terms")
-BifLt(a, b) == Ok(Bool(Less(a, b)))
-BifGt(a, b) == Ok(Bool(Less(b, a)))
-BifLe(a, b) == Ok(Bool(~Less(b, a)))
-BifGe(a, b) == Ok(Bool(~Less(a, b)))
-
 BifNot(a)    == IF IsBool(a) THEN Ok(Bool(a = False)) ELSE Err(TAtom("badarg"))
 BifAnd(a, b) == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a = True /\ b = True)) ELSE Err(TAtom("badarg"))
 BifOr(a, b)  == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a = True \/ b = True)) ELSE Err(TAtom("badarg"))
@@ -104,6 +98,8 @@ BifIsTuple(a)   == Ok(Bool(IsTuple(a)))
 BifIsList(a)    == Ok(Bool(IsList(a)))
 BifIsMap(a)     == Ok(Bool(IsMap(a)))
 BifIsPid(a)     == Ok(Bool(IsPid(a)))
+BifIsFunction(a) == Ok(Bool(IsFun(a)))
+BifIsFunction2(a, n) == Ok(Bool(IsFun(a) /\ IsInt(n) /\ a.f[2] = n.i))
 
 BifElement(i, x) == IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
                     THEN Ok(x.t[i.i]) ELSE Err(TAtom("badarg"))

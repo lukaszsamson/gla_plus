@@ -33,6 +33,7 @@ defmodule GlaPlus.Check do
 
   def run(scenario) do
     scenario = Scenario.new(scenario)
+    Enum.each(scenario.ebin, &Code.prepend_path/1)
 
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))

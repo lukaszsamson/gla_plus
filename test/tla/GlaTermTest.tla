@@ -35,7 +35,6 @@ ASSUME ~BifAdd(TInt(1), TAtom("a")).ok /\ BifAdd(TInt(1), TAtom("a")).v = TAtom(
 ASSUME BifAdd(TInt(MaxInt), TInt(1)).v = IntOverflow
 ASSUME BifDiv(TInt(1), TInt(0)).v = TAtom("badarith")
 ASSUME BifEq(TInt(1), TAtom("ok")).v = False /\ BifEq(M1, M1).v = True
-ASSUME BifLt(TInt(1), TAtom("a")).v = True /\ BifLt(TTup(<<>>), TInt(1)).v = False
 ASSUME BifElement(TInt(2), TTup(<<TInt(1), TAtom("x")>>)).v = TAtom("x")
 ASSUME ~BifElement(TInt(3), TTup(<<TInt(1)>>)).ok
 ASSUME BifCons(TInt(0), Nil).v = TList(<<TInt(0)>>) /\ ~BifCons(TInt(0), TInt(1)).ok

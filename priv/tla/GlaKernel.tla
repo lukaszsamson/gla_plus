@@ -169,6 +169,8 @@ Apply(p, o, mb, ctx, lst) ==
     [] o.tag = "exit" ->
          IF o.reason = IntOverflow
          THEN Halt(<<"overflow", "integer", p>>, lst)
+         ELSE IF IsUnsupported(o.reason)   \* raised inside a function or closure
+         THEN Halt(<<"unsupported", IntOf(Elem(o.reason, 2))>>, lst)
          ELSE DoExit(p, o.reason, mb, lst)
     [] o.tag = "ret" -> Return(p, o.val, mb, ctx, lst)
     [] o.tag = "call" ->

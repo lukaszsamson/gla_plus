@@ -70,4 +70,19 @@ defmodule GlaPlus.Step7TrackerStateTest do
     # and nothing will repair it: the observer already has the owner's clock
     assert observer_clock[{:owner, 1}] == owner_clock[{:owner, 1}]
   end
+
+  describe "Tracker.update variant (State.leave_join/5)" do
+    test "owner's ack first: everything is listed", %{ebin: ebin} do
+      result = model("trk_t1_update_owner_first", :t1, [:owner_first, :update], ebin)
+      assert result == beam(:t1, [:owner_first, :update])
+      assert {[:peer, :owner], ["k", "peer-own"], ["k"], _, _} = result
+    end
+
+    test "peer's ack first: the observer loses the presence", %{ebin: ebin} do
+      result = model("trk_t1_update_peer_first", :t1, [:peer_first, :update], ebin)
+      assert result == beam(:t1, [:peer_first, :update])
+      assert {[:peer, :owner], ["peer-own"], ["k"], observer_clock, owner_clock} = result
+      assert observer_clock[{:owner, 1}] == owner_clock[{:owner, 1}]
+    end
+  end
 end

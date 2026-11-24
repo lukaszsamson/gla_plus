@@ -52,4 +52,37 @@ defmodule GlaPlus.Step8TrackerRaceTest do
     assert r.kind == :pass, Check.format(r)
     assert terminals(r) == [~s(["k", "peer-own"])]
   end
+
+  describe "Tracker.update variant" do
+    defp update_scenario(name, ebin) do
+      %{
+        Scenario.load("scenarios/tracker_t1.exs")
+        | name: name,
+          ebin: [ebin],
+          clients: [
+            driver:
+              {Fix.TrackerDriver, :t1, [{:pid, :owner}, {:pid, :peer}, {:pid, :obs}, :update]}
+          ]
+      }
+    end
+
+    test "upstream: the same loss, found by the checker", %{ebin: ebin} do
+      r = Check.run(update_scenario("tracker_t1_update", ebin))
+      assert r.kind == :counterexample and r.property == "ObserverListsLivePresence"
+      assert terminals(r) == [~s(["k", "peer-own"]), ~s(["peer-own"])]
+    end
+
+    test "with the 'keep the higher clock' change it converges" do
+      r =
+        Check.run(
+          update_scenario(
+            "tracker_t1_update_keep_higher_clock",
+            Upstream.keep_higher_clock_ebin()
+          )
+        )
+
+      assert r.kind == :pass, Check.format(r)
+      assert terminals(r) == [~s(["k", "peer-own"])]
+    end
+  end
 end

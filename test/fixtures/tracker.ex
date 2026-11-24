@@ -21,6 +21,17 @@ defmodule Fix.Tracker do
   def join(r, pid, key, meta), do: %{r | st: State.join(r.st, pid, @topic, key, meta)}
   def leave(r, pid, key), do: %{r | st: State.leave(r.st, pid, @topic, key)}
 
+  # Tracker.update/5: Shard.put_update/6 replaces the presence in one step.
+  def update(r, pid, key, meta),
+    do: %{r | st: State.leave_join(r.st, pid, @topic, key, meta)}
+
+  # How the owner replaces the tag of a presence it tracks, and how it gives
+  # it its final tag: `untrack` then `track`, or `Tracker.update` twice.
+  def retag(r, pid, key, :retrack, :first), do: leave(r, pid, key)
+  def retag(r, pid, key, :retrack, :final), do: join(r, pid, key, %{n: 3})
+  def retag(r, pid, key, :update, :first), do: update(r, pid, key, %{n: 2})
+  def retag(r, pid, key, :update, :final), do: update(r, pid, key, %{n: 3})
+
   # Shard.broadcast_delta_heartbeat/1
   def heartbeat(r) do
     clocks = State.clocks(r.st)
@@ -122,7 +133,9 @@ defmodule Fix.TrackerScript do
     {before, asked, T.view(b), T.context(b), T.context(a)}
   end
 
-  def t1(order) do
+  def t1(order), do: t1(order, :retrack)
+
+  def t1(order, variant) do
     pid = self()
     owner = T.new(:owner, :gla_trk_owner, [:peer, :obs])
     peer = T.new(:peer, :gla_trk_peer, [:owner, :obs])
@@ -134,13 +147,13 @@ defmodule Fix.TrackerScript do
     peer = T.receive_hb(peer, hb)
 
     # 2. the owner replaces the tag of "k" (untrack). Nobody hears it.
-    owner = T.leave(owner, pid, "k")
+    owner = T.retag(owner, pid, "k", variant, :first)
     {owner, _lost} = T.heartbeat(owner)
 
     # 3. the peer tracks a presence of its own (the owner misses it), the
     #    owner gives "k" its final tag, and the observer hears both.
     peer = T.join(peer, pid, "peer-own", %{})
-    owner = T.join(owner, pid, "k", %{n: 3})
+    owner = T.retag(owner, pid, "k", variant, :final)
     {peer, hb_peer} = T.heartbeat(peer)
     {owner, hb_owner} = T.heartbeat(owner)
     obs = T.receive_hb(obs, hb_owner)
@@ -175,6 +188,9 @@ defmodule Fix.Replica do
     do: {:reply, :ok, T.join(r, pid, key, meta)}
 
   def handle_call({:leave, key}, {pid, _tag}, r), do: {:reply, :ok, T.leave(r, pid, key)}
+
+  def handle_call({:retag, key, variant, which}, {pid, _tag}, r),
+    do: {:reply, :ok, T.retag(r, pid, key, variant, which)}
 
   # The driver carries the heartbeat to whoever hears it.
   def handle_call(:heartbeat, _from, r) do
@@ -218,20 +234,22 @@ end
 defmodule Fix.TrackerDriver do
   # The finding's sequence with three replica processes. Nothing here says
   # in which order the observer handles the two acks.
-  def t1(owner, peer, obs) do
+  def t1(owner, peer, obs), do: t1(owner, peer, obs, :retrack)
+
+  def t1(owner, peer, obs, variant) do
     # 1. the owner tracks "k". The peer hears it, the observer does not.
     :ok = GenServer.call(owner, {:join, "k", %{n: 1}}, :infinity)
     hb = GenServer.call(owner, :heartbeat, :infinity)
     :ok = GenServer.call(peer, {:deliver, hb}, :infinity)
 
     # 2. the owner replaces the tag of "k". Nobody hears that heartbeat.
-    :ok = GenServer.call(owner, {:leave, "k"}, :infinity)
+    :ok = GenServer.call(owner, {:retag, "k", variant, :first}, :infinity)
     _lost = GenServer.call(owner, :heartbeat, :infinity)
 
     # 3. the peer tracks a presence of its own (the owner misses it), the
     #    owner gives "k" its final tag, and the observer hears both.
     :ok = GenServer.call(peer, {:join, "peer-own", %{}}, :infinity)
-    :ok = GenServer.call(owner, {:join, "k", %{n: 3}}, :infinity)
+    :ok = GenServer.call(owner, {:retag, "k", variant, :final}, :infinity)
     hb_peer = GenServer.call(peer, :heartbeat, :infinity)
     hb_owner = GenServer.call(owner, :heartbeat, :infinity)
     :ok = GenServer.call(obs, {:deliver, hb_owner}, :infinity)
@@ -252,18 +270,23 @@ end
 # a chosen subset of the other two replicas. Then the network is healthy for
 # two full rounds (every heartbeat delivered, every replica samples).
 defmodule Fix.TrackerLossyDriver do
-  def run(owner, peer, obs) do
+  def run(owner, peer, obs), do: run(owner, peer, obs, :retrack, :in_turn)
+  def run(owner, peer, obs, variant), do: run(owner, peer, obs, variant, :in_turn)
+
+  # sampling: :in_turn, each replica's transfers finish before the next one
+  # samples; :together, all three sample at once and their transfers race.
+  def run(owner, peer, obs, variant, sampling) do
     :ok = GenServer.call(owner, {:join, "k", %{n: 1}}, :infinity)
     spread(owner, peer, obs)
-    :ok = GenServer.call(owner, {:leave, "k"}, :infinity)
+    :ok = GenServer.call(owner, {:retag, "k", variant, :first}, :infinity)
     spread(owner, peer, obs)
     :ok = GenServer.call(peer, {:join, "peer-own", %{}}, :infinity)
-    :ok = GenServer.call(owner, {:join, "k", %{n: 3}}, :infinity)
+    :ok = GenServer.call(owner, {:retag, "k", variant, :final}, :infinity)
     spread(peer, owner, obs)
     spread(owner, peer, obs)
 
-    heal(owner, peer, obs)
-    heal(owner, peer, obs)
+    heal(owner, peer, obs, sampling)
+    heal(owner, peer, obs, sampling)
 
     {{view(obs), view(peer), view(owner)}, {context(obs), context(peer), context(owner)}}
   end
@@ -292,7 +315,7 @@ defmodule Fix.TrackerLossyDriver do
   # replica ends a sampling window. Transfer requests and acks are casts
   # between the replicas; the pings make sure the answers have been sent
   # before the next replica samples.
-  defp heal(owner, peer, obs) do
+  defp heal(owner, peer, obs, sampling) do
     hb = GenServer.call(owner, :heartbeat, :infinity)
     :ok = GenServer.call(peer, {:deliver, hb}, :infinity)
     :ok = GenServer.call(obs, {:deliver, hb}, :infinity)
@@ -303,9 +326,23 @@ defmodule Fix.TrackerLossyDriver do
     :ok = GenServer.call(owner, {:deliver, hb}, :infinity)
     :ok = GenServer.call(peer, {:deliver, hb}, :infinity)
 
-    sample(obs, owner, peer, obs)
-    sample(peer, owner, peer, obs)
-    sample(owner, owner, peer, obs)
+    case sampling do
+      :in_turn ->
+        sample(obs, owner, peer, obs)
+        sample(peer, owner, peer, obs)
+        sample(owner, owner, peer, obs)
+
+      :together ->
+        _asked = GenServer.call(obs, {:sample, owner, peer, obs}, :infinity)
+        _asked = GenServer.call(peer, {:sample, owner, peer, obs}, :infinity)
+        _asked = GenServer.call(owner, {:sample, owner, peer, obs}, :infinity)
+        # every request has been answered once each replica replied to a
+        # ping sent after all of them; the acks are then queued ahead of
+        # anything the driver sends next
+        :pong = GenServer.call(owner, :ping, :infinity)
+        :pong = GenServer.call(peer, :ping, :infinity)
+        :pong = GenServer.call(obs, :ping, :infinity)
+    end
   end
 
   defp sample(who, owner, peer, obs) do
@@ -329,7 +366,9 @@ defmodule Fix.TrackerLossyReplay do
   # choices: one of :none | :first | :second | :both per lossy heartbeat
   # orders: :forward | :reverse per sample (six samples), relative to the
   #         order in which the sampler listed whom it asks
-  def run([c1, c2, c3, c4], orders) do
+  def run(choices, orders), do: run(choices, orders, :retrack)
+
+  def run([c1, c2, c3, c4], orders, variant) do
     pid = self()
 
     w = %{
@@ -340,10 +379,10 @@ defmodule Fix.TrackerLossyReplay do
 
     w = Map.update!(w, :owner, &T.join(&1, pid, "k", %{n: 1}))
     w = spread(w, :owner, :peer, :obs, c1)
-    w = Map.update!(w, :owner, &T.leave(&1, pid, "k"))
+    w = Map.update!(w, :owner, &T.retag(&1, pid, "k", variant, :first))
     w = spread(w, :owner, :peer, :obs, c2)
     w = Map.update!(w, :peer, &T.join(&1, pid, "peer-own", %{}))
-    w = Map.update!(w, :owner, &T.join(&1, pid, "k", %{n: 3}))
+    w = Map.update!(w, :owner, &T.retag(&1, pid, "k", variant, :final))
     w = spread(w, :peer, :owner, :obs, c3)
     w = spread(w, :owner, :peer, :obs, c4)
 

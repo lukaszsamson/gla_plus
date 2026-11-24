@@ -34,7 +34,7 @@ bounds, and which property from a small hand-written TLA+ file to check.
    (a bound was exceeded, or a pass would have been vacuous).
 
 Design: `HLD_DRAFT_MERGED.txt`. Results per step: `docs/STEP0.md` …
-`docs/STEP7.md`; coverage survey of real projects: `docs/SURVEY.md`.
+`docs/STEP8.md`; coverage survey of real projects: `docs/SURVEY.md`.
 
 ## Requirements
 
@@ -43,7 +43,7 @@ Elixir 1.21-dev / OTP 28, a JDK 11 or newer (found under Homebrew's
 use into `_gla/tools`.
 
     mix test                  # includes TLC runs; about 150 s
-    mix test --include slow   # plus the large explorations; about 5 min
+    mix test --include slow   # plus the large explorations; about 15 min
 
 ## Scenarios
 
@@ -71,5 +71,5 @@ functions, and ETS tables private to one process with match specifications.
 Not yet: `try`, binaries beyond opaque strings, floats, effects inside
 closures or recursive functions, timeouts, monitors, links, crash injection,
 shared ETS, persistent_term, process dictionary. One delivery model (enqueue
-at send time, one node, on-heap queues). See `docs/STEP7.md` for the latest
+at send time, one node, on-heap queues). See `docs/STEP8.md` for the latest
 state and the HLD for the roadmap.

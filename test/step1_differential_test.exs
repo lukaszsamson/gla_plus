@@ -61,7 +61,7 @@ defmodule GlaPlus.Step1DifferentialTest do
       # exits are allowed here, so a run only "fails" the success probe
       assert r.kind in [:pass, :inconclusive], Check.format(r)
       assert r.kind == :pass or r.reason =~ "vacuous"
-      [obs] = terminals_of(r)
+      [obs] = r.terminals
 
       for {args, i} <- Enum.with_index(inputs, 1) do
         model =
@@ -74,15 +74,4 @@ defmodule GlaPlus.Step1DifferentialTest do
       end
     end
   end
-
-  # A vacuous pass carries no terminals; read them from the main run's output.
-  defp terminals_of(%{terminals: t}) when is_list(t), do: t
-
-  defp terminals_of(r),
-    do:
-      r.dir
-      |> Path.join("MC.out")
-      |> File.read!()
-      |> GlaPlus.TLC.Output.parse()
-      |> Map.fetch!(:terminals)
 end

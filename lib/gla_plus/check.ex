@@ -40,6 +40,13 @@ defmodule GlaPlus.Check do
     scenario = %{scenario | modules: Enum.uniq(scenario.modules ++ compiled_mods)}
 
     {code, compiled} = Emit.code(scenario)
+
+    # With deferred replies a wait-for cycle is not necessarily a deadlock.
+    scenario =
+      if compiled.deferred_reply,
+        do: %{scenario | skip_generic: Enum.uniq(["NoWaitCycle" | scenario.skip_generic])},
+        else: scenario
+
     names = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.clients)
 
     constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
@@ -49,7 +56,7 @@ defmodule GlaPlus.Check do
     dir =
       RunDir.prepare(
         scenario.name,
-        List.wrap(scenario.props) ++ Path.wildcard("scenarios/*.tla"),
+        tla_files(scenario),
         %{
           "GlaCode.tla" => code,
           "MC.tla" => RunDir.root(extends, scenario.observe, scenario.bounds),
@@ -72,6 +79,13 @@ defmodule GlaPlus.Check do
     result
   end
 
+  # The property module and every other TLA+ module next to it (it may
+  # EXTEND or INSTANCE them).
+  defp tla_files(%{props: nil}), do: []
+
+  defp tla_files(%{props: props}),
+    do: Enum.uniq([props | Path.wildcard(Path.join(Path.dirname(props), "*.tla"))])
+
   defp tlc(dir, config, scenario) do
     case TLC.run(dir, config: config, timeout: scenario.timeout) do
       {:finished, raw} -> Output.parse(raw)
@@ -85,6 +99,9 @@ defmodule GlaPlus.Check do
     case out.outcome do
       {:invariant, "GlaNoHalt"} ->
         case List.last(out.trace).vars["halt"] do
+          ["unsupported", text] when is_binary(text) ->
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", id] ->
             diag = Enum.find(compiled.diagnostics, &(&1.id == id))
 
@@ -126,6 +143,9 @@ defmodule GlaPlus.Check do
             trace: render(out.trace)
         }
 
+      {:bound, message} ->
+        %{result | kind: :inconclusive, reason: message, trace: render(out.trace)}
+
       {:assert, message} ->
         %{result | kind: :unsupported, reason: message, trace: render(out.trace)}
 
@@ -142,9 +162,11 @@ defmodule GlaPlus.Check do
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
           %{result | kind: :pass, terminals: if(scenario.observe, do: out.terminals)}
         else
+          # The observations are still real; only "pass" is withheld.
           %{
             result
             | kind: :inconclusive,
+              terminals: if(scenario.observe, do: out.terminals),
               reason:
                 "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"
           }
@@ -232,7 +254,10 @@ defmodule GlaPlus.Check do
   defp describe_out(["cast", to, req]), do: "casts #{Value.term(req)} to #{target(to)}"
   defp describe_out(["send", to, msg]), do: "sends #{Value.term(msg)} to #{target(to)}"
   defp describe_out(["reply", from, v]), do: "replies #{Value.term(v)} to #{Value.term(from)}"
-  defp describe_out(["unsupported", id]), do: "reaches unsupported code (##{id})"
+
+  defp describe_out(["unsupported", id]) when is_integer(id),
+    do: "reaches unsupported code (##{id})"
+
   defp describe_out(_), do: ""
 
   defp target({:rec, %{"p" => p}}), do: Value.pid(p)
@@ -286,6 +311,8 @@ defmodule GlaPlus.Check do
       property: result.property || :null,
       reason: result.reason || :null,
       inputs: Map.new(scenario.files ++ List.wrap(scenario.props), &{&1, sha.(&1)}),
+      # digests of the BEAM code that was actually translated
+      modules: Map.new(scenario.modules, &{inspect(&1), Loader.beam_digest(&1)}),
       bounds: Map.new(scenario.bounds, fn {k, v} -> {Atom.to_string(k), v} end),
       assumptions: result.assumptions,
       unsupported_sites:

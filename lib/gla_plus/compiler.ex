@@ -64,7 +64,7 @@ defmodule GlaPlus.Compiler do
     {:size, 1} => "BifMapSize"
   }
 
-  defstruct defs: [], segments: [], diagnostics: [], assumptions: []
+  defstruct defs: [], segments: [], diagnostics: [], assumptions: [], deferred_reply: false
 
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
@@ -99,10 +99,11 @@ defmodule GlaPlus.Compiler do
          defs: Enum.reverse(st.defs),
          segments: Enum.reverse(st.segments),
          diagnostics: Enum.reverse(st.diags),
-         assumptions: Enum.sort(st.assumptions)
+         assumptions: Enum.sort(st.assumptions),
+         deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
-      for key <- [:gla_state, :gla_mods, :gla_loc, :gla_cores, :gla_entries],
+      for key <- [:gla_state, :gla_mods, :gla_loc, :gla_cores, :gla_entries, :gla_deferred_reply],
           do: Process.delete(key)
     end
   end
@@ -325,7 +326,9 @@ defmodule GlaPlus.Compiler do
 
   defp no_fv, do: MapSet.new()
 
-  defp on_err(%{mode: :guard}, _reason), do: {"FALSE", no_fv()}
+  # A failing guard expression is false, except when what failed is the
+  # model's own integer bound: GuardErr stops the check in that case.
+  defp on_err(%{mode: :guard}, {reason, fv}), do: {"GuardErr(#{reason})", fv}
   defp on_err(_ctx, {reason, fv}), do: {"OExit(#{reason}, #{loc()})", fv}
 
   defp unsup(what, %{mode: :guard}), do: throw({:gla_unsupported, what})
@@ -716,6 +719,12 @@ defmodule GlaPlus.Compiler do
         effect("OCast", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
 
       mod in [GenServer, :gen_server] and fun == :reply and arity == 2 ->
+        Process.put(:gla_deferred_reply, true)
+
+        assume(
+          "GenServer.reply/2 is used, so a reply token may be held by a third process: the wait-for-cycle check is off, deadlocks are found by TLC's deadlock check only"
+        )
+
         effect("OReply", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
 
       {mod, fun, arity} in [{:erlang, :send, 2}, {:erlang, :!, 2}] ->

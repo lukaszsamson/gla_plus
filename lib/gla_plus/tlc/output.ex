@@ -38,6 +38,9 @@ defmodule GlaPlus.TLC.Output do
       raw =~ "Error: Deadlock reached" ->
         :deadlock
 
+      m = Regex.run(~r/"GLA_OVERFLOW ([^"]*)"/, raw) ->
+        {:bound, Enum.at(m, 1)}
+
       m = Regex.run(~r/"(GLA_UNSUPPORTED[^"]*)"/, raw) ->
         {:assert, Enum.at(m, 1)}
 

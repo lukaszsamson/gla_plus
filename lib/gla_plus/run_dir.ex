@@ -9,6 +9,9 @@ defmodule GlaPlus.RunDir do
   Returns the directory.
   """
   def prepare(name, files, texts \\ %{}) do
+    unless name =~ ~r/^[A-Za-z0-9][A-Za-z0-9_-]*$/,
+      do: raise(ArgumentError, "bad run name #{inspect(name)}")
+
     dir = Path.join([GlaPlus.TLC.work_dir(), "runs", name])
     File.rm_rf!(dir)
     File.mkdir_p!(dir)
@@ -21,7 +24,12 @@ defmodule GlaPlus.RunDir do
     dir
   end
 
-  def priv, do: Path.join(File.cwd!(), "priv")
+  def priv do
+    case :code.priv_dir(:gla_plus) do
+      {:error, _} -> Path.join(File.cwd!(), "priv")
+      dir -> to_string(dir)
+    end
+  end
 
   @doc """
   Root module: extends the property module (or the kernel), adds the

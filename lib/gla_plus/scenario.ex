@@ -66,6 +66,14 @@ defmodule GlaPlus.Scenario do
     end
 
     if names != Enum.uniq(names), do: raise(ArgumentError, "duplicate process names")
+
+    # The name becomes a directory under _gla/runs that is deleted and
+    # recreated for each run.
+    unless to_string(s.name) =~ ~r/^[A-Za-z0-9][A-Za-z0-9_-]*$/ do
+      raise ArgumentError,
+            "scenario name #{inspect(s.name)} must match [A-Za-z0-9][A-Za-z0-9_-]*"
+    end
+
     %{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)}
   end
 end

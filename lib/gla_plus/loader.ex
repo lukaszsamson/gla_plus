@@ -10,19 +10,25 @@ defmodule GlaPlus.Loader do
   kept for later extraction.
   """
   def compile_file(path) do
-    key = {__MODULE__, Path.expand(path)}
+    # Keyed by content, so an edited file is recompiled instead of an old
+    # BEAM being checked against a new source.
+    key = {__MODULE__, Path.expand(path), :crypto.hash(:sha256, File.read!(path))}
 
     case :persistent_term.get(key, nil) do
       nil ->
         # `mix test` switches debug info off; extraction needs it.
         previous = Code.get_compiler_option(:debug_info)
+        conflict = Code.get_compiler_option(:ignore_module_conflict)
         Code.put_compiler_option(:debug_info, true)
+        # an edited fixture legitimately redefines its modules
+        Code.put_compiler_option(:ignore_module_conflict, true)
 
         mods =
           try do
             Code.compile_file(path)
           after
             Code.put_compiler_option(:debug_info, previous)
+            Code.put_compiler_option(:ignore_module_conflict, conflict)
           end
 
         :persistent_term.put(key, mods)
@@ -30,6 +36,16 @@ defmodule GlaPlus.Loader do
         mods
 
       mods ->
+        # The file may have been changed and changed back in between: make
+        # this version the current one again, both for extraction and in
+        # the VM.
+        for {mod, bin} <- mods do
+          if :persistent_term.get({__MODULE__, :beam, mod}, nil) != bin do
+            :persistent_term.put({__MODULE__, :beam, mod}, bin)
+            :code.load_binary(mod, to_charlist(path), bin)
+          end
+        end
+
         mods
     end
   end
@@ -45,6 +61,14 @@ defmodule GlaPlus.Loader do
 
       bin ->
         {:ok, bin}
+    end
+  end
+
+  @doc "SHA-256 of the BEAM binary that `core/1` reads, or \"unknown\"."
+  def beam_digest(module) do
+    case beam(module) do
+      {:ok, bin} -> :crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)
+      :error -> "unknown"
     end
   end
 

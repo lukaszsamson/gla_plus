@@ -427,8 +427,12 @@ defmodule GlaPlus.Survey do
   defp literal(f) when is_function(f),
     do: {:issue, {:language, "closures (fn, &, and calling them)"}}
 
-  defp literal(b) when is_binary(b) and byte_size(b) > 0,
-    do: {:issue, {:language, "binaries and strings"}}
+  # Printable strings are opaque values the compiler already handles.
+  defp literal(b) when is_bitstring(b) do
+    if is_binary(b) and String.printable?(b),
+      do: :ok,
+      else: {:issue, {:language, "binaries and strings"}}
+  end
 
   defp literal(_), do: :ok
 

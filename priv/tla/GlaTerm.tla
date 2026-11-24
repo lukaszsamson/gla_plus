@@ -35,6 +35,12 @@ Err(r) == [ok |-> FALSE, v |-> r]
 IntOverflow == TAtom("$gla_int_overflow")
 InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
 
+(* An error inside a guard makes the guard false. Running out of the       *)
+(* model's integer range is not an Erlang error: it must stop the check.   *)
+GuardErr(r) == IF r = IntOverflow
+               THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
+               ELSE FALSE
+
 -----------------------------------------------------------------------------
 (* Tests and accessors, used by compiled pattern matching *)
 Is(x, tag)  == DOMAIN x = {tag}

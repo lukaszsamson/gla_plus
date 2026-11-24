@@ -105,7 +105,25 @@ SendOrDrop(p, q, m, mb, fr, lst) ==
   THEN Local(p, mb, fr, st[p], lst)
   ELSE EnqThen(p, q, m, mb, fr, st[p], lst)
 
-IsStop(v, n) == IsTup(v, n) /\ Elem(v, 1) = TAtom("stop")
+IsTagged(v, n, tag) == IsTup(v, n) /\ Elem(v, 1) = TAtom(tag)
+
+(* Exit and commit the state the callback returned with {:stop, ...}. *)
+DoStop(p, reason, s, mb, lst) ==
+  /\ status' = [status EXCEPT ![p] = [alive |-> FALSE, reason |-> reason]]
+  /\ frame'  = [frame EXCEPT ![p] = DeadFrame]
+  /\ mbox'   = [mb EXCEPT ![p] = <<>>]
+  /\ st'     = [st EXCEPT ![p] = s]
+  /\ last'   = lst
+  /\ UNCHANGED <<result, refc, halt>>
+
+(* Return forms OTP accepts but this kernel does not implement. They stop  *)
+(* the check as "unsupported"; they are never reported as a crash.         *)
+NotModelled(lst) ==
+  Halt(<<"unsupported",
+         "a callback returned a timeout, :hibernate or {:continue, _}; these return forms are not modelled">>,
+       lst)
+
+BadReturn(p, v, mb, lst) == DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb, lst)
 
 (* What a callback's return value means, per kind of callback. *)
 Return(p, v, mb, ctx, lst) ==
@@ -116,26 +134,35 @@ Return(p, v, mb, ctx, lst) ==
          /\ last'   = lst
          /\ UNCHANGED <<status, st, refc, halt>>
     [] ctx.k = "init" ->
-         IF IsTup(v, 2) /\ Elem(v, 1) = TAtom("ok")
-         THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
-         ELSE IF IsStop(v, 2) THEN DoExit(p, Elem(v, 2), mb, lst)
-         ELSE DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb, lst)
+         IF IsTagged(v, 2, "ok") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
+         ELSE IF IsTagged(v, 3, "ok") THEN NotModelled(lst)
+         ELSE IF IsTagged(v, 2, "stop") THEN DoExit(p, Elem(v, 2), mb, lst)
+         ELSE IF v = TAtom("ignore") THEN DoExit(p, TAtom("normal"), mb, lst)
+         ELSE BadReturn(p, v, mb, lst)
     [] ctx.k = "call" ->
-         IF IsTup(v, 3) /\ Elem(v, 1) = TAtom("reply")
+         IF IsTagged(v, 3, "reply")
          THEN IF Alive(ctx.from)
               THEN EnqThen(p, ctx.from,
                            [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 2)],
                            mb, IdleFrame, Elem(v, 3), lst)
               ELSE Local(p, mb, IdleFrame, Elem(v, 3), lst)
-         ELSE IF IsTup(v, 2) /\ Elem(v, 1) = TAtom("noreply")
-         THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
-         ELSE IF IsStop(v, 3) THEN DoExit(p, Elem(v, 2), mb, lst)
-         ELSE DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb, lst)
+         ELSE IF IsTagged(v, 2, "noreply") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
+         ELSE IF IsTagged(v, 4, "reply") \/ IsTagged(v, 3, "noreply") THEN NotModelled(lst)
+         ELSE IF IsTagged(v, 4, "stop")   \* {:stop, reason, reply, state}
+         THEN IF ~Alive(ctx.from) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
+              ELSE IF Len(mb[ctx.from]) >= MaxMailbox
+              THEN Halt(<<"overflow", "mailbox", ctx.from>>, lst)
+              ELSE DoStop(p, Elem(v, 2), Elem(v, 4),
+                          [mb EXCEPT ![ctx.from] =
+                             Append(@, [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 3)])],
+                          lst)
+         ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
+         ELSE BadReturn(p, v, mb, lst)
     [] OTHER ->   \* cast, info
-         IF IsTup(v, 2) /\ Elem(v, 1) = TAtom("noreply")
-         THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
-         ELSE IF IsStop(v, 3) THEN DoExit(p, Elem(v, 2), mb, lst)
-         ELSE DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb, lst)
+         IF IsTagged(v, 2, "noreply") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
+         ELSE IF IsTagged(v, 3, "noreply") THEN NotModelled(lst)
+         ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
+         ELSE BadReturn(p, v, mb, lst)
 
 Apply(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
@@ -165,8 +192,16 @@ Apply(p, o, mb, ctx, lst) ==
          SendOrDrop(p, Resolve(o.to), [k |-> "cast", req |-> o.req],
                     mb, Continue(o, ctx), lst)
     [] o.tag = "send" ->
-         SendOrDrop(p, Resolve(o.to), [k |-> "info", msg |-> o.msg],
-                    mb, Continue(o, ctx), lst)
+         \* send/2 raises badarg for a name that is not registered (a dead
+         \* process's name is gone too) and for anything that is not a pid
+         \* or a name. A dead pid is fine: the message is dropped.
+         LET q == Resolve(o.to)
+         IN  IF ~IsPid(o.to) /\ ~IsAtom(o.to)
+             THEN DoExit(p, TAtom("badarg"), mb, lst)
+             ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
+             THEN DoExit(p, TAtom("badarg"), mb, lst)
+             ELSE SendOrDrop(p, q, [k |-> "info", msg |-> o.msg],
+                             mb, Continue(o, ctx), lst)
     [] o.tag = "reply" ->   \* GenServer.reply(from, value), from = {pid, ref}
          IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsRef(Elem(o.from, 2))
          THEN SendOrDrop(p, Resolve(Elem(o.from, 1)),
@@ -261,10 +296,19 @@ GlaNoHalt == halt = <<>>
 NormalExit(r) == r \in {TAtom("normal"), TAtom("shutdown")}
 NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
 
-(* p is truly blocked on q: waiting, and its reply has not arrived yet.    *)
-(* Valid as a deadlock criterion only without deferred replies.            *)
-WaitsOn(p) == IF Alive(p) /\ frame[p].wait.w /\ ReplyIdx(p) = 0
-              THEN {frame[p].wait.to} ELSE {}
+(* p is blocked on q: p waits, its reply has not arrived, and q still owes *)
+(* it, i.e. the request is queued at q or q is inside the callback for it. *)
+(* If q returned {:noreply, _} the reply token is somewhere else and there *)
+(* is no edge. The runner switches this invariant off altogether when the  *)
+(* program uses GenServer.reply/2, because a token can also be handed to a *)
+(* third process while the callback is still running.                      *)
+Owes(q, ref) ==
+  \/ \E i \in 1..Len(mbox[q]) : mbox[q][i].k = "call" /\ mbox[q][i].ref = ref
+  \/ frame[q].ctx.k = "call" /\ frame[q].ctx.ref = ref
+WaitsOn(p) ==
+  IF /\ Alive(p) /\ frame[p].wait.w /\ ReplyIdx(p) = 0
+     /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
+  THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)
 WaitReach(S, n) == IF n = 0 THEN S
                    ELSE WaitReach(S \cup UNION {WaitsOn(q) : q \in S}, n - 1)
@@ -275,7 +319,7 @@ NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs
 SuccessTerminal ==
   /\ halt = <<>>
   /\ Terminal
-  /\ \A p \in Procs : Alive(p)
+  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
   /\ \A p \in Clients : frame[p].pc = "done"
 GlaNotSuccess == ~SuccessTerminal
 

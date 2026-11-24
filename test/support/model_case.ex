@@ -1,0 +1,45 @@
+defmodule GlaPlus.ModelCase do
+  @moduledoc "Helpers for tests that run scenarios through TLC."
+
+  alias GlaPlus.TLC.Value
+
+  @doc """
+  Copies a fixture with textual replacements applied and its modules renamed
+  from `Fix.` to `<prefix>.`, so the mutant can be compiled next to the
+  original. Returns the new path.
+  """
+  def mutate(path, prefix, replacements) do
+    source =
+      Enum.reduce(replacements, File.read!(path), fn {from, to}, src ->
+        unless String.contains?(src, from), do: raise("#{inspect(from)} not found in #{path}")
+        String.replace(src, from, to)
+      end)
+
+    out = Path.join([GlaPlus.TLC.work_dir(), "mutants", "#{prefix}.ex"])
+    File.mkdir_p!(Path.dirname(out))
+    File.write!(out, String.replace(source, "Fix.", "#{prefix}."))
+    out
+  end
+
+  @doc "Terminal observations as Elixir-syntax strings, sorted."
+  def terminals(result), do: result.terminals |> Enum.map(&Value.plain/1) |> Enum.sort()
+
+  @doc "Counter scenario for a server/client module pair and `n` clients."
+  def counter(name, file, server, client, n, extra \\ %{}) do
+    clients = for i <- 1..n, do: {:"c#{i}", {client, :increment, [{:pid, :srv}]}}
+
+    Map.merge(
+      %{
+        name: name,
+        files: [file],
+        servers: [srv: {server, 0}],
+        clients: clients,
+        bounds: %{max_mailbox: n, min_int: 0, max_int: n},
+        props: "scenarios/counter_props.tla",
+        invariants: ["NoLostIncrement"],
+        observe: true
+      },
+      extra
+    )
+  end
+end

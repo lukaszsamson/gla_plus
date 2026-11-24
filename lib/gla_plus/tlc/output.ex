@@ -10,7 +10,7 @@ defmodule GlaPlus.TLC.Output do
 
   @doc """
   `outcome` is one of `:no_error`, `{:invariant, name}`, `:deadlock`,
-  `{:assert, message}` or `{:error, message}`.
+  `{:property, name}`, `{:assert, message}` or `{:error, message}`.
   """
   def parse(raw) do
     %__MODULE__{
@@ -26,6 +26,10 @@ defmodule GlaPlus.TLC.Output do
     cond do
       m = Regex.run(~r/Error: Invariant (\S+) is violated/, raw) ->
         {:invariant, Enum.at(m, 1)}
+
+      m = Regex.run(~r/Error: (?:Action|Temporal) propert(?:y|ies) (.*?)\s*(?:is|was|were) violated/, raw) ->
+        # TLC names the formula's location, not the property.
+        {:property, Enum.at(m, 1)}
 
       raw =~ "Error: Deadlock reached" ->
         :deadlock
@@ -64,8 +68,8 @@ defmodule GlaPlus.TLC.Output do
 
   # Lines printed by GlaTerminalProbe: <<"GLA_TERMINAL", obs>>, maybe wrapped.
   defp terminals(raw) do
-    raw
-    |> String.split("<<\"GLA_TERMINAL\",")
+    ~r/<<\s*"GLA_TERMINAL",/
+    |> Regex.split(raw)
     |> tl()
     |> Enum.map(fn chunk ->
       case Value.parse("<<" <> balanced(chunk, 1, "")) do

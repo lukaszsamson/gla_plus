@@ -10,7 +10,8 @@ defmodule GlaPlus.Step0HandModelTest do
   alias GlaPlus.{RunDir, TLC}
   alias GlaPlus.TLC.Output
 
-  @constants [srv: "srv", a: "a", b: "b", MinInt: 0, MaxInt: 2, MaxMailbox: 2]
+  @constants [srv: "srv", a: "a", b: "b"] ++ RunDir.bound_constants()
+  @bounds %{min_int: 0, max_int: 2, max_mailbox: 2}
   @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe"]
 
   defp run(model, invariants) do
@@ -19,7 +20,7 @@ defmodule GlaPlus.Step0HandModelTest do
         "hand_" <> model,
         ["scenarios/counter_props.tla", "test/hand_models/#{model}/GlaCode.tla"],
         %{
-          "MC.tla" => RunDir.root("counter_props", true),
+          "MC.tla" => RunDir.root("counter_props", true, @bounds),
           "MC.cfg" => RunDir.cfg(@constants, invariants)
         }
       )
@@ -66,8 +67,8 @@ defmodule GlaPlus.Step0HandModelTest do
         "hand_overflow",
         ["scenarios/counter_props.tla", "test/hand_models/counter_buggy/GlaCode.tla"],
         %{
-          "MC.tla" => RunDir.root("counter_props", true),
-          "MC.cfg" => RunDir.cfg(Keyword.put(@constants, :MaxMailbox, 1), @generic)
+          "MC.tla" => RunDir.root("counter_props", true, %{@bounds | max_mailbox: 1}),
+          "MC.cfg" => RunDir.cfg(@constants, @generic)
         }
       )
 

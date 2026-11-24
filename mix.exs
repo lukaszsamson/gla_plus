@@ -7,6 +7,7 @@ defmodule GlaPlus.MixProject do
       version: "0.1.0",
       elixir: "~> 1.21-dev",
       start_permanent: Mix.env() == :prod,
+      elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       test_ignore_filters: [~r"^test/fixtures/", ~r"^test/support/"],
       deps: deps()
     ]

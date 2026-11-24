@@ -14,7 +14,17 @@ defmodule GlaPlus.Loader do
 
     case :persistent_term.get(key, nil) do
       nil ->
-        mods = Code.compile_file(path)
+        # `mix test` switches debug info off; extraction needs it.
+        previous = Code.get_compiler_option(:debug_info)
+        Code.put_compiler_option(:debug_info, true)
+
+        mods =
+          try do
+            Code.compile_file(path)
+          after
+            Code.put_compiler_option(:debug_info, previous)
+          end
+
         :persistent_term.put(key, mods)
         for {mod, bin} <- mods, do: :persistent_term.put({__MODULE__, :beam, mod}, bin)
         mods

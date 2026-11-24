@@ -91,6 +91,15 @@ defmodule GlaPlus.TLC.Value do
 
   def term(other), do: plain(other)
 
+  @doc "Converts an encoded term back to an Elixir term (pids and refs excepted)."
+  def to_elixir({:rec, %{"i" => n}}), do: n
+  def to_elixir({:rec, %{"a" => a}}), do: String.to_atom(a)
+  def to_elixir({:rec, %{"t" => es}}), do: es |> Enum.map(&to_elixir/1) |> List.to_tuple()
+  def to_elixir({:rec, %{"l" => es}}), do: Enum.map(es, &to_elixir/1)
+  def to_elixir({:rec, %{"b" => s}}), do: s
+  def to_elixir({:rec, %{"m" => {:fun, pairs}}}), do: Map.new(pairs, fn {k, v} -> {to_elixir(k), to_elixir(v)} end)
+  def to_elixir({:rec, %{"m" => []}}), do: %{}
+
   def pid({:mv, name}), do: name
   def pid(other), do: plain(other)
 

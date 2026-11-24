@@ -23,31 +23,47 @@ defmodule GlaPlus.RunDir do
 
   def priv, do: Path.join(File.cwd!(), "priv")
 
-  @doc "Root module: extends the property module (or the kernel) and adds the terminal probe."
-  def root(extends, observe?) do
+  @doc """
+  Root module: extends the property module (or the kernel), adds the
+  terminal probe, and defines the integer bounds (TLC config files cannot
+  hold negative numbers, so the config substitutes these definitions).
+  """
+  def root(extends, observe?, bounds) do
     probe =
       if observe?,
-        do: "GlaTerminalProbe == Terminal => PrintT(<<\"GLA_TERMINAL\", TerminalObs>>)\n",
-        else: "GlaTerminalProbe == TRUE\n"
+        do: "GlaTerminalProbe == Terminal => PrintT(<<\"GLA_TERMINAL\", TerminalObs>>)",
+        else: "GlaTerminalProbe == TRUE"
 
     """
     --------------------------------- MODULE MC ---------------------------------
     EXTENDS #{extends}
-    #{probe}=============================================================================
+    #{probe}
+    GlaMinInt == #{bounds.min_int}
+    GlaMaxInt == #{bounds.max_int}
+    GlaMaxMailbox == #{bounds.max_mailbox}
+    =============================================================================
     """
   end
 
+  @doc "Config lines for the bounds defined by `root/3`."
+  def bound_constants,
+    do: [MinInt: "<- GlaMinInt", MaxInt: "<- GlaMaxInt", MaxMailbox: "<- GlaMaxMailbox"]
+
   @doc "A TLC config. `constants` is a keyword list of name to text."
-  def cfg(constants, invariants) do
+  def cfg(constants, invariants, properties \\ []) do
     """
     CONSTANTS
-    #{Enum.map_join(constants, "\n", fn {k, v} -> "  #{k} = #{v}" end)}
+    #{Enum.map_join(constants, "\n", fn
+      {k, "<- " <> _ = v} -> "  #{k} #{v}"
+      {k, v} -> "  #{k} = #{v}"
+    end)}
     INIT Init
     NEXT Next
     VIEW view
     CHECK_DEADLOCK TRUE
     INVARIANTS
     #{Enum.map_join(invariants, "\n", &("  " <> &1))}
+    #{if properties == [], do: "", else: "PROPERTIES\n" <> Enum.map_join(properties, "\n", &("  " <> &1))}
     """
   end
 end

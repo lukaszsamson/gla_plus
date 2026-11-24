@@ -1,0 +1,243 @@
+defmodule GlaPlus.Check do
+  @moduledoc """
+  Runs a scenario end to end: compile, emit, model check, classify.
+
+  A result is one of
+
+    * `:counterexample` a schedule that violates a property
+    * `:pass`           exhaustive for this scenario and these bounds, and
+                        the successful terminal state is reachable
+    * `:unsupported`    reachable code that cannot be translated
+    * `:inconclusive`   a bound was exceeded, TLC timed out or failed, or
+                        the pass would have been vacuous
+  """
+
+  alias GlaPlus.{Emit, Loader, RunDir, Scenario, TLC}
+  alias GlaPlus.TLC.{Output, Value}
+
+  defstruct kind: nil,
+            property: nil,
+            reason: nil,
+            trace: [],
+            terminals: nil,
+            stats: %{},
+            diagnostics: [],
+            assumptions: [],
+            dir: nil
+
+  @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe"]
+
+  defp generic(%{allow_crash: true}), do: @generic -- ["NoCrash"]
+  defp generic(_), do: @generic
+
+  def run(scenario) do
+    scenario = Scenario.new(scenario)
+    compiled_mods = Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+    scenario = %{scenario | modules: Enum.uniq(scenario.modules ++ compiled_mods)}
+
+    {code, compiled} = Emit.code(scenario)
+    names = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.clients)
+
+    constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
+
+    extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
+
+    dir =
+      RunDir.prepare(scenario.name, List.wrap(scenario.props) ++ Path.wildcard("scenarios/*.tla"), %{
+        "GlaCode.tla" => code,
+        "MC.tla" => RunDir.root(extends, scenario.observe, scenario.bounds),
+        "MC.cfg" => RunDir.cfg(constants, generic(scenario) ++ scenario.invariants, scenario.properties),
+        "outcomes.cfg" => RunDir.cfg(constants, generic(scenario)),
+        "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
+      })
+
+    result = %__MODULE__{dir: dir, assumptions: assumptions(scenario, compiled)}
+    result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
+    result = if scenario.observe and result.kind == :counterexample, do: add_terminals(result, dir, scenario), else: result
+    write_manifest(dir, scenario, compiled, result)
+    result
+  end
+
+  defp tlc(dir, config, scenario) do
+    case TLC.run(dir, config: config, timeout: scenario.timeout) do
+      {:finished, raw} -> Output.parse(raw)
+      {:timeout, raw} -> %Output{outcome: :timeout, raw: raw}
+    end
+  end
+
+  defp classify(result, %Output{} = out, compiled, dir, scenario) do
+    result = %{result | stats: out.stats}
+
+    case out.outcome do
+      {:invariant, "GlaNoHalt"} ->
+        case List.last(out.trace).vars["halt"] do
+          ["unsupported", id] ->
+            diag = Enum.find(compiled.diagnostics, &(&1.id == id))
+
+            %{result | kind: :unsupported, reason: unsupported_text(diag), diagnostics: List.wrap(diag), trace: render(out.trace)}
+
+          ["overflow", what, who] ->
+            %{result | kind: :inconclusive, reason: "#{what} bound exceeded at #{Value.pid(who)}", trace: render(out.trace)}
+        end
+
+      {:invariant, name} ->
+        %{result | kind: :counterexample, property: name, trace: render(out.trace)}
+
+      {:property, where} ->
+        %{result | kind: :counterexample, property: Enum.join(scenario.properties, ", "), reason: "violated at #{where}", trace: render(out.trace)}
+
+      :deadlock ->
+        %{result | kind: :counterexample, property: "Deadlock", reason: "processes are stuck without being finished", trace: render(out.trace)}
+
+      {:assert, message} ->
+        %{result | kind: :unsupported, reason: message, trace: render(out.trace)}
+
+      :timeout ->
+        %{result | kind: :inconclusive, reason: "TLC did not finish within #{scenario.timeout} s"}
+
+      {:error, message} ->
+        %{result | kind: :inconclusive, reason: "TLC failed: " <> message}
+
+      :no_error ->
+        # A pass only counts if a successful run exists at all.
+        probe = tlc(dir, "probe.cfg", scenario)
+
+        if probe.outcome == {:invariant, "GlaNotSuccess"} do
+          %{result | kind: :pass, terminals: if(scenario.observe, do: out.terminals)}
+        else
+          %{result | kind: :inconclusive, reason: "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"}
+        end
+    end
+  end
+
+  defp add_terminals(result, dir, scenario) do
+    out = tlc(dir, "outcomes.cfg", scenario)
+    if out.outcome == :no_error, do: %{result | terminals: out.terminals}, else: result
+  end
+
+  defp unsupported_text(nil), do: "unsupported code reached"
+
+  defp unsupported_text(d),
+    do: "#{d.what} at #{d.loc}" <> if(d.stack == [], do: "", else: " (in #{Enum.join(d.stack, " <- ")})")
+
+  defp assumptions(scenario, compiled) do
+    [
+      "delivery: one mailbox per receiver, enqueue at send time (on-heap queues, one node); off_heap queues and distribution are not covered",
+      "no crash injection, no process kills from outside",
+      "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}; exceeding one is inconclusive",
+      "properties may observe committed server state, client results and completion only"
+    ] ++ compiled.assumptions
+  end
+
+  # ------------------------------------------------------------------
+  # Trace rendering: one line per action, from the `last` variable.
+
+  defp render(trace) do
+    trace
+    |> Enum.zip([nil | trace])
+    |> Enum.flat_map(fn
+      {%{n: n, vars: %{"last" => {:rec, %{"act" => act} = last}} = vars}, prev} when act != "init" ->
+        p = Value.pid(last["p"])
+
+        text =
+          [describe_in(act, last["in"]), describe_out(last["out"]), died(last, vars, prev)]
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.join(", ")
+
+        [%{n: n, proc: p, text: text, loc: last["loc"]}]
+
+      _ ->
+        []
+    end)
+  end
+
+  # A return value the kernel rejected (or a stop) ends the process; say so.
+  defp died(%{"out" => ["exit", _]}, _vars, _prev), do: ""
+
+  defp died(%{"p" => p}, vars, %{vars: prev}) do
+    with {:rec, %{"alive" => false, "reason" => reason}} <- Value.get(vars["status"], p),
+         {:rec, %{"alive" => true}} <- Value.get(prev["status"], p) do
+      "EXITS with #{Value.term(reason)}"
+    else
+      _ -> ""
+    end
+  end
+
+  defp died(_, _, _), do: ""
+
+  defp describe_in("recv", {:rec, %{"k" => "call"} = m}),
+    do: "handle_call(#{Value.term(m["req"])}) from #{Value.pid(m["from"])}"
+
+  defp describe_in("recv", {:rec, %{"k" => "cast"} = m}), do: "handle_cast(#{Value.term(m["req"])})"
+  defp describe_in("recv", {:rec, %{"k" => "info"} = m}), do: "handle_info(#{Value.term(m["msg"])})"
+  defp describe_in("recv", {:rec, %{"k" => "reply"} = m}), do: "handle_info(stray reply #{Value.term(m["val"])})"
+  defp describe_in("resume", {:rec, m}), do: "got reply #{Value.term(m["val"])}"
+  defp describe_in("down", _), do: "callee is dead"
+  defp describe_in(_, _), do: ""
+
+  defp describe_out(["ret", v]), do: "returns #{Value.term(v)}"
+  defp describe_out(["exit", r]), do: "EXITS with #{Value.term(r)}"
+  defp describe_out(["call", to, req]), do: "calls #{target(to)} with #{Value.term(req)}"
+  defp describe_out(["cast", to, req]), do: "casts #{Value.term(req)} to #{target(to)}"
+  defp describe_out(["send", to, msg]), do: "sends #{Value.term(msg)} to #{target(to)}"
+  defp describe_out(["reply", from, v]), do: "replies #{Value.term(v)} to #{Value.term(from)}"
+  defp describe_out(["unsupported", id]), do: "reaches unsupported code (##{id})"
+  defp describe_out(_), do: ""
+
+  defp target({:rec, %{"p" => p}}), do: Value.pid(p)
+  defp target(other), do: Value.term(other)
+
+  @doc "Human-readable report."
+  def format(%__MODULE__{} = r) do
+    head =
+      case r.kind do
+        :pass -> "PASS  (exhaustive for this scenario and these bounds)"
+        :counterexample -> "COUNTEREXAMPLE  #{r.property}" <> if(r.reason, do: ": #{r.reason}", else: "")
+        :unsupported -> "UNSUPPORTED  #{r.reason}"
+        :inconclusive -> "INCONCLUSIVE  #{r.reason}"
+      end
+
+    width = r.trace |> Enum.map(&String.length(&1.proc)) |> Enum.max(fn -> 0 end)
+
+    steps =
+      Enum.map(r.trace, fn s ->
+        "  #{String.pad_leading(to_string(s.n - 1), 3)} [#{String.pad_trailing(s.proc, width)}] #{s.text}" <>
+          if(s.loc in [nil, ""], do: "", else: "    (#{s.loc})")
+      end)
+
+    tail =
+      [
+        r.terminals && "terminal observations: " <> Enum.map_join(Enum.sort(r.terminals), ", ", &Value.plain/1),
+        r.stats[:distinct] && "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <> if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),
+        "model: #{Path.relative_to_cwd(r.dir)}"
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    Enum.join([head] ++ steps ++ tail, "\n")
+  end
+
+  defp write_manifest(dir, scenario, compiled, result) do
+    sha = fn path -> :crypto.hash(:sha256, File.read!(path)) |> Base.encode16(case: :lower) end
+
+    manifest = %{
+      scenario: scenario.name,
+      result: Atom.to_string(result.kind),
+      property: result.property || :null,
+      reason: result.reason || :null,
+      inputs: Map.new(scenario.files ++ List.wrap(scenario.props), &{&1, sha.(&1)}),
+      bounds: Map.new(scenario.bounds, fn {k, v} -> {Atom.to_string(k), v} end),
+      assumptions: result.assumptions,
+      unsupported_sites: Enum.map(compiled.diagnostics, &%{id: &1.id, what: &1.what, loc: &1.loc}),
+      stats: Map.new(result.stats, fn {k, v} -> {Atom.to_string(k), v} end),
+      toolchain: %{
+        elixir: System.version(),
+        otp: System.otp_release(),
+        java: TLC.java_version(TLC.java!()),
+        tla2tools_sha256: TLC.jar_sha256(),
+        tla2tools_pinned: TLC.jar_sha256() == TLC.pinned_sha256()
+      }
+    }
+
+    File.write!(Path.join(dir, "manifest.json"), :json.encode(manifest))
+  end
+end

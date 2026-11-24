@@ -58,7 +58,8 @@ defmodule GlaPlus.Scenario do
       # runtime's own identifiers (mostly one-letter parameters). "x_y"
       # would be a *typed* TLC model value, which cannot be compared with
       # values of other kinds.
-      unless text =~ ~r/^[a-z][a-zA-Z0-9]+$/ and text not in @reserved and not (text =~ ~r/^x\d+$/) do
+      unless text =~ ~r/^[a-z][a-zA-Z0-9]+$/ and text not in @reserved and
+               not (text =~ ~r/^x\d+$/) do
         raise ArgumentError,
               "process name #{inspect(name)} must be at least two characters, match [a-z][a-zA-Z0-9]+ and not be reserved"
       end

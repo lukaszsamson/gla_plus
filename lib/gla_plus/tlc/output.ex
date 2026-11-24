@@ -27,7 +27,11 @@ defmodule GlaPlus.TLC.Output do
       m = Regex.run(~r/Error: Invariant (\S+) is violated/, raw) ->
         {:invariant, Enum.at(m, 1)}
 
-      m = Regex.run(~r/Error: (?:Action|Temporal) propert(?:y|ies) (.*?)\s*(?:is|was|were) violated/, raw) ->
+      m =
+          Regex.run(
+            ~r/Error: (?:Action|Temporal) propert(?:y|ies) (.*?)\s*(?:is|was|were) violated/,
+            raw
+          ) ->
         # TLC names the formula's location, not the property.
         {:property, Enum.at(m, 1)}
 
@@ -84,7 +88,10 @@ defmodule GlaPlus.TLC.Output do
   defp balanced("<<" <> rest, depth, acc), do: balanced(rest, depth + 1, acc <> "<<")
   defp balanced(">>" <> _rest, 1, acc), do: acc <> ">>"
   defp balanced(">>" <> rest, depth, acc), do: balanced(rest, depth - 1, acc <> ">>")
-  defp balanced(<<c::utf8, rest::binary>>, depth, acc), do: balanced(rest, depth, acc <> <<c::utf8>>)
+
+  defp balanced(<<c::utf8, rest::binary>>, depth, acc),
+    do: balanced(rest, depth, acc <> <<c::utf8>>)
+
   defp balanced("", _depth, acc), do: acc <> ">>"
 
   defp stats(raw) do

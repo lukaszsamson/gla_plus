@@ -49,7 +49,12 @@ defmodule GlaPlus.Step1CounterTest do
   describe "mutations of the repaired counter" do
     test "a wrong reply with the right count is caught by the property" do
       file = mutate(@fixed, "MutReply", [{"{:reply, :ok, n + 1}", "{:reply, :error, n + 1}"}])
-      r = Check.run(counter("mut_reply", file, MutReply.CounterFixed, MutReply.CounterFixedClient, 2))
+
+      r =
+        Check.run(
+          counter("mut_reply", file, MutReply.CounterFixed, MutReply.CounterFixedClient, 2)
+        )
+
       assert r.kind == :counterexample and r.property == "NoLostIncrement"
       # the count alone would not have shown it
       assert terminals(r) == ["2"]
@@ -57,27 +62,50 @@ defmodule GlaPlus.Step1CounterTest do
 
     test "wrong arithmetic does not pass" do
       file = mutate(@fixed, "MutArith", [{"n + 1}", "n + 2}"}])
-      r = Check.run(counter("mut_arith", file, MutArith.CounterFixed, MutArith.CounterFixedClient, 2))
+
+      r =
+        Check.run(
+          counter("mut_arith", file, MutArith.CounterFixed, MutArith.CounterFixedClient, 2)
+        )
+
       # 0 + 2 + 2 leaves the declared integer range before both clients finish
       assert r.kind == :inconclusive
       assert r.reason =~ "integer bound exceeded"
 
-      wide = counter("mut_arith_wide", file, MutArith.CounterFixed, MutArith.CounterFixedClient, 2, %{bounds: %{max_mailbox: 2, min_int: 0, max_int: 4}})
+      wide =
+        counter("mut_arith_wide", file, MutArith.CounterFixed, MutArith.CounterFixedClient, 2, %{
+          bounds: %{max_mailbox: 2, min_int: 0, max_int: 4}
+        })
+
       r = Check.run(wide)
       assert r.kind == :counterexample and terminals(r) == ["4"]
     end
 
     test "a changed return shape is a crash, found without any user property" do
       file = mutate(@fixed, "MutShape", [{"{:reply, :ok, n + 1}", "{:replied, :ok, n + 1}"}])
-      scenario = counter("mut_shape", file, MutShape.CounterFixed, MutShape.CounterFixedClient, 2, %{invariants: []})
+
+      scenario =
+        counter("mut_shape", file, MutShape.CounterFixed, MutShape.CounterFixedClient, 2, %{
+          invariants: []
+        })
+
       r = Check.run(scenario)
       assert r.kind == :counterexample and r.property == "NoCrash"
       assert Check.format(r) =~ "EXITS with {:bad_return_value, {:replied, :ok, 1}}"
     end
 
     test "an unknown side effect is reported as unsupported, with its line" do
-      file = mutate(@fixed, "MutEffect", [{"def handle_call(:inc, _from, n), do: {:reply, :ok, n + 1}", "def handle_call(:inc, _from, n) do\n    IO.puts(\"x\")\n    {:reply, :ok, n + 1}\n  end"}])
-      r = Check.run(counter("mut_effect", file, MutEffect.CounterFixed, MutEffect.CounterFixedClient, 2))
+      file =
+        mutate(@fixed, "MutEffect", [
+          {"def handle_call(:inc, _from, n), do: {:reply, :ok, n + 1}",
+           "def handle_call(:inc, _from, n) do\n    IO.puts(\"x\")\n    {:reply, :ok, n + 1}\n  end"}
+        ])
+
+      r =
+        Check.run(
+          counter("mut_effect", file, MutEffect.CounterFixed, MutEffect.CounterFixedClient, 2)
+        )
+
       assert r.kind == :unsupported
       assert r.reason =~ "call to IO.puts/1"
       assert r.reason =~ "MutEffect.ex:7"
@@ -85,28 +113,54 @@ defmodule GlaPlus.Step1CounterTest do
     end
 
     test "a request with no clause crashes the server" do
-      file = mutate(@fixed, "MutClause", [{"GenServer.call(pid, :inc, :infinity)", "GenServer.call(pid, :increment, :infinity)"}])
-      r = Check.run(counter("mut_clause", file, MutClause.CounterFixed, MutClause.CounterFixedClient, 1))
+      file =
+        mutate(@fixed, "MutClause", [
+          {"GenServer.call(pid, :inc, :infinity)", "GenServer.call(pid, :increment, :infinity)"}
+        ])
+
+      r =
+        Check.run(
+          counter("mut_clause", file, MutClause.CounterFixed, MutClause.CounterFixedClient, 1)
+        )
+
       assert r.kind == :counterexample and r.property == "NoCrash"
       assert Check.format(r) =~ "handle_call(:increment) from c1, EXITS with :function_clause"
     end
   end
 
   test "an integer bound that is too small is inconclusive, never a pass" do
-    scenario = counter("small_int", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, 2, %{bounds: %{max_mailbox: 2, min_int: 0, max_int: 1}})
+    scenario =
+      counter("small_int", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, 2, %{
+        bounds: %{max_mailbox: 2, min_int: 0, max_int: 1}
+      })
+
     r = Check.run(scenario)
     assert r.kind == :inconclusive and r.reason =~ "integer bound exceeded at srv"
   end
 
   test "a mailbox bound that is too small is inconclusive, never a pass" do
-    scenario = counter("small_mbox", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, 2, %{bounds: %{max_mailbox: 1, min_int: 0, max_int: 2}})
+    scenario =
+      counter("small_mbox", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, 2, %{
+        bounds: %{max_mailbox: 1, min_int: 0, max_int: 2}
+      })
+
     r = Check.run(scenario)
     assert r.kind == :inconclusive and r.reason =~ "mailbox bound exceeded at srv"
   end
 
   describe "refinement of an independently written abstract counter (HLD 7g)" do
     defp refine(name, file, server, client, extra \\ %{}) do
-      counter(name, file, server, client, 2, Map.merge(%{props: "scenarios/counter_refines.tla", properties: ["RefinesAbstractCounter"]}, extra))
+      counter(
+        name,
+        file,
+        server,
+        client,
+        2,
+        Map.merge(
+          %{props: "scenarios/counter_refines.tla", properties: ["RefinesAbstractCounter"]},
+          extra
+        )
+      )
     end
 
     test "the repaired counter refines it" do
@@ -117,15 +171,32 @@ defmodule GlaPlus.Step1CounterTest do
     test "wrong arithmetic breaks refinement" do
       file = mutate(@fixed, "RefArith", [{"n + 1}", "n + 2}"}])
       wide = %{bounds: %{max_mailbox: 2, min_int: 0, max_int: 4}, invariants: []}
-      r = Check.run(refine("refine_arith", file, RefArith.CounterFixed, RefArith.CounterFixedClient, wide))
+
+      r =
+        Check.run(
+          refine("refine_arith", file, RefArith.CounterFixed, RefArith.CounterFixedClient, wide)
+        )
+
       assert r.kind == :counterexample and r.property =~ "RefinesAbstractCounter"
     end
 
     test "a wrong reply still refines the abstract counter; only the reply property sees it" do
       file = mutate(@fixed, "RefReply", [{"{:reply, :ok, n + 1}", "{:reply, :error, n + 1}"}])
-      r = Check.run(refine("refine_reply", file, RefReply.CounterFixed, RefReply.CounterFixedClient, %{invariants: []}))
+
+      r =
+        Check.run(
+          refine("refine_reply", file, RefReply.CounterFixed, RefReply.CounterFixedClient, %{
+            invariants: []
+          })
+        )
+
       assert r.kind == :pass
-      r = Check.run(refine("refine_reply2", file, RefReply.CounterFixed, RefReply.CounterFixedClient))
+
+      r =
+        Check.run(
+          refine("refine_reply2", file, RefReply.CounterFixed, RefReply.CounterFixedClient)
+        )
+
       assert r.kind == :counterexample and r.property == "NoLostIncrement"
     end
   end
@@ -133,8 +204,21 @@ defmodule GlaPlus.Step1CounterTest do
   test "scaling: 1 to 4 clients, expected terminal sets" do
     rows =
       for n <- 1..4 do
-        {t_bug, bug} = :timer.tc(fn -> Check.run(counter("scale_buggy_#{n}", @buggy, Fix.Counter, Fix.CounterClient, n, %{invariants: []})) end)
-        {t_fix, fix} = :timer.tc(fn -> Check.run(counter("scale_fixed_#{n}", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, n)) end)
+        {t_bug, bug} =
+          :timer.tc(fn ->
+            Check.run(
+              counter("scale_buggy_#{n}", @buggy, Fix.Counter, Fix.CounterClient, n, %{
+                invariants: []
+              })
+            )
+          end)
+
+        {t_fix, fix} =
+          :timer.tc(fn ->
+            Check.run(
+              counter("scale_fixed_#{n}", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, n)
+            )
+          end)
 
         # without the property the buggy model is explored completely
         assert bug.kind == :pass

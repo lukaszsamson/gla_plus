@@ -92,7 +92,8 @@ defmodule GlaPlus.Compiler do
          assumptions: Enum.sort(st.assumptions)
        }}
     after
-      for key <- [:gla_state, :gla_mods, :gla_loc, :gla_cores, :gla_entries], do: Process.delete(key)
+      for key <- [:gla_state, :gla_mods, :gla_loc, :gla_cores, :gla_entries],
+          do: Process.delete(key)
     end
   end
 
@@ -118,7 +119,9 @@ defmodule GlaPlus.Compiler do
     env_code =
       if params == [],
         do: "<<>>",
-        else: "[" <> Enum.map_join(Enum.zip(params, args), ", ", fn {p, a} -> "#{p} |-> #{a}" end) <> "]"
+        else:
+          "[" <>
+            Enum.map_join(Enum.zip(params, args), ", ", fn {p, a} -> "#{p} |-> #{a}" end) <> "]"
 
     {name, env_code}
   end
@@ -151,7 +154,9 @@ defmodule GlaPlus.Compiler do
     body =
       case fun_def(mod, fun, arity) do
         {:ok, def} ->
-          if default_callback?(def), do: throw({:gla_default, {name, params, default_body(fun, params)}})
+          if default_callback?(def),
+            do: throw({:gla_default, {name, params, default_body(fun, params)}})
+
           env = bind_params(:cerl.fun_vars(def), params)
           set_loc(def, mod)
           {body, _fv} = comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, arity}), tail_k())
@@ -162,11 +167,17 @@ defmodule GlaPlus.Compiler do
           body
       end
 
-    add_def("\\* #{inspect(mod)}.#{fun}/#{arity}\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}")
+    add_def(
+      "\\* #{inspect(mod)}.#{fun}/#{arity}\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+    )
+
     name
   catch
     {:gla_default, {name, params, body}} ->
-      add_def("\\* #{inspect(mod)}.#{fun}/#{arity}: default injected by `use GenServer`\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}")
+      add_def(
+        "\\* #{inspect(mod)}.#{fun}/#{arity}: default injected by `use GenServer`\n#{name}(#{Enum.join(["self" | params], ", ")}) ==\n#{indent(body)}"
+      )
+
       name
   end
 
@@ -265,16 +276,24 @@ defmodule GlaPlus.Compiler do
         _ -> nil
       end)
 
-    file = Enum.find_value(ann, fn
-      {:file, f} -> to_string(f)
-      _ -> nil
-    end)
+    file =
+      Enum.find_value(ann, fn
+        {:file, f} -> to_string(f)
+        _ -> nil
+      end)
 
     cond do
-      line && file -> Process.put(:gla_loc, "#{Path.relative_to_cwd(file)}:#{line}")
-      line -> Process.put(:gla_loc, String.replace(Process.get(:gla_loc), ~r/:\d+$/, "") <> ":#{line}")
-      mod && Process.get(:gla_loc) == "" -> Process.put(:gla_loc, Loader.source(mod))
-      true -> :ok
+      line && file ->
+        Process.put(:gla_loc, "#{Path.relative_to_cwd(file)}:#{line}")
+
+      line ->
+        Process.put(:gla_loc, String.replace(Process.get(:gla_loc), ~r/:\d+$/, "") <> ":#{line}")
+
+      mod && Process.get(:gla_loc) == "" ->
+        Process.put(:gla_loc, Loader.source(mod))
+
+      true ->
+        :ok
     end
   end
 
@@ -291,7 +310,9 @@ defmodule GlaPlus.Compiler do
 
   defp big(fun), do: {:big, fun}
 
-  defp fvs(list), do: Enum.reduce(list, MapSet.new(), fn {_, fv}, acc -> MapSet.union(acc, fv) end)
+  defp fvs(list),
+    do: Enum.reduce(list, MapSet.new(), fn {_, fv}, acc -> MapSet.union(acc, fv) end)
+
   defp no_fv, do: MapSet.new()
 
   defp on_err(%{mode: :guard}, _reason), do: {"FALSE", no_fv()}
@@ -325,7 +346,8 @@ defmodule GlaPlus.Compiler do
 
     {:small,
      fn {v, vfv} ->
-       {"#{name}(#{Enum.join(["self" | params] ++ [v], ", ")})", MapSet.union(MapSet.new(params), vfv)}
+       {"#{name}(#{Enum.join(["self" | params] ++ [v], ", ")})",
+        MapSet.union(MapSet.new(params), vfv)}
      end}
   end
 
@@ -370,7 +392,12 @@ defmodule GlaPlus.Compiler do
         end)
 
       :seq ->
-        comp(:cerl.seq_arg(node), env, ctx, big(fn _ -> comp(:cerl.seq_body(node), env, ctx, k) end))
+        comp(
+          :cerl.seq_arg(node),
+          env,
+          ctx,
+          big(fn _ -> comp(:cerl.seq_body(node), env, ctx, k) end)
+        )
 
       :case ->
         comp_case(node, env, ctx, k)
@@ -382,7 +409,9 @@ defmodule GlaPlus.Compiler do
         op = :cerl.apply_op(node)
 
         with :var <- :cerl.type(op), {f, a} <- :cerl.var_name(op) do
-          comp_list(:cerl.apply_args(node), env, ctx, fn vs -> inline(ctx.mod, f, a, vs, ctx, k) end)
+          comp_list(:cerl.apply_args(node), env, ctx, fn vs ->
+            inline(ctx.mod, f, a, vs, ctx, k)
+          end)
         else
           _ -> unsup("call of a function value", ctx)
         end
@@ -409,9 +438,14 @@ defmodule GlaPlus.Compiler do
     handler = :cerl.try_handler(node)
 
     if length(vars) == 1 and :cerl.is_literal(handler) and :cerl.concrete(handler) == false do
-      comp(:cerl.try_arg(node), env, ctx, big(fn v ->
-        bind_all(vars, [v], env, fn env2 -> comp(:cerl.try_body(node), env2, ctx, k) end)
-      end))
+      comp(
+        :cerl.try_arg(node),
+        env,
+        ctx,
+        big(fn v ->
+          bind_all(vars, [v], env, fn env2 -> comp(:cerl.try_body(node), env2, ctx, k) end)
+        end)
+      )
     else
       unsup("try expression", ctx)
     end
@@ -467,7 +501,9 @@ defmodule GlaPlus.Compiler do
   end
 
   defp bind_params(vars, names) do
-    vars |> Enum.zip(names) |> Map.new(fn {var, x} -> {:cerl.var_name(var), {x, MapSet.new([x])}} end)
+    vars
+    |> Enum.zip(names)
+    |> Map.new(fn {var, x} -> {:cerl.var_name(var), {x, MapSet.new([x])}} end)
   end
 
   # Makes every value a plain name, so patterns can refer to it repeatedly.
@@ -521,7 +557,12 @@ defmodule GlaPlus.Compiler do
         if :cerl.is_literal(guard) and :cerl.concrete(guard) == true do
           nil
         else
-          comp(guard, env2, %{ctx | mode: :guard}, {:small, fn {v, fv} -> {"(#{v} = True)", fv} end})
+          comp(
+            guard,
+            env2,
+            %{ctx | mode: :guard},
+            {:small, fn {v, fv} -> {"(#{v} = True)", fv} end}
+          )
         end
 
       {conds, binds, env2, guard_c}
@@ -537,7 +578,9 @@ defmodule GlaPlus.Compiler do
         lets =
           if binds == [],
             do: "",
-            else: "LET " <> Enum.map_join(binds, "\n     ", fn {x, c} -> "#{x} == #{c}" end) <> "\n IN  "
+            else:
+              "LET " <>
+                Enum.map_join(binds, "\n     ", fn {x, c} -> "#{x} == #{c}" end) <> "\n IN  "
 
         tests = conds ++ if(guard_c, do: ["(#{lets}#{elem(guard_c, 0)})"], else: [])
         gfv = if guard_c, do: elem(guard_c, 1), else: no_fv()
@@ -647,8 +690,15 @@ defmodule GlaPlus.Compiler do
         on_err(ctx, hd(vs))
 
       mod in [GenServer, :gen_server] and fun == :call and arity in [2, 3] ->
-        if arity == 3, do: assume("GenServer.call timeouts are not modelled; every call waits forever")
-        if arity == 2, do: assume("GenServer.call/2's default 5 s timeout is not modelled; the call waits forever")
+        if arity == 3,
+          do: assume("GenServer.call timeouts are not modelled; every call waits forever")
+
+        if arity == 2,
+          do:
+            assume(
+              "GenServer.call/2's default 5 s timeout is not modelled; the call waits forever"
+            )
+
         [to, req | _] = vs
         effect("OCall", [to, req], ctx, k, :result)
 
@@ -689,7 +739,9 @@ defmodule GlaPlus.Compiler do
     add_segment(name, env_vars, r, body, "continues after #{op} at #{here_text}")
 
     env_code =
-      if env_vars == [], do: "<<>>", else: "[" <> Enum.map_join(env_vars, ", ", &"#{&1} |-> #{&1}") <> "]"
+      if env_vars == [],
+        do: "<<>>",
+        else: "[" <> Enum.map_join(env_vars, ", ", &"#{&1} |-> #{&1}") <> "]"
 
     {"#{op}(#{codes(vs)}, #{str(name)}, #{env_code}, #{here})",
      MapSet.union(MapSet.new(env_vars), fvs(vs))}
@@ -753,7 +805,10 @@ defmodule GlaPlus.Compiler do
 
       :tuple ->
         first = hd(:cerl.tuple_es(arg))
-        if :cerl.is_literal(first) and is_atom(:cerl.concrete(first)), do: {:ok, :cerl.concrete(first)}, else: :error
+
+        if :cerl.is_literal(first) and is_atom(:cerl.concrete(first)),
+          do: {:ok, :cerl.concrete(first)},
+          else: :error
 
       _ ->
         :error
@@ -761,13 +816,19 @@ defmodule GlaPlus.Compiler do
   end
 
   defp comp_map(node, env, ctx, k) do
-    comp(:cerl.map_arg(node), env, ctx, big(fn m -> map_pairs(:cerl.map_es(node), m, env, ctx, k) end))
+    comp(
+      :cerl.map_arg(node),
+      env,
+      ctx,
+      big(fn m -> map_pairs(:cerl.map_es(node), m, env, ctx, k) end)
+    )
   end
 
   defp map_pairs([], m, _env, _ctx, {_, kf}), do: kf.(m)
 
   defp map_pairs([pair | rest], m, env, ctx, k) do
-    op = if :cerl.concrete(:cerl.map_pair_op(pair)) == :exact, do: "BifMapUpdate", else: "BifMapPut"
+    op =
+      if :cerl.concrete(:cerl.map_pair_op(pair)) == :exact, do: "BifMapUpdate", else: "BifMapPut"
 
     comp_list([:cerl.map_pair_key(pair), :cerl.map_pair_val(pair)], env, ctx, fn [key, val] ->
       bif(op, [key, val, m], ctx, big(fn m2 -> map_pairs(rest, m2, env, ctx, k) end))
@@ -798,7 +859,9 @@ defmodule GlaPlus.Compiler do
       else: :error
   end
 
-  defp lit(b) when is_binary(b), do: if(String.printable?(b), do: {:ok, "TBin(#{str(b)})"}, else: :error)
+  defp lit(b) when is_binary(b),
+    do: if(String.printable?(b), do: {:ok, "TBin(#{str(b)})"}, else: :error)
+
   defp lit(_), do: :error
 
   defp lit_all(items, wrap) do
@@ -813,7 +876,11 @@ defmodule GlaPlus.Compiler do
 
   @doc "A TLA+ string literal."
   def str(s) do
-    "\"" <> (s |> String.replace("\\", "\\\\") |> String.replace("\"", "\\\"") |> String.replace("\n", " ")) <> "\""
+    "\"" <>
+      (s
+       |> String.replace("\\", "\\\\")
+       |> String.replace("\"", "\\\"")
+       |> String.replace("\n", " ")) <> "\""
   end
 
   defp indent(text), do: text |> String.split("\n") |> Enum.map_join("\n", &("  " <> &1))

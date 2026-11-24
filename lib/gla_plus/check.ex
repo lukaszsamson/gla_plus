@@ -33,7 +33,10 @@ defmodule GlaPlus.Check do
 
   def run(scenario) do
     scenario = Scenario.new(scenario)
-    compiled_mods = Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+
+    compiled_mods =
+      Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+
     scenario = %{scenario | modules: Enum.uniq(scenario.modules ++ compiled_mods)}
 
     {code, compiled} = Emit.code(scenario)
@@ -44,17 +47,27 @@ defmodule GlaPlus.Check do
     extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
 
     dir =
-      RunDir.prepare(scenario.name, List.wrap(scenario.props) ++ Path.wildcard("scenarios/*.tla"), %{
-        "GlaCode.tla" => code,
-        "MC.tla" => RunDir.root(extends, scenario.observe, scenario.bounds),
-        "MC.cfg" => RunDir.cfg(constants, generic(scenario) ++ scenario.invariants, scenario.properties),
-        "outcomes.cfg" => RunDir.cfg(constants, generic(scenario)),
-        "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
-      })
+      RunDir.prepare(
+        scenario.name,
+        List.wrap(scenario.props) ++ Path.wildcard("scenarios/*.tla"),
+        %{
+          "GlaCode.tla" => code,
+          "MC.tla" => RunDir.root(extends, scenario.observe, scenario.bounds),
+          "MC.cfg" =>
+            RunDir.cfg(constants, generic(scenario) ++ scenario.invariants, scenario.properties),
+          "outcomes.cfg" => RunDir.cfg(constants, generic(scenario)),
+          "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
+        }
+      )
 
     result = %__MODULE__{dir: dir, assumptions: assumptions(scenario, compiled)}
     result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
-    result = if scenario.observe and result.kind == :counterexample, do: add_terminals(result, dir, scenario), else: result
+
+    result =
+      if scenario.observe and result.kind == :counterexample,
+        do: add_terminals(result, dir, scenario),
+        else: result
+
     write_manifest(dir, scenario, compiled, result)
     result
   end
@@ -75,20 +88,43 @@ defmodule GlaPlus.Check do
           ["unsupported", id] ->
             diag = Enum.find(compiled.diagnostics, &(&1.id == id))
 
-            %{result | kind: :unsupported, reason: unsupported_text(diag), diagnostics: List.wrap(diag), trace: render(out.trace)}
+            %{
+              result
+              | kind: :unsupported,
+                reason: unsupported_text(diag),
+                diagnostics: List.wrap(diag),
+                trace: render(out.trace)
+            }
 
           ["overflow", what, who] ->
-            %{result | kind: :inconclusive, reason: "#{what} bound exceeded at #{Value.pid(who)}", trace: render(out.trace)}
+            %{
+              result
+              | kind: :inconclusive,
+                reason: "#{what} bound exceeded at #{Value.pid(who)}",
+                trace: render(out.trace)
+            }
         end
 
       {:invariant, name} ->
         %{result | kind: :counterexample, property: name, trace: render(out.trace)}
 
       {:property, where} ->
-        %{result | kind: :counterexample, property: Enum.join(scenario.properties, ", "), reason: "violated at #{where}", trace: render(out.trace)}
+        %{
+          result
+          | kind: :counterexample,
+            property: Enum.join(scenario.properties, ", "),
+            reason: "violated at #{where}",
+            trace: render(out.trace)
+        }
 
       :deadlock ->
-        %{result | kind: :counterexample, property: "Deadlock", reason: "processes are stuck without being finished", trace: render(out.trace)}
+        %{
+          result
+          | kind: :counterexample,
+            property: "Deadlock",
+            reason: "processes are stuck without being finished",
+            trace: render(out.trace)
+        }
 
       {:assert, message} ->
         %{result | kind: :unsupported, reason: message, trace: render(out.trace)}
@@ -106,7 +142,12 @@ defmodule GlaPlus.Check do
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
           %{result | kind: :pass, terminals: if(scenario.observe, do: out.terminals)}
         else
-          %{result | kind: :inconclusive, reason: "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"}
+          %{
+            result
+            | kind: :inconclusive,
+              reason:
+                "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"
+          }
         end
     end
   end
@@ -119,7 +160,9 @@ defmodule GlaPlus.Check do
   defp unsupported_text(nil), do: "unsupported code reached"
 
   defp unsupported_text(d),
-    do: "#{d.what} at #{d.loc}" <> if(d.stack == [], do: "", else: " (in #{Enum.join(d.stack, " <- ")})")
+    do:
+      "#{d.what} at #{d.loc}" <>
+        if(d.stack == [], do: "", else: " (in #{Enum.join(d.stack, " <- ")})")
 
   defp assumptions(scenario, compiled) do
     [
@@ -137,7 +180,8 @@ defmodule GlaPlus.Check do
     trace
     |> Enum.zip([nil | trace])
     |> Enum.flat_map(fn
-      {%{n: n, vars: %{"last" => {:rec, %{"act" => act} = last}} = vars}, prev} when act != "init" ->
+      {%{n: n, vars: %{"last" => {:rec, %{"act" => act} = last}} = vars}, prev}
+      when act != "init" ->
         p = Value.pid(last["p"])
 
         text =
@@ -169,9 +213,15 @@ defmodule GlaPlus.Check do
   defp describe_in("recv", {:rec, %{"k" => "call"} = m}),
     do: "handle_call(#{Value.term(m["req"])}) from #{Value.pid(m["from"])}"
 
-  defp describe_in("recv", {:rec, %{"k" => "cast"} = m}), do: "handle_cast(#{Value.term(m["req"])})"
-  defp describe_in("recv", {:rec, %{"k" => "info"} = m}), do: "handle_info(#{Value.term(m["msg"])})"
-  defp describe_in("recv", {:rec, %{"k" => "reply"} = m}), do: "handle_info(stray reply #{Value.term(m["val"])})"
+  defp describe_in("recv", {:rec, %{"k" => "cast"} = m}),
+    do: "handle_cast(#{Value.term(m["req"])})"
+
+  defp describe_in("recv", {:rec, %{"k" => "info"} = m}),
+    do: "handle_info(#{Value.term(m["msg"])})"
+
+  defp describe_in("recv", {:rec, %{"k" => "reply"} = m}),
+    do: "handle_info(stray reply #{Value.term(m["val"])})"
+
   defp describe_in("resume", {:rec, m}), do: "got reply #{Value.term(m["val"])}"
   defp describe_in("down", _), do: "callee is dead"
   defp describe_in(_, _), do: ""
@@ -192,10 +242,17 @@ defmodule GlaPlus.Check do
   def format(%__MODULE__{} = r) do
     head =
       case r.kind do
-        :pass -> "PASS  (exhaustive for this scenario and these bounds)"
-        :counterexample -> "COUNTEREXAMPLE  #{r.property}" <> if(r.reason, do: ": #{r.reason}", else: "")
-        :unsupported -> "UNSUPPORTED  #{r.reason}"
-        :inconclusive -> "INCONCLUSIVE  #{r.reason}"
+        :pass ->
+          "PASS  (exhaustive for this scenario and these bounds)"
+
+        :counterexample ->
+          "COUNTEREXAMPLE  #{r.property}" <> if(r.reason, do: ": #{r.reason}", else: "")
+
+        :unsupported ->
+          "UNSUPPORTED  #{r.reason}"
+
+        :inconclusive ->
+          "INCONCLUSIVE  #{r.reason}"
       end
 
     width = r.trace |> Enum.map(&String.length(&1.proc)) |> Enum.max(fn -> 0 end)
@@ -208,8 +265,11 @@ defmodule GlaPlus.Check do
 
     tail =
       [
-        r.terminals && "terminal observations: " <> Enum.map_join(Enum.sort(r.terminals), ", ", &Value.plain/1),
-        r.stats[:distinct] && "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <> if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),
+        r.terminals &&
+          "terminal observations: " <> Enum.map_join(Enum.sort(r.terminals), ", ", &Value.plain/1),
+        r.stats[:distinct] &&
+          "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <>
+            if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),
         "model: #{Path.relative_to_cwd(r.dir)}"
       ]
       |> Enum.reject(&is_nil/1)
@@ -228,7 +288,8 @@ defmodule GlaPlus.Check do
       inputs: Map.new(scenario.files ++ List.wrap(scenario.props), &{&1, sha.(&1)}),
       bounds: Map.new(scenario.bounds, fn {k, v} -> {Atom.to_string(k), v} end),
       assumptions: result.assumptions,
-      unsupported_sites: Enum.map(compiled.diagnostics, &%{id: &1.id, what: &1.what, loc: &1.loc}),
+      unsupported_sites:
+        Enum.map(compiled.diagnostics, &%{id: &1.id, what: &1.what, loc: &1.loc}),
       stats: Map.new(result.stats, fn {k, v} -> {Atom.to_string(k), v} end),
       toolchain: %{
         elixir: System.version(),

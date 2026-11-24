@@ -31,7 +31,12 @@ defmodule GlaPlus.Step0HandModelTest do
 
   test "term encoding survives TLC's own comparisons" do
     dir = RunDir.prepare("term_test", [], %{})
-    root = "test/tla/GlaTermTest.tla" |> File.read!() |> String.replace("MODULE GlaTermTest", "MODULE MC")
+
+    root =
+      "test/tla/GlaTermTest.tla"
+      |> File.read!()
+      |> String.replace("MODULE GlaTermTest", "MODULE MC")
+
     File.write!(Path.join(dir, "MC.tla"), root)
     File.cp!("test/tla/GlaTermTest.cfg", Path.join(dir, "MC.cfg"))
     {:finished, out} = TLC.run(dir)

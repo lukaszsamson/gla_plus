@@ -79,5 +79,10 @@ defmodule GlaPlus.Step1DifferentialTest do
   defp terminals_of(%{terminals: t}) when is_list(t), do: t
 
   defp terminals_of(r),
-    do: r.dir |> Path.join("MC.out") |> File.read!() |> GlaPlus.TLC.Output.parse() |> Map.fetch!(:terminals)
+    do:
+      r.dir
+      |> Path.join("MC.out")
+      |> File.read!()
+      |> GlaPlus.TLC.Output.parse()
+      |> Map.fetch!(:terminals)
 end

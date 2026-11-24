@@ -9,7 +9,8 @@ defmodule GlaPlus.Step2PingPongTest do
   @moduletag :tlc
   @moduletag timeout: 600_000
 
-  defp buggy(extra \\ %{}), do: Map.merge(Map.from_struct(Scenario.load("scenarios/ping_pong.exs")), extra)
+  defp buggy(extra \\ %{}),
+    do: Map.merge(Map.from_struct(Scenario.load("scenarios/ping_pong.exs")), extra)
 
   test "buggy: wait-for cycle, found without a user property" do
     r = Check.run(buggy(%{invariants: [], props: nil, observe: false}))
@@ -37,7 +38,11 @@ defmodule GlaPlus.Step2PingPongTest do
         # the bystander is not a ping client, so the :pong property does not apply
         invariants: [],
         files: ["test/fixtures/ping_pong.ex", "test/fixtures/counter_fixed.ex"],
-        servers: [pa: {Fix.Ping, {:pid, :pb}}, pb: {Fix.Ping, {:pid, :pa}}, tally: {Fix.CounterFixed, 0}],
+        servers: [
+          pa: {Fix.Ping, {:pid, :pb}},
+          pb: {Fix.Ping, {:pid, :pa}},
+          tally: {Fix.CounterFixed, 0}
+        ],
         clients: [
           c1: {Fix.PingClient, :start, [{:pid, :pa}]},
           c2: {Fix.PingClient, :start, [{:pid, :pb}]},
@@ -52,7 +57,11 @@ defmodule GlaPlus.Step2PingPongTest do
   end
 
   test "buggy: started one at a time there is no deadlock" do
-    r = Check.run(buggy(%{name: "ping_pong_single", clients: [c1: {Fix.PingClient, :start, [{:pid, :pa}]}]}))
+    r =
+      Check.run(
+        buggy(%{name: "ping_pong_single", clients: [c1: {Fix.PingClient, :start, [{:pid, :pa}]}]})
+      )
+
     assert r.kind == :pass
     assert GlaPlus.ModelCase.terminals(r) == ["(c1 :> :pong)"]
   end

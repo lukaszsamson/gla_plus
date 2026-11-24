@@ -92,6 +92,8 @@ defmodule GlaPlus.Emit do
   defp term(t) when is_tuple(t) and tuple_size(t) > 0 and elem(t, 0) != :pid,
     do: "TTup(<<" <> (t |> Tuple.to_list() |> Enum.map_join(", ", &term/1)) <> ">>)"
 
-  defp term(l) when is_list(l) and l != [], do: "TList(<<" <> Enum.map_join(l, ", ", &term/1) <> ">>)"
+  defp term(l) when is_list(l) and l != [],
+    do: "TList(<<" <> Enum.map_join(l, ", ", &term/1) <> ">>)"
+
   defp term(t), do: Compiler.literal!(t)
 end

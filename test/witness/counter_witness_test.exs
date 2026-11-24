@@ -10,7 +10,8 @@ defmodule GlaPlus.CounterWitnessTest do
   use ExUnit.Case, async: false
 
   # The fixtures are compiled at run time, not by Mix.
-  @compile {:no_warn_undefined, [Fix.Counter, Fix.CounterClient, Fix.CounterFixed, Fix.CounterFixedClient]}
+  @compile {:no_warn_undefined,
+            [Fix.Counter, Fix.CounterClient, Fix.CounterFixed, Fix.CounterFixedClient]}
 
   setup_all do
     GlaPlus.Loader.compile_file("test/fixtures/counter.ex")

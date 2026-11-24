@@ -30,9 +30,15 @@ defmodule GlaPlus.PingPongWitnessTest do
 
   defp wait_until(fun, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
     cond do
-      fun.() -> true
-      System.monotonic_time(:millisecond) > deadline -> false
-      true -> (Process.sleep(1); wait_until(fun, deadline))
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) > deadline ->
+        false
+
+      true ->
+        Process.sleep(1)
+        wait_until(fun, deadline)
     end
   end
 
@@ -52,7 +58,8 @@ defmodule GlaPlus.PingPongWitnessTest do
     # Polling only observes the stuck state; the schedule was forced by the gate.
     assert wait_until(fn ->
              Enum.all?([a, b], fn s ->
-               blocked_in_call?(s) and Process.info(s, :message_queue_len) == {:message_queue_len, 1}
+               blocked_in_call?(s) and
+                 Process.info(s, :message_queue_len) == {:message_queue_len, 1}
              end)
            end)
 

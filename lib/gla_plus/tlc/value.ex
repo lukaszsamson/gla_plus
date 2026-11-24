@@ -28,7 +28,9 @@ defmodule GlaPlus.TLC.Value do
   defp value(["(" | rest]), do: mappings(rest, [])
   defp value(["TRUE" | rest]), do: {true, rest}
   defp value(["FALSE" | rest]), do: {false, rest}
-  defp value([<<?", _::binary>> = s | rest]), do: {s |> String.slice(1..-2//1) |> unescape(), rest}
+
+  defp value([<<?", _::binary>> = s | rest]),
+    do: {s |> String.slice(1..-2//1) |> unescape(), rest}
 
   defp value([tok | rest]) do
     case Integer.parse(tok) do
@@ -97,7 +99,10 @@ defmodule GlaPlus.TLC.Value do
   def to_elixir({:rec, %{"t" => es}}), do: es |> Enum.map(&to_elixir/1) |> List.to_tuple()
   def to_elixir({:rec, %{"l" => es}}), do: Enum.map(es, &to_elixir/1)
   def to_elixir({:rec, %{"b" => s}}), do: s
-  def to_elixir({:rec, %{"m" => {:fun, pairs}}}), do: Map.new(pairs, fn {k, v} -> {to_elixir(k), to_elixir(v)} end)
+
+  def to_elixir({:rec, %{"m" => {:fun, pairs}}}),
+    do: Map.new(pairs, fn {k, v} -> {to_elixir(k), to_elixir(v)} end)
+
   def to_elixir({:rec, %{"m" => []}}), do: %{}
 
   def pid({:mv, name}), do: name
@@ -107,13 +112,18 @@ defmodule GlaPlus.TLC.Value do
   def plain({:mv, name}), do: name
   def plain(list) when is_list(list), do: "<<" <> Enum.map_join(list, ", ", &plain/1) <> ">>"
   def plain({:set, items}), do: "{" <> Enum.map_join(items, ", ", &plain/1) <> "}"
-  def plain({:rec, map} = rec) when map_size(map) == 1 and is_map_key(map, "i") or is_map_key(map, "a") or is_map_key(map, "t") or is_map_key(map, "l") or is_map_key(map, "m") or is_map_key(map, "p") or is_map_key(map, "r") or is_map_key(map, "b"),
-    do: if(map_size(map) == 1, do: term(rec), else: plain_rec(map))
 
-  def plain({:rec, map}), do: plain_rec(map)
+  def plain({:rec, map} = rec) do
+    if map_size(map) == 1 and hd(Map.keys(map)) in ~w(i a t l m p r b) do
+      term(rec)
+    else
+      "[" <> Enum.map_join(map, ", ", fn {k, v} -> "#{k} |-> #{plain(v)}" end) <> "]"
+    end
+  end
 
-  defp plain_rec(map), do: "[" <> Enum.map_join(map, ", ", fn {k, v} -> "#{k} |-> #{plain(v)}" end) <> "]"
-  def plain({:fun, pairs}), do: "(" <> Enum.map_join(pairs, " @@ ", fn {k, v} -> "#{plain(k)} :> #{plain(v)}" end) <> ")"
+  def plain({:fun, pairs}),
+    do: "(" <> Enum.map_join(pairs, " @@ ", fn {k, v} -> "#{plain(k)} :> #{plain(v)}" end) <> ")"
+
   def plain(s) when is_binary(s), do: inspect(s)
   def plain(other), do: to_string(other)
 end

@@ -13,6 +13,12 @@ Surveyed, at the commits cloned on 2026-11-24:
 | dashbitco/nimble_pool | a252569 | 1 GenServer |
 | Elixir standard library (1.21.0-dev) | | 7 GenServer |
 
+> **Since this was written:** pure library code, closures, recursion and
+> private ETS tables compile, and the survey no longer flags closures or
+> recursion. The tables below are the original run and so undercount what
+> translates today. Effects inside closures are still unsupported and are
+> not detected by the survey (see `docs/STEP9.md`).
+
 ## Method and its limits
 
 For each callback (`init`, `handle_call`, `handle_cast`, `handle_info`,

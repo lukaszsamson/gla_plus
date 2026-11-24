@@ -56,44 +56,175 @@ defmodule GlaPlus.Upstream do
     ebin
   end
 
-  # First fix direction from the T1 issue draft: in State.merge/3, when a
-  # join would replace an entry with the same {topic, pid, key} from the
-  # same replica, keep the one with the higher clock.
-  @fix """
-      true = :ets.insert(local.values, newer_only(local.values, joins))
-  """
-  @helper """
+  defp patch_state(name, replacements) do
+    # the copy is rebuilt whenever the patch text changes
+    version = replacements |> :erlang.phash2() |> Integer.to_string(36)
 
-    defp newer_only(values, joins) do
-      Enum.reject(joins, fn {value_key, _meta, {replica, clock}} ->
-        case :ets.lookup(values, value_key) do
-          [{_key, _meta, {^replica, existing}}] -> existing > clock
-          _other -> false
-        end
-      end)
-    end
-
-    defp replica_users(
-  """
-
-  @doc "phoenix_pubsub with that change applied to a copy of state.ex."
-  def keep_higher_clock_ebin do
-    patched_ebin(:phoenix_pubsub, "keep-higher-clock", fn dir ->
+    patched_ebin(:phoenix_pubsub, name <> "-" <> version, fn dir ->
       path = Path.join(dir, "lib/phoenix/tracker/state.ex")
-      source = File.read!(path)
-      insert = "    true = :ets.insert(local.values, joins)\n"
-      anchor = "\n  defp replica_users("
-
-      unless String.contains?(source, insert) and String.contains?(source, anchor),
-        do: raise("state.ex does not look as expected; the patch was written for 8ebb24e")
 
       patched =
-        source
-        |> String.replace(insert, @fix, global: false)
-        |> String.replace(anchor, String.trim_trailing(@helper), global: false)
+        Enum.reduce(replacements, File.read!(path), fn {from, to}, source ->
+          unless String.contains?(source, from),
+            do: raise("state.ex does not look as expected; the patch was written for 8ebb24e")
+
+          String.replace(source, from, to, global: false)
+        end)
 
       File.write!(path, patched)
     end)
+  end
+
+  @doc """
+  First fix direction from the T1 issue draft: when a join would replace an
+  entry with the same {topic, pid, key} from the same replica, keep the one
+  with the higher clock. The stale join is dropped in `accumulate_joins/2`,
+  so it reaches neither the tables nor the diff handed to the application.
+  """
+  def keep_higher_clock_ebin do
+    patch_state("keep-higher-clock", [
+      {"      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) do\n        {pids, adds}",
+       "      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) or\n" <>
+         "           superseded?(local, topic, pid, key, tag) do\n        {pids, adds}"},
+      {"\n  defp replica_users(",
+       """
+
+         defp superseded?(%State{values: values}, topic, pid, key, {replica, clock}) do
+           case :ets.lookup(values, {topic, pid, key}) do
+             [{_key, _meta, {^replica, existing}}] -> existing > clock
+             _other -> false
+           end
+         end
+
+         defp replica_users(\
+       """}
+    ])
+  end
+
+  @doc """
+  An earlier, WRONG attempt at the same direction, kept to show that the
+  properties catch it: it filters only what is written to the value table,
+  so the stale join still goes to the application and into the pid index.
+  """
+  def filter_insert_only_ebin do
+    patch_state("filter-insert-only", [
+      {"    true = :ets.insert(local.values, joins)\n",
+       "    true = :ets.insert(local.values, newer_only(local.values, joins))\n"},
+      {"\n  defp replica_users(",
+       """
+
+         defp newer_only(values, joins) do
+           Enum.reject(joins, fn {value_key, _meta, {replica, clock}} ->
+             case :ets.lookup(values, value_key) do
+               [{_key, _meta, {^replica, existing}}] -> existing > clock
+               _other -> false
+             end
+           end)
+         end
+
+         defp replica_users(\
+       """}
+    ])
+  end
+
+  @doc """
+  Second direction from the draft: when a join overwrites an entry that has
+  another tag, forget the overwritten tag (remove it from `clouds`) so it
+  can be learned again.
+  """
+  def relearn_overwritten_ebin do
+    patch_state("relearn-overwritten", [
+      {"    {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)\n",
+       """
+           {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)
+
+           clouds =
+             Enum.reduce(joins, clouds, fn {value_key, _meta, tag}, acc ->
+               case :ets.lookup(local.values, value_key) do
+                 [{_key, _meta, old}] when old != tag -> delete_tag(acc, old)
+                 _other -> acc
+               end
+             end)
+       """}
+    ])
+  end
+
+  @doc """
+  The second direction carried through: an overwritten entry is treated as
+  a leave of the old tag (reported, taken out of the pid index, forgotten
+  in `clouds`) together with the join of the new one.
+  """
+  def replace_as_leave_ebin do
+    patch_state("replace-as-leave", [
+      {"    {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)\n",
+       """
+           {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)
+
+           overwritten =
+             Enum.reduce(joins, [], fn {value_key, _meta, tag}, acc ->
+               case :ets.lookup(local.values, value_key) do
+                 [{_key, _meta, old} = el] when old != tag ->
+                   if Enum.member?(leaves, el), do: acc, else: [el | acc]
+
+                 _other ->
+                   acc
+               end
+             end)
+
+           clouds = Enum.reduce(overwritten, clouds, fn {_, _, old}, acc -> delete_tag(acc, old) end)
+           leaves = overwritten ++ leaves
+
+           removed_pids =
+             Enum.map(overwritten, fn {{topic, pid, key}, _, _} -> {pid, topic, key} end) ++
+               removed_pids
+       """}
+    ])
+  end
+
+  @doc """
+  Both together: a join older than what is held is dropped, and a join
+  newer than what is held is reported as a leave of the old entry plus the
+  join (the pid index then keeps one row).
+  """
+  def keep_higher_and_report_ebin do
+    patch_state("keep-higher-and-report", [
+      {"      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) do\n        {pids, adds}",
+       "      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) or\n" <>
+         "           superseded?(local, topic, pid, key, tag) do\n        {pids, adds}"},
+      {"    {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)\n",
+       """
+           {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)
+
+           overwritten =
+             Enum.reduce(joins, [], fn {value_key, _meta, tag}, acc ->
+               case :ets.lookup(local.values, value_key) do
+                 [{_key, _meta, old} = el] when old != tag ->
+                   if Enum.member?(leaves, el), do: acc, else: [el | acc]
+
+                 _other ->
+                   acc
+               end
+             end)
+
+           leaves = overwritten ++ leaves
+
+           removed_pids =
+             Enum.map(overwritten, fn {{topic, pid, key}, _, _} -> {pid, topic, key} end) ++
+               removed_pids
+       """},
+      {"\n  defp replica_users(",
+       """
+
+         defp superseded?(%State{values: values}, topic, pid, key, {replica, clock}) do
+           case :ets.lookup(values, {topic, pid, key}) do
+             [{_key, _meta, {^replica, existing}}] -> existing > clock
+             _other -> false
+           end
+         end
+
+         defp replica_users(\
+       """}
+    ])
   end
 
   defp run!(cmd, args, dir, env \\ []) do

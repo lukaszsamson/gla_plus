@@ -114,12 +114,7 @@ defmodule GlaPlus.Survey do
             :cerl.fun_body(def)
           )
 
-        recursion =
-          if mfa in calls or reaches?(calls, mfa, defs, {app, app}, MapSet.new()),
-            do: [{:language, "recursion", where, where}],
-            else: []
-
-        price_reach(calls ++ rest, MapSet.put(seen, mfa), recursion ++ sites ++ found, defs, app)
+        price_reach(calls ++ rest, MapSet.put(seen, mfa), sites ++ found, defs, app)
 
       String.contains?(Atom.to_string(name), "$^") ->
         price_reach(rest, MapSet.put(seen, mfa), found, defs, app)
@@ -219,37 +214,8 @@ defmodule GlaPlus.Survey do
         def ->
           {found, calls} = scan(:cerl.fun_body(def), mod, scope)
 
-          recursion =
-            if mfa in calls or reaches?(calls, mfa, defs, scope, MapSet.new()),
-              do: [{:language, "recursion"}],
-              else: []
-
-          reach(calls ++ rest, MapSet.put(seen, mfa), recursion ++ found ++ issues, defs, scope)
+          reach(calls ++ rest, MapSet.put(seen, mfa), found ++ issues, defs, scope)
       end
-    end
-  end
-
-  # Is `target` reachable from `from` through in-scope calls?
-  defp reaches?([], _target, _defs, _scope, _seen), do: false
-
-  defp reaches?([mfa | rest], target, defs, scope, seen) do
-    cond do
-      mfa == target ->
-        true
-
-      MapSet.member?(seen, mfa) ->
-        reaches?(rest, target, defs, scope, seen)
-
-      true ->
-        {mod, name, arity} = mfa
-
-        calls =
-          case defs[mod][:funs][{name, arity}] do
-            nil -> []
-            def -> def |> :cerl.fun_body() |> scan(mod, scope) |> elem(1)
-          end
-
-        reaches?(calls ++ rest, target, defs, scope, MapSet.put(seen, mfa))
     end
   end
 
@@ -270,8 +236,10 @@ defmodule GlaPlus.Survey do
 
   defp classify(node, mod, scope) do
     case :cerl.type(node) do
+      # closures and calls to them are compiled (effects inside them are not:
+      # those show up as the calls they make)
       :fun ->
-        {:issue, {:language, "closures (fn, &, and calling them)"}}
+        :ok
 
       :letrec ->
         if receive_loop?(node),
@@ -319,7 +287,7 @@ defmodule GlaPlus.Survey do
         with :var <- :cerl.type(op), {f, a} <- :cerl.var_name(op) do
           {:call, {mod, f, a}}
         else
-          _ -> {:issue, {:language, "closures (fn, &, and calling them)"}}
+          _ -> :ok
         end
 
       :call ->

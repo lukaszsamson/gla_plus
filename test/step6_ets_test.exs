@@ -20,7 +20,8 @@ defmodule GlaPlus.Step6EtsTest do
     select: [[[]], [[{:r1, 1}]], [[{:r1, 1}, {:r3, 1}]], [[{:zz, 9}]]],
     select_delete_and_batches: [[]],
     loops_touch_the_table: [[]],
-    errors: [[:not_a_tuple], [:no_table], [:deleted]]
+    errors: [[:not_a_tuple], [:no_table], [:deleted]],
+    short_circuit: [[]]
   ]
 
   setup_all do
@@ -91,5 +92,79 @@ defmodule GlaPlus.Step6EtsTest do
 
     assert r.kind == :unsupported
     assert r.reason =~ "does not own it"
+  end
+
+  test "a named table read from another process is unsupported, not a crash" do
+    Loader.compile_file("test/fixtures/ets_shared.ex")
+
+    r =
+      Check.run(%{
+        name: "ets_named",
+        files: ["test/fixtures/ets_shared.ex"],
+        servers: [srv: {Fix.EtsNamed, nil}],
+        clients: [c1: {Fix.EtsNamedClient, :peek, [{:pid, :srv}]}],
+        bounds: %{max_mailbox: 2, min_int: 0, max_int: 9}
+      })
+
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "does not own it"
+  end
+
+  test "creating a table under a name another process holds fails with badarg" do
+    Loader.compile_file("test/fixtures/ets_shared.ex")
+
+    r =
+      Check.run(%{
+        name: "ets_name_clash",
+        files: ["test/fixtures/ets_shared.ex"],
+        servers: [srv: {Fix.EtsNamed, nil}],
+        clients: [c1: {Fix.EtsNamedClient, :clash, [{:pid, :srv}]}],
+        bounds: %{max_mailbox: 2, min_int: 0, max_int: 9},
+        props: "scenarios/results_props.tla",
+        allow_crash: true,
+        observe: true
+      })
+
+    [obs] = r.terminals
+    assert ["exit", reason] = Value.get(obs, {:mv, "c1"})
+    assert Value.to_elixir(reason) == :badarg
+  end
+
+  test "table ids can be compared" do
+    r =
+      Check.run(%{
+        name: "ets_compare_tables",
+        files: ["test/fixtures/ets_ops.ex"],
+        clients: [c1: {Fix.EtsOps, :compare_tables, []}],
+        bounds: %{max_mailbox: 1, min_int: 0, max_int: 9},
+        props: "scenarios/results_props.tla",
+        observe: true
+      })
+
+    [obs] = r.terminals
+    assert ["ok", v] = Value.get(obs, {:mv, "c1"})
+    assert Value.to_elixir(v) == {false, true, true, true}
+  end
+
+  test "a match-spec guard that leaves the integer range is inconclusive, not a non-match" do
+    scenario = fn max ->
+      %{
+        name: "ets_guard_arithmetic_#{max}",
+        files: ["test/fixtures/ets_ops.ex"],
+        clients: [c1: {Fix.EtsOps, :guard_arithmetic, []}],
+        bounds: %{max_mailbox: 1, min_int: 0, max_int: max},
+        props: "scenarios/results_props.tla",
+        observe: true
+      }
+    end
+
+    r = Check.run(scenario.(2))
+    assert r.kind == :inconclusive, Check.format(r)
+    assert r.reason =~ "bound exceeded"
+
+    r = Check.run(scenario.(3))
+    [obs] = r.terminals
+    assert ["ok", v] = Value.get(obs, {:mv, "c1"})
+    assert Value.to_elixir(v) == [:row]
   end
 end

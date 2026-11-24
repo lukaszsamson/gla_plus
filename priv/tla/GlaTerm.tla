@@ -37,7 +37,7 @@ Err(r) == [ok |-> FALSE, v |-> r]
 (* Code that can change the process's private ETS tables (closures,        *)
 (* recursive functions, ETS calls) also returns the heap.                  *)
 OkH(v, h) == [ok |-> TRUE, v |-> v, h |-> h]
-EmptyHeap == [next |-> 0, tabs |-> <<>>]
+EmptyHeap == [next |-> 0, tabs |-> <<>>, foreign |-> {}]
 
 IntOverflow == TAtom("$gla_int_overflow")
 InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
@@ -103,6 +103,8 @@ BifIsTuple(a)   == Ok(Bool(IsTuple(a)))
 BifIsList(a)    == Ok(Bool(IsList(a)))
 BifIsMap(a)     == Ok(Bool(IsMap(a)))
 BifIsPid(a)     == Ok(Bool(IsPid(a)))
+BifIsBinary(a)  == Ok(Bool(Is(a, "b")))      \* binaries are whole strings here
+BifIsReference(a) == Ok(Bool(IsRef(a)))
 BifIsFunction(a) == Ok(Bool(IsFun(a)))
 BifIsFunction2(a, n) == Ok(Bool(IsFun(a) /\ IsInt(n) /\ a.f[2] = n.i))
 

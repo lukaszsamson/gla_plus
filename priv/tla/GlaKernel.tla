@@ -233,6 +233,14 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                          mb, Continue(o, ctx), lst)
          ELSE DoExit(p, TAtom("badarg"), mb, lst)
 
+(* What a step sees of the heaps: the process's own tables, and the NAMES   *)
+(* of the named tables of the other processes. Their contents are not      *)
+(* visible, so using one stops the check as unsupported; creating a table  *)
+(* under a name that is taken fails as it does on the BEAM.                *)
+HeapOf(p) ==
+  [next |-> heap[p].next, tabs |-> heap[p].tabs,
+   foreign |-> {t \in UNION {DOMAIN heap[q].tabs : q \in Procs \ {p}} : Is(t, "a")}]
+
 (* The heap the step left behind becomes the process's heap. A process    *)
 (* that died loses its tables.                                             *)
 Apply(p, o, mb, ctx, lst) ==
@@ -240,7 +248,7 @@ Apply(p, o, mb, ctx, lst) ==
   /\ heap' = [heap EXCEPT ![p] =
                 IF ~status'[p].alive THEN EmptyHeap
                 ELSE IF o.tag \in {"exit", "unsupported"} THEN heap[p]
-                ELSE o.h]
+                ELSE [next |-> o.h.next, tabs |-> o.h.tabs]]
 
 -----------------------------------------------------------------------------
 (* Actions *)
@@ -263,7 +271,7 @@ Run(p) ==
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
   \* LET, so that TLC holds it as a value (see bind_result in the compiler).
-  /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, TAtom("ok"), heap[p])} :
+  /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, TAtom("ok"), HeapOf(p))} :
        Apply(p, o, mbox, frame[p].ctx,
              [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
@@ -279,12 +287,12 @@ Receive(p) ==
      IN  \E o \in {CASE m.k = "call" ->
                          Via5(HandleCall, p, m.req,
                               TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>),
-                              st[p], heap[p])
-                    [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], heap[p])
-                    [] m.k = "info" -> Via4(HandleInfo, p, m.msg, st[p], heap[p])
+                              st[p], HeapOf(p))
+                    [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], HeapOf(p))
+                    [] m.k = "info" -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))
                     [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
                          Via4(HandleInfo, p, TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>),
-                              st[p], heap[p])} :
+                              st[p], HeapOf(p))} :
            Apply(p, o, mb, ctx,
                  [act |-> "recv", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
@@ -295,7 +303,7 @@ Resume(p) ==
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
-            IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, m.val, heap[p])} :
+            IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, m.val, HeapOf(p))} :
                   Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
                         [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 

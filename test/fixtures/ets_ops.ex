@@ -106,4 +106,34 @@ defmodule Fix.EtsOps do
         :ets.lookup(t, 1)
     end
   end
+
+  # orelse / andalso stop at the operand that decides; `element` on a
+  # non-tuple would otherwise fail the guard and lose the row.
+  def short_circuit do
+    t = :ets.new(:t, [:set])
+    :ets.insert(t, [{:row, 2}, {:other, 5}])
+    bad = {:element, 1, :"$2"}
+    kept = :ets.select(t, [{{:"$1", :"$2"}, [{:orelse, {:==, :"$2", 2}, bad}], [:"$1"]}])
+    none = :ets.select(t, [{{:"$1", :"$2"}, [{:andalso, {:==, :"$2", 2}, bad}], [:"$1"]}])
+    also = :ets.select(t, [{{:"$1", :"$2"}, [{:andalso, {:==, :"$2", 7}, bad}], [:"$1"]}])
+    three = :ets.select(t, [{{:"$1", :"$2"}, [{:orelse, false, {:==, :"$2", 5}, bad}], [:"$1"]}])
+    both = :ets.select(t, [{{:"$1", :"$2"}, [{:or, {:==, :"$2", 2}, bad}], [:"$1"]}])
+    {kept, none, also, three, both}
+  end
+
+  # the guard's arithmetic leaves the model's integer range
+  def guard_arithmetic do
+    t = :ets.new(:t, [:set])
+    :ets.insert(t, {:row, 2})
+    :ets.select(t, [{{:"$1", :"$2"}, [{:>, {:+, :"$2", 1}, :"$2"}], [:"$1"]}])
+  end
+
+  # states that hold table ids are compared as terms
+  def compare_tables do
+    a = :ets.new(:t, [:set])
+    b = :ets.new(:t, [:set])
+
+    {a == b, a < b or b < a,
+     Enum.sort([%{t: b}, %{t: a}]) in [[%{t: a}, %{t: b}], [%{t: b}, %{t: a}]], max(a, a) == a}
+  end
 end

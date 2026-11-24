@@ -11,7 +11,10 @@
 \* number < atom < reference < fun < pid < tuple < map < list < bitstring
 RECURSIVE TermLess(_, _), SeqLess(_, _), SortTermSet(_), InsertSorted(_, _), SortTerms(_)
 
-TypeRank(x) == CASE IsInt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3 [] IsFun(x) -> 4
+\* An unnamed table id is a reference on the BEAM; here it sorts after the
+\* references the process made, by owner and then by age.
+TypeRank(x) == CASE IsInt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3 [] Is(x, "e") -> 3
+                 [] IsFun(x) -> 4
                  [] IsPid(x) -> 6 [] IsTuple(x) -> 7 [] IsMap(x) -> 8 [] IsList(x) -> 9
                  [] OTHER -> 10
 
@@ -31,8 +34,12 @@ TermLess(a, b) ==
   ELSE CASE IsInt(a)   -> a.i < b.i
          [] IsAtom(a)  -> AtomRank(a.a) < AtomRank(b.a)
          [] IsPid(a)   -> PidRank(a.p) < PidRank(b.p)
-         [] IsRef(a)   -> \/ PidRank(a.r[1]) < PidRank(b.r[1])
-                          \/ a.r[1] = b.r[1] /\ a.r[2] < b.r[2]
+         [] IsRef(a) /\ IsRef(b) -> \/ PidRank(a.r[1]) < PidRank(b.r[1])
+                                    \/ a.r[1] = b.r[1] /\ a.r[2] < b.r[2]
+         [] IsRef(a) /\ Is(b, "e") -> TRUE
+         [] Is(a, "e") /\ IsRef(b) -> FALSE
+         [] Is(a, "e") /\ Is(b, "e") -> \/ PidRank(a.e[1]) < PidRank(b.e[1])
+                                        \/ a.e[1] = b.e[1] /\ a.e[2] < b.e[2]
          [] IsTuple(a) -> IF Len(a.t) # Len(b.t) THEN Len(a.t) < Len(b.t)
                           ELSE SeqLess(a.t, b.t)
          [] IsList(a)  -> SeqLess(a.l, b.l)
@@ -44,7 +51,7 @@ TermLess(a, b) ==
                   ELSE SeqLess([i \in 1..Len(ka) |-> a.m[ka[i]]],
                                [i \in 1..Len(kb) |-> b.m[kb[i]]])
          [] Is(a, "b") -> BinRank(a.b) < BinRank(b.b)
-         [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of functions or table ids")
+         [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of functions")
 
 InsertSorted(x, s) ==
   IF s = <<>> THEN <<x>>
@@ -79,6 +86,21 @@ BifSubtract(a, b) == IF IsList(a) /\ IsList(b) THEN Ok(TList(Subtract(a.l, b.l))
 ListsReverse(a)     == IF IsList(a) THEN Ok(TList(Rev(a.l))) ELSE BadArg
 ListsReverse2(a, b) == IF IsList(a) /\ IsList(b) THEN Ok(TList(Rev(a.l) \o b.l)) ELSE BadArg
 ListsMember(x, a)   == IF IsList(a) THEN Ok(Bool(\E i \in 1..Len(a.l) : a.l[i] = x)) ELSE BadArg
+\* keyfind / keymember / keydelete: tuples whose n-th element equals the key
+KeyHits(k, n, l) == {i \in 1..Len(l) : IsTuple(l[i]) /\ Len(l[i].t) >= n /\ l[i].t[n] = k}
+KeyArgs(n, a) == IsInt(n) /\ n.i >= 1 /\ IsList(a)
+ListsKeyfind(k, n, a) ==
+  IF ~KeyArgs(n, a) THEN BadArg
+  ELSE LET hits == KeyHits(k, n.i, a.l)
+       IN  Ok(IF hits = {} THEN False ELSE a.l[CHOOSE i \in hits : \A j \in hits : i <= j])
+ListsKeymember(k, n, a) ==
+  IF ~KeyArgs(n, a) THEN BadArg ELSE Ok(Bool(KeyHits(k, n.i, a.l) # {}))
+ListsKeydelete(k, n, a) ==
+  IF ~KeyArgs(n, a) THEN BadArg
+  ELSE LET hits == KeyHits(k, n.i, a.l)
+       IN  IF hits = {} THEN Ok(a)
+           ELSE LET first == CHOOSE i \in hits : \A j \in hits : i <= j
+                IN  Ok(TList(SubSeq(a.l, 1, first - 1) \o SubSeq(a.l, first + 1, Len(a.l))))
 ListsSort(a)        == IF IsList(a) THEN Ok(TList(SortTerms(a.l))) ELSE BadArg
 
 \* ---- maps ------------------------------------------------------------------
@@ -269,13 +291,13 @@ EtsNew(self, name, opts, h) ==
   IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
   ELSE LET tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
            tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>]
-       IN  IF HasTab(h, tid) THEN BadArg
-           ELSE OkH(tid, [next |-> h.next + 1, tabs |-> HeapPut(h.tabs, tid, tab)])
+       IN  IF HasTab(h, tid) \/ tid \in h.foreign THEN BadArg   \* the name is taken
+           ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab)])
 
 \* Runs Op on the table, or fails the way the BEAM would.
 WithTab(self, t, h, Op(_)) ==
   IF HasTab(h, t) THEN Op(h.tabs[t])
-  ELSE IF Is(t, "e") /\ t.e[1] # self THEN SharedEts
+  ELSE IF (Is(t, "e") /\ t.e[1] # self) \/ t \in h.foreign THEN SharedEts
   ELSE BadArg
 
 KeyOf(tab, o) == o.t[tab.keypos]
@@ -337,7 +359,7 @@ EtsTab2List(self, t, h) == WithTab(self, t, h, LAMBDA tab : OkH(TList(tab.objs),
 
 \* ---- match specifications --------------------------------------------------
 RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _), MsEvalSeq(_, _, _, _),
-          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _)
+          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _), MsShort(_, _, _, _)
 
 MsNo == [ok |-> FALSE]
 MsBind(b, n, t) ==
@@ -363,8 +385,8 @@ MsOp(op, a) ==
   CASE op \in {"=:=", "=="} /\ Len(a) = 2 -> Ok(Bool(a[1] = a[2]))
     [] op \in {"=/=", "/="} /\ Len(a) = 2 -> Ok(Bool(a[1] # a[2]))
     [] op = "not" /\ Len(a) = 1 -> BifNot(a[1])
-    [] op \in {"or", "orelse"} /\ Len(a) = 2 -> BifOr(a[1], a[2])
-    [] op \in {"and", "andalso"} /\ Len(a) = 2 -> BifAnd(a[1], a[2])
+    [] op = "or" /\ Len(a) = 2 -> BifOr(a[1], a[2])
+    [] op = "and" /\ Len(a) = 2 -> BifAnd(a[1], a[2])
     [] op = "<" /\ Len(a) = 2 -> BifLt(a[1], a[2])
     [] op = ">" /\ Len(a) = 2 -> BifGt(a[1], a[2])
     [] op = "=<" /\ Len(a) = 2 -> BifLe(a[1], a[2])
@@ -379,8 +401,17 @@ MsOp(op, a) ==
     [] op = "is_pid" /\ Len(a) = 1 -> BifIsPid(a[1])
     [] OTHER -> MsUnknown
 
-\* A guard or body expression. and/or evaluate both sides (the BEAM's
-\* andalso/orelse stop early; that only matters when the second side fails).
+\* andalso / orelse: operands left to right, stopping at the first that
+\* decides the result (`stop`), so a later operand that would fail is never
+\* evaluated. The last operand's value is the result as it is.
+MsShort(stop, es, b, obj) ==
+  LET r == MsEval(Head(es), b, obj)
+  IN  IF Len(es) = 1 \/ ~r.ok THEN r
+      ELSE IF r.v = stop THEN r
+      ELSE IF ~IsBool(r.v) THEN BadArg
+      ELSE MsShort(stop, Tail(es), b, obj)
+
+\* A guard or body expression.
 MsEval(e, b, obj) ==
   IF IsAtom(e)
   THEN IF e.a = "$_" THEN Ok(obj)
@@ -391,6 +422,8 @@ MsEval(e, b, obj) ==
   THEN IF Len(e.t) = 1 /\ IsTuple(e.t[1])           \* {{a, b}} builds the tuple {a, b}
        THEN LET r == MsEvalSeq(e.t[1].t, b, obj, <<>>) IN IF r.ok THEN Ok(TTup(r.v)) ELSE r
        ELSE IF Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN Ok(e.t[2])
+       ELSE IF Len(e.t) >= 2 /\ e.t[1] = TAtom("andalso") THEN MsShort(False, Tail(e.t), b, obj)
+       ELSE IF Len(e.t) >= 2 /\ e.t[1] = TAtom("orelse") THEN MsShort(True, Tail(e.t), b, obj)
        ELSE IF Len(e.t) >= 1 /\ IsAtom(e.t[1])
        THEN LET r == MsEvalSeq(Tail(e.t), b, obj, <<>>) IN IF r.ok THEN MsOp(e.t[1].a, r.v) ELSE r
        ELSE BadArg
@@ -413,7 +446,9 @@ MsClauses(cs, obj) ==
            ELSE LET mt == MsMatch(Elem(c, 1), obj, <<>>)
                 IN  IF ~mt.ok THEN MsClauses(Tail(cs), obj)
                     ELSE LET g == MsEvalSeq(Elem(c, 2).l, mt.b, obj, <<>>)
-                         IN  IF ~g.ok /\ IsUnsupported(g.v) THEN g
+                         \* a guard that fails rejects the object, but leaving
+                         \* the model's integer range is not a failure
+                         IN  IF ~g.ok /\ (IsUnsupported(g.v) \/ g.v = IntOverflow) THEN g
                              ELSE IF g.ok /\ (\A i \in 1..Len(g.v) : g.v[i] = True)
                              THEN LET r == MsEvalSeq(Elem(c, 3).l, mt.b, obj, <<>>)
                                   IN  IF r.ok THEN [ok |-> TRUE, m |-> TRUE, v |-> r.v[Len(r.v)]]

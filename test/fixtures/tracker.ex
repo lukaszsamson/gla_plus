@@ -15,15 +15,49 @@ defmodule Fix.Tracker do
   def new(name, table, peers) do
     st = State.new({name, 1}, table)
     st = Enum.reduce(peers, st, fn peer, st -> elem(State.replica_up(st, {peer, 1}), 0) end)
-    %{name: name, st: st, deltas: [], pending: []}
+    %{name: name, st: st, deltas: [], pending: [], seen: []}
   end
 
-  def join(r, pid, key, meta), do: %{r | st: State.join(r.st, pid, @topic, key, meta)}
-  def leave(r, pid, key), do: %{r | st: State.leave(r.st, pid, @topic, key)}
+  # `seen` is what an application that only folds the diffs handed to
+  # `handle_diff/2` believes is present (as Phoenix.Presence clients do):
+  # {key, meta} pairs, joins added and leaves removed. The shard reports a
+  # diff for every local change and for every merge.
+  def join(r, pid, key, meta) do
+    %{
+      r
+      | st: State.join(r.st, pid, @topic, key, meta),
+        seen: notify(r.seen, [{key, meta}], [])
+    }
+  end
+
+  # The tables are mutable: look up what is held BEFORE changing the state.
+  def leave(r, pid, key) do
+    left = held(r, pid, key)
+    %{r | st: State.leave(r.st, pid, @topic, key), seen: notify(r.seen, [], left)}
+  end
 
   # Tracker.update/5: Shard.put_update/6 replaces the presence in one step.
-  def update(r, pid, key, meta),
-    do: %{r | st: State.leave_join(r.st, pid, @topic, key, meta)}
+  def update(r, pid, key, meta) do
+    left = held(r, pid, key)
+
+    %{
+      r
+      | st: State.leave_join(r.st, pid, @topic, key, meta),
+        seen: notify(r.seen, [{key, meta}], left)
+    }
+  end
+
+  defp held(r, pid, key) do
+    case State.get_by_pid(r.st, pid, @topic, key) do
+      nil -> []
+      {_value_key, meta, _tag} -> [{key, meta}]
+    end
+  end
+
+  defp notify(seen, joins, leaves), do: Enum.sort((seen ++ joins) -- leaves)
+
+  defp pairs(values),
+    do: Enum.map(values, fn {{_topic, _pid, key}, meta, _tag} -> {key, meta} end)
 
   # How the owner replaces the tag of a presence it tracks, and how it gives
   # it its final tag: `untrack` then `track`, or `Tracker.update` twice.
@@ -50,11 +84,12 @@ defmodule Fix.Tracker do
     do: %{r | pending: Clock.append_clock(r.pending, clocks)}
 
   def receive_hb(r, {:hb, delta, clocks}) do
-    {st, _joined, _left} = State.merge(r.st, delta)
+    {st, joined, left} = State.merge(r.st, delta)
 
     %{
       r
       | st: st,
+        seen: notify(r.seen, pairs(joined), pairs(left)),
         pending: Clock.append_clock(r.pending, clocks),
         deltas: push(r.deltas, st, delta)
     }
@@ -79,12 +114,19 @@ defmodule Fix.Tracker do
 
   # Shard.handle_info({:pub, :transfer_ack, ...})
   def receive_ack(r, payload) do
-    {st, _joined, _left} = State.merge(r.st, payload)
-    %{r | st: st, deltas: push(r.deltas, r.st, payload)}
+    {st, joined, left} = State.merge(r.st, payload)
+
+    %{
+      r
+      | st: st,
+        seen: notify(r.seen, pairs(joined), pairs(left)),
+        deltas: push(r.deltas, r.st, payload)
+    }
   end
 
-  # Shard.push_delta_generation/2
-  defp push(deltas, _parent, {%State{mode: :normal}, _}), do: deltas
+  # Shard.push_delta_generation/2: a transfer of the full state drops the
+  # delta history.
+  defp push(_deltas, _parent, {%State{mode: :normal}, _}), do: []
 
   defp push(deltas, parent, %State{mode: :delta} = delta),
     do: DeltaGeneration.push(parent, deltas, delta, @sizes)
@@ -94,6 +136,13 @@ defmodule Fix.Tracker do
   # keys of the presences this replica lists, in table order
   def view(r) do
     r.st |> State.online_list() |> Enum.map(fn {{_topic, _pid, key}, _meta, _tag} -> key end)
+  end
+
+  # {what the diffs add up to, what the replica lists,
+  #  rows in the pid index, rows in the value table}
+  def audit(r) do
+    listed = r.st |> State.online_list() |> pairs() |> Enum.sort()
+    {r.seen, listed, length(:ets.tab2list(r.st.pids)), length(:ets.tab2list(r.st.values))}
   end
 end
 
@@ -221,6 +270,7 @@ defmodule Fix.Replica do
 
   def handle_call(:context, _from, r), do: {:reply, T.context(r), r}
   def handle_call(:view, _from, r), do: {:reply, T.view(r), r}
+  def handle_call(:audit, _from, r), do: {:reply, T.audit(r), r}
   def handle_call(:ping, _from, r), do: {:reply, :pong, r}
 
   def handle_cast({:transfer_req, from, requester, context}, r) do
@@ -288,7 +338,8 @@ defmodule Fix.TrackerLossyDriver do
     heal(owner, peer, obs, sampling)
     heal(owner, peer, obs, sampling)
 
-    {{view(obs), view(peer), view(owner)}, {context(obs), context(peer), context(owner)}}
+    {{view(obs), view(peer), view(owner)}, {context(obs), context(peer), context(owner)},
+     {audit(obs), audit(peer), audit(owner)}}
   end
 
   # A heartbeat from `from` that reaches none, one or both of the others.
@@ -354,6 +405,7 @@ defmodule Fix.TrackerLossyDriver do
 
   defp view(replica), do: GenServer.call(replica, :view, :infinity)
   defp context(replica), do: GenServer.call(replica, :context, :infinity)
+  defp audit(replica), do: GenServer.call(replica, :audit, :infinity)
 end
 
 # Fix.TrackerLossyDriver without processes: the same steps applied to three
@@ -392,6 +444,7 @@ defmodule Fix.TrackerLossyReplay do
     %{
       views: {T.view(w.obs), T.view(w.peer), T.view(w.owner)},
       clocks: {T.context(w.obs), T.context(w.peer), T.context(w.owner)},
+      audit: {T.audit(w.obs), T.audit(w.peer), T.audit(w.owner)},
       asked: asked1 ++ asked2
     }
   end

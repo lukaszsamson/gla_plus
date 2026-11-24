@@ -167,6 +167,7 @@ defmodule GlaPlus.Compiler do
       (mod == :ets and is_map_key(@ets, {fun, arity})) or
       (mod in @library and Loader.core(mod) != :error) or
       {mod, fun, arity} == {:erlang, :error, 2} or
+      {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
@@ -931,6 +932,11 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:erlang, :error, 2} ->
         on_err(ctx, hd(vs))
 
+      # A nondeterministic choice: the kernel makes one successor per option
+      # and hands the chosen value to the continuation in its environment.
+      {mod, fun, arity} == {GlaPlus.Model, :choose, 1} ->
+        effect("OChoose", vs, ctx, k, :choice)
+
       # What the Logger macros expand to: "is this level enabled here?".
       # Answering no skips the message; logging has no effect on the model.
       {mod, fun, arity} == {Logger, :__should_log__, 2} ->
@@ -1225,12 +1231,19 @@ defmodule GlaPlus.Compiler do
       with_heap("h", fn ->
         case value do
           :result -> kf.({r, MapSet.new([r])})
+          :choice -> kf.({r, MapSet.new([r])})
           v -> kf.(v)
         end
       end)
 
+    # A chosen value arrives in the environment, not as the resumed value.
+    {body, param} =
+      if value == :choice,
+        do: {"(LET #{r} == e.gla_choice\n IN  #{body})", "r"},
+        else: {body, r}
+
     env_vars = fv |> MapSet.delete(r) |> Enum.sort()
-    add_segment(name, env_vars, r, body, "continues after #{op} at #{here_text}")
+    add_segment(name, env_vars, param, body, "continues after #{op} at #{here_text}")
 
     env_code =
       if env_vars == [],

@@ -39,7 +39,9 @@ defmodule GlaPlus.Scenario do
             allow_crash: false,
             skip_generic: [],
             observe: false,
-            timeout: 300
+            timeout: 300,
+            # TLC worker threads; a number or "auto"
+            workers: 1
 
   @reserved ~w(mb fr lst ctx ref self req from msg pc vars view status st frame mbox result refc halt last env tag val loc ok to)
   @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8}

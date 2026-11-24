@@ -87,7 +87,7 @@ defmodule GlaPlus.Check do
     do: Enum.uniq([props | Path.wildcard(Path.join(Path.dirname(props), "*.tla"))])
 
   defp tlc(dir, config, scenario) do
-    case TLC.run(dir, config: config, timeout: scenario.timeout) do
+    case TLC.run(dir, config: config, timeout: scenario.timeout, workers: scenario.workers) do
       {:finished, raw} -> Output.parse(raw)
       {:timeout, raw} -> %Output{outcome: :timeout, raw: raw}
     end
@@ -271,6 +271,8 @@ defmodule GlaPlus.Check do
   defp describe_out(["cast", to, req]), do: "casts #{short(req)} to #{target(to)}"
   defp describe_out(["send", to, msg]), do: "sends #{short(msg)} to #{target(to)}"
   defp describe_out(["reply", from, v]), do: "replies #{short(v)} to #{short(from)}"
+
+  defp describe_out(["chose", v]), do: "chooses #{short(v)}"
 
   defp describe_out(["unsupported", id]) when is_integer(id),
     do: "reaches unsupported code (##{id})"

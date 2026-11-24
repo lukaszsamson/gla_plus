@@ -38,43 +38,8 @@ defmodule GlaPlus.Step8TrackerRaceTest do
     assert final.text =~ ~s(returns {[:peer, :owner], ["peer-own"], ["k"]})
   end
 
-  # First fix direction from the issue draft: when a join would replace an
-  # entry with the same {topic, pid, key} from the same replica, keep the
-  # one with the higher clock.
-  @fix """
-      true = :ets.insert(local.values, newer_only(local.values, joins))
-  """
-  @helper """
-
-    defp newer_only(values, joins) do
-      Enum.reject(joins, fn {value_key, _meta, {replica, clock}} ->
-        case :ets.lookup(values, value_key) do
-          [{_key, _meta, {^replica, existing}}] -> existing > clock
-          _other -> false
-        end
-      end)
-    end
-
-    defp replica_users(
-  """
-
   test "with the 'keep the higher clock' change to merge/3, this scenario converges" do
-    ebin =
-      Upstream.patched_ebin(:phoenix_pubsub, "keep-higher-clock", fn dir ->
-        path = Path.join(dir, "lib/phoenix/tracker/state.ex")
-        source = File.read!(path)
-        assert source =~ "    true = :ets.insert(local.values, joins)\n"
-        assert source =~ "\n  defp replica_users("
-
-        patched =
-          source
-          |> String.replace("    true = :ets.insert(local.values, joins)\n", @fix, global: false)
-          |> String.replace("\n  defp replica_users(", String.trim_trailing(@helper),
-            global: false
-          )
-
-        File.write!(path, patched)
-      end)
+    ebin = Upstream.keep_higher_clock_ebin()
 
     scenario = %{
       Scenario.load("scenarios/tracker_t1.exs")

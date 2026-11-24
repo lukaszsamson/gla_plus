@@ -193,6 +193,17 @@ defmodule Fix.Replica do
     {:reply, names, r}
   end
 
+  # The same for any replica: `owner`, `peer`, `obs` are the three pids.
+  def handle_call({:sample, owner, peer, obs}, _from, r) do
+    {r, names} = T.asks(r)
+    request = {:transfer_req, self(), r.name, T.context(r)}
+    if Enum.member?(names, :owner), do: GenServer.cast(owner, request)
+    if Enum.member?(names, :peer), do: GenServer.cast(peer, request)
+    if Enum.member?(names, :obs), do: GenServer.cast(obs, request)
+    {:reply, names, r}
+  end
+
+  def handle_call(:context, _from, r), do: {:reply, T.context(r), r}
   def handle_call(:view, _from, r), do: {:reply, T.view(r), r}
   def handle_call(:ping, _from, r), do: {:reply, :pong, r}
 
@@ -233,5 +244,149 @@ defmodule Fix.TrackerDriver do
     :pong = GenServer.call(peer, :ping, :infinity)
 
     {asked, GenServer.call(obs, :view, :infinity), GenServer.call(owner, :view, :infinity)}
+  end
+end
+
+# The same four presence operations, but WHICH heartbeats are lost is left to
+# the model checker: each of the four heartbeats of the lossy phase reaches
+# a chosen subset of the other two replicas. Then the network is healthy for
+# two full rounds (every heartbeat delivered, every replica samples).
+defmodule Fix.TrackerLossyDriver do
+  def run(owner, peer, obs) do
+    :ok = GenServer.call(owner, {:join, "k", %{n: 1}}, :infinity)
+    spread(owner, peer, obs)
+    :ok = GenServer.call(owner, {:leave, "k"}, :infinity)
+    spread(owner, peer, obs)
+    :ok = GenServer.call(peer, {:join, "peer-own", %{}}, :infinity)
+    :ok = GenServer.call(owner, {:join, "k", %{n: 3}}, :infinity)
+    spread(peer, owner, obs)
+    spread(owner, peer, obs)
+
+    heal(owner, peer, obs)
+    heal(owner, peer, obs)
+
+    {{view(obs), view(peer), view(owner)}, {context(obs), context(peer), context(owner)}}
+  end
+
+  # A heartbeat from `from` that reaches none, one or both of the others.
+  defp spread(from, first, second) do
+    hb = GenServer.call(from, :heartbeat, :infinity)
+
+    case GlaPlus.Model.choose([:none, :first, :second, :both]) do
+      :none ->
+        :ok
+
+      :first ->
+        :ok = GenServer.call(first, {:deliver, hb}, :infinity)
+
+      :second ->
+        :ok = GenServer.call(second, {:deliver, hb}, :infinity)
+
+      :both ->
+        :ok = GenServer.call(first, {:deliver, hb}, :infinity)
+        :ok = GenServer.call(second, {:deliver, hb}, :infinity)
+    end
+  end
+
+  # One healthy round: everybody's heartbeat reaches everybody, then each
+  # replica ends a sampling window. Transfer requests and acks are casts
+  # between the replicas; the pings make sure the answers have been sent
+  # before the next replica samples.
+  defp heal(owner, peer, obs) do
+    hb = GenServer.call(owner, :heartbeat, :infinity)
+    :ok = GenServer.call(peer, {:deliver, hb}, :infinity)
+    :ok = GenServer.call(obs, {:deliver, hb}, :infinity)
+    hb = GenServer.call(peer, :heartbeat, :infinity)
+    :ok = GenServer.call(owner, {:deliver, hb}, :infinity)
+    :ok = GenServer.call(obs, {:deliver, hb}, :infinity)
+    hb = GenServer.call(obs, :heartbeat, :infinity)
+    :ok = GenServer.call(owner, {:deliver, hb}, :infinity)
+    :ok = GenServer.call(peer, {:deliver, hb}, :infinity)
+
+    sample(obs, owner, peer, obs)
+    sample(peer, owner, peer, obs)
+    sample(owner, owner, peer, obs)
+  end
+
+  defp sample(who, owner, peer, obs) do
+    _asked = GenServer.call(who, {:sample, owner, peer, obs}, :infinity)
+    :pong = GenServer.call(owner, :ping, :infinity)
+    :pong = GenServer.call(peer, :ping, :infinity)
+    :pong = GenServer.call(obs, :ping, :infinity)
+  end
+
+  defp view(replica), do: GenServer.call(replica, :view, :infinity)
+  defp context(replica), do: GenServer.call(replica, :context, :infinity)
+end
+
+# Fix.TrackerLossyDriver without processes: the same steps applied to three
+# replica states in one process, with the heartbeat choices and the order
+# of each sample's acks given as arguments. Runs on the BEAM only; it is
+# how a schedule the model checker found is replayed against the real code.
+defmodule Fix.TrackerLossyReplay do
+  alias Fix.Tracker, as: T
+
+  # choices: one of :none | :first | :second | :both per lossy heartbeat
+  # orders: :forward | :reverse per sample (six samples), relative to the
+  #         order in which the sampler listed whom it asks
+  def run([c1, c2, c3, c4], orders) do
+    pid = self()
+
+    w = %{
+      owner: T.new(:owner, :gla_trk_owner, [:peer, :obs]),
+      peer: T.new(:peer, :gla_trk_peer, [:owner, :obs]),
+      obs: T.new(:obs, :gla_trk_obs, [:owner, :peer])
+    }
+
+    w = Map.update!(w, :owner, &T.join(&1, pid, "k", %{n: 1}))
+    w = spread(w, :owner, :peer, :obs, c1)
+    w = Map.update!(w, :owner, &T.leave(&1, pid, "k"))
+    w = spread(w, :owner, :peer, :obs, c2)
+    w = Map.update!(w, :peer, &T.join(&1, pid, "peer-own", %{}))
+    w = Map.update!(w, :owner, &T.join(&1, pid, "k", %{n: 3}))
+    w = spread(w, :peer, :owner, :obs, c3)
+    w = spread(w, :owner, :peer, :obs, c4)
+
+    {w, asked1} = heal(w, Enum.take(orders, 3))
+    {w, asked2} = heal(w, Enum.drop(orders, 3))
+
+    %{
+      views: {T.view(w.obs), T.view(w.peer), T.view(w.owner)},
+      clocks: {T.context(w.obs), T.context(w.peer), T.context(w.owner)},
+      asked: asked1 ++ asked2
+    }
+  end
+
+  defp spread(w, from, first, second, choice) do
+    {r, hb} = T.heartbeat(w[from])
+    w = Map.put(w, from, r)
+
+    case choice do
+      :none -> w
+      :first -> deliver(w, first, hb)
+      :second -> deliver(w, second, hb)
+      :both -> w |> deliver(first, hb) |> deliver(second, hb)
+    end
+  end
+
+  defp deliver(w, to, hb), do: Map.update!(w, to, &T.receive_hb(&1, hb))
+
+  defp heal(w, [o1, o2, o3]) do
+    w = spread(w, :owner, :peer, :obs, :both)
+    w = spread(w, :peer, :owner, :obs, :both)
+    w = spread(w, :obs, :owner, :peer, :both)
+    {w, a1} = sample(w, :obs, o1)
+    {w, a2} = sample(w, :peer, o2)
+    {w, a3} = sample(w, :owner, o3)
+    {w, [obs: a1, peer: a2, owner: a3]}
+  end
+
+  defp sample(w, who, order) do
+    {r, names} = T.asks(w[who])
+    w = Map.put(w, who, r)
+    context = T.context(r)
+    acks = for name <- names, do: T.answer(w[name], who, context)
+    acks = if order == :reverse, do: Enum.reverse(acks), else: acks
+    {Map.put(w, who, Enum.reduce(acks, w[who], &T.receive_ack(&2, &1))), names}
   end
 end

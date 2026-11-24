@@ -75,6 +75,7 @@ Brief(o) ==
     [] o.tag = "cast"  -> <<"cast", o.to, o.req>>
     [] o.tag = "send"  -> <<"send", o.to, o.msg>>
     [] o.tag = "reply" -> <<"reply", o.from, o.val>>
+    [] o.tag = "choose" -> <<"choose", o.opts>>
     [] OTHER           -> <<"unsupported", o.id>>
 
 Halt(h, lst) ==
@@ -184,6 +185,16 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          THEN Halt(<<"unsupported", IntOf(Elem(o.reason, 2))>>, lst)
          ELSE DoExit(p, o.reason, mb, lst)
     [] o.tag = "ret" -> Return(p, o.val, mb, ctx, lst)
+    [] o.tag = "choose" ->
+         \* One successor per option. The continuation reads the chosen
+         \* value from the field gla_choice of its environment.
+         IF ~IsList(o.opts) \/ o.opts.l = <<>> THEN DoExit(p, TAtom("badarg"), mb, lst)
+         ELSE \E i \in 1..Len(o.opts.l) :
+                Local(p, mb,
+                      [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
+                       env |-> [x \in DOMAIN o.env \cup {"gla_choice"} |->
+                                  IF x = "gla_choice" THEN o.opts.l[i] ELSE o.env[x]]],
+                      st[p], [lst EXCEPT !.out = <<"chose", o.opts.l[i]>>])
     [] o.tag = "call" ->
          LET q   == Resolve(o.to)
              ref == <<p, refc[p]>>

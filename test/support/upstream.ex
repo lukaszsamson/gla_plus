@@ -56,6 +56,46 @@ defmodule GlaPlus.Upstream do
     ebin
   end
 
+  # First fix direction from the T1 issue draft: in State.merge/3, when a
+  # join would replace an entry with the same {topic, pid, key} from the
+  # same replica, keep the one with the higher clock.
+  @fix """
+      true = :ets.insert(local.values, newer_only(local.values, joins))
+  """
+  @helper """
+
+    defp newer_only(values, joins) do
+      Enum.reject(joins, fn {value_key, _meta, {replica, clock}} ->
+        case :ets.lookup(values, value_key) do
+          [{_key, _meta, {^replica, existing}}] -> existing > clock
+          _other -> false
+        end
+      end)
+    end
+
+    defp replica_users(
+  """
+
+  @doc "phoenix_pubsub with that change applied to a copy of state.ex."
+  def keep_higher_clock_ebin do
+    patched_ebin(:phoenix_pubsub, "keep-higher-clock", fn dir ->
+      path = Path.join(dir, "lib/phoenix/tracker/state.ex")
+      source = File.read!(path)
+      insert = "    true = :ets.insert(local.values, joins)\n"
+      anchor = "\n  defp replica_users("
+
+      unless String.contains?(source, insert) and String.contains?(source, anchor),
+        do: raise("state.ex does not look as expected; the patch was written for 8ebb24e")
+
+      patched =
+        source
+        |> String.replace(insert, @fix, global: false)
+        |> String.replace(anchor, String.trim_trailing(@helper), global: false)
+
+      File.write!(path, patched)
+    end)
+  end
+
   defp run!(cmd, args, dir, env \\ []) do
     {out, code} = System.cmd(cmd, args, cd: dir, stderr_to_stdout: true, env: env)
     if code != 0, do: raise("#{cmd} #{Enum.join(args, " ")} failed in #{dir}:\n#{out}")

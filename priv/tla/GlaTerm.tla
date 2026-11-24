@@ -151,5 +151,8 @@ OSend(to, msg, k, env, h, loc)  == [tag |-> "send", to |-> to, msg |-> msg,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
 OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> val,
                                       k |-> k, env |-> env, h |-> h, loc |-> loc]
+(* A nondeterministic choice among the elements of the list opts. *)
+OChoose(opts, k, env, h, loc)   == [tag |-> "choose", opts |-> opts,
+                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
 OUnsup(id, loc)               == [tag |-> "unsupported", id |-> id, loc |-> loc]
 =============================================================================

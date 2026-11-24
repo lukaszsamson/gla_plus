@@ -1,0 +1,794 @@
+GLA+  --  Compiling OTP processes to TLA+ for model checking
+High-Level Design, MERGED DRAFT (from the CLAUDE, GPT and GEMINI drafts)
+2026-11-24
+================================================================================
+
+Status: design only. Nothing here has been built. The only things actually
+run are listed in section 1 ("verified locally").
+Revision 2: incorporates the GPT and GEMINI review comments. Section 13
+lists what was accepted, what was rejected, and why.
+
+
+0. DECISION
+--------------------------------------------------------------------------------
+Build a Mix task (later an ExUnit integration) that takes unmodified compiled
+Elixir/Erlang modules, a finite scenario and a property, generates a readable
+TLA+ transition system, runs TLC, and reports one of four results with a
+counterexample mapped back to Elixir source lines.
+
+  D1  Front end reads Core Erlang from BEAM debug info. Not source AST.
+  D2  OTP is modelled by a small hand-written TLA+ runtime ("kernel"). Only
+      user callbacks and client code are compiled.
+  D3  A process step runs from one visible effect to the next. Pure code in
+      between becomes one TLA+ expression. Which effects are visible depends
+      on the delivery mode (D4); the rule is stated precisely in 4.3.
+  D4  Default delivery mode: one arrival-ordered mailbox per receiver,
+      enqueue at send time. This is the PoC's delivery ASSUMPTION, not the
+      OTP contract: it corresponds to on-heap message queues on one node,
+      and it is what Lynx models. Optional mode: per-(sender, receiver)
+      channels (the documented guarantee; needed for off_heap message
+      queues and for distribution; allows coarser steps).
+  D5  Values are a tagged universal Term encoding from the first fixture on.
+  D6  An IR separates the front end from the emitter, so the back end can
+      become Apalache or a custom explorer without redoing the front end.
+  D7  Results are counterexample | pass | unsupported | inconclusive. Hitting
+      any bound is inconclusive. Nothing is ever silently dropped, pruned,
+      wrapped or stubbed.
+  D8  The PoC is the smallest closed loop: one GenServer, two clients, one
+      property written directly in TLA+. DSLs come after the loop works.
+
+
+1. EVIDENCE
+--------------------------------------------------------------------------------
+Verified locally (OTP 28, Elixir 1.21.0-dev, this machine):
+  - :beam_lib.chunks(beam, [:debug_info]) + :elixir_erl.debug_info(:core_v1,
+    mod, data, []) returns Core Erlang with line annotations. GenServer.call
+    appears as a plain remote call 'Elixir.GenServer':call(...), so call
+    sites are easy to recognise.
+  - `receive` is ALREADY LOWERED at this stage: a letrec loop 'recv$^0'/0
+    over primops recv_peek_message, remove_message, recv_next,
+    recv_wait_timeout. Raw-process support must recognise this loop shape
+    and lift it back to "selective receive with clauses and timeout".
+  - A multi-argument function's top-level case has a multi-value scrutinee
+    (`case <_0,_1,_2> of`, Core Erlang c_values), not a tuple.
+  - The default `java` is 1.8.0_131, but
+    /opt/homebrew/opt/openjdk@21/bin/java (OpenJDK 21.0.13.1) is installed
+    and runs TLC. No JDK install is needed; the runner must select the JDK
+    explicitly and record it. lean, lake and elan are installed too.
+  - TLC (tla2tools.jar from release tag v1.8.0, on that JDK) accepts the
+    tagged-record term encoding of 4.1. Tested as ASSUME evaluations:
+    equality of differently tagged values (FALSE, no error), a set mixing
+    integer, atom and tuple terms (cardinality 3), membership, a function
+    whose domain mixes tags, lookup by a tagged key, nested terms, set
+    equality. Raw `1 = "ok"` fails as expected ("Attempted to check
+    equality of integer 1 with non-integer"). The one-key-function
+    encoding (tag :> value) passes the same tests. Not yet tested: terms
+    containing model values, symmetry, and terms inside state variables.
+  - Runtime in this shell: OTP 28, Elixir 1.21.0-dev built on OTP 28. A
+    reviewer's shell reported OTP 29. Every run must record its own.
+
+Verified by reading Lynx's source (shallow clone):
+  - Same extraction path as above, driven from @after_compile in Lynx.Case.
+  - Purity tracking per function: pure / apply / sequential (process
+    dictionary, refs, self) / concurrent (spawn, send, receive, ...).
+  - `cutoff &Mod.fun/arity` to stop translation at a dependency.
+  - Signal model: "a signal joins its receiver's queue when it is sent, and
+    the receiver handles its queue in order".
+  - PIDs are spawn paths from the root process ([] , [1], [1,2] ...);
+    refs extend the allocating PID with a per-process count. Allocation is
+    therefore independent of the schedule.
+  - Its own comment in Lean/Lynx/Concurrent.lean: queues are causal "as
+    OTP's are with on-heap message queues: with message_queue_data
+    off_heap, OTP may buffer signals per sender and reorder signals from
+    different senders, which is not modeled".
+  - Lynx.Concurrent.check: a DEPTH-BOUNDED exploration of runs with
+    sleep-set pruning of commuting steps. A run longer than the depth is
+    reported `unfinished`. I saw no visited-state set, so it explores a
+    tree of finite runs, not a state graph. Lynx is not proofs-only, and it
+    is the closest existing baseline; but long-lived server loops, shared
+    state and liveness are where a state-graph checker should differ.
+    (Commit 49928b1. A reviewer adds that Lynx translates gen_server
+    itself and has no ETS/persistent_term/registry support; I did not
+    confirm those two points.)
+
+Read in full: Maliuginas MSc thesis (Vilnius 2024), Elixir source AST ->
+TLA+ for GenServer. Line-by-line translation with pc per line, one global
+message queue. Bracha RBC: 2 processes 30,880 distinct states in 3.3 s;
+3 processes did not finish in 10 h (>190M states). No process lifecycle, no
+faults. Showed refinement against a hand-written abstract spec.
+
+Read (paper or README): Erla+ (PlusCal -> Erlang; mailboxes as sequences,
+Head/Tail receive, loss as either/or), TLA+ Transmutation (TLA+ -> Elixir),
+TLA-broadcast-algorithms (hand-written models, bag network), tlx (DSL +
+skeleton generators that need manual enrichment), tla-connect-elixir
+(Apalache ITF trace replay and trace validation against a hand-written
+driver), stevana's post (behaviour = sequential callback + generic
+concurrent part), etomcrl and McErlang (via the thesis).
+
+Not established: the Code BEAM talk page has no technical content; the two
+ACM pages returned 403 (the 2020 DOI is Zeller/Bieniusa/Ferreira; the 2022
+one is probably Moreira et al., SAST'22). The repositories
+Chemiseblanc/agner and tezra-io/fermix exist; their TLA+ specs (said to
+model call timeouts and late replies) were not read. The OSDI'14 "95% / 3
+actors / 2 values" figure was not confirmed and is not relied on.
+To read before building a replay scheduler: "Controlled Scheduling of
+Concurrent Elixir Programs" (Erlang Workshop 2024, DOI
+10.1145/3677995.3678195), reported by the GPT review as an instrumented
+Elixir scheduler with depth-first exploration. I have not read it.
+
+Positioning: Concuerror and Lynx.Concurrent.check explore the real program.
+TLA+ adds finite abstraction of data and environment, crash/timeout
+nondeterminism for free, liveness under fairness, refinement against an
+abstract spec, and a readable artifact. If TLC turns out too slow at
+evaluating translated expressions, D6 lets us keep the front end and kernel
+semantics and replace the explorer.
+
+
+2. WHAT THE DEVELOPER SUPPLIES AND RECEIVES
+--------------------------------------------------------------------------------
+PoC form (GPT draft): `mix gla.check scenarios/two_increments.exs`, where
+the scenario is plain data:
+
+    server       Counter, init argument 0, logical pid S
+    clients      A and B, each running Client.increment(S) once
+    runtime      one node, no crashes, infinite call timeouts
+    bounds       integers 0..N, mailbox length N   (N = number of clients)
+    property     NoLostIncrement, in a short hand-written .tla companion
+    observations stable names: counter value, client result, client done
+
+The compiler reads the real bodies of increment/1, init/1, handle_call/3.
+The user never restates the transitions.
+
+Later form (GEMINI draft, Lynx-style), once several properties exist:
+
+    defmodule BankAccountModelTest do
+      use ExUnit.Case
+      use GlaPlus.Case
+
+      model "concurrent withdrawals never overdraft" do
+        account = process :account, GenServer, module: BankAccount, init: 10
+        workers = processes :workers, count: 2, run: fn ->
+          TransferWorker.withdraw_if_available(account, 8)
+        end
+        bounds max_mailbox: 4
+        faults call_timeouts: false, crashes: false
+        invariant :non_negative, fn ctx -> ctx.state(account).balance >= 0 end
+      end
+    end
+
+Invariants written in Elixir are compiled by the same expression translator
+as the callbacks. Raw TLA+ stays available as an escape hatch.
+
+Outputs: Model.tla, Model.cfg, a source map (action id -> file:line), and a
+manifest (input hashes, Elixir/OTP/TLC versions, assumptions, bounds, and
+for each abstraction whether it restricts or widens behaviour).
+
+Results (D7):
+  counterexample  a schedule violating a property, shown in Elixir terms
+  pass            exhaustive for this scenario and these bounds, AND the
+                  coverage obligations of 6.3 were met
+  unsupported     a reachable construct the compiler cannot translate; the
+                  diagnostic names it and the call chain
+  inconclusive    a transition tried to go BEYOND a bound (reaching the
+                  bound is ordinary behaviour), TLC timed out, or a tool
+                  failed
+
+Trace output, target shape:
+
+  1 [client A] Client.increment/1  call :read            lib/client.ex:6
+  2 [counter]  handle_call(:read)  reply 0               lib/counter.ex:4
+  3 [client B] Client.increment/1  call :read            lib/client.ex:6
+  4 [counter]  handle_call(:read)  reply 0
+  5 [client A] call {:write, 1}    6 [counter] state 1
+  7 [client B] call {:write, 1}    8 [counter] state 1
+  VIOLATION NoLostIncrement: counter = 1, expected 2
+
+
+3. PIPELINE
+--------------------------------------------------------------------------------
+  .beam (debug_info)
+    | 1 Loader            :core_v1 (+ :elixir_v1 for names, attributes, specs)
+    | 2 Effect classifier per function, over the reachable call graph
+    | 3 Normaliser        ANF, inline pure helpers, lift recv loops
+    | 4 Segmenter         split at visible effects, liveness of locals
+    v
+  IR (process classes, segments, pure exprs, effects, source locations)
+    | 5 Emitter           Model.tla + .cfg + source map + manifest
+    | 6 Runner            SANY, then TLC
+    | 7 Trace decoder     TLC trace -> Elixir terms, lines, result kind
+    v
+  report
+
+3.1 Why Core Erlang. Source AST (thesis, tlx, GPT draft's first step) means
+re-implementing macro expansion and name resolution; `use GenServer` and
+`def` are themselves macros. Core Erlang has about a dozen node types, with
+pattern matching, guards and clause failure made explicit, and it also
+covers Erlang modules. Costs, accepted: compiler-generated control flow
+(the recv loop above) and dependence on the Elixir/OTP pair, so fixtures
+pin both and the manifest records them. Direct TLA+ rather than PlusCal: we
+need exact control of where control can switch, and our segments are what
+labels would give us anyway.
+
+3.2 Effect classes (after Lynx):
+  pure       value or exception only            -> TLA+ operator
+  local      process dictionary, self, make_ref -> threaded through the
+                                                   segment, no split
+  send       send, cast, reply, spawn           -> effect, see 4.3
+  shared     ETS, persistent_term, registry,
+             whereis, alive?, send to a NAME    -> always a split
+  blocking   receive, GenServer.call, Task.await-> always a split
+  cutoff     user-declared stub with a finite set of possible results
+A reachable call that is none of these is `unsupported`. No silent no-op.
+A cutoff that lists only return values also asserts "no sends, no shared
+writes, no blocking". That assertion goes into the manifest as an
+assumption. Cutoffs are not accepted in the first fixture.
+
+3.3 Compile-time details that are easy to get wrong:
+  - Clause failure (primop match_fail: function_clause, case_clause,
+    badmatch) becomes a process crash outcome. This turns "server got a
+    message shape it has no clause for" into a finding with no user input.
+  - An error raised inside a guard makes the clause not match; it does not
+    crash.
+  - true, false and nil are atoms.
+  - Comparisons across types follow Erlang term order.
+  - Map iteration order (Enum over a map, Map.to_list) is not part of the
+    language contract. Order-sensitive enumeration is `unsupported` at
+    first; order-insensitive uses (membership, size, fold with a
+    commutative operator recognised as such) can be admitted later.
+  - Ordering comparisons on pids and refs are `unsupported`: the real
+    order depends on creation, and it would also break symmetry (6.6).
+  - Closures: defunctionalise. Each fun site gets an id; a value is
+    {id, captured env}; a generated Apply dispatches on id.
+  - Recursion: RECURSIVE operators (fine in TLC, a problem for Apalache).
+  - Every pure expression evaluates to a result sum, Ok(term) or
+    Err(reason). BIF errors (badarith from 1 + :foo or division by zero,
+    badarg, badkey) must become Err and then a process exit; otherwise
+    they surface as a TLC evaluation error, which would be reported as a
+    tool failure instead of a finding.
+  - c_values: multi-value case scrutinees and multi-variable lets.
+  - `use GenServer` injects default callbacks (child_spec, code_change,
+    terminate, handle_info, and raising handle_call/handle_cast). Translate
+    only what is reachable in the scenario; the kernel supplies the
+    defaults' behaviour.
+  - Raw receive: recognise the compiler's 'recv$^N' loop idiom. The GEMINI
+    review suggests reading receive from :elixir_v1 instead; that would
+    mean two front ends for one function body, so it is kept only as a
+    cross-check that the lifted clauses match the source.
+
+
+4. SEMANTIC MODEL
+--------------------------------------------------------------------------------
+4.1 Values (D5). Every value is a tagged record:
+
+    [t |-> "i", v |-> 42]            integer
+    [t |-> "a", v |-> "ok"]          atom
+    [t |-> "t", v |-> << ... >>]     tuple
+    [t |-> "l", v |-> << ... >>]     list
+    [t |-> "m", v |-> f]             map (structs are maps)
+    [t |-> "p", v |-> c1]            pid of a scenario process: model value
+    [t |-> "p", v |-> <<pid, n>>]    pid of a spawned process: parent + n
+    [t |-> "r", v |-> <<pid, n>>]    ref  = owner pid + per-process count
+    [t |-> "b", v |-> "..."]         binary, opaque
+    [t |-> "f", v |-> [id, env]]     closure
+
+Emitted code never writes these records literally. It uses constructors
+and accessors from GlaTerm.tla (Int(n), Atom(s), Tuple(s), IsAtom, Elem,
+TermLess for Erlang term order ...), so a change of representation, for
+Apalache variants or otherwise, touches one module and the emitter's leaf
+nodes.
+
+RISK R1, mostly retired: TLC raises an error when it compares values of
+different types, and it compares on its own when normalising sets and
+function domains, bypassing any TermEq operator. Tested (section 1): TLC
+handles differently tagged records in equality, sets and function domains
+without error. Still to test in step 0, in a dedicated module: terms that
+contain model values, the same under SYMMETRY, and mixed terms held in
+state variables across a real Next relation. Fallback if any of those
+fails: the thesis's one-key-function encoding, which passed the same
+tests. Dropping tags where types are statically known is a later
+optimisation.
+
+4.2 State variables. Only those that the scenario's code can touch are
+emitted (zero cost if unused).
+
+  always     status[p]   unstarted | running | waiting | exited(reason)
+             st[p]       behaviour state. Installed only when the callback
+                         returns; mid-callback values live in frame[p].
+             frame[p]    continuation: idle, or segment id + live locals.
+                         Reset to idle on return to the loop; dead locals
+                         are dropped at every segment boundary.
+             mbox[p]     sequence of messages in arrival order
+  on demand  pdict[p], registry, monitors, links, timers, ets, pterm,
+             overflow (set when a bound is exceeded, see 6.2)
+
+4.3 Steps and atomicity (D3, D4)
+
+Default mode, immediate enqueue. One TLA+ action is: optionally consume one
+message, evaluate pure/local code, and perform AT MOST ONE enqueue, as its
+last visible effect. A second send starts a new action.
+  Why: a dequeue of one's own mailbox head commutes to the right of other
+  processes' appends, pure code commutes with everything, and one enqueue
+  is the single non-commuting step. Two enqueues in one action would lose
+  real schedules: if A sends m1->X then m2->Y while B sends n1->Y then
+  n2->X, "X gets m1 first and Y gets n1 first" is real and needs A and B
+  to interleave between their sends. (The GEMINI draft batches all sends;
+  that is unsound and would weaken its own cast-vs-call ordering test.)
+  Typical callbacks send exactly one reply, so they remain one action.
+
+  Folding is relative to what properties may observe. It is valid for
+  observations of committed behaviour state (st), client results and
+  completion, and shared state. It is NOT valid for a property that reads
+  mailbox contents or lengths: such a property can tell "dequeued, reply
+  not yet sent" from the folded step. So the property interface exposes
+  only the first group by default. A scenario that declares mailbox
+  observations gets finer actions (dequeue and each enqueue separate). The
+  PoC fixes its observations to counter value, client result and client
+  done, and does not need a general reduction theorem.
+  Any faster encoding is accepted only after its observable outcomes have
+  been compared with the unfolded reference model on the fixtures.
+
+Pairwise mode, optional. Messages sit in chan[q,p] per sender/receiver
+pair; a whole segment's sends are appended atomically; the receive side
+chooses which channel to take from. Sound for coarse steps, and it is the
+documented guarantee (order only per pair), which matters across nodes and
+for processes using message_queue_data: off_heap. The manifest states which
+mode was used and that immediate enqueue does not cover those two cases.
+It admits arrival orders that on-heap queues on one node do not produce,
+so a counterexample found only in this mode is labelled as such. Batching
+here is subject to the same observation restriction as above. Selective
+receive needs an extra Deliver step into mbox[p] in this mode.
+
+Always a split, in both modes: blocking and shared effects (3.2).
+
+Crash injection (when enabled): a process may exit at any action boundary.
+In pairwise mode it may also exit after any prefix of a segment's sends.
+
+4.4 Receive
+  Behaviour loop: take the head of mbox[p]; dispatch $gen_call ->
+    handle_call, $gen_cast -> handle_cast, anything else -> handle_info.
+    A request with no matching clause crashes the server; it is not skipped.
+  Selective receive (reply wait inside GenServer.call, Task.await, raw
+    receive): first message, oldest first, that matches any clause, clauses
+    tested in source order; skipped messages keep their order.
+
+      FirstMatchIdx(q, Pred(_)) ==
+        LET m == {i \in 1..Len(q) : Pred(q[i])}
+        IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
+      RemoveAt(q, i) == SubSeq(q, 1, i-1) \o SubSeq(q, i+1, Len(q))
+
+  Timeouts: a nondeterministic action enabled while waiting, switchable per
+    scenario. `after 0` and timers need explicit ordering against delivery;
+    start with :infinity only.
+  DOWN and EXIT signals from a process arrive after everything it sent
+    earlier to the same receiver.
+  Priority messages (OTP 28) and system messages: out of the initial model,
+    stated in the manifest.
+
+4.5 GenServer kernel
+  init (ok / ok+continue / ignore / stop), call = monitor + enqueue request
+  + wait for {ref, reply} or DOWN, reply via return tuple or GenServer.reply
+  (an early reply is a send: the caller may run before the handler ends),
+  cast, handle_info, stop/terminate.
+  handle_continue runs immediately after the callback that requested it,
+  before the mailbox is looked at.
+  A server blocked in a nested call keeps accumulating messages and cannot
+  dispatch a second callback.
+  Call timeout: the caller exits (or handles the error) while the request
+  stays queued, so the server may still act on it. Late replies: OTP 24+
+  uses aliases so they are dropped; model the pinned OTP version and check
+  the exact behaviour against gen.erl when writing the kernel.
+  Call to a dead or unregistered target: noproc exit. A registered name can
+  resolve to a different pid after a restart.
+  A call to self() exits at once with calling_self (GPT review confirmed
+  this on the BEAM); it is not a wait.
+  A callback result that is not a valid return tuple exits the server with
+  {:bad_return_value, value}. In the kernel from day one, next to
+  match_fail.
+  Test to include: a cast arrives while the server waits for a nested
+  call's reply. The server must take the matching reply, leave the cast
+  queued, and dispatch it only after the callback returns.
+
+4.6 Process identity. Scenario processes (server, clients) are TLC model
+values, because SYMMETRY only permutes model values. A spawned process is
+<<parent pid, n>> with n the parent's spawn count (the Lynx idea, rooted at
+a model value), so there is no pool, no nondeterministic choice of
+identity, and client symmetry carries over to spawned subtrees. Depth and
+count are bounded; trying to exceed the bound is inconclusive.
+
+4.7 Other process kinds, in order of cost
+  Agent       a GenServer whose requests carry closures; free once closures
+              and GenServer work. Fixture: get then update vs
+              get_and_update.
+  Task        async = spawn + link + monitor + result message; await =
+              selective receive on the ref with timeout. Worker returning
+              and owner consuming are separate events.
+  raw         lifted recv loops, tail recursion as a cycle of segments.
+  gen_statem  (state, data), postponed-event queue released on state
+              change, next_event actions, state/event timeouts.
+  gen_event   one manager, handler identities with private state.
+  Supervisor  exit reasons, links, restart strategy, intensity as a bound.
+  Distribution, message loss, netsplits: last, and only in pairwise mode.
+
+
+5. PROCESS STATE, PROCESS DICTIONARY, ETS, PERSISTENT_TERM
+--------------------------------------------------------------------------------
+Process state: st[p] and frame[p] as in 4.2. Private; never a split.
+
+Process dictionary: pdict[p], a private map threaded through the segment
+like a local variable. No split, no extra interleavings. Model the actual
+API (returned previous value, defaults for missing keys, which differ
+between the Erlang and Elixir wrappers). A fresh process starts empty.
+Reading another process's dictionary is unsupported.
+
+ETS: ets[tid] = [type, protection, owner, heir, named, data].
+  set / ordered_set: key -> tuple. bag / duplicate_bag: key -> collection.
+  Every ETS call is a shared effect, so it is its own action. That is the
+  whole point: lookup followed by insert is two actions and another process
+  can run in between; insert_new or update_counter is one.
+  Single actions with exact result shapes: lookup (returns [] or a list),
+  member, insert (also of a list), insert_new (all or nothing),
+  update_counter, update_element, take, delete, delete_object.
+  First fixture: one pre-created public :set, two clients doing lookup then
+  insert (fails) versus update_counter (passes).
+  Then: protection (badarg crash on forbidden access), named tables, owner
+  exit deleting the table or transferring it to the heir, access to a
+  deleted table.
+  Multi-object operations (select, match, tab2list, first/next, foldl) are
+  not atomic snapshots in the BEAM. Modelling them as one atomic read
+  restricts behaviour; that must be listed in the manifest until traversal
+  is modelled step by step. No universal "ETS transaction".
+  Reduction: merge a process's consecutive ops on a table that no other
+  scenario process can reach (private tables behave like local state).
+
+persistent_term: pterm, a node-wide map that outlives the writer.
+  get/put/erase are single shared actions, with the API's default or error
+  on a missing key. Findings to target: a value read once and used later
+  (stale configuration), read-modify-write by two processes, and a reader
+  seeing a mixed version when a writer updates two keys in two puts. A
+  single put of a versioned tuple is the passing counterpart.
+  Global GC cost and latency are outside what this model checks.
+
+Same pattern, same machinery: process registry and Registry (as an
+intrinsic with automatic cleanup on exit, not by translating its ETS
+implementation), :atomics, :counters, Application env.
+
+
+6. PROPERTIES AND WHAT A RESULT MEANS
+--------------------------------------------------------------------------------
+6.1 Properties
+  Generic, no user input: no process crash; no call to a dead or
+    unregistered process; no wait-for cycle among processes blocked in
+    calls (catches a stuck subset even while others progress, which TLC's
+    global deadlock check does not; see the caveat below); no message
+    sent to a dead pid; no access to a deleted table; reachable call
+    timeout (reported as information).
+  User: invariants and final-state assertions (PoC: in TLA+; later in
+    Elixir); later eventually / leads-to, refinement of a hand-written
+    abstract spec, linearizability of a server API.
+  Caveat on wait-for cycles: with ordinary replies and infinite timeouts a
+    cycle is a deadlock. Once deferred replies are supported
+    (GenServer.reply with a stored `from`), a third process holding the
+    reply token can release a waiter, so the edge must go from the waiter
+    to whoever currently holds its token, and a cycle among callers alone
+    is only a candidate. Until then the check is offered only for
+    scenarios without deferred replies.
+
+6.2 Termination, deadlock, bounds
+  Spec == Init /\ [][Next]_vars. TLC's deadlock check stays ON (do not pass
+  -deadlock, which turns it off). Legitimate quiescence (every scripted
+  client done, every server idle, mailboxes empty, no waits) gets an
+  explicit terminal self-loop, so only genuinely stuck states are reported.
+  No always-enabled idle action.
+  Bounds never silently block a sender or prune states. Prefer bounds
+  derived from the scenario (N clients that each wait for a reply can
+  queue at most N requests). Reaching a bound is ordinary. A transition
+  that would go beyond one does not perform its effect; it sets
+  overflow' = <<kind, process>> instead. Then:
+    - every normal action has the guard `overflow = None`, so exploration
+      stops there instead of growing without end or continuing after a
+      dropped message;
+    - OverflowStutter == overflow # None /\ UNCHANGED vars keeps TLC from
+      reporting the stop as a deadlock;
+    - the invariant NoOverflow == overflow = None is always checked. Its
+      violation is classified as `inconclusive`, with the trace showing
+      how the bound was reached.
+
+6.3 Guarding against a vacuous pass
+  A pass requires a witness that the successful terminal state is
+  reachable: run the deliberately false invariant ~SuccessfulTerminal
+  separately and require a violation. Also report generated actions that
+  were never enabled (TLC coverage).
+  The probe only shows that ONE good run exists. The property itself must
+  constrain EVERY completed run, including what each client was told (see
+  the fixture property in section 8).
+
+6.4 Liveness
+  Weak fairness per process action and on delivery, stated explicitly;
+  none on timeouts or crashes. A fair global Next is not enough to make one
+  particular caller run. Never add fairness to obtain a safety result.
+  TLC's symmetry reduction is not valid for liveness checking: use symmetry
+  sets for safety runs only.
+
+6.5 Scope of a pass
+  It covers these initial states, this scenario and these bounds, under the
+  manifest's assumptions. It says nothing about other client counts.
+  A counterexample reproduced on the BEAM is stronger evidence than one that
+  exists only in the model.
+
+6.6 State-space controls
+  Coarse actions (4.3); private effects folded; variables emitted only if
+  used; frame reset and dead-local elimination; schedule-independent pids
+  and refs; symmetry sets for identical clients (safety only; needs
+  model-value pids and no ordering comparison on pids, see 4.6); TLC
+  simulation mode when exhaustive search is out of reach (reported as
+  inconclusive, not pass).
+
+
+7. WHY BELIEVE THE TRANSLATION
+--------------------------------------------------------------------------------
+The compiler, the kernel and the scenario are all trusted. Checks:
+  a  Hand model first: an independent hand-written TLA+ model of each
+     fixture; compare terminal outcomes over the full state graph
+     (buggy counter: {1, 2}; repaired: {2}).
+  b  Real witness first: a deterministic ExUnit test that gates the two
+     clients with synchronisation messages (no sleeps) to force the bad
+     schedule on the BEAM, and shows the repair passes.
+  c  Differential testing of pure code: run each compiled function on the
+     BEAM and evaluate its TLA+ operator in TLC on generated inputs.
+  d  Mutation: change a callback's return or arithmetic and require a
+     changed outcome; insert an unknown side effect and require
+     `unsupported` with its line.
+  e  Baseline: run the same fixtures through Lynx.Concurrent.check. Record
+     the Lynx revision, whether it accepts the unchanged fixture, any
+     adapter or cutoff needed, the depth bound, and whether exploration
+     completed. "Lynx needs a hand-modelled GenServer" or "unfinished at
+     depth d" is a result to record, not a blocker. Agreement between two
+     translators is supporting evidence; the independent witness is 7b.
+  g  Engine experiment, right after step 1: check the generated counter
+     model against an independently written ABSTRACT counter spec
+     (refinement), then apply a mutation that still ends at the right
+     count but returns a wrong reply, and require it to be caught. This
+     tests whether a readable, independently checkable TLA+ artifact is
+     worth maintaining a translator for.
+  f  Later: trace validation (record :erlang.trace events from the real
+     system and check the trace is a behaviour of the generated spec) and
+     replay of a counterexample schedule against real processes.
+
+
+8. PROOF OF CONCEPT
+--------------------------------------------------------------------------------
+Fixture 1, the counter (identical in all three drafts):
+
+    def init(n), do: {:ok, n}
+    def handle_call(:read, _from, n), do: {:reply, n, n}
+    def handle_call({:write, v}, _from, _n), do: {:reply, :ok, v}
+
+    def increment(pid) do
+      n = GenServer.call(pid, :read, :infinity)
+      GenServer.call(pid, {:write, n + 1}, :infinity)
+    end
+
+    repaired:  def handle_call(:inc, _from, n), do: {:reply, :ok, n + 1}
+               def increment(pid), do: GenServer.call(pid, :inc, :infinity)
+
+    \* observation operators decode tagged terms; names stay stable
+    \* across the buggy and repaired fixtures
+    AllDone         == \A c \in Clients : Done(c)
+    NoLostIncrement == AllDone => /\ CounterValue = Cardinality(Clients)
+                                  /\ \A c \in Clients : Result(c) = "ok"
+
+The property covers the whole promise: a repair that counts correctly but
+answers :error to one caller must fail. Expected count and bounds are
+parameterised by the number of clients (runs with 1 to 4).
+Expected terminal counter values, to be recovered exactly: buggy {1, 2},
+repaired {2}. The GPT review reproduced both on the BEAM with gated
+clients (both :ok, final 1; and both :ok, final 2).
+
+Two regressions this pins down: making increment/1 one atomic client step
+loses the bug; letting two :inc handlers run concurrently invents a bug in
+the repair.
+
+Step 0, no compiler:
+  - pin tla2tools.jar and the JDK path (openjdk@21 is already installed),
+    run SANY + TLC from Elixir, record JDK/TLC/Elixir/OTP per run;
+  - GlaTermTest.tla, separate from the counter: tagged values of different
+    kinds in one set and as keys of one function (cardinality, membership,
+    lookup), plus the cases not yet tested: model-value pids, SYMMETRY,
+    mixed terms in state variables, Ok/Err results. The counter alone could
+    pass with atoms and integers never meeting, leaving R1 open;
+  - hand-write GlaTerm.tla (constructors), GlaKernel.tla, GlaGenServer.tla
+    and the model for fixture 1, with the overflow scheme of 6.2;
+  - write the ExUnit witness (7b) and the Lynx baseline (7e);
+  - dump the fixture's Core Erlang and list every node type that occurs.
+  Gate: TLC finds the lost update in the hand model, passes the repair,
+  recovers the terminal sets {1, 2} and {2}, and GlaTermTest passes.
+
+Step 1, compiler for fixture 1:
+  loader; Core Erlang subset (literals, vars, let, c_values, case on
+  atoms/ints/tuples, match_fail, erlang:+ and comparisons, all returning
+  Ok/Err); bad_return_value; effect classifier with
+  GenServer.call/3 as the only blocking effect; segmenter for straight-line
+  client code; emitter; runner; trace decoder; scenario as data; property
+  in the TLA+ companion; manifest; four result kinds; vacuity probe.
+  Gate: buggy fixture fails and repaired fixture passes with no hand edits
+  to generated files, generated outcomes equal the hand model's, the trace
+  is readable without opening the .tla and points at both the stale read
+  and the later write, mutations (7d) are detected. One mutation changes
+  ONLY a reply value and must be caught by the property. Then run 7g.
+  Measure states and wall time for 1, 2, 3, 4 clients. Do not widen the
+  language until the 2-client run fits a normal test cycle.
+
+Step 2, fixture 2: two GenServers that call each other with infinite
+  timeouts, outer requests staggered so each is busy when the other's
+  nested request arrives. Needs segments inside callbacks, a busy server
+  continuation, and deadlock / wait-for-cycle detection. Restricted to two
+  distinct pids, explicit :infinity and ordinary replies (no deferred
+  reply, no call to self). A third, unrelated process that keeps running
+  must not hide the cycle. The cast-based repair passes only if it also
+  completes the intended work, not merely because nothing blocks.
+
+Step 3, fixtures 3 and 4: a client sends a message shape with no clause
+  (crash found with no user property); cast followed by call across three
+  processes (ordering; exercises the one-enqueue-per-action rule). Adds
+  cast, handle_info, maps with fixed keys.
+  Fixture 5: a cast arriving while the server waits for a nested call's
+  reply (4.5); exercises selective receive in the kernel.
+  For fixtures with several sends per callback, compare the folded model's
+  observable outcomes with a fully unfolded reference model (4.3).
+
+Stop or redirect if: R1 cannot be solved without an unreadable encoding, or
+TLC is too slow on these fixtures. Then keep stages 1-4 and the kernel
+semantics, and replace stages 5-6 with a custom explorer.
+
+Layout:
+  lib/gla_plus/loader.ex  effects.ex  normalize.ex  segment.ex  ir.ex
+  lib/gla_plus/emit/{tla,cfg,manifest}.ex
+  lib/gla_plus/tlc/{jar,runner,trace}.ex
+  lib/mix/tasks/gla.check.ex
+  priv/tla/GlaTerm.tla  GlaKernel.tla  GlaGenServer.tla
+  scenarios/two_increments.exs  two_increments_props.tla
+  test/fixtures/{counter,counter_fixed,ping_pong,...}.ex
+  test/witness/   (real-BEAM gated schedules)
+
+
+9. ROADMAP AFTER THE POC
+--------------------------------------------------------------------------------
+  P1  GenServer complete: handle_continue, GenServer.reply, stop/terminate,
+      call timeouts and late replies, monitors, DOWN, names. Process
+      dictionary. Recursion and closures -> Agent, Task. Stdlib intrinsics
+      (:maps, :lists, the Enum subset that shows up) and cutoffs.
+      GlaPlus.Case with invariants in Elixir.
+  P2  Shared state: ETS (single-object ops, protection, ownership), then
+      persistent_term, registry, Registry, atomics/counters.
+  P3  Raw processes with selective receive (lifted recv loops), timers,
+      crash injection, links, trap_exit, Supervisor.
+  P4  gen_statem, gen_event. Liveness properties. Pairwise delivery mode.
+      Trace validation and counterexample replay.
+  P5  Refinement against abstract specs, most-general client (any request
+      from a declared finite set), Apalache back end, ETS traversal,
+      distribution.
+
+
+10. RISKS
+--------------------------------------------------------------------------------
+  R1  TLC and mixed-type terms (4.1). Basic cases tested and passing;
+      model values, symmetry and state variables remain for step 0.
+  R2  TLC expression evaluation speed on large handlers. Step 1 measurement;
+      fallback explorer.
+  R3  Elixir stdlib in Core Erlang is heavy (Enum, protocols, Access).
+      Intrinsics for the common subset, cutoffs for the rest.
+  R4  Kernel fidelity to OTP. Checks 7a, 7b, 7f; read gen.erl and
+      gen_server.erl for each rule; pin the OTP version.
+  R5  Core Erlang shape changes between compiler versions (recv loops,
+      generated variables). Pinned fixtures, shape tests in CI.
+  R6  Loops around visible effects (Enum.each(pids, &GenServer.call/2))
+      need continuations with a stack. Not before P1.
+  R7  Scenario quality: a weak scenario finds nothing. Vacuity probe now,
+      most-general client later.
+  R8  Lynx.Concurrent.check may already cover small terminating programs.
+      It is depth-bounded over finite runs, so servers that loop forever,
+      shared state and liveness are where a state-graph checker should add
+      value. Steps 0 (7e) and 1 (7g) test that expectation instead of
+      assuming it.
+  R9  Folding steps is only valid for a restricted set of observations
+      (4.3). A property API that later exposes mailboxes must switch to
+      finer actions, or it will report wrong passes.
+
+
+11. WHERE EACH IDEA CAME FROM, AND WHAT WAS DROPPED
+--------------------------------------------------------------------------------
+  CLAUDE   Core Erlang + hand-written kernel + IR; tagged Term universe and
+           R1; soundness argument for coarse steps and the pairwise channel
+           mode; differential testing; trace validation; fallback explorer;
+           Concuerror positioning; refinement and most-general client.
+  GPT      smallest-loop PoC with the property in TLA+; four result kinds;
+           bounds as inconclusive; vacuity probe; terminal self-loop and
+           partial-deadlock point; manifest and restrict/widen ledger;
+           gated ExUnit witness; mutation checks; fairness cautions;
+           priority messages; gen_event; persistent_term fixtures.
+  GEMINI   effect classifier (from Lynx) and cutoffs; opt-in variables;
+           FirstMatchIdx selective receive; handle_continue ordering;
+           state-installed-on-return; match_fail as crash; ExUnit UX;
+           ETS operation list and owner/heir behaviour; frame reset.
+  Lynx     spawn-path pids, immediate-enqueue signal model, bounded checker
+           as a baseline.
+
+  Dropped: source-AST front end (GPT); PlusCal; batching several sends into
+  one action over a single mailbox (GEMINI); mailbox bound as a send guard
+  (GEMINI) and state constraints (CLAUDE); `-deadlock` on the TLC command
+  line (GEMINI); untagged atoms/ints/booleans as the default (GEMINI);
+  per-pair channels as the default (CLAUDE); scenario DSL and Elixir
+  properties in the PoC (CLAUDE, GEMINI); persistent_term GC stalls as a
+  model feature (GEMINI); unconfirmed citations.
+
+
+12. PROPOSED DEFAULTS FOR THE FORMERLY OPEN QUESTIONS
+--------------------------------------------------------------------------------
+Both reviews answered these the same way and I agree. They remain yours to
+overrule.
+  Q1  Apalache: deferred. TLC through the PoC. Terms stay behind GlaTerm
+      constructors so the representation can change later.
+  Q2  Generated .tla is readable for debugging and audit, never edited by
+      hand. Refinement and extra properties live in companion modules that
+      INSTANCE the generated one.
+  Q3  Erlang input: Elixir fixtures only in the PoC; one small .erl smoke
+      test in P1.
+  Q4  Engine: stay with TLA+/TLC for the PoC. Decide after 7e and 7g, on
+      evidence, whether the readable artifact justifies the translator.
+  Q5  Delivery: immediate enqueue with at most one enqueue per action,
+      stated as an assumption (D4). Pairwise mode in P4.
+
+
+13. REVIEW DISPOSITION (revision 2)
+--------------------------------------------------------------------------------
+Accepted from the GPT review
+  - Property must constrain every completed run and every client's reply;
+    parameterised by client count (8).
+  - Immediate enqueue worded as an assumption; folding tied to a named set
+    of observations; faster encodings accepted only after comparison with
+    an unfolded reference (D4, 4.3, R9).
+  - Separate TLC test for the term encoding; "reaching a bound is ordinary"
+    (8, 6.2).
+  - Lynx comparison recorded even when the fixture is unsupported; cutoffs
+    carry an effect assumption and are rejected in fixture 1 (7e, 3.2).
+  - JDK 21 already present; record the runtime on every run (1, 8).
+  - Map iteration order unsupported at first (3.3).
+  - Wait-for cycle is only a candidate once deferred replies exist; cycle
+    fixture restricted; cast repair must complete the work (6.1, 8).
+  - calling_self (4.5); blocked-server-cast fixture (4.5, 8).
+  - Refinement-plus-reply-mutation experiment for the engine decision (7g).
+  - Controlled-scheduling paper added as unread related work (1).
+
+Accepted from the GEMINI review
+  - overflow halts exploration via a guard, a stutter action and an
+    invariant (6.2).
+  - Model values for scenario pids, <<parent, n>> for spawned ones (4.1,
+    4.6, 6.6).
+  - c_values and `use GenServer` default callbacks (3.3, 8).
+  - off_heap caveat on immediate enqueue; confirmed in Lynx's source (1,
+    4.3).
+  - bad_return_value; Ok/Err result sum for pure expressions (3.3, 4.5).
+  - Lynx's checker is depth-bounded over finite runs; confirmed (1, R8).
+  - GlaTerm constructors; companion modules instead of hand edits (4.1,
+    12).
+
+Not accepted
+  - "TLC crashes on differently tagged records in one set or function
+    domain" (GEMINI). Tested here: it does not. Tagged records stay the
+    primary encoding; the one-key-function encoding stays as fallback.
+  - Pairwise channels as the default transport (GEMINI's synthesis). The
+    same review's later comments prefer immediate enqueue; kept as D4.
+  - Reading raw receive from :elixir_v1 (GEMINI). Kept only as a
+    cross-check; see 3.3.
+  - persistent_term GC stalls as part of the model (GEMINI). It could be a
+    static lint outside the model checker; not planned.
+  - "Install or upgrade the JDK" (GEMINI, and my own revision 1). Not
+    needed.
+  - GEMINI's remark that GenServer.reply must be a split boundary needs no
+    change: under the one-enqueue rule every send after the first already
+    starts a new action.
+
+Not verified by me, and marked so in the text: the contents of the agner
+and fermix specs, Lynx translating gen_server whole-program and lacking
+ETS support, the OTP 29 runtime seen in a reviewer's shell, and the
+controlled-scheduling paper.

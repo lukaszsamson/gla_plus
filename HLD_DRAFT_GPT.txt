@@ -1,0 +1,426 @@
+GlaPlus | Draft high-level design
+Checking interactions between Elixir processes with TLA+
+24 November 2026
+
+Decision
+========
+
+Build a Mix task that takes ordinary Elixir callback source, a finite scenario
+and a property supplied by the developer. Generate a readable TLA+ transition
+system and run TLC. Start with one GenServer and two concurrent callers. The
+first useful result is a failing execution a developer can recognize in their
+own code, followed by a passing run after changing the Elixir implementation.
+
+The scenario supplies intent that a compiler cannot infer. For example, two
+successful calls that both write 1 are legal GenServer operations. They are a
+bug when each client was promised an increment. A generic search for message
+reorderings cannot distinguish those cases. Check a named business property
+and report the schedule that violates it.
+
+The repository is currently a dependency-free Mix scaffold targeting Elixir
+~> 1.21-dev. The commands, files and results below describe proposed work.
+No compiler or TLC experiment is part of this draft.
+
+First experiment | Two clients increment a counter
+===================================================
+
+Use these ordinary callback clauses as the buggy fixture inside a GenServer.
+The initial argument is 0. Both clients follow the same straight-line function.
+
+    def init(n), do: {:ok, n}
+    def handle_call(:read, _from, n), do: {:reply, n, n}
+    def handle_call({:write, value}, _from, _n), do: {:reply, :ok, value}
+
+    def increment(pid) do
+      n = GenServer.call(pid, :read, :infinity)
+      GenServer.call(pid, {:write, n + 1}, :infinity)
+    end
+
+In the repaired fixture the client calls GenServer.call(pid, :inc, :infinity)
+once and the server handles it with the following clause.
+
+    def handle_call(:inc, _from, n), do: {:reply, :ok, n + 1}
+
+The same scenario starts A and B at increment/1 with the same server PID.
+Each invokes it once. The same property applies to both implementations.
+
+    BothDone == \A c \in Clients : pc[c] = "done"
+    NoLostIncrement == BothDone => serverState = 2
+
+Expected bad witness (projected onto completed operations):
+
+    A reads 0       B reads 0       A writes 1       B writes 1
+    A returns :ok   B returns :ok   final counter = 1, expected 2
+
+Each server callback ran serially. Between the two calls A held a stale value
+in its own stack. A model that makes increment/1 one atomic client step loses
+the witness. A model that lets two copies of the :inc handler run concurrently
+can invent the same bug in the repair. These are separate compiler regressions.
+
+Start with two named clients, integer values 0..2, one server, references
+(client, call-site) and empty queues. Each site is executed once per client.
+At most two requests can queue at the server and one reply at each client,
+because a client waits before its next call. These bounds follow from this
+scenario. Hitting an unexpected bound must produce an inconclusive result.
+One client exercises ordinary sequencing but cannot expose this race.
+
+What the developer supplies and receives
+========================================
+
+Proposed entry point: mix gla.check scenarios/two_increments.exs
+Keep the first scenario format a data structure with these fields:
+
+    server       Counter, init argument 0, logical PID S
+    clients      A and B, both starting at Client.increment(S)
+    runtime      one node, live processes, ordinary messages, infinite waits
+    domains      counter and temporary integer values 0..2
+    property     NoLostIncrement in a short hand-written TLA+ companion
+    observations counter value, client return value and completion
+
+The scenario declares which clients exist and what they do. The compiler reads
+the bodies of increment/1, init/1 and handle_call/3. The user does not duplicate
+the callback transitions in the scenario. Keep stable observation names across
+both fixtures so the property file need not change. Defer a property DSL until
+there are several properties worth making easier to express.
+
+Emit Model.tla, a TLC .cfg, a map from named actions to source locations, and a
+manifest of inputs, source hashes, toolchain versions, assumptions and bounds.
+On violation show property, client, callback clause, request/ref, relevant
+locals and before/after state. Map both the stale read and the later write
+back to their Elixir lines. Keep the raw TLC trace for audit. Distinguish a
+counterexample, a completed bounded check, unsupported source, and an
+inconclusive run (bounds, timeout, checker or translation error). Only a
+completed check with its coverage obligations met may report success.
+
+Extraction and compilation
+==========================
+
+1. Front end. For the first fixture, parse explicitly listed source files
+   with Code.string_to_quoted/2 and location metadata. Recognize defmodule,
+   use GenServer as a designated adapter, explicit def clauses, literal and
+   tuple patterns, variable bindings, integer addition, and fully qualified
+   GenServer.call/3. Preserve source clause order and binding scope. Treat
+   underscore patterns as discards where appropriate. Walk reachable code from
+   declared entry points, including callbacks selected by the adapter.
+   Require ordinary module definitions whose dispatch and names can be
+   resolved statically. Reject macros that may inject or override reachable
+   definitions, imported or shadowed operators with unknown meanings, dynamic
+   apply, and unmodeled effects. A diagnostic names the first unsupported
+   construct and its call chain. A missing clause on a reachable input is an
+   explicit failure. It must never disable dispatch and hide the bad input.
+
+2. Intermediate representation. Use ordered pattern clauses, pure expressions
+   and labeled effect instructions with successors. Give each binding its own
+   identity. Keep only locals live across an effect. For the example, the
+   read result is saved in A's or B's own continuation. A call instruction
+   has a target, payload, reply destination, reference and resume point.
+   The adapter describes how OTP invokes the application's functions. The
+   code generator owns the actual callback expressions and their results.
+   This boundary also permits a second compiler front end.
+
+3. Runtime composition. Instantiate one runtime per scenario, parameterized
+   by its finite process set and generated handlers. The scheduler chooses
+   one enabled process action per transition. Express independent choices as
+   alternative successors, with guards and explicit updates for every variable.
+   Pure evaluation between observable effects may be folded into an action
+   when total on the reachable domain. An observable failure needs its own
+   outcome. Preserve shared reads, sends, waits and writes as effect boundaries.
+
+4. Back end. Emit named TLA+ actions directly and compose Init and Next.
+   Direct output lets a reviewer inspect exactly where control can switch.
+   PlusCal is a viable alternative for longer process bodies, at the cost of
+   mapping generated labels through another translation. Trial TLX as an
+   emitter/runner on the reference example. Adopt it if action identities,
+   exact queue updates, source maps and diagnostics survive the round trip.
+   Keep the initial handwritten runtime small enough to inspect either way.
+
+5. Run SANY to parse and analyze the model, then TLC in exhaustive safety
+   mode on the finite configuration. Record distinct states, depth, runtime,
+   terminal outcomes and resource limits. Pin the TLC artifact and the exact
+   Elixir/OTP pair used by the fixtures. The project's development-version
+   requirement makes reproducible compiler fixtures especially important.
+
+Why start from source? The tiny grammar retains the protocol calls and lines
+the user recognizes. Its cost is having to account for Elixir name resolution
+and macros. Lynx suggests a credible second route: translate from Core Erlang
+after normal compilation. This brings expanded macros, explicit cases and a
+front end shared with Erlang. It also introduces compiler-generated control
+flow and OTP/compiler version dependencies. Prototype that route on the same
+fixtures as soon as real modules exceed the small grammar. Compare observable
+traces, unsupported constructs and location quality before switching. A
+handwritten protocol DSL is valuable as an independent reference and as a
+way to model an external peer. Requiring it for every callback would leave
+the code-to-model correspondence as manual work. [1, 2, 3]
+
+Runtime semantics for the first slice
+=====================================
+
+State consists of serverState, client pc, client locals, outstanding ref and
+one sequence per recipient. Constants carry logical PIDs and the fixed initial
+arguments. Use typed finite domains or disjoint term tags so an atom, PID,
+integer and tuple cannot collide in TLC. Preserve tuple arity and distinguish
+a missing field from an Elixir nil. A scalar is enough for this server.
+Extend to records for fixed-key maps/structs and bounded partial maps when
+keys are data. Retain fields used in guards, outputs, sends or properties.
+Any later state projection needs evidence that discarded fields cannot affect
+those observations, including through called helpers.
+
+    Issue(c)   Append {call, c, ref, payload} to S's mailbox and set c waiting.
+    Serve(S)   Take its head, select the first matching callback clause,
+               evaluate its pure body, install returned state, append a
+               tagged reply to c. Preserve all unrelated queues and locals.
+    Resume(c)  Consume the reply with c's pending ref, bind its value, clear
+               the wait and advance to the next issue point or completion.
+
+For example, the :inc branch of Serve uses serverState' = serverState + 1,
+mailbox'[S] = Tail(mailbox[S]), and appends (reply, ref, ok) to the caller's
+queue. These updates share one transition. Resume is separate. Serving a
+request cannot resume the caller inline. The scenario fixes distinct client
+and server identities, so these two mailbox updates cannot alias.
+
+A single mailbox sequence per recipient preserves arrival order. Here sends
+enqueue immediately, an abstraction for ordinary local calls to a live PID
+under this workload. Cross-client order comes from competition between Issue
+actions. Direct enqueue needs re-evaluation for broader protocols where signal
+delivery itself can be delayed or observed. Introduce per-(sender, recipient)
+FIFO channels plus an independently scheduled Deliver action for those models.
+Do not assume a global ordering between distinct senders. For raw receive,
+scan the mailbox from oldest to newest, test clauses in source order for each
+message, consume the first match and retain the order of skipped messages.
+GenServer first dispatches an ordinary request to the callback. An unmatched
+callback clause can crash it. It does not skip that request like a selective
+receive. Pin priority messages, system signals and distributed delivery outside
+the initial model. [4, 5]
+
+Atomicity is relative to what other modeled processes can observe. Pure handler
+evaluation, private state installation and the single automatic reply can be
+one action here. If a callback calls another server, sends early, accesses ETS
+or executes GenServer.reply/2, split it at those effects and keep a busy server
+continuation. While blocked it can accumulate messages but cannot dispatch a
+second callback. An early reply may let a caller run before the handler
+returns. Add ordinary cast later as enqueue-and-continue and handle_cast/2 as
+a separate dispatch. A cast return cannot establish that work completed. [4]
+
+What a result establishes
+=========================
+
+Use Spec == Init /\ [][Next]_vars. Check TypeOK, NoLostIncrement and absence
+of unexpected failures. Give a successfully quiescent system an explicit
+terminal self-loop enabled only when both callers finished, queues are empty
+and waits are clear. Keep TLC deadlock checking on elsewhere. An always-enabled
+idle action would conceal a stuck protocol. A global deadlock check alone also
+misses one permanently blocked process while an unrelated process makes
+progress.
+
+Guard against a vacuous pass. Require both clients to return :ok and reach a
+drained terminal state in a coverage run. One simple TLC existence probe is
+to check the deliberately false invariant ~SuccessfulTerminal and require a
+witness. Run this separately from the business invariant. For this acyclic
+fixture, deadlock checks plus completion coverage are cheap. Later, check
+per-request eventual reply as a temporal property under stated delivery and
+scheduler fairness. Weak fairness concerns continuously enabled actions.
+A global fair Next does not ensure that one particular caller runs. Avoid
+adding fairness to obtain a desired safety result.
+
+An exhaustive pass covers the specified initial states and transitions with
+these bounds. Generalizing to all client counts requires a separate argument.
+A reproducible counterexample on the BEAM is stronger evidence of an
+implementation defect than a trace that exists only in the model. The
+compiler, runtime adapter and scenario are part of the trusted base. For
+each abstraction record whether it restricts the environment or admits extra
+behaviors. A restrictive assumption can hide a bug. Extra behaviors can
+produce spurious witnesses. Never silently drop a message, disable an action
+on overflow, wrap an integer, or replace an unknown helper by a no-op. [6]
+
+Implementation order and decision gates
+=======================================
+
+A. Write a hand model of the two protocols and a deterministic ExUnit witness.
+   Gate the buggy clients just after their real :read calls in a test harness.
+   Wait for both read results before releasing either write. Verify both
+   return :ok and the final value is 1. For the repair, release the two
+   callers at entry and verify the value is 2. Use synchronization messages
+   rather than sleeps. Inspect final state after both clients have finished.
+   Keep test instrumentation out of the code submitted to extraction.
+
+B. Generate both models from the actual callbacks and client workflow.
+   Compare projected outcomes with the independent hand model on the full
+   small state graph: buggy terminal counters {1, 2}, repaired {2}, both
+   clients returning :ok. Compare every reachable callback input's real
+   return tuple against its emitted transition. Change a callback return or
+   arithmetic expression and require a corresponding changed outcome. Reject
+   an inserted unknown side effect with its source line. A passing repair
+   accompanied by a failing buggy fixture is the first release gate.
+
+C. Make one counterexample readable without opening the TLA+ file. Retain
+   the manifest and replay the projected schedule against the actual processes.
+   Start with a fixture-specific driver. A general scheduler, invariant
+   inference and arbitrary trace replay can wait. Compare counts and wall
+   time for one, two and three clients with correspondingly widened domains
+   and expected count. Record cutoffs as inconclusive. Stop expanding the
+   language until the two-client run completes within a normal test cycle.
+
+D. Next model two GenServers that synchronously call each other with infinite
+   waits. Stagger their outer requests so each is already busy before the
+   other's nested request arrives. Both inbound queues can contain work and
+   neither server can dispatch it. This exercises suspended callbacks and
+   deadlock detection that the first fixture does not need. Then add a cast
+   followed by a call from the same client to test ordering, and selective
+   receive with an older unmatched message before a matching reply.
+
+Growing the model one observable effect at a time
+==================================================
+
+Process dictionary. Add dict[p] as a finite partial map owned by process p,
+separate from the state returned by a callback. Preserve it across callbacks.
+Model the actual API variants, including returned previous values and defaults
+for missing keys. Erlang and Elixir wrappers may expose different defaults.
+Fresh processes start with an empty dictionary. Test two servers using the
+same key and a single server reading it on a subsequent call. Introduce
+remote inspection only when its effects can also be observed.
+
+ETS. Begin with one pre-created local :set, one declared owner, fixed
+protection and a finite key/value domain. Model lookup as a snapshot with
+the real result shape ([] or a list containing the object). Two clients can
+both look up an old value before either inserts its replacement. Give each
+lookup and insert a distinct action. Model a supported update_counter on one
+object as a single read/modify/write operation, including its return value and
+error cases. This gives a second bad/good regression pair. Add permissions,
+invalid/deleted identifiers and owner death/heir transfer before claiming
+coverage of dynamic tables. Traversal, bags and multi-object operations need
+their own contracts. A universal atomic 'ETS transaction' is too strong. [7]
+
+persistent_term. Use a node-scoped partial map surviving the writer's exit.
+A single get returns the value observed then, including the API-specific
+default or error on absence. A client retaining that value may later act on
+stale configuration. Model put and erase as separate observable operations.
+A two-key refresh can expose mixed versions. A single put of a versioned
+tuple and a single get of that tuple provide a comparison fixture. Global GC
+and update costs matter for latency properties and can be abstracted away
+for this value-consistency check. [8]
+
+Agent. Translate known Agent.get/update/get_and_update operations into
+messages to a state-owning process. Resolve statically known functions and
+their finite captured values. Run the function in the Agent's process
+context. Reuse the counter fixture to contrast get + update based on a stale
+capture with one get_and_update. Admit callbacks with effects only after
+their continuations can be modeled.
+
+Task. Start with a bounded spawn pool and a known entry function. Keep task
+identity, owner, result and outstanding reference. Model async/await with
+its link, monitor, reply and failure semantics as supported by the pinned
+API, distinguishing supervised unlinked tasks. An initial success-only
+scenario may assume all tasks live until result delivery. Introduce crashes,
+DOWN and timeout behavior before checking failure recovery. A worker that
+returns a value and an owner that consumes it are distinct events.
+
+Raw processes. Use the same IR for send, selective receive and tail-recursive
+loops with finite locals. Save the blocked receive PC and bindings. Allocate
+fresh identities from a bounded pool. Reference reuse is sound only once all
+messages and stored values mentioning the previous identity are unreachable.
+Model timers and receive-after with explicit ordering between delivery and
+expiry. Starting with :infinity avoids inventing a universal logical tick.
+
+Other OTP behaviours. For gen_statem add (state_name, data), an internal event
+queue, ordered actions, postponed events and their release on state change.
+A postponed event should drive an acceptance fixture. For gen_event use one
+manager process with installed handler identities and private handler states.
+Check that two handlers sharing a manager do not execute concurrently.
+Supervision requires exit reasons, links, restart policy and fresh identities.
+A registered name may later resolve to a different PID. Timeouts on calls
+can leave work executing after the caller has given up. Model monitor aliases
+and late replies against the pinned OTP version before claiming coverage.
+Keep distribution, failures and progress assumptions selectable per scenario.
+
+Research notes and sources
+==========================
+
+[1] Lynx translates Core Erlang into Lean and checks user-stated laws. It
+also describes support for concurrent features and the process dictionary.
+Borrow its common front-end idea and explicit statements of intent. Our
+output needs inspectable schedules and finite environment choices.
+https://github.com/josevalim/lynx
+
+[2] Andrius Maliuginas, Vilnius University (2024), is the closest predecessor.
+Sections 4.7 and 5 describe AST extraction, generated GenServer communication
+scaffolding and a Bracha broadcast refinement check. Sequential function specs
+are supplied separately. The reported two-process run reached 30,880 distinct
+states. Three processes exceeded 190 million without finishing in ten hours.
+These numbers belong to that broadcast example. Inspect its blocked-call
+model and typed value encoding before implementing ours. Our first experiment
+should close the loop through real client and callback bodies on a much
+smaller protocol. The thesis and its implementation are available here.
+https://epublications.vu.lt/object/elaba:204759842/204759842.pdf
+https://github.com/mr-frying-pan/gen-tla-spec
+
+[3] TLX provides an Elixir DSL, TLA+/PlusCal emission, TLC integration and
+GenServer/gen_statem skeleton extraction with subsequent enrichment. It is
+the first reuse candidate. Evaluate the generated skeleton on the stale-read
+example and check whether both action boundaries and callback values survive.
+https://github.com/jrjsmrtn/tlx
+
+[4] GenServer callback contracts, caller behavior, timeouts and replies.
+https://hexdocs.pm/elixir/GenServer.html
+
+[5] Erlang signal ordering, ordinary and priority messages, receive selection.
+https://www.erlang.org/doc/system/ref_man_processes.html
+https://www.erlang.org/doc/system/expressions.html
+
+[6] SANY and TLC tools and source.
+https://github.com/tlaplus/tlaplus
+
+[7] ETS object operations, ownership, access and atomicity guarantees.
+https://www.erlang.org/doc/apps/stdlib/ets.html
+
+[8] Node-wide persistent term API, update behavior and costs.
+https://www.erlang.org/doc/apps/erts/persistent_term.html
+
+[9] TLA Connect Elixir supplies Apalache/ITF trace replay, interactive testing
+and post-hoc trace validation against a driver. Its event/state projection is
+a good fit for conformance checks. Using it with TLC requires an explicit
+trace adapter or a separate Apalache run.
+https://github.com/sig-id/tla-connect-elixir
+
+[10] Gabriela Mafra's 2021 abstract, the TLA+ Transmutation repository and the
+2022 paper on fully tested code generation explore the spec-to-code direction.
+The repository generates Elixir and tests. The abstract's oracle for choices
+suggests making environmental decisions explicit in a replay driver.
+https://conf.tlapl.us/2021/GabrielaMoreiraMafra.pdf
+https://github.com/bugarela/tla-transmutation
+https://doi.org/10.1145/3559744.3559747
+
+[11] Hristov and Bieniusa's Erla+ translates an actor-oriented PlusCal subset
+to Erlang. Its semaphore example and explicit system/environment boundary
+provide comparison fixtures if we expand beyond request/reply.
+https://github.com/mmhristov/Erlaplus
+https://doi.org/10.1145/3677995.3678190
+
+[12] Zeller, Bieniusa and Ferreira derive broadcast specs alongside Erlang
+implementations. Their paired examples are independent test material for a
+later multi-node adapter. Delivery and failure assumptions must travel with
+the examples.
+https://github.com/peterzeller/TLA-broadcast-algorithms
+https://doi.org/10.1145/3406085.3409009
+
+[13] Bieniusa and Stoll's Code BEAM talk explicitly models GenServer semantics.
+Stevan's article explains the split between generic behaviour machinery and
+application callbacks. Together they motivate checking one shared OTP adapter
+independently of the generated callback actions. The talk abstract alone
+does not establish equivalence to a particular OTP release.
+https://codebeameurope.com/talks/proving-what-otp-promises-genserver-in-tla/
+https://stevana.github.io/erlangs_not_about_lightweight_processes_and_message_passing.html
+
+[14] The Elixir Forum thread provides practitioner context. The supplied
+AgentArea listing was inaccessible. The named code-to-spec workflow is also
+indexed at Skills Directory. Treat manual extraction guidance as a review
+aid for the reference spec. Executable fixtures decide compiler acceptance.
+https://elixirforum.com/t/tla-with-elixir/34152
+https://agentarea.ai/skills/dylanckawalec-mermate-windsurf-skills-tla-from-code-to-spec/
+https://www.skillsdirectory.com/skills/dylanckawalec-tla-from-code-to-spec
+
+[15] Primary API contracts for the proposed Agent, Task, state machine and
+event manager adapters. Use version-matched copies when implementing them.
+https://hexdocs.pm/elixir/Agent.html
+https://hexdocs.pm/elixir/Task.html
+https://www.erlang.org/doc/apps/stdlib/gen_statem.html
+https://www.erlang.org/doc/apps/stdlib/gen_event.html

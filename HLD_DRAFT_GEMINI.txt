@@ -1,0 +1,725 @@
+================================================================================
+HIGH-LEVEL DESIGN (DRAFT): GLA+ (GenServer / BEAM -> TLA+ Verification Framework)
+================================================================================
+Status:      Draft v0.1 (Architecture & PoC Proposal)
+Inspiration: josevalim/lynx (Elixir/Core Erlang -> Lean 4)
+Target:      Elixir 1.21+ / Erlang OTP 28 -> TLA+ (TLC & Apalache)
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY & THESIS
+--------------------------------------------------------------------------------
+Elixir and OTP give developers structured concurrency primitives (`GenServer`,
+`gen_statem`, `Agent`, `Task`, `Supervisor`, ETS, `:persistent_term`), yet
+subtle concurrency bugs remain pervasive in multi-process systems:
+  - Check-then-act races across `GenServer.call` boundaries or ETS tables
+  - Deadlocks from cyclic synchronous `GenServer.call` graphs
+  - Stale-reply / caller-timeout races (caller times out, server still mutates)
+  - Mailbox ordering hazards (`cast` overtaking `info`, selective `receive`)
+  - Supervision / monitor / link restart interleaving bugs
+  - Non-atomic `:persistent_term` / ETS updates observed mid-flight
+
+`josevalim/lynx` recently demonstrated a critical architectural insight for the
+BEAM: do NOT parse raw Elixir syntax (`Code.string_to_quoted/1`) and try to
+guess macro semantics. Instead, let the Elixir compiler finish macro expansion,
+extract Core Erlang (`:core_v1`) from BEAM `:debug_info`, classify functions by
+purity/effect, and translate a small, canonical functional IR into a formal
+target.
+
+However, Lean 4 (interactive theorem proving over inductive `Term` values) and
+TLA+ (exhaustive finite-state model checking / symbolic SMT model checking) have
+fundamentally different strengths and constraints:
+  - Lean excels at unbounded data invariants and sequential/inductive proofs,
+    but requires manual ~LEAN proof scripts.
+  - TLA+ (via TLC and Apalache) excels at *push-button, counterexample-driven*
+    detection of protocol races, deadlocks, and temporal liveness violations
+    across interleaving processes -- provided the state space is finite and
+    action granularity (atomicity) is accurately modeled!
+
+GLA+ proposes an automated **BEAM-to-TLA+ compiler and model-checking harness**
+that compiles real Elixir `GenServer`s (and progressively `Agent`, `Task`,
+`gen_statem`, raw processes, process dictionary, ETS, and `:persistent_term`)
+into verifiable TLA+ specifications, runs TLC/Apalache automatically from `ExUnit`
+or `Mix`, and maps TLA+ counterexample traces (ITF/JSON) back to Elixir MFA
+calls, process PIDs, and source file:line spans.
+
+--------------------------------------------------------------------------------
+2. PRIOR WORK & LANDSCAPE ANALYSIS
+--------------------------------------------------------------------------------
+A careful study of the existing ecosystem reveals why no current tool solves
+automatic race detection for real Elixir GenServers -- and what GLA+ should
+borrow from each:
+
+2.1 josevalim/lynx (Elixir/BEAM -> Lean 4)
+  * How it works: Uses `@after_compile` + `:beam_lib.chunks(beam, [:debug_info])`
+    and calls `backend.debug_info(:core_v1, mod, data, [])` to obtain canonical
+    Core Erlang (`#c_module`, `#c_fun`, `#c_case`, `#c_call`, `#c_apply`).
+  * Key insight 1 (Universal Term vs Typed Projection): Models dynamic BEAM data
+    via a single sum type (`Lynx.Term`). Great for Lean; fatal for TLC if done
+    naively unless domains are bounded or Apalache Snowcat types are inferred.
+  * Key insight 2 (Purity & Effect Stratification): Classifies functions into
+    `:pure` (total expression), `:sequential` (exceptions/process-local), and
+    `:concurrent` (`spawn`, `send`, `monitor`, `link`, `send_after`, etc.).
+    Pure callees collapse into pure expressions; only concurrent effects yield
+    scheduler interleaving points! This is the single most important technique
+    for preventing state-space explosion in GLA+.
+  * Key insight 3 (Cutoffs): Explicit MFA cutoffs allow replacing unverified I/O
+    or DB libraries with abstract contracts.
+
+2.2 jrjsmrtn/tlx (Elixir Spark DSL -> TLA+/PlusCal + Source Skeleton Extractor)
+  * How it works: Primarily an Elixir DSL (`use TLX.Spec`) for authoring specs
+    and running TLC as a Java subprocess. Includes `TLX.Extractor.GenServer`,
+    which parses raw source via `Code.string_to_quoted/1` and looks for literal
+    `%{state | field: val}` updates in `handle_call`/`handle_cast`/`handle_info`.
+  * Limitation: Raw AST scraping breaks immediately on helper functions, macros,
+    pattern matching across clauses, inter-process `GenServer.call`s inside
+    callbacks, ETS calls, or dynamic replies (`GenServer.reply/2`). Explicitly
+    documented as a low-confidence skeleton generator requiring manual rewrite.
+
+2.3 bugarela/tla-transmutation & Gabriela Moreira Mafra (TLA+ Conf 2021,
+    ACM 10.1145/3559744.3559747)
+  * How it works: The *inverse* direction (TLA+ -> Apalache JSON IR -> Haskell ->
+    Elixir processes + trace/state-space ExUnit tests) coordinated by a runtime
+    "oracle" that resolves nondeterminism.
+  * Lesson for GLA+: Confirms Apalache's JSON/ITF formats are clean machine-
+    readable bridges between TLA+ and Elixir terms, and shows how TLA+ actions
+    decompose cleanly into `EnablingCondition(state) /\ Transition(state)`.
+
+2.4 mmhristov/Erlaplus (ACM Erlang Workshop 2024, 10.1145/3677995.3678190)
+  * How it works: Extends the Java PlusCal translator (`pcal.trans -erlang`) with
+    actor primitives (`send`, `receive`, process mailboxes as `Seq`, crash).
+  * Lesson for GLA+: Demonstrates clean TLA+ encodings for actor queues, AND
+    highlights two pitfalls:
+      1. PlusCal label placement directly dictates atomicity; wrong labels either
+         miss real races (too coarse) or explode TLC (too fine).
+      2. Erla+ models `receive` only as strict FIFO `Head`/`Tail` -- which CANNOT
+         faithfully model `GenServer.call` waiting on `[ref | reply]` while
+         other messages sit in the caller's mailbox (selective receive)!
+      3. Vacuous invariants are a real hazard (e.g., universal quantifiers that
+         accidentally evaluate TRUE); GLA+ must include sanity/reachability
+         checks ("can state X be reached?").
+
+2.5 sig-id/tla-connect-elixir
+  * How it works: Model-based trace connection between handwritten TLA+ and
+    Elixir code via Apalache ITF traces (`TlaConnect.Driver`), state projection,
+    and post-hoc trace validation.
+  * Lesson for GLA+: Once GLA+ finds a counterexample trace in TLC/Apalache, we
+    can optionally *replay* that exact schedule against the real BEAM processes
+    to confirm the bug is concrete (zero false positives!).
+
+2.6 OTP Formalization & Course/Industry Models
+    (Stoll & Bieniusa Code BEAM talk on GenServer in TLA+; Zeller, Bieniusa &
+    Ferreira 2020 `10.1145/3406085.3409009` & `TLA-broadcast-algorithms`;
+    Stevana's behaviour-centric simulation model; real-world OTP TLA+ specs such
+    as `agner/spec/genserver.tla` and `fermix/tla/specs/*`)
+  * Lesson for GLA+:
+      - `GenServer` is the ideal unit of formalization because OTP separates
+        generic concurrency plumbing (`gen_server` loop, `$gen_call`, `$gen_cast`,
+        monitors, timeouts) from sequential user callback logic!
+      - Real bugs happen at **yield points**: when Callback A makes a synchronous
+        `GenServer.call` to Process B (blocking A in a selective receive on a
+        fresh monitor `ref` while B processes earlier messages, or deadlocking if
+        B calls A), or when Callback A reads ETS/state, yields or casts, and
+        assumes invariants still hold upon continuation.
+      - Modelling `GenServer.call` timeout + late mutation + stale reply skipping
+        is essential and completely tractable with bounded request/ref IDs.
+
+--------------------------------------------------------------------------------
+3. CORE ARCHITECTURAL DECISIONS
+--------------------------------------------------------------------------------
+
+3.1 Why BEAM `:debug_info` -> Core Erlang (or Expanded `:elixir_v1`), NOT Raw AST?
+In Elixir 1.21 / OTP 28 (verified directly in this environment):
+  1. `:beam_lib.chunks(beam, [:debug_info])` gives `:elixir_v1` (fully macro-
+     expanded Elixir AST with variable versioning `[version: N]`, resolved
+     remote calls, and `@behaviour GenServer` attributes).
+  2. Calling `:elixir_erl.debug_info(:core_v1, mod, metadata, [])` gives
+     canonical Core Erlang (`:c_module`), where all pattern-match compilation,
+     guards, clauses, `use GenServer` defaults, structs, and variable hygiene
+     are reduced to ~12 node types (`c_var`, `c_literal`, `c_tuple`, `c_map`,
+     `c_cons`, `c_case`, `c_let`, `c_letrec`, `c_apply`, `c_call`, `c_fun`,
+     `c_primop`).
+
+Decision: Use **Core Erlang (`:core_v1`) as the primary compiler frontend** (just
+like `lynx`), enriched with `:elixir_v1` metadata/typespecs for human-readable
+field names, `@gla_*` module attributes, and source file:line annotations.
+
+3.2 Why Target Pure TLA+ Directly (Instead of PlusCal)?
+While PlusCal looks imperative, compiling BEAM processes to PlusCal is a trap:
+  - PlusCal has rigid lexical rules around labels (cannot put labels inside
+    certain expressions/macros, painful with mutual recursion or closures).
+  - PlusCal's built-in `pc` stack is awkward for OTP behaviours where a single
+    process alternates between the generic `gen_server` receive loop and nested
+    selective `receive` inside `GenServer.call` / `Task.await`.
+  - Emitting structured, modular **Pure TLA+** (with a reusable `OTP_Runtime.tla`
+    standard library + generated per-module/system action definitions + optional
+    Apalache `@type:` annotations) gives GLA+ 100% control over `pc`/continuation
+    frames, `UNCHANGED` sets, symmetry sets, and fairness formulas.
+
+3.3 The "Atomic-Between-Yields" Execution Model (Crucial!)
+If every Core Erlang `let` binding were a TLA+ step, TLC would choke on 3
+processes. Fortunately, BEAM processes have **private heaps**!
+  - Pure computations (`Map.put`, arithmetic, `Enum` over small lists, local
+    helper functions, `case` branches, even Process Dictionary reads/writes!)
+    are invisible to all other processes.
+  - By Lipton's Reduction / Partial Order Reduction (POR), any sequence of
+    process-local steps containing NO shared-memory access (ETS,
+    `:persistent_term`, process registry) and NO external synchronization
+    (selective `receive`, `GenServer.call`) or observable message emission can be
+    collapsed into a single TLA+ transition, OR split *only* at visible
+    inter-process operations!
+
+Specifically, GLA+ splits a callback/function into **Continuation Frames** (CPS /
+state-machine basic blocks) ONLY at **Yield / Shared-Effect Boundaries**:
+  1. Blocking receives: `receive`, `GenServer.call/2,3`, `Task.await/2`,
+     `Agent.get/2`, `Agent.get_and_update/2`.
+  2. Shared-memory reads/writes (when ETS or `:persistent_term` is enabled in
+     the model): each `:ets.*` or `:persistent_term.*` BIF call between two
+     concurrent processes must be its own atomic step if interleaved races
+     (e.g. `:ets.lookup` followed by `:ets.insert`) are to be caught!
+  3. Process/Registry queries with side-effects: `Process.whereis`, `spawn*`,
+     `Process.monitor`, `Process.link`, `Process.exit`.
+
+Wait: what about asynchronous `send/2` / `GenServer.cast/2`?
+  - If a callback only mutates private `state` and performs 1..k `send`/`cast`s
+    before returning `{:reply, ...}` or `{:noreply, ...}` (with NO shared ETS
+    reads and NO blocking `receive`/`call` mid-callback), the entire callback
+    execution is observational-equivalent to ONE atomic TLA+ step that dequeues
+    the trigger message, appends the outgoing messages to recipient mailboxes in
+    order, and updates `proc_state[self]`!
+  - GLA+'s **Effect Analyzer** automatically proves when a callback is
+    *Single-Step Atomic* (90% of well-written GenServer callbacks!) vs
+    *Multi-Frame Suspending* (callbacks that call another GenServer or do
+    check-then-act on ETS). This keeps generated specs tiny, readable, and fast!
+
+--------------------------------------------------------------------------------
+4. COMPILER PIPELINE ARCHITECTURE
+--------------------------------------------------------------------------------
+
+  [Elixir Source Modules (GenServer, Agent, Task, raw proc)]
+         |  (elixirc with debug_info: true)
+         v
+  [BEAM Bytecode (.beam / in-memory @after_compile)]
+         |
+         +---> 1. Loader & Behaviour Recognizer (`GlaPlus.Loader`)
+         |        Extracts `:core_v1` + `:elixir_v1` attributes/specs.
+         |        Detects OTP archetype: `GenServer`, `Agent`, `Task`,
+         |        `:gen_statem`, or raw `spawn` function.
+         v
+  [Core Erlang AST]
+         |
+         +---> 2. Reachability & Effect Classifier (`GlaPlus.Effects`)
+         |        Walks call graph from entry callbacks (`init/1`,
+         |        `handle_call/3`, `handle_cast/2`, `handle_info/2`,
+         |        `handle_continue/2`). Tags every MFA:
+         |          - `:pure`       -> compiles to TLA+ Operator (DEF)
+         |          - `:proc_local` -> state/pdict threading expression
+         |          - `:shared_mem` -> ETS / persistent_term step boundary
+         |          - `:async_comm` -> send / cast / spawn / reply
+         |          - `:blocking`   -> receive / GenServer.call / Task.await
+         |          - `:cutoff`     -> user-stubbed nondeterministic spec
+         v
+  [Actor Intermediate Representation (`GlaPlus.IR`)]
+         |
+         +---> 3. ANF + CPS Frame Splitter (`GlaPlus.CPS`)
+         |        - Single-step callbacks stay flat Transition Expressions.
+         |        - Callbacks with `:blocking` or multiple `:shared_mem` ops
+         |          are lowered to A-Normal Form and split at effect points
+         |          into finite Continuation Frames (`Frame_0`, `Frame_1`, ...)
+         |          storing live local variables in `proc_frame[pid]`.
+         v
+  [Normalized Action Graph + Abstract Domains]
+         |
+         +---> 4. TLA+ & Config Emitter (`GlaPlus.Emitter.TLA`)
+         |        - Emits `<System>.tla` extending `GLA_OTP_Runtime`
+         |        - Emits `<System>.cfg` (constants, symmetry, invariants,
+         |          state constraints `MaxMailboxLen`, temporal properties)
+         |        - Emits `<System>_source_map.json` (Action -> file:line)
+         v
+  [Model Checker Runner (`GlaPlus.Runner.TLC` / `GlaPlus.Runner.Apalache`)]
+         |        - Invokes `tlc2.TLC -deadlock -workers auto` (or Apalache)
+         |        - Parses counterexample trace (or ITF JSON)
+         v
+  [Counterexample Mapper & ExUnit Reporter (`GlaPlus.Trace`)]
+         |        - Renders an Elixir sequence diagram of PIDs, messages,
+         |          ETS states, and exact `lib/foo.ex:42` race interleaving!
+
+--------------------------------------------------------------------------------
+5. FORMAL MODELING OF BEAM / OTP CONCEPTS IN TLA+
+--------------------------------------------------------------------------------
+To keep models modular and tractable, GLA+ ships a static TLA+ standard library
+(`priv/tla/GLA_OTP.tla`) and only generates module-specific logic.
+
+5.1 Data Representation (BEAM Terms in TLA+)
+TLA+ sets must be homogeneous enough for TLC equality (actually TLC allows
+heterogeneous sets when records/tagged tuples are normalized, while Apalache
+requires static Hindley-Milner + row types). GLA+ uses a **Tagged Value / Record
+Encoding** (configurable to untagged records when types are statically known):
+  - Atoms:      Strings `"ok"`, `"error"`, `"idle"`
+  - Integers:   Bounded `Int` (`-MaxInt..MaxInt` at inputs)
+  - Booleans:   `TRUE`, `FALSE`
+  - PIDs:       Model values / finite constant set `Pids`
+  - Refs:       Bounded `Refs` (or `<<caller_pid, seq_no>>`, which is canonical
+                and symmetry-friendly!)
+  - Tuples:     TLA+ sequences/tuples `<<a, b>>` (or tagged `[t |-> "tup", v |-> ...]`)
+  - Maps/Structs: TLA+ records `[count |-> 0, status |-> "idle"]` for fixed keys,
+                or finite functions `[k \in Domain |-> ...]` for dynamic maps.
+  - Lists:      TLA+ `Seq(T)` (`<<x, y>>`, `Head`, `Tail`, `Append`, `\o`).
+
+5.2 Global State Variables (Layered Opt-In!)
+Crucial optimization: **Zero-cost if unused.** Static effect analysis inspects the
+compiled modules; if no module calls `:ets`, `ets_tables` is NOT even emitted as
+a TLA+ `VARIABLE`!
+
+Core variables (always present):
+  - `proc_status` : `[Pids -> {"unstarted", "running", "suspended_call",
+                               "suspended_recv", "exited"}]`
+  - `proc_mod`    : `[Pids -> Modules]`
+  - `proc_state`  : `[Pids -> States]` (GenServer `state` / Agent state)
+  - `proc_frame`  : `[Pids -> Frames]` (`[pc |-> "loop"]` when idle in behaviour
+                    loop, or `[pc |-> "L1", vars |-> [...]]` when suspended mid-
+                    callback on a nested `GenServer.call` or between ETS ops!)
+  - `mailbox`     : `[Pids -> Seq(Messages)]`
+
+Optional runtime variables (emitted ONLY when statically referenced):
+  - `pdict`       : `[Pids -> [PDictKeys -> Values]]` (Process Dictionary)
+  - `ets`         : `[TableIds -> SetOfTuples_or_KeyMap]` (ETS)
+  - `pterm`       : `[PTermKeys -> Values]` (`:persistent_term`)
+  - `monitors`    : `SUBSET [watcher: Pids, target: Pids, ref: Refs]`
+  - `links`       : `SUBSET (Pids \times Pids)`
+  - `registry`    : `[Names -> Pids \cup {Nil}]` (named GenServers: `name: Foo`)
+
+5.3 Mailboxes & Selective Receive (Exact BEAM Semantics)
+Unlike Erla+'s `Head`/`Tail`-only queues, BEAM requires **Selective Receive**!
+Why? Suppose GenServer `A` is inside `handle_cast` and calls `GenServer.call(B, :req)`.
+While `A` blocks waiting for `{ref, reply}` from `B`, Process `C` sends a cast
+`{:"$gen_cast", :ping}` to `A`!
+  - `{:"$gen_cast", :ping}` lands at index 1 of `mailbox[A]`.
+  - `B` replies `{ref, :ok}`, which lands at index 2 of `mailbox[A]`.
+  - `GenServer.call` performs a selective `receive` matching `^ref`! It MUST
+    extract index 2 (`{ref, :ok}`), leaving `{:"$gen_cast", :ping}` at index 1
+    for `A`'s next `gen_server` loop iteration!
+  - Furthermore, if `B` sent `A` a `$gen_call` instead, and `A` was waiting for
+    `B` while `B` was waiting for `A`, neither `ref` ever arrives -> **DEADLOCK**,
+    immediately caught by TLC!
+
+In `GLA_OTP.tla`, selective receive is a 6-line pure operator:
+```tla
+FirstMatchIdx(q, Pred(_)) ==
+  LET matches == {i \in 1..Len(q) : Pred(q[i])}
+  IN IF matches = {} THEN 0 ELSE CHOOSE i \in matches : \A j \in matches : i <= j
+
+RemoveAt(q, idx) ==
+  SubSeq(q, 1, idx - 1) \o SubSeq(q, idx + 1, Len(q))
+```
+  - Standard `GenServer` top-level loop pops `Head(mailbox[p])` (`idx = 1`),
+    dispatching:
+      * `[kind |-> "$gen_call", from |-> <<caller, ref>>, req |-> r]` -> `handle_call`
+      * `[kind |-> "$gen_cast", req |-> r]` -> `handle_cast`
+      * `raw_msg` -> `handle_info`
+  - `handle_continue(cont, state)` executes **immediately** (`proc_frame[p]` stays
+    at `"continue"`), BEFORE inspecting `mailbox[p]` -- matching OTP's exact
+    atomicity guarantee that nothing interleaves into `p` between `init` /
+    `handle_*` returning `{..., {:continue, c}}` and `handle_continue/2`!
+
+5.4 Modelling `GenServer.call` (Including Timeouts & Late Replies)
+A call from `caller` to `server` (`GenServer.call(server, req, timeout)`):
+  1. `CallSend`: `caller` allocates deterministic `ref == <<caller, seq[caller]>>`,
+     registers a temporary monitor (if crashes are modeled), appends
+     `[kind |-> "$gen_call", from |-> <<caller, ref>>, req |-> req]` to
+     `mailbox[server]` (provided `Len(mailbox[server]) < MaxMailbox`), and sets
+     `proc_frame[caller] = [pc |-> "await_call", ref |-> ref, k |-> NextFrame]`.
+  2. `CallRecvReply`: Enabled when `FirstMatchIdx(mailbox[caller], IsReply(ref)) > 0`.
+     Extracts `reply` at `idx`, removes `idx` from `mailbox[caller]`, and
+     resumes `NextFrame` with `reply`.
+  3. `CallTimeout` (Enabled via model config switch `CallTimeouts == TRUE`):
+     Nondeterministically fires while `caller` is in `"await_call"`, raising
+     `:timeout` exit (or returning error if caught) WITHOUT removing the request
+     from `mailbox[server]`!
+     *Why this is killer:* This automatically catches the notorious OTP bug where
+     a client times out, retries, and the GenServer processes the request TWICE
+     or sends a late `{ref, reply}` into the caller's mailbox (which OTP 24+
+     alias refs mitigate, or older patterns leak into `handle_info`!).
+
+5.5 Modelling Other OTP Archetypes (`Agent`, `Task`, `:gen_statem`, Raw Procs)
+  - **`Agent`**: Underneath, `Agent` in Elixir IS a `GenServer`! However, closures
+    passed to `Agent.get(agent, fn s -> ... end)` or `Agent.update(agent, &...)`
+    compile in Core Erlang to lifted local functions (`-fun.f/1-`). Because Lynx/
+    GLA+ translates closures as tagged function IDs `{fun_id, captured_env}` in a
+    finite static dispatch table, `Agent.get/update/get_and_update` compiles
+    with ZERO special-case magic once closure dispatch + `GenServer` work!
+  - **`Task.async` / `Task.await`**:
+      * `Task.async(fun)` spawns a child PID linked/monitored to caller with a
+        ref, runs `fun()`, sends `{ref, result}` to caller, and exits `:normal`
+        (emitting `{:DOWN, ref, :process, pid, :normal}`).
+      * `Task.await` selectively receives `{^ref, res}` or `{:DOWN, ^ref, ...}`.
+      * Modelling this catches orphan-task races, `Task.Supervisor.async_nolink`
+        `handle_info` races (late task result vs `:DOWN` ordering), and fan-out
+        partial-failure bugs!
+  - **`:gen_statem`**: Maps even more directly to TLA+ than `GenServer`! State is
+    `<<mode, data>>`, plus optional `postpone` buffer (`postponed[pid]`, replayed
+    into mailbox front when `mode` changes) and `next_event` internal queue.
+  - **Raw Processes (`spawn`, `send`, `receive`)**: Lowered directly via the CPS
+    Frame Splitter; each `receive do ... after t -> ... end` becomes a
+    `FirstMatchIdx` over clause predicates plus an optional nondeterministic
+    timeout transition.
+
+5.6 Modelling Process State, Process Dictionary, ETS, and `:persistent_term`
+
+  Layer 1: Process State (`state` in GenServer)
+  ---------------------------------------------
+  - Stored in `proc_state[pid]`.
+  - Purely private: mutated atomically at callback completion (or saved in
+    `proc_frame[pid]` across internal `GenServer.call` yields; note that in OTP,
+    a GenServer's `state` does NOT update until the callback returns, so local
+    variables live in `proc_frame[pid]`!).
+
+  Layer 2: Process Dictionary (`Process.get/put/delete`)
+  ------------------------------------------------------
+  - Key insight: The Process Dictionary is **100% process-private**! Another
+    process cannot mutate `pdict[pid]` (and `Process.info(pid, :dictionary)` is
+    diagnostic only).
+  - Therefore, `Process.put(k, v)` and `Process.get(k)` do NOT create concurrency
+    yield points! Inside the compiler, `pdict` is simply threaded alongside local
+    variables as an implicit state monad `(vars, pdict) -> (vars', pdict')` and
+    committed to `pdict[self]'` at yield/return boundaries!
+  - This models dirty implicit state across helper functions (e.g., auth context,
+    RNG seeds, re-entrancy flags, `$ancestors`) with **zero extra interleavings**!
+
+  Layer 3: ETS (`:ets`) -- Where Real Shared-Memory Races Live
+  ------------------------------------------------------------
+  ETS breaks actor isolation: two processes can concurrently execute check-then-
+  act (`case :ets.lookup(t, k) do [] -> :ets.insert(t, {k, v}) ...`) and race!
+  GLA+ models ETS accurately with operation-level atomicity:
+  - Every `:ets` BIF is a `:shared_mem` effect -> CPS splits immediately before/
+    after each `:ets` operation (unless it's the sole shared effect in the step).
+  - Table types in `GLA_ETS.tla`:
+      * `set` / `ordered_set`: Modeled as a partial map from Key (`elem(tuple, keypos)`)
+        to Tuple (or `Set` of tuples with functional key uniqueness).
+      * `bag` / `duplicate_bag`: Modeled as `Set` / `Bag` (multiset) of tuples.
+  - Supported atomic operations (exact BEAM semantics!):
+      * `lookup(tab, k)` -> reads current `ets[tab]`
+      * `insert(tab, tup_or_list)` -> **atomic** even for a list of tuples!
+      * `insert_new(tab, tup_or_list)` -> **atomic** CAS-like all-or-nothing if
+        any key exists! (Modelling `lookup`+`insert` vs `insert_new` immediately
+        demonstrates TLC catching the race on the former and passing the latter!)
+      * `update_counter(tab, k, op, default)` -> single atomic TLA+ step.
+      * `select_replace` / `take` / `delete` / `delete_object` -> single atomic steps.
+  - Ownership & Access Protection:
+      * Track `[owner: Pid, heir: Pid \cup {Nil}, protection: {"public", "protected", "private"}]`.
+      * Writing to a `"protected"` table from `pid != owner` transitions the
+        caller to `"exited"` (`badarg` crash)!
+      * If `owner` crashes and `heir == Nil`, the table disappears from `ets` --
+        catching the classic OTP race where workers crash with `badarg` during
+        table-owner supervisor restarts!
+
+  Layer 4: `:persistent_term`
+  ---------------------------
+  At first glance, `:persistent_term` looks just like a global K/V map
+  `pterm[Key -> Val]`. Modelling `get/1,2`, `put/2`, and `erase/1` as atomic
+  reads/writes on `pterm` already catches **logical update races**:
+    - Process A puts `:config_a` and `:config_b` in two `:persistent_term.put`
+      calls; Process B reads new `:config_a` with old `:config_b` (torn multi-key
+      snapshot!).
+    - Read-modify-write races (`put(k, get(k) + 1)` by two processes).
+  Advanced BEAM-specific hazard (Phase 3):
+    - In ERTS, `:persistent_term.put/2` triggers a global GC scan across all
+      processes holding old literals, causing tail-latency stalls -> cascading
+      `GenServer.call` timeouts! When `CallTimeouts` is enabled or a static/model
+      lint `NoHotPathPersistentTermWrite` is active, GLA+ can flag `:persistent_term.put`
+      reachable from steady-state `handle_call`/`handle_cast` loops (outside `init`)
+      or nondeterministically trigger timeout pressure.
+
+--------------------------------------------------------------------------------
+6. TAMING STATE-SPACE EXPLOSION (HOW THIS SURVIVES REAL CODE)
+--------------------------------------------------------------------------------
+Automatic code-to-TLA+ compilers die if they naively emit unbounded states.
+GLA+ builds five explicit defenses into its design:
+
+1. **Purity-Driven Step Coalescing (Lipton Reduction)**:
+   All pure Elixir helpers, pattern matches, struct updates, and `Process.put/get`
+   collapse into single TLA+ operator evaluations. Only `receive`/`call` and
+   shared ETS/`:persistent_term`/registry steps create interleaving points.
+2. **Bounded Environmental Harness ("Topology Spec")**:
+   Like unit testing vs property testing, model checking verifies a **bounded
+   scenario** (e.g., 2 Clients, 1 LockServer, 2 Resource IDs, `MaxMailbox = 3`).
+   By the Small-Scope Hypothesis in distributed systems (Yuan et al., OSDI'14),
+   >95% of concurrency bugs manifest with <= 3 actors and <= 2 data values!
+3. **Canonical Reference & Symmetry Reduction**:
+   TLC supports `SYMMETRY Permutations(Clients)`. If 2 client processes run the
+   same workload, symmetry cuts the state graph in half (and `N!` for `N` workers).
+   Refs are recycled or scoped per-client (`0..MaxCallsPerClient`) rather than an
+   unbounded monotonic global integer counter!
+4. **Dead-Variable Resetting in `proc_frame`**:
+   When a process returns to its `gen_server` idle loop (`pc = "loop"`),
+   `proc_frame[pid]` is reset to `IdleFrame` (clearing temporary locals from the
+   previous callback!). Forgetting this is the #1 hidden cause of state-space
+   blowup in compiler-generated TLA+ specs.
+5. **Dual Backend (TLC + Apalache)**:
+   - **TLC** (explicit-state breadth-first search): Fast (~millions of states/min),
+     zero-setup single `tla2tools.jar`, finds shortest counterexamples.
+   - **Apalache** (symbolic bounded model checking via Z3): Uses `@type:`
+     annotations so integer arithmetic (balances, counters, timestamps) can be
+     checked symbolically without enumerating `0..1000000`!
+
+--------------------------------------------------------------------------------
+7. DEVELOPER UX: WHAT WRITING A GLA+ TEST LOOKS LIKE
+--------------------------------------------------------------------------------
+Inspired by `Lynx.Case` and `ExUnit`, developers do NOT touch TLA+ syntax to
+verify their GenServers. Production GenServers remain **100% unmodified** (only
+compiled with standard `debug_info: true`, which Mix enables by default!):
+
+```elixir
+# lib/bank_account.ex -- Completely ordinary, unmodified Elixir code!
+defmodule BankAccount do
+  use GenServer
+
+  def start_link(balance), do: GenServer.start_link(__MODULE__, balance)
+  def init(balance), do: {:ok, %{balance: balance}}
+
+  def handle_call(:get_balance, _from, state) do
+    {:reply, state.balance, state}
+  end
+
+  def handle_call({:withdraw, amount}, _from, state) do
+    if state.balance >= amount do
+      {:reply, :ok, %{state | balance: state.balance - amount}}
+    else
+      {:reply, {:error, :insufficient_funds}, state}
+    end
+  end
+end
+
+defmodule TransferWorker do
+  # BUGGY worker doing check-then-act across two GenServer.calls!
+  def withdraw_if_available(account_pid, amount) do
+    bal = GenServer.call(account_pid, :get_balance)
+    if bal >= amount do
+      GenServer.call(account_pid, {:withdraw, amount})
+    else
+      :skipped
+    end
+  end
+end
+```
+
+And the verification test in `test/bank_account_model_test.exs`:
+
+```elixir
+defmodule BankAccountModelTest do
+  use ExUnit.Case
+  use GlaPlus.Case
+
+  model "concurrent withdrawals never overdraft or falsely assume success" do
+    # 1. Declare topology (processes & initial states)
+    account = process :account, GenServer, module: BankAccount, init: 10
+
+    workers =
+      processes :workers, count: 2, run: fn ->
+        TransferWorker.withdraw_if_available(account, 8)
+      end
+
+    # 2. Bounds & fault model
+    bounds max_mailbox: 4
+    faults call_timeouts: false, crashes: false
+
+    # 3. Safety Invariants (compiled from Elixir expressions to TLA+!)
+    invariant :non_negative_balance, fn ctx ->
+      ctx.state(account).balance >= 0
+    end
+
+    invariant :at_most_one_succeeds, fn ctx ->
+      Enum.count(workers, fn w -> ctx.result(w) == :ok end) <= 1
+    end
+
+    # Checks built-in properties automatically:
+    #   - :no_deadlock (cyclic GenServer.call detection)
+    #   - :no_unhandled_crash (badmatch / function_clause / badarg)
+    #   - :bounded_mailboxes
+  end
+end
+```
+
+When `mix test` runs:
+  1. `GlaPlus.Case` extracts Core Erlang for `BankAccount` and `TransferWorker`.
+  2. Emits `_build/gla_plus/BankAccountModelTest.tla` + `.cfg`.
+  3. Runs TLC (auto-cached `tla2tools.jar`).
+  4. If an invariant or deadlock fails (e.g., if `:withdraw` didn't re-check
+     `state.balance >= amount`), `ExUnit` prints a rich Elixir failure trace:
+       Step 1 [worker_1] TransferWorker.withdraw_if_available/2 (line 4)
+              -> GenServer.call(:account, :get_balance)
+       Step 2 [account]  BankAccount.handle_call/3 (line 7) -> replies 10
+       Step 3 [worker_2] TransferWorker.withdraw_if_available/2 (line 4)
+              -> GenServer.call(:account, :get_balance)
+       Step 4 [account]  BankAccount.handle_call/3 (line 7) -> replies 10
+       Step 5 [worker_1] GenServer.call(:account, {:withdraw, 8}) -> balance: 2
+       Step 6 [worker_2] GenServer.call(:account, {:withdraw, 8}) -> balance: -6
+       VIOLATION: Invariant :non_negative_balance failed (balance = -6)!
+
+--------------------------------------------------------------------------------
+8. PHASED ROADMAP: STARTING SMALL (PoC) AND ITERATING
+--------------------------------------------------------------------------------
+Following the principle "start small with a PoC to validate the idea and iterate",
+we strictly scope Phase 0 (PoC) to prove end-to-end value on real bugs in <2,000
+LOC of Elixir, before adding OTP bells and whistles.
+
+================================================================================
+PHASE 0: THE MINIMUM VIABLE PoC ("Vertical Slice") -- START HERE
+================================================================================
+Goal: Compile unmodified Elixir `GenServer` modules + actor entry functions from
+BEAM Core Erlang into TLA+, run TLC via Java, and automatically catch **3 real
+canonical concurrency bugs** in `mix test` with mapped counterexample traces!
+
+Scope of PoC (What IS included):
+  1. **Core Erlang Loader (`GlaPlus.BeamLoader`)**:
+     - Load `.beam` binary (from disk or `@after_compile` for `.exs` tests).
+     - Extract `:core_v1` via `:beam_lib.chunks` + `:elixir_erl.debug_info/4`.
+  2. **Subset of Core Erlang Expressions (`GlaPlus.CoreTranslator`)**:
+     - Literals (atoms, ints, booleans, empty list), variables, tuples, maps
+       (literal construction `%{...}`, map update `%{s | k: v}`, `:maps.get`,
+       `Map.get`, `:erlang.map_get`), cons lists (`[h | t]`), basic arithmetic/
+       comparisons/boolean ops (`+`, `-`, `==`, `!=`, `<`, `<=`, `>=`, `>`,
+       `and`, `or`, `not`).
+     - Control flow: `c_let`, `c_case` (pattern matching on atoms, tuples, maps,
+       literals, guards), and non-recursive / tail-simple pure helper calls!
+  3. **GenServer + Client Process Lowering (`GlaPlus.Behaviour.GenServer`)**:
+     - Callbacks: `init/1`, `handle_call/3` (`{:reply, r, s}`, `{:noreply, s}`),
+       `handle_cast/2` (`{:noreply, s}`), `handle_info/2` (`{:noreply, s}`).
+     - Inter-process primitives recognized in Core Erlang:
+         * `GenServer.call(target, req)` / `:gen_server.call/2,3`
+         * `GenServer.cast(target, req)` / `:gen_server.cast/2`
+         * `GenServer.reply(from, reply)`
+         * `Kernel.send(target, msg)` / `:erlang.send/2`
+     - CPS Frame Splitter for `GenServer.call` inside client functions AND inside
+       `handle_call`/`handle_cast`/`handle_info`!
+  4. **TLA+ Runtime & Emitter (`GlaPlus.Emitter`)**:
+     - Static `priv/tla/GLA_Runtime.tla` (mailboxes, `FirstMatchIdx` selective
+       receive for call replies, FIFO server dispatch, deadlock detection).
+     - Pure TLA+ + `.cfg` emission for a topology of fixed PIDs.
+  5. **TLC Runner & Trace Parser (`GlaPlus.TLC`)**:
+     - Auto-download/locate `tla2tools.jar` (Java is already present on host!).
+     - Run `java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC`.
+     - Parse TLC's `-tool` machine-readable output into structured Elixir steps
+       and assert/refute in `ExUnit`.
+
+The 3 Validation Litmus Tests for the PoC:
+  - **Litmus Test 1 (TOCTOU Check-Then-Act Race)**: Two workers checking balance/
+    inventory on a GenServer via `:get` and then calling `:reserve` / `:withdraw`
+    without server-side guard -> PoC finds interleaving violating invariant!
+    Fix the GenServer -> PoC proves 0 violations across all interleavings.
+  - **Litmus Test 2 (Cyclic `GenServer.call` Deadlock)**: Server A handles a
+    cast/call by `GenServer.call`ing Server B, while Server B concurrently
+    `GenServer.call`s Server A -> PoC catches the selective-receive deadlock
+    automatically with zero user-written invariants!
+  - **Litmus Test 3 (Cast vs Call / Deferred `GenServer.reply` Ordering Race)**:
+    Coordinator sends `cast` to Worker and assumes state updated before a third
+    process `call`s Worker (causal violation across 3 processes: P1 -> P2 -> P3
+    vs P1 -> P3) -> PoC finds the exact out-of-order message arrival race!
+
+================================================================================
+PHASE 1: RICHER OTP & PROCESS DICTIONARY
+================================================================================
+  - Add `handle_continue/2` (atomic continuation priority before mailbox).
+  - Add `Process.get/put/delete` (threaded process-local `pdict` map, 0 extra
+    interleaving states).
+  - Support closures (`c_fun` dispatch table) -> unlocks **`Agent`** (`get`,
+    `update`, `get_and_update`) and **`Task.async` / `Task.await`**!
+  - Support `GenServer.call` timeouts (`CallTimeout` action) + `:erlang.send_after`
+    (abstract logical timers -> message appended nondeterministically).
+  - Symmetry set generation in `.cfg` (`Permutations(Workers)`).
+
+================================================================================
+PHASE 2: ETS & `:persistent_term` (SHARED MEMORY RACES)
+================================================================================
+  - Add `GLA_ETS.tla` and CPS splitting on `:ets.*` BIFs:
+      * `:ets.new`, `lookup`, `insert`, `insert_new`, `delete`, `update_counter`,
+        `take`.
+      * Table protection (`:public`, `:protected`, `:private`) and owner crash
+        table destruction.
+  - Add `:persistent_term.get/put/erase` global map variable + static/dynamic
+    warning for `:persistent_term.put` inside steady-state callback loops.
+  - Add `Registry` / `Process.register` / `whereis` name-resolution races.
+
+================================================================================
+PHASE 3: FAULT TOLERANCE, `:gen_statem`, APALACHE & TRACE REPLAY
+================================================================================
+  - Links (`spawn_link`, `Process.link`, `trap_exit`), Monitors (`Process.monitor`,
+    `{:DOWN, ref, :process, pid, reason}`), and `Supervisor` (`:one_for_one`,
+    `:rest_for_one` restart actions resetting `proc_state` + ETS ownership!).
+  - `:gen_statem` behaviour support (`state_functions` & `handle_event_function`,
+    `postpone`, `next_event`).
+  - **Apalache Backend**: Emit Snowcat `@type:` annotations for symbolic integer/
+    record checking when data domains are large.
+  - **Concrete BEAM Trace Replay (`GlaPlus.Replayer`)** (inspired by
+    `tla-connect-elixir`): Take a TLC counterexample trace and replay it on real
+    BEAM processes using `:erlang.trace` / message interception to reproduce the
+    exact failure in `iex`!
+
+--------------------------------------------------------------------------------
+9. PROPOSED REPOSITORY STRUCTURE FOR `gla_plus` (PoC)
+--------------------------------------------------------------------------------
+  gla_plus/
+  ├── mix.exs
+  ├── priv/
+  │   └── tla/
+  │       └── GLA_Runtime.tla          # Reusable OTP mailbox & selective recv ops
+  ├── lib/
+  │   ├── gla_plus.ex                  # Public API
+  │   ├── gla_plus/
+  │   │   ├── case.ex                  # `use GlaPlus.Case` ExUnit DSL & @after_compile
+  │   │   ├── loader.ex                # BEAM :debug_info -> :core_v1 & :elixir_v1
+  │   │   ├── effects.ex               # Purity & OTP BIF classifier (:pure/:call/:cast/:ets)
+  │   │   ├── ir.ex                    # Actor IR structs (Module, Callback, Frame, Expr)
+  │   │   ├── core_translator.ex       # Core Erlang -> GLA+ IR + CPS Frame Splitter
+  │   │   ├── emitter/
+  │   │   │   ├── tla.ex               # Emits <Model>.tla
+  │   │   │   └── cfg.ex               # Emits <Model>.cfg
+  │   │   └── tlc/
+  │   │       ├── jar.ex               # Ensures/caches tla2tools.jar
+  │   │       ├── runner.ex            # Runs java tlc2.TLC (-tool mode)
+  │   │       └── trace_parser.ex      # Maps TLC error trace -> Elixir source lines
+  └── test/
+      ├── support/
+      │   └── litmus_servers.ex        # TOCTOU, Deadlock, and 3-proc Causal GenServers
+      └── gla_plus_poc_test.exs        # End-to-end model checking assertions
+
+--------------------------------------------------------------------------------
+10. KEY RISKS & OPEN DESIGN QUESTIONS (WITH RECOMMENDED DEFAULTS)
+--------------------------------------------------------------------------------
+1. **Dynamic / Unbounded Recursion or `Enum` Loops in Callbacks**:
+   - *Risk*: TLA+ `RECURSIVE` operators work in TLC over finite lists, but hurt
+     Apalache and fail if non-terminating.
+   - *Mitigation*: Support `:lists` / `Enum` stdlib BIFs natively via bounded
+     TLA+ sequence operators (`SelectSeq`, `FoldSeq`), and support Lynx-style
+     `cutoffs: [{MyRepo, :query, 2}]` with nondeterministic return specs
+     (`one_of([{:ok, row}, {:error, :db_busy}])`) for external I/O!
+
+2. **Dynamic Process Spawning (`DynamicSupervisor` / `Task.async`)**:
+   - *Risk*: Unbounded `spawn` creates infinite PIDs.
+   - *Mitigation*: Pre-allocate a finite pool `DynamicPids == {d1, d2, d3}` in
+     `proc_status` starting as `"unstarted"`. `spawn` nondeterministically (or
+     canonically via `CHOOSE`) claims the first `"unstarted"` PID; exhausting
+     the pool triggers a configurable state constraint or model bound warning.
+
+3. **Pattern Matching Compilation in Core Erlang**:
+   - *Detail*: Core Erlang compiles Elixir multi-clause functions into nested
+     `#c_case{}` decision trees with a catch-all `function_clause` / `case_clause`
+     `:primop` failure branch!
+   - *Opportunity*: Instead of ignoring those compiler-generated failure branches,
+     GLA+ translates `primop 'match_fail'` into `proc_status' = [proc_status EXCEPT
+     ![self] = "crashed"]`! That means **unhandled message shapes or unexpected
+     reply tuples between two GenServers are automatically caught by TLC as
+     `NoProcessCrash` invariant violations** -- catching subtle protocol drift
+     between Elixir modules even without static typing!
+
+--------------------------------------------------------------------------------
+11. SUMMARY OF WHY THIS WILL WORK
+--------------------------------------------------------------------------------
+  - `lynx` proved that BEAM `:debug_info` -> Core Erlang + effect classification
+    is clean, macro-proof, and immune to Elixir surface syntax churn.
+  - OTP behaviours (`GenServer` et al.) naturally structure concurrency around
+    explicit message loops and yield points, allowing GLA+ to keep pure code
+    atomic while splitting *only* at `call`/`receive`/ETS boundaries.
+  - Unlike manual TLA+ authoring (`tlx`, `tla-connect`) or spec-to-code
+    generators (`Erlaplus`, `tla-transmutation`), GLA+ verifies the **actual
+    Elixir code running in production**, directly inside `mix test`.
+================================================================================

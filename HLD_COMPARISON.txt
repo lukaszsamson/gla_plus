@@ -1,0 +1,197 @@
+GlaPlus | Review of the Claude, Gemini and GPT drafts
+24 November 2026
+
+Decision
+========
+Start with Claude and Gemini's Core Erlang input, GPT's single counter fixture
+and independent TLA+ property, Gemini's selective-reply test, and Claude's
+two-way validation of the translation. Treat message delivery and handler
+atomicity as separate design decisions. An optimization that changes the set
+of observable executions can change the answer TLC gives.
+
+Evidence from this checkout
+===========================
+I compiled a small GenServer in memory under Elixir 1.21.0-dev / OTP 29.
+Reading :debug_info with :beam_lib.chunks and asking the recorded backend
+(:elixir_erl here) for :core_v1 produced a Core module. The concrete client
+wrapper still contained a remote call to GenServer.call with its original
+file, line and column. This settles feasibility for this fixture. It leaves
+open how well locations survive helper inlining, macro expansion, stripped
+debug info and raw receive lowering. Use the recorded backend, report missing
+debug info and pin the toolchain. Gemini's OTP 28 label is not the version
+of this run.
+
+With two real callers synchronized after reading a real GenServer counter,
+both writes returned :ok and the counter ended at 1. With the single :inc
+callback the two callers returned :ok and the counter ended at 2. I also
+checked two edge cases: GenServer.call(self(), :probe, :infinity) exits with
+:calling_self, and a failed elem/2 in a function guard falls through to the
+next clause. These were small BEAM experiments. They did not involve TLC,
+a model extractor or an exhaustive schedule search.
+
+What to carry forward
+=====================
+Claude sections 3, 4.3 and 8.3 give the strongest compiler design: follow
+reachable functions, classify intrinsics by resolved MFA, lower pure code to
+expressions, and keep only live locals across effects. Test pure evaluation
+against the BEAM. Validate recorded implementation traces against the model
+as well as replaying model counterexamples. A successful replay for one bad
+trace cannot detect real schedules the compiler failed to generate.
+
+Gemini sections 5.2-5.3 give the clearest runtime fixture. A cast is already
+queued at a blocked server when the reply it needs arrives. Consume the
+matching reply and preserve the cast for dispatch after the callback returns.
+This tests ordering, reference correlation and suspension together. Also keep
+the distinction between committed callback state and continuation locals,
+and emit shared stores only when the scenario actually uses them.
+
+GPT sections “First experiment” and “Implementation order” give the smallest
+useful acceptance contract. Expected final counters are {1, 2} for split
+read/write and {2} for single-call increment. Both clients must return :ok.
+The original proposal also usefully separates an unsupported input, exhausted
+bound and checker failure from a clean run. Keep the handwritten property
+independent of the callback translator, especially while developing it.
+The thesis's generator assumes separately supplied sequential specifications.
+Compiling the actual client and callback expressions closes a real gap.
+Its 30,880-state two-process broadcast is a different workload; beating it
+with a toy counter would say nothing about scalability.
+https://epublications.vu.lt/object/elaba:204759842/204759842.pdf
+
+Corrections that change results
+===============================
+
+1. Atomic sends and observable queues. Gemini lines 180-190 merge several
+sends into one atomic append to recipient mailboxes. Let A and B each send
+their own tag first to X and then to Y. Schedule A->X, B->X, B->Y, A->Y.
+X receives A before B and Y receives B before A. Atomic direct-enqueue
+batches can produce only matching orders at X and Y. This loses a legal
+execution. Claude lines 282-300 identify the problem and move merge choices
+to delivery/consumption. That does not establish general equivalence for
+Claude's proposed property interface, which lets users observe mailboxes.
+Even two sends to passive recipients have a real intermediate state with
+only one message queued. Specify what a property may observe before combining
+effects. For the counter, immediate enqueue is a justified simplification
+to validate against the concrete fixture. In the general runtime, start with
+a separate action per observable effect, FIFO in-flight signals per pair and
+a recipient's ordered arrived mailbox when arrival order is observable.
+Compare any reduced runtime to this baseline for the declared observations.
+https://www.erlang.org/doc/system/ref_man_processes.html
+
+2. A call cycle, a timeout and a global deadlock need different checks.
+Gemini line 239 passes -deadlock to TLC, which disables deadlock checking.
+Both other drafts should require a runner self-test with an intentionally
+stuck model and a normally drained terminal model. Claude line 398 equates
+an infinite-wait cycle with TLC deadlock. Add an independent runnable process
+and the pair can remain stuck while Next stays enabled. A wait-for cycle can
+also be broken by a third party already holding a deferred reply token.
+For the first call-cycle fixture use two distinct live PIDs, explicit
+call/3 with :infinity, ordinary replies, no third-party replier. call/2 has
+a finite default. A self-call exits immediately. Replacing call with cast
+needs a business completion check, since simply dropping the awaited work
+can also eliminate a deadlock.
+https://github.com/tlaplus/tlaplus/blob/master/general/docs/current-tools.md
+https://www.erlang.org/doc/apps/stdlib/gen_server.html
+
+3. Gemini's bank fixture (lines 479-500, 542-556) already contains the fix.
+The server checks its current balance on each withdrawal. Starting at 10,
+two withdrawals of 8 cannot yield -6 under the code shown. If both initial
+reads see 10, one withdrawal succeeds and the other returns insufficient
+funds. The worker returns that result. The illustrated violation requires
+removing the server guard, as the trace preamble hints. Keep the guarded
+module as a negative control and give the failing mutation its own source.
+
+4. A mailbox cap must not turn send into a blocking operation. Gemini's
+CallSend (line 328 vicinity) requires spare capacity. A full finite-model
+queue can therefore manufacture deadlock or hide a later violation. Claude
+also lists TLC state constraints and VIEW as controls. A state constraint
+can prune successors; VIEW changes which states TLC considers equivalent.
+Dropping an outstanding ref or a saved read value can erase the schedule
+being sought. Prove a cap from the workload or expose overflow explicitly.
+Label searches that encounter the cap incomplete. Use trace presentation
+for readability and leave state merging disabled in the baseline.
+https://github.com/tlaplus/vscode-tlaplus/blob/master/resources/knowledgebase/tlc-config-files.md
+
+5. GPT's first gate has two holes. A witness for SuccessfulTerminal shows
+that one run succeeds. A wrong-returning second path can still pass the
+original counter invariant. Make successful results a universal invariant:
+both done implies both results are :ok AND the count is 2. Keep the separate
+reachability test and the deadlock check. Also, “gate just after read” and
+“keep instrumentation out” need a concrete mechanism. For the unchanged
+client function, pass a test proxy PID as the server. Have it forward each
+read to the real counter, retain both reply tokens, and release their replies
+only after both real reads completed. Forward writes and replies normally.
+This is appropriate for the fixture because the counter ignores from and
+caller identity. Record that the proxy forces one witness. It cannot validate
+all scheduling behavior of the uninstrumented system.
+
+6. Several empirical and runtime claims exceed the evidence. Gemini line 445
+attributes a <=3 actors / <=2 values rule to Yuan et al. The study measured
+failures in five distributed systems and counted nodes and input events.
+It supplies no such cutoff for BEAM processes or term domains. Gemini's
+symmetry reduction factor is likewise workload dependent. Measure states
+and time with the same fixture, bounds and properties before and after an
+optimization. Compare complete projected outcomes as well as counts.
+https://www.usenix.org/conference/osdi14/technical-sessions/presentation/yuan
+
+7. Store semantics need narrower claims. Gemini section 5.6 treats reading
+another process's dictionary as diagnostic. Production code can branch on
+the result of Process.info/2. Reject reachable remote inspection until it
+has an observable action. Claude says this explicitly. Claude's atomic
+snapshot for ETS traversal is an acknowledged under-approximation. Give
+it an experimental status that cannot produce an unrestricted safety pass.
+Gemini connects persistent_term.put to global GC and call timeouts. OTP
+distinguishes inserts, identical values and replacing/deleting complex old
+values. The logical mixed-version race is a good fixture. A latency result
+would require a separate timing model and measurements.
+https://www.erlang.org/doc/apps/erts/persistent_term.html
+https://www.erlang.org/doc/apps/stdlib/ets.html
+
+Findings missing or underdeveloped across the drafts
+====================================================
+
+- Model the property interface as part of the semantics. Define a projection
+  onto call invocation, reply/return, committed server state and any explicitly
+  observed stores. Keep a diagnostic source map outside the checked state.
+  Two graphs with the same terminal counters may have different intermediate
+  observations or one extra stuck path. On the tiny fixture compare both
+  directions of projected finite traces, allowing internal stuttering, and
+  compare terminal and stuck outcomes separately. Later liveness checks also
+  need to account for divergence. This gives a concrete criterion for accepting
+  an optimized mailbox or callback model.
+
+- Distinguish guard failure from body failure. Use the same elem/2 with a
+  non-tuple in a guard and an ordinary body. The former falls through, the
+  latter raises. A generic “BIF failure means process crash” rule will report
+  fictitious protocol failures. Generate guard predicates and failure outcomes
+  separately; compare both cases with the pinned BEAM.
+  https://www.erlang.org/doc/system/expressions.html
+
+- Make stubs state their effects. A return-only nondeterministic stub for an
+  unknown dependency can hide sends, ETS writes or blocking. An explicit
+  return contract is still an environment restriction unless it accounts
+  for those effects. Reject unknown reachable effects in the PoC.
+
+- Compare against an existing concrete scheduler before building one.
+  Claude names Concuerror and McErlang; the Elixir-specific 2024 paper
+  “Controlled Scheduling of Concurrent Elixir Programs” describes macro-
+  instrumented scheduling, including depth-first exploration. Evaluate it
+  as an independent fixture oracle, checking its supported OTP operations
+  and instrumentation boundaries first. Tracing a send can observe it;
+  tracing alone does not give control of delivery.
+  https://doi.org/10.1145/3677995.3678195
+
+Revised first milestone
+=======================
+1. Hand-write the tiny counter model, independent universal property and
+   runner controls for violation, valid completion, deadlock and overflow.
+2. Extract the reachable Core for actual client, init and callback bodies.
+   Admit literals, tuples, clause selection, integer addition, automatic
+   replies and explicit infinite calls only. Report unsupported effects.
+3. Require the complete bad/good outcome sets, a source-mapped witness,
+   a concrete forced reproduction, and a failure when a previously
+   supported callback is mutated to have an unknown effect. Check the
+   business invariant again after switching only the Elixir implementation.
+4. Next add suspended callbacks, queued-but-unmatched cast, and a two-server
+   call cycle. Then add the ETS lookup/insert versus insert_new fixture.
+   Defer general term encoding, property DSL, shared-store traversal,
+   supervision and symbolic checking until a named fixture needs them.

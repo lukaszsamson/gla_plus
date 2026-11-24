@@ -27,8 +27,9 @@ defmodule GlaPlus.Check do
 
   @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe"]
 
-  defp generic(%{allow_crash: true}), do: @generic -- ["NoCrash"]
-  defp generic(_), do: @generic
+  defp generic(scenario) do
+    @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
+  end
 
   def run(scenario) do
     scenario = Scenario.new(scenario)

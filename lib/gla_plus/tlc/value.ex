@@ -107,7 +107,12 @@ defmodule GlaPlus.TLC.Value do
   def plain({:mv, name}), do: name
   def plain(list) when is_list(list), do: "<<" <> Enum.map_join(list, ", ", &plain/1) <> ">>"
   def plain({:set, items}), do: "{" <> Enum.map_join(items, ", ", &plain/1) <> "}"
-  def plain({:rec, map}), do: "[" <> Enum.map_join(map, ", ", fn {k, v} -> "#{k} |-> #{plain(v)}" end) <> "]"
+  def plain({:rec, map} = rec) when map_size(map) == 1 and is_map_key(map, "i") or is_map_key(map, "a") or is_map_key(map, "t") or is_map_key(map, "l") or is_map_key(map, "m") or is_map_key(map, "p") or is_map_key(map, "r") or is_map_key(map, "b"),
+    do: if(map_size(map) == 1, do: term(rec), else: plain_rec(map))
+
+  def plain({:rec, map}), do: plain_rec(map)
+
+  defp plain_rec(map), do: "[" <> Enum.map_join(map, ", ", fn {k, v} -> "#{k} |-> #{plain(v)}" end) <> "]"
   def plain({:fun, pairs}), do: "(" <> Enum.map_join(pairs, " @@ ", fn {k, v} -> "#{plain(k)} :> #{plain(v)}" end) <> ")"
   def plain(s) when is_binary(s), do: inspect(s)
   def plain(other), do: to_string(other)

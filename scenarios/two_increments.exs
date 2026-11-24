@@ -4,8 +4,8 @@
   files: ["test/fixtures/counter.ex"],
   servers: [srv: {Fix.Counter, 0}],
   clients: [
-    a: {Fix.CounterClient, :increment, [{:pid, :srv}]},
-    b: {Fix.CounterClient, :increment, [{:pid, :srv}]}
+    c1: {Fix.CounterClient, :increment, [{:pid, :srv}]},
+    c2: {Fix.CounterClient, :increment, [{:pid, :srv}]}
   ],
   bounds: %{max_mailbox: 2, min_int: 0, max_int: 2},
   props: "scenarios/counter_props.tla",

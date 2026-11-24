@@ -17,7 +17,8 @@ defmodule GlaPlus.Scenario do
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
-  NoCrash invariant, for scenarios where an exit is an expected outcome. `observe: true` requires the
+  NoCrash invariant, for scenarios where an exit is an expected outcome;
+  `skip_generic` drops other generic invariants by name. `observe: true` requires the
   property module to define `TerminalObs`.
   """
 
@@ -32,9 +33,11 @@ defmodule GlaPlus.Scenario do
             invariants: [],
             properties: [],
             allow_crash: false,
+            skip_generic: [],
             observe: false,
             timeout: 300
 
+  @reserved ~w(mb fr lst ctx ref self req from msg pc vars view status st frame mbox result refc halt last env tag val loc ok to)
   @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8}
 
   def load(path) do
@@ -48,10 +51,17 @@ defmodule GlaPlus.Scenario do
     s = struct!(__MODULE__, map)
     names = Keyword.keys(s.servers) ++ Keyword.keys(s.clients)
 
-    for name <- names, not (Atom.to_string(name) =~ ~r/^[a-z][a-zA-Z0-9]*$/) do
-      # "x_y" would be a *typed* TLC model value, which cannot be compared
-      # with values of other kinds.
-      raise ArgumentError, "process name #{inspect(name)} must match [a-z][a-zA-Z0-9]*"
+    for name <- names do
+      text = Atom.to_string(name)
+
+      # Names become TLA+ constants, so they must not collide with the
+      # runtime's own identifiers (mostly one-letter parameters). "x_y"
+      # would be a *typed* TLC model value, which cannot be compared with
+      # values of other kinds.
+      unless text =~ ~r/^[a-z][a-zA-Z0-9]+$/ and text not in @reserved and not (text =~ ~r/^x\d+$/) do
+        raise ArgumentError,
+              "process name #{inspect(name)} must be at least two characters, match [a-z][a-zA-Z0-9]+ and not be reserved"
+      end
     end
 
     if names != Enum.uniq(names), do: raise(ArgumentError, "duplicate process names")

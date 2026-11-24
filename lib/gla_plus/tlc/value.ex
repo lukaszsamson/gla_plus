@@ -1,0 +1,105 @@
+defmodule GlaPlus.TLC.Value do
+  @moduledoc """
+  Parses values as TLC prints them, and renders encoded BEAM terms
+  (see `priv/tla/GlaTerm.tla`) in Elixir syntax.
+
+  Parsed form: integers, booleans, strings as binaries, `{:mv, name}` for
+  model values, lists for sequences, `{:set, list}`, `{:rec, map}` and
+  `{:fun, [{key, value}]}`.
+  """
+
+  def parse(text) do
+    {value, _rest} = text |> tokens() |> value()
+    value
+  end
+
+  @token ~r/\s*(\|->|:>|@@|<<|>>|\[|\]|\{|\}|\(|\)|,|"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*)/
+
+  defp tokens(text), do: Regex.scan(@token, text, capture: :all_but_first) |> List.flatten()
+
+  defp value(["<<" | rest]), do: items(rest, ">>", [])
+
+  defp value(["{" | rest]) do
+    {items, rest} = items(rest, "}", [])
+    {{:set, items}, rest}
+  end
+
+  defp value(["[" | rest]), do: fields(rest, %{})
+  defp value(["(" | rest]), do: mappings(rest, [])
+  defp value(["TRUE" | rest]), do: {true, rest}
+  defp value(["FALSE" | rest]), do: {false, rest}
+  defp value([<<?", _::binary>> = s | rest]), do: {s |> String.slice(1..-2//1) |> unescape(), rest}
+
+  defp value([tok | rest]) do
+    case Integer.parse(tok) do
+      {n, ""} -> {n, rest}
+      _ -> {{:mv, tok}, rest}
+    end
+  end
+
+  defp unescape(s), do: s |> String.replace("\\\"", "\"") |> String.replace("\\\\", "\\")
+
+  defp items([close | rest], close, acc), do: {Enum.reverse(acc), rest}
+  defp items(["," | rest], close, acc), do: items(rest, close, acc)
+
+  defp items(toks, close, acc) do
+    {v, rest} = value(toks)
+    items(rest, close, [v | acc])
+  end
+
+  defp fields(["]" | rest], acc), do: {{:rec, acc}, rest}
+  defp fields(["," | rest], acc), do: fields(rest, acc)
+
+  defp fields([name, "|->" | rest], acc) do
+    {v, rest} = value(rest)
+    fields(rest, Map.put(acc, name, v))
+  end
+
+  defp mappings([")" | rest], acc), do: {{:fun, Enum.reverse(acc)}, rest}
+  defp mappings(["@@" | rest], acc), do: mappings(rest, acc)
+
+  defp mappings(toks, acc) do
+    {k, [":>" | rest]} = value(toks)
+    {v, rest} = value(rest)
+    mappings(rest, [{k, v} | acc])
+  end
+
+  @doc "Looks up a key in a parsed function or record."
+  def get({:fun, pairs}, key), do: Enum.find_value(pairs, fn {k, v} -> k == key && v end)
+  def get({:rec, map}, key), do: Map.get(map, key)
+  def get(_, _), do: nil
+
+  @doc "Renders an encoded term in Elixir syntax."
+  def term({:rec, %{"i" => n}}), do: Integer.to_string(n)
+  def term({:rec, %{"a" => a}}) when a in ["true", "false", "nil"], do: a
+  def term({:rec, %{"a" => a}}), do: inspect(String.to_atom(a))
+  def term({:rec, %{"t" => es}}), do: "{" <> Enum.map_join(es, ", ", &term/1) <> "}"
+  def term({:rec, %{"l" => es}}), do: "[" <> Enum.map_join(es, ", ", &term/1) <> "]"
+  def term({:rec, %{"p" => p}}), do: "#PID<" <> pid(p) <> ">"
+  def term({:rec, %{"r" => [p, n]}}), do: "#Ref<#{pid(p)}.#{n}>"
+  def term({:rec, %{"b" => s}}), do: inspect(s)
+
+  def term({:rec, %{"m" => f}}) do
+    pairs =
+      case f do
+        {:fun, pairs} -> pairs
+        list when is_list(list) -> list |> Enum.with_index(1) |> Enum.map(fn {v, i} -> {i, v} end)
+      end
+
+    "%{" <> Enum.map_join(pairs, ", ", fn {k, v} -> "#{term(k)} => #{term(v)}" end) <> "}"
+  end
+
+  def term(other), do: plain(other)
+
+  def pid({:mv, name}), do: name
+  def pid(other), do: plain(other)
+
+  @doc "Renders any parsed value compactly, for diagnostics."
+  def plain({:mv, name}), do: name
+  def plain(list) when is_list(list), do: "<<" <> Enum.map_join(list, ", ", &plain/1) <> ">>"
+  def plain({:set, items}), do: "{" <> Enum.map_join(items, ", ", &plain/1) <> "}"
+  def plain({:rec, map}), do: "[" <> Enum.map_join(map, ", ", fn {k, v} -> "#{k} |-> #{plain(v)}" end) <> "]"
+  def plain({:fun, pairs}), do: "(" <> Enum.map_join(pairs, " @@ ", fn {k, v} -> "#{plain(k)} :> #{plain(v)}" end) <> ")"
+  def plain(s) when is_binary(s), do: inspect(s)
+  def plain(other), do: to_string(other)
+end

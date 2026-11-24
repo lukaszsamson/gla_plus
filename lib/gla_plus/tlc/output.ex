@@ -1,0 +1,98 @@
+defmodule GlaPlus.TLC.Output do
+  @moduledoc """
+  Turns TLC's console output into data: what stopped the run, the error
+  trace, the terminal observations printed by the probe, and statistics.
+  """
+
+  alias GlaPlus.TLC.Value
+
+  defstruct outcome: nil, trace: [], terminals: [], stats: %{}, raw: ""
+
+  @doc """
+  `outcome` is one of `:no_error`, `{:invariant, name}`, `:deadlock`,
+  `{:assert, message}` or `{:error, message}`.
+  """
+  def parse(raw) do
+    %__MODULE__{
+      outcome: outcome(raw),
+      trace: trace(raw),
+      terminals: terminals(raw),
+      stats: stats(raw),
+      raw: raw
+    }
+  end
+
+  defp outcome(raw) do
+    cond do
+      m = Regex.run(~r/Error: Invariant (\S+) is violated/, raw) ->
+        {:invariant, Enum.at(m, 1)}
+
+      raw =~ "Error: Deadlock reached" ->
+        :deadlock
+
+      m = Regex.run(~r/"(GLA_UNSUPPORTED[^"]*)"/, raw) ->
+        {:assert, Enum.at(m, 1)}
+
+      raw =~ "Model checking completed. No error has been found." ->
+        :no_error
+
+      true ->
+        message =
+          case Regex.run(~r/(?:Error:|\*\*\* Errors?:)[\s\S]{0,600}/, raw) do
+            [m] -> String.trim(m)
+            _ -> raw |> String.split("\n") |> Enum.take(-15) |> Enum.join("\n")
+          end
+
+        {:error, message}
+    end
+  end
+
+  # "State 3: <Run(a) line 1, col 2 to ... of module GlaKernel>" followed by
+  # "/\ var = value" lines; a value may continue on the following lines.
+  defp trace(raw) do
+    ~r/^State (\d+): <?([^\n>]*)>?\n((?:(?!^State \d+:)(?!^\s*$).*\n?)*)/m
+    |> Regex.scan(raw)
+    |> Enum.map(fn [_, n, action, body] ->
+      vars =
+        ~r/^\/\\ (\w+) = ((?:(?!^\/\\ ).*\n?)*)/m
+        |> Regex.scan(body)
+        |> Map.new(fn [_, name, value] -> {name, Value.parse(value)} end)
+
+      %{n: String.to_integer(n), action: action |> String.split(" line") |> hd(), vars: vars}
+    end)
+  end
+
+  # Lines printed by GlaTerminalProbe: <<"GLA_TERMINAL", obs>>, maybe wrapped.
+  defp terminals(raw) do
+    raw
+    |> String.split("<<\"GLA_TERMINAL\",")
+    |> tl()
+    |> Enum.map(fn chunk ->
+      case Value.parse("<<" <> balanced(chunk, 1, "")) do
+        [obs] -> obs
+        other -> other
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  # Text up to the ">>" that closes the opening "<<".
+  defp balanced("<<" <> rest, depth, acc), do: balanced(rest, depth + 1, acc <> "<<")
+  defp balanced(">>" <> _rest, 1, acc), do: acc <> ">>"
+  defp balanced(">>" <> rest, depth, acc), do: balanced(rest, depth - 1, acc <> ">>")
+  defp balanced(<<c::utf8, rest::binary>>, depth, acc), do: balanced(rest, depth, acc <> <<c::utf8>>)
+  defp balanced("", _depth, acc), do: acc <> ">>"
+
+  defp stats(raw) do
+    counts =
+      case Regex.run(~r/(\d+) states generated, (\d+) distinct states found/, raw) do
+        [_, g, d] -> %{generated: String.to_integer(g), distinct: String.to_integer(d)}
+        _ -> %{}
+      end
+
+    case Regex.run(~r/depth of the complete state graph search is (\d+)/, raw) do
+      [_, d] -> Map.put(counts, :depth, String.to_integer(d))
+      _ -> counts
+    end
+  end
+end

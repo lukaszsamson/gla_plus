@@ -1,0 +1,147 @@
+------------------------------ MODULE GlaTerm ------------------------------
+(* BEAM terms as tagged records, the pure BIFs over them, and the outcome  *)
+(* records that compiled code hands to the kernel.                         *)
+(*                                                                         *)
+(* Emitted code never writes the records literally; it goes through the    *)
+(* constructors below, so the representation can change in one place.      *)
+EXTENDS Integers, Sequences, FiniteSets, TLC
+
+CONSTANTS MinInt, MaxInt     \* integer bounds; going beyond is "inconclusive"
+
+-----------------------------------------------------------------------------
+(* Constructors.                                                           *)
+(* A term is a record with ONE field, named after its type. Two terms of   *)
+(* different types then differ in their field name, and TLC decides that   *)
+(* without comparing the payloads. (With two fields, tag and value, TLC    *)
+(* may compare the values first and stop with a type error.)               *)
+TInt(n)    == [i |-> n]
+TAtom(s)   == [a |-> s]
+TTup(s)    == [t |-> s]
+TList(s)   == [l |-> s]
+TMap(f)    == [m |-> f]
+TPid(p)    == [p |-> p]
+TRef(p, n) == [r |-> <<p, n>>]
+TBin(s)    == [b |-> s]
+
+Nil    == TList(<<>>)
+True   == TAtom("true")
+False  == TAtom("false")
+Bool(b) == IF b THEN True ELSE False
+
+(* Results of pure evaluation: a value or an Erlang error reason. *)
+Ok(v)  == [ok |-> TRUE,  v |-> v]
+Err(r) == [ok |-> FALSE, v |-> r]
+
+IntOverflow == TAtom("$gla_int_overflow")
+InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
+
+-----------------------------------------------------------------------------
+(* Tests and accessors, used by compiled pattern matching *)
+Is(x, tag)  == DOMAIN x = {tag}
+IsInt(x)    == Is(x, "i")
+IsAtom(x)   == Is(x, "a")
+IsTuple(x)  == Is(x, "t")
+IsTup(x, n) == Is(x, "t") /\ Len(x.t) = n
+IsList(x)   == Is(x, "l")
+IsCons(x)   == Is(x, "l") /\ Len(x.l) > 0
+IsMap(x)    == Is(x, "m")
+IsPid(x)    == Is(x, "p")
+IsRef(x)    == Is(x, "r")
+IsBool(x)   == Is(x, "a") /\ x.a \in {"true", "false"}
+Elem(x, n)  == x.t[n]
+Hd(x)       == Head(x.l)
+Tl(x)       == TList(Tail(x.l))
+HasKey(x, k) == k \in DOMAIN x.m
+MapGet(x, k) == x.m[k]
+IntOf(x)    == x.i
+PidOf(x)    == x.p
+RefOf(x)    == x.r
+AtomIs(x, s) == Is(x, "a") /\ x.a = s
+
+-----------------------------------------------------------------------------
+(* BIFs. Each returns Ok(term) or Err(reason). *)
+BifAdd(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i + b.i) ELSE Err(TAtom("badarith"))
+BifSub(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i - b.i) ELSE Err(TAtom("badarith"))
+BifMul(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i * b.i) ELSE Err(TAtom("badarith"))
+BifDiv(a, b) == IF IsInt(a) /\ IsInt(b) /\ b.i # 0
+                THEN InRange(IF (a.i >= 0) = (b.i > 0)
+                             THEN a.i \div b.i
+                             ELSE -((-a.i) \div b.i))
+                ELSE Err(TAtom("badarith"))
+BifNeg(a)    == IF IsInt(a) THEN InRange(-a.i) ELSE Err(TAtom("badarith"))
+
+(* =:= and ==. They coincide because floats are not modelled. *)
+BifEq(a, b)  == Ok(Bool(a = b))
+BifNe(a, b)  == Ok(Bool(a # b))
+
+(* Erlang term order: number < atom < reference < pid < tuple < map < list. *)
+(* Only integers are ordered within a type; anything else stops the check. *)
+Rank(x) == CASE IsInt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3
+             [] IsPid(x) -> 4 [] IsTuple(x) -> 5 [] IsMap(x) -> 6
+             [] IsList(x) -> 7 [] OTHER -> 8
+Less(a, b) == IF IsInt(a) /\ IsInt(b) THEN a.i < b.i
+              ELSE IF Rank(a) # Rank(b) THEN Rank(a) < Rank(b)
+              ELSE Assert(FALSE, "GLA_UNSUPPORTED ordering comparison of non-integer terms")
+BifLt(a, b) == Ok(Bool(Less(a, b)))
+BifGt(a, b) == Ok(Bool(Less(b, a)))
+BifLe(a, b) == Ok(Bool(~Less(b, a)))
+BifGe(a, b) == Ok(Bool(~Less(a, b)))
+
+BifNot(a)    == IF IsBool(a) THEN Ok(Bool(a = False)) ELSE Err(TAtom("badarg"))
+BifAnd(a, b) == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a = True /\ b = True)) ELSE Err(TAtom("badarg"))
+BifOr(a, b)  == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a = True \/ b = True)) ELSE Err(TAtom("badarg"))
+
+BifIsInteger(a) == Ok(Bool(IsInt(a)))
+BifIsAtom(a)    == Ok(Bool(IsAtom(a)))
+BifIsBoolean(a) == Ok(Bool(IsBool(a)))
+BifIsTuple(a)   == Ok(Bool(IsTuple(a)))
+BifIsList(a)    == Ok(Bool(IsList(a)))
+BifIsMap(a)     == Ok(Bool(IsMap(a)))
+BifIsPid(a)     == Ok(Bool(IsPid(a)))
+
+BifElement(i, x) == IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
+                    THEN Ok(x.t[i.i]) ELSE Err(TAtom("badarg"))
+BifTupleSize(x)  == IF IsTuple(x) THEN Ok(TInt(Len(x.t))) ELSE Err(TAtom("badarg"))
+BifHd(x)         == IF IsCons(x) THEN Ok(Hd(x)) ELSE Err(TAtom("badarg"))
+BifTl(x)         == IF IsCons(x) THEN Ok(Tl(x)) ELSE Err(TAtom("badarg"))
+BifLength(x)     == IF IsList(x) THEN Ok(TInt(Len(x.l))) ELSE Err(TAtom("badarg"))
+BifCons(h, x)    == IF IsList(x) THEN Ok(TList(<<h>> \o x.l))
+                    ELSE Err(TAtom("$gla_improper_list"))
+
+(* Maps as finite functions from terms to terms. *)
+EmptyMap == TMap(<<>>)
+MapPutRaw(m, k, v) == TMap([x \in (DOMAIN m.m) \cup {k} |-> IF x = k THEN v ELSE m.m[x]])
+BifMapPut(k, v, m) == IF IsMap(m) THEN Ok(MapPutRaw(m, k, v))
+                      ELSE Err(TTup(<<TAtom("badmap"), m>>))
+BifMapUpdate(k, v, m) == IF ~IsMap(m) THEN Err(TTup(<<TAtom("badmap"), m>>))
+                         ELSE IF ~HasKey(m, k) THEN Err(TTup(<<TAtom("badkey"), k>>))
+                         ELSE Ok(MapPutRaw(m, k, v))
+BifMapGet(k, m) == IF ~IsMap(m) THEN Err(TTup(<<TAtom("badmap"), m>>))
+                   ELSE IF ~HasKey(m, k) THEN Err(TTup(<<TAtom("badkey"), k>>))
+                   ELSE Ok(m.m[k])
+BifIsMapKey(k, m) == IF IsMap(m) THEN Ok(Bool(HasKey(m, k)))
+                     ELSE Err(TTup(<<TAtom("badmap"), m>>))
+BifMapSize(m) == IF IsMap(m) THEN Ok(TInt(Cardinality(DOMAIN m.m)))
+                 ELSE Err(TTup(<<TAtom("badmap"), m>>))
+RECURSIVE MapFromPairs(_)
+MapFromPairs(ps) == IF ps = <<>> THEN EmptyMap
+                    ELSE MapPutRaw(MapFromPairs(Tail(ps)), Head(ps)[1], Head(ps)[2])
+
+-----------------------------------------------------------------------------
+(* Outcomes: what one step of compiled code asks the kernel to do.         *)
+(* Every outcome is at most one enqueue (see HLD 4.3).                     *)
+(*   k    the segment that continues afterwards                            *)
+(*   env  the live variables of that segment                               *)
+(*   loc  "file:line" for the trace                                        *)
+ORet(v, loc)                  == [tag |-> "ret",  val |-> v, loc |-> loc]
+OExit(r, loc)                 == [tag |-> "exit", reason |-> r, loc |-> loc]
+OCall(to, req, k, env, loc)   == [tag |-> "call", to |-> to, req |-> req,
+                                  k |-> k, env |-> env, loc |-> loc]
+OCast(to, req, k, env, loc)   == [tag |-> "cast", to |-> to, req |-> req,
+                                  k |-> k, env |-> env, loc |-> loc]
+OSend(to, msg, k, env, loc)   == [tag |-> "send", to |-> to, msg |-> msg,
+                                  k |-> k, env |-> env, loc |-> loc]
+OReply(from, val, k, env, loc) == [tag |-> "reply", from |-> from, val |-> val,
+                                   k |-> k, env |-> env, loc |-> loc]
+OUnsup(id, loc)               == [tag |-> "unsupported", id |-> id, loc |-> loc]
+=============================================================================

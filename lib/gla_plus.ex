@@ -1,18 +1,8 @@
 defmodule GlaPlus do
   @moduledoc """
-  Documentation for `GlaPlus`.
+  GLA+ compiles OTP process code to TLA+ and model checks it with TLC.
+
+  See `HLD_DRAFT_MERGED.txt` for the design and `GlaPlus.Check` for the
+  entry point.
   """
-
-  @doc """
-  Hello world.
-
-  ## Examples
-
-      iex> GlaPlus.hello()
-      :world
-
-  """
-  def hello do
-    :world
-  end
 end

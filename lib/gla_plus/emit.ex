@@ -113,14 +113,35 @@ defmodule GlaPlus.Emit do
 
     pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
 
+    bin_arms =
+      compiled.binaries
+      |> Enum.sort()
+      |> Enum.with_index(1)
+      |> Enum.map(fn {b, i} -> "s = #{Compiler.str(b)} -> #{i}" end)
+
+    # '$1', '$2', ... are match specification variables
+    ms_arms =
+      for a <- atoms, [_, n] <- [Regex.run(~r/^\$(\d+)$/, Atom.to_string(a))] do
+        "s = #{Compiler.str(Atom.to_string(a))} -> #{n}"
+      end
+
     """
     AtomRank(s) ==
       CASE #{Enum.join(atom_arms ++ ["OTHER -> Assert(FALSE, \"GLA_UNSUPPORTED order of an atom the compiler did not see\")"], "\n    [] ")}
 
     PidRank(p) ==
       CASE #{Enum.join(pid_arms ++ ["OTHER -> 0"], "\n    [] ")}
+
+    BinRank(s) ==
+      #{ranked(bin_arms, "Assert(FALSE, \"GLA_UNSUPPORTED order of a string the compiler did not see\")")}
+
+    MsVar(s) ==
+      #{ranked(ms_arms, "0")}
     """
   end
+
+  defp ranked([], default), do: default
+  defp ranked(arms, default), do: "CASE " <> Enum.join(arms ++ ["OTHER -> #{default}"], "\n    [] ")
 
   defp recursive_declarations(compiled) do
     ops = [{"ApplyFun", 4} | compiled.ops]

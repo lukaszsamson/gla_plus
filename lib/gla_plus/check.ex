@@ -103,6 +103,14 @@ defmodule GlaPlus.Check do
           ["unsupported", text] when is_binary(text) ->
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
+          ["unsupported", -1] ->
+            text = "an ETS table was used by a process that does not own it (shared tables are not modelled yet)"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
+          ["unsupported", -2] ->
+            text = "a match specification uses a function that is not modelled"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", id] ->
             diag = Enum.find(compiled.diagnostics, &(&1.id == id))
 

@@ -2,6 +2,7 @@
 \* GlaLib: pasted into every generated GlaCode module. It needs three
 \* generated definitions that come before it:
 \*   AtomRank(s)   position of an atom in Erlang's atom order
+\*   BinRank(s)    the same for the strings the program contains
 \*   PidRank(p)    an order on the scenario's processes
 \*   ApplyFun(self, f, args, h)   calls a closure; declared RECURSIVE above
 \* ===========================================================================
@@ -42,7 +43,8 @@ TermLess(a, b) ==
                   ELSE IF ka # kb THEN SeqLess(ka, kb)
                   ELSE SeqLess([i \in 1..Len(ka) |-> a.m[ka[i]]],
                                [i \in 1..Len(kb) |-> b.m[kb[i]]])
-         [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of binaries or functions")
+         [] Is(a, "b") -> BinRank(a.b) < BinRank(b.b)
+         [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of functions or table ids")
 
 InsertSorted(x, s) ==
   IF s = <<>> THEN <<x>>
@@ -243,3 +245,223 @@ NoParensRemote(x, key) ==
   IF IsMap(x) THEN Ok(TTup(<<TAtom("error"), TTup(<<TAtom("badkey"), key, x>>)>>))
   ELSE IF IsAtom(x) /\ ~IsBool(x) /\ x # TAtom("nil") THEN NotEnumerable   \* Mod.fun without ()
   ELSE Ok(TTup(<<TAtom("error"), TTup(<<TAtom("badmap"), x>>)>>))
+
+\* ===========================================================================
+\* ETS tables that are private to one process.
+\*
+\* A heap is [next |-> counter, tabs |-> function from table id to table].
+\* A table is [type, keypos, objs], objs being a sequence of tuples: in key
+\* order for set and ordered_set (the BEAM gives no order for set), in
+\* insertion order for bag and duplicate_bag.
+\* A table id is the name of a named table, or [e |-> <<owner, n>>].
+\* Needs the generated MsVar(s): n for the atom '$n', 0 for any other atom.
+\* ===========================================================================
+SharedEts == Err(Unsupported(-1))   \* a table used by a process that does not own it
+MsUnknown == Err(Unsupported(-2))   \* a match specification function that is not modelled
+
+EtsOpt(opts, s) == \E i \in 1..Len(opts) : opts[i] = TAtom(s)
+EtsType(opts) == IF EtsOpt(opts, "ordered_set") THEN "ordered_set"
+                 ELSE IF EtsOpt(opts, "duplicate_bag") THEN "duplicate_bag"
+                 ELSE IF EtsOpt(opts, "bag") THEN "bag" ELSE "set"
+EtsKeypos(opts) ==
+  LET S == {i \in 1..Len(opts) : IsTup(opts[i], 2) /\ Elem(opts[i], 1) = TAtom("keypos")}
+  IN  IF S = {} THEN 1 ELSE IntOf(Elem(opts[CHOOSE i \in S : TRUE], 2))
+
+HeapPut(tabs, t, tab) == [x \in DOMAIN tabs \cup {t} |-> IF x = t THEN tab ELSE tabs[x]]
+HasTab(h, t) == t \in DOMAIN h.tabs
+SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]
+
+EtsNew(self, name, opts, h) ==
+  IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
+  ELSE LET tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
+           tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>]
+       IN  IF HasTab(h, tid) THEN BadArg
+           ELSE OkH(tid, [next |-> h.next + 1, tabs |-> HeapPut(h.tabs, tid, tab)])
+
+\* Runs Op on the table, or fails the way the BEAM would.
+WithTab(self, t, h, Op(_)) ==
+  IF HasTab(h, t) THEN Op(h.tabs[t])
+  ELSE IF Is(t, "e") /\ t.e[1] # self THEN SharedEts
+  ELSE BadArg
+
+KeyOf(tab, o) == o.t[tab.keypos]
+IsObj(tab, o) == IsTuple(o) /\ Len(o.t) >= tab.keypos
+Keyed(tab) == tab.type \in {"set", "ordered_set"}
+
+RECURSIVE InsertByKey(_, _, _), InsertAll(_, _)
+InsertByKey(objs, tab, o) ==
+  IF objs = <<>> THEN <<o>>
+  ELSE IF TermLess(KeyOf(tab, Head(objs)), KeyOf(tab, o))
+  THEN <<Head(objs)>> \o InsertByKey(Tail(objs), tab, o)
+  ELSE <<o>> \o objs
+
+InsertOne(tab, o) ==
+  IF Keyed(tab)
+  THEN [tab EXCEPT !.objs =
+          InsertByKey(SelectSeq(@, LAMBDA x : KeyOf(tab, x) # KeyOf(tab, o)), tab, o)]
+  ELSE IF tab.type = "bag" /\ (\E i \in 1..Len(tab.objs) : tab.objs[i] = o) THEN tab
+  ELSE [tab EXCEPT !.objs = Append(@, o)]
+
+InsertAll(tab, os) == IF os = <<>> THEN tab ELSE InsertAll(InsertOne(tab, Head(os)), Tail(os))
+
+ObjSeq(x) == IF IsList(x) THEN x.l ELSE <<x>>
+HasKeyIn(tab, k) == \E i \in 1..Len(tab.objs) : KeyOf(tab, tab.objs[i]) = k
+
+EtsInsert(self, t, x, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    IF \A i \in 1..Len(ObjSeq(x)) : IsObj(tab, ObjSeq(x)[i])
+    THEN OkH(True, SetTab(h, t, InsertAll(tab, ObjSeq(x))))
+    ELSE BadArg)
+
+EtsInsertNew(self, t, x, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    IF ~(\A i \in 1..Len(ObjSeq(x)) : IsObj(tab, ObjSeq(x)[i])) THEN BadArg
+    ELSE IF \E i \in 1..Len(ObjSeq(x)) : HasKeyIn(tab, KeyOf(tab, ObjSeq(x)[i]))
+    THEN OkH(False, h)
+    ELSE OkH(True, SetTab(h, t, InsertAll(tab, ObjSeq(x)))))
+
+EtsLookup(self, t, k, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(TList(SelectSeq(tab.objs, LAMBDA o : KeyOf(tab, o) = k)), h))
+
+EtsMember(self, t, k, h) ==
+  WithTab(self, t, h, LAMBDA tab : OkH(Bool(HasKeyIn(tab, k)), h))
+
+EtsDelete2(self, t, k, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : KeyOf(tab, o) # k)])))
+
+EtsDelete1(self, t, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]]]))
+
+EtsDeleteObject(self, t, obj, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : o # obj)])))
+
+EtsTab2List(self, t, h) == WithTab(self, t, h, LAMBDA tab : OkH(TList(tab.objs), h))
+
+\* ---- match specifications --------------------------------------------------
+RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _), MsEvalSeq(_, _, _, _),
+          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _)
+
+MsNo == [ok |-> FALSE]
+MsBind(b, n, t) ==
+  IF n \in DOMAIN b THEN (IF b[n] = t THEN [ok |-> TRUE, b |-> b] ELSE MsNo)
+  ELSE [ok |-> TRUE, b |-> [x \in DOMAIN b \cup {n} |-> IF x = n THEN t ELSE b[x]]]
+
+\* Match pattern against term; b maps the numbers of bound '$n' to terms.
+MsMatch(pat, t, b) ==
+  IF IsAtom(pat) /\ pat.a = "_" THEN [ok |-> TRUE, b |-> b]
+  ELSE IF IsAtom(pat) /\ MsVar(pat.a) > 0 THEN MsBind(b, MsVar(pat.a), t)
+  ELSE IF IsTuple(pat)
+  THEN (IF IsTuple(t) /\ Len(pat.t) = Len(t.t) THEN MsMatchSeq(pat.t, t.t, b) ELSE MsNo)
+  ELSE IF IsList(pat)
+  THEN (IF IsList(t) /\ Len(pat.l) = Len(t.l) THEN MsMatchSeq(pat.l, t.l, b) ELSE MsNo)
+  ELSE IF pat = t THEN [ok |-> TRUE, b |-> b] ELSE MsNo
+
+MsMatchSeq(ps, ts, b) ==
+  IF ps = <<>> THEN [ok |-> TRUE, b |-> b]
+  ELSE LET r == MsMatch(Head(ps), Head(ts), b)
+       IN  IF r.ok THEN MsMatchSeq(Tail(ps), Tail(ts), r.b) ELSE MsNo
+
+MsOp(op, a) ==
+  CASE op \in {"=:=", "=="} /\ Len(a) = 2 -> Ok(Bool(a[1] = a[2]))
+    [] op \in {"=/=", "/="} /\ Len(a) = 2 -> Ok(Bool(a[1] # a[2]))
+    [] op = "not" /\ Len(a) = 1 -> BifNot(a[1])
+    [] op \in {"or", "orelse"} /\ Len(a) = 2 -> BifOr(a[1], a[2])
+    [] op \in {"and", "andalso"} /\ Len(a) = 2 -> BifAnd(a[1], a[2])
+    [] op = "<" /\ Len(a) = 2 -> BifLt(a[1], a[2])
+    [] op = ">" /\ Len(a) = 2 -> BifGt(a[1], a[2])
+    [] op = "=<" /\ Len(a) = 2 -> BifLe(a[1], a[2])
+    [] op = ">=" /\ Len(a) = 2 -> BifGe(a[1], a[2])
+    [] op = "+" /\ Len(a) = 2 -> BifAdd(a[1], a[2])
+    [] op = "-" /\ Len(a) = 2 -> BifSub(a[1], a[2])
+    [] op = "element" /\ Len(a) = 2 -> BifElement(a[1], a[2])
+    [] op = "is_integer" /\ Len(a) = 1 -> BifIsInteger(a[1])
+    [] op = "is_atom" /\ Len(a) = 1 -> BifIsAtom(a[1])
+    [] op = "is_tuple" /\ Len(a) = 1 -> BifIsTuple(a[1])
+    [] op = "is_list" /\ Len(a) = 1 -> BifIsList(a[1])
+    [] op = "is_pid" /\ Len(a) = 1 -> BifIsPid(a[1])
+    [] OTHER -> MsUnknown
+
+\* A guard or body expression. and/or evaluate both sides (the BEAM's
+\* andalso/orelse stop early; that only matters when the second side fails).
+MsEval(e, b, obj) ==
+  IF IsAtom(e)
+  THEN IF e.a = "$_" THEN Ok(obj)
+       ELSE IF MsVar(e.a) > 0
+       THEN (IF MsVar(e.a) \in DOMAIN b THEN Ok(b[MsVar(e.a)]) ELSE BadArg)
+       ELSE Ok(e)
+  ELSE IF IsTuple(e)
+  THEN IF Len(e.t) = 1 /\ IsTuple(e.t[1])           \* {{a, b}} builds the tuple {a, b}
+       THEN LET r == MsEvalSeq(e.t[1].t, b, obj, <<>>) IN IF r.ok THEN Ok(TTup(r.v)) ELSE r
+       ELSE IF Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN Ok(e.t[2])
+       ELSE IF Len(e.t) >= 1 /\ IsAtom(e.t[1])
+       THEN LET r == MsEvalSeq(Tail(e.t), b, obj, <<>>) IN IF r.ok THEN MsOp(e.t[1].a, r.v) ELSE r
+       ELSE BadArg
+  ELSE IF IsList(e)
+  THEN LET r == MsEvalSeq(e.l, b, obj, <<>>) IN IF r.ok THEN Ok(TList(r.v)) ELSE r
+  ELSE Ok(e)
+
+MsEvalSeq(es, b, obj, done) ==
+  IF es = <<>> THEN Ok(done)
+  ELSE LET r == MsEval(Head(es), b, obj)
+       IN  IF r.ok THEN MsEvalSeq(Tail(es), b, obj, Append(done, r.v)) ELSE r
+
+\* First clause {pattern, guards, body} that accepts obj:
+\* [ok, m |-> matched?, v |-> result], or [ok |-> FALSE, v |-> reason].
+MsClauses(cs, obj) ==
+  IF cs = <<>> THEN [ok |-> TRUE, m |-> FALSE]
+  ELSE LET c == Head(cs)
+       IN  IF ~IsTup(c, 3) \/ ~IsList(Elem(c, 2)) \/ ~IsList(Elem(c, 3)) \/ Elem(c, 3).l = <<>>
+           THEN BadArg
+           ELSE LET mt == MsMatch(Elem(c, 1), obj, <<>>)
+                IN  IF ~mt.ok THEN MsClauses(Tail(cs), obj)
+                    ELSE LET g == MsEvalSeq(Elem(c, 2).l, mt.b, obj, <<>>)
+                         IN  IF ~g.ok /\ IsUnsupported(g.v) THEN g
+                             ELSE IF g.ok /\ (\A i \in 1..Len(g.v) : g.v[i] = True)
+                             THEN LET r == MsEvalSeq(Elem(c, 3).l, mt.b, obj, <<>>)
+                                  IN  IF r.ok THEN [ok |-> TRUE, m |-> TRUE, v |-> r.v[Len(r.v)]]
+                                      ELSE r
+                             ELSE MsClauses(Tail(cs), obj)
+
+MsSelect(objs, ms, acc) ==
+  IF objs = <<>> THEN Ok(acc)
+  ELSE LET r == MsClauses(ms, Head(objs))
+       IN  IF ~r.ok THEN r
+           ELSE MsSelect(Tail(objs), ms, IF r.m THEN Append(acc, r.v) ELSE acc)
+
+\* select_delete: keep what the specification does not answer `true` for.
+MsKeep(objs, ms, kept, n) ==
+  IF objs = <<>> THEN Ok(<<kept, n>>)
+  ELSE LET r == MsClauses(ms, Head(objs))
+       IN  IF ~r.ok THEN r
+           ELSE IF r.m /\ r.v = True THEN MsKeep(Tail(objs), ms, kept, n + 1)
+           ELSE MsKeep(Tail(objs), ms, Append(kept, Head(objs)), n)
+
+EtsMatchObject(self, t, pat, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(TList(SelectSeq(tab.objs, LAMBDA o : MsMatch(pat, o, <<>>).ok)), h))
+
+EtsSelect2(self, t, ms, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    IF ~IsList(ms) THEN BadArg
+    ELSE LET r == MsSelect(tab.objs, ms.l, <<>>) IN IF r.ok THEN OkH(TList(r.v), h) ELSE r)
+
+\* select/3 and select/1: everything comes back in the first batch, whatever
+\* the limit. Batch boundaries differ from the BEAM; the objects do not.
+SelectEnd == TAtom("$gla_select_end")
+EtsSelect3(self, t, ms, limit, h) ==
+  LET r == EtsSelect2(self, t, ms, h)
+  IN  IF ~r.ok THEN r
+      ELSE IF r.v = Nil THEN OkH(TAtom("$end_of_table"), h)
+      ELSE OkH(TTup(<<r.v, SelectEnd>>), h)
+EtsSelect1(self, cont, h) ==
+  IF cont = SelectEnd THEN OkH(TAtom("$end_of_table"), h) ELSE BadArg
+
+EtsSelectDelete(self, t, ms, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    IF ~IsList(ms) THEN BadArg
+    ELSE LET r == MsKeep(tab.objs, ms.l, <<>>, 0)
+         IN  IF r.ok THEN OkH(TInt(r.v[2]), SetTab(h, t, [tab EXCEPT !.objs = r.v[1]])) ELSE r)

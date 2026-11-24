@@ -115,6 +115,24 @@ defmodule GlaPlus.Compiler do
     {:elixir_erl_pass, :no_parens_remote, 2} => {"NoParensRemote", false, 2}
   }
 
+  # ETS on tables private to the calling process; see GlaLib.inc.
+  @ets %{
+    {:new, 2} => "EtsNew",
+    {:insert, 2} => "EtsInsert",
+    {:insert_new, 2} => "EtsInsertNew",
+    {:lookup, 2} => "EtsLookup",
+    {:member, 2} => "EtsMember",
+    {:delete, 2} => "EtsDelete2",
+    {:delete, 1} => "EtsDelete1",
+    {:delete_object, 2} => "EtsDeleteObject",
+    {:tab2list, 1} => "EtsTab2List",
+    {:match_object, 2} => "EtsMatchObject",
+    {:select, 2} => "EtsSelect2",
+    {:select, 3} => "EtsSelect3",
+    {:select, 1} => "EtsSelect1",
+    {:select_delete, 2} => "EtsSelectDelete"
+  }
+
   # Elixir modules that are thin layers over the above: translated from
   # their own Core Erlang like application code.
   @library [Map, MapSet, Keyword, List, Tuple]
@@ -136,12 +154,14 @@ defmodule GlaPlus.Compiler do
             funs: [],
             # every generated operator as {name, number of parameters}
             ops: [],
-            atoms: []
+            atoms: [],
+            binaries: []
 
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
       is_map_key(@intrinsics, {mod, fun, arity}) or
+      (mod == :ets and is_map_key(@ets, {fun, arity})) or
       (mod in @library and Loader.core(mod) != :error) or
       {mod, fun, arity} == {:erlang, :error, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
@@ -167,7 +187,8 @@ defmodule GlaPlus.Compiler do
       assumptions: MapSet.new(),
       funs: [],
       ops: [],
-      atoms: MapSet.new()
+      atoms: MapSet.new(),
+      binaries: MapSet.new()
     })
 
     Process.put(:gla_heap, "h")
@@ -191,6 +212,7 @@ defmodule GlaPlus.Compiler do
          funs: Enum.reverse(st.funs),
          ops: Enum.reverse(st.ops),
          atoms: Enum.sort(st.atoms),
+         binaries: Enum.sort(st.binaries),
          deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
@@ -894,6 +916,13 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:erlang, :error, 2} ->
         on_err(ctx, hd(vs))
 
+      mod == :ets and is_map_key(@ets, {fun, arity}) ->
+        assume(
+          "ETS tables are private to the process that creates them (use by another process stops the check as unsupported); set tables are traversed in key order; select/3 returns everything in one batch"
+        )
+
+        hbif(@ets[{fun, arity}], [{"self", no_fv()} | vs], ctx, k)
+
       {mod, fun, arity} == {:erlang, :self, 0} ->
         kf.({"TPid(self)", no_fv()})
 
@@ -1292,8 +1321,17 @@ defmodule GlaPlus.Compiler do
       else: :error
   end
 
-  defp lit(b) when is_binary(b),
-    do: if(String.printable?(b), do: {:ok, "TBin(#{str(b)})"}, else: :error)
+  defp lit(b) when is_binary(b) do
+    if String.printable?(b) and not String.contains?(b, ["\n", "\\", "\""]) do
+      # remembered so the emitter can generate the order of strings
+      if st = Process.get(:gla_state),
+        do: Process.put(:gla_state, %{st | binaries: MapSet.put(st.binaries, b)})
+
+      {:ok, "TBin(#{str(b)})"}
+    else
+      :error
+    end
+  end
 
   defp lit(_), do: :error
 

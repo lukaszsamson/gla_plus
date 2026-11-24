@@ -14,28 +14,32 @@ defmodule GlaPlus.Emit do
     modules = scenario.modules
 
     {parts, compiled} =
-      Compiler.session(modules, fn ->
-        server_parts =
-          for {name, {mod, arg}} <- servers do
-            {seg, env} = Compiler.entry_segment(mod, :init, [term(arg)])
+      Compiler.session(
+        modules,
+        fn ->
+          server_parts =
+            for {name, {mod, arg}} <- servers do
+              {seg, env} = Compiler.entry_segment(mod, :init, [term(arg)])
 
-            %{
-              name: name,
-              init: frame(seg, env, "init"),
-              call: Compiler.entry_operator(mod, :handle_call, 3),
-              cast: Compiler.entry_operator(mod, :handle_cast, 2),
-              info: Compiler.entry_operator(mod, :handle_info, 2)
-            }
-          end
+              %{
+                name: name,
+                init: frame(seg, env, "init"),
+                call: Compiler.entry_operator(mod, :handle_call, 3),
+                cast: Compiler.entry_operator(mod, :handle_cast, 2),
+                info: Compiler.entry_operator(mod, :handle_info, 2)
+              }
+            end
 
-        client_parts =
-          for {name, {mod, fun, args}} <- clients do
-            {seg, env} = Compiler.entry_segment(mod, fun, Enum.map(args, &term/1))
-            %{name: name, init: frame(seg, env, "script")}
-          end
+          client_parts =
+            for {name, {mod, fun, args}} <- clients do
+              {seg, env} = Compiler.entry_segment(mod, fun, Enum.map(args, &term/1))
+              %{name: name, init: frame(seg, env, "script")}
+            end
 
-        {server_parts, client_parts}
-      end)
+          {server_parts, client_parts}
+        end,
+        scenario.ebin
+      )
 
     {server_parts, client_parts} = parts
     names = Keyword.keys(servers) ++ Keyword.keys(clients)

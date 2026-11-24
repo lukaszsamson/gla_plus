@@ -34,7 +34,7 @@ bounds, and which property from a small hand-written TLA+ file to check.
    (a bound was exceeded, or a pass would have been vacuous).
 
 Design: `HLD_DRAFT_MERGED.txt`. Results per step: `docs/STEP0.md` …
-`docs/STEP3.md`.
+`docs/STEP6.md`; coverage survey of real projects: `docs/SURVEY.md`.
 
 ## Requirements
 
@@ -42,7 +42,7 @@ Elixir 1.21-dev / OTP 28, a JDK 11 or newer (found under Homebrew's
 `openjdk@21`, or set `GLA_JAVA`), and `curl` to fetch `tla2tools.jar` on first
 use into `_gla/tools`.
 
-    mix test            # includes TLC runs; about 45 s
+    mix test            # includes TLC runs; about 150 s
 
 ## Scenarios
 
@@ -54,10 +54,16 @@ use into `_gla/tools`.
 | `ping_pong_fixed.exs` | pass |
 | `relay_race.exs` | counterexample: a call overtakes a relayed cast |
 | `busy_cast.exs` | pass |
+| `tracker_t1.exs` | counterexample in unmodified `Phoenix.Tracker.State` (phoenix_pubsub 8ebb24e): a live presence is lost depending on the order of two transfer acks. Needs the pinned checkout, which the tests fetch into `_gla/upstream` |
 
 ## Limits
 
-GenServer only. No recursion, closures, `try`, binaries or floats in
-translated code. No timeouts, monitors, links, crash injection, ETS,
-persistent_term or process dictionary yet. One delivery model (enqueue at
-send time, one node, on-heap queues). See the HLD roadmap.
+GenServer only (no gen_statem, Supervisor, Task, Agent as behaviours).
+Supported in translated code: pattern matching, guards, maps, closures,
+recursion, a library of `Enum`/`Map`/`MapSet`/`:maps`/`:lists`/`:sets`
+functions, and ETS tables private to one process with match specifications.
+Not yet: `try`, binaries beyond opaque strings, floats, effects inside
+closures or recursive functions, timeouts, monitors, links, crash injection,
+shared ETS, persistent_term, process dictionary. One delivery model (enqueue
+at send time, one node, on-heap queues). See `docs/STEP6.md` for the latest
+state and the HLD for the roadmap.

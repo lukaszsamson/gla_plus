@@ -33,7 +33,6 @@ defmodule GlaPlus.Check do
 
   def run(scenario) do
     scenario = Scenario.new(scenario)
-    Enum.each(scenario.ebin, &Code.prepend_path/1)
 
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
@@ -243,28 +242,35 @@ defmodule GlaPlus.Check do
 
   defp died(_, _, _), do: ""
 
+  # Terms in a trace line are cut to a readable length; the full values
+  # are in the TLC output next to the model.
+  defp short(value, max \\ 90) do
+    text = Value.term(value)
+    if String.length(text) > max, do: String.slice(text, 0, max) <> "…", else: text
+  end
+
   defp describe_in("recv", {:rec, %{"k" => "call"} = m}),
-    do: "handle_call(#{Value.term(m["req"])}) from #{Value.pid(m["from"])}"
+    do: "handle_call(#{short(m["req"])}) from #{Value.pid(m["from"])}"
 
   defp describe_in("recv", {:rec, %{"k" => "cast"} = m}),
-    do: "handle_cast(#{Value.term(m["req"])})"
+    do: "handle_cast(#{short(m["req"])})"
 
   defp describe_in("recv", {:rec, %{"k" => "info"} = m}),
-    do: "handle_info(#{Value.term(m["msg"])})"
+    do: "handle_info(#{short(m["msg"])})"
 
   defp describe_in("recv", {:rec, %{"k" => "reply"} = m}),
-    do: "handle_info(stray reply #{Value.term(m["val"])})"
+    do: "handle_info(stray reply #{short(m["val"])})"
 
-  defp describe_in("resume", {:rec, m}), do: "got reply #{Value.term(m["val"])}"
+  defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
   defp describe_in("down", _), do: "callee is dead"
   defp describe_in(_, _), do: ""
 
-  defp describe_out(["ret", v]), do: "returns #{Value.term(v)}"
-  defp describe_out(["exit", r]), do: "EXITS with #{Value.term(r)}"
-  defp describe_out(["call", to, req]), do: "calls #{target(to)} with #{Value.term(req)}"
-  defp describe_out(["cast", to, req]), do: "casts #{Value.term(req)} to #{target(to)}"
-  defp describe_out(["send", to, msg]), do: "sends #{Value.term(msg)} to #{target(to)}"
-  defp describe_out(["reply", from, v]), do: "replies #{Value.term(v)} to #{Value.term(from)}"
+  defp describe_out(["ret", v]), do: "returns #{short(v)}"
+  defp describe_out(["exit", r]), do: "EXITS with #{short(r)}"
+  defp describe_out(["call", to, req]), do: "calls #{target(to)} with #{short(req)}"
+  defp describe_out(["cast", to, req]), do: "casts #{short(req)} to #{target(to)}"
+  defp describe_out(["send", to, msg]), do: "sends #{short(msg)} to #{target(to)}"
+  defp describe_out(["reply", from, v]), do: "replies #{short(v)} to #{short(from)}"
 
   defp describe_out(["unsupported", id]) when is_integer(id),
     do: "reaches unsupported code (##{id})"
@@ -323,7 +329,7 @@ defmodule GlaPlus.Check do
       reason: result.reason || :null,
       inputs: Map.new(scenario.files ++ List.wrap(scenario.props), &{&1, sha.(&1)}),
       # digests of the BEAM code that was actually translated
-      modules: Map.new(scenario.modules, &{inspect(&1), Loader.beam_digest(&1)}),
+      modules: Map.new(scenario.modules, &{inspect(&1), Loader.beam_digest(&1, scenario.ebin)}),
       bounds: Map.new(scenario.bounds, fn {k, v} -> {Atom.to_string(k), v} end),
       assumptions: result.assumptions,
       unsupported_sites:

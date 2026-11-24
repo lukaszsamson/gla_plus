@@ -465,3 +465,12 @@ EnumWithIndex(en) ==
   WithSeq(en, LAMBDA s : Ok(TList([i \in 1..Len(s) |-> TTup(<<s[i], TInt(i - 1)>>)])))
 ListsDuplicate(n, x) ==
   IF IsInt(n) /\ n.i >= 0 THEN Ok(TList([i \in 1..n.i |-> x])) ELSE BadArg
+
+RECURSIVE RejectSeq(_, _, _, _, _)
+RejectSeq(self, s, f, done, h) ==
+  IF s = <<>> THEN OkH(TList(done), h)
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
+           ELSE RejectSeq(self, Tail(s), f,
+                          IF Truthy(r.v) THEN done ELSE Append(done, Head(s)), r.h)) :
+                         r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
+EnumReject(self, en, f, h) == WithSeq(en, LAMBDA s : RejectSeq(self, s, f, <<>>, h))

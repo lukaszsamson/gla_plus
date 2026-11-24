@@ -5,6 +5,8 @@
 # phoenix_test/verification (tracker_replication_test.exs).
 defmodule Fix.Tracker do
   alias Phoenix.Tracker.{State, Clock, DeltaGeneration}
+  # compiled without phoenix_pubsub on the code path
+  @compile {:no_warn_undefined, [State, Clock, DeltaGeneration]}
 
   # the shard's default delta generation sizes
   @sizes [100, 1000, 10_000]
@@ -159,33 +161,77 @@ defmodule Fix.TrackerScript do
   end
 end
 
-# Small steps, for measuring evaluation cost.
-defmodule Fix.TrackerProbe do
+# One replica as a process: a GenServer around Fix.Tracker, i.e. around the
+# unmodified Phoenix.Tracker.State. Commands from the driver are calls, so
+# the scripted part of a scenario is deterministic; transfer requests and
+# acks are casts between replicas, as in the shard, and race.
+defmodule Fix.Replica do
+  use GenServer
   alias Fix.Tracker, as: T
-  def p1, do: T.context(T.new(:a, :gla_trk_a, [:b]))
-  def q1, do: T.view(T.new(:a, :gla_trk_a, [:b]))
 
-  def q2 do
-    T.join(T.new(:a, :gla_trk_a, [:b]), self(), "k", %{n: 1})
-    :done
+  def init({name, table, peers}), do: {:ok, T.new(name, table, peers)}
+
+  def handle_call({:join, key, meta}, {pid, _tag}, r),
+    do: {:reply, :ok, T.join(r, pid, key, meta)}
+
+  def handle_call({:leave, key}, {pid, _tag}, r), do: {:reply, :ok, T.leave(r, pid, key)}
+
+  # The driver carries the heartbeat to whoever hears it.
+  def handle_call(:heartbeat, _from, r) do
+    {r, hb} = T.heartbeat(r)
+    {:reply, hb, r}
   end
 
-  def q3 do
-    r = T.new(:a, :gla_trk_a, [:b])
-    :ets.insert(r.st.values, {{"t", self(), "k"}, %{n: 1}, {{:a, 1}, 1}})
-    :ets.tab2list(r.st.values) |> length()
+  def handle_call({:deliver, hb}, _from, r), do: {:reply, :ok, T.receive_hb(r, hb)}
+
+  # End of a sampling window: ask the replicas that must be asked.
+  def handle_call({:sample, owner, peer}, _from, r) do
+    {r, names} = T.asks(r)
+    request = {:transfer_req, self(), r.name, T.context(r)}
+    if Enum.member?(names, :owner), do: GenServer.cast(owner, request)
+    if Enum.member?(names, :peer), do: GenServer.cast(peer, request)
+    {:reply, names, r}
   end
 
-  def q4 do
-    r = T.new(:a, :gla_trk_a, [:b])
-    Phoenix.Tracker.State.clocks(r.st) |> elem(0)
+  def handle_call(:view, _from, r), do: {:reply, T.view(r), r}
+  def handle_call(:ping, _from, r), do: {:reply, :pong, r}
+
+  def handle_cast({:transfer_req, from, requester, context}, r) do
+    GenServer.cast(from, {:transfer_ack, T.answer(r, requester, context)})
+    {:noreply, r}
   end
 
-  def p2, do: T.view(T.join(T.new(:a, :gla_trk_a, [:b]), self(), "k", %{n: 1}))
+  def handle_cast({:transfer_ack, payload}, r), do: {:noreply, T.receive_ack(r, payload)}
+end
 
-  def p3 do
-    a = T.join(T.new(:a, :gla_trk_a, [:b]), self(), "k", %{n: 1})
-    {a, _hb} = T.heartbeat(a)
-    T.view(a)
+defmodule Fix.TrackerDriver do
+  # The finding's sequence with three replica processes. Nothing here says
+  # in which order the observer handles the two acks.
+  def t1(owner, peer, obs) do
+    # 1. the owner tracks "k". The peer hears it, the observer does not.
+    :ok = GenServer.call(owner, {:join, "k", %{n: 1}}, :infinity)
+    hb = GenServer.call(owner, :heartbeat, :infinity)
+    :ok = GenServer.call(peer, {:deliver, hb}, :infinity)
+
+    # 2. the owner replaces the tag of "k". Nobody hears that heartbeat.
+    :ok = GenServer.call(owner, {:leave, "k"}, :infinity)
+    _lost = GenServer.call(owner, :heartbeat, :infinity)
+
+    # 3. the peer tracks a presence of its own (the owner misses it), the
+    #    owner gives "k" its final tag, and the observer hears both.
+    :ok = GenServer.call(peer, {:join, "peer-own", %{}}, :infinity)
+    :ok = GenServer.call(owner, {:join, "k", %{n: 3}}, :infinity)
+    hb_peer = GenServer.call(peer, :heartbeat, :infinity)
+    hb_owner = GenServer.call(owner, :heartbeat, :infinity)
+    :ok = GenServer.call(obs, {:deliver, hb_owner}, :infinity)
+    :ok = GenServer.call(obs, {:deliver, hb_peer}, :infinity)
+
+    # Healthy network from here. The observer asks; owner and peer answer.
+    asked = GenServer.call(obs, {:sample, owner, peer}, :infinity)
+    # Both have answered once they reply to a ping sent after the request.
+    :pong = GenServer.call(owner, :ping, :infinity)
+    :pong = GenServer.call(peer, :ping, :infinity)
+
+    {asked, GenServer.call(obs, :view, :infinity), GenServer.call(owner, :view, :infinity)}
   end
 end

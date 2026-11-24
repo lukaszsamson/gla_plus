@@ -69,6 +69,7 @@ defmodule GlaPlus.Compiler do
     {Enum, :reduce_while, 3} => {"EnumReduceWhile", true, 3},
     {Enum, :map, 2} => {"EnumMap", true, 2},
     {Enum, :filter, 2} => {"EnumFilter", true, 2},
+    {Enum, :reject, 2} => {"EnumReject", true, 2},
     {Enum, :find, 2} => {"EnumFind", true, 2},
     {Enum, :all?, 2} => {"EnumAll", true, 2},
     {Enum, :any?, 2} => {"EnumAny", true, 2},
@@ -181,7 +182,9 @@ defmodule GlaPlus.Compiler do
   Runs `fun` with a fresh compilation state. `modules` are the modules whose
   functions may be inlined. Returns `{fun_result, %Compiler{}}`.
   """
-  def session(modules, fun) do
+  def session(modules, fun, beam_dirs \\ []) do
+    Process.put(:gla_beam_dirs, beam_dirs)
+
     Process.put(:gla_state, %{
       n: 0,
       defs: [],
@@ -403,7 +406,7 @@ defmodule GlaPlus.Compiler do
 
         _ ->
           defs =
-            case Loader.core(mod) do
+            case Loader.core(mod, Process.get(:gla_beam_dirs, [])) do
               {:ok, core} ->
                 Map.new(:cerl.module_defs(core), fn {name, def} ->
                   {{:cerl.fname_id(name), :cerl.fname_arity(name)}, def}

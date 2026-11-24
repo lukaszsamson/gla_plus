@@ -50,31 +50,40 @@ defmodule GlaPlus.Loader do
     end
   end
 
-  @doc "The BEAM binary of a module compiled by `compile_file/1` or found on disk."
-  def beam(module) do
-    case :persistent_term.get({__MODULE__, :beam, module}, nil) do
-      nil ->
+  @doc """
+  The BEAM binary of a module: from one of `dirs` if it is there (so a
+  patched build can be checked next to the original without loading it),
+  else as compiled by `compile_file/1`, else from the code path.
+  """
+  def beam(module, dirs \\ []) do
+    file = Enum.find(Enum.map(dirs, &Path.join(&1, "#{module}.beam")), &File.exists?/1)
+
+    cond do
+      file ->
+        {:ok, File.read!(file)}
+
+      bin = :persistent_term.get({__MODULE__, :beam, module}, nil) ->
+        {:ok, bin}
+
+      true ->
         case :code.get_object_code(module) do
           {^module, bin, _file} -> {:ok, bin}
           :error -> :error
         end
-
-      bin ->
-        {:ok, bin}
     end
   end
 
-  @doc "SHA-256 of the BEAM binary that `core/1` reads, or \"unknown\"."
-  def beam_digest(module) do
-    case beam(module) do
+  @doc "SHA-256 of the BEAM binary that `core/2` reads, or \"unknown\"."
+  def beam_digest(module, dirs \\ []) do
+    case beam(module, dirs) do
       {:ok, bin} -> :crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)
       :error -> "unknown"
     end
   end
 
   @doc "Core Erlang (`:cerl` records) of a module, or `:error`."
-  def core(module) do
-    with {:ok, bin} <- beam(module),
+  def core(module, dirs \\ []) do
+    with {:ok, bin} <- beam(module, dirs),
          {:ok, {^module, [debug_info: {:debug_info_v1, backend, data}]}} <-
            :beam_lib.chunks(bin, [:debug_info]),
          {:ok, core} <- backend.debug_info(:core_v1, module, data, []) do

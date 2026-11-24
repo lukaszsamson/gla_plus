@@ -30,6 +30,32 @@ defmodule GlaPlus.Upstream do
 
   def revision(project), do: @pins |> Map.fetch!(project) |> elem(1)
 
+  @doc """
+  The `ebin` of a patched copy of the project: `edit` receives the path of
+  the copy and changes its sources. The copy is never put on the code path,
+  so the original stays the version loaded in this VM.
+  """
+  def patched_ebin(project, name, edit) do
+    {_url, rev} = Map.fetch!(@pins, project)
+    _ = ebin(project)
+    source = Path.join([GlaPlus.TLC.work_dir(), "upstream", "#{project}-#{rev}"])
+    dir = source <> "-" <> name
+    ebin = Path.join([dir, "_build", "dev", "lib", to_string(project), "ebin"])
+
+    unless File.dir?(ebin) do
+      File.rm_rf!(dir)
+      File.mkdir_p!(dir)
+
+      for entry <- ["lib", "mix.exs"],
+          do: File.cp_r!(Path.join(source, entry), Path.join(dir, entry))
+
+      edit.(dir)
+      run!("mix", ["compile", "--no-deps-check"], dir, [{"MIX_ENV", "dev"}])
+    end
+
+    ebin
+  end
+
   defp run!(cmd, args, dir, env \\ []) do
     {out, code} = System.cmd(cmd, args, cd: dir, stderr_to_stdout: true, env: env)
     if code != 0, do: raise("#{cmd} #{Enum.join(args, " ")} failed in #{dir}:\n#{out}")

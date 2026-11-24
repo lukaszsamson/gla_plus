@@ -26,7 +26,9 @@ bounds, and which property from a small hand-written TLA+ file to check.
 1. Core Erlang is read from the modules' debug info (`GlaPlus.Loader`).
 2. `GlaPlus.Compiler` turns callbacks and client functions into TLA+
    definitions. Pure code becomes one expression; every effect
-   (`GenServer.call`, `cast`, `reply`, `send`) ends an action.
+   (`GenServer.call`, `cast`, `reply`, `send`) ends an action. Functions
+   the model should not run (network, clock) are replaced by stubs written
+   in Elixir (`stubs:` in the scenario).
 3. `priv/tla/GlaKernel.tla` is the hand-written runtime: mailboxes, the
    GenServer loop, call/reply with selective receive, exits.
 4. TLC explores every interleaving. The result is a counterexample, a pass,
@@ -34,7 +36,7 @@ bounds, and which property from a small hand-written TLA+ file to check.
    (a bound was exceeded, or a pass would have been vacuous).
 
 Design: `HLD_DRAFT_MERGED.txt`. Results per step: `docs/STEP0.md` …
-`docs/STEP8.md`; coverage survey of real projects: `docs/SURVEY.md`.
+`docs/STEP10.md`; coverage survey of real projects: `docs/SURVEY.md`.
 
 ## Requirements
 
@@ -42,8 +44,8 @@ Elixir 1.21-dev / OTP 28, a JDK 11 or newer (found under Homebrew's
 `openjdk@21`, or set `GLA_JAVA`), and `curl` to fetch `tla2tools.jar` on first
 use into `_gla/tools`.
 
-    mix test                  # includes TLC runs; about 150 s
-    mix test --include slow   # plus the large explorations; about 15 min
+    mix test                  # includes TLC runs; about 6 min
+    mix test --include slow   # plus the large explorations; about 40 min
 
 ## Scenarios
 
@@ -56,8 +58,8 @@ use into `_gla/tools`.
 | `relay_race.exs` | counterexample: a call overtakes a relayed cast |
 | `busy_cast.exs` | pass |
 | `tracker_t1.exs` | counterexample in unmodified `Phoenix.Tracker.State` (phoenix_pubsub 8ebb24e): a live presence is lost depending on the order of two transfer acks. Needs the pinned checkout, which the tests fetch into `_gla/upstream` |
-
-| `tracker_lossy.exs` | counterexample: the same code with the heartbeat losses chosen by the checker (256 patterns, 44,050 states). Passes with the issue draft's first fix applied |
+| `tracker_lossy.exs` | counterexample: the same code with the heartbeat losses chosen by the checker (256 patterns). Passes with two changes to `State.merge/3`, see `docs/STEP9.md` |
+| `shard_t1.exs` | counterexample on three unmodified `Phoenix.Tracker.Shard` processes, with a model of Phoenix.PubSub written in Elixir. `docs/STEP10.md` |
 
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.

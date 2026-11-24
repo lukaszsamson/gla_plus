@@ -17,6 +17,13 @@ defmodule GlaPlus.Scenario do
   `ebin` lists directories of already compiled code to load `modules` from
   (for checking a dependency without copying its source).
 
+  `stubs` replaces functions the model cannot or should not run (the
+  network, the clock, random numbers) by functions written in Elixir for
+  the model: `%{{System, :system_time, 1} => {MyStubs, :system_time}}`. The
+  stub has the same arity, is compiled like any other code of the scenario,
+  and may use `GlaPlus.Model.choose/1`. Private functions can be replaced
+  too. Every replacement is listed among the result's assumptions.
+
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
@@ -29,6 +36,8 @@ defmodule GlaPlus.Scenario do
             files: [],
             modules: [],
             ebin: [],
+            # %{{Mod, :fun, arity} => {StubMod, :fun}}
+            stubs: %{},
             servers: [],
             clients: [],
             registered: [],

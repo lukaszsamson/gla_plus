@@ -37,7 +37,12 @@ defmodule GlaPlus.Check do
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 
-    scenario = %{scenario | modules: Enum.uniq(scenario.modules ++ compiled_mods)}
+    stub_mods = for {_original, {mod, _fun}} <- scenario.stubs, do: mod
+
+    scenario = %{
+      scenario
+      | modules: Enum.uniq(scenario.modules ++ compiled_mods ++ stub_mods)
+    }
 
     {code, compiled} = Emit.code(scenario)
 

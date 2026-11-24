@@ -38,7 +38,8 @@ defmodule GlaPlus.Emit do
 
           {server_parts, client_parts}
         end,
-        scenario.ebin
+        scenario.ebin,
+        scenario.stubs
       )
 
     {server_parts, client_parts} = parts

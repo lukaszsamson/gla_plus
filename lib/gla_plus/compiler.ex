@@ -46,6 +46,10 @@ defmodule GlaPlus.Compiler do
     {:is_list, 1} => "BifIsList",
     {:is_map, 1} => "BifIsMap",
     {:is_pid, 1} => "BifIsPid",
+    {:is_binary, 1} => "BifIsBinary",
+    {:is_bitstring, 1} => "BifIsBinary",
+    {:is_number, 1} => "BifIsInteger",
+    {:is_reference, 1} => "BifIsReference",
     {:element, 2} => "BifElement",
     {:tuple_size, 1} => "BifTupleSize",
     {:hd, 1} => "BifHd",
@@ -85,6 +89,9 @@ defmodule GlaPlus.Compiler do
     {:lists, :reverse, 1} => {"ListsReverse", false, 1},
     {:lists, :reverse, 2} => {"ListsReverse2", false, 2},
     {:lists, :member, 2} => {"ListsMember", false, 2},
+    {:lists, :keyfind, 3} => {"ListsKeyfind", false, 3},
+    {:lists, :keymember, 3} => {"ListsKeymember", false, 3},
+    {:lists, :keydelete, 3} => {"ListsKeydelete", false, 3},
     {:lists, :sort, 1} => {"ListsSort", false, 1},
     {:lists, :foldl, 3} => {"ListsFoldl", true, 3},
     {:lists, :map, 2} => {"ListsMap", true, 2},
@@ -183,8 +190,9 @@ defmodule GlaPlus.Compiler do
   Runs `fun` with a fresh compilation state. `modules` are the modules whose
   functions may be inlined. Returns `{fun_result, %Compiler{}}`.
   """
-  def session(modules, fun, beam_dirs \\ []) do
+  def session(modules, fun, beam_dirs \\ [], stubs \\ %{}) do
     Process.put(:gla_beam_dirs, beam_dirs)
+    Process.put(:gla_stubs, stubs)
 
     Process.put(:gla_state, %{
       n: 0,
@@ -233,6 +241,7 @@ defmodule GlaPlus.Compiler do
             :gla_recops,
             :gla_callees,
             :gla_heap,
+            :gla_stubs,
             :gla_pattern_fv
           ],
           do: Process.delete(key)
@@ -579,7 +588,9 @@ defmodule GlaPlus.Compiler do
 
         comp_values(:cerl.let_arg(node), env, ctx, fn vs ->
           if length(vs) == length(vars) do
-            bind_all(vars, vs, env, fn env2 -> comp(:cerl.let_body(node), env2, ctx, k) end)
+            bind_all(vars, vs, env, fn env2 ->
+              comp(:cerl.let_body(node), remember_fun(env2, vars, :cerl.let_arg(node)), ctx, k)
+            end)
           else
             unsup("let with mismatched values", ctx)
           end
@@ -604,7 +615,10 @@ defmodule GlaPlus.Compiler do
 
         with :var <- :cerl.type(op), {f, a} <- :cerl.var_name(op) do
           comp_list(:cerl.apply_args(node), env, ctx, fn vs ->
-            inline(ctx.mod, f, a, vs, ctx, k)
+            case stub(ctx.mod, f, a) do
+              nil -> inline(ctx.mod, f, a, vs, ctx, k)
+              target -> stubbed(target, {ctx.mod, f, a}, vs, ctx, k)
+            end
           end)
         else
           _ ->
@@ -771,7 +785,7 @@ defmodule GlaPlus.Compiler do
 
       {conds, binds, env2, guard_c}
     catch
-      {:gla_unsupported, what} when ctx.mode == :code -> {:unsupported, what}
+      {:gla_unsupported, what} when ctx.mode != :guard -> {:unsupported, what}
     else
       {conds, binds, env2, guard_c} ->
         {body, bfv} = comp(:cerl.clause_body(clause), env2, ctx, k)
@@ -789,10 +803,7 @@ defmodule GlaPlus.Compiler do
         tests = conds ++ if(guard_c, do: ["(#{lets}#{elem(guard_c, 0)})"], else: [])
         gfv = if guard_c, do: elem(guard_c, 1), else: no_fv()
 
-        pinned =
-          for c <- Process.delete(:gla_pattern_fv) || [],
-              c =~ ~r/^\w+/,
-              do: hd(Regex.run(~r/^\w+/, c))
+        pinned = Process.delete(:gla_pattern_fv) || []
 
         own =
           bfv
@@ -863,8 +874,13 @@ defmodule GlaPlus.Compiler do
 
               # a key bound earlier (the pin operator)
               :cerl.type(key) == :var and is_map_key(e, :cerl.var_name(key)) ->
-                {kc, _} = e[:cerl.var_name(key)]
-                Process.put(:gla_pattern_fv, [kc | Process.get(:gla_pattern_fv, [])])
+                {kc, kfv} = e[:cerl.var_name(key)]
+                # the names the key's value is made of (none for a literal)
+                Process.put(
+                  :gla_pattern_fv,
+                  MapSet.to_list(kfv) ++ Process.get(:gla_pattern_fv, [])
+                )
+
                 kc
 
               true ->
@@ -893,19 +909,303 @@ defmodule GlaPlus.Compiler do
       fun = :cerl.concrete(f)
       here = Process.get(:gla_loc)
 
-      comp_list(args, env, ctx, fn vs ->
-        Process.put(:gla_loc, here)
-        dispatch(mod, fun, vs, ctx, k)
-      end)
+      case loop_shape(mod, fun, args, env, ctx) do
+        nil ->
+          comp_list(args, env, ctx, fn vs ->
+            Process.put(:gla_loc, here)
+            dispatch(mod, fun, vs, ctx, k)
+          end)
+
+        {kind, parts} ->
+          comp_loop(kind, parts, env, ctx, k)
+      end
     else
-      unsup("call with a computed module or function name", ctx)
+      if :cerl.is_literal(f),
+        do: comp_callback(m, :cerl.concrete(f), args, env, ctx, k),
+        else: unsup("call with a computed function name", ctx)
     end
+  end
+
+  # `mod.fun(args)` with the module held in a variable: how a behaviour
+  # calls its callback module. The module is one of the scenario's modules
+  # that define fun/arity, so the call becomes a choice among them on the
+  # value of the variable.
+  defp comp_callback(m, fun, args, env, ctx, k) do
+    arity = length(args)
+    here = Process.get(:gla_loc)
+
+    candidates =
+      Process.get(:gla_mods)
+      |> Enum.filter(
+        &(match?({:ok, _}, fun_def(&1, fun, arity)) and {&1, fun, arity} not in ctx.stack)
+      )
+      |> Enum.sort()
+
+    if candidates == [] do
+      unsup(
+        "call to #{fun}/#{arity} of a module held in a variable (no module of the scenario defines it)",
+        ctx
+      )
+    else
+      comp_list([m | args], env, ctx, fn vs ->
+        with_names(vs, [], fn [{mc, mfv} | vs] ->
+          k = reify(k)
+
+          {other, other_fv} =
+            unsup("call to #{fun}/#{arity} of a module that is not part of the scenario", ctx)
+
+          Enum.reduce(Enum.reverse(candidates), {other, MapSet.union(other_fv, mfv)}, fn mod,
+                                                                                         {else_code,
+                                                                                          fv} ->
+            Process.put(:gla_loc, here)
+            {code, cfv} = inline(mod, fun, arity, vs, ctx, k)
+
+            {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",
+             MapSet.union(fv, cfv)}
+          end)
+        end)
+      end)
+    end
+  end
+
+  # ---------------------------------------------------------------------
+  # Loops whose body has effects
+  #
+  # A closure is normally an operator without effects. But a loop such as
+  #
+  #     Enum.each(peers, fn p -> send(p, msg) end)
+  #
+  # sends once per element, and every send must be its own step. When the
+  # closure is written at the call and its body (or something it calls) has
+  # an effect, the loop is compiled in place instead: a segment that holds
+  # the remaining elements and the accumulator in its environment, runs the
+  # body for the first element as ordinary process code, and re-enters
+  # itself from the body's continuation.
+
+  @loops %{
+    {Enum, :each, 2} => {:each, [:list, :fun]},
+    {Enum, :reduce, 3} => {:reduce, [:list, :acc, :fun]},
+    {Enum, :map, 2} => {:map, [:list, :fun]},
+    {:lists, :foreach, 2} => {:each, [:fun, :list]},
+    {:lists, :foldl, 3} => {:reduce, [:fun, :acc, :list]},
+    {:lists, :map, 2} => {:map, [:fun, :list]}
+  }
+
+  @effects [
+    {GenServer, :call, 2},
+    {GenServer, :call, 3},
+    {GenServer, :cast, 2},
+    {GenServer, :reply, 2},
+    {:gen_server, :call, 2},
+    {:gen_server, :call, 3},
+    {:gen_server, :cast, 2},
+    {:gen_server, :reply, 2},
+    {:erlang, :send, 2},
+    {:erlang, :!, 2},
+    {GlaPlus.Model, :choose, 1}
+  ]
+
+  # `let f = fun ... in` (how Elixir passes a closure to a call): keep the
+  # closure's code with the variable, so a loop can compile it in place.
+  defp remember_fun(env, [var], arg) do
+    if :cerl.type(arg) == :fun,
+      do: Map.put(env, {:gla_fun, :cerl.var_name(var)}, arg),
+      else: env
+  end
+
+  defp remember_fun(env, _vars, _arg), do: env
+
+  defp known_fun(node, env) do
+    case :cerl.type(node) do
+      :fun -> node
+      :var -> Map.get(env, {:gla_fun, :cerl.var_name(node)})
+      _ -> nil
+    end
+  end
+
+  defp loop_shape(mod, fun, args, env, %{mode: :code} = ctx) do
+    with {kind, roles} <- @loops[{mod, fun, length(args)}],
+         parts = Map.new(Enum.zip(roles, args)),
+         node when node != nil <- known_fun(parts.fun, env),
+         parts = %{parts | fun: node},
+         true <- length(:cerl.fun_vars(parts.fun)) == if(kind == :reduce, do: 2, else: 1),
+         true <- effectful?(:cerl.fun_body(parts.fun), ctx.mod, MapSet.new()) do
+      {kind, parts}
+    else
+      _ -> nil
+    end
+  end
+
+  defp loop_shape(_mod, _fun, _args, _env, _ctx), do: nil
+
+  # Does this code, or a function of the scenario it calls, have an effect?
+  defp effectful?(body, mod, seen) do
+    :cerl_trees.fold(
+      fn node, acc ->
+        acc or
+          case :cerl.type(node) do
+            :call ->
+              m = :cerl.call_module(node)
+              f = :cerl.call_name(node)
+
+              :cerl.is_literal(m) and :cerl.is_literal(f) and
+                effect_target?(
+                  {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))},
+                  seen
+                )
+
+            :apply ->
+              op = :cerl.apply_op(node)
+
+              with :var <- :cerl.type(op), {f, a} <- :cerl.var_name(op) do
+                effect_target?({mod, f, a}, seen)
+              else
+                _ -> false
+              end
+
+            _ ->
+              false
+          end
+      end,
+      false,
+      body
+    )
+  end
+
+  defp effect_target?({m, f, a}, seen) do
+    {mod, fun, _} =
+      mfa =
+      case stub(m, f, a) do
+        nil -> {m, f, a}
+        {smod, sfun} -> {smod, sfun, a}
+      end
+
+    cond do
+      mfa in @effects ->
+        true
+
+      MapSet.member?(seen, mfa) or not MapSet.member?(Process.get(:gla_mods), mod) ->
+        false
+
+      true ->
+        case fun_def(mod, fun, a) do
+          {:ok, def} -> effectful?(:cerl.fun_body(def), mod, MapSet.put(seen, mfa))
+          :error -> false
+        end
+    end
+  end
+
+  defp comp_loop(kind, parts, env, ctx, {_, kf}) do
+    node = parts.fun
+    here = Process.get(:gla_loc)
+
+    comp_list([parts.list | List.wrap(parts[:acc])], env, ctx, fn [list | given] ->
+      Process.put(:gla_loc, here)
+
+      acc0 =
+        case {kind, given} do
+          {:reduce, [acc]} -> acc
+          {:each, []} -> {"TAtom(\"ok\")", no_fv()}
+          {:map, []} -> {"Nil", no_fv()}
+        end
+
+      assume(
+        "maps and MapSets are enumerated in key order (what the BEAM does for up to 32 non-atom keys; not a language guarantee)"
+      )
+
+      bif(
+        "EnumToList",
+        [list],
+        ctx,
+        {:small,
+         fn items0 ->
+           name = fresh("S")
+           items = fresh("x")
+           acc = fresh("x")
+           heap_now = heap()
+
+           # what follows the loop, run when no element is left
+           final =
+             if kind == :each, do: {"TAtom(\"ok\")", no_fv()}, else: {acc, MapSet.new([acc])}
+
+           {done, done_fv} = with_heap("h", fn -> kf.(final) end)
+
+           captured =
+             node
+             |> :cerl_trees.free_variables()
+             |> Enum.filter(&is_map_key(env, &1))
+             |> Enum.map(&Map.fetch!(env, &1))
+
+           # the loop's environment besides the elements and the accumulator
+           rest =
+             done_fv
+             |> MapSet.union(fvs(captured))
+             |> MapSet.delete(items)
+             |> MapSet.delete(acc)
+             |> Enum.sort()
+
+           enter = fn items_code, acc_code, heap_code ->
+             fields =
+               ["#{items} |-> #{items_code}", "#{acc} |-> #{acc_code}"] ++
+                 Enum.map(rest, &"#{&1} |-> #{&1}")
+
+             "#{name}(self, [#{Enum.join(fields, ", ")}], TAtom(\"ok\"), #{heap_code})"
+           end
+
+           # the body's result decides the next accumulator
+           next =
+             big(fn {v, vfv} ->
+               acc_code =
+                 case kind do
+                   :reduce -> v
+                   :each -> acc
+                   :map -> "TList(Append(#{acc}.l, #{v}))"
+                 end
+
+               {enter.("Tl(#{items})", acc_code, heap()),
+                MapSet.union(vfv, MapSet.new([items, acc | rest]))}
+             end)
+
+           element = {"Hd(#{items})", MapSet.new([items])}
+
+           args =
+             if kind == :reduce,
+               do: [element, {acc, MapSet.new([acc])}],
+               else: [element]
+
+           {step, _fv} =
+             with_heap("h", fn ->
+               bind_all(:cerl.fun_vars(node), args, env, fn env2 ->
+                 comp(:cerl.fun_body(node), env2, ctx, next)
+               end)
+             end)
+
+           Process.put(:gla_loc, here)
+
+           add_segment(
+             name,
+             [items, acc | rest],
+             "r",
+             "IF #{items} = Nil\nTHEN #{done}\nELSE #{step}",
+             "loop with effects at #{here}"
+           )
+
+           {ic, _} = items0
+           {ac, _} = acc0
+           {enter.(ic, ac, heap_now), MapSet.union(fvs([items0, acc0]), MapSet.new(rest))}
+         end}
+      )
+    end)
   end
 
   defp dispatch(mod, fun, vs, ctx, {_, kf} = k) do
     arity = length(vs)
 
     cond do
+      # The scenario replaces this function by one written for the model.
+      stub(mod, fun, arity) != nil ->
+        stubbed(stub(mod, fun, arity), {mod, fun, arity}, vs, ctx, k)
+
       mod == :erlang and is_map_key(@bifs, {fun, arity}) ->
         bif(@bifs[{fun, arity}], vs, ctx, k)
 
@@ -1252,6 +1552,16 @@ defmodule GlaPlus.Compiler do
 
     {"#{op}(#{codes(vs)}, #{str(name)}, #{env_code}, #{heap_now}, #{here})",
      MapSet.union(MapSet.new(env_vars), fvs(vs))}
+  end
+
+  defp stub(mod, fun, arity), do: Map.get(Process.get(:gla_stubs, %{}), {mod, fun, arity})
+
+  defp stubbed({smod, sfun}, {mod, fun, arity}, vs, ctx, k) do
+    assume(
+      "#{inspect(mod)}.#{fun}/#{arity} is replaced by the scenario's stub #{inspect(smod)}.#{sfun}/#{arity}"
+    )
+
+    inline(smod, sfun, arity, vs, ctx, k)
   end
 
   defp inline(mod, fun, arity, vs, ctx, k) do

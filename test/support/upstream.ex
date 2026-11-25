@@ -86,7 +86,7 @@ defmodule GlaPlus.Upstream do
       {"      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) do\n        {pids, adds}",
        "      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) or\n" <>
          "           superseded?(local, topic, pid, key, tag) do\n        {pids, adds}"},
-      {"\n  defp replica_users(",
+      {"\n  @spec replica_users(t, name) :: [value]\n",
        """
 
          defp superseded?(%State{values: values}, topic, pid, key, {replica, clock}) do
@@ -96,7 +96,7 @@ defmodule GlaPlus.Upstream do
            end
          end
 
-         defp replica_users(\
+         @spec replica_users(t, name) :: [value]
        """}
     ])
   end
@@ -110,7 +110,7 @@ defmodule GlaPlus.Upstream do
     patch_state("filter-insert-only", [
       {"    true = :ets.insert(local.values, joins)\n",
        "    true = :ets.insert(local.values, newer_only(local.values, joins))\n"},
-      {"\n  defp replica_users(",
+      {"\n  @spec replica_users(t, name) :: [value]\n",
        """
 
          defp newer_only(values, joins) do
@@ -122,7 +122,7 @@ defmodule GlaPlus.Upstream do
            end)
          end
 
-         defp replica_users(\
+         @spec replica_users(t, name) :: [value]
        """}
     ])
   end
@@ -212,7 +212,7 @@ defmodule GlaPlus.Upstream do
              Enum.map(overwritten, fn {{topic, pid, key}, _, _} -> {pid, topic, key} end) ++
                removed_pids
        """},
-      {"\n  defp replica_users(",
+      {"\n  @spec replica_users(t, name) :: [value]\n",
        """
 
          defp superseded?(%State{values: values}, topic, pid, key, {replica, clock}) do
@@ -222,7 +222,7 @@ defmodule GlaPlus.Upstream do
            end
          end
 
-         defp replica_users(\
+         @spec replica_users(t, name) :: [value]
        """}
     ])
   end

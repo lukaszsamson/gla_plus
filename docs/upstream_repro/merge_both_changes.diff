@@ -1,0 +1,51 @@
+--- a/lib/phoenix/tracker/state.ex
++++ b/lib/phoenix/tracker/state.ex
+@@ -338,7 +338,24 @@
+   defp merge(%State{} = local, remote, remote_map) do
+     {added_pids, joins} = accumulate_joins(local, remote_map)
+     {clouds, delta, leaves, removed_pids} = observe_removes(local, remote, remote_map)
++
++    overwritten =
++      Enum.reduce(joins, [], fn {value_key, _meta, tag}, acc ->
++        case :ets.lookup(local.values, value_key) do
++          [{_key, _meta, old} = el] when old != tag ->
++            if Enum.member?(leaves, el), do: acc, else: [el | acc]
+ 
++          _other ->
++            acc
++        end
++      end)
++
++    leaves = overwritten ++ leaves
++
++    removed_pids =
++      Enum.map(overwritten, fn {{topic, pid, key}, _, _} -> {pid, topic, key} end) ++
++        removed_pids
++
+     # We diff ETS deletes and inserts, this way if there is an update
+     # operation (leave + join) we handle it atomically via insert into
+     # the :ordered_set table
+@@ -378,7 +395,8 @@
+ 
+     Enum.reduce(remote_map, {[], []}, fn {{replica, _} = tag, {pid, topic, key, meta}},
+                                          {pids, adds} ->
+-      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) do
++      if not match?(%{^replica => _}, context) or in?(context, clouds, tag) or
++           superseded?(local, topic, pid, key, tag) do
+         {pids, adds}
+       else
+         {[{pid, topic, key} | pids], [{{topic, pid, key}, meta, tag} | adds]}
+@@ -668,6 +686,13 @@
+     for {replica, :down} <- replicas, do: replica
+   end
+ 
++  defp superseded?(%State{values: values}, topic, pid, key, {replica, clock}) do
++    case :ets.lookup(values, {topic, pid, key}) do
++      [{_key, _meta, {^replica, existing}}] -> existing > clock
++      _other -> false
++    end
++  end
++
+   @spec replica_users(t, name) :: [value]
+   defp replica_users(%State{values: values}, replica) do
+     :ets.match_object(values, {:_, :_, {replica, :_}})

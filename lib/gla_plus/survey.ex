@@ -125,7 +125,8 @@ defmodule GlaPlus.Survey do
     end
   end
 
-  defp detail(node) do
+  @doc false
+  def detail(node) do
     case :cerl.type(node) do
       :call ->
         m = :cerl.call_module(node)
@@ -147,7 +148,8 @@ defmodule GlaPlus.Survey do
     end
   end
 
-  defp line(node) do
+  @doc false
+  def line(node) do
     Enum.find_value(:cerl.get_ann(node), "?", fn
       {l, _} when is_integer(l) -> l
       l when is_integer(l) -> l
@@ -234,7 +236,8 @@ defmodule GlaPlus.Survey do
     )
   end
 
-  defp classify(node, mod, scope) do
+  @doc false
+  def classify(node, mod, scope) do
     case :cerl.type(node) do
       # closures and calls to them are compiled (effects inside them are not:
       # those show up as the calls they make)
@@ -295,10 +298,17 @@ defmodule GlaPlus.Survey do
         m = :cerl.call_module(node)
         f = :cerl.call_name(node)
 
-        if :cerl.is_literal(m) and :cerl.is_literal(f) do
-          call(:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node)), scope)
-        else
-          {:issue, {:language, "dynamic calls (computed module, apply, function_exported?)"}}
+        cond do
+          :cerl.is_literal(m) and :cerl.is_literal(f) ->
+            call(:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node)), scope)
+
+          # a call through a module held in a variable is compiled as a
+          # choice among the scenario's modules that define the function
+          :cerl.is_literal(f) ->
+            :ok
+
+          true ->
+            {:issue, {:language, "dynamic calls (computed module, apply, function_exported?)"}}
         end
 
       :literal ->
@@ -378,6 +388,7 @@ defmodule GlaPlus.Survey do
               GenServer,
               :gen_server,
               :gen_statem,
+              :gen_event,
               :gen,
               Supervisor,
               DynamicSupervisor,

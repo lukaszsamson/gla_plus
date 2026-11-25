@@ -1225,6 +1225,12 @@ defmodule GlaPlus.Compiler do
                {GlaPlus.Model, :choose, 1}
              ]
 
+  @doc "Whether a call ends the current step (a send, a call, a runtime operation)."
+  def effect_call?(mfa), do: mfa in @effects
+
+  @doc "Whether a call is a loop whose closure may contain effects."
+  def loop_call?(mfa), do: is_map_key(@loops, mfa)
+
   # `let f = fun ... in` (how Elixir passes a closure to a call): keep the
   # closure's code with the variable, so a loop can compile it in place.
   defp remember_fun(env, [var], arg) do

@@ -115,6 +115,26 @@ whole modules, led by binary construction (mostly LiveView code), binary
 matching, effects in recursive functions and `Enum`. Following calls
 through the application, 24 groups are needed.
 
+## Rerun after steps 13 and 14
+
+With `try`, strings as values, library code translated from its own
+source, local loops, more BIFs and more ETS operations in the compiler
+(same applications, module depth, environment stubbed):
+
+| | All 144 applications | Infrastructure |
+|---|---|---|
+| Entry points that translate | 507 → 643 (44% → 56%) | 244 → 304 (42% → 52%) |
+| Whole modules | 63 → 100 (17% → 27%) | 24 → 36 (16% → 23%) |
+
+What now blocks most infrastructure entry points: effects in a recursive
+function (120, 21%), binary BIFs that need bytes (61), effects in a
+closure outside a loop (60), binary pattern matching (57), dynamic calls
+(54), `String` functions (38), the process dictionary (34), `try` around
+code with effects (31). The first, third and eighth are one piece of work
+(the frame stack, roadmap M4).
+
+The tables above this section are the run before these steps.
+
 ## What the percentages do not show
 
 Three needs do not appear as blocked entry points, because the code

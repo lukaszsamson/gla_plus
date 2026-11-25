@@ -100,7 +100,7 @@ defmodule GlaPlus.Upstream do
   protection the lookup after it already has.
   """
   def db_connection_checkout_protected_ebin do
-    patched_ebin(:db_connection, "checkout-protected", fn dir ->
+    patched_ebin(:db_connection, "checkout-protected-2", fn dir ->
       path = Path.join(dir, "lib/db_connection/holder.ex")
       source = File.read!(path)
 
@@ -120,7 +120,11 @@ defmodule GlaPlus.Upstream do
                 ArgumentError ->
                   # The pool may have taken the holder back and deleted it already.
                   cancel_deadline(deadline)
-                  {:error, checkout_deadline_error()}
+
+                  {:error,
+                   DBConnection.ConnectionError.exception(
+                     "connection not available because the pool closed it during checkout"
+                   )}
               else
                 _ ->
                   pool_ref =
@@ -140,38 +144,57 @@ defmodule GlaPlus.Upstream do
   @doc """
   A candidate change for the queued checkout that is not served after a
   disconnect: when the proxy has given a broken connection back and stays
-  alive, it asks itself again for the request at the head of its queue,
-  which then takes the path of a first checkout.
+  alive, it forgets its client and serves the head of its queue the way it
+  serves a first checkout (the body of the `%{holder: nil}` clause, moved
+  into `pool_checkout/2`).
   """
   def db_connection_requeue_after_disconnect_ebin do
-    patched_ebin(:db_connection, "requeue-after-disconnect", fn dir ->
+    patched_ebin(:db_connection, "serve-queue-after-disconnect", fn dir ->
       path = Path.join(dir, "lib/db_connection/ownership/proxy.ex")
-      source = File.read!(path)
 
-      from = """
-                if keep_alive? do
-                  {:noreply, %{state | holder: nil}}
-                else
-      """
+      replacements = [
+        {"""
+                 %{holder: nil} = state
+               ) do
+             %{pool: pool, pool_opts: pool_opts, owner: {_, owner_ref}, post_checkout: post_checkout} =
+         """,
+         """
+                 %{holder: nil} = state
+               ) do
+             pool_checkout(from, state)
+           end
 
-      to = """
-                if keep_alive? do
-                  # The connection is gone; a queued request gets a new one.
-                  case :queue.out(state.queue) do
-                    {{:value, {now, from}}, queue} ->
-                      send(self(), {:db_connection, from, {:checkout, nil, now, true}})
-                      {:noreply, %{state | holder: nil, client: nil, queue: queue}}
+           defp pool_checkout(from, state) do
+             %{pool: pool, pool_opts: pool_opts, owner: {_, owner_ref}, post_checkout: post_checkout} =
+         """},
+        {"""
+                   if keep_alive? do
+                     {:noreply, %{state | holder: nil}}
+                   else
+         """,
+         """
+                   if keep_alive? do
+                     # The connection is gone and so is the client. A queued
+                     # request gets a new connection.
+                     state = %{state | holder: nil, client: nil}
 
-                    {:empty, _queue} ->
-                      {:noreply, %{state | holder: nil, client: nil}}
-                  end
-                else
-      """
+                     case :queue.out(state.queue) do
+                       {{:value, {_, from}}, queue} -> pool_checkout(from, %{state | queue: queue})
+                       {:empty, _queue} -> {:noreply, state}
+                     end
+                   else
+         """}
+      ]
 
-      unless String.contains?(source, from),
-        do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
+      patched =
+        Enum.reduce(replacements, File.read!(path), fn {from, to}, source ->
+          unless String.contains?(source, from),
+            do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
 
-      File.write!(path, String.replace(source, from, to))
+          String.replace(source, from, to, global: false)
+        end)
+
+      File.write!(path, patched)
     end)
   end
 

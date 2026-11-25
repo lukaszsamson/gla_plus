@@ -25,7 +25,7 @@ After it the proxy's state is `%{holder: nil, client: <the client that disconnec
 
 The queued request is served with a new connection, as a request arriving a moment later is.
 
-I am not sure this is intended to work; if dropping the queue after a disconnect is deliberate, this can be closed. The asymmetry between "already waiting" and "asks now" is what made me report it.
+If leaving the queue alone after a disconnect is deliberate, the second observation below still looks unintended: the proxy keeps the process that disconnected as its `client`.
 
 ### Actual behaviour
 
@@ -178,32 +178,173 @@ IO.inspect({r, System.monotonic_time(:millisecond) - t}, label: "new request aft
 
 </details>
 
+### The proxy still counts the process that disconnected as its client
+
+The same clause leaves `client` set. If the proxy shuts down later, `shutdown/2` takes the "it has a client" clause and reports that process as still using the connection, with whatever it is doing at that moment as the location. `stale_client_after_disconnect.exs` (the same setup; c1 disconnects and then waits in an unrelated function, the owner checks the connection in):
+
+```
+proxy after c1 disconnected: %{client: :c1, holder: nil}
+proxy stopped with:
+PID (:erlang) checked in the connection owned by PID (:erlang)
+...
+Client PID (:erlang) is still using a connection from owner at location:
+
+    stale_client_after_disconnect.exs:45: Repro.Elsewhere.wait/0
+
+The connection itself was checked out by PID (:erlang) at location:
+
+    stale_client_after_disconnect.exs:62: anonymous fn/2 in :elixir_compiler_1.__FILE__/1
+```
+
+c1 gave the connection back before that.
+
+<details>
+<summary>stale_client_after_disconnect.exs</summary>
+
+```elixir
+# After a client gave its connection back with :disconnect, the ownership
+# proxy still has it recorded as its client. When the proxy shuts down
+# later, its message says that this process "is still using a connection".
+#
+# Run with:  elixir stale_client_after_disconnect.exs
+# To use a local checkout:  DB_CONNECTION_PATH=. elixir stale_client_after_disconnect.exs
+
+dependency =
+  case System.get_env("DB_CONNECTION_PATH") do
+    nil -> {:db_connection, "~> 2.10"}
+    path -> {:db_connection, path: path}
+  end
+
+# (skipped when db_connection is already on the code path, e.g. elixir -pa)
+unless Code.ensure_loaded?(DBConnection), do: Mix.install([dependency])
+
+Logger.configure(level: :critical)
+{:ok, _} = Application.ensure_all_started(:telemetry)
+{:ok, _} = Application.ensure_all_started(:db_connection)
+
+defmodule Repro.Conn do
+  @behaviour DBConnection
+  def connect(_), do: {:ok, :state}
+  def disconnect(_, _), do: :ok
+  def checkout(s), do: {:ok, s}
+  def ping(s), do: {:ok, s}
+  # every status request reports a broken connection
+  def handle_status(_, s) do
+    if :persistent_term.get(:broken, false),
+      do: {:disconnect, RuntimeError.exception("broken"), s},
+      else: {:idle, s}
+  end
+  def handle_begin(_, s), do: {:ok, :ok, s}
+  def handle_commit(_, s), do: {:ok, :ok, s}
+  def handle_rollback(_, s), do: {:ok, :ok, s}
+  def handle_prepare(q, _, s), do: {:ok, q, s}
+  def handle_execute(q, _, _, s), do: {:ok, q, :ok, s}
+  def handle_close(_, _, s), do: {:ok, :ok, s}
+  def handle_declare(q, _, _, s), do: {:ok, q, :cursor, s}
+  def handle_fetch(_, _, _, s), do: {:halt, :ok, s}
+  def handle_deallocate(_, _, _, s), do: {:ok, :ok, s}
+end
+
+defmodule Repro.Elsewhere do
+  def wait, do: receive(do: (:never -> :ok))
+end
+
+{:ok, pool} =
+  DBConnection.start_link(Repro.Conn,
+    pool: DBConnection.Ownership,
+    pool_size: 1,
+    ownership_mode: :manual
+  )
+
+test = self()
+:ok = DBConnection.Ownership.ownership_checkout(pool, [])
+
+c1 =
+  spawn(fn ->
+    receive do: (:go -> :ok)
+
+    DBConnection.run(pool, fn conn ->
+      send(test, {:proxy, elem(conn.pool_ref, 1)})
+      # a connection error: c1 gives the connection back with :disconnect
+      :persistent_term.put(:broken, true)
+      DBConnection.status(conn)
+      :persistent_term.put(:broken, false)
+    end)
+
+    send(test, :c1_done_with_the_connection)
+    # c1 lives on and does something unrelated
+    Repro.Elsewhere.wait()
+  end)
+
+:ok = DBConnection.Ownership.ownership_allow(pool, self(), c1, [])
+send(c1, :go)
+proxy = receive do: ({:proxy, p} -> p)
+receive do: (:c1_done_with_the_connection -> :ok)
+Process.sleep(50)
+
+IO.inspect(Map.take(:sys.get_state(proxy), [:client, :holder]) |> Map.update!(:client, &(&1 && elem(&1, 0) == c1 && :c1)),
+  label: "proxy after c1 disconnected")
+
+# the owner checks the connection in; the proxy shuts down
+ref = Process.monitor(proxy)
+:ok = DBConnection.Ownership.ownership_checkin(pool, [])
+
+receive do
+  {:DOWN, ^ref, _, _, {:shutdown, %{message: message}}} ->
+    IO.puts("proxy stopped with:\n" <> String.replace(message, ~r{#PID<[^>]*>}, "PID"))
+
+  {:DOWN, ^ref, _, _, other} ->
+    IO.inspect(other, label: "proxy stopped with")
+after
+  5000 -> IO.puts("proxy did not stop")
+end
+```
+
+</details>
+
 ### Impact
 
-Small. It needs a shared sandbox connection, a second process already waiting for it, and a connection error in the first. The waiting process then gets a queue timeout error up to `queue_interval` later, where a retry would succeed.
+Small. It needs a shared sandbox connection, a second process already waiting for it, and a connection error in the first. The waiting process then gets a queue timeout error up to `queue_interval` later, where a retry would succeed. The misleading shutdown message needs only the connection error.
 
 ### Possible change
 
-Asking for the queued request again when the proxy stays alive without a connection:
+When the proxy stays alive without a connection, forget the client and serve the head of the queue the way a first checkout is served. The body of the `%{holder: nil}` clause moves into a function so both places use it; the queue keeps its order and nothing is sent through the mailbox:
 
 ```diff
+@@ -102,6 +102,10 @@
+         {:db_connection, from, {:checkout, _caller, _now, _queue?}},
+         %{holder: nil} = state
+       ) do
++    pool_checkout(from, state)
++  end
++
++  defp pool_checkout(from, state) do
+     %{pool: pool, pool_opts: pool_opts, owner: {_, owner_ref}, post_checkout: post_checkout} =
+       state
+ 
+@@ -284,7 +288,14 @@
+           done.(pool_ref, err)
+ 
            if keep_alive? do
 -            {:noreply, %{state | holder: nil}}
-+            # The connection is gone; a queued request gets a new one.
-+            case :queue.out(state.queue) do
-+              {{:value, {now, from}}, queue} ->
-+                send(self(), {:db_connection, from, {:checkout, nil, now, true}})
-+                {:noreply, %{state | holder: nil, client: nil, queue: queue}}
++            # The connection is gone and so is the client. A queued
++            # request gets a new connection.
++            state = %{state | holder: nil, client: nil}
 +
-+              {:empty, _queue} ->
-+                {:noreply, %{state | holder: nil, client: nil}}
++            case :queue.out(state.queue) do
++              {{:value, {_, from}}, queue} -> pool_checkout(from, %{state | queue: queue})
++              {:empty, _queue} -> {:noreply, state}
 +            end
            else
+             {:stop, {:shutdown, err}, state}
+           end
 ```
 
-With it the script prints `c2: {:c2_got_a_connection, 102}` (102 ms is the script's own sleep). Two things in it are choices I am not sure about: it clears `client`, which the current code leaves pointing at the process that disconnected, and it sends the request to itself, so the request goes behind whatever is already in the proxy's mailbox and loses its place to requests that arrived meanwhile.
+With it the first script prints `c2: {:c2_got_a_connection, 103}` (the 100 ms are the script's own sleep) and the second prints `%{client: nil, holder: nil}` and a shutdown message without the "still using" part.
+
+It serves the waiting request whatever its age, as `next/1` does after a check-in; requests that waited longer than the queue timeout are still only dropped by the poll.
 
 ### Notes
 
-* Found by exploring the interleavings of the unmodified `Ownership.Proxy` and `Holder` with two clients (a model checker over the compiled modules, about 3,000 states); with the queue poll left out, the second client waits for ever. With the change above every explored order ends with the second client holding a usable connection (about 3,700 states). A bounded check of one small scenario, not a proof.
+* Found by exploring the interleavings of the unmodified `Ownership.Proxy` and `Holder` with two clients (a model checker over the compiled modules, about 3,000 states); with the queue poll left out, the second client waits for ever. With the change above every explored order ends with the second client holding a usable connection (about 4,000 states). A bounded check of one small scenario, not a proof.
 * `mix test.all` gives the same result with and without the change. (On my Elixir 1.21.0-dev two tests fail either way: `ConnectTest` "backoff after failed after_connect" and `ClientTest` "reconnect when client exits".)

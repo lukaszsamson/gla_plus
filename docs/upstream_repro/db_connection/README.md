@@ -70,13 +70,26 @@ already waiting does not.
 In the model (queue poll stubbed out): the queued client waits forever,
 reported as a deadlock; 3,037 states, 9 seconds.
 
+## 3. The proxy reports a client that already disconnected
+
+`stale_client_after_disconnect.exs`. After the disconnect of section 2 the
+proxy's `client` is still the process that gave the connection back. When
+the proxy shuts down later, its message says "Client ... is still using a
+connection from owner at location:" followed by whatever that process is
+doing at that moment.
+
 ## Issue drafts
 
-`ISSUE_DRAFT_checkout_badarg.md` and `ISSUE_DRAFT_queued_checkout.md`,
-each with its script embedded and a candidate change. Both changes were
-run three ways: in the model (`test/step23_db_connection_test.exs`: no
-`badarg` end state in 1,206 states; the queued client served in every end
-state, 3,652 states), with the scripts here (a `ConnectionError` in place
-of `badarg`, three runs of three; the queued client served after 102 ms),
-and with db_connection's own `mix test.all`, which gives the same result
-with and without them.
+`ISSUE_DRAFT_checkout_badarg.md` and `ISSUE_DRAFT_queued_checkout.md`
+(sections 2 and 3 together), each with its script embedded and a candidate
+change. Both changes were run three ways: in the model
+(`test/step23_db_connection_test.exs`: no `badarg` end state in 1,294
+states; the queued client served in every end state, 4,044 states), with
+the scripts here (a `ConnectionError` in place of `badarg`; the queued
+client served after 103 ms; no stale client in the shutdown message), and
+with db_connection's own `mix test.all`, which gives the same result with
+and without them.
+
+The model's passes for these scenarios are marked not exhaustive:
+`Holder.done/4` updates the holder and gives it away inside one `try`,
+which is one step in the model.

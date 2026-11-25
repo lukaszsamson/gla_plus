@@ -183,27 +183,31 @@ end
 
 Anything that makes the proxy shut down in that window: the owner exiting (shown here), the ownership timeout, `ownership_checkin` by the owner. The usual case would be a test process finishing while a process it allowed (a LiveView, a Task, a GenServer) is starting a query. That process fails either way; the difference is that it fails with an `ArgumentError` from `:ets` and not with an error that says what happened.
 
-I have only shown it for `DBConnection.Ownership`. I have not found an order that produces it with `DBConnection.ConnectionPool` alone.
+I have only shown it for `DBConnection.Ownership`. With `DBConnection.ConnectionPool` alone I have not found such an order: its deadline handler first compares the deadline stored in the holder (`Holder.handle_deadline/2`), and that is still `nil` until this very `update_element` has run. The proxy deletes the holder without such a check (`Holder.delete/1` in `pool_done/6`).
 
 ### Possible fix
 
-Giving the update the same protection as the lookup removes it. With this change the script prints a `DBConnection.ConnectionError` three runs out of three:
+Protecting the update the way the lookup is protected. With this change the script prints a `DBConnection.ConnectionError` three runs out of three:
 
 ```diff
+@@ -316,12 +316,24 @@
        {:"ETS-TRANSFER", holder, pool, {^lock, ref, checkin_time}} ->
          Process.demonitor(lock, [:flush])
          {deadline, ops} = start_deadline(timeout, pool, ref, holder, start)
 -        :ets.update_element(holder, :conn, [{conn(:lock) + 1, lock} | ops])
--
--        pool_ref =
--          pool_ref(pool: pool, reference: ref, deadline: deadline, holder: holder, lock: lock)
 +        try do
 +          :ets.update_element(holder, :conn, [{conn(:lock) + 1, lock} | ops])
 +        rescue
 +          ArgumentError ->
 +            # The pool may have taken the holder back and deleted it already.
 +            cancel_deadline(deadline)
-+            {:error, checkout_deadline_error()}
+ 
+-        pool_ref =
+-          pool_ref(pool: pool, reference: ref, deadline: deadline, holder: holder, lock: lock)
++            {:error,
++             DBConnection.ConnectionError.exception(
++               "connection not available because the pool closed it during checkout"
++             )}
 +        else
 +          _ ->
 +            pool_ref =
@@ -212,12 +216,15 @@ Giving the update the same protection as the lookup removes it. With this change
 -        checkout_result(holder, pool_ref, checkin_time, timeout)
 +            checkout_result(holder, pool_ref, checkin_time, timeout)
 +        end
+ 
+       {^lock, reply} ->
+         Process.demonitor(lock, [:flush])
 ```
 
-The message it produces is the one the lookup already uses, "connection not available because deadline reached while in queue", which does not describe an owner that exited. A message of its own may be better; I kept the diff minimal.
+The wording of the message is a placeholder. At this point the client only knows that the holder is gone, not why.
 
 ### Notes
 
-* Found by exploring the interleavings of the unmodified `Ownership.Proxy` and `Holder` with one client and an owner that may exit at any point (a model checker over the compiled modules, about 650 states). With the change above the same exploration finds no order in which the client ends with `badarg` (about 1,200 states). That is a bounded check of one small scenario, not a proof.
+* Found by exploring the interleavings of the unmodified `Ownership.Proxy` and `Holder` with one client and an owner that may exit at any point (a model checker over the compiled modules, about 650 states). With the change above the same exploration finds no order in which the client ends with `badarg` (about 1,300 states). That is a bounded check of one small scenario, not a proof.
 * `mix test.all` gives the same result with and without the change. (On my Elixir 1.21.0-dev two tests fail either way: `ConnectTest` "backoff after failed after_connect" and `ClientTest` "reconnect when client exits".)
 * Happy to send a PR with the change and a test.

@@ -93,6 +93,88 @@ defmodule GlaPlus.Upstream do
     end)
   end
 
+  @doc """
+  A candidate change for the `badarg` a client gets when the proxy deletes
+  the holder between giving it away and the client's first use: the
+  client's `:ets.update_element/3` in `Holder.checkout_call/5` gets the
+  protection the lookup after it already has.
+  """
+  def db_connection_checkout_protected_ebin do
+    patched_ebin(:db_connection, "checkout-protected", fn dir ->
+      path = Path.join(dir, "lib/db_connection/holder.ex")
+      source = File.read!(path)
+
+      from = """
+              :ets.update_element(holder, :conn, [{conn(:lock) + 1, lock} | ops])
+
+              pool_ref =
+                pool_ref(pool: pool, reference: ref, deadline: deadline, holder: holder, lock: lock)
+
+              checkout_result(holder, pool_ref, checkin_time, timeout)
+      """
+
+      to = """
+              try do
+                :ets.update_element(holder, :conn, [{conn(:lock) + 1, lock} | ops])
+              rescue
+                ArgumentError ->
+                  # The pool may have taken the holder back and deleted it already.
+                  cancel_deadline(deadline)
+                  {:error, checkout_deadline_error()}
+              else
+                _ ->
+                  pool_ref =
+                    pool_ref(pool: pool, reference: ref, deadline: deadline, holder: holder, lock: lock)
+
+                  checkout_result(holder, pool_ref, checkin_time, timeout)
+              end
+      """
+
+      unless String.contains?(source, from),
+        do: raise("holder.ex does not look as expected; the patch was written for 6599057")
+
+      File.write!(path, String.replace(source, from, to))
+    end)
+  end
+
+  @doc """
+  A candidate change for the queued checkout that is not served after a
+  disconnect: when the proxy has given a broken connection back and stays
+  alive, it asks itself again for the request at the head of its queue,
+  which then takes the path of a first checkout.
+  """
+  def db_connection_requeue_after_disconnect_ebin do
+    patched_ebin(:db_connection, "requeue-after-disconnect", fn dir ->
+      path = Path.join(dir, "lib/db_connection/ownership/proxy.ex")
+      source = File.read!(path)
+
+      from = """
+                if keep_alive? do
+                  {:noreply, %{state | holder: nil}}
+                else
+      """
+
+      to = """
+                if keep_alive? do
+                  # The connection is gone; a queued request gets a new one.
+                  case :queue.out(state.queue) do
+                    {{:value, {now, from}}, queue} ->
+                      send(self(), {:db_connection, from, {:checkout, nil, now, true}})
+                      {:noreply, %{state | holder: nil, client: nil, queue: queue}}
+
+                    {:empty, _queue} ->
+                      {:noreply, %{state | holder: nil, client: nil}}
+                  end
+                else
+      """
+
+      unless String.contains?(source, from),
+        do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
+
+      File.write!(path, String.replace(source, from, to))
+    end)
+  end
+
   defp patch_state(name, replacements) do
     # the copy is rebuilt whenever the patch text changes
     version = replacements |> :erlang.phash2() |> Integer.to_string(36)

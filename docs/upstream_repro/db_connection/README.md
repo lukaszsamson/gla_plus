@@ -69,3 +69,14 @@ already waiting does not.
 
 In the model (queue poll stubbed out): the queued client waits forever,
 reported as a deadlock; 3,037 states, 9 seconds.
+
+## Issue drafts
+
+`ISSUE_DRAFT_checkout_badarg.md` and `ISSUE_DRAFT_queued_checkout.md`,
+each with its script embedded and a candidate change. Both changes were
+run three ways: in the model (`test/step23_db_connection_test.exs`: no
+`badarg` end state in 1,206 states; the queued client served in every end
+state, 3,652 states), with the scripts here (a `ConnectionError` in place
+of `badarg`, three runs of three; the queued client served after 102 ms),
+and with db_connection's own `mix test.all`, which gives the same result
+with and without them.

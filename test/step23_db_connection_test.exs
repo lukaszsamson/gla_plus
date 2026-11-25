@@ -201,6 +201,19 @@ defmodule GlaPlus.Step23DbConnectionTest do
     assert text =~ ~r/\[c1 +\] EXITS with :badarg/
   end
 
+  test "with the update protected like the lookup after it, no client gets badarg" do
+    {r, _} =
+      run("owner_exits_protected", Upstream.db_connection_checkout_protected_ebin(),
+        [c1: work(:infinity)],
+        keep_alive: [],
+        allow_crash: true,
+        props: "scenarios/dbconn_props.tla",
+        invariants: ["NoBadarg"]
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+  end
+
   test "a checkout queued behind a client that disconnects is never served", %{ebin: ebin} do
     # With the queue poll stubbed out the queued client waits for good: the
     # proxy is left without a holder, with the old client still recorded
@@ -211,5 +224,16 @@ defmodule GlaPlus.Step23DbConnectionTest do
     assert r.kind == :counterexample, Check.format(r)
     assert r.property == "Deadlock"
     assert Check.format(r) =~ ~r/\[c2 +\] waits in receive/
+  end
+
+  test "with the queue looked at after a disconnect, the queued client is served" do
+    {r, results} =
+      run("queued_requeue", Upstream.db_connection_requeue_after_disconnect_ebin(),
+        c1: break(:infinity),
+        c2: work(:infinity)
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [[:disconnected, {:held, true}]]
   end
 end

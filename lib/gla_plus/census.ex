@@ -331,6 +331,7 @@ defmodule GlaPlus.Census do
             %{
               sites: missing(name, arity, mod),
               calls: [],
+              nontail: [],
               effect: false,
               receive: false,
               closures: [],
@@ -440,15 +441,50 @@ defmodule GlaPlus.Census do
         body
       )
 
+    # callees that are called somewhere other than as the last thing the
+    # function does (a loop with effects is translated only if it calls
+    # itself last)
+    callee = fn node ->
+      case :cerl.type(node) in [:call, :apply] and Survey.classify(node, mod, {app, app}) do
+        {:call, c} -> [c]
+        _ -> []
+      end
+    end
+
+    everywhere =
+      :cerl_trees.fold(fn node, acc -> callee.(node) ++ acc end, [], body) |> Enum.frequencies()
+
+    last = body |> last_calls() |> Enum.flat_map(callee) |> Enum.frequencies()
+
     %{
       sites: sites,
       calls: Enum.uniq(calls),
+      nontail: for({c, n} <- everywhere, n > Map.get(last, c, 0), do: c),
       effect: effect,
       receive: recv,
       closures: closures,
       tries: tries,
       uses: uses
     }
+  end
+
+  # The calls whose result is the result of the expression.
+  defp last_calls(node) do
+    case :cerl.type(node) do
+      t when t in [:call, :apply] -> [node]
+      :let -> last_calls(:cerl.let_body(node))
+      :seq -> last_calls(:cerl.seq_body(node))
+      :case -> Enum.flat_map(:cerl.case_clauses(node), &last_calls(:cerl.clause_body(&1)))
+      :letrec ->
+        last_calls(:cerl.letrec_body(node)) ++
+          Enum.flat_map(:cerl.letrec_defs(node), fn {_, f} -> last_calls(:cerl.fun_body(f)) end)
+
+      :receive ->
+        Enum.flat_map(:cerl.receive_clauses(node), &last_calls(:cerl.clause_body(&1))) ++
+          last_calls(:cerl.receive_action(node))
+
+      _ -> []
+    end
   end
 
   # {unsupported sites, in-application calls, has an effect, has a receive, uses}
@@ -647,8 +683,17 @@ defmodule GlaPlus.Census do
 
     recursive = Enum.filter(set, fn mfa -> cyclic?(mfa, follow) end)
 
+    # A loop that only ever calls itself last is translated; one with a
+    # call back into the loop from any other place is not.
+    reaches = fn a, b -> a == b or cyc(follow.(a), b, MapSet.new(), follow) end
+
+    last_only = fn mfa ->
+      loop = Enum.filter(recursive, &(reaches.(mfa, &1) and reaches.(&1, mfa)))
+      Enum.all?(loop, fn g -> Enum.all?(info(g).nontail, &(&1 not in loop)) end)
+    end
+
     structural =
-      for mfa <- recursive, MapSet.member?(effectful, mfa), uniq: true do
+      for mfa <- recursive, MapSet.member?(effectful, mfa), not last_only.(mfa), uniq: true do
         if info(mfa).receive or Enum.any?(follow.(mfa), &info(&1).receive),
           do: {:language, "effects in a recursive function", "receive loop"},
           else: {:language, "effects in a recursive function", "other loop"}

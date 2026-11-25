@@ -82,3 +82,17 @@ senders into a collecting loop; a hand-written server loop; `ping` and
 Acceptance from the roadmap: the db_connection scenarios run the real
 `Holder.checkout/3`. The 25-line pool, the frozen clock and the stubbed
 queue poll remain.
+
+The census now counts a loop as blocked only when it calls itself from a
+place that is not its last call. Infrastructure applications (493 entry
+points, 131 modules in the local list, environment stubbed):
+
+| | Before | With loops |
+|---|---|---|
+| Entry points that translate | 54% | 58% |
+| Whole modules | 26% | 32% |
+| Entry points blocked by effects in a recursive function | 91 | 29 |
+
+The census is a little ahead of the compiler here: it also accepts a
+loop the Erlang compiler made itself (a comprehension with an effect in
+it), which the compiler does not translate yet.

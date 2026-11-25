@@ -766,9 +766,11 @@ functions.
          caller's continuation built in; nothing grows, no stack. The
          db_connection scenarios run the real Holder.checkout/3 (its
          redirect is compiled but not reached without the Manager).
-         Open here: loops the Erlang compiler makes itself (letrec) with
-         effects in them, and the census still counts every effect in a
-         recursive function as blocked.
+         Census after it: 58% of infrastructure entry points and 32%
+         of whole modules (from 54% and 26%); 29 entry points are still
+         blocked by recursion (91 before). Open here: loops the Erlang
+         compiler makes itself (letrec) with effects in them, which the
+         census already counts as translated.
       b. Return frames for calls that are not in tail position, closures
          with effects, and handler frames for try around effects.
          Acceptance: Fix.R4 bump(:in_try) finds both final values and is

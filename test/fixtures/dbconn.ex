@@ -86,6 +86,14 @@ defmodule Fix.DbClient do
     end
   end
 
+  # Checks out and dies while it holds the connection.
+  def crash(proxy) do
+    case Holder.checkout(proxy, [self()], timeout: :infinity) do
+      {:ok, _pool_ref, _mod, _checkin_time, _state} -> exit(:client_crashed)
+      {:error, _error} -> :refused
+    end
+  end
+
   # the owner of the proxy: it only has to stay alive
   def own, do: :owner
 end

@@ -79,6 +79,12 @@ recursive with a `receive` in it (milestone M4).
 | a client with a deadline and one without | pass; the one without never finds its connection closed | 12,484 | 17 s |
 | client disconnects, its deadline arrives late | pass | 1,252 | 4 s |
 | the same on the code before fix #355 | **counterexample**: the proxy exits with `:function_clause` | 901 | 3 s |
+| a client dies while it holds the connection | no violation; the proxy inherits the table and the pool's log ends `[:checkout, :disconnect]` | 304 | 4 s |
+| the same with a second client | no violation; in every end state the pool has its connection back | 2,868 | 9 s |
+
+The last two cannot count as a pass, because a client that always
+crashes never finishes; the result says so ("vacuous") and still lists
+every end state.
 
 ### The acceptance test: a bug that was really there
 
@@ -121,6 +127,33 @@ Whether a queued request should be served with the new connection is for
 the maintainers to say; what is established is the behaviour, on the
 unmodified library, with a script that shows it.
 
+## A second one: `badarg` in the client when the owner exits
+
+With the owner of the proxy allowed to exit at any moment, one end state
+has the client dead with `badarg` (654 states, 6 s, invariant
+`NoBadarg`):
+
+1. the proxy gives the holder table to the client;
+2. the proxy receives the owner's DOWN, shuts down and deletes the table
+   (it is public);
+3. the client takes the transfer message and calls
+   `:ets.update_element/3` in `Holder.checkout_call/5`, outside any `try`.
+
+`docs/upstream_repro/db_connection/checkout_badarg_when_owner_exits.exs`
+forces that order on the library with `:erlang.suspend_process/1`: the
+client's `DBConnection.run/2` raises `:badarg` from
+`:ets.update_element/3`, three runs out of three. The lookup a few lines
+further down is protected by a `try` for exactly this situation; the
+update is not.
+
+## One more correction to what a result shows
+
+End states were also reported for the instant between a process dying and
+its death being delivered (EXIT and DOWN messages, tables passing to their
+heirs). In the client-death scenario that showed a state in which the
+pool had not got its connection back, which is not an end state. Terminal
+observations and the vacuity probe now look at settled states only.
+
 ## Limits of these runs
 
 - One connection, one proxy, at most two clients, one timer firing.
@@ -129,6 +162,7 @@ unmodified library, with a script that shows it.
 - The queue poll is off. With it on, a queued request can also be
   dropped, which is correct behaviour and more states.
 - `DBConnection.Ownership.Manager`, the real `ConnectionPool` and
-  `DBConnection.Connection` are not in the scenario.
+  `DBConnection.Connection` are not in the scenario; neither is the
+  owner of the proxy dying.
 - Several table operations inside one `try` (Holder's `done/4`:
   `update_element` then `give_away`) are one step.

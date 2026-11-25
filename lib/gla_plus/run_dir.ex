@@ -47,7 +47,9 @@ defmodule GlaPlus.RunDir do
   def root(extends, observe?, bounds) do
     probe =
       if observe?,
-        do: "GlaTerminalProbe == Terminal => PrintT(<<\"GLA_TERMINAL\", TerminalObs>>)",
+        # (settled: not the instant between a death and its consequences)
+        do:
+          "GlaTerminalProbe == (Terminal /\\ Settled) => PrintT(<<\"GLA_TERMINAL\", TerminalObs>>)",
         else: "GlaTerminalProbe == TRUE"
 
     """

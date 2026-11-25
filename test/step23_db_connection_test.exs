@@ -71,7 +71,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
       )
 
     results =
-      for obs <- r.terminals || [] do
+      for obs <- r.terminals || [], not is_list(obs) or not match?([_, _], obs) do
         for {c, _} <- clients do
           case Value.get(obs, {:mv, "#{c}"}) do
             ["ok", v] -> Value.to_elixir(v)
@@ -133,6 +133,72 @@ defmodule GlaPlus.Step23DbConnectionTest do
       # ... after the proxy has dropped its holder, and no clause matches
       assert text =~ "EXITS with :function_clause"
     end
+  end
+
+  describe "a client that dies while it holds the connection" do
+    # the pool's log: every checkout is followed by the connection coming
+    # back, one way or another
+    defp pool_logs(r) do
+      for [_clients, {:rec, %{"m" => {:fun, fields}}}] <- r.terminals, uniq: true do
+        {_, log} = Enum.find(fields, fn {key, _} -> key == {:rec, %{"a" => "log"}} end)
+        Value.to_elixir(log)
+      end
+    end
+
+    test "the proxy inherits the table and returns the connection to the pool", %{ebin: ebin} do
+      {r, _} =
+        run("crash", ebin, [c1: {Fix.DbClient, :crash, [{:pid, :proxy}]}],
+          props: "scenarios/dbconn_props.tla",
+          allow_crash: true
+        )
+
+      # a client that always crashes never finishes, so the run cannot
+      # count as a pass; nothing was violated and every end state is seen
+      assert r.kind == :inconclusive and r.reason =~ "vacuous", Check.format(r)
+      assert pool_logs(r) == [[:checkout, :disconnect]]
+    end
+
+    test "with a second client: no run leaves the connection out of the pool", %{ebin: ebin} do
+      {r, _} =
+        run(
+          "crash2",
+          ebin,
+          [c1: {Fix.DbClient, :crash, [{:pid, :proxy}]}, c2: work(:infinity)],
+          props: "scenarios/dbconn_props.tla",
+          allow_crash: true
+        )
+
+      assert r.kind == :inconclusive and r.reason =~ "vacuous", Check.format(r)
+      logs = pool_logs(r)
+      assert logs != []
+
+      for log <- logs do
+        assert Enum.count(log, &(&1 == :checkout)) ==
+                 Enum.count(log, &(&1 in [:checkin, :disconnect, :stop, :inherited])),
+               "the pool saw #{inspect(log)}"
+      end
+    end
+  end
+
+  test "the owner exits during the handover: the client crashes with badarg", %{ebin: ebin} do
+    # The proxy gives the table to the client, learns that its owner is
+    # gone and deletes the table; the client then takes the transfer
+    # message and calls :ets.update_element/3 outside any try. Reproduced
+    # on the BEAM with a forced schedule (docs/upstream_repro/db_connection).
+    {r, _} =
+      run("owner_exits", ebin, [c1: work(:infinity)],
+        keep_alive: [],
+        allow_crash: true,
+        props: "scenarios/dbconn_props.tla",
+        invariants: ["NoBadarg"]
+      )
+
+    assert r.kind == :counterexample, Check.format(r)
+    assert r.property == "NoBadarg"
+    text = Check.format(r)
+    assert text =~ ~r/\[proxy\] handle_info\(\{:DOWN/
+    assert text =~ ~r/\[c1 +\] receive takes \{:"ETS-TRANSFER"/
+    assert text =~ ~r/\[c1 +\] EXITS with :badarg/
   end
 
   test "a checkout queued behind a client that disconnects is never served", %{ebin: ebin} do

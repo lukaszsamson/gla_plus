@@ -916,7 +916,7 @@ NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs
 (* GlaNotSuccess must be VIOLATED in a separate run.                       *)
 SuccessTerminal ==
   /\ halt = <<>>
-  /\ Terminal
+  /\ Terminal /\ Settled
   /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
   /\ \A p \in Clients : frame[p].pc = "done"
 GlaNotSuccess == ~SuccessTerminal

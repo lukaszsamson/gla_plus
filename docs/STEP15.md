@@ -61,3 +61,24 @@ The frame stack alone moves infrastructure entry points from 54% to 60%;
 with bytes, dynamic calls and the process dictionary 73%; 80% also needs
 `Process.info`, `:proc_lib`/`:sys` and a group of small helpers. Whole
 modules reach 60% with all of that.
+
+## Loops with effects (first half of the frame-stack milestone)
+
+A function that has effects and calls itself **as its last call** is now
+translated: receive loops, a retry after a refusal, calls in a loop over
+a list, two functions that call each other. The function becomes an
+operator for that call site, with the caller's continuation built in, so
+a loop runs on without anything growing and no stack is needed.
+
+A call that is not the last one (`1 + count(n - 1)` with a send in
+`count`) is reported as unsupported with that reason; it needs return
+frames, the second half of the milestone.
+
+`test/step25_effect_loops_test.exs`: six cases, outcome sets asserted
+exactly and compared with runs on the BEAM (three interleavings of two
+senders into a collecting loop; a hand-written server loop; `ping` and
+`pong_wait` calling each other).
+
+Acceptance from the roadmap: the db_connection scenarios run the real
+`Holder.checkout/3`. The 25-line pool, the frozen clock and the stubbed
+queue poll remain.

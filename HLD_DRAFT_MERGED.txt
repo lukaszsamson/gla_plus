@@ -760,10 +760,15 @@ functions.
       shared table). Code without such effects stays an operator, and a
       scenario that needs no stack keeps an empty one. Two increments,
       each usable alone:
-      a. Calls to functions with effects in tail position, and receive
-         loops (a tail call pushes nothing, so a loop does not grow).
-         Acceptance: the real Holder.checkout/3 with its redirect in
-         place of the stub; ranch/cowboy style receive loops.
+      a. DONE (docs/STEP15.md, test/step25_effect_loops_test.exs). A
+         function with effects that calls itself as its last call,
+         directly or through others: an operator per call site with the
+         caller's continuation built in; nothing grows, no stack. The
+         db_connection scenarios run the real Holder.checkout/3 (its
+         redirect is compiled but not reached without the Manager).
+         Open here: loops the Erlang compiler makes itself (letrec) with
+         effects in them, and the census still counts every effect in a
+         recursive function as blocked.
       b. Return frames for calls that are not in tail position, closures
          with effects, and handler frames for try around effects.
          Acceptance: Fix.R4 bump(:in_try) finds both final values and is

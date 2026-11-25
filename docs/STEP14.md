@@ -67,10 +67,11 @@ model finds both final values, 1 and 2).
   in (`Holder.checkin/1`) or disconnect (`Holder.disconnect/2`).
 
 Stubs, each listed in a run's assumptions: the clock (time stands still),
-`Util.inspect_pid/1`, the proxy's `pruned_stacktrace/1`, the proxy's queue
-poll (`start_poll/2`), and `Holder.checkout/3` itself, replaced by a copy
-without its redirect branch because that branch makes the function
-recursive with a `receive` in it (milestone M4).
+telemetry, `Util.inspect_pid/1`, the proxy's `pruned_stacktrace/1` and
+the proxy's queue poll (`start_poll/2`). Until step 15 `Holder.checkout/3`
+was replaced by a copy without its redirect branch; it is the real
+function now. The redirect itself is not reached in these scenarios (it
+needs `Ownership.Manager`).
 
 | Run | Result | States | Time |
 |---|---|---|---|

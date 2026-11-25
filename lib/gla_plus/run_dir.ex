@@ -49,13 +49,16 @@ defmodule GlaPlus.RunDir do
     GlaMinInt == #{bounds.min_int}
     GlaMaxInt == #{bounds.max_int}
     GlaMaxMailbox == #{bounds.max_mailbox}
+    GlaMaxTimerFires == #{Map.get(bounds, :max_timer_fires, 2)}
     =============================================================================
     """
   end
 
   @doc "Config lines for the bounds defined by `root/3`."
   def bound_constants,
-    do: [MinInt: "<- GlaMinInt", MaxInt: "<- GlaMaxInt", MaxMailbox: "<- GlaMaxMailbox"]
+    do:
+      [MinInt: "<- GlaMinInt", MaxInt: "<- GlaMaxInt", MaxMailbox: "<- GlaMaxMailbox"] ++
+        [MaxTimerFires: "<- GlaMaxTimerFires"]
 
   @doc "A TLC config. `constants` is a keyword list of name to text."
   def cfg(constants, invariants, properties \\ []) do

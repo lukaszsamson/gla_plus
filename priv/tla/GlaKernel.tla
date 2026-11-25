@@ -12,13 +12,16 @@
 (*   HandleCall(p, req, from, s, h)  outcome of the callback               *)
 (*   HandleCast(p, req, s, h)                                              *)
 (*   HandleInfo(p, msg, s, h)                                              *)
+(*   RecvMatch(self, pc, env, m, h)  does the receive that continues at    *)
+(*                                pc accept the message term m?            *)
 (*                                                                         *)
 (* Delivery assumption: one arrival-ordered mailbox per receiver, enqueue  *)
 (* at send time (on-heap queues, one node). Each action enqueues at most   *)
 (* one message.                                                            *)
 EXTENDS GlaCode
 
-CONSTANT MaxMailbox
+CONSTANTS MaxMailbox,
+          MaxTimerFires    \* how many timers may fire in one behaviour
 
 VARIABLES
   status,   \* [alive |-> TRUE] or [alive |-> FALSE, reason |-> term]
@@ -28,11 +31,12 @@ VARIABLES
   result,   \* return value of a finished client
   refc,     \* per-process reference counter
   heap,     \* private ETS tables of each process
+  sys,      \* links, monitors, trap_exit flags, timers (see SysInit)
   halt,     \* <<>> or why exploration stopped (overflow / unsupported)
   last      \* what the last action did; for traces only, not in the VIEW
 
-vars == <<status, st, frame, mbox, result, refc, heap, halt, last>>
-view == <<status, st, frame, mbox, result, refc, heap, halt>>
+vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, last>>
+view == <<status, st, frame, mbox, result, refc, heap, sys, halt>>
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -60,9 +64,134 @@ FirstMatchIdx(q, Pred(_)) ==
   IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
 RemoveAt(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 
+(* A process waits either for the reply to a call ([w, ref, to]) or in a  *)
+(* receive ([w, after]).                                                   *)
+Calling(p)   == frame[p].wait.w /\ "ref" \in DOMAIN frame[p].wait
+Receiving(p) == frame[p].wait.w /\ "after" \in DOMAIN frame[p].wait
+
 IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
 ReplyIdx(p) == LET ref == frame[p].wait.ref
                IN  FirstMatchIdx(mbox[p], LAMBDA m : IsReplyFor(m, ref))
+
+-----------------------------------------------------------------------------
+(* Links, monitors, trap_exit, timers.                                     *)
+(*                                                                         *)
+(*   links   set of {p, q}                                                 *)
+(*   mons    set of [ref, by, of, obj]: `by` monitors `of`; obj is what    *)
+(*           the DOWN message names (the pid, or {name, node})             *)
+(*   trap    processes with trap_exit set                                  *)
+(*   timers  set of [ref, to, msg, time], pending                          *)
+(*   fired   how many timers have fired                                    *)
+(*   doomed  set of <<q, reason>>: processes an exit signal is killing     *)
+(*                                                                         *)
+(* Consistent with the delivery assumption (a message is in the receiver's *)
+(* mailbox when it is sent), an exit signal takes effect when it is sent:  *)
+(* nothing else runs between a death and the EXIT / DOWN messages and      *)
+(* kills that follow from it (see Settled).                                *)
+SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {}, fired |-> 0, doomed |-> {}]
+
+Info(msg) == [k |-> "info", msg |-> msg]
+ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
+DownMsg(ref, obj, reason) ==
+  Info(TTup(<<TAtom("DOWN"), TRef(ref[1], ref[2]), TAtom("process"), obj, reason>>))
+IsDownFor(m, ref) ==
+  m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 1) = TAtom("DOWN") /\ Elem(m.msg, 2) = ref
+
+(* A dead process whose death still has consequences to deliver. *)
+Unburied(p) ==
+  /\ ~Alive(p)
+  /\ \/ \E l \in sys.links : p \in l
+     \/ \E m \in sys.mons : m.of = p \/ m.by = p
+     \/ p \in sys.trap
+Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
+
+(* Result of a system call by p: a value for the continuation, the new     *)
+(* sys and mailboxes; or an exit of p; or "not modelled".                  *)
+SysOk(v, s, mb) == [kind |-> "ok", val |-> v, sys |-> s, mb |-> mb, over |-> <<>>, refs |-> 0]
+SysEnq(v, s, mb, q, m) ==
+  IF Len(mb[q]) >= MaxMailbox THEN [SysOk(v, s, mb) EXCEPT !.over = <<q>>]
+  ELSE SysOk(v, s, [mb EXCEPT ![q] = Append(@, m)])
+SysExit(reason) == [kind |-> "exit", reason |-> reason]
+SysBad == SysExit(TAtom("badarg"))
+SysUnsup(text) == [kind |-> "unsup", text |-> text]
+OneRef(r) == [r EXCEPT !.refs = 1]
+SysDoom(p, q, reason, mb) ==
+  IF q = p THEN SysExit(reason)
+  ELSE SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<q, reason>>}], mb)
+
+SysCall(p, op, g2, mb) ==
+  CASE op = "flag" ->          \* process_flag(flag, value)
+         IF g2[1] # TAtom("trap_exit")
+         THEN SysUnsup("process_flag/2 with a flag other than :trap_exit is not modelled")
+         ELSE IF ~IsBool(g2[2]) THEN SysBad
+         ELSE SysOk(Bool(p \in sys.trap),
+                    [sys EXCEPT !.trap = IF g2[2] = True THEN @ \cup {p} ELSE @ \ {p}], mb)
+    [] op = "link" ->
+         IF ~IsPid(g2[1]) THEN SysBad
+         ELSE LET q == PidOf(g2[1])
+              IN  IF q = p THEN SysOk(True, sys, mb)
+                  ELSE IF ~Alive(q)
+                  THEN (IF p \in sys.trap
+                        THEN SysEnq(True, sys, mb, p, ExitMsg(q, TAtom("noproc")))
+                        ELSE SysExit(TAtom("noproc")))
+                  ELSE SysOk(True, [sys EXCEPT !.links = @ \cup {{p, q}}], mb)
+    [] op = "unlink" ->
+         IF ~IsPid(g2[1]) THEN SysBad
+         ELSE SysOk(True, [sys EXCEPT !.links = @ \ {{p, PidOf(g2[1])}}], mb)
+    [] op = "monitor" ->         \* monitor(:process, pid | name)
+         IF g2[1] # TAtom("process") \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad
+         ELSE LET q   == Resolve(g2[2])
+                  ref == <<p, refc[p]>>
+                  obj == IF IsAtom(g2[2]) THEN TTup(<<g2[2], TAtom("nonode@nohost")>>) ELSE g2[2]
+              IN  OneRef(IF q = NoProc \/ ~Alive(q)
+                         THEN SysEnq(TRef(p, refc[p]), sys, mb, p,
+                                     DownMsg(ref, obj, TAtom("noproc")))
+                         ELSE SysOk(TRef(p, refc[p]),
+                                    [sys EXCEPT !.mons = @ \cup
+                                       {[ref |-> ref, by |-> p, of |-> q, obj |-> obj]}], mb))
+    [] op = "demonitor" ->       \* demonitor(ref) or demonitor(ref, [:flush])
+         IF ~IsRef(g2[1]) THEN SysBad
+         ELSE IF Len(g2) = 2 /\ g2[2] \notin {Nil, TList(<<TAtom("flush")>>)}
+         THEN SysUnsup("demonitor/2 with options other than [:flush] is not modelled")
+         ELSE SysOk(True, [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1])}],
+                    IF Len(g2) = 2 /\ g2[2] # Nil
+                    THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
+                    ELSE mb)
+    [] op = "make_ref" -> OneRef(SysOk(TRef(p, refc[p]), sys, mb))
+    [] op \in {"send_after", "start_timer"} ->    \* (time, dest, msg)
+         IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad
+         ELSE IF g2[1].i < 0 THEN SysBad
+         ELSE LET msg == IF op = "start_timer"
+                         THEN TTup(<<TAtom("timeout"), TRef(p, refc[p]), g2[3]>>) ELSE g2[3]
+              IN  OneRef(SysOk(TRef(p, refc[p]),
+                               [sys EXCEPT !.timers = @ \cup
+                                  {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
+                                    time |-> g2[1]]}], mb))
+    [] op = "cancel_timer" ->    \* the time left is reported as the full time
+         IF ~IsRef(g2[1]) THEN SysBad
+         ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
+              IN  IF hit = {} THEN SysOk(False, sys, mb)
+                  ELSE SysOk((CHOOSE t \in hit : TRUE).time,
+                             [sys EXCEPT !.timers = @ \ hit], mb)
+    [] op = "exit" ->            \* exit(pid, reason): an exit signal
+         IF ~IsPid(g2[1]) THEN SysBad
+         ELSE LET q == PidOf(g2[1])
+              IN  IF ~Alive(q) THEN SysOk(True, sys, mb)
+                  ELSE IF g2[2] = TAtom("kill") THEN SysDoom(p, q, TAtom("killed"), mb)
+                  ELSE IF q \in sys.trap THEN SysEnq(True, sys, mb, q, ExitMsg(p, g2[2]))
+                  ELSE IF q = p THEN SysExit(g2[2])
+                  ELSE IF g2[2] = TAtom("normal") THEN SysOk(True, sys, mb)
+                  ELSE SysDoom(p, q, g2[2], mb)
+    [] op = "alive" ->
+         IF ~IsPid(g2[1]) THEN SysBad ELSE SysOk(Bool(Alive(PidOf(g2[1]))), sys, mb)
+    [] OTHER -> SysUnsup("a system call that is not modelled")
+
+RECURSIVE EnqSet(_, _)
+EnqSet(mb, S) ==      \* S: set of <<receiver, message>>
+  IF S = {} THEN [mb |-> mb, over |-> <<>>]
+  ELSE LET x == CHOOSE x \in S : TRUE
+       IN  IF Len(mb[x[1]]) >= MaxMailbox THEN [mb |-> mb, over |-> <<x[1]>>]
+           ELSE EnqSet([mb EXCEPT ![x[1]] = Append(@, x[2])], S \ {x})
 
 -----------------------------------------------------------------------------
 (* Applying an outcome. mb is the mailbox function after the triggering    *)
@@ -76,6 +205,8 @@ Brief(o) ==
     [] o.tag = "send"  -> <<"send", o.to, o.msg>>
     [] o.tag = "reply" -> <<"reply", o.from, o.val>>
     [] o.tag = "choose" -> <<"choose", o.opts>>
+    [] o.tag = "sys"   -> <<"sys", o.op, o.args>>
+    [] o.tag = "recv"  -> <<"recv", o.after>>
     [] OTHER           -> <<"unsupported", o.id>>
 
 Halt(h, lst) ==
@@ -195,6 +326,23 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                        env |-> [x \in DOMAIN o.env \cup {"gla_choice"} |->
                                   IF x = "gla_choice" THEN o.opts.l[i] ELSE o.env[x]]],
                       st[p], [lst EXCEPT !.out = <<"chose", o.opts.l[i]>>])
+    [] o.tag = "sys" ->
+         \* The continuation reads the call's value from gla_choice.
+         LET r == SysCall(p, o.op, o.args, mb)
+         IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
+             ELSE IF r.kind = "exit" THEN DoExit(p, r.reason, mb, lst)
+             ELSE IF r.over # <<>> THEN Halt(<<"overflow", "mailbox", r.over[1]>>, lst)
+             ELSE /\ mbox'  = r.mb
+                  /\ refc'  = [refc EXCEPT ![p] = @ + r.refs]
+                  /\ frame' = [frame EXCEPT ![p] =
+                                 [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
+                                  env |-> [x \in DOMAIN o.env \cup {"gla_choice"} |->
+                                             IF x = "gla_choice" THEN r.val ELSE o.env[x]]]]
+                  /\ last'  = lst
+                  /\ UNCHANGED <<status, st, result, halt>>
+    [] o.tag = "recv" ->     \* block in a receive; Recv continues it
+         Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
+                       wait |-> [w |-> TRUE, after |-> o.after]], st[p], lst)
     [] o.tag = "call" ->
          LET q   == Resolve(o.to)
              ref == <<p, refc[p]>>
@@ -249,6 +397,8 @@ Apply(p, o, mb, ctx, lst) ==
                 IF ~status'[p].alive THEN EmptyHeap
                 ELSE IF o.tag \in {"exit", "unsupported"} THEN heap[p]
                 ELSE [next |-> o.h.next, tabs |-> o.h.tabs]]
+  /\ sys' = IF o.tag # "sys" \/ halt' # <<>> \/ ~status'[p].alive THEN sys
+            ELSE SysCall(p, o.op, o.args, mb).sys
 
 -----------------------------------------------------------------------------
 (* Actions *)
@@ -261,12 +411,13 @@ Init ==
   /\ result = [p \in Procs |-> NoneT]
   /\ refc   = [p \in Procs |-> 0]
   /\ heap   = [p \in Procs |-> EmptyHeap]
+  /\ sys    = SysInit
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
 
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
-  /\ halt = <<>> /\ Alive(p)
+  /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ frame[p].pc \notin {"idle", "done", "exited"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
@@ -277,7 +428,7 @@ Run(p) ==
 
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
-  /\ halt = <<>> /\ Alive(p)
+  /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ LET m   == Head(mbox[p])
          mb  == [mbox EXCEPT ![p] = Tail(@)]
@@ -298,8 +449,8 @@ Receive(p) ==
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
-  /\ halt = <<>> /\ Alive(p)
-  /\ frame[p].wait.w
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ Calling(p)
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
@@ -309,14 +460,112 @@ Resume(p) ==
 
 (* The callee died before replying: the caller exits with its reason. *)
 CallerDown(p) ==
-  /\ halt = <<>> /\ Alive(p)
-  /\ frame[p].wait.w
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ Calling(p)
   /\ ~Alive(frame[p].wait.to)
   /\ ReplyIdx(p) = 0
   /\ LET r == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
      IN  DoExit(p, r, mbox,
                 [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""])
   /\ heap' = [heap EXCEPT ![p] = EmptyHeap]
+  /\ UNCHANGED sys
+
+(* A message as the term a receive sees. *)
+AsTerm(m) ==
+  CASE m.k = "info" -> m.msg
+    [] m.k = "call" -> TTup(<<TAtom("$gen_call"),
+                              TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>), m.req>>)
+    [] m.k = "cast" -> TTup(<<TAtom("$gen_cast"), m.req>>)
+    [] OTHER        -> TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>)
+
+RecvIdx(p) ==
+  FirstMatchIdx(mbox[p], LAMBDA m : Via5(RecvMatch, p, frame[p].pc, frame[p].env,
+                                         AsTerm(m), HeapOf(p)))
+
+(* receive: the oldest message that some clause accepts is taken and the   *)
+(* others stay queued. With an `after` clause, the timeout may happen      *)
+(* whenever no queued message is accepted (time is not modelled).          *)
+Recv(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ Receiving(p)
+  /\ LET i == RecvIdx(p)
+     IN  \/ /\ i > 0
+            /\ LET m == mbox[p][i]
+               IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
+                                  TTup(<<TAtom("$msg"), AsTerm(m)>>), HeapOf(p))} :
+                     Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
+                           [act |-> "receive", p |-> p, in |-> m, out |-> Brief(o),
+                            loc |-> o.loc])
+         \/ /\ i = 0
+            /\ frame[p].wait.after # TAtom("infinity")
+            /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
+                               TAtom("$timeout"), HeapOf(p))} :
+                  Apply(p, o, mbox, frame[p].ctx,
+                        [act |-> "timeout", p |-> p, in |-> <<>>, out |-> Brief(o),
+                         loc |-> o.loc])
+
+(* An exit signal kills a process that does not trap exits. *)
+Reap(d) ==
+  /\ halt = <<>>
+  /\ status' = [status EXCEPT ![d[1]] =
+                  IF Alive(d[1]) THEN [alive |-> FALSE, reason |-> d[2]] ELSE @]
+  /\ frame'  = [frame EXCEPT ![d[1]] = DeadFrame]
+  /\ mbox'   = [mbox EXCEPT ![d[1]] = <<>>]
+  /\ heap'   = [heap EXCEPT ![d[1]] = EmptyHeap]
+  /\ sys'    = [sys EXCEPT !.doomed = @ \ {d}]
+  /\ last'   = [act |-> "killed", p |-> d[1], in |-> <<>>, out |-> <<"exit", d[2]>>, loc |-> ""]
+  /\ UNCHANGED <<st, result, refc, halt>>
+
+(* What a death causes: EXIT messages to linked processes that trap exits, *)
+(* exit signals to those that do not (unless the reason is normal), DOWN   *)
+(* messages to monitoring processes.                                       *)
+Bury(p) ==
+  /\ halt = <<>> /\ Unburied(p) /\ sys.doomed = {}
+  /\ LET reason   == status[p].reason
+         peers    == {q \in Procs \ {p} : {p, q} \in sys.links /\ Alive(q)}
+         trapping == {q \in peers : q \in sys.trap}
+         exits    == {<<q, ExitMsg(p, reason)>> : q \in trapping}
+         downs    == {<<m.by, DownMsg(m.ref, m.obj, reason)>> :
+                        m \in {m \in sys.mons : m.of = p /\ Alive(m.by)}}
+         first    == EnqSet(mbox, exits)
+         res      == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, downs)
+         lst      == [act |-> "bury", p |-> p, in |-> <<>>,
+                      out |-> <<"signals", Cardinality(exits) + Cardinality(downs)>>, loc |-> ""]
+     IN  IF res.over # <<>>
+         THEN Halt(<<"overflow", "mailbox", res.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
+         ELSE /\ mbox' = res.mb
+              /\ sys'  = [sys EXCEPT
+                            !.links  = {l \in @ : p \notin l},
+                            !.mons   = {m \in @ : m.of # p /\ m.by # p},
+                            !.trap   = @ \ {p},
+                            !.doomed = @ \cup
+                              (IF reason = TAtom("normal") THEN {}
+                               ELSE {<<q, reason>> : q \in peers \ trapping})]
+              /\ last' = lst
+              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+
+(* A pending timer fires. Time is not modelled: any pending timer may fire *)
+(* at any moment, at most MaxTimerFires times in a behaviour. A timer for  *)
+(* a process that is gone is dropped.                                      *)
+Fire(t) ==
+  /\ halt = <<>> /\ Settled
+  /\ LET q == Resolve(t.to)
+     IN  IF q = NoProc \/ ~Alive(q)
+         THEN /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
+              /\ last' = [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
+                          out |-> <<"timer_dropped", t.msg>>, loc |-> ""]
+              /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+         ELSE /\ sys.fired < MaxTimerFires
+              /\ IF Len(mbox[q]) >= MaxMailbox
+                 THEN Halt(<<"overflow", "mailbox", q>>,
+                           [act |-> "fire", p |-> q, in |-> <<>>,
+                            out |-> <<"timer", t.msg>>, loc |-> ""])
+                      /\ UNCHANGED <<heap, sys>>
+                 ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@, Info(t.msg))]
+                      /\ sys'  = [sys EXCEPT !.timers = @ \ {t}, !.fired = @ + 1]
+                      /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
+                                  out |-> <<"timer", t.msg>>, loc |-> ""]
+                      /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
 (* Legitimate quiescence: nobody has anything left to do. *)
 Quiet(p) ==
@@ -327,10 +576,16 @@ Terminal == \A p \in Procs : Quiet(p)
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
-Stutter == (Terminal \/ halt # <<>>) /\ UNCHANGED vars
+(* When the timer budget is used up, pending timers never fire. A process *)
+(* still waiting then is a limit of the exploration, not a deadlock.       *)
+BudgetOut == sys.timers # {} /\ sys.fired >= MaxTimerFires
+Stutter == ((Terminal /\ Settled) \/ halt # <<>> \/ BudgetOut) /\ UNCHANGED vars
 
 Next ==
-  \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p)
+  \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
+                         \/ Recv(p)
+  \/ \E d \in sys.doomed : Reap(d)
+  \/ \E t \in sys.timers : Fire(t)
   \/ Stutter
 
 -----------------------------------------------------------------------------
@@ -353,7 +608,7 @@ Owes(q, ref) ==
   \/ \E i \in 1..Len(mbox[q]) : mbox[q][i].k = "call" /\ mbox[q][i].ref = ref
   \/ frame[q].ctx.k = "call" /\ frame[q].ctx.ref = ref
 WaitsOn(p) ==
-  IF /\ Alive(p) /\ frame[p].wait.w /\ ReplyIdx(p) = 0
+  IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
   THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)

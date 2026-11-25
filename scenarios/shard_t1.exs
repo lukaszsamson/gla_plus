@@ -1,7 +1,7 @@
 # Three UNMODIFIED Phoenix.Tracker.Shard processes (phoenix_pubsub 8ebb24e)
 # running the sequence of the T1 issue draft. Around them: a model of
-# Phoenix.PubSub written in Elixir (Fix.Net), stubs for timers, links and
-# generated values, and a driver. See test/fixtures/shard_model.ex.
+# Phoenix.PubSub written in Elixir (Fix.Net), stubs for timers and generated
+# values, and a driver. trap_exit, links and references are the kernel's. See test/fixtures/shard_model.ex.
 ebin = "_gla/upstream/phoenix_pubsub-8ebb24e/_build/dev/lib/phoenix_pubsub/ebin"
 
 shard = fn node ->
@@ -49,12 +49,7 @@ s = Fix.ShardStubs
     {Process, :send_after, 3} => {s, :send_after},
     {:erlang, :send_after, 3} => {s, :send_after},
     {Phoenix.Tracker.Shard, :send_stuttered_heartbeat, 2} => {s, :send_stuttered_heartbeat},
-    # links and exits: no process dies here
-    {:erlang, :process_flag, 2} => {s, :flag},
-    {:erlang, :link, 1} => {s, :link},
-    {:erlang, :unlink, 1} => {s, :unlink},
     # generated values the shard never compares, and the clock
-    {:erlang, :make_ref, 0} => {s, :make_ref},
     {Phoenix.Tracker.Shard, :random_ref, 0} => {s, :random_ref},
     {Phoenix.Tracker.Shard, :namespaced_topic, 1} => {s, :namespaced_topic},
     {Phoenix.Tracker.Replica, :unique_vsn, 0} => {s, :unique_vsn},

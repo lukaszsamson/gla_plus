@@ -41,13 +41,7 @@ defmodule Fix.ShardStubs do
   def send_after(_pid, _msg, _time), do: :timer
   def send_stuttered_heartbeat(_pid, _interval), do: :timer
 
-  # no process dies in these scenarios
-  def flag(:trap_exit, true), do: false
-  def link(_pid), do: true
-  def unlink(_pid), do: true
-
   # values the shard never compares
-  def make_ref, do: :ref
   def random_ref, do: "ref"
   def namespaced_topic(shard_name), do: shard_name
   def unique_vsn, do: 1

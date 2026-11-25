@@ -52,8 +52,8 @@ defmodule GlaPlus.Scenario do
             # TLC worker threads; a number or "auto"
             workers: 1
 
-  @reserved ~w(mb fr lst ctx ref self req from msg pc vars view status st frame mbox result refc halt last env tag val loc ok to)
-  @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8}
+  @reserved ~w(op peers trapping exits downs first res reason hit obj mb fr lst ctx ref self req from msg pc vars view status st frame mbox result refc halt last env tag val loc ok to)
+  @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8, max_timer_fires: 2}
 
   def load(path) do
     {map, _} = Code.eval_file(path)

@@ -242,8 +242,9 @@ defmodule GlaPlus.Survey do
         :ok
 
       :letrec ->
+        # receive is compiled (not inside closures or recursive functions)
         if receive_loop?(node),
-          do: {:issue, {:runtime, "receive (raw selective receive)"}},
+          do: :ok,
           else: {:issue, {:language, "comprehensions / local loops (letrec)"}}
 
       :try ->

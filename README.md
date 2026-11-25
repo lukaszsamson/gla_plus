@@ -30,13 +30,14 @@ bounds, and which property from a small hand-written TLA+ file to check.
    the model should not run (network, clock) are replaced by stubs written
    in Elixir (`stubs:` in the scenario).
 3. `priv/tla/GlaKernel.tla` is the hand-written runtime: mailboxes, the
-   GenServer loop, call/reply with selective receive, exits.
+   GenServer loop, call/reply, `receive`, links, exit signals, monitors
+   and timers.
 4. TLC explores every interleaving. The result is a counterexample, a pass,
    `unsupported` (reachable code that cannot be translated) or `inconclusive`
    (a bound was exceeded, or a pass would have been vacuous).
 
 Design: `HLD_DRAFT_MERGED.txt`. Results per step: `docs/STEP0.md` …
-`docs/STEP10.md`; coverage survey of real projects: `docs/SURVEY.md`.
+`docs/STEP11.md`; coverage survey of real projects: `docs/SURVEY.md`.
 
 ## Requirements
 

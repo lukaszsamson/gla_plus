@@ -156,5 +156,11 @@ OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> va
 (* A nondeterministic choice among the elements of the list opts. *)
 OChoose(opts, k, env, h, loc)   == [tag |-> "choose", opts |-> opts,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
+(* A call into the runtime: links, monitors, timers, references. *)
+OSys(op, args, k, env, h, loc)  == [tag |-> "sys", op |-> op, args |-> args,
+                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
+(* Wait in a receive; `after` is the timeout term (infinity for none). *)
+ORecv(after, k, env, h, loc)    == [tag |-> "recv", after |-> after,
+                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
 OUnsup(id, loc)               == [tag |-> "unsupported", id |-> id, loc |-> loc]
 =============================================================================

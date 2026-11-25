@@ -13,11 +13,17 @@ Surveyed, at the commits cloned on 2026-11-24:
 | dashbitco/nimble_pool | a252569 | 1 GenServer |
 | Elixir standard library (1.21.0-dev) | | 7 GenServer |
 
-> **Since this was written:** pure library code, closures, recursion and
-> private ETS tables compile, and the survey no longer flags closures or
-> recursion. The tables below are the original run and so undercount what
-> translates today. Effects inside closures are still unsupported and are
-> not detected by the survey (see `docs/STEP9.md`).
+> **Rerun on 2026-11-25** (after step 11: lifecycle, timers, receive): 12 of
+> the 47 callbacks translate as they are, against 1 in the original run
+> below (db_connection 3, postgrex 8, phoenix_pubsub 1, nimble_pool 0).
+> With stubs for the environment the count would be 26. The survey does not
+> know about stubs or about calls through a callback module, so it
+> undercounts what a scenario can run. Most frequent remaining needs:
+> binaries and strings (18 callbacks), dynamic calls (13), `try` (12),
+> `:queue` and other Erlang data structures (11), gen_statem and other OTP
+> calls (10), the process dictionary (7). Effects inside closures that are
+> not written at a loop call are still unsupported and not detected here.
+> The tables below are the original run.
 
 ## Method and its limits
 

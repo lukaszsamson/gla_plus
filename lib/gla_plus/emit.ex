@@ -73,6 +73,9 @@ defmodule GlaPlus.Emit do
     Step(self, pc, e, r, h) ==
       #{cases(Enum.map(compiled.segments, &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
 
+    RecvMatch(self, pc, e, m, h) ==
+      #{recv_cases(compiled.receives)}
+
     InitFrame(p) ==
       CASE #{Enum.map_join(server_parts ++ client_parts, "\n    [] ", &"p = #{&1.name} -> #{&1.init}")}
 
@@ -185,6 +188,13 @@ defmodule GlaPlus.Emit do
   end
 
   # A CASE needs at least one arm besides OTHER.
+  defp recv_cases([]), do: "FALSE"
+
+  defp recv_cases(receives) do
+    arms = Enum.map(receives, fn {seg, test} -> "pc = \"#{seg}\" -> #{test}(self, e, m, h)" end)
+    "CASE " <> Enum.join(arms ++ ["OTHER -> FALSE"], "\n    [] ")
+  end
+
   defp cases([]), do: "OUnsup(0, \"\")"
   defp cases(arms), do: "CASE " <> Enum.join(arms ++ ["OTHER -> OUnsup(0, \"\")"], "\n    [] ")
 

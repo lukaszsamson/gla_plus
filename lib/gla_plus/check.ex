@@ -204,7 +204,7 @@ defmodule GlaPlus.Check do
   defp assumptions(scenario, compiled) do
     [
       "delivery: one mailbox per receiver, enqueue at send time (on-heap queues, one node); off_heap queues and distribution are not covered",
-      "no crash injection, no process kills from outside",
+      "no crash injection: a process dies only by its own code or by an exit signal from another process of the scenario",
       "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}; exceeding one is inconclusive",
       "properties may observe committed server state, client results and completion only"
     ] ++ compiled.assumptions
@@ -232,6 +232,11 @@ defmodule GlaPlus.Check do
         []
     end)
   end
+
+  defp message_term(%{"k" => "info", "msg" => msg}), do: msg
+  defp message_term(%{"k" => "cast", "req" => req}), do: req
+  defp message_term(%{"k" => "call", "req" => req}), do: req
+  defp message_term(%{"val" => val}), do: val
 
   # A return value the kernel rejected (or a stop) ends the process; say so.
   defp died(%{"out" => ["exit", _]}, _vars, _prev), do: ""
@@ -268,6 +273,11 @@ defmodule GlaPlus.Check do
 
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
   defp describe_in("down", _), do: "callee is dead"
+  defp describe_in("receive", {:rec, m}), do: "receive takes #{short(message_term(m))}"
+  defp describe_in("timeout", _), do: "receive times out"
+  defp describe_in("killed", _), do: "killed by an exit signal"
+  defp describe_in("bury", _), do: "is dead:"
+  defp describe_in("fire", _), do: "timer:"
   defp describe_in(_, _), do: ""
 
   defp describe_out(["ret", v]), do: "returns #{short(v)}"
@@ -278,6 +288,21 @@ defmodule GlaPlus.Check do
   defp describe_out(["reply", from, v]), do: "replies #{short(v)} to #{short(from)}"
 
   defp describe_out(["chose", v]), do: "chooses #{short(v)}"
+
+  defp describe_out(["sys", op, args]),
+    do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"
+
+  defp describe_out(["recv", after_]) do
+    if Value.term(after_) == ":infinity",
+      do: "waits in receive",
+      else: "waits in receive (after #{short(after_)})"
+  end
+
+  defp describe_out(["signals", n]),
+    do: "#{n} EXIT / DOWN message(s) delivered to linked and monitoring processes"
+
+  defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
+  defp describe_out(["timer_dropped", msg]), do: "#{short(msg)} dropped, the receiver is gone"
 
   defp describe_out(["unsupported", id]) when is_integer(id),
     do: "reaches unsupported code (##{id})"

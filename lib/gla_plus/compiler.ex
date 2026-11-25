@@ -162,6 +162,8 @@ defmodule GlaPlus.Compiler do
             deferred_reply: false,
             # closures: %{id, arity, ncap, op}
             funs: [],
+            # receives: {continuation segment, predicate operator}
+            receives: [],
             # every generated operator as {name, number of parameters}
             ops: [],
             atoms: [],
@@ -169,6 +171,10 @@ defmodule GlaPlus.Compiler do
 
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
+    sys_call?({mod, fun, arity}) or supported_other?(mod, fun, arity)
+  end
+
+  defp supported_other?(mod, fun, arity) do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
       is_map_key(@intrinsics, {mod, fun, arity}) or
       (mod == :ets and is_map_key(@ets, {fun, arity})) or
@@ -201,6 +207,7 @@ defmodule GlaPlus.Compiler do
       diags: [],
       assumptions: MapSet.new(),
       funs: [],
+      receives: [],
       ops: [],
       atoms: MapSet.new(),
       binaries: MapSet.new()
@@ -225,6 +232,7 @@ defmodule GlaPlus.Compiler do
          diagnostics: Enum.reverse(st.diags),
          assumptions: Enum.sort(st.assumptions),
          funs: Enum.reverse(st.funs),
+         receives: Enum.reverse(st.receives),
          ops: Enum.reverse(st.ops),
          atoms: Enum.sort(st.atoms),
          binaries: Enum.sort(st.binaries),
@@ -633,7 +641,10 @@ defmodule GlaPlus.Compiler do
         end
 
       :primop ->
-        comp_primop(node, env, ctx)
+        # in a receive: the kernel has taken the message from the mailbox
+        if primop?(node, :remove_message),
+          do: kf.({"TAtom(\"ok\")", no_fv()}),
+          else: comp_primop(node, env, ctx)
 
       :map ->
         comp_map(node, env, ctx, k)
@@ -641,9 +652,183 @@ defmodule GlaPlus.Compiler do
       :try ->
         comp_try(node, env, ctx, k)
 
+      :letrec ->
+        case receive_shape(node) do
+          {:ok, shape} when ctx.mode == :code -> comp_receive(shape, env, ctx, k)
+          {:ok, _shape} -> unsup("receive inside a closure or a recursive function", ctx)
+          :error -> unsup("letrec expression (a loop the compiler generated)", ctx)
+        end
+
       other ->
         unsup("#{other} expression", ctx)
     end
+  end
+
+  # ---------------------------------------------------------------------
+  # receive
+  #
+  # Core Erlang spells a receive out as a loop over the mailbox:
+  #
+  #     letrec recv() =
+  #       let <more, msg> = primop recv_peek_message()
+  #       in case more of
+  #            true  -> case msg of
+  #                       pattern when guard -> do primop remove_message() body
+  #                       ...
+  #                       other -> do primop recv_next() recv()
+  #                     end
+  #            false -> let <timed_out> = primop recv_wait_timeout(timeout)
+  #                     in case timed_out of true -> after_body; false -> recv() end
+  #          end
+  #     in recv()
+  #
+  # The model does not run that loop. The process waits (ORecv); the kernel
+  # finds the oldest message that some clause accepts, using a predicate
+  # generated from the patterns and guards, and resumes the continuation
+  # with it, or with the timeout.
+
+  defp receive_shape(node) do
+    with [{name, fun}] <- :cerl.letrec_defs(node),
+         [] <- :cerl.fun_vars(fun),
+         true <- applies?(:cerl.letrec_body(node), name),
+         peek = :cerl.fun_body(fun),
+         :let <- :cerl.type(peek),
+         [_more, msg] <- :cerl.let_vars(peek),
+         true <- primop?(:cerl.let_arg(peek), :recv_peek_message),
+         outer = :cerl.let_body(peek),
+         :case <- :cerl.type(outer),
+         [on_message, on_empty] <- :cerl.case_clauses(outer),
+         wait = :cerl.clause_body(on_empty),
+         :let <- :cerl.type(wait),
+         true <- primop?(:cerl.let_arg(wait), :recv_wait_timeout),
+         [timeout] <- :cerl.primop_args(:cerl.let_arg(wait)),
+         timed = :cerl.let_body(wait),
+         :case <- :cerl.type(timed),
+         [on_timeout | _] <- :cerl.case_clauses(timed) do
+      {:ok,
+       %{
+         msg: msg,
+         taken: :cerl.clause_body(on_message),
+         timeout: timeout,
+         after_body: :cerl.clause_body(on_timeout)
+       }}
+    else
+      _ -> :error
+    end
+  end
+
+  defp applies?(node, name) do
+    :cerl.type(node) == :apply and :cerl.type(:cerl.apply_op(node)) == :var and
+      :cerl.var_name(:cerl.apply_op(node)) == :cerl.var_name(name)
+  end
+
+  defp primop?(node, name),
+    do: :cerl.type(node) == :primop and :cerl.concrete(:cerl.primop_name(node)) == name
+
+  # "Does some clause accept the message?" as a case with the bodies
+  # replaced by true, and false for everything else.
+  defp accepts(%{msg: msg, taken: taken}) do
+    yes = :cerl.c_atom(true)
+    no = :cerl.c_atom(false)
+
+    if :cerl.type(taken) == :case and :cerl.type(:cerl.case_arg(taken)) == :var and
+         :cerl.var_name(:cerl.case_arg(taken)) == :cerl.var_name(msg) do
+      clauses =
+        for clause <- :cerl.case_clauses(taken) do
+          body = :cerl.clause_body(clause)
+
+          skipped? =
+            :cerl.type(body) == :seq and primop?(:cerl.seq_arg(body), :recv_next)
+
+          :cerl.c_clause(
+            :cerl.clause_pats(clause),
+            :cerl.clause_guard(clause),
+            if(skipped?, do: no, else: yes)
+          )
+        end
+
+      :cerl.c_case(msg, clauses)
+    else
+      # `receive do m -> ... end`: every message is accepted
+      yes
+    end
+  end
+
+  defp comp_receive(shape, env, ctx, k) do
+    here = Process.get(:gla_loc)
+    here_code = loc()
+    k = reify(k)
+    msg_name = :cerl.var_name(shape.msg)
+
+    comp(
+      shape.timeout,
+      env,
+      ctx,
+      {:small,
+       fn {tc, tfv} ->
+         name = fresh("S")
+         test = fresh("M")
+         r = fresh("x")
+         heap_now = heap()
+
+         # the predicate the kernel applies to each queued message
+         {pred, pfv} =
+           with_heap("h", fn ->
+             comp(
+               accepts(shape),
+               Map.put(env, msg_name, {"gla_m", no_fv()}),
+               %{ctx | mode: :fun},
+               fun_tail()
+             )
+           end)
+
+         # the continuation: resumed with {'$msg', message} or '$timeout'
+         {body, bfv} =
+           with_heap("h", fn ->
+             Process.put(:gla_loc, here)
+
+             {mc, mfv} =
+               comp(
+                 shape.taken,
+                 Map.put(env, msg_name, {"Elem(#{r}, 2)", MapSet.new([r])}),
+                 ctx,
+                 k
+               )
+
+             Process.put(:gla_loc, here)
+             {ac, afv} = comp(shape.after_body, env, ctx, k)
+
+             {"IF #{r} = TAtom(\"$timeout\")\nTHEN #{ac}\nELSE #{mc}", MapSet.union(mfv, afv)}
+           end)
+
+         Process.put(:gla_loc, here)
+         env_vars = bfv |> MapSet.union(pfv) |> MapSet.delete(r) |> Enum.sort()
+         add_segment(name, env_vars, r, body, "continues after receive at #{here}")
+
+         lets =
+           if env_vars == [],
+             do: "",
+             else: "LET " <> Enum.map_join(env_vars, "\n    ", &"#{&1} == e.#{&1}") <> "\nIN\n"
+
+         add_def(
+           test,
+           4,
+           "\\* does the receive at #{here} accept the message gla_m?\n" <>
+             "#{test}(self, e, gla_m, h) ==\n" <>
+             indent(lets <> "\\E gla_r \\in {#{pred}} : gla_r.ok /\\ gla_r.v = True")
+         )
+
+         update(&%{&1 | receives: [{name, test} | &1.receives]})
+
+         env_code =
+           if env_vars == [],
+             do: "<<>>",
+             else: "[" <> Enum.map_join(env_vars, ", ", &"#{&1} |-> #{&1}") <> "]"
+
+         {"ORecv(#{tc}, #{str(name)}, #{env_code}, #{heap_now}, #{here_code})",
+          MapSet.union(MapSet.new(env_vars), tfv)}
+       end}
+    )
   end
 
   # Elixir wraps guards in `try Expr of V -> V catch ... -> false`. In a
@@ -991,19 +1176,50 @@ defmodule GlaPlus.Compiler do
     {:lists, :map, 2} => {:map, [:fun, :list]}
   }
 
-  @effects [
-    {GenServer, :call, 2},
-    {GenServer, :call, 3},
-    {GenServer, :cast, 2},
-    {GenServer, :reply, 2},
-    {:gen_server, :call, 2},
-    {:gen_server, :call, 3},
-    {:gen_server, :cast, 2},
-    {:gen_server, :reply, 2},
-    {:erlang, :send, 2},
-    {:erlang, :!, 2},
-    {GlaPlus.Model, :choose, 1}
-  ]
+  # Calls into the runtime (kernel operator SysCall): which operation, and
+  # which of the call's arguments (by position, or a literal) it takes.
+  @sys %{
+    {:erlang, :process_flag, 2} => {"flag", [0, 1]},
+    {:erlang, :link, 1} => {"link", [0]},
+    {:erlang, :unlink, 1} => {"unlink", [0]},
+    {:erlang, :monitor, 2} => {"monitor", [0, 1]},
+    {:erlang, :demonitor, 1} => {"demonitor", [0]},
+    {:erlang, :demonitor, 2} => {"demonitor", [0, 1]},
+    {:erlang, :make_ref, 0} => {"make_ref", []},
+    {:erlang, :send_after, 3} => {"send_after", [0, 1, 2]},
+    {:erlang, :start_timer, 3} => {"start_timer", [0, 1, 2]},
+    {:erlang, :cancel_timer, 1} => {"cancel_timer", [0]},
+    {:erlang, :exit, 2} => {"exit", [0, 1]},
+    {:erlang, :exit_signal, 2} => {"exit", [0, 1]},
+    {:erlang, :is_process_alive, 1} => {"alive", [0]},
+    {Process, :flag, 2} => {"flag", [0, 1]},
+    {Process, :link, 1} => {"link", [0]},
+    {Process, :unlink, 1} => {"unlink", [0]},
+    {Process, :monitor, 1} => {"monitor", ["TAtom(\"process\")", 0]},
+    {Process, :demonitor, 1} => {"demonitor", [0]},
+    {Process, :demonitor, 2} => {"demonitor", [0, 1]},
+    {Process, :send_after, 3} => {"send_after", [2, 0, 1]},
+    {Process, :cancel_timer, 1} => {"cancel_timer", [0]},
+    {Process, :exit, 2} => {"exit", [0, 1]},
+    {Process, :alive?, 1} => {"alive", [0]}
+  }
+
+  defp sys_call?(mfa), do: is_map_key(@sys, mfa)
+
+  @effects Map.keys(@sys) ++
+             [
+               {GenServer, :call, 2},
+               {GenServer, :call, 3},
+               {GenServer, :cast, 2},
+               {GenServer, :reply, 2},
+               {:gen_server, :call, 2},
+               {:gen_server, :call, 3},
+               {:gen_server, :cast, 2},
+               {:gen_server, :reply, 2},
+               {:erlang, :send, 2},
+               {:erlang, :!, 2},
+               {GlaPlus.Model, :choose, 1}
+             ]
 
   # `let f = fun ... in` (how Elixir passes a closure to a call): keep the
   # closure's code with the variable, so a loop can compile it in place.
@@ -1205,6 +1421,36 @@ defmodule GlaPlus.Compiler do
       # The scenario replaces this function by one written for the model.
       stub(mod, fun, arity) != nil ->
         stubbed(stub(mod, fun, arity), {mod, fun, arity}, vs, ctx, k)
+
+      # links, monitors, timers, references: the kernel's SysCall
+      is_map_key(@sys, {mod, fun, arity}) ->
+        {op, picks} = @sys[{mod, fun, arity}]
+
+        args =
+          Enum.map(picks, fn
+            i when is_integer(i) -> Enum.at(vs, i)
+            code -> {code, no_fv()}
+          end)
+
+        if op in ["send_after", "start_timer"] do
+          assume(
+            "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left"
+          )
+        end
+
+        if op in ["link", "exit", "monitor", "flag"] do
+          assume(
+            "exit signals take effect when sent: nothing runs between a death and the EXIT / DOWN messages and kills it causes"
+          )
+        end
+
+        effect(
+          "OSys",
+          [{inspect(op), no_fv()}, {"<<" <> codes(args) <> ">>", fvs(args)}],
+          ctx,
+          k,
+          :choice
+        )
 
       mod == :erlang and is_map_key(@bifs, {fun, arity}) ->
         bif(@bifs[{fun, arity}], vs, ctx, k)

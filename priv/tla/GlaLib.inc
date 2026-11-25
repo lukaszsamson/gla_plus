@@ -151,9 +151,14 @@ SetsSubtract(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m 
 SetsIntersection(a, b) == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m \cap DOMAIN b.m)) ELSE BadArg
 SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subseteq DOMAIN b.m)) ELSE BadArg
 
-\* A pid, or the pid behind a registered name, or nil.
-Whereis(x) == IF IsPid(x) THEN Ok(x)
-              ELSE IF Resolve(x) = "noproc" THEN Ok(TAtom("nil")) ELSE Ok(TPid(Resolve(x)))
+\* whereis: a name is registered while its process is alive.
+Registered(x, alive) == Resolve(x) # "noproc" /\ Resolve(x) \in alive
+\* GenServer.whereis/1: a pid as it is, the pid behind a name, or nil
+WhereisG(x, alive) == IF IsPid(x) THEN Ok(x)
+                      ELSE IF Registered(x, alive) THEN Ok(TPid(Resolve(x))) ELSE Ok(TAtom("nil"))
+\* Process.whereis/1 (none = nil) and erlang:whereis/1 (undefined): atoms only
+WhereisA(x, none, alive) == IF ~IsAtom(x) THEN BadArg
+                            ELSE IF Registered(x, alive) THEN Ok(TPid(Resolve(x))) ELSE Ok(none)
 
 \* ---- enumerables -----------------------------------------------------------
 \* Lists in their own order. Maps and MapSets in key order: that is what the
@@ -327,11 +332,17 @@ EtsNew(self, name, opts, h) ==
 \* reading (the owner, or anybody unless the table is private), WithTabW
 \* for writing (the owner, or anybody if the table is public), WithOwned
 \* for what only the owner may do.
+\* h.uses counts the uses, in one step, of tables that other processes can
+\* see (a look at a table that is gone included).
+TabUsed(tab, r) == IF GlaSharedEts /\ tab.prot # "private" /\ "h" \in DOMAIN r
+                   THEN [r EXCEPT !.h.uses = @ + 1] ELSE r
 TabAccess(self, t, h, ok(_), Op(_)) ==
-  IF ~HasTab(h, t) THEN BadArg
+  IF ~HasTab(h, t)
+  THEN IF GlaSharedEts THEN ErrC(TAtom("error"), TAtom("badarg"), [h EXCEPT !.uses = @ + 1])
+       ELSE BadArg
   ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
   ELSE IF ~ok(h.tabs[t]) THEN BadArg
-  ELSE Op(h.tabs[t])
+  ELSE TabUsed(h.tabs[t], Op(h.tabs[t]))
 WithTab(self, t, h, Op(_)) ==
   TabAccess(self, t, h, LAMBDA tab : tab.owner = self \/ tab.prot # "private", Op)
 WithTabW(self, t, h, Op(_)) ==

@@ -27,7 +27,9 @@ defmodule GlaPlus.Scenario do
   A client exits with reason `:normal` when its function returns, as a
   process does: its links and monitors are told and its ETS tables are
   deleted. List a client in `keep_alive` if it stands for a process that
-  goes on living (a test process, a supervisor).
+  goes on living (a test process, a supervisor). `expect_exit: [name:
+  reason]` declares that a process is meant to end with that exit reason:
+  it is then not a crash, and a run in which it happens counts as finished.
 
   `shared_ets: true` lets processes use each other's ETS tables as the
   BEAM would (protection, `give_away`, heirs). Every use of a table is
@@ -54,6 +56,8 @@ defmodule GlaPlus.Scenario do
             clients: [],
             # clients that stay alive after their function returns
             keep_alive: [],
+            # processes that are meant to end with an exit: [name: reason]
+            expect_exit: [],
             # ETS tables are used by processes other than their owner
             shared_ets: false,
             registered: [],

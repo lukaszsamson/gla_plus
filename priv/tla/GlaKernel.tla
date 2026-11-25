@@ -177,7 +177,8 @@ SysCall(p, op, g2, mb) ==
               IN  OneRef(SysOk(TRef(p, refc[p]),
                                [sys EXCEPT !.timers = @ \cup
                                   {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
-                                    time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE]}], mb))
+                                    time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE,
+                                    ack |-> NoProc]}], mb))
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
@@ -188,9 +189,15 @@ SysCall(p, op, g2, mb) ==
                   \* stopped: it may still fire (a late timeout message)
                   async == Len(g2) = 2 /\ IsList(g2[2]) /\ \E i \in 1..Len(g2[2].l) :
                              g2[2].l[i] = TTup(<<TAtom("async"), True>>)
-                  left  == IF async THEN (sys.timers \ hit) \cup {[t EXCEPT !.gone = TRUE] : t \in hit}
-                           ELSE sys.timers \ hit
-              IN  IF quiet \/ async THEN SysOk(TAtom("ok"), [sys EXCEPT !.timers = left], mb)
+                  \* ... and with info (the default) the outcome comes later, as
+                  \* the message {cancel_timer, Ref, TimeLeft | false}
+                  marked == {[t EXCEPT !.gone = TRUE, !.ack = IF quiet THEN NoProc ELSE p] : t \in hit}
+                  nack   == Info(TTup(<<TAtom("cancel_timer"), g2[1], False>>))
+              IN  IF async /\ ~quiet /\ hit = {}
+                  THEN SysOk(TAtom("ok"), sys, [mb EXCEPT ![p] = Append(@, nack)])
+                  ELSE IF async
+                  THEN SysOk(TAtom("ok"), [sys EXCEPT !.timers = (@ \ hit) \cup marked], mb)
+                  ELSE IF quiet THEN SysOk(TAtom("ok"), [sys EXCEPT !.timers = @ \ hit], mb)
                   ELSE IF hit = {} THEN SysOk(False, sys, mb)
                   ELSE SysOk((CHOOSE t \in hit : TRUE).time,
                              [sys EXCEPT !.timers = @ \ hit], mb)
@@ -279,6 +286,7 @@ SmTimer(p, a) ==
             ELSE IF ActNamedT(a) THEN Elem(a, 1) ELSE TAtom("timeout"),
    nm   |-> IF ActNamedT(a) THEN Elem(Elem(a, 1), 2) ELSE NoneT,
    gone |-> FALSE,
+   ack  |-> NoProc,
    time |-> IF SmBare(a) THEN a ELSE Elem(a, 2),
    msg  |-> IF SmBare(a) THEN a ELSE Elem(a, 3)]
 
@@ -578,6 +586,7 @@ HeapOf(p) ==
   [next |-> heap[p].next,
    tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
    out |-> <<>>,
+   uses |-> 0,          \* uses of tables other processes can see, in this step
    alive |-> {q \in Procs : Alive(q)}]
 (* After the step every table is filed under its owner again. *)
 Filed(p, h) ==
@@ -587,7 +596,15 @@ Filed(p, h) ==
 
 (* The heap the step left behind becomes the process's heap. A process    *)
 (* that died loses its tables.                                             *)
+(* For the runner: one step used shared tables more than once, or gave a   *)
+(* table away and did something else that others can see. On the BEAM      *)
+(* other processes can run in between; here they cannot (code inside a     *)
+(* closure or the protected part of a try is not cut into steps).          *)
+BatchProbe(o) ==
+  ("h" \in DOMAIN o /\ (o.h.uses > 1 \/ (o.h.out # <<>> /\ o.tag # "yield")))
+    => (TLCGet(2) \/ (PrintT("GLA_ETS_BATCH") /\ TLCSet(2, TRUE)))
 Apply(p, o, mb, ctx, lst) ==
+  /\ BatchProbe(o)
   \* messages the step sent on the side (a table given away) go first
   /\ LET sent == IF "h" \in DOMAIN o
                  THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
@@ -607,6 +624,7 @@ Apply(p, o, mb, ctx, lst) ==
 (* Actions *)
 
 Init ==
+  /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE)     \* "said already" for the two probes
   /\ status = [p \in Procs |-> [alive |-> TRUE]]
   /\ st     = [p \in Procs |-> NoneT]
   /\ frame  = [p \in Procs |-> InitFrame(p)]
@@ -795,6 +813,11 @@ Bury(p) ==
 (* A pending timer fires. Time is not modelled: any pending timer may fire *)
 (* at any moment, at most MaxTimerFires times in a behaviour. A timer for  *)
 (* a process that is gone is dropped.                                      *)
+TimerAck(mb, t, res) ==     \* the answer to cancel_timer(Ref, async: true)
+  IF t.ack # NoProc /\ Alive(t.ack)
+  THEN [mb EXCEPT ![t.ack] = Append(@, Info(TTup(<<TAtom("cancel_timer"),
+                                                   TRef(t.ref[1], t.ref[2]), res>>)))]
+  ELSE mb
 Fire(t) ==
   /\ halt = <<>> /\ Settled
   /\ LET q == Resolve(t.to)
@@ -802,17 +825,18 @@ Fire(t) ==
          THEN /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
               /\ last' = [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
                           out |-> <<"timer_dropped", t.msg>>, loc |-> ""]
-              /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+              /\ mbox' = TimerAck(mbox, t, t.time)
+              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
          ELSE /\ sys.fired < MaxTimerFires
               /\ IF Len(mbox[q]) >= MaxMailbox
                  THEN Halt(<<"overflow", "mailbox", q>>,
                            [act |-> "fire", p |-> q, in |-> <<>>,
                             out |-> <<"timer", t.msg>>, loc |-> ""])
                       /\ UNCHANGED <<heap, sys>>
-                 ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@,
+                 ELSE /\ mbox' = TimerAck([mbox EXCEPT ![q] = Append(@,
                                    IF t.ev = NoneT THEN Info(t.msg)
                                    ELSE [k |-> "event", type |-> t.ev, content |-> t.msg,
-                                         ref |-> t.ref, nm |-> t.nm])]
+                                         ref |-> t.ref, nm |-> t.nm])], t, False)
                       /\ sys'  = [sys EXCEPT !.timers = @ \ {t}, !.fired = @ + 1]
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
@@ -824,7 +848,8 @@ Forget(t) ==
   /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
   /\ last' = [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
               out |-> <<"timer_cancelled", t.msg>>, loc |-> ""]
-  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+  /\ mbox' = TimerAck(mbox, t, t.time)
+  /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
 (* Legitimate quiescence: nobody has anything left to do. *)
 Quiet(p) ==
@@ -876,9 +901,13 @@ Next ==
   \/ TimerStall
   \/ Stutter
 
-(* For the runner: a finished run in which a timer was still pending when  *)
-(* the budget ran out. A pass is then a pass within that budget.           *)
-GlaTimerProbe == (halt = <<>> /\ Terminal /\ Settled /\ BudgetOut) => PrintT("GLA_TIMER_CUT")
+(* For the runner: the budget is used up and a timer could still reach a   *)
+(* live process (one cancelled asynchronously included). The behaviours in *)
+(* which it fires are not explored, whatever happens to the timer later,   *)
+(* so a pass is a pass within that budget. Said once per TLC worker.       *)
+TimerCut == /\ halt = <<>> /\ sys.fired >= MaxTimerFires
+            /\ \E t \in sys.timers : LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
+GlaTimerProbe == TimerCut => (TLCGet(1) \/ (PrintT("GLA_TIMER_CUT") /\ TLCSet(1, TRUE)))
 
 -----------------------------------------------------------------------------
 (* Generic properties *)
@@ -891,7 +920,9 @@ GlaNoHalt == halt = <<>>
 (* purpose; anything else is a crash.                                      *)
 NormalExit(r) == \/ r = TAtom("normal") \/ r = TAtom("shutdown")
                  \/ IsTup(r, 2) /\ Elem(r, 1) = TAtom("shutdown")
-NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
+(* A scenario may declare that a process ends with a given reason.        *)
+Expected(p) == ~Alive(p) /\ <<p, status[p].reason>> \in ExpectExit
+NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p)
 
 (* p is blocked on q: p waits, its reply has not arrived, and q still owes *)
 (* it, i.e. the request is queued at q or q is inside the callback for it. *)
@@ -917,8 +948,8 @@ NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs
 SuccessTerminal ==
   /\ halt = <<>>
   /\ Terminal /\ Settled
-  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
-  /\ \A p \in Clients : frame[p].pc = "done"
+  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p)
+  /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p)
 GlaNotSuccess == ~SuccessTerminal
 
 -----------------------------------------------------------------------------

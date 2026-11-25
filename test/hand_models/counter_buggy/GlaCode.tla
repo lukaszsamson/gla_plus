@@ -48,5 +48,6 @@ HandleInfo(p, msg, s, h)    == ORet(TTup(<<TAtom("noreply"), s>>), h, "counter.e
 RecvMatch(self, pc, e, m, h) == FALSE   \* no receive in this model
 Statems == {}
 KeepAlive == {}
+ExpectExit == {}
 HandleEvent(p, type, content, state, data, h) == OUnsup(0, "")
 =============================================================================

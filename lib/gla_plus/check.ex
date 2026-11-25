@@ -198,17 +198,24 @@ defmodule GlaPlus.Check do
 
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
           cut = String.contains?(out.raw, "GLA_TIMER_CUT")
+          batch = String.contains?(out.raw, "GLA_ETS_BATCH")
 
           %{
             result
             | kind: :pass,
               terminals: if(scenario.observe, do: out.terminals),
-              exhaustive: not cut,
+              exhaustive: not cut and not batch,
               limits:
                 if(cut,
                   do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
                   else: []
-                )
+                ) ++
+                  if(batch,
+                    do: [
+                      "several uses of shared tables ran as one step (inside a try or a closure): what other processes could do between them was not explored"
+                    ],
+                    else: []
+                  )
           }
         else
           # The observations are still real; only "pass" is withheld.

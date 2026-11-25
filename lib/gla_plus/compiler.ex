@@ -1131,14 +1131,38 @@ defmodule GlaPlus.Compiler do
         )
 
       true ->
-        k = reify(step_end(ctx, k))
+        # With shared tables the protected part is a step of its own: what
+        # follows it (the `else` part, a handler, the code after the try)
+        # starts a new one, so other processes can run in between.
+        cut? = ctx.mode == :code and Process.get(:gla_shared_ets) == true
+        k = reify(k)
         r = fresh("x")
         rfv = MapSet.new([r])
         {ac, afv} = comp(arg, env, %{ctx | mode: :fun}, fun_tail())
 
+        after_arg = fn values, heap_expr, cont ->
+          if cut? do
+            names = Enum.map(values, fn _ -> fresh("x") end)
+            bound = Enum.map(names, &{&1, MapSet.new([&1])})
+
+            {code, fv} =
+              with_heap(heap_expr, fn ->
+                effect("OYield", [], ctx, {:small, fn _ -> cont.(bound) end}, {"TAtom(\"ok\")", MapSet.new()})
+              end)
+
+            lets =
+              names |> Enum.zip(values) |> Enum.map_join("\n     ", fn {n, {c, _}} -> "#{n} == #{c}" end)
+
+            {"(LET #{lets}\n IN  #{code})",
+             fv |> MapSet.difference(MapSet.new(names)) |> MapSet.union(fvs(values))}
+          else
+            with_heap(heap_expr, fn -> cont.(values) end)
+          end
+        end
+
         {bc, bfv} =
-          with_heap("#{r}.h", fn ->
-            bind_all(vars, [{"#{r}.v", rfv}], env, fn env2 ->
+          after_arg.([{"#{r}.v", rfv}], "#{r}.h", fn values ->
+            bind_all(vars, values, env, fn env2 ->
               comp(:cerl.try_body(node), env2, ctx, k)
             end)
           end)
@@ -1153,8 +1177,8 @@ defmodule GlaPlus.Compiler do
         caught = if length(evars) == 2, do: Enum.take(caught, 2), else: caught
 
         {hc, hfv} =
-          with_heap("ErrHeap(#{r}, #{heap()})", fn ->
-            bind_all(evars, caught, env, fn env2 ->
+          after_arg.(caught, "ErrHeap(#{r}, #{heap()})", fn values ->
+            bind_all(evars, values, env, fn env2 ->
               comp(:cerl.try_handler(node), env2, ctx, k)
             end)
           end)
@@ -1828,13 +1852,13 @@ defmodule GlaPlus.Compiler do
         assume("one node: node/0 and node/1 are :nonode@nohost")
         kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
 
-      {mod, fun, arity} in [
-        {GenServer, :whereis, 1},
-        {Process, :whereis, 1},
-        {:erlang, :whereis, 1}
-      ] ->
-        assume("whereis/1 finds a registered name whether or not its process is still alive")
-        bif("Whereis", vs, ctx, k)
+      {mod, fun, arity} == {GenServer, :whereis, 1} ->
+        bif("WhereisG", vs ++ [{"#{heap()}.alive", MapSet.new()}], ctx, k)
+
+      {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] ->
+        none = if mod == Process, do: "nil", else: "undefined"
+        alive = {"#{heap()}.alive", MapSet.new()}
+        bif("WhereisA", vs ++ [{"TAtom(\"#{none}\")", MapSet.new()}, alive], ctx, k)
 
       mod == Kernel and fun == :inspect and arity in [1, 2] ->
         assume(
@@ -1930,7 +1954,8 @@ defmodule GlaPlus.Compiler do
   # An operator that may change the heap: it takes the current heap as its
   # last argument and returns OkH(value, heap) or Err(reason).
   defp hbif(op, vs, ctx, k) do
-    {_, kf} = step_end(ctx, k)
+    # giving a table away sends a message: always the last thing in a step
+    {_, kf} = if op == "EtsGiveAway", do: step_end(ctx, k, true), else: step_end(ctx, k)
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     call = "#{op}(#{codes(vs)}, #{heap()})"
@@ -1946,13 +1971,15 @@ defmodule GlaPlus.Compiler do
   # have used a table (an ETS call, a closure, a recursive function, a try),
   # and what follows is a step of its own. Inside code that cannot be cut
   # (a closure, the protected part of a try) several uses stay one step.
-  defp step_end(%{mode: :code} = ctx, {_, kf} = k) do
-    if Process.get(:gla_shared_ets),
+  defp step_end(ctx, k, always \\ false)
+
+  defp step_end(%{mode: :code} = ctx, {_, kf} = k, always) do
+    if always or Process.get(:gla_shared_ets),
       do: {:big, fn v -> effect("OYield", [], ctx, {:small, kf}, v) end},
       else: k
   end
 
-  defp step_end(_ctx, k), do: k
+  defp step_end(_ctx, k, _always), do: k
 
   # Binds the result of a call and branches on it.
   #

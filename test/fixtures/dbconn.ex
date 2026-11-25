@@ -31,22 +31,8 @@ defmodule Fix.DbPool do
 end
 
 defmodule Fix.DbStubs do
-  # Holder.checkout/3 without its redirect branch (which calls itself) and
-  # without telemetry. Time stands still at 0.
-  def checkout(pool, callers, opts) do
-    queue? = Keyword.get(opts, :queue, true)
-
-    timeout =
-      case Keyword.get(opts, :timeout, 15000) do
-        :infinity -> nil
-        t -> t
-      end
-
-    case DBConnection.Holder.checkout(pool, callers, queue?, 0, timeout) do
-      {:exit, reason} -> exit({reason, {DBConnection.Holder, :checkout, [pool]}})
-      other -> other
-    end
-  end
+  # telemetry is outside the scenario
+  def telemetry(_event, _measurements, _metadata), do: :ok
 
   def monotonic_time, do: 0
   def monotonic_time(_unit), do: 0

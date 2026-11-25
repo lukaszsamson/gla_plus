@@ -258,6 +258,7 @@ defmodule GlaPlus.Compiler do
     # of a table then ends the step
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
     Process.put(:gla_remote_funs, %{})
+    Process.put(:gla_kids, %{})
 
     Process.put(:gla_state, %{
       n: 0,
@@ -621,8 +622,10 @@ defmodule GlaPlus.Compiler do
   end
 
   defp reify({:small, _} = k), do: k
+  defp reify({:big, _} = k), do: elem(join_point(k), 0)
 
-  defp reify({:big, fun}) do
+  # The continuation as an operator, and the variables it takes along.
+  defp join_point({_, fun}) do
     name = fresh("J")
     r = fresh("x")
     {body, fv} = with_heap("h", fn -> fun.({r, MapSet.new([r])}) end)
@@ -634,11 +637,11 @@ defmodule GlaPlus.Compiler do
       "#{name}(#{Enum.join(["self" | params] ++ ["h", r], ", ")}) ==\n#{indent(body)}"
     )
 
-    {:small,
-     fn {v, vfv} ->
-       {"#{name}(#{Enum.join(["self" | params] ++ [heap(), v], ", ")})",
-        MapSet.union(MapSet.new(params), vfv)}
-     end}
+    {{:small,
+      fn {v, vfv} ->
+        {"#{name}(#{Enum.join(["self" | params] ++ [heap(), v], ", ")})",
+         MapSet.union(MapSet.new(params), vfv)}
+      end}, params}
   end
 
   # ---------------------------------------------------------------------
@@ -2270,6 +2273,9 @@ defmodule GlaPlus.Compiler do
     mfa = {mod, fun, arity}
 
     cond do
+      recursive?(mfa) and ctx.mode == :code and effect_target?(mfa, MapSet.new()) ->
+        effect_loop(mfa, vs, ctx, k)
+
       recursive?(mfa) ->
         hbif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k)
 
@@ -2285,11 +2291,14 @@ defmodule GlaPlus.Compiler do
             k2 =
               case k do
                 {kind, kf} ->
-                  {kind,
-                   fn v ->
-                     Process.put(:gla_loc, here)
-                     kf.(v)
-                   end}
+                  same_k(
+                    {kind,
+                     fn v ->
+                       Process.put(:gla_loc, here)
+                       kf.(v)
+                     end},
+                    k
+                  )
               end
 
             bind_all(:cerl.fun_vars(def), vs, %{}, fn env ->
@@ -2301,6 +2310,77 @@ defmodule GlaPlus.Compiler do
             unsup("call to undefined #{inspect(mod)}.#{fun}/#{arity}", ctx)
         end
     end
+  end
+
+  # A function with effects that calls itself (a receive loop, a retry).
+  #
+  # It becomes an operator of its own for this call: its parameters, the
+  # variables the caller's continuation needs, and that continuation built
+  # in. A call back to it from a place where the continuation is still the
+  # same one (its last call, directly or through other functions) is a
+  # call of that operator, so a loop runs on without growing anything. A
+  # call from any other place would need the rest of the caller to be kept
+  # somewhere: that is the frame stack, and it is reported as unsupported.
+  defp effect_loop({mod, fun, arity} = mfa, vs, ctx, k) do
+    loops = Map.get(ctx, :loops, %{})
+    id = kid(k)
+
+    case loops do
+      %{^mfa => %{kid: ^id} = loop} when id != nil ->
+        {"#{loop.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ loop.caps ++ [heap()], ", ")})",
+         MapSet.union(fvs(vs), MapSet.new(loop.caps))}
+
+      %{^mfa => _} ->
+        unsup(
+          "#{inspect(mod)}.#{fun}/#{arity} has effects and calls itself from a place that is not its last call",
+          ctx
+        )
+
+      _ ->
+        {k, caps} = join_point(k)
+        id = id || fresh("K")
+        Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), elem(k, 1), id))
+        name = fresh("L")
+        loop = %{name: name, kid: id, caps: caps}
+        {:ok, def} = fun_def(mod, fun, arity)
+        params = for _ <- 1..arity//1, do: fresh("x")
+        here = Process.get(:gla_loc)
+        set_loc(def, mod)
+
+        {body, _} =
+          with_heap("h", fn ->
+            comp(
+              :cerl.fun_body(def),
+              bind_params(:cerl.fun_vars(def), params),
+              %{ctx | mod: mod, stack: [mfa | ctx.stack]} |> Map.put(:loops, Map.put(loops, mfa, loop)),
+              k
+            )
+          end)
+
+        Process.put(:gla_loc, here)
+
+        add_def(
+          name,
+          arity + length(caps) + 2,
+          "\\* #{inspect(mod)}.#{fun}/#{arity} (a loop with effects)\n#{name}(#{Enum.join(["self"] ++ params ++ caps ++ ["h"], ", ")}) ==\n#{indent(body)}"
+        )
+
+        {"#{name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ caps ++ [heap()], ", ")})",
+         MapSet.union(fvs(vs), MapSet.new(caps))}
+    end
+  end
+
+  # Which continuation is this? Known for the continuation of a loop and
+  # for the wrappers that stand for it.
+  defp kid({_, f}), do: Map.get(Process.get(:gla_kids, %{}), f)
+
+  defp same_k({_, f2} = k2, k) do
+    case kid(k) do
+      nil -> k2
+      id -> Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), f2, id))
+    end
+
+    k2
   end
 
   defp comp_primop(node, env, ctx) do

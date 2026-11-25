@@ -3,8 +3,9 @@ defmodule GlaPlus.Step23DbConnectionTest do
   The checkout protocol of db_connection (6599057), UNMODIFIED:
   `DBConnection.Ownership.Proxy` and `DBConnection.Holder` from their BEAM
   files, with a one-connection pool written with Holder's pool API, and
-  stubs for the clock, for logging helpers and for the recursive entry
-  `Holder.checkout/3` (test/fixtures/dbconn.ex).
+  stubs for the clock, for telemetry and for logging helpers
+  (test/fixtures/dbconn.ex). The client entry is the real
+  `Holder.checkout/3`, redirect branch included.
 
   The connection is an ETS table that is handed from process to process,
   so the scenario uses shared tables, heirs and timers with asynchronous
@@ -52,7 +53,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
             keep_alive: [:own],
             shared_ets: true,
             stubs: %{
-              {DBConnection.Holder, :checkout, 3} => {st, :checkout},
+              {:telemetry, :execute, 3} => {st, :telemetry},
               {System, :monotonic_time, 0} => {st, :monotonic_time},
               {System, :monotonic_time, 1} => {st, :monotonic_time},
               {:erlang, :monotonic_time, 0} => {st, :monotonic_time},
@@ -118,7 +119,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
           :ok
 
         {:exit, reason} ->
-          assert reason =~ ~r/^\{(:noproc|\{:shutdown, %\{.*DBConnection\.ConnectionError.*\}\}), \{DBConnection\.Holder, :checkout, \[#PID<proxy>\]\}\}$/s,
+          assert reason =~ ~r/^\{(:noproc|\{:shutdown, %\{.*DBConnection\.ConnectionError.*\}\}), \{DBConnection\.Holder, :checkout, \[#PID<proxy>, \[\{:timeout, :infinity\}\]\]\}\}$/s,
                  reason
       end
     end

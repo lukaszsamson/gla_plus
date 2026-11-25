@@ -110,7 +110,8 @@ IsDownFor(m, ref) ==
 (* A dead process whose death still has consequences to deliver. *)
 Unburied(p) ==
   /\ ~Alive(p)
-  /\ \/ \E l \in sys.links : p \in l
+  /\ \/ DOMAIN heap[p].tabs # {}      \* its tables go to their heirs or are deleted
+     \/ \E l \in sys.links : p \in l
      \/ \E m \in sys.mons : m.of = p \/ m.by = p
      \/ p \in sys.trap
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
@@ -176,11 +177,21 @@ SysCall(p, op, g2, mb) ==
               IN  OneRef(SysOk(TRef(p, refc[p]),
                                [sys EXCEPT !.timers = @ \cup
                                   {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
-                                    time |-> g2[1], ev |-> NoneT, nm |-> NoneT]}], mb))
+                                    time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE]}], mb))
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
-              IN  IF hit = {} THEN SysOk(False, sys, mb)
+                  \* cancel_timer(ref, info: false) answers ok
+                  quiet == Len(g2) = 2 /\ IsList(g2[2]) /\ \E i \in 1..Len(g2[2].l) :
+                             g2[2].l[i] = TTup(<<TAtom("info"), False>>)
+                  \* cancel_timer(ref, async: true) returns before the timer is
+                  \* stopped: it may still fire (a late timeout message)
+                  async == Len(g2) = 2 /\ IsList(g2[2]) /\ \E i \in 1..Len(g2[2].l) :
+                             g2[2].l[i] = TTup(<<TAtom("async"), True>>)
+                  left  == IF async THEN (sys.timers \ hit) \cup {[t EXCEPT !.gone = TRUE] : t \in hit}
+                           ELSE sys.timers \ hit
+              IN  IF quiet \/ async THEN SysOk(TAtom("ok"), [sys EXCEPT !.timers = left], mb)
+                  ELSE IF hit = {} THEN SysOk(False, sys, mb)
                   ELSE SysOk((CHOOSE t \in hit : TRUE).time,
                              [sys EXCEPT !.timers = @ \ hit], mb)
     [] op = "exit" ->            \* exit(pid, reason): an exit signal
@@ -267,6 +278,7 @@ SmTimer(p, a) ==
    ev   |-> IF ActStateT(a) THEN TAtom("state_timeout")
             ELSE IF ActNamedT(a) THEN Elem(a, 1) ELSE TAtom("timeout"),
    nm   |-> IF ActNamedT(a) THEN Elem(Elem(a, 1), 2) ELSE NoneT,
+   gone |-> FALSE,
    time |-> IF SmBare(a) THEN a ELSE Elem(a, 2),
    msg  |-> IF SmBare(a) THEN a ELSE Elem(a, 3)]
 
@@ -352,6 +364,7 @@ Brief(o) ==
     [] o.tag = "choose" -> <<"choose", o.opts>>
     [] o.tag = "sys"   -> <<"sys", o.op, o.args>>
     [] o.tag = "recv"  -> <<"recv", o.after>>
+    [] o.tag = "yield" -> <<"yield">>
     [] OTHER           -> <<"unsupported", o.id>>
 
 Halt(h, lst) ==
@@ -487,6 +500,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          THEN Halt(<<"unsupported", IntOf(Elem(o.reason, 2))>>, lst)
          ELSE DoExit(p, o.reason, mb, lst)
     [] o.tag = "ret" -> Return(p, o.val, mb, ctx, lst)
+    [] o.tag = "yield" -> Local(p, mb, Continue(o, ctx), st[p], lst)
     [] o.tag = "choose" ->
          \* One successor per option. The continuation reads the chosen
          \* value from the field gla_choice of its environment.
@@ -556,18 +570,33 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
 (* of the named tables of the other processes. Their contents are not      *)
 (* visible, so using one stops the check as unsupported; creating a table  *)
 (* under a name that is taken fails as it does on the BEAM.                *)
+(* A step sees every table; each records its owner and who may use it.    *)
+(* h.out collects messages the step sends besides its final effect (the    *)
+(* transfer message of ets:give_away), h.alive is who is alive.            *)
+TabIds == UNION {DOMAIN heap[q].tabs : q \in Procs}
 HeapOf(p) ==
-  [next |-> heap[p].next, tabs |-> heap[p].tabs,
-   foreign |-> {t \in UNION {DOMAIN heap[q].tabs : q \in Procs \ {p}} : Is(t, "a")}]
+  [next |-> heap[p].next,
+   tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
+   out |-> <<>>,
+   alive |-> {q \in Procs : Alive(q)}]
+(* After the step every table is filed under its owner again. *)
+Filed(p, h) ==
+  [q \in Procs |->
+     [next |-> IF q = p THEN h.next ELSE heap[q].next,
+      tabs |-> [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |-> h.tabs[t]]]]
 
 (* The heap the step left behind becomes the process's heap. A process    *)
 (* that died loses its tables.                                             *)
 Apply(p, o, mb, ctx, lst) ==
-  /\ ApplyOutcome(p, o, mb, ctx, lst)
-  /\ heap' = [heap EXCEPT ![p] =
-                IF ~status'[p].alive THEN EmptyHeap
-                ELSE IF o.tag \in {"exit", "unsupported"} THEN heap[p]
-                ELSE [next |-> o.h.next, tabs |-> o.h.tabs]]
+  \* messages the step sent on the side (a table given away) go first
+  /\ LET sent == IF "h" \in DOMAIN o
+                 THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
+                 ELSE [mb |-> mb, over |-> <<>>]
+     IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
+         ELSE ApplyOutcome(p, o, sent.mb, ctx, lst)
+  \* A process that dies keeps its tables until it is buried (Bury hands
+  \* them to their heirs).
+  /\ heap' = IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
   /\ sys' = IF halt' # <<>> \/ ~status'[p].alive THEN sys
             ELSE IF o.tag = "sys" THEN SysCall(p, o.op, o.args, mb).sys
             ELSE IF o.tag = "ret" /\ ctx.k \in {"statem", "sminit"}
@@ -641,8 +670,7 @@ CallerDown(p) ==
   /\ LET r == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
      IN  DoExit(p, r, mbox,
                 [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""])
-  /\ heap' = [heap EXCEPT ![p] = EmptyHeap]
-  /\ UNCHANGED sys
+  /\ UNCHANGED <<heap, sys>>
 
 (* A message as the term a receive sees. *)
 AsTerm(m) ==
@@ -707,8 +735,7 @@ SmFlush(p) ==
          ELSE IF more # <<>>
          THEN Local(p, e1.mb, [frame[p] EXCEPT !.env.rest = more], st[p], lst) /\ UNCHANGED <<heap, sys>>
          ELSE IF e.stop
-         THEN DoStop(p, e.reason, st[p], e1.mb, lst)
-              /\ heap' = [heap EXCEPT ![p] = EmptyHeap] /\ UNCHANGED sys
+         THEN DoStop(p, e.reason, st[p], e1.mb, lst) /\ UNCHANGED <<heap, sys>>
          ELSE Local(p, e1.mb, IdleFrame, st[p], lst) /\ UNCHANGED <<heap, sys>>
 
 (* An exit signal kills a process that does not trap exits. *)
@@ -718,10 +745,9 @@ Reap(d) ==
                   IF Alive(d[1]) THEN [alive |-> FALSE, reason |-> d[2]] ELSE @]
   /\ frame'  = [frame EXCEPT ![d[1]] = IF Alive(d[1]) THEN DeadFrame ELSE @]
   /\ mbox'   = [mbox EXCEPT ![d[1]] = <<>>]
-  /\ heap'   = [heap EXCEPT ![d[1]] = EmptyHeap]
   /\ sys'    = [sys EXCEPT !.doomed = @ \ {d}]
   /\ last'   = [act |-> "killed", p |-> d[1], in |-> <<>>, out |-> <<"exit", d[2]>>, loc |-> ""]
-  /\ UNCHANGED <<st, result, refc, halt>>
+  /\ UNCHANGED <<st, result, refc, halt, heap>>
 
 (* What a death causes: EXIT messages to linked processes that trap exits, *)
 (* exit signals to those that do not (unless the reason is normal), DOWN   *)
@@ -734,8 +760,17 @@ Bury(p) ==
          exits    == {<<q, ExitMsg(p, reason)>> : q \in trapping}
          downs    == {<<m.by, DownMsg(m.ref, m.obj, reason)>> :
                         m \in {m \in sys.mons : m.of = p /\ Alive(m.by)}}
+         \* a table with a living heir goes to it, with a message; the
+         \* others are deleted
+         tabs     == heap[p].tabs
+         inherit  == {t \in DOMAIN tabs : tabs[t].heir # <<>> /\ tabs[t].heir[1] # p
+                                            /\ Alive(tabs[t].heir[1])}
+         moves    == {<<tabs[t].heir[1],
+                        Info(TTup(<<TAtom("ETS-TRANSFER"), t, TPid(p), tabs[t].heir[2]>>))>> :
+                        t \in inherit}
          first    == EnqSet(mbox, exits)
-         res      == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, downs)
+         second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, downs)
+         res      == IF second.over # <<>> THEN second ELSE EnqSet(second.mb, moves)
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
                       out |-> <<"signals", Cardinality(exits) + Cardinality(downs)>>, loc |-> ""]
      IN  IF res.over # <<>>
@@ -748,8 +783,14 @@ Bury(p) ==
                             !.doomed = @ \cup
                               (IF reason = TAtom("normal") THEN {}
                                ELSE {<<q, reason>> : q \in peers \ trapping})]
+              /\ heap' = [q \in Procs |->
+                           IF q = p THEN EmptyHeap
+                           ELSE [heap[q] EXCEPT !.tabs =
+                                   [t \in DOMAIN @ \cup {t \in inherit : tabs[t].heir[1] = q} |->
+                                      IF t \in DOMAIN @ THEN @[t]
+                                      ELSE [tabs[t] EXCEPT !.owner = q]]]]
               /\ last' = lst
-              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+              /\ UNCHANGED <<status, st, frame, result, refc, halt>>
 
 (* A pending timer fires. Time is not modelled: any pending timer may fire *)
 (* at any moment, at most MaxTimerFires times in a behaviour. A timer for  *)
@@ -777,6 +818,14 @@ Fire(t) ==
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
+(* A timer cancelled asynchronously that did not fire after all. *)
+Forget(t) ==
+  /\ halt = <<>> /\ t.gone
+  /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
+  /\ last' = [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
+              out |-> <<"timer_cancelled", t.msg>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
 (* Legitimate quiescence: nobody has anything left to do. *)
 Quiet(p) ==
   \/ ~Alive(p)
@@ -791,7 +840,7 @@ Stutter == ((Terminal /\ Settled) \/ halt # <<>>) /\ UNCHANGED vars
 
 (* The timer budget is used up while a timer for a live process is still   *)
 (* pending: behaviours in which it fires are not explored.                 *)
-LiveTimer(t) == LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
+LiveTimer(t) == LET q == Resolve(t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
 BudgetOut == sys.fired >= MaxTimerFires /\ \E t \in sys.timers : LiveTimer(t)
 
 (* No action of a process, signal or timer is enabled. (The guards of the  *)
@@ -808,6 +857,7 @@ Stuck ==
   /\ Settled
   /\ \A p \in Procs : ~CanStep(p)
   /\ \A t \in sys.timers : LiveTimer(t) /\ sys.fired >= MaxTimerFires
+                           \* (a timer that is dead or cancelled can still be dropped)
 
 (* Stuck with the budget used up: a process may be waiting for a timer     *)
 (* that would have fired. That is a limit of the exploration, neither a    *)
@@ -822,7 +872,7 @@ Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p)
   \/ \E d \in sys.doomed : Reap(d)
-  \/ \E t \in sys.timers : Fire(t)
+  \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ TimerStall
   \/ Stutter
 
@@ -837,7 +887,10 @@ GlaTimerProbe == (halt = <<>> /\ Terminal /\ Settled /\ BudgetOut) => PrintT("GL
 (* The runner reports that as inconclusive / unsupported, not as a bug.    *)
 GlaNoHalt == halt = <<>>
 
-NormalExit(r) == r \in {TAtom("normal"), TAtom("shutdown")}
+(* normal, shutdown and {shutdown, Term} are how OTP processes stop on     *)
+(* purpose; anything else is a crash.                                      *)
+NormalExit(r) == \/ r = TAtom("normal") \/ r = TAtom("shutdown")
+                 \/ IsTup(r, 2) /\ Elem(r, 1) = TAtom("shutdown")
 NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
 
 (* p is blocked on q: p waits, its reply has not arrived, and q still owes *)

@@ -36,8 +36,9 @@ bounds, and which property from a small hand-written TLA+ file to check.
    `unsupported` (reachable code that cannot be translated) or `inconclusive`
    (a bound was exceeded, or a pass would have been vacuous).
 
-Design: `HLD_DRAFT_MERGED.txt`. Results per step: `docs/STEP0.md` …
-`docs/STEP12.md`; coverage survey of real projects: `docs/SURVEY.md`.
+Design and roadmap: `HLD_DRAFT_MERGED.txt`. Results per step:
+`docs/STEP0.md` … `docs/STEP14.md`. Census of process code in 144
+open-source applications: `docs/SURVEY_OSS.md`.
 
 ## Requirements
 
@@ -62,17 +63,33 @@ use into `_gla/tools`.
 | `tracker_lossy.exs` | counterexample: the same code with the heartbeat losses chosen by the checker (256 patterns). Passes with two changes to `State.merge/3`, see `docs/STEP9.md` |
 | `shard_t1.exs` | counterexample on three unmodified `Phoenix.Tracker.Shard` processes, with a model of Phoenix.PubSub written in Elixir. `docs/STEP10.md` |
 
+The checkout protocol of db_connection (`DBConnection.Ownership.Proxy` and
+`DBConnection.Holder`, unmodified) is checked by
+`test/step23_db_connection_test.exs`: it passes on the current code and
+finds the late deadline timeout that db_connection #355 fixed on the code
+before the fix. `docs/STEP14.md`.
+
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.
 
 ## Limits
 
-GenServer only (no gen_statem, Supervisor, Task, Agent as behaviours).
 Supported in translated code: pattern matching, guards, maps, closures,
-recursion, a library of `Enum`/`Map`/`MapSet`/`:maps`/`:lists`/`:sets`
-functions, and ETS tables private to one process with match specifications.
-Not yet: `try`, binaries beyond opaque strings, floats, effects inside
-closures or recursive functions, timeouts, monitors, links, crash injection,
-shared ETS, persistent_term, process dictionary. One delivery model (enqueue
-at send time, one node, on-heap queues). See `docs/STEP8.md` for the latest
-state and the HLD for the roadmap.
+recursion and local loops, `try`/`rescue`/`catch`/`after` around code
+without effects, strings as values (no bytes), `Enum`, `:lists`, `:queue`
+and friends translated from their own source, ETS with match
+specifications, and with `shared_ets: true` tables used and handed over
+between processes. In the runtime: GenServer, gen_statem (no state enter
+calls), `receive`, links, exit signals, monitors, timers.
+
+Not yet: effects inside recursive functions or general closures, `try`
+around effects, binary matching, floats, `handle_continue`, `terminate/2`,
+call timeouts, processes started during a run, supervisors, Registry,
+persistent_term, the process dictionary. One delivery model (enqueue at
+send time, one node, on-heap queues). Time is not modelled: a timer may
+fire at any moment, a bounded number of times.
+
+A pass is a pass for the scenario and its bounds, with the assumptions
+listed in the result; when a bound cut the exploration short without an
+error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
+the latest state `docs/STEP14.md`.

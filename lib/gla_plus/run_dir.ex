@@ -24,10 +24,18 @@ defmodule GlaPlus.RunDir do
     dir
   end
 
+  # GLA_PRIV points at another copy of the runtime files, for working on
+  # them while a check that uses the real ones is running.
   def priv do
-    case :code.priv_dir(:gla_plus) do
-      {:error, _} -> Path.join(File.cwd!(), "priv")
-      dir -> to_string(dir)
+    case System.get_env("GLA_PRIV") || :code.priv_dir(:gla_plus) do
+      dir when is_binary(dir) ->
+        dir
+
+      {:error, _} ->
+        Path.join(File.cwd!(), "priv")
+
+      dir ->
+        to_string(dir)
     end
   end
 

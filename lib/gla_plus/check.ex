@@ -115,8 +115,16 @@ defmodule GlaPlus.Check do
 
           ["unsupported", -1] ->
             text =
-              "an ETS table was used by a process that does not own it (shared tables are not modelled yet)"
+              "an ETS table was used by a process that does not own it; set shared_ets: true in the scenario"
 
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
+          ["unsupported", -3] ->
+            text = "to_string of a term that is not a string, an atom or an integer"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
+          ["unsupported", 0] ->
+            text = "enumeration of a value that is not a list, a map, a MapSet or a range"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
           ["unsupported", -2] ->
@@ -330,6 +338,8 @@ defmodule GlaPlus.Check do
   defp describe_out(["sys", op, args]),
     do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"
 
+  defp describe_out(["yield"]), do: "has used a table"
+
   defp describe_out(["recv", after_]) do
     if Value.term(after_) == ":infinity",
       do: "waits in receive",
@@ -341,6 +351,8 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["timers", _n]), do: "the timer budget is used up and a timer is pending"
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
+  defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
+
   defp describe_out(["timer_dropped", msg]), do: "#{short(msg)} dropped, the receiver is gone"
 
   defp describe_out(["unsupported", id]) when is_integer(id),

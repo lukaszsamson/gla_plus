@@ -334,6 +334,7 @@ defmodule GlaPlus.Census do
               effect: false,
               receive: false,
               closures: [],
+              tries: [],
               uses: []
             }
 
@@ -424,12 +425,28 @@ defmodule GlaPlus.Census do
         body
       )
 
+    # the protected part of every try: it must be free of effects
+    tries =
+      :cerl_trees.fold(
+        fn node, acc ->
+          if :cerl.type(node) == :try do
+            {_, c, e, _, _} = facts(:cerl.try_arg(node), mod, app, where)
+            [%{calls: c, effect: e} | acc]
+          else
+            acc
+          end
+        end,
+        [],
+        body
+      )
+
     %{
       sites: sites,
       calls: Enum.uniq(calls),
       effect: effect,
       receive: recv,
       closures: closures,
+      tries: tries,
       uses: uses
     }
   end
@@ -461,6 +478,14 @@ defmodule GlaPlus.Census do
         {effect, recv, uses} = effect(node, effect, recv, uses)
 
         case Survey.classify(node, mod, {app, app}) do
+          # a binary in a pattern is matching, whatever its segments
+          :ok when is_struct(patterns, MapSet) and elem(node, 0) == :c_binary ->
+            if MapSet.member?(patterns, node),
+              do:
+                {[{:language, "binaries and strings", "binary pattern"} | sites], calls, effect,
+                 recv, uses},
+              else: {sites, calls, effect, recv, uses}
+
           :ok ->
             {through_variable(node) ++ sites, calls, effect, recv, uses}
 
@@ -642,7 +667,20 @@ defmodule GlaPlus.Census do
          if(c.receive, do: "receive", else: "send / call / runtime")}
       end
 
-    Enum.flat_map(set, &info(&1).sites) ++ structural ++ closures
+    reaches_effect = fn c ->
+      c.effect or
+        Enum.any?(c.calls, fn x ->
+          MapSet.member?(effectful, x) or
+            (depth == :local and not MapSet.member?(set, x) and effect_deep(x))
+        end)
+    end
+
+    tries =
+      for mfa <- set, t <- info(mfa).tries, reaches_effect.(t), uniq: true do
+        {:language, "try around code with effects", "send / call / receive / runtime"}
+      end
+
+    Enum.flat_map(set, &info(&1).sites) ++ structural ++ closures ++ tries
   end
 
   defp effect_deep(mfa) do
@@ -709,12 +747,10 @@ defmodule GlaPlus.Census do
   end
 
   def feature({:language, "try / rescue" <> _, detail}) do
-    if detail in ["try", "catch", "primop raise", "primop build_stacktrace", ":erlang.raise/3"],
-      do: {:language, "try / rescue / catch / after"},
-      else: {:language, "raise (an exception that ends the process)"}
+    if detail == "catch",
+      do: {:language, "catch Expr (the old form)"},
+      else: {:language, "raise (an exception of the application, or with options)"}
   end
-
-  def feature({:language, "primop raw_raise", _}), do: {:language, "try / rescue / catch / after"}
 
   def feature({:runtime, "other OTP calls" <> _, detail}) do
     mod = detail |> String.split(".") |> Enum.drop(-1) |> Enum.join(".")

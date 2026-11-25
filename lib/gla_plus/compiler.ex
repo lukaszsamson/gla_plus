@@ -63,7 +63,13 @@ defmodule GlaPlus.Compiler do
     {:max, 2} => "BifMax",
     {:min, 2} => "BifMin",
     {:is_function, 1} => "BifIsFunction",
-    {:is_function, 2} => "BifIsFunction2"
+    {:is_function, 2} => "BifIsFunction2",
+    {:setelement, 3} => "BifSetElement",
+    {:rem, 2} => "BifRem",
+    {:abs, 1} => "BifAbs",
+    {:list_to_tuple, 1} => "BifListToTuple",
+    {:tuple_to_list, 1} => "BifTupleToList",
+    {:is_record, 3} => "BifIsRecord"
   }
 
   # Library calls implemented by an operator in GlaLib.inc:
@@ -140,12 +146,48 @@ defmodule GlaPlus.Compiler do
     {:select, 2} => "EtsSelect2",
     {:select, 3} => "EtsSelect3",
     {:select, 1} => "EtsSelect1",
-    {:select_delete, 2} => "EtsSelectDelete"
+    {:select_delete, 2} => "EtsSelectDelete",
+    {:lookup_element, 3} => "EtsLookupElement",
+    {:update_element, 3} => "EtsUpdateElement",
+    {:give_away, 3} => "EtsGiveAway",
+    {:setopts, 2} => "EtsSetopts",
+    {:info, 2} => "EtsInfo2",
+    {:info, 1} => "EtsInfo1"
   }
 
-  # Elixir modules that are thin layers over the above: translated from
-  # their own Core Erlang like application code.
-  @library [Map, MapSet, Keyword, List, Tuple, Access]
+  # Library modules without effects: translated from their own Core Erlang
+  # like application code, wherever no operator above covers the function.
+  # What such a module reaches and the compiler cannot translate (a
+  # protocol call for a value that is not a list, a hash) is reported as
+  # unsupported when a run gets there.
+  @library [
+    Map,
+    MapSet,
+    Keyword,
+    List,
+    Tuple,
+    Access,
+    Enum,
+    Stream.Reducers,
+    Range,
+    :queue,
+    :lists,
+    :orddict,
+    :ordsets,
+    :proplists
+  ]
+
+  # Conversions between strings, atoms and integers (the encoding argument
+  # of the two-argument forms is ignored: text is text here).
+  @text_bifs %{
+    {:integer_to_binary, 1} => "IntToBin",
+    {:atom_to_binary, 1} => "AtomToBin",
+    {:atom_to_binary, 2} => "AtomToBin",
+    {:binary_to_atom, 1} => "BinToAtom",
+    {:binary_to_atom, 2} => "BinToAtom",
+    {:binary_to_existing_atom, 1} => "BinToAtom",
+    {:binary_to_existing_atom, 2} => "BinToAtom"
+  }
 
   @maps_bifs %{
     {:get, 2} => "BifMapGet",
@@ -181,6 +223,15 @@ defmodule GlaPlus.Compiler do
       (mod in @library and Loader.core(mod) != :error) or
       (mod == :erlang and fun == :error and arity in [2, 3]) or
       {mod, fun, arity} == {Exception, :normalize, 3} or
+      {mod, fun, arity} == {String.Chars, :to_string, 1} or
+      (mod == :erlang and fun == :node and arity in [0, 1]) or
+      (mod == :erlang and is_map_key(@text_bifs, {fun, arity})) or
+      {mod, fun, arity} in [
+        {GenServer, :whereis, 1},
+        {Process, :whereis, 1},
+        {:erlang, :whereis, 1}
+      ] or
+      (mod == Kernel and fun == :inspect and arity in [1, 2]) or
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
@@ -200,9 +251,13 @@ defmodule GlaPlus.Compiler do
   Runs `fun` with a fresh compilation state. `modules` are the modules whose
   functions may be inlined. Returns `{fun_result, %Compiler{}}`.
   """
-  def session(modules, fun, beam_dirs \\ [], stubs \\ %{}) do
+  def session(modules, fun, beam_dirs \\ [], stubs \\ %{}, opts \\ []) do
     Process.put(:gla_beam_dirs, beam_dirs)
     Process.put(:gla_stubs, stubs)
+    # tables may be used by processes other than their owner: every use
+    # of a table then ends the step
+    Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
+    Process.put(:gla_remote_funs, %{})
 
     Process.put(:gla_state, %{
       n: 0,
@@ -525,10 +580,12 @@ defmodule GlaPlus.Compiler do
   defp on_err(%{mode: :fun}, {reason, fv}, {class, cfv}),
     do: {"ErrC(#{class}, #{reason}, #{heap()})", MapSet.union(fv, cfv)}
 
-  defp on_err(_ctx, {reason, fv}, {@error, _}), do: {"OExit(#{reason}, #{loc()})", fv}
+  # (the heap goes along: the tables of a dying process pass to their heirs)
+  defp on_err(_ctx, {reason, fv}, {@error, _}),
+    do: {"OExitH(#{reason}, #{heap()}, #{loc()})", fv}
 
   defp on_err(_ctx, {reason, fv}, {class, cfv}),
-    do: {"OExit(ExitReason(#{class}, #{reason}), #{loc()})", MapSet.union(fv, cfv)}
+    do: {"OExitH(ExitReason(#{class}, #{reason}), #{heap()}, #{loc()})", MapSet.union(fv, cfv)}
 
   # The error result `r` of an operator, passed on unchanged.
   defp propagate(%{mode: :guard}, r), do: {"GuardErr(#{r}.v)", MapSet.new([r])}
@@ -537,7 +594,9 @@ defmodule GlaPlus.Compiler do
     do: {"ErrC(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}))", MapSet.new([r])}
 
   defp propagate(_ctx, r),
-    do: {"OExit(ExitReason(ErrClass(#{r}), #{r}.v), #{loc()})", MapSet.new([r])}
+    do:
+      {"OExitH(ExitReason(ErrClass(#{r}), #{r}.v), ErrHeap(#{r}, #{heap()}), #{loc()})",
+       MapSet.new([r])}
 
   defp fun_tail, do: {:small, fn {v, fv} -> {"OkH(#{v}, #{heap()})", fv} end}
 
@@ -590,9 +649,25 @@ defmodule GlaPlus.Compiler do
 
     case :cerl.type(node) do
       :literal ->
-        case lit(:cerl.concrete(node)) do
-          {:ok, code} -> kf.({code, no_fv()})
-          :error -> unsup("literal #{inspect(:cerl.concrete(node), limit: 5)}", ctx)
+        value = :cerl.concrete(node)
+
+        case lit(value) do
+          {:ok, code} ->
+            kf.({code, no_fv()})
+
+          # &Mod.fun/arity: a closure that makes the call
+          :error when is_function(value) ->
+            if :erlang.fun_info(value, :type) == {:type, :external} do
+              {:module, m} = :erlang.fun_info(value, :module)
+              {:name, f} = :erlang.fun_info(value, :name)
+              {:arity, a} = :erlang.fun_info(value, :arity)
+              kf.(remote_fun(m, f, a, ctx))
+            else
+              unsup("a closure in a literal", ctx)
+            end
+
+          :error ->
+            unsup("literal #{inspect(value, limit: 5)}", ctx)
         end
 
       :var ->
@@ -648,9 +723,11 @@ defmodule GlaPlus.Compiler do
 
         with :var <- :cerl.type(op), {f, a} <- :cerl.var_name(op) do
           comp_list(:cerl.apply_args(node), env, ctx, fn vs ->
-            case stub(ctx.mod, f, a) do
-              nil -> inline(ctx.mod, f, a, vs, ctx, k)
-              target -> stubbed(target, {ctx.mod, f, a}, vs, ctx, k)
+            case {env[{:gla_letrec, f, a}], stub(ctx.mod, f, a)} do
+              # a function bound by an enclosing letrec
+              {{name, caps}, _} -> hbif(name, [{"self", no_fv()} | caps ++ vs], ctx, k)
+              {nil, nil} -> inline(ctx.mod, f, a, vs, ctx, k)
+              {nil, target} -> stubbed(target, {ctx.mod, f, a}, vs, ctx, k)
             end
           end)
         else
@@ -694,6 +771,9 @@ defmodule GlaPlus.Compiler do
       :map ->
         comp_map(node, env, ctx, k)
 
+      :binary ->
+        comp_binary(node, env, ctx, k)
+
       :try ->
         comp_try(node, env, ctx, k)
 
@@ -701,7 +781,7 @@ defmodule GlaPlus.Compiler do
         case receive_shape(node) do
           {:ok, shape} when ctx.mode == :code -> comp_receive(shape, env, ctx, k)
           {:ok, _shape} -> unsup("receive inside a closure or a recursive function", ctx)
-          :error -> unsup("letrec expression (a loop the compiler generated)", ctx)
+          :error -> comp_letrec(node, env, ctx, k)
         end
 
       other ->
@@ -876,6 +956,159 @@ defmodule GlaPlus.Compiler do
     )
   end
 
+  @doc "Whether a `<<...>>` expression only builds a string (see comp_binary)."
+  def string_binary?(node) do
+    Enum.all?(:cerl.binary_segments(node), fn seg ->
+      val = :cerl.bitstr_val(seg)
+      size = :cerl.bitstr_size(seg)
+      type = :cerl.concrete(:cerl.bitstr_type(seg))
+
+      (type == :binary and :cerl.is_literal(size) and :cerl.concrete(size) == :all) or
+        (type == :integer and :cerl.is_literal(val) and is_integer(:cerl.concrete(val)) and
+           :cerl.is_literal(size) and is_integer(:cerl.concrete(size)) and
+           rem(:cerl.concrete(size), 8) == 0)
+    end)
+  end
+
+  # <<...>> that builds a string: literal bytes and whole binaries
+  # ("a" <> b, "text #{x}"). The result is a string value that is equal to
+  # any other string with the same text. Anything that needs the bytes
+  # (integers of other sizes, utf8, floats, sizes) is not supported.
+  defp comp_binary(node, env, ctx, k) do
+    parts =
+      Enum.map(:cerl.binary_segments(node), fn seg ->
+        val = :cerl.bitstr_val(seg)
+        size = :cerl.bitstr_size(seg)
+        type = :cerl.concrete(:cerl.bitstr_type(seg))
+        unit = :cerl.concrete(:cerl.bitstr_unit(seg))
+
+        flags = :cerl.concrete(:cerl.bitstr_flags(seg))
+
+        cond do
+          # literal text; the compiler packs several bytes into one integer
+          type == :integer and :cerl.is_literal(val) and is_integer(:cerl.concrete(val)) and
+            :cerl.is_literal(size) and is_integer(:cerl.concrete(size)) and unit == 1 and
+            rem(:cerl.concrete(size), 8) == 0 and :cerl.concrete(val) >= 0 and
+              :little not in flags ->
+            n = :cerl.concrete(size)
+            {:bytes, :erlang.binary_to_list(<<:cerl.concrete(val)::size(n)>>)}
+
+          type == :binary and :cerl.is_literal(size) and :cerl.concrete(size) == :all ->
+            {:whole, val}
+
+          true ->
+            :other
+        end
+      end)
+
+    # runs of literal bytes become string literals
+    chunks =
+      parts
+      |> Enum.chunk_by(&match?({:bytes, _}, &1))
+      |> Enum.flat_map(fn
+        [{:bytes, _} | _] = runs ->
+          [{:text, :erlang.list_to_binary(Enum.map(runs, &elem(&1, 1)))}]
+
+        others ->
+          others
+      end)
+
+    texts = for {:text, t} <- chunks, do: lit(t)
+
+    cond do
+      :other in chunks ->
+        unsup("binary construction that needs the bytes (only strings are built)", ctx)
+
+      :error in texts ->
+        unsup(
+          "a string with characters the model does not hold (newline, quote, non-printable)",
+          ctx
+        )
+
+      true ->
+        nodes = for {:whole, n} <- chunks, do: n
+
+        comp_list(nodes, env, ctx, fn vs ->
+          {items, []} =
+            Enum.map_reduce(chunks, vs, fn
+              {:text, t}, rest -> {{elem(lit(t), 1), no_fv()}, rest}
+              {:whole, _}, [v | rest] -> {v, rest}
+            end)
+
+          assume(
+            "strings are values with equality and concatenation; their bytes, sizes and order are not modelled"
+          )
+
+          bif("BinCat", [{"<<" <> codes(items) <> ">>", fvs(items)}], ctx, k)
+        end)
+    end
+  end
+
+  # letrec: local functions that may call themselves and each other (a
+  # list comprehension in Erlang, a loop the compiler made from
+  # lists:foldl and friends). Each becomes an operator without effects
+  # that takes the variables it uses from outside as extra parameters.
+  defp comp_letrec(node, env, ctx, k) do
+    defs = :cerl.letrec_defs(node)
+
+    free =
+      defs
+      |> Enum.flat_map(fn {_, fun} -> :cerl_trees.free_variables(fun) end)
+      |> Enum.uniq()
+      |> Enum.filter(&(is_map_key(env, &1) and not match?({:gla_letrec, _, _}, &1)))
+      |> Enum.sort_by(&inspect/1)
+
+    outer = env |> Map.keys() |> Enum.filter(&match?({:gla_letrec, _, _}, &1))
+    cap_params = for _ <- free, do: fresh("x")
+    names = Map.new(defs, fn {var, _} -> {:cerl.var_name(var), fresh("R")} end)
+
+    # inside the operators the captured variables are parameters
+    inner =
+      Map.new(Enum.zip(free, cap_params), fn {n, x} -> {n, {x, MapSet.new([x])}} end)
+      |> Map.merge(
+        Map.new(names, fn {{f, a}, name} ->
+          {{:gla_letrec, f, a}, {name, Enum.map(cap_params, &{&1, MapSet.new([&1])})}}
+        end)
+      )
+
+    if outer != [] do
+      unsup("a letrec inside another letrec", ctx)
+    else
+      here = Process.get(:gla_loc)
+
+      for {var, fun} <- defs do
+        {f, a} = :cerl.var_name(var)
+        params = for _ <- 1..a//1, do: fresh("x")
+
+        {body, _} =
+          with_heap("h", fn ->
+            comp(
+              :cerl.fun_body(fun),
+              Map.merge(inner, bind_params(:cerl.fun_vars(fun), params)),
+              %{ctx | mode: :fun, rec: true},
+              fun_tail()
+            )
+          end)
+
+        add_def(
+          names[{f, a}],
+          length(cap_params) + a + 2,
+          "\\* local function #{f}/#{a} at #{here}\n#{names[{f, a}]}(#{Enum.join(["self" | cap_params] ++ params ++ ["h"], ", ")}) ==\n#{indent(body)}"
+        )
+      end
+
+      Process.put(:gla_loc, here)
+      caps = Enum.map(free, &Map.fetch!(env, &1))
+
+      env2 =
+        Enum.reduce(names, env, fn {{f, a}, name}, acc ->
+          Map.put(acc, {:gla_letrec, f, a}, {name, caps})
+        end)
+
+      comp(:cerl.letrec_body(node), env2, ctx, k)
+    end
+  end
+
   # try Arg of Vars -> Body catch Class, Reason, Trace -> Handler.
   #
   # The protected part is compiled as code without effects, which evaluates
@@ -898,7 +1131,7 @@ defmodule GlaPlus.Compiler do
         )
 
       true ->
-        k = reify(k)
+        k = reify(step_end(ctx, k))
         r = fresh("x")
         rfv = MapSet.new([r])
         {ac, afv} = comp(arg, env, %{ctx | mode: :fun}, fun_tail())
@@ -1270,7 +1503,10 @@ defmodule GlaPlus.Compiler do
     {:erlang, :make_ref, 0} => {"make_ref", []},
     {:erlang, :send_after, 3} => {"send_after", [0, 1, 2]},
     {:erlang, :start_timer, 3} => {"start_timer", [0, 1, 2]},
+    # the options (abs: true) concern time, which is not modelled
+    {:erlang, :start_timer, 4} => {"start_timer", [0, 1, 2]},
     {:erlang, :cancel_timer, 1} => {"cancel_timer", [0]},
+    {:erlang, :cancel_timer, 2} => {"cancel_timer", [0, 1]},
     {:erlang, :exit, 2} => {"exit", [0, 1]},
     {:erlang, :exit_signal, 2} => {"exit", [0, 1]},
     {:erlang, :is_process_alive, 1} => {"alive", [0]},
@@ -1537,7 +1773,7 @@ defmodule GlaPlus.Compiler do
 
         if op in ["send_after", "start_timer"] do
           assume(
-            "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left"
+            "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left; a timer cancelled with async: true may still fire afterwards"
           )
         end
 
@@ -1581,6 +1817,32 @@ defmodule GlaPlus.Compiler do
       mod == :erlang and fun == :error and arity in [2, 3] ->
         on_err(ctx, hd(vs))
 
+      {mod, fun, arity} == {String.Chars, :to_string, 1} ->
+        bif("StrOf", vs, ctx, k)
+
+      mod == :erlang and is_map_key(@text_bifs, {fun, arity}) ->
+        bif(@text_bifs[{fun, arity}], Enum.take(vs, 1), ctx, k)
+
+      # one node
+      mod == :erlang and fun == :node and arity in [0, 1] ->
+        assume("one node: node/0 and node/1 are :nonode@nohost")
+        kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
+
+      {mod, fun, arity} in [
+        {GenServer, :whereis, 1},
+        {Process, :whereis, 1},
+        {:erlang, :whereis, 1}
+      ] ->
+        assume("whereis/1 finds a registered name whether or not its process is still alive")
+        bif("Whereis", vs, ctx, k)
+
+      mod == Kernel and fun == :inspect and arity in [1, 2] ->
+        assume(
+          "inspect/1 gives a text that is equal for equal terms; it is not the text Elixir prints"
+        )
+
+        bif("Inspect", [hd(vs)], ctx, k)
+
       # what `rescue e ->` does to a caught reason
       {mod, fun, arity} == {Exception, :normalize, 3} ->
         bif("ExcNormalize", Enum.take(vs, 2), ctx, k)
@@ -1602,7 +1864,13 @@ defmodule GlaPlus.Compiler do
 
       mod == :ets and is_map_key(@ets, {fun, arity}) ->
         assume(
-          "ETS tables are private to the process that creates them (use by another process stops the check as unsupported); set tables are traversed in key order; select/3 returns everything in one batch"
+          if(Process.get(:gla_shared_ets),
+            do:
+              "ETS: tables may be used by any process the BEAM would allow, and each use of a table is a step of its own, except several uses inside one closure or one try, which stay one step",
+            else:
+              "ETS: tables are used by their owner only (use by another process stops the check; set shared_ets: true for it)"
+          ) <>
+            "; set tables are traversed in key order; select/3 returns everything in one batch"
         )
 
         hbif(@ets[{fun, arity}], [{"self", no_fv()} | vs], ctx, k)
@@ -1661,7 +1929,8 @@ defmodule GlaPlus.Compiler do
 
   # An operator that may change the heap: it takes the current heap as its
   # last argument and returns OkH(value, heap) or Err(reason).
-  defp hbif(op, vs, ctx, {_, kf}) do
+  defp hbif(op, vs, ctx, k) do
+    {_, kf} = step_end(ctx, k)
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     call = "#{op}(#{codes(vs)}, #{heap()})"
@@ -1671,6 +1940,19 @@ defmodule GlaPlus.Compiler do
     {bind_result(r, call, kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
   end
+
+  # With tables shared between processes, an operation on a table is
+  # atomic and two of them are not: the step ends after everything that may
+  # have used a table (an ETS call, a closure, a recursive function, a try),
+  # and what follows is a step of its own. Inside code that cannot be cut
+  # (a closure, the protected part of a try) several uses stay one step.
+  defp step_end(%{mode: :code} = ctx, {_, kf} = k) do
+    if Process.get(:gla_shared_ets),
+      do: {:big, fn v -> effect("OYield", [], ctx, {:small, kf}, v) end},
+      else: k
+  end
+
+  defp step_end(_ctx, k), do: k
 
   # Binds the result of a call and branches on it.
   #
@@ -1741,6 +2023,31 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_loc, here)
     id = register_fun(a, params, body, "&#{f}/#{a}")
     {"TFun(#{id}, #{a}, <<>>)", no_fv()}
+  end
+
+  # &Mod.name/arity, as a closure that captures nothing. The same reference
+  # is the same value wherever it is written.
+  defp remote_fun(mod, f, a, ctx) do
+    key = {mod, f, a}
+
+    case Process.get(:gla_remote_funs)[key] do
+      nil ->
+        params = for _ <- 1..a//1, do: fresh("x")
+        here = Process.get(:gla_loc)
+        args = Enum.map(params, &{&1, MapSet.new([&1])})
+
+        {body, _} =
+          with_heap("h", fn -> dispatch(mod, f, args, %{ctx | mode: :fun}, fun_tail()) end)
+
+        Process.put(:gla_loc, here)
+        id = register_fun(a, params, body, "&#{inspect(mod)}.#{f}/#{a}")
+        value = {"TFun(#{id}, #{a}, <<>>)", no_fv()}
+        Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, value))
+        value
+
+      value ->
+        value
+    end
   end
 
   defp register_fun(arity, params, body, what) do
@@ -1917,8 +2224,9 @@ defmodule GlaPlus.Compiler do
         do: "<<>>",
         else: "[" <> Enum.map_join(env_vars, ", ", &"#{&1} |-> #{&1}") <> "]"
 
-    {"#{op}(#{codes(vs)}, #{str(name)}, #{env_code}, #{heap_now}, #{here})",
-     MapSet.union(MapSet.new(env_vars), fvs(vs))}
+    args = Enum.map(vs, &elem(&1, 0)) ++ [str(name), env_code, heap_now, here]
+
+    {"#{op}(#{Enum.join(args, ", ")})", MapSet.union(MapSet.new(env_vars), fvs(vs))}
   end
 
   defp stub(mod, fun, arity), do: Map.get(Process.get(:gla_stubs, %{}), {mod, fun, arity})
@@ -2035,9 +2343,10 @@ defmodule GlaPlus.Compiler do
 
   defp lit(t) when is_tuple(t), do: lit_all(Tuple.to_list(t), &"TTup(<<#{&1}>>)")
 
-  defp lit(m) when is_map(m) and not is_struct(m) do
+  defp lit(m) when is_map(m) do
+    # a struct literal is the map it is, with its :__struct__ key
     pairs =
-      Enum.map(m, fn {k, v} ->
+      Enum.map(:maps.to_list(m), fn {k, v} ->
         with {:ok, kc} <- lit(k), {:ok, vc} <- lit(v), do: {:ok, "<<#{kc}, #{vc}>>"}
       end)
 

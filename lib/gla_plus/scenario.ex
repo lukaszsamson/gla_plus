@@ -29,6 +29,11 @@ defmodule GlaPlus.Scenario do
   deleted. List a client in `keep_alive` if it stands for a process that
   goes on living (a test process, a supervisor).
 
+  `shared_ets: true` lets processes use each other's ETS tables as the
+  BEAM would (protection, `give_away`, heirs). Every use of a table is
+  then a step of its own, which costs states; without it a table used by
+  a process that does not own it stops the check.
+
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
@@ -49,6 +54,8 @@ defmodule GlaPlus.Scenario do
             clients: [],
             # clients that stay alive after their function returns
             keep_alive: [],
+            # ETS tables are used by processes other than their owner
+            shared_ets: false,
             registered: [],
             bounds: %{},
             props: nil,
@@ -73,6 +80,9 @@ defmodule GlaPlus.Scenario do
             |> String.replace(~r/\(\*.*?\*\)/s, " ")
             |> String.replace(~r/\\\*.*/, " ")
             |> String.replace(~r/"(?:[^"\\]|\\.)*"/, " ")
+            # record fields (x.field, [field |-> v]) are not identifiers
+            |> String.replace(~r/\.[a-z][a-zA-Z0-9]*/, " ")
+            |> String.replace(~r/\b[a-z][a-zA-Z0-9]*\s*\|->/, " ")
             |> then(&Regex.scan(~r/\b[a-z][a-zA-Z0-9]*\b/, &1))
             |> List.flatten()
             |> Kernel.++(~w(self to))

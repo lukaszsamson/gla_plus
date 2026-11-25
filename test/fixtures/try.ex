@@ -2,7 +2,7 @@
 defmodule Fix.Try do
   def rescue_badarg do
     try do
-      :erlang.hd(tl([1]))
+      :erlang.hd(:lists.reverse([]))
     rescue
       ArgumentError -> :rescued
     end

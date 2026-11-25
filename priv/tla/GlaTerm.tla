@@ -37,7 +37,7 @@ Err(r) == [ok |-> FALSE, v |-> r]
 (* Code that can change the process's private ETS tables (closures,        *)
 (* recursive functions, ETS calls) also returns the heap.                  *)
 OkH(v, h) == [ok |-> TRUE, v |-> v, h |-> h]
-EmptyHeap == [next |-> 0, tabs |-> <<>>, foreign |-> {}]
+EmptyHeap == [next |-> 0, tabs |-> <<>>]
 
 (* An error also has a class (error, exit, throw) and the heap as it was   *)
 (* when it was raised. Operators of the library return Err(reason), which  *)
@@ -108,6 +108,20 @@ ExcNormalize(kind, x) ==
                   IF k = TAtom("__struct__") THEN TAtom("Elixir.ErlangError")
                   ELSE IF k = TAtom("__exception__") THEN True
                   ELSE IF k = TAtom("original") THEN x ELSE TAtom("nil")]))
+(* Strings: values with equality and concatenation. *)
+RECURSIVE CatSeq(_)
+CatSeq(s) == IF s = <<>> THEN "" ELSE Head(s).b \o CatSeq(Tail(s))
+BinCat(parts) == IF \A i \in 1..Len(parts) : Is(parts[i], "b") THEN Ok(TBin(CatSeq(parts)))
+                 ELSE Err(TAtom("badarg"))
+StrOf(x) == IF Is(x, "b") THEN Ok(x)
+            ELSE IF x = TAtom("nil") THEN Ok(TBin(""))
+            ELSE IF Is(x, "a") THEN Ok(TBin(x.a))
+            ELSE IF Is(x, "i") THEN Ok(TBin(ToString(x.i)))
+            ELSE Err(Unsupported(-3))
+IntToBin(x)  == IF Is(x, "i") THEN Ok(TBin(ToString(x.i))) ELSE Err(TAtom("badarg"))
+AtomToBin(x) == IF Is(x, "a") THEN Ok(TBin(x.a)) ELSE Err(TAtom("badarg"))
+BinToAtom(x) == IF Is(x, "b") THEN Ok(TAtom(x.b)) ELSE Err(TAtom("badarg"))
+Inspect(x) == Ok(TBin("#inspect<" \o ToString(x) \o ">"))
 UtilsRaise(x) == IF Is(x, "b") THEN Ok(Exc("Elixir.RuntimeError", x.b)) ELSE Ok(x)
 GuardErr(r) == IF r = IntOverflow
                THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
@@ -149,6 +163,16 @@ BifIsFunction2(a, n) == Ok(Bool(IsFun(a) /\ IsInt(n) /\ a.f[2] = n.i))
 
 BifElement(i, x) == IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
                     THEN Ok(x.t[i.i]) ELSE Err(TAtom("badarg"))
+BifSetElement(i, x, v) == IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
+                          THEN Ok(TTup([x.t EXCEPT ![i.i] = v])) ELSE Err(TAtom("badarg"))
+BifRem(a, b)     == IF IsInt(a) /\ IsInt(b) /\ b.i # 0
+                    THEN LET m == (IF a.i < 0 THEN 0 - a.i ELSE a.i) % (IF b.i < 0 THEN 0 - b.i ELSE b.i)
+                         IN  Ok(TInt(IF a.i < 0 THEN 0 - m ELSE m))
+                    ELSE Err(TAtom("badarith"))
+BifAbs(a)        == IF IsInt(a) THEN InRange(IF a.i < 0 THEN 0 - a.i ELSE a.i) ELSE Err(TAtom("badarg"))
+BifListToTuple(x) == IF IsList(x) THEN Ok(TTup(x.l)) ELSE Err(TAtom("badarg"))
+BifTupleToList(x) == IF IsTuple(x) THEN Ok(TList(x.t)) ELSE Err(TAtom("badarg"))
+BifIsRecord(x, tag, n) == Ok(Bool(IsTuple(x) /\ IsInt(n) /\ Len(x.t) = n.i /\ n.i >= 1 /\ x.t[1] = tag))
 BifTupleSize(x)  == IF IsTuple(x) THEN Ok(TInt(Len(x.t))) ELSE Err(TAtom("badarg"))
 BifHd(x)         == IF IsCons(x) THEN Ok(Hd(x)) ELSE Err(TAtom("badarg"))
 BifTl(x)         == IF IsCons(x) THEN Ok(Tl(x)) ELSE Err(TAtom("badarg"))
@@ -184,6 +208,10 @@ MapFromPairs(ps) == IF ps = <<>> THEN EmptyMap
 (*   loc  "file:line" for the trace                                        *)
 ORet(v, h, loc)                 == [tag |-> "ret",  val |-> v, h |-> h, loc |-> loc]
 OExit(r, loc)                   == [tag |-> "exit", reason |-> r, loc |-> loc]
+\* an exit that leaves a heap behind (tables go to their heirs)
+OExitH(r, h, loc)               == [tag |-> "exit", reason |-> r, loc |-> loc, h |-> h]
+\* nothing but the end of a step: what follows is a step of its own
+OYield(k, env, h, loc)          == [tag |-> "yield", k |-> k, env |-> env, h |-> h, loc |-> loc]
 OCall(to, req, k, env, h, loc)  == [tag |-> "call", to |-> to, req |-> req,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
 OCast(to, req, k, env, h, loc)  == [tag |-> "cast", to |-> to, req |-> req,

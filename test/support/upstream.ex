@@ -6,16 +6,18 @@ defmodule GlaPlus.Upstream do
 
   @pins %{
     # the revision the Phoenix.Tracker finding (T1) was reported against
-    phoenix_pubsub: {"https://github.com/phoenixframework/phoenix_pubsub.git", "8ebb24e"}
+    phoenix_pubsub: {"https://github.com/phoenixframework/phoenix_pubsub.git", "8ebb24e"},
+    # "Reject checkouts after deadline (#357)": has the fix for stale
+    # ownership deadline timeouts (#355)
+    db_connection: {"https://github.com/elixir-ecto/db_connection.git", "6599057"}
   }
 
   @doc "The `ebin` directory of the project's compiled application."
   def ebin(project) do
     {url, rev} = Map.fetch!(@pins, project)
     dir = Path.join([GlaPlus.TLC.work_dir(), "upstream", "#{project}-#{rev}"])
-    ebin = Path.join([dir, "_build", "dev", "lib", to_string(project), "ebin"])
 
-    unless File.dir?(ebin) do
+    unless built(dir, project) do
       File.mkdir_p!(Path.dirname(dir))
       File.rm_rf!(dir)
       run!("git", ["clone", "-q", url, dir], File.cwd!())
@@ -24,8 +26,18 @@ defmodule GlaPlus.Upstream do
       run!("mix", ["compile", "--no-deps-check"], dir, [{"MIX_ENV", "dev"}])
     end
 
+    ebin = built(dir, project)
     Code.prepend_path(ebin)
     ebin
+  end
+
+  # The build directory is _build/dev, or whatever the project configures
+  # (db_connection builds into _build/shared).
+  defp built(dir, project) do
+    [dir, "_build", "*", "lib", to_string(project), "ebin"]
+    |> Path.join()
+    |> Path.wildcard()
+    |> Enum.find(&(Path.wildcard(Path.join(&1, "*.beam")) != []))
   end
 
   def revision(project), do: @pins |> Map.fetch!(project) |> elem(1)
@@ -40,9 +52,8 @@ defmodule GlaPlus.Upstream do
     _ = ebin(project)
     source = Path.join([GlaPlus.TLC.work_dir(), "upstream", "#{project}-#{rev}"])
     dir = source <> "-" <> name
-    ebin = Path.join([dir, "_build", "dev", "lib", to_string(project), "ebin"])
 
-    unless File.dir?(ebin) do
+    unless built(dir, project) do
       File.rm_rf!(dir)
       File.mkdir_p!(dir)
 
@@ -53,7 +64,33 @@ defmodule GlaPlus.Upstream do
       run!("mix", ["compile", "--no-deps-check"], dir, [{"MIX_ENV", "dev"}])
     end
 
-    ebin
+    built(dir, project)
+  end
+
+  @doc """
+  db_connection as it was before "Ignore stale ownership deadline timeouts
+  (#355)": the proxy has no clause for a deadline message that arrives
+  after its holder was replaced or dropped.
+  """
+  def db_connection_before_355_ebin do
+    patched_ebin(:db_connection, "pre355", fn dir ->
+      path = Path.join(dir, "lib/db_connection/ownership/proxy.ex")
+      source = File.read!(path)
+
+      clause = """
+        # Deadline timers are cancelled asynchronously, so their messages may arrive
+        # after the holder has been transferred or replaced.
+        def handle_info({:timeout, _deadline, {_ref, _holder, _pid, _len}}, state) do
+          {:noreply, state}
+        end
+
+      """
+
+      unless String.contains?(source, clause),
+        do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
+
+      File.write!(path, String.replace(source, clause, ""))
+    end)
   end
 
   defp patch_state(name, replacements) do

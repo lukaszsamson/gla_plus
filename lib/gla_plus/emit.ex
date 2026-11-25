@@ -45,7 +45,8 @@ defmodule GlaPlus.Emit do
           {server_parts, client_parts, statem_parts}
         end,
         scenario.ebin,
-        scenario.stubs
+        scenario.stubs,
+        shared_ets: scenario.shared_ets
       )
 
     {server_parts, client_parts, statem_parts} = parts
@@ -63,6 +64,7 @@ defmodule GlaPlus.Emit do
     Clients == {#{Enum.join(Keyword.keys(clients), ", ")}}
     Statems == {#{Enum.join(Keyword.keys(scenario.statems), ", ")}}
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
+    GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)

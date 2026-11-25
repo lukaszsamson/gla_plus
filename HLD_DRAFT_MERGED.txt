@@ -712,7 +712,8 @@ functions.
       closure. Census: state functions, dead logging code, whole-module
       and per-application figures.
 
-  M2  What the checkout path needs, in this order:
+  M2  DONE (docs/STEP13.md, docs/STEP14.md). What the checkout path
+      needs, in this order:
       a. try / catch / rescue / after for code without effects in the
          protected part: the error result carries class, reason and the
          heap (ErrH), so a table changed before the raise stays changed
@@ -735,9 +736,17 @@ functions.
       e. start_timer/4, cancel_timer/2, read_timer; absolute deadlines
          through a stubbed clock.
 
-  M3  The checkout scenario itself: control, stale-deadline mutation,
-      owner death during handoff. Written up like the Tracker work, with
-      a BEAM replay of any counterexample by forced schedule.
+  M3  The checkout scenario itself. DONE in part (docs/STEP14.md): one
+      and two clients pass; a deadline never closes the connection under
+      a client without one; the late deadline timeout fixed by
+      db_connection #355 is found on the code before the fix (901
+      states, 3 s) and passes after it. The model also showed that a
+      checkout queued behind a client that disconnects is not served,
+      confirmed on the BEAM (docs/upstream_repro/db_connection).
+      Open: the owner or a client dying during the handoff (the heir
+      path is modelled and tested on fixtures, not yet in this
+      scenario); the queue poll switched on; the real ConnectionPool
+      and Ownership.Manager in place of the 25-line pool.
 
   M4  A stack in the process frame, bounded, overflow = inconclusive.
       One mechanism for three limits: a call to a function with effects
@@ -781,7 +790,8 @@ runs on the BEAM, and a note of what a pass still does not cover.
 Three, per project and as a mean over projects, not one percentage:
 entry points translated; whole modules (every entry point); and process
 protocols exercised end to end through a client operation with a
-property. Today the third is 2: Tracker replication, and the fixtures.
+property. Today the third is 2 real ones: Tracker replication
+(phoenix_pubsub) and ownership checkout (db_connection).
 
 
 10. RISKS

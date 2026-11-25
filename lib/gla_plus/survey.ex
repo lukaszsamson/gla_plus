@@ -244,24 +244,25 @@ defmodule GlaPlus.Survey do
       :fun ->
         :ok
 
+      # receive is compiled (not inside closures or recursive functions),
+      # other local loops as functions without effects
       :letrec ->
-        # receive is compiled (not inside closures or recursive functions)
-        if receive_loop?(node),
-          do: :ok,
-          else: {:issue, {:language, "comprehensions / local loops (letrec)"}}
+        :ok
 
+      # compiled when the protected part has no effect; the census checks
+      # that part separately
       :try ->
-        handler = :cerl.try_handler(node)
-
-        if :cerl.is_literal(handler) and :cerl.concrete(handler) == false,
-          do: :ok,
-          else: {:issue, {:language, "try / rescue / catch / after, raise"}}
+        :ok
 
       :catch ->
         {:issue, {:language, "try / rescue / catch / after, raise"}}
 
+      # building a string is compiled; anything that needs the bytes, and
+      # every binary pattern (the census tells those apart), is not
       :binary ->
-        {:issue, {:language, "binaries and strings"}}
+        if Compiler.string_binary?(node),
+          do: :ok,
+          else: {:issue, {:language, "binaries and strings"}}
 
       :primop ->
         case :cerl.concrete(:cerl.primop_name(node)) do
@@ -278,8 +279,8 @@ defmodule GlaPlus.Survey do
                ] ->
             :ok
 
-          name when name in [:raise, :build_stacktrace] ->
-            {:issue, {:language, "try / rescue / catch / after, raise"}}
+          name when name in [:raise, :build_stacktrace, :raw_raise] ->
+            :ok
 
           name ->
             {:issue, {:language, "primop #{name}"}}
@@ -317,17 +318,6 @@ defmodule GlaPlus.Survey do
       _ ->
         :ok
     end
-  end
-
-  defp receive_loop?(node) do
-    :cerl_trees.fold(
-      fn n, acc ->
-        acc or
-          (:cerl.type(n) == :primop and :cerl.concrete(:cerl.primop_name(n)) == :recv_peek_message)
-      end,
-      false,
-      node
-    )
   end
 
   defp call(mod, fun, arity, {scope, app}) do

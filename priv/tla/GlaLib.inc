@@ -151,6 +151,10 @@ SetsSubtract(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m 
 SetsIntersection(a, b) == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m \cap DOMAIN b.m)) ELSE BadArg
 SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subseteq DOMAIN b.m)) ELSE BadArg
 
+\* A pid, or the pid behind a registered name, or nil.
+Whereis(x) == IF IsPid(x) THEN Ok(x)
+              ELSE IF Resolve(x) = "noproc" THEN Ok(TAtom("nil")) ELSE Ok(TPid(Resolve(x)))
+
 \* ---- enumerables -----------------------------------------------------------
 \* Lists in their own order. Maps and MapSets in key order: that is what the
 \* BEAM does for maps of up to 32 keys whose keys are not atoms; it is not a
@@ -158,8 +162,17 @@ SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subset
 IsStruct(x, name) == IsMap(x) /\ HasKey(x, TAtom("__struct__"))
                      /\ MapGet(x, TAtom("__struct__")) = TAtom(name)
 NotEnumerable == Err(TTup(<<TAtom("$gla_unsupported"), TInt(0)>>))
+\* first..last//step as the sequence of its integers
+RangeSeq(x) ==
+  LET f == MapGet(x, TAtom("first")).i
+      l == MapGet(x, TAtom("last")).i
+      s == MapGet(x, TAtom("step")).i
+      n == IF s > 0 THEN (IF l < f THEN 0 ELSE (l - f) \div s + 1)
+           ELSE (IF f < l THEN 0 ELSE (f - l) \div (0 - s) + 1)
+  IN  [i \in 1..n |-> TInt(f + (i - 1) * s)]
 ToSeq(x) ==
   IF IsList(x) THEN Ok(x.l)
+  ELSE IF IsStruct(x, "Elixir.Range") THEN Ok(RangeSeq(x))
   ELSE IF IsStruct(x, "Elixir.MapSet") THEN Ok(MapKeysSeq(MapGet(x, TAtom("map"))))
   ELSE IF IsMap(x) /\ ~HasKey(x, TAtom("__struct__")) THEN Ok(MapPairsSeq(x))
   ELSE NotEnumerable
@@ -273,6 +286,11 @@ NoParensRemote(x, key) ==
 \* Needs the generated MsVar(s): n for the atom '$n', 0 for any other atom.
 \* ===========================================================================
 SharedEts == Err(Unsupported(-1))   \* a table used by a process that does not own it
+\* A table is [type, keypos, objs, owner, prot, heir]. A step sees every
+\* table (h.tabs); whose it is and who may use it is in the table. Use by a
+\* process other than the owner needs the scenario's shared_ets option,
+\* which makes every ETS call a step of its own (GlaSharedEts, generated).
+NoHeir == <<>>
 MsUnknown == Err(Unsupported(-2))   \* a match specification function that is not modelled
 
 EtsOpt(opts, s) == \E i \in 1..Len(opts) : opts[i] = TAtom(s)
@@ -283,6 +301,13 @@ EtsKeypos(opts) ==
   LET S == {i \in 1..Len(opts) : IsTup(opts[i], 2) /\ Elem(opts[i], 1) = TAtom("keypos")}
   IN  IF S = {} THEN 1 ELSE IntOf(Elem(opts[CHOOSE i \in S : TRUE], 2))
 
+\* {heir, Pid, Data} among the options (or as the argument of setopts)
+IsHeirOpt(o) == IsTup(o, 3) /\ Elem(o, 1) = TAtom("heir") /\ IsPid(Elem(o, 2))
+EtsHeir(opts) ==
+  LET S == {i \in 1..Len(opts) : IsHeirOpt(opts[i])}
+  IN  IF S = {} THEN NoHeir
+      ELSE LET o == opts[CHOOSE i \in S : TRUE] IN <<PidOf(Elem(o, 2)), Elem(o, 3)>>
+
 HeapPut(tabs, t, tab) == [x \in DOMAIN tabs \cup {t} |-> IF x = t THEN tab ELSE tabs[x]]
 HasTab(h, t) == t \in DOMAIN h.tabs
 SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]
@@ -290,15 +315,29 @@ SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]
 EtsNew(self, name, opts, h) ==
   IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
   ELSE LET tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
-           tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>]
-       IN  IF HasTab(h, tid) \/ tid \in h.foreign THEN BadArg   \* the name is taken
+           tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>,
+                   owner |-> self,
+                   prot |-> IF EtsOpt(opts.l, "public") THEN "public"
+                            ELSE IF EtsOpt(opts.l, "private") THEN "private" ELSE "protected",
+                   heir |-> EtsHeir(opts.l)]
+       IN  IF HasTab(h, tid) THEN BadArg   \* the name is taken
            ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab)])
 
-\* Runs Op on the table, or fails the way the BEAM would.
+\* Runs Op on the table, or fails the way the BEAM would. WithTab is for
+\* reading (the owner, or anybody unless the table is private), WithTabW
+\* for writing (the owner, or anybody if the table is public), WithOwned
+\* for what only the owner may do.
+TabAccess(self, t, h, ok(_), Op(_)) ==
+  IF ~HasTab(h, t) THEN BadArg
+  ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
+  ELSE IF ~ok(h.tabs[t]) THEN BadArg
+  ELSE Op(h.tabs[t])
 WithTab(self, t, h, Op(_)) ==
-  IF HasTab(h, t) THEN Op(h.tabs[t])
-  ELSE IF (Is(t, "e") /\ t.e[1] # self) \/ t \in h.foreign THEN SharedEts
-  ELSE BadArg
+  TabAccess(self, t, h, LAMBDA tab : tab.owner = self \/ tab.prot # "private", Op)
+WithTabW(self, t, h, Op(_)) ==
+  TabAccess(self, t, h, LAMBDA tab : tab.owner = self \/ tab.prot = "public", Op)
+WithOwned(self, t, h, Op(_)) ==
+  TabAccess(self, t, h, LAMBDA tab : tab.owner = self, Op)
 
 KeyOf(tab, o) == o.t[tab.keypos]
 IsObj(tab, o) == IsTuple(o) /\ Len(o.t) >= tab.keypos
@@ -324,13 +363,13 @@ ObjSeq(x) == IF IsList(x) THEN x.l ELSE <<x>>
 HasKeyIn(tab, k) == \E i \in 1..Len(tab.objs) : KeyOf(tab, tab.objs[i]) = k
 
 EtsInsert(self, t, x, h) ==
-  WithTab(self, t, h, LAMBDA tab :
+  WithTabW(self, t, h, LAMBDA tab :
     IF \A i \in 1..Len(ObjSeq(x)) : IsObj(tab, ObjSeq(x)[i])
     THEN OkH(True, SetTab(h, t, InsertAll(tab, ObjSeq(x))))
     ELSE BadArg)
 
 EtsInsertNew(self, t, x, h) ==
-  WithTab(self, t, h, LAMBDA tab :
+  WithTabW(self, t, h, LAMBDA tab :
     IF ~(\A i \in 1..Len(ObjSeq(x)) : IsObj(tab, ObjSeq(x)[i])) THEN BadArg
     ELSE IF \E i \in 1..Len(ObjSeq(x)) : HasKeyIn(tab, KeyOf(tab, ObjSeq(x)[i]))
     THEN OkH(False, h)
@@ -344,18 +383,86 @@ EtsMember(self, t, k, h) ==
   WithTab(self, t, h, LAMBDA tab : OkH(Bool(HasKeyIn(tab, k)), h))
 
 EtsDelete2(self, t, k, h) ==
-  WithTab(self, t, h, LAMBDA tab :
+  WithTabW(self, t, h, LAMBDA tab :
     OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : KeyOf(tab, o) # k)])))
 
 EtsDelete1(self, t, h) ==
-  WithTab(self, t, h, LAMBDA tab :
+  WithTabW(self, t, h, LAMBDA tab :
     OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]]]))
 
 EtsDeleteObject(self, t, obj, h) ==
-  WithTab(self, t, h, LAMBDA tab :
+  WithTabW(self, t, h, LAMBDA tab :
     OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : o # obj)])))
 
 EtsTab2List(self, t, h) == WithTab(self, t, h, LAMBDA tab : OkH(TList(tab.objs), h))
+
+\* lookup_element(Tab, Key, Pos): badarg without the key (set tables)
+EtsLookupElement(self, t, k, pos, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    LET hit == SelectSeq(tab.objs, LAMBDA o : KeyOf(tab, o) = k)
+    IN  IF hit = <<>> \/ ~IsInt(pos) \/ pos.i < 1 \/ pos.i > Len(hit[1].t) THEN BadArg
+        ELSE IF Keyed(tab) THEN OkH(hit[1].t[pos.i], h)
+        ELSE OkH(TList([i \in 1..Len(hit) |-> hit[i].t[pos.i]]), h))
+
+\* update_element(Tab, Key, {Pos, Value} | [{Pos, Value}]): false without the key
+RECURSIVE SetElems(_, _)
+SetElems(o, ups) ==
+  IF ups = <<>> THEN o
+  ELSE SetElems(TTup([o.t EXCEPT ![Elem(Head(ups), 1).i] = Elem(Head(ups), 2)]), Tail(ups))
+EtsUpdateElement(self, t, k, up, h) ==
+  WithTabW(self, t, h, LAMBDA tab :
+    LET ups == ObjSeq(up)
+        ok  == \A i \in 1..Len(ups) : IsTup(ups[i], 2) /\ IsInt(Elem(ups[i], 1))
+    IN  IF ~Keyed(tab) \/ ~ok THEN BadArg
+        ELSE IF ~HasKeyIn(tab, k) THEN OkH(False, h)
+        ELSE IF \E i \in 1..Len(ups) : \E j \in 1..Len(tab.objs) :
+                  /\ KeyOf(tab, tab.objs[j]) = k
+                  /\ \/ Elem(ups[i], 1).i < 1 \/ Elem(ups[i], 1).i > Len(tab.objs[j].t)
+                     \/ Elem(ups[i], 1).i = tab.keypos
+        THEN BadArg
+        ELSE OkH(True, SetTab(h, t, [tab EXCEPT !.objs =
+               [j \in 1..Len(@) |-> IF KeyOf(tab, @[j]) = k THEN SetElems(@[j], ups) ELSE @[j]]])))
+
+\* give_away(Tab, Pid, Data): the table changes owner and the new owner is
+\* sent {'ETS-TRANSFER', Tab, FromPid, Data}. The message leaves with the
+\* step (h.out).
+Transfer(t, from, data) == TTup(<<TAtom("ETS-TRANSFER"), t, TPid(from), data>>)
+EtsGiveAway(self, t, pid, data, h) ==
+  WithOwned(self, t, h, LAMBDA tab :
+    IF ~IsPid(pid) \/ PidOf(pid) = self \/ PidOf(pid) \notin h.alive THEN BadArg
+    ELSE OkH(True, [SetTab(h, t, [tab EXCEPT !.owner = PidOf(pid)])
+                      EXCEPT !.out = Append(@, <<PidOf(pid), Transfer(t, self, data)>>)]))
+
+\* setopts(Tab, {heir, Pid, Data} | {heir, none})
+EtsSetopts(self, t, opt, h) ==
+  WithOwned(self, t, h, LAMBDA tab :
+    IF IsHeirOpt(opt) THEN OkH(True, SetTab(h, t, [tab EXCEPT !.heir = <<PidOf(Elem(opt, 2)), Elem(opt, 3)>>]))
+    ELSE IF opt = TTup(<<TAtom("heir"), TAtom("none")>>)
+    THEN OkH(True, SetTab(h, t, [tab EXCEPT !.heir = NoHeir]))
+    ELSE BadArg)
+
+\* info(Tab, Item) for owner, size, type, protection, keypos, named_table;
+\* undefined for a table that does not exist. info(Tab) lists the same.
+NoneItem == TAtom("$gla_no_item")
+EtsInfoItem(tab, t, item) ==
+  CASE item = TAtom("owner") -> TPid(tab.owner)
+    [] item = TAtom("size") -> TInt(Len(tab.objs))
+    [] item = TAtom("type") -> TAtom(tab.type)
+    [] item = TAtom("protection") -> TAtom(tab.prot)
+    [] item = TAtom("keypos") -> TInt(tab.keypos)
+    [] item = TAtom("named_table") -> Bool(IsAtom(t))
+    [] OTHER -> NoneItem
+EtsInfo2(self, t, item, h) ==
+  IF ~HasTab(h, t) THEN OkH(TAtom("undefined"), h)
+  ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
+  ELSE IF EtsInfoItem(h.tabs[t], t, item) = NoneItem THEN MsUnknown
+  ELSE OkH(EtsInfoItem(h.tabs[t], t, item), h)
+EtsInfo1(self, t, h) ==
+  IF ~HasTab(h, t) THEN OkH(TAtom("undefined"), h)
+  ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
+  ELSE LET items == <<"owner", "size", "type", "protection", "keypos", "named_table">>
+       IN  OkH(TList([i \in 1..Len(items) |->
+                 TTup(<<TAtom(items[i]), EtsInfoItem(h.tabs[t], t, TAtom(items[i]))>>)]), h)
 
 \* ---- match specifications --------------------------------------------------
 RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _), MsEvalSeq(_, _, _, _),
@@ -490,7 +597,7 @@ EtsSelect1(self, cont, h) ==
   IF cont = SelectEnd THEN OkH(TAtom("$end_of_table"), h) ELSE BadArg
 
 EtsSelectDelete(self, t, ms, h) ==
-  WithTab(self, t, h, LAMBDA tab :
+  WithTabW(self, t, h, LAMBDA tab :
     IF ~IsList(ms) THEN BadArg
     ELSE LET r == MsKeep(tab.objs, ms.l, <<>>, 0)
          IN  IF r.ok THEN OkH(TInt(r.v[2]), SetTab(h, t, [tab EXCEPT !.objs = r.v[1]])) ELSE r)

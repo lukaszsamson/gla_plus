@@ -81,6 +81,13 @@ non-clustered tests and these 6). The clustered tests were not run.
 Either half alone is not enough: the first alone leaves problem 2, and
 filtering only the `:ets.insert` leaves the stale join in the diff.
 
+## Issue draft and a smaller test for problem 2
+
+`ISSUE_DRAFT_replaced_presence.md` is a draft issue for problem 2.
+`state_replaced_presence_test.exs` reproduces it at the level of
+`Phoenix.Tracker.State` in fifty lines (2 failures on `8ebb24e`, 2 passes
+with the diff).
+
 ## How it was found and how far it was checked
 
 The first problem was found by the reporter with a model-based test and

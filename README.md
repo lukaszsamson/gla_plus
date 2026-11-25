@@ -82,8 +82,8 @@ specifications, and with `shared_ets: true` tables used and handed over
 between processes. In the runtime: GenServer, gen_statem (no state enter
 calls), `receive`, links, exit signals, monitors, timers.
 
-Not yet: effects inside recursive functions or general closures, `try`
-around effects, binary matching, floats, `handle_continue`, `terminate/2`,
+Not yet: a function with effects that calls itself other than as its last
+call, effects in general closures, `try` around effects, binary matching, floats, `handle_continue`, `terminate/2`,
 call timeouts, processes started during a run, supervisors, Registry,
 persistent_term, the process dictionary. One delivery model (enqueue at
 send time, one node, on-heap queues). Time is not modelled: a timer may

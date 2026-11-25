@@ -10,7 +10,7 @@ defmodule GlaPlus.Step0HandModelTest do
   alias GlaPlus.{RunDir, TLC}
   alias GlaPlus.TLC.Output
 
-  @constants [srv: "srv", a: "a", b: "b"] ++ RunDir.bound_constants()
+  @constants [srv: "srv", ca: "ca", cb: "cb"] ++ RunDir.bound_constants()
   @bounds %{min_int: 0, max_int: 2, max_mailbox: 2}
   @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe"]
 

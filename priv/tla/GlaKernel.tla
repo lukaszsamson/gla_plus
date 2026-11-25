@@ -12,6 +12,8 @@
 (*   HandleCall(p, req, from, s, h)  outcome of the callback               *)
 (*   HandleCast(p, req, s, h)                                              *)
 (*   HandleInfo(p, msg, s, h)                                              *)
+(*   Statems                      the gen_statem processes                 *)
+(*   HandleEvent(p, type, content, state, data, h)  their callback         *)
 (*   RecvMatch(self, pc, env, m, h)  does the receive that continues at    *)
 (*                                pc accept the message term m?            *)
 (*                                                                         *)
@@ -46,6 +48,7 @@ view == <<status, st, frame, mbox, result, refc, heap, sys, halt>>
 (* exponentially with the size of the compiled program.                    *)
 Via4(Op(_, _, _, _), g1, g2, g3, g4)        == Op(g1, g2, g3, g4)
 Via5(Op(_, _, _, _, _), g1, g2, g3, g4, g5) == Op(g1, g2, g3, g4, g5)
+Via6(Op(_, _, _, _, _, _), g1, g2, g3, g4, g5, g6) == Op(g1, g2, g3, g4, g5, g6)
 
 NoProc  == "noproc"
 NoneT   == TAtom("$none")
@@ -56,6 +59,7 @@ DoneFrame == [pc |-> "done", env |-> NoEnv, wait |-> NoWait, ctx |-> [k |-> "non
 DeadFrame == [pc |-> "exited", env |-> NoEnv, wait |-> NoWait, ctx |-> [k |-> "none"]]
 
 Alive(p) == status[p].alive
+IsTagged(v, n, tag) == IsTup(v, n) /\ Elem(v, 1) = TAtom(tag)
 
 -----------------------------------------------------------------------------
 (* Selective receive: first message, oldest first, that satisfies Pred.    *)
@@ -88,7 +92,13 @@ ReplyIdx(p) == LET ref == frame[p].wait.ref
 (* mailbox when it is sent), an exit signal takes effect when it is sent:  *)
 (* nothing else runs between a death and the EXIT / DOWN messages and      *)
 (* kills that follow from it (see Settled).                                *)
-SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {}, fired |-> 0, doomed |-> {}]
+(*   sm      per gen_statem: q, events to handle before the mailbox        *)
+(*           (next_event actions, retried postponed events, zero           *)
+(*           timeouts); post, the postponed events                         *)
+(* A timer is [ref, to, msg, time, ev, nm]; ev and nm are NoneT except for *)
+(* gen_statem timeouts, which arrive as events of type ev.                 *)
+SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {}, fired |-> 0, doomed |-> {},
+            sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
 
 Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
@@ -166,7 +176,7 @@ SysCall(p, op, g2, mb) ==
               IN  OneRef(SysOk(TRef(p, refc[p]),
                                [sys EXCEPT !.timers = @ \cup
                                   {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
-                                    time |-> g2[1]]}], mb))
+                                    time |-> g2[1], ev |-> NoneT, nm |-> NoneT]}], mb))
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
@@ -192,6 +202,129 @@ EnqSet(mb, S) ==      \* S: set of <<receiver, message>>
   ELSE LET x == CHOOSE x \in S : TRUE
        IN  IF Len(mb[x[1]]) >= MaxMailbox THEN [mb |-> mb, over |-> <<x[1]>>]
            ELSE EnqSet([mb EXCEPT ![x[1]] = Append(@, x[2])], S \ {x})
+
+-----------------------------------------------------------------------------
+(* gen_statem. The state of the process is {state, data}. An event is      *)
+(* [type, content], with the types gen_statem uses: {call, From}, cast,    *)
+(* info, internal, state_timeout, {timeout, Name}, timeout.                *)
+SmEvent(m) ==
+  CASE m.k = "call"  -> [type |-> TTup(<<TAtom("call"),
+                                         TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>)>>),
+                         content |-> m.req]
+    [] m.k = "cast"  -> [type |-> TAtom("cast"), content |-> m.req]
+    [] m.k = "event" -> [type |-> m.type, content |-> m.content]
+    [] m.k = "info"  -> [type |-> TAtom("info"), content |-> m.msg]
+    [] OTHER         -> [type |-> TAtom("info"),
+                         content |-> TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>)]
+
+SmKeep == TAtom("$keep")
+SmActs(a) == IF IsList(a) THEN a.l ELSE <<a>>
+SmForm(s, d, a) == [kind |-> "go", state |-> s, data |-> d, acts |-> SmActs(a), reason |-> NoneT]
+SmStop(r, d, a) == [kind |-> "stop", state |-> SmKeep, data |-> d, acts |-> SmActs(a), reason |-> r]
+SmBad == [kind |-> "bad"]
+SmUnsup(text) == [kind |-> "unsup", text |-> text]
+
+(* What a callback returned (init: what init/1 returned). *)
+SmParse(v, init) ==
+  IF init
+  THEN (IF IsTagged(v, 3, "ok") THEN SmForm(Elem(v, 2), Elem(v, 3), Nil)
+        ELSE IF IsTagged(v, 4, "ok") THEN SmForm(Elem(v, 2), Elem(v, 3), Elem(v, 4))
+        ELSE IF IsTagged(v, 2, "stop") THEN SmStop(Elem(v, 2), SmKeep, Nil)
+        ELSE IF v = TAtom("ignore") THEN SmStop(TAtom("normal"), SmKeep, Nil)
+        ELSE SmBad)
+  ELSE IF IsTagged(v, 3, "next_state") THEN SmForm(Elem(v, 2), Elem(v, 3), Nil)
+  ELSE IF IsTagged(v, 4, "next_state") THEN SmForm(Elem(v, 2), Elem(v, 3), Elem(v, 4))
+  ELSE IF IsTagged(v, 2, "keep_state") THEN SmForm(SmKeep, Elem(v, 2), Nil)
+  ELSE IF IsTagged(v, 3, "keep_state") THEN SmForm(SmKeep, Elem(v, 2), Elem(v, 3))
+  ELSE IF v = TAtom("keep_state_and_data") THEN SmForm(SmKeep, SmKeep, Nil)
+  ELSE IF IsTagged(v, 2, "keep_state_and_data") THEN SmForm(SmKeep, SmKeep, Elem(v, 2))
+  ELSE IF v = TAtom("stop") THEN SmStop(TAtom("normal"), SmKeep, Nil)
+  ELSE IF IsTagged(v, 2, "stop") THEN SmStop(Elem(v, 2), SmKeep, Nil)
+  ELSE IF IsTagged(v, 3, "stop") THEN SmStop(Elem(v, 2), Elem(v, 3), Nil)
+  ELSE IF IsTagged(v, 3, "stop_and_reply") THEN SmStop(Elem(v, 2), SmKeep, Elem(v, 3))
+  ELSE IF IsTagged(v, 4, "stop_and_reply") THEN SmStop(Elem(v, 2), Elem(v, 4), Elem(v, 3))
+  ELSE IF v = TAtom("repeat_state_and_data") \/ (IsTuple(v) /\ Len(v.t) >= 1 /\
+            Elem(v, 1) \in {TAtom("repeat_state"), TAtom("repeat_state_and_data")})
+  THEN SmUnsup("gen_statem repeat_state is not modelled")
+  ELSE SmBad
+
+ActReply(a) == /\ IsTagged(a, 3, "reply") /\ IsTup(Elem(a, 2), 2)
+               /\ IsPid(Elem(Elem(a, 2), 1)) /\ IsRef(Elem(Elem(a, 2), 2))
+ActPost(a)   == a = TAtom("postpone") \/ a = TTup(<<TAtom("postpone"), True>>)
+ActNext(a)   == IsTagged(a, 3, "next_event")
+ActStateT(a) == IsTagged(a, 3, "state_timeout")
+ActNamedT(a) == IsTup(a, 3) /\ IsTagged(Elem(a, 1), 2, "timeout")
+ActEventT(a) == IsTagged(a, 3, "timeout") \/ IsInt(a) \/ a = TAtom("infinity")
+ActTimer(a)  == ActStateT(a) \/ ActNamedT(a) \/ ActEventT(a)
+ActNoop(a)   == \/ a = TAtom("hibernate") \/ IsTagged(a, 2, "hibernate")
+                \/ a = TTup(<<TAtom("postpone"), False>>)
+ActKnown(a)  == ActReply(a) \/ ActPost(a) \/ ActNext(a) \/ ActTimer(a) \/ ActNoop(a)
+
+SmBare(a) == IsInt(a) \/ a = TAtom("infinity")     \* the short form of an event timeout
+SmTimer(p, a) ==
+  [ref  |-> <<p, IF ActStateT(a) THEN -1 ELSE IF ActNamedT(a) THEN -3 ELSE -2>>,
+   to   |-> TPid(p),
+   ev   |-> IF ActStateT(a) THEN TAtom("state_timeout")
+            ELSE IF ActNamedT(a) THEN Elem(a, 1) ELSE TAtom("timeout"),
+   nm   |-> IF ActNamedT(a) THEN Elem(Elem(a, 1), 2) ELSE NoneT,
+   time |-> IF SmBare(a) THEN a ELSE Elem(a, 2),
+   msg  |-> IF SmBare(a) THEN a ELSE Elem(a, 3)]
+
+(* The effect of a callback's return: new state and data, replies to send, *)
+(* and the new sys (event queue, postponed events, timeouts).              *)
+(*   - next_event events are handled first, in the order given;            *)
+(*   - when the state changes, postponed events are retried before the     *)
+(*     mailbox, and the state timeout is cancelled;                        *)
+(*   - any event cancels the event timeout;                                *)
+(*   - a timeout of 0 is an event at once, without a timer.                *)
+SmResult(p, v, ctx) ==
+  LET f == SmParse(v, ctx.k = "sminit")
+  IN  IF f.kind \in {"bad", "unsup"} THEN f
+      ELSE IF \E i \in 1..Len(f.acts) : ~ActKnown(f.acts[i])
+      THEN SmUnsup("a gen_statem action that is not modelled")
+      ELSE
+        LET acts    == f.acts
+            init    == ctx.k = "sminit"
+            old     == IF init THEN NoneT ELSE Elem(st[p], 1)
+            state   == IF f.state = SmKeep THEN old ELSE f.state
+            data    == IF f.data = SmKeep /\ ~init THEN Elem(st[p], 2) ELSE f.data
+            changed == state # old /\ ~init
+            sm      == sys.sm[p]
+            restq   == IF ~init /\ ctx.internal THEN Tail(sm.q) ELSE sm.q
+            post1   == IF ~init /\ (\E i \in 1..Len(acts) : ActPost(acts[i]))
+                       THEN Append(sm.post, ctx.ev) ELSE sm.post
+            nx      == SelectSeq(acts, ActNext)
+            nexts   == [i \in 1..Len(nx) |-> [type |-> Elem(nx[i], 2), content |-> Elem(nx[i], 3)]]
+            rp      == SelectSeq(acts, ActReply)
+            replies == [i \in 1..Len(rp) |->
+                          <<PidOf(Elem(Elem(rp[i], 2), 1)),
+                            [k |-> "reply", ref |-> RefOf(Elem(Elem(rp[i], 2), 2)),
+                             val |-> Elem(rp[i], 3)]>>]
+            ta      == SelectSeq(acts, ActTimer)
+            news    == {SmTimer(p, ta[i]) : i \in 1..Len(ta)}
+            zs      == SelectSeq(ta, LAMBDA a : SmTimer(p, a).time = TInt(0))
+            zero    == [i \in 1..Len(zs) |->
+                          [type |-> SmTimer(p, zs[i]).ev, content |-> SmTimer(p, zs[i]).msg]]
+            kept    == {t \in sys.timers :
+                          ~ \/ t.ref = <<p, -2>>
+                            \/ changed /\ t.ref = <<p, -1>>
+                            \/ \E u \in news : t.ref = u.ref /\ t.nm = u.nm}
+            armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
+        IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
+             replies |-> replies,
+             sys |-> [sys EXCEPT
+                        !.timers = kept \cup armed,
+                        !.sm = [@ EXCEPT ![p] =
+                                  [q    |-> nexts \o (IF changed THEN post1 ELSE <<>>)
+                                                  \o restq \o zero,
+                                   post |-> IF changed THEN <<>> ELSE post1]]]]
+
+RECURSIVE EnqSeq(_, _)
+EnqSeq(mb, s) ==      \* s: sequence of <<receiver, message>>; the dead get nothing
+  IF s = <<>> THEN [mb |-> mb, over |-> <<>>]
+  ELSE IF ~Alive(Head(s)[1]) THEN EnqSeq(mb, Tail(s))
+  ELSE IF Len(mb[Head(s)[1]]) >= MaxMailbox THEN [mb |-> mb, over |-> <<Head(s)[1]>>]
+  ELSE EnqSeq([mb EXCEPT ![Head(s)[1]] = Append(@, Head(s)[2])], Tail(s))
 
 -----------------------------------------------------------------------------
 (* Applying an outcome. mb is the mailbox function after the triggering    *)
@@ -248,8 +381,6 @@ SendOrDrop(p, q, m, mb, fr, lst) ==
   THEN Local(p, mb, fr, st[p], lst)
   ELSE EnqThen(p, q, m, mb, fr, st[p], lst)
 
-IsTagged(v, n, tag) == IsTup(v, n) /\ Elem(v, 1) = TAtom(tag)
-
 (* Exit and commit the state the callback returned with {:stop, ...}. *)
 DoStop(p, reason, s, mb, lst) ==
   /\ status' = [status EXCEPT ![p] = [alive |-> FALSE, reason |-> reason]]
@@ -276,6 +407,15 @@ Return(p, v, mb, ctx, lst) ==
          /\ mbox'   = mb
          /\ last'   = lst
          /\ UNCHANGED <<status, st, refc, halt>>
+    [] ctx.k \in {"statem", "sminit"} ->
+         LET r == SmResult(p, v, ctx)
+         IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
+             ELSE IF r.kind = "bad" THEN BadReturn(p, v, mb, lst)
+             ELSE LET e == EnqSeq(mb, r.replies)
+                      s == TTup(<<r.state, r.data>>)
+                  IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
+                      ELSE IF r.kind = "stop" THEN DoStop(p, r.reason, s, e.mb, lst)
+                      ELSE Local(p, e.mb, IdleFrame, s, lst)
     [] ctx.k = "init" ->
          IF IsTagged(v, 2, "ok") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
          ELSE IF IsTagged(v, 3, "ok") THEN NotModelled(lst)
@@ -397,8 +537,11 @@ Apply(p, o, mb, ctx, lst) ==
                 IF ~status'[p].alive THEN EmptyHeap
                 ELSE IF o.tag \in {"exit", "unsupported"} THEN heap[p]
                 ELSE [next |-> o.h.next, tabs |-> o.h.tabs]]
-  /\ sys' = IF o.tag # "sys" \/ halt' # <<>> \/ ~status'[p].alive THEN sys
-            ELSE SysCall(p, o.op, o.args, mb).sys
+  /\ sys' = IF halt' # <<>> \/ ~status'[p].alive THEN sys
+            ELSE IF o.tag = "sys" THEN SysCall(p, o.op, o.args, mb).sys
+            ELSE IF o.tag = "ret" /\ ctx.k \in {"statem", "sminit"}
+            THEN SmResult(p, o.val, ctx).sys
+            ELSE sys
 
 -----------------------------------------------------------------------------
 (* Actions *)
@@ -476,6 +619,7 @@ AsTerm(m) ==
     [] m.k = "call" -> TTup(<<TAtom("$gen_call"),
                               TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>), m.req>>)
     [] m.k = "cast" -> TTup(<<TAtom("$gen_cast"), m.req>>)
+    [] m.k = "event" -> TTup(<<TAtom("$gen_event"), m.type, m.content>>)
     [] OTHER        -> TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>)
 
 RecvIdx(p) ==
@@ -503,6 +647,21 @@ Recv(p) ==
                   Apply(p, o, mbox, frame[p].ctx,
                         [act |-> "timeout", p |-> p, in |-> <<>>, out |-> Brief(o),
                          loc |-> o.loc])
+
+(* gen_statem loop: the next event is the head of the process's own queue *)
+(* if there is one, else the oldest message.                               *)
+SmStep(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ p \in Statems /\ frame[p].pc = "idle"
+  /\ sys.sm[p].q # <<>> \/ mbox[p] # <<>>
+  /\ LET internal == sys.sm[p].q # <<>>
+         ev  == IF internal THEN Head(sys.sm[p].q) ELSE SmEvent(Head(mbox[p]))
+         mb  == IF internal THEN mbox ELSE [mbox EXCEPT ![p] = Tail(@)]
+         ctx == [k |-> "statem", ev |-> ev, internal |-> internal]
+     IN  \E o \in {Via6(HandleEvent, p, ev.type, ev.content,
+                         Elem(st[p], 1), Elem(st[p], 2), HeapOf(p))} :
+           Apply(p, o, mb, ctx,
+                 [act |-> "event", p |-> p, in |-> ev, out |-> Brief(o), loc |-> o.loc])
 
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
@@ -561,7 +720,9 @@ Fire(t) ==
                            [act |-> "fire", p |-> q, in |-> <<>>,
                             out |-> <<"timer", t.msg>>, loc |-> ""])
                       /\ UNCHANGED <<heap, sys>>
-                 ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@, Info(t.msg))]
+                 ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@,
+                                   IF t.ev = NoneT THEN Info(t.msg)
+                                   ELSE [k |-> "event", type |-> t.ev, content |-> t.msg])]
                       /\ sys'  = [sys EXCEPT !.timers = @ \ {t}, !.fired = @ + 1]
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
@@ -572,6 +733,7 @@ Quiet(p) ==
   \/ ~Alive(p)
   \/ p \in Clients /\ frame[p].pc = "done"
   \/ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] = <<>>
+  \/ p \in Statems /\ frame[p].pc = "idle" /\ mbox[p] = <<>> /\ sys.sm[p].q = <<>>
 Terminal == \A p \in Procs : Quiet(p)
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
@@ -583,7 +745,7 @@ Stutter == ((Terminal /\ Settled) \/ halt # <<>> \/ BudgetOut) /\ UNCHANGED vars
 
 Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
-                         \/ Recv(p)
+                         \/ Recv(p) \/ SmStep(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t)
   \/ Stutter
@@ -607,6 +769,7 @@ NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason)
 Owes(q, ref) ==
   \/ \E i \in 1..Len(mbox[q]) : mbox[q][i].k = "call" /\ mbox[q][i].ref = ref
   \/ frame[q].ctx.k = "call" /\ frame[q].ctx.ref = ref
+  \/ q \in Statems     \* a gen_statem may reply at any later point
 WaitsOn(p) ==
   IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)

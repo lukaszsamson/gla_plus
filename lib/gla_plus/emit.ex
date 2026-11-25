@@ -36,14 +36,20 @@ defmodule GlaPlus.Emit do
               %{name: name, init: frame(seg, env, "script")}
             end
 
-          {server_parts, client_parts}
+          statem_parts =
+            for {name, {mod, arg}} <- scenario.statems do
+              {seg, env} = Compiler.entry_segment(mod, :init, [term(arg)])
+              %{name: name, init: frame(seg, env, "sminit"), event: statem_dispatch(mod)}
+            end
+
+          {server_parts, client_parts, statem_parts}
         end,
         scenario.ebin,
         scenario.stubs
       )
 
-    {server_parts, client_parts} = parts
-    names = Keyword.keys(servers) ++ Keyword.keys(clients)
+    {server_parts, client_parts, statem_parts} = parts
+    names = Keyword.keys(servers) ++ Keyword.keys(scenario.statems) ++ Keyword.keys(clients)
 
     text = """
     ------------------------------ MODULE GlaCode ------------------------------
@@ -55,6 +61,7 @@ defmodule GlaPlus.Emit do
     Procs   == {#{Enum.join(names, ", ")}}
     Servers == {#{Enum.join(Keyword.keys(servers), ", ")}}
     Clients == {#{Enum.join(Keyword.keys(clients), ", ")}}
+    Statems == {#{Enum.join(Keyword.keys(scenario.statems), ", ")}}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
@@ -77,7 +84,7 @@ defmodule GlaPlus.Emit do
       #{recv_cases(compiled.receives)}
 
     InitFrame(p) ==
-      CASE #{Enum.map_join(server_parts ++ client_parts, "\n    [] ", &"p = #{&1.name} -> #{&1.init}")}
+      CASE #{Enum.map_join(server_parts ++ statem_parts ++ client_parts, "\n    [] ", &"p = #{&1.name} -> #{&1.init}")}
 
     HandleCall(p, req, from, s, h) ==
       #{dispatch(server_parts, :call, "req, from, s, h")}
@@ -85,6 +92,8 @@ defmodule GlaPlus.Emit do
       #{dispatch(server_parts, :cast, "req, s, h")}
     HandleInfo(p, msg, s, h) ==
       #{dispatch(server_parts, :info, "msg, s, h")}
+    HandleEvent(p, type, content, state, data, h) ==
+      #{cases(Enum.map(statem_parts, &"p = #{&1.name} -> #{&1.event}"))}
     =============================================================================
     """
 
@@ -181,6 +190,35 @@ defmodule GlaPlus.Emit do
             )
 
     "\\* Calls a closure with a sequence of arguments.\nApplyFun(self, f, args, h) ==\n  #{body}"
+  end
+
+  # How a gen_statem's events reach its callback module, by callback mode:
+  # one handle_event/4, or one function of arity 3 per state name.
+  defp statem_dispatch(mod) do
+    Code.ensure_loaded(mod)
+
+    modes =
+      if function_exported?(mod, :callback_mode, 0),
+        do: List.wrap(mod.callback_mode()),
+        else: raise(ArgumentError, "#{inspect(mod)} is not loaded or has no callback_mode/0")
+
+    if :state_enter in modes,
+      do: raise(ArgumentError, "#{inspect(mod)}: state enter calls are not modelled yet")
+
+    if :handle_event_function in modes do
+      "#{Compiler.entry_operator(mod, :handle_event, 4)}(p, type, content, state, data, h)"
+    else
+      reserved = [:init, :terminate, :code_change, :format_status, :handle_event]
+
+      arms =
+        for {fun, 3} <- mod.__info__(:functions), fun not in reserved do
+          "state = TAtom(#{Compiler.str(Atom.to_string(fun))}) -> " <>
+            "#{Compiler.entry_operator(mod, fun, 3)}(p, type, content, data, h)"
+        end
+
+      "(CASE " <>
+        Enum.join(arms ++ ["OTHER -> OExit(TAtom(\"undef\"), \"\")"], "\n       [] ") <> ")"
+    end
   end
 
   defp dispatch(server_parts, key, args) do

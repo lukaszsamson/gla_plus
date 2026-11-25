@@ -3,11 +3,11 @@
 (* It has the shape the compiler is expected to generate.                  *)
 EXTENDS GlaTerm
 
-CONSTANTS srv, a, b
+CONSTANTS srv, ca, cb
 
-Procs   == {srv, a, b}
+Procs   == {srv, ca, cb}
 Servers == {srv}
-Clients == {a, b}
+Clients == {ca, cb}
 
 Resolve(t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN PidOf(t) ELSE "noproc"
 
@@ -46,4 +46,6 @@ HandleCall(p, req, from, s, h) == EHandleCall(p, req, from, s, h)
 HandleCast(p, req, s, h)    == OExit(TAtom("function_clause"), "counter.ex")
 HandleInfo(p, msg, s, h)    == ORet(TTup(<<TAtom("noreply"), s>>), h, "counter.ex")
 RecvMatch(self, pc, e, m, h) == FALSE   \* no receive in this model
+Statems == {}
+HandleEvent(p, type, content, state, data, h) == OUnsup(0, "")
 =============================================================================

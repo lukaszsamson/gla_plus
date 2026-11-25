@@ -39,6 +39,8 @@ defmodule GlaPlus.Scenario do
             # %{{Mod, :fun, arity} => {StubMod, :fun}}
             stubs: %{},
             servers: [],
+            # gen_statem processes: [name: {Module, init_arg}]
+            statems: [],
             clients: [],
             registered: [],
             bounds: %{},
@@ -52,7 +54,22 @@ defmodule GlaPlus.Scenario do
             # TLC worker threads; a number or "auto"
             workers: 1
 
-  @reserved ~w(op peers trapping exits downs first res reason hit obj mb fr lst ctx ref self req from msg pc vars view status st frame mbox result refc halt last env tag val loc ok to)
+  # Process names become TLA+ constants, so none may be an identifier the
+  # hand-written TLA+ uses (operators, parameters, bound variables). The
+  # list is read from those files, without their comments and strings.
+  @tla_files Path.wildcard(Path.join([__DIR__, "..", "..", "priv", "tla", "*"]))
+  for file <- @tla_files, do: @external_resource(file)
+
+  @reserved @tla_files
+            |> Enum.map(&File.read!/1)
+            |> Enum.join("\n")
+            |> String.replace(~r/\(\*.*?\*\)/s, " ")
+            |> String.replace(~r/\\\*.*/, " ")
+            |> String.replace(~r/"(?:[^"\\]|\\.)*"/, " ")
+            |> then(&Regex.scan(~r/\b[a-z][a-zA-Z0-9]*\b/, &1))
+            |> List.flatten()
+            |> Kernel.++(~w(self to))
+            |> Enum.uniq()
   @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8, max_timer_fires: 2}
 
   def load(path) do
@@ -64,7 +81,7 @@ defmodule GlaPlus.Scenario do
 
   def new(map) when is_map(map) do
     s = struct!(__MODULE__, map)
-    names = Keyword.keys(s.servers) ++ Keyword.keys(s.clients)
+    names = Keyword.keys(s.servers) ++ Keyword.keys(s.statems) ++ Keyword.keys(s.clients)
 
     for name <- names do
       text = Atom.to_string(name)

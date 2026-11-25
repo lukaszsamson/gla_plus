@@ -52,7 +52,9 @@ defmodule GlaPlus.Check do
         do: %{scenario | skip_generic: Enum.uniq(["NoWaitCycle" | scenario.skip_generic])},
         else: scenario
 
-    names = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.clients)
+    names =
+      Keyword.keys(scenario.servers) ++
+        Keyword.keys(scenario.statems) ++ Keyword.keys(scenario.clients)
 
     constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
 
@@ -273,6 +275,10 @@ defmodule GlaPlus.Check do
 
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
   defp describe_in("down", _), do: "callee is dead"
+
+  defp describe_in("event", {:rec, %{"type" => type, "content" => content}}),
+    do: "event #{short(type, 40)}: #{short(content)}"
+
   defp describe_in("receive", {:rec, m}), do: "receive takes #{short(message_term(m))}"
   defp describe_in("timeout", _), do: "receive times out"
   defp describe_in("killed", _), do: "killed by an exit signal"

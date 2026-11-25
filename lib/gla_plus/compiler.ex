@@ -185,7 +185,7 @@ defmodule GlaPlus.Compiler do
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       (mod == :erlang and fun in [:error, :exit, :throw] and arity == 1) or
-      (mod in [GenServer, :gen_server] and
+      (mod in [GenServer, :gen_server, :gen_statem] and
          {fun, arity} in [{:call, 2}, {:call, 3}, {:cast, 2}, {:reply, 2}])
   end
 
@@ -1216,6 +1216,10 @@ defmodule GlaPlus.Compiler do
                {:gen_server, :call, 3},
                {:gen_server, :cast, 2},
                {:gen_server, :reply, 2},
+               {:gen_statem, :call, 2},
+               {:gen_statem, :call, 3},
+               {:gen_statem, :cast, 2},
+               {:gen_statem, :reply, 2},
                {:erlang, :send, 2},
                {:erlang, :!, 2},
                {GlaPlus.Model, :choose, 1}
@@ -1502,7 +1506,7 @@ defmodule GlaPlus.Compiler do
       mod == :erlang and fun in [:error, :exit, :throw] and arity == 1 ->
         on_err(ctx, hd(vs))
 
-      mod in [GenServer, :gen_server] and fun == :call and arity in [2, 3] ->
+      mod in [GenServer, :gen_server, :gen_statem] and fun == :call and arity in [2, 3] ->
         if arity == 3,
           do: assume("GenServer.call timeouts are not modelled; every call waits forever")
 
@@ -1515,10 +1519,10 @@ defmodule GlaPlus.Compiler do
         [to, req | _] = vs
         effect("OCall", [to, req], ctx, k, :result)
 
-      mod in [GenServer, :gen_server] and fun == :cast and arity == 2 ->
+      mod in [GenServer, :gen_server, :gen_statem] and fun == :cast and arity == 2 ->
         effect("OCast", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
 
-      mod in [GenServer, :gen_server] and fun == :reply and arity == 2 ->
+      mod in [GenServer, :gen_server, :gen_statem] and fun == :reply and arity == 2 ->
         Process.put(:gla_deferred_reply, true)
 
         assume(

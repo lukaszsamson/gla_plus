@@ -20,12 +20,16 @@ defmodule GlaPlus.Check do
             reason: nil,
             trace: [],
             terminals: nil,
+            # false when the run was cut short somewhere without that being
+            # an error: what lies beyond was not explored
+            exhaustive: true,
+            limits: [],
             stats: %{},
             diagnostics: [],
             assumptions: [],
             dir: nil
 
-  @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe"]
+  @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe", "GlaTimerProbe"]
 
   defp generic(scenario) do
     @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
@@ -130,6 +134,14 @@ defmodule GlaPlus.Check do
                 trace: render(out.trace)
             }
 
+          ["cutoff", "timers", fired] ->
+            %{
+              result
+              | kind: :inconclusive,
+                reason: timer_text(scenario, fired) <> " and a process is still waiting",
+                trace: render(out.trace)
+            }
+
           ["overflow", what, who] ->
             %{
               result
@@ -177,7 +189,19 @@ defmodule GlaPlus.Check do
         probe = tlc(dir, "probe.cfg", scenario)
 
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
-          %{result | kind: :pass, terminals: if(scenario.observe, do: out.terminals)}
+          cut = String.contains?(out.raw, "GLA_TIMER_CUT")
+
+          %{
+            result
+            | kind: :pass,
+              terminals: if(scenario.observe, do: out.terminals),
+              exhaustive: not cut,
+              limits:
+                if(cut,
+                  do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
+                  else: []
+                )
+          }
         else
           # The observations are still real; only "pass" is withheld.
           %{
@@ -190,6 +214,12 @@ defmodule GlaPlus.Check do
         end
     end
   end
+
+  defp timer_text(%{bounds: %{max_timer_fires: 0}}, _fired),
+    do: "timers never fire in this scenario (max_timer_fires: 0), a timer was pending"
+
+  defp timer_text(_scenario, fired),
+    do: "the timer budget (max_timer_fires: #{fired}) was used up with a timer still pending"
 
   defp add_terminals(result, dir, scenario) do
     out = tlc(dir, "outcomes.cfg", scenario)
@@ -284,6 +314,8 @@ defmodule GlaPlus.Check do
   defp describe_in("killed", _), do: "killed by an exit signal"
   defp describe_in("bury", _), do: "is dead:"
   defp describe_in("fire", _), do: "timer:"
+  defp describe_in("reply", _), do: "next reply of the callback:"
+  defp describe_in("stall", _), do: "nothing can run:"
   defp describe_in(_, _), do: ""
 
   defp describe_out(["ret", v]), do: "returns #{short(v)}"
@@ -307,6 +339,7 @@ defmodule GlaPlus.Check do
   defp describe_out(["signals", n]),
     do: "#{n} EXIT / DOWN message(s) delivered to linked and monitoring processes"
 
+  defp describe_out(["timers", _n]), do: "the timer budget is used up and a timer is pending"
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
   defp describe_out(["timer_dropped", msg]), do: "#{short(msg)} dropped, the receiver is gone"
 
@@ -322,8 +355,11 @@ defmodule GlaPlus.Check do
   def format(%__MODULE__{} = r) do
     head =
       case r.kind do
-        :pass ->
+        :pass when r.exhaustive ->
           "PASS  (exhaustive for this scenario and these bounds)"
+
+        :pass ->
+          "PASS  (not exhaustive: #{Enum.join(r.limits, "; ")})"
 
         :counterexample ->
           "COUNTEREXAMPLE  #{r.property}" <> if(r.reason, do: ": #{r.reason}", else: "")

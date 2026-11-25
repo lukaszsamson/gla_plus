@@ -300,23 +300,35 @@ SmResult(p, v, ctx) ==
                           <<PidOf(Elem(Elem(rp[i], 2), 1)),
                             [k |-> "reply", ref |-> RefOf(Elem(Elem(rp[i], 2), 2)),
                              val |-> Elem(rp[i], 3)]>>]
+            \* timeouts in the order given; a later one of the same kind (and
+            \* name) replaces an earlier one before anything is started
             ta      == SelectSeq(acts, ActTimer)
-            news    == {SmTimer(p, ta[i]) : i \in 1..Len(ta)}
-            zs      == SelectSeq(ta, LAMBDA a : SmTimer(p, a).time = TInt(0))
-            zero    == [i \in 1..Len(zs) |->
-                          [type |-> SmTimer(p, zs[i]).ev, content |-> SmTimer(p, zs[i]).msg]]
+            tm      == [i \in 1..Len(ta) |-> SmTimer(p, ta[i])]
+            lasts   == SelectSeq([i \in 1..Len(tm) |-> i],
+                                 LAMBDA i : ~\E j \in (i + 1)..Len(tm) :
+                                              tm[j].ref = tm[i].ref /\ tm[j].nm = tm[i].nm)
+            news    == {tm[lasts[i]] : i \in 1..Len(lasts)}
+            front   == nexts \o (IF changed THEN post1 ELSE <<>>) \o restq
+            \* a timeout of 0 is an event at once; an event timeout only if
+            \* no other event is waiting in the process's own queue
+            zs      == SelectSeq(lasts, LAMBDA i :
+                                   /\ tm[i].time = TInt(0)
+                                   /\ tm[i].ref # <<p, -2>> \/ front = <<>>)
+            zero    == [i \in 1..Len(zs) |-> [type |-> tm[zs[i]].ev, content |-> tm[zs[i]].msg]]
+            cancel  == <<[ref |-> <<p, -2>>, nm |-> NoneT]>>
+                       \o (IF changed THEN <<[ref |-> <<p, -1>>, nm |-> NoneT]>> ELSE <<>>)
+                       \o [i \in 1..Len(lasts) |-> [ref |-> tm[lasts[i]].ref, nm |-> tm[lasts[i]].nm]]
             kept    == {t \in sys.timers :
                           ~ \/ t.ref = <<p, -2>>
                             \/ changed /\ t.ref = <<p, -1>>
                             \/ \E u \in news : t.ref = u.ref /\ t.nm = u.nm}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
         IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
-             replies |-> replies,
+             replies |-> replies, cancel |-> cancel,
              sys |-> [sys EXCEPT
                         !.timers = kept \cup armed,
                         !.sm = [@ EXCEPT ![p] =
-                                  [q    |-> nexts \o (IF changed THEN post1 ELSE <<>>)
-                                                  \o restq \o zero,
+                                  [q    |-> front \o zero,
                                    post |-> IF changed THEN <<>> ELSE post1]]]]
 
 RECURSIVE EnqSeq(_, _)
@@ -402,18 +414,37 @@ BadReturn(p, v, mb, lst) == DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb
 (* What a callback's return value means, per kind of callback. *)
 Return(p, v, mb, ctx, lst) ==
   CASE ctx.k = "script" ->
+         \* A process whose function returns exits with reason normal,
+         \* unless the scenario keeps it alive (it stands for a process
+         \* that goes on living, such as a test process).
          /\ result' = [result EXCEPT ![p] = v]
          /\ frame'  = [frame EXCEPT ![p] = DoneFrame]
-         /\ mbox'   = mb
+         /\ mbox'   = IF p \in KeepAlive THEN mb ELSE [mb EXCEPT ![p] = <<>>]
+         /\ status' = IF p \in KeepAlive THEN status
+                      ELSE [status EXCEPT ![p] = [alive |-> FALSE, reason |-> TAtom("normal")]]
          /\ last'   = lst
-         /\ UNCHANGED <<status, st, refc, halt>>
+         /\ UNCHANGED <<st, refc, halt>>
     [] ctx.k \in {"statem", "sminit"} ->
          LET r == SmResult(p, v, ctx)
          IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
              ELSE IF r.kind = "bad" THEN BadReturn(p, v, mb, lst)
-             ELSE LET e == EnqSeq(mb, r.replies)
-                      s == TTup(<<r.state, r.data>>)
+             ELSE \* a timeout that already fired and is still queued is
+                  \* dropped when it is cancelled or replaced
+                  LET live(m) == ~(m.k = "event" /\ \E i \in 1..Len(r.cancel) :
+                                     r.cancel[i].ref = m.ref /\ r.cancel[i].nm = m.nm)
+                      mb1 == [mb EXCEPT ![p] = SelectSeq(@, live)]
+                      s   == TTup(<<r.state, r.data>>)
+                      \* the first reply is sent with the return; any further
+                      \* ones in steps of their own (SmFlush)
+                      e   == EnqSeq(mb1, IF r.replies = <<>> THEN <<>> ELSE <<Head(r.replies)>>)
+                      more == IF r.replies = <<>> THEN <<>> ELSE Tail(r.replies)
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
+                      ELSE IF more # <<>>
+                      THEN Local(p, e.mb,
+                                 [pc |-> "smflush", wait |-> NoWait, ctx |-> [k |-> "none"],
+                                  env |-> [rest |-> more, stop |-> r.kind = "stop",
+                                           reason |-> r.reason]],
+                                 s, lst)
                       ELSE IF r.kind = "stop" THEN DoStop(p, r.reason, s, e.mb, lst)
                       ELSE Local(p, e.mb, IdleFrame, s, lst)
     [] ctx.k = "init" ->
@@ -561,7 +592,7 @@ Init ==
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
-  /\ frame[p].pc \notin {"idle", "done", "exited"}
+  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
   \* LET, so that TLC holds it as a value (see bind_result in the compiler).
@@ -663,12 +694,29 @@ SmStep(p) ==
            Apply(p, o, mb, ctx,
                  [act |-> "event", p |-> p, in |-> ev, out |-> Brief(o), loc |-> o.loc])
 
+(* The remaining replies of a gen_statem callback, one per step. *)
+SmFlush(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ frame[p].pc = "smflush"
+  /\ LET e    == frame[p].env
+         e1   == EnqSeq(mbox, <<Head(e.rest)>>)
+         more == Tail(e.rest)
+         lst  == [act |-> "reply", p |-> p, in |-> <<>>,
+                  out |-> <<"reply", Head(e.rest)[1], Head(e.rest)[2].val>>, loc |-> ""]
+     IN  IF e1.over # <<>> THEN Halt(<<"overflow", "mailbox", e1.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
+         ELSE IF more # <<>>
+         THEN Local(p, e1.mb, [frame[p] EXCEPT !.env.rest = more], st[p], lst) /\ UNCHANGED <<heap, sys>>
+         ELSE IF e.stop
+         THEN DoStop(p, e.reason, st[p], e1.mb, lst)
+              /\ heap' = [heap EXCEPT ![p] = EmptyHeap] /\ UNCHANGED sys
+         ELSE Local(p, e1.mb, IdleFrame, st[p], lst) /\ UNCHANGED <<heap, sys>>
+
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
   /\ halt = <<>>
   /\ status' = [status EXCEPT ![d[1]] =
                   IF Alive(d[1]) THEN [alive |-> FALSE, reason |-> d[2]] ELSE @]
-  /\ frame'  = [frame EXCEPT ![d[1]] = DeadFrame]
+  /\ frame'  = [frame EXCEPT ![d[1]] = IF Alive(d[1]) THEN DeadFrame ELSE @]
   /\ mbox'   = [mbox EXCEPT ![d[1]] = <<>>]
   /\ heap'   = [heap EXCEPT ![d[1]] = EmptyHeap]
   /\ sys'    = [sys EXCEPT !.doomed = @ \ {d}]
@@ -722,7 +770,8 @@ Fire(t) ==
                       /\ UNCHANGED <<heap, sys>>
                  ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@,
                                    IF t.ev = NoneT THEN Info(t.msg)
-                                   ELSE [k |-> "event", type |-> t.ev, content |-> t.msg])]
+                                   ELSE [k |-> "event", type |-> t.ev, content |-> t.msg,
+                                         ref |-> t.ref, nm |-> t.nm])]
                       /\ sys'  = [sys EXCEPT !.timers = @ \ {t}, !.fired = @ + 1]
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
@@ -738,17 +787,48 @@ Terminal == \A p \in Procs : Quiet(p)
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
-(* When the timer budget is used up, pending timers never fire. A process *)
-(* still waiting then is a limit of the exploration, not a deadlock.       *)
-BudgetOut == sys.timers # {} /\ sys.fired >= MaxTimerFires
-Stutter == ((Terminal /\ Settled) \/ halt # <<>> \/ BudgetOut) /\ UNCHANGED vars
+Stutter == ((Terminal /\ Settled) \/ halt # <<>>) /\ UNCHANGED vars
+
+(* The timer budget is used up while a timer for a live process is still   *)
+(* pending: behaviours in which it fires are not explored.                 *)
+LiveTimer(t) == LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
+BudgetOut == sys.fired >= MaxTimerFires /\ \E t \in sys.timers : LiveTimer(t)
+
+(* No action of a process, signal or timer is enabled. (The guards of the  *)
+(* actions above, repeated: ENABLED would evaluate every step twice.)      *)
+CanStep(p) ==
+  /\ Alive(p)
+  /\ \/ frame[p].pc \notin {"idle", "done", "exited", "smflush"} /\ ~frame[p].wait.w
+     \/ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+     \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
+     \/ Receiving(p) /\ (frame[p].wait.after # TAtom("infinity") \/ RecvIdx(p) > 0)
+     \/ p \in Statems /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
+     \/ frame[p].pc = "smflush"
+Stuck ==
+  /\ Settled
+  /\ \A p \in Procs : ~CanStep(p)
+  /\ \A t \in sys.timers : LiveTimer(t) /\ sys.fired >= MaxTimerFires
+
+(* Stuck with the budget used up: a process may be waiting for a timer     *)
+(* that would have fired. That is a limit of the exploration, neither a    *)
+(* deadlock nor a finished run, and it ends the check as inconclusive.     *)
+TimerStall ==
+  /\ halt = <<>> /\ BudgetOut /\ ~Terminal /\ Stuck
+  /\ Halt(<<"cutoff", "timers", sys.fired>>,
+          [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"timers", sys.fired>>, loc |-> ""])
+  /\ UNCHANGED <<heap, sys>>
 
 Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
-                         \/ Recv(p) \/ SmStep(p)
+                         \/ Recv(p) \/ SmStep(p) \/ SmFlush(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t)
+  \/ TimerStall
   \/ Stutter
+
+(* For the runner: a finished run in which a timer was still pending when  *)
+(* the budget ran out. A pass is then a pass within that budget.           *)
+GlaTimerProbe == (halt = <<>> /\ Terminal /\ Settled /\ BudgetOut) => PrintT("GLA_TIMER_CUT")
 
 -----------------------------------------------------------------------------
 (* Generic properties *)

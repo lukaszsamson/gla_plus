@@ -38,6 +38,8 @@ s = Fix.ShardStubs
   servers: [net: {Fix.Net, nil}, owner: shard.(:owner), peer: shard.(:peer), obs: shard.(:obs)],
   registered: [:net, :owner, :peer, :obs],
   clients: [driver: {Fix.ShardDriver, :t1, [:retrack, 2]}],
+  # the driver tracks presences under its own pid: it stays alive
+  keep_alive: [:driver],
   stubs: %{
     # the network
     {Phoenix.PubSub, :node_name, 1} => {s, :node_name},

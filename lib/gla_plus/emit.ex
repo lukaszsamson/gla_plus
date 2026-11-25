@@ -62,6 +62,7 @@ defmodule GlaPlus.Emit do
     Servers == {#{Enum.join(Keyword.keys(servers), ", ")}}
     Clients == {#{Enum.join(Keyword.keys(clients), ", ")}}
     Statems == {#{Enum.join(Keyword.keys(scenario.statems), ", ")}}
+    KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)

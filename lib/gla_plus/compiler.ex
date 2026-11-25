@@ -1289,6 +1289,9 @@ defmodule GlaPlus.Compiler do
                 _ -> false
               end
 
+            :letrec ->
+              match?({:ok, _}, receive_shape(node))
+
             _ ->
               false
           end

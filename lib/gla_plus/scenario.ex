@@ -24,6 +24,11 @@ defmodule GlaPlus.Scenario do
   and may use `GlaPlus.Model.choose/1`. Private functions can be replaced
   too. Every replacement is listed among the result's assumptions.
 
+  A client exits with reason `:normal` when its function returns, as a
+  process does: its links and monitors are told and its ETS tables are
+  deleted. List a client in `keep_alive` if it stands for a process that
+  goes on living (a test process, a supervisor).
+
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
@@ -42,6 +47,8 @@ defmodule GlaPlus.Scenario do
             # gen_statem processes: [name: {Module, init_arg}]
             statems: [],
             clients: [],
+            # clients that stay alive after their function returns
+            keep_alive: [],
             registered: [],
             bounds: %{},
             props: nil,
@@ -98,6 +105,10 @@ defmodule GlaPlus.Scenario do
     end
 
     if names != Enum.uniq(names), do: raise(ArgumentError, "duplicate process names")
+
+    for name <- s.keep_alive, name not in Keyword.keys(s.clients) do
+      raise ArgumentError, "keep_alive: #{inspect(name)} is not a client"
+    end
 
     # The name becomes a directory under _gla/runs that is deleted and
     # recreated for each run.

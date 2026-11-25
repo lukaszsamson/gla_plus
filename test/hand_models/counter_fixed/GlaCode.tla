@@ -44,5 +44,6 @@ HandleCast(p, req, s, h)    == OExit(TAtom("function_clause"), "counter_fixed.ex
 HandleInfo(p, msg, s, h)    == ORet(TTup(<<TAtom("noreply"), s>>), h, "counter_fixed.ex")
 RecvMatch(self, pc, e, m, h) == FALSE   \* no receive in this model
 Statems == {}
+KeepAlive == {}
 HandleEvent(p, type, content, state, data, h) == OUnsup(0, "")
 =============================================================================

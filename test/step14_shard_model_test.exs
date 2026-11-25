@@ -31,7 +31,10 @@ defmodule GlaPlus.Step14ShardModelTest do
         Scenario.load("scenarios/shard_t1.exs")
         | name: name,
           ebin: [ebin],
-          clients: [driver: {Fix.ShardDriver, sequence, [variant, 2]}]
+          clients: [driver: {Fix.ShardDriver, sequence, [variant, 2]}],
+          # the driver tracks presences under its own pid and stands for
+          # a process that stays alive
+          keep_alive: [:driver]
       })
 
     {r, GlaPlus.ModelCase.terminals(r)}

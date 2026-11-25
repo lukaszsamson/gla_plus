@@ -82,9 +82,10 @@ recursive with a `receive` in it (milestone M4).
 | a client dies while it holds the connection | no violation; the proxy inherits the table and the pool's log ends `[:checkout, :disconnect]` | 304 | 4 s |
 | the same with a second client | no violation; in every end state the pool has its connection back | 2,868 | 9 s |
 
-The last two cannot count as a pass, because a client that always
-crashes never finishes; the result says so ("vacuous") and still lists
-every end state.
+The last two are passes since step 15: the scenario declares the client's
+exit (`expect_exit`). Also since step 15 every pass here is marked not
+exhaustive, because `Holder.done/4` uses the table twice inside one `try`,
+which is one step in the model (`docs/STEP15.md`).
 
 ### The acceptance test: a bug that was really there
 

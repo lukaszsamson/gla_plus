@@ -651,7 +651,7 @@ Layout:
   test/witness/   (real-BEAM gated schedules)
 
 
-9. ROADMAP (revision 3, 2026-11-25)
+9. ROADMAP (revision 4, 2026-11-25)
 --------------------------------------------------------------------------------
 9.1 Where the original roadmap stands
 
@@ -737,49 +737,103 @@ functions.
          through a stubbed clock.
 
   M3  The checkout scenario itself. DONE in part (docs/STEP14.md): one
-      and two clients pass; a deadline never closes the connection under
-      a client without one; the late deadline timeout fixed by
-      db_connection #355 is found on the code before the fix (901
-      states, 3 s) and passes after it. The model also showed that a
-      checkout queued behind a client that disconnects is not served,
-      confirmed on the BEAM (docs/upstream_repro/db_connection).
-      Open: the owner or a client dying during the handoff (the heir
-      path is modelled and tested on fixtures, not yet in this
-      scenario); the queue poll switched on; the real ConnectionPool
-      and Ownership.Manager in place of the 25-line pool.
+      and two clients; a deadline never closes the connection under a
+      client without one; the late deadline timeout fixed by #355 is
+      found when that fix is taken out of 6599057 and not found with it;
+      a client or the owner dying during the handoff. Three behaviours
+      confirmed on the BEAM with standalone scripts and issue drafts
+      (docs/upstream_repro/db_connection). Limits that a reader must
+      know: the pool is a 25-line fixture, Holder.checkout/3 is replaced
+      by a copy without its redirect, the clock stands still, the queue
+      poll is off, and Holder.done/4 is one step (its passes are marked
+      not exhaustive since round 4).
 
-  M4  A stack in the process frame, bounded, overflow = inconclusive.
-      One mechanism for three limits: a call to a function with effects
-      pushes its return point (recursion, receive loops, closures with
-      effects; a tail call pushes nothing, so a loop does not grow), and
-      a try around code with effects pushes its handler, to which an exit
-      or a failed call unwinds instead of killing the process. First
-      users: ranch and cowboy connection loops, Task.Supervised,
-      NimblePool, try around GenServer.call.
+  R4  Review round 4. DONE (docs/STEP15.md): a timer cut is noticed in
+      the state where the budget suppresses the firing; cancel_timer
+      with async: true answers by message; a step that uses shared
+      tables more than once makes the pass not exhaustive; the parts of
+      a try are separate steps; whereis; expect_exit.
 
-  M5  The rest of the GenServer protocol: handle_continue (next step of
-      the same process, before the mailbox), terminate/2 (on stop, and on
-      the parent's exit when trapping), timeout and hibernate returns,
-      and GenServer.call timeouts as a budgeted event: the caller exits
-      with {:timeout, _}, the request stays queued, the late reply
-      arrives as a stray message. gen_statem state enter calls and
-      repeat_state. Process dictionary as a map in the process heap.
-      apply/3 and function_exported?/3 over the scenario's modules.
-      Process.info by field, not as a no-op, where a branch depends on
-      it.
+  M4  A stack in the process frame, bounded, overflow = inconclusive,
+      used only by functions that can end a step (a bottom-up summary
+      over the call graph: send, receive, call, runtime operation,
+      shared table). Code without such effects stays an operator, and a
+      scenario that needs no stack keeps an empty one. Two increments,
+      each usable alone:
+      a. Calls to functions with effects in tail position, and receive
+         loops (a tail call pushes nothing, so a loop does not grow).
+         Acceptance: the real Holder.checkout/3 with its redirect in
+         place of the stub; ranch/cowboy style receive loops.
+      b. Return frames for calls that are not in tail position, closures
+         with effects, and handler frames for try around effects.
+         Acceptance: Fix.R4 bump(:in_try) finds both final values and is
+         exhaustive (today: one value, marked not exhaustive); `after`
+         runs once; an exception keeps earlier table writes;
+         Holder.done/4 is two steps; try around GenServer.call.
+      With the summary in place a step ends only after code that can
+      have used a shared table (today also after every Enum intrinsic
+      and library loop when shared_ets is on), and give_away becomes an
+      effect of the kernel in place of the h.out side channel.
+      Compare observable outcomes and run time before and after, and
+      report state counts; a count is not the acceptance criterion where
+      the change exists to add interleavings.
 
-  M6  Processes started during a run: a fixed pool of spare identities
+  M5  The rest of the GenServer protocol, against the pinned OTP:
+      handle_continue (next step of the same process, before the
+      mailbox), terminate/2 (on stop, and on the parent's exit when
+      trapping), timeout and hibernate returns. GenServer.call with a
+      timeout as a budgeted event: the caller exits with {:timeout, _}
+      (or catches it), THE REQUEST STAYS QUEUED AND THE SERVER STILL
+      RUNS IT; the late reply is dropped, because since OTP 24 the call
+      goes through a process alias (revision 3 said it arrives as a
+      stray message, which is the behaviour before OTP 24).
+      Timer budgets by kind: max_timer_fires per message tag or source
+      line, so that a periodic timer (ConnectionPool starts a poll and
+      an idle timer in init/1) can be held at zero without using up the
+      budget of the deadline under test and without marking every run
+      as cut. gen_statem state enter calls and repeat_state. Process
+      dictionary as a map in the process heap.
+
+  M3b The next protocol property, from db_connection #357 (the fix is in
+      Holder; #355's was in the proxy): a checkout whose deadline has
+      passed never enters the user's callback
+      (integration_test/cases/queue_test.exs). First an already expired
+      deadline; then a small monotonic clock that can cross the deadline
+      while the request waits; then the real ConnectionPool in place of
+      the fixture pool, with the queue poll on. Needs M4a, the timer
+      budgets and the process dictionary of M5.
+
+  M6  Breadth, chosen by the property being checked next:
+      - strings in two forms: the opaque one stays the default; a byte
+        sequence where code takes sizes or matches. Until then the order
+        of two strings the compiler did not see stops a run as
+        unsupported (ETS set keys and map keys built at run time);
+      - apply/3 and function_exported?/3 over the scenario's modules;
+      - ets first/next/last, update_counter, select_count;
+        unique_integer; Process.info by field where a branch reads it;
+      - stubs as declared sets of results (Model.choose), and a run
+        lists the stubs it reached.
+
+  M7  Processes started during a run: a fixed pool of spare identities
       (max_spawns), lowest free one taken, more = inconclusive. spawn,
       spawn_link, spawn_monitor; Task as library code on top. Supervisors
       as kernel data (children, strategy, restart budget), a restarted
       child being a new identity so that old monitors see a death. Then
       one real restart property (a pool replacing a dead worker).
-
-  M7  Registry and pg as models written in Elixir over shared tables and
+      Registry and pg as models written in Elixir over shared tables and
       monitors; persistent_term; atomics and counters.
 
-  M8  A counterexample as a test: turn a TLC trace into a forced schedule
-      on the BEAM, as docs/upstream_repro does by hand.
+  M8  A counterexample as a test: a forced schedule on the BEAM from a
+      TLC trace, as docs/upstream_repro does by hand. Start with the
+      boundaries that can be controlled from outside (a message
+      delivered, a timer expiring, a table handed over) using
+      suspend_process and tracing; a trace cannot force an arbitrary
+      point inside a function.
+
+  Bounds: symmetry over clients that run the same function (the order
+  on pids, PidRank, has to go or be symmetric first); TLC's simulation
+  mode for three or four clients, reported as "sampled", never as a
+  pass.
 
 Each milestone ends with: the default suite and the slow explorations
 passing, outcome sets of small cases asserted exactly and compared with
@@ -790,8 +844,28 @@ runs on the BEAM, and a note of what a pass still does not cover.
 Three, per project and as a mean over projects, not one percentage:
 entry points translated; whole modules (every entry point); and process
 protocols exercised end to end through a client operation with a
-property. Today the third is 2 real ones: Tracker replication
-(phoenix_pubsub) and ownership checkout (db_connection).
+property, with the stubs each one needed. Today the third is 2: Tracker
+replication (phoenix_pubsub) and ownership checkout (db_connection), the
+second with a fixture pool and a replaced client entry.
+
+What 80% takes, from the per-entry blocker sets of the census
+(infrastructure applications, 493 entry points in 131 modules in the
+local list, environment stubbed, each group credited in full):
+
+                                              entry points   whole modules
+  now                                             54%            26%
+  + M4 (recursion, closures, try with effects)    60%            38%
+  + bytes, binary matching, String                68%            45%
+  + dynamic calls, process dictionary             73%            50%
+  + Process.info, proc_lib/sys, Kernel helpers    80%            60%
+
+A reviewer's independent recalculation on 560 entry points gave 60%, 74%
+and 82% for the same three sums. M4 alone unlocks about 30 to 45 entry
+points although recursion appears in 91: other blockers remain in the
+same callbacks. "80% of servers" is closer to the whole-module column,
+which this list leaves at 60%; the rest is ranked by modules completed
+per project, and has to include the client API functions and the
+concrete callback module of each target protocol.
 
 
 10. RISKS
@@ -961,4 +1035,55 @@ Not done yet
     down (GEMINI). The reproduction's README limits its claim to runs
     without a node going down; a scenario with replica_down is the way to
     answer it.
+
+
+15. REVIEW DISPOSITION (revision 4, 2026-11-25)
+--------------------------------------------------------------------------------
+Reproduced and fixed (tests in test/step24_review4_test.exs)
+  - A timer started and cancelled while the budget kept it from firing:
+    the pass was called exhaustive (GPT); the same for a timer cancelled
+    asynchronously after another one used the budget (GEMINI). The cut
+    is now noticed in the state where the firing is suppressed.
+  - cancel_timer(ref, async: true) without info: false sent no answer,
+    so a process waiting for {:cancel_timer, ref, result} deadlocked in
+    the model (GPT).
+  - Read and write of a shared table inside one try: one final value and
+    "exhaustive" (GPT). The pass now says that several uses ran as one
+    step; splitting them is M4b.
+  - The protected part of a try and the first table use of its else part
+    were one step (GEMINI). They are separate steps now.
+  - give_away followed by a send in one step enqueued two messages at
+    once (GEMINI): give_away always ends the step; a step that still
+    does both (inside a closure) marks the pass.
+  - whereis: undefined from erlang:whereis, badarg for a pid, no name
+    for a dead process (GEMINI).
+  - The deadline test accepted any exit of the second client; a scenario
+    could not say that a client is meant to die (GPT). Exit reasons are
+    asserted; expect_exit.
+  - Queued-checkout draft: the self-send let later requests overtake
+    (both); the proxy also keeps the client that disconnected, and names
+    it in its shutdown message (GEMINI, confirmed on the BEAM).
+
+Agreed, scheduled in 9.3
+  - M4 in two increments with the real Holder.checkout/3 as the first
+    acceptance test (GPT); a stack only for functions that can end a
+    step, by a call-graph summary, which also removes the steps that
+    shared_ets adds after pure library calls (GEMINI).
+  - #357 as the next property, with a clock that can cross a deadline
+    and the real ConnectionPool (GPT); timer budgets by kind before
+    that, because the pool's periodic timers would use up one global
+    budget (GEMINI).
+  - Call timeouts: late replies are dropped since OTP 24 (GPT). GEMINI
+    describes the behaviour before OTP 24; not adopted.
+  - Coverage projections recalculated per entry (9.4).
+
+Checked, behaves as designed
+  - "BinRank crashes on run-time strings" (GEMINI): it stops the run as
+    unsupported with a message, it does not give a wrong order. A real
+    order needs strings as byte sequences (M6); TLC cannot compare two
+    strings.
+
+Not done yet
+  - Yield only after code that can have used a table (M4, with the
+    summary). Client API functions in the census. Symmetry.
 

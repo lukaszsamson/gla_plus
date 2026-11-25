@@ -39,6 +39,18 @@ Err(r) == [ok |-> FALSE, v |-> r]
 OkH(v, h) == [ok |-> TRUE, v |-> v, h |-> h]
 EmptyHeap == [next |-> 0, tabs |-> <<>>, foreign |-> {}]
 
+(* An error also has a class (error, exit, throw) and the heap as it was   *)
+(* when it was raised. Operators of the library return Err(reason), which  *)
+(* is an error of class error raised with the heap unchanged.              *)
+ErrC(c, r, h)  == [ok |-> FALSE, v |-> r, c |-> c, h |-> h]
+ErrClass(x)    == IF "c" \in DOMAIN x THEN x.c ELSE TAtom("error")
+ErrHeap(x, h)  == IF "h" \in DOMAIN x THEN x.h ELSE h
+(* The exit reason of a process that does not catch it. *)
+ExitReason(c, r) == IF c = TAtom("throw") THEN TTup(<<TAtom("nocatch"), r>>) ELSE r
+(* What a handler gets in place of the stack trace: enough to raise the    *)
+(* same class again.                                                       *)
+TraceFor(x)    == TTup(<<TAtom("$gla_trace"), ErrClass(x)>>)
+
 IntOverflow == TAtom("$gla_int_overflow")
 InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
 
@@ -70,6 +82,33 @@ AtomIs(x, s) == Is(x, "a") /\ x.a = s
 (* model's integer range is not an Erlang error: it must stop the check.   *)
 Unsupported(id) == TTup(<<TAtom("$gla_unsupported"), TInt(id)>>)
 IsUnsupported(r) == Is(r, "t") /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported")
+TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 2 /\ t.t[1] = TAtom("$gla_trace")
+                  THEN t.t[2] ELSE TAtom("error")
+(* The model's own stops are not Erlang errors: no try catches them. *)
+Uncatchable(r) == r = IntOverflow \/ IsUnsupported(r)
+(* The struct of a built-in exception made from a message (or, for other   *)
+(* arguments, from the argument as given).                                 *)
+ExceptionOf(mod, arg) ==
+  Ok(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
+             IF k = TAtom("__struct__") THEN mod
+             ELSE IF k = TAtom("__exception__") THEN True
+             ELSE arg]))
+Exc(mod, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
+                        IF k = TAtom("__struct__") THEN TAtom(mod)
+                        ELSE IF k = TAtom("__exception__") THEN True ELSE TBin(msg)])
+(* Exception.normalize/3 for the reasons the model raises itself. *)
+ExcNormalize(kind, x) ==
+  IF kind # TAtom("error") THEN Ok(x)
+  ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m THEN Ok(x)
+  ELSE IF x = TAtom("badarg") THEN Ok(Exc("Elixir.ArgumentError", "argument error"))
+  ELSE IF x = TAtom("badarith")
+  THEN Ok(Exc("Elixir.ArithmeticError", "bad argument in arithmetic expression"))
+  ELSE Ok(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("original"),
+                       TAtom("reason")} |->
+                  IF k = TAtom("__struct__") THEN TAtom("Elixir.ErlangError")
+                  ELSE IF k = TAtom("__exception__") THEN True
+                  ELSE IF k = TAtom("original") THEN x ELSE TAtom("nil")]))
+UtilsRaise(x) == IF Is(x, "b") THEN Ok(Exc("Elixir.RuntimeError", x.b)) ELSE Ok(x)
 GuardErr(r) == IF r = IntOverflow
                THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
                ELSE IF IsUnsupported(r)

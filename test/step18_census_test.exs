@@ -21,9 +21,37 @@ defmodule GlaPlus.Step18CensusTest do
     assert {:runtime, "atomics / counters"} in Enum.map(row.local, &GlaPlus.Census.feature/1)
   end
 
-  test "the report gives a set of features that reaches 80%", %{results: results} do
+  test "the report gives entry points, whole modules and a backlog", %{results: results} do
     text = GlaPlus.Census.report(results, detail: 2)
     assert text =~ "supervisors not counted"
-    assert text =~ ~r/Smallest set found that reaches 80% \(\d+ of \d+\)/
+    assert text =~ "Whole modules (every entry point of the module)"
+    assert text =~ "By application"
+    assert text =~ ~r/Smallest set found that reaches 80% of entry points \(\d+ of \d+ groups\)/
+    assert text =~ "read it as a backlog"
+  end
+
+  describe "gen_statem" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "gla_census_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+
+      for {mod, bin} <- GlaPlus.Loader.compile_file("test/fixtures/statem.ex") do
+        File.write!(Path.join(dir, "#{mod}.beam"), bin)
+      end
+
+      on_exit(fn -> File.rm_rf!(dir) end)
+      [app] = GlaPlus.Census.collect_all([{"fixtures", dir}], tests: true)
+      %{rows: app.rows}
+    end
+
+    test "state functions are entry points in state_functions mode", %{rows: rows} do
+      entries = for r <- rows, r.module == Fix.Door, do: r.entry
+      assert Enum.sort(entries) == [init: 1, locked: 3, open: 3]
+    end
+
+    test "handle_event/4 in handle_event_function mode", %{rows: rows} do
+      entries = for r <- rows, r.module == Fix.Light, do: r.entry
+      assert Enum.sort(entries) == [handle_event: 4, init: 1]
+    end
   end
 end

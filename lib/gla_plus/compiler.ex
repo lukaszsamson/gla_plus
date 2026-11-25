@@ -179,12 +179,16 @@ defmodule GlaPlus.Compiler do
       is_map_key(@intrinsics, {mod, fun, arity}) or
       (mod == :ets and is_map_key(@ets, {fun, arity})) or
       (mod in @library and Loader.core(mod) != :error) or
-      {mod, fun, arity} == {:erlang, :error, 2} or
+      (mod == :erlang and fun == :error and arity in [2, 3]) or
+      {mod, fun, arity} == {Exception, :normalize, 3} or
+      {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       (mod == :erlang and fun in [:error, :exit, :throw] and arity == 1) or
+      {mod, fun, arity} == {:erlang, :raise, 3} or
+      (fun == :exception and arity == 1 and builtin_exception?(mod)) or
       (mod in [GenServer, :gen_server, :gen_statem] and
          {fun, arity} in [{:call, 2}, {:call, 3}, {:cast, 2}, {:reply, 2}])
   end
@@ -509,10 +513,31 @@ defmodule GlaPlus.Compiler do
 
   # A failing guard expression is false, except when what failed is the
   # model's own integer bound: GuardErr stops the check in that case.
-  defp on_err(%{mode: :guard}, {reason, fv}), do: {"GuardErr(#{reason})", fv}
-  # Inside a closure or recursive function the result is Ok(v) or Err(reason).
-  defp on_err(%{mode: :fun}, {reason, fv}), do: {"Err(#{reason})", fv}
-  defp on_err(_ctx, {reason, fv}), do: {"OExit(#{reason}, #{loc()})", fv}
+  @error "TAtom(\"error\")"
+
+  defp on_err(ctx, reason, class \\ {@error, MapSet.new()})
+
+  defp on_err(%{mode: :guard}, {reason, fv}, _class), do: {"GuardErr(#{reason})", fv}
+
+  # Inside a closure, a recursive function or the protected part of a try
+  # the result is OkH(value, heap) or an error with its class (error, exit,
+  # throw), its reason and the heap as it was when it was raised.
+  defp on_err(%{mode: :fun}, {reason, fv}, {class, cfv}),
+    do: {"ErrC(#{class}, #{reason}, #{heap()})", MapSet.union(fv, cfv)}
+
+  defp on_err(_ctx, {reason, fv}, {@error, _}), do: {"OExit(#{reason}, #{loc()})", fv}
+
+  defp on_err(_ctx, {reason, fv}, {class, cfv}),
+    do: {"OExit(ExitReason(#{class}, #{reason}), #{loc()})", MapSet.union(fv, cfv)}
+
+  # The error result `r` of an operator, passed on unchanged.
+  defp propagate(%{mode: :guard}, r), do: {"GuardErr(#{r}.v)", MapSet.new([r])}
+
+  defp propagate(%{mode: :fun}, r),
+    do: {"ErrC(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}))", MapSet.new([r])}
+
+  defp propagate(_ctx, r),
+    do: {"OExit(ExitReason(ErrClass(#{r}), #{r}.v), #{loc()})", MapSet.new([r])}
 
   defp fun_tail, do: {:small, fn {v, fv} -> {"OkH(#{v}, #{heap()})", fv} end}
 
@@ -642,9 +667,29 @@ defmodule GlaPlus.Compiler do
 
       :primop ->
         # in a receive: the kernel has taken the message from the mailbox
-        if primop?(node, :remove_message),
-          do: kf.({"TAtom(\"ok\")", no_fv()}),
-          else: comp_primop(node, env, ctx)
+        cond do
+          primop?(node, :remove_message) ->
+            kf.({"TAtom(\"ok\")", no_fv()})
+
+          # the stack trace is not modelled: an empty list
+          primop?(node, :build_stacktrace) ->
+            kf.({"Nil", no_fv()})
+
+          # raise again what a handler caught; the class travels with the
+          # value the handler got in place of the trace
+          primop?(node, :raise) ->
+            comp_list(:cerl.primop_args(node), env, ctx, fn [{tc, tfv}, reason] ->
+              on_err(ctx, reason, {"TraceClass(#{tc})", tfv})
+            end)
+
+          primop?(node, :raw_raise) ->
+            comp_list(:cerl.primop_args(node), env, ctx, fn [class, reason, _trace] ->
+              on_err(ctx, reason, class)
+            end)
+
+          true ->
+            comp_primop(node, env, ctx)
+        end
 
       :map ->
         comp_map(node, env, ctx, k)
@@ -831,28 +876,65 @@ defmodule GlaPlus.Compiler do
     )
   end
 
-  # Elixir wraps guards in `try Expr of V -> V catch ... -> false`. In a
-  # guard a failing expression already means "false", so only the
-  # protected expression matters. Elsewhere `try` is not supported yet.
-  defp comp_try(node, env, %{mode: :guard} = ctx, k) do
+  # try Arg of Vars -> Body catch Class, Reason, Trace -> Handler.
+  #
+  # The protected part is compiled as code without effects, which evaluates
+  # to a value and a heap or to an error with class, reason and the heap at
+  # the raise: a table changed before the raise stays changed. The model's
+  # own stops (integer bound, unsupported code) are never caught.
+  defp comp_try(node, env, ctx, k) do
+    arg = :cerl.try_arg(node)
     vars = :cerl.try_vars(node)
-    handler = :cerl.try_handler(node)
+    evars = :cerl.try_evars(node)
 
-    if length(vars) == 1 and :cerl.is_literal(handler) and :cerl.concrete(handler) == false do
-      comp(
-        :cerl.try_arg(node),
-        env,
-        ctx,
-        big(fn v ->
-          bind_all(vars, [v], env, fn env2 -> comp(:cerl.try_body(node), env2, ctx, k) end)
-        end)
-      )
-    else
-      unsup("try expression", ctx)
+    cond do
+      length(vars) != 1 or length(evars) not in [2, 3] ->
+        unsup("try expression of an unusual shape", ctx)
+
+      effectful?(arg, ctx.mod, MapSet.new()) ->
+        unsup(
+          "try around code with effects (a send, a call, a receive, a runtime operation)",
+          ctx
+        )
+
+      true ->
+        k = reify(k)
+        r = fresh("x")
+        rfv = MapSet.new([r])
+        {ac, afv} = comp(arg, env, %{ctx | mode: :fun}, fun_tail())
+
+        {bc, bfv} =
+          with_heap("#{r}.h", fn ->
+            bind_all(vars, [{"#{r}.v", rfv}], env, fn env2 ->
+              comp(:cerl.try_body(node), env2, ctx, k)
+            end)
+          end)
+
+        caught =
+          Enum.take(
+            [{"ErrClass(#{r})", rfv}, {"#{r}.v", rfv}, {"TraceFor(#{r})", rfv}],
+            length(evars)
+          )
+
+        # a guard's own try has two: class and reason
+        caught = if length(evars) == 2, do: Enum.take(caught, 2), else: caught
+
+        {hc, hfv} =
+          with_heap("ErrHeap(#{r}, #{heap()})", fn ->
+            bind_all(evars, caught, env, fn env2 ->
+              comp(:cerl.try_handler(node), env2, ctx, k)
+            end)
+          end)
+
+        {pc, pfv} = propagate(ctx, r)
+
+        code =
+          "(CHOOSE gla_c \\in {(IF #{r}.ok\n     THEN #{bc}\n     ELSE IF Uncatchable(#{r}.v) THEN #{pc}\n     ELSE #{hc}) : #{r} \\in {#{ac}}} : TRUE)"
+
+        {code,
+         [bfv, hfv, pfv] |> Enum.reduce(&MapSet.union/2) |> MapSet.delete(r) |> MapSet.union(afv)}
     end
   end
-
-  defp comp_try(_node, _env, ctx, _k), do: unsup("try expression", ctx)
 
   defp comp_values(node, env, ctx, fun) do
     if :cerl.type(node) == :values do
@@ -875,7 +957,7 @@ defmodule GlaPlus.Compiler do
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     {kc, kfv} = kf.(rv)
-    {ec, efv} = on_err(ctx, rv)
+    {ec, efv} = propagate(ctx, r)
 
     {bind_result(r, "#{op}(#{codes(vs)})", kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
@@ -1206,6 +1288,14 @@ defmodule GlaPlus.Compiler do
 
   defp sys_call?(mfa), do: is_map_key(@sys, mfa)
 
+  defp builtin_exception?(mod) do
+    name = Atom.to_string(mod)
+    String.starts_with?(name, "Elixir.") and String.ends_with?(name, "Error")
+  end
+
+  defp exception_module?(mod),
+    do: builtin_exception?(mod) and not MapSet.member?(Process.get(:gla_mods), mod)
+
   @effects Map.keys(@sys) ++
              [
                {GenServer, :call, 2},
@@ -1488,8 +1578,16 @@ defmodule GlaPlus.Compiler do
           true -> bif(op, args, ctx, k)
         end
 
-      {mod, fun, arity} == {:erlang, :error, 2} ->
+      mod == :erlang and fun == :error and arity in [2, 3] ->
         on_err(ctx, hd(vs))
+
+      # what `rescue e ->` does to a caught reason
+      {mod, fun, arity} == {Exception, :normalize, 3} ->
+        bif("ExcNormalize", Enum.take(vs, 2), ctx, k)
+
+      # raise/1 and reraise/2 with a message or an exception
+      {mod, fun, arity} == {Kernel.Utils, :raise, 1} ->
+        bif("UtilsRaise", vs, ctx, k)
 
       # A nondeterministic choice: the kernel makes one successor per option
       # and hands the chosen value to the continuation in its environment.
@@ -1513,7 +1611,17 @@ defmodule GlaPlus.Compiler do
         kf.({"TPid(self)", no_fv()})
 
       mod == :erlang and fun in [:error, :exit, :throw] and arity == 1 ->
-        on_err(ctx, hd(vs))
+        on_err(ctx, hd(vs), {"TAtom(\"#{fun}\")", no_fv()})
+
+      # raise with an explicit class (reraise, the end of an `after`)
+      {mod, fun, arity} == {:erlang, :raise, 3} ->
+        [class, reason, _trace] = vs
+        on_err(ctx, reason, class)
+
+      # MyError.exception(message): the struct of a built-in exception.
+      # Exception modules of the scenario are translated like other code.
+      fun == :exception and arity == 1 and exception_module?(mod) ->
+        bif("ExceptionOf", [{"TAtom(#{str(Atom.to_string(mod))})", no_fv()} | vs], ctx, k)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :call and arity in [2, 3] ->
         if arity == 3,
@@ -1558,7 +1666,7 @@ defmodule GlaPlus.Compiler do
     rv = {"#{r}.v", MapSet.new([r])}
     call = "#{op}(#{codes(vs)}, #{heap()})"
     {kc, kfv} = with_heap("#{r}.h", fn -> kf.(rv) end)
-    {ec, efv} = on_err(ctx, rv)
+    {ec, efv} = propagate(ctx, r)
 
     {bind_result(r, call, kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
@@ -1582,7 +1690,7 @@ defmodule GlaPlus.Compiler do
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     {kc, kfv} = kf.(rv)
-    {ec, efv} = on_err(ctx, rv)
+    {ec, efv} = propagate(ctx, r)
 
     {bind_result(r, op, kc, ec), kfv |> MapSet.union(efv) |> MapSet.delete(r)}
   end

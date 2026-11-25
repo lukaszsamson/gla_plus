@@ -8,6 +8,7 @@ defmodule Mix.Tasks.Gla.Census do
     * `GLA_CENSUS_DEPTH=deep` follows calls through the whole application
       instead of counting other modules as places for a stub;
     * `GLA_CENSUS_ONLY=app1,app2` restricts the report;
+    * `GLA_CENSUS_APPS=1` lists every application with its version;
     * `GLA_CENSUS_DETAIL=8` lists the eight most frequent exact calls for
       each missing feature.
   """
@@ -33,5 +34,9 @@ defmodule Mix.Tasks.Gla.Census do
     ]
 
     Mix.shell().info(GlaPlus.Census.report(results, opts))
+
+    if System.get_env("GLA_CENSUS_APPS") do
+      Mix.shell().info("\nApplications\n" <> Enum.join(GlaPlus.Census.manifest(results), "\n"))
+    end
   end
 end

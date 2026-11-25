@@ -61,19 +61,21 @@ defmodule GlaPlus.Census do
   (`:local`, calls into other modules of the application counted as
   places for a stub) and at application depth (`:deep`).
   """
-  def collect(app, ebin) do
-    defs =
+  def collect(app, ebin, opts \\ []) do
+    mods =
       ebin
       |> Path.join("*.beam")
       |> Path.wildcard()
       |> Enum.map(&(&1 |> Path.basename(".beam") |> String.to_atom()))
-      |> Enum.flat_map(fn mod ->
-        case load(mod, ebin) do
-          nil -> []
-          def -> [{mod, def}]
-        end
+
+    loaded =
+      Enum.map(mods, fn mod ->
+        def = load(mod, ebin)
+        # test support is left out unless asked for
+        {mod, if(def && opts[:tests], do: %{def | own: true}, else: def)}
       end)
-      |> Map.new()
+
+    defs = for {mod, def} <- loaded, def != nil, into: %{}, do: {mod, def}
 
     appset = MapSet.new(Map.keys(defs))
     Process.put(:census, %{defs: defs, app: appset, info: %{}})
@@ -91,10 +93,22 @@ defmodule GlaPlus.Census do
 
     %{
       app: app,
+      version: version(ebin),
       modules: Enum.count(defs, fn {_, d} -> d.own end),
+      # compiled without debug information: nothing is known about them
+      unreadable: Enum.count(loaded, fn {_, def} -> def == nil end),
       rows: rows,
       uses: Map.new(uses, fn {k, v} -> {k, MapSet.size(v)} end)
     }
+  end
+
+  defp version(ebin) do
+    with [file] <- Path.wildcard(Path.join(ebin, "*.app")),
+         {:ok, [{:application, _, props}]} <- :file.consult(String.to_charlist(file)) do
+      to_string(props[:vsn])
+    else
+      _ -> "?"
+    end
   end
 
   defp load(mod, ebin) do
@@ -115,7 +129,9 @@ defmodule GlaPlus.Census do
             do: b
 
       %{
-        funs: funs,
+        funs: Map.new(funs, fn {k, d} -> {k, prune_logging(d)} end),
+        exports:
+          for(n <- :cerl.module_exports(core), do: {:cerl.fname_id(n), :cerl.fname_arity(n)}),
         behaviours: behaviours,
         source: source,
         # test support compiled into a test build is not the application
@@ -126,6 +142,28 @@ defmodule GlaPlus.Census do
     end
   end
 
+  # The compiler takes Logger.__should_log__/2 to answer "no", so the code
+  # that builds a log message is never translated. Drop it here too.
+  defp prune_logging(def) do
+    :cerl_trees.map(
+      fn node ->
+        case :cerl.type(node) do
+          :case -> if should_log?(:cerl.case_arg(node)), do: :cerl.abstract(:ok), else: node
+          :let -> if should_log?(:cerl.let_arg(node)), do: :cerl.abstract(:ok), else: node
+          _ -> node
+        end
+      end,
+      def
+    )
+  end
+
+  defp should_log?(node) do
+    :cerl.type(node) == :call and :cerl.is_literal(:cerl.call_module(node)) and
+      :cerl.is_literal(:cerl.call_name(node)) and
+      {:cerl.concrete(:cerl.call_module(node)), :cerl.concrete(:cerl.call_name(node))} ==
+        {Logger, :__should_log__}
+  end
+
   # ------------------------------------------------------------------
   # Entry points
 
@@ -134,12 +172,12 @@ defmodule GlaPlus.Census do
 
     callbacks =
       for {behaviour, kind} <- kinds,
-          {name, arity} <- callbacks(behaviour, kind),
+          {name, arity} <- callbacks(behaviour, kind, def),
           fun = def.funs[{name, arity}],
           fun != nil,
           not injected?(fun, def.source),
           uniq: true,
-          do: %{module: mod, kind: kind, entry: {name, arity}}
+          do: %{module: mod, kind: kind, entry: {name, arity}, notes: notes(kind, def)}
 
     covered = reach_local(Enum.map(callbacks, &{mod, elem(&1.entry, 0), elem(&1.entry, 1)}))
 
@@ -148,17 +186,63 @@ defmodule GlaPlus.Census do
           mfa = {mod, name, arity},
           info(mfa).receive,
           not MapSet.member?(covered, mfa),
-          do: %{module: mod, kind: :raw, entry: {name, arity}}
+          do: %{module: mod, kind: :raw, entry: {name, arity}, notes: []}
 
     callbacks ++ raw
   end
 
-  defp callbacks(behaviour, kind) do
+  defp callbacks(_behaviour, :gen_statem, def) do
+    base = [init: 1, terminate: 3]
+
+    case callback_mode(def) do
+      {:ok, modes} ->
+        if :state_functions in modes do
+          # every exported function of arity 3 can be a state
+          states =
+            for {name, 3} <- def.exports,
+                name not in [:terminate, :code_change, :format_status, :handle_event],
+                do: {name, 3}
+
+          base ++ states
+        else
+          base ++ [handle_event: 4]
+        end
+
+      :unknown ->
+        base ++ [handle_event: 4]
+    end
+  end
+
+  defp callbacks(behaviour, kind, _def) do
     case @known[kind] do
       nil -> behaviour_callbacks(behaviour)
       list -> list
     end
   end
+
+  # What callback_mode/0 returns, if it is a constant.
+  defp callback_mode(def) do
+    with fun when fun != nil <- def.funs[{:callback_mode, 0}],
+         body = :cerl.fun_body(fun),
+         true <- :cerl.is_literal(body),
+         modes = List.wrap(:cerl.concrete(body)),
+         true <- Enum.all?(modes, &is_atom/1) do
+      {:ok, modes}
+    else
+      _ -> :unknown
+    end
+  end
+
+  # Things about the module that decide whether its entry points are the
+  # whole story.
+  defp notes(:gen_statem, def) do
+    case callback_mode(def) do
+      {:ok, modes} -> if :state_enter in modes, do: [:state_enter], else: []
+      :unknown -> [:unknown_dispatch]
+    end
+  end
+
+  defp notes(_kind, _def), do: []
 
   # The literal list returned by behaviour_info(:callbacks).
   defp behaviour_callbacks(behaviour) do
@@ -378,7 +462,7 @@ defmodule GlaPlus.Census do
 
         case Survey.classify(node, mod, {app, app}) do
           :ok ->
-            {sites, calls, effect, recv, uses}
+            {through_variable(node) ++ sites, calls, effect, recv, uses}
 
           {:call, callee} ->
             {sites, [callee | calls], effect, recv, uses}
@@ -397,6 +481,22 @@ defmodule GlaPlus.Census do
       {[], [], false, false, []},
       body
     )
+  end
+
+  # mod.fun(...) with the module in a variable: the compiler resolves it
+  # among the modules of the scenario, which therefore has to name them.
+  defp through_variable(node) do
+    with :call <- :cerl.type(node),
+         false <- :cerl.is_literal(:cerl.call_module(node)),
+         name = :cerl.call_name(node),
+         true <- :cerl.is_literal(name) do
+      [
+        {:stub, "a callback module the scenario has to supply",
+         "module.#{:cerl.concrete(name)}/#{length(:cerl.call_args(node))}"}
+      ]
+    else
+      _ -> []
+    end
   end
 
   @spawn ~w(spawn spawn_link spawn_monitor spawn_opt spawn_request)a
@@ -492,9 +592,14 @@ defmodule GlaPlus.Census do
           uniq: true,
           do: {:stub, "another module of the same application", inspect(cm)}
 
+    enter =
+      if :state_enter in row.notes,
+        do: [{:runtime, "gen_statem state enter calls", "callback_mode"}],
+        else: []
+
     Map.merge(row, %{
-      local: Enum.uniq(issues(local, :local) ++ stubs),
-      deep: Enum.uniq(issues(deep, :deep)),
+      local: Enum.uniq(issues(local, :local) ++ stubs ++ enter),
+      deep: Enum.uniq(issues(deep, :deep) ++ enter),
       size: MapSet.size(deep)
     })
   end
@@ -506,8 +611,15 @@ defmodule GlaPlus.Census do
       end)
     end
 
-    # effectful: has an effect itself or calls a function that has
-    effectful = fixpoint(set, follow, fn mfa -> info(mfa).effect end)
+    # effectful: has an effect itself or calls a function that has; a
+    # function of another module counts with everything it reaches
+    effectful =
+      fixpoint(set, follow, fn mfa ->
+        info(mfa).effect or
+          (depth == :local and
+             Enum.any?(info(mfa).calls, fn c -> not MapSet.member?(set, c) and effect_deep(c) end))
+      end)
+
     recursive = Enum.filter(set, fn mfa -> cyclic?(mfa, follow) end)
 
     structural =
@@ -520,13 +632,30 @@ defmodule GlaPlus.Census do
     closures =
       for mfa <- set,
           c <- info(mfa).closures,
-          c.effect or Enum.any?(c.calls, &MapSet.member?(effectful, &1)),
+          c.effect or
+            Enum.any?(c.calls, fn x ->
+              MapSet.member?(effectful, x) or
+                (depth == :local and not MapSet.member?(set, x) and effect_deep(x))
+            end),
           uniq: true do
         {:language, "effects in a closure outside a loop call",
          if(c.receive, do: "receive", else: "send / call / runtime")}
       end
 
     Enum.flat_map(set, &info(&1).sites) ++ structural ++ closures
+  end
+
+  defp effect_deep(mfa) do
+    case Process.get({:census_effect, mfa}) do
+      nil ->
+        reach = walk([mfa], MapSet.new(), fn _, _ -> true end)
+        result = Enum.any?(reach, &info(&1).effect)
+        Process.put({:census_effect, mfa}, result)
+        result
+
+      result ->
+        result
+    end
   end
 
   defp fixpoint(set, follow, base) do
@@ -751,20 +880,70 @@ defmodule GlaPlus.Census do
         []
       end
 
+    # Whole modules: every entry point of the module is covered.
+    mods = Enum.group_by(rows, &{&1.app, &1.module})
+    nm = map_size(mods)
+    whole = fn pred -> Enum.count(mods, fn {_, l} -> Enum.all?(l, pred) end) end
+    with_set = fn r -> Enum.all?(r.feats, &MapSet.member?(kept, &1)) end
+    pm = fn k -> "#{pad(k, 5)} #{pad(round(100 * k / max(nm, 1)), 3)}%" end
+
+    # Per application, so that a large one does not decide the result.
+    apps =
+      for {app, l} <- rows |> Enum.group_by(& &1.app) |> Enum.sort_by(fn {_, l} -> -length(l) end) do
+        ms = Enum.group_by(l, & &1.module)
+        full = Enum.count(ms, fn {_, x} -> Enum.all?(x, with_set) end)
+
+        %{
+          app: app,
+          entries: length(l),
+          stubbed: Enum.count(l, &(&1.feats == [])),
+          set: Enum.count(l, with_set),
+          modules: map_size(ms),
+          whole: full
+        }
+      end
+
+    mean = fn f -> round(100 * Enum.sum(Enum.map(apps, f)) / max(length(apps), 1)) end
+
+    app_lines =
+      for a <- apps do
+        "  #{String.pad_trailing(a.app, 24)} #{pad(a.entries, 4)} entry points #{pad(a.stubbed, 4)} with stubs #{pad(a.set, 4)} with the set   #{pad(a.whole, 3)} of #{pad(a.modules, 3)} modules whole"
+      end
+
+    unknown = Enum.count(rows, &(:unknown_dispatch in &1.notes))
+
+    unreadable =
+      for(r <- results, only == nil or r.app in only, do: Map.get(r, :unreadable, 0))
+      |> Enum.sum()
+
     Enum.join(
       [
-        "#{n} entry points in #{rows |> Enum.map(& &1.module) |> Enum.uniq() |> length()} modules (depth: #{depth}); #{supervisors} supervisors not counted",
+        "#{n} entry points in #{nm} modules (depth: #{depth}); #{supervisors} supervisors not counted",
+        "not known: #{unreadable} modules without debug information, #{unknown} entry points of state machines whose dispatch could not be read",
+        "",
+        "Entry points",
         "#{pc.(Enum.count(rows, &(&1.issues == [])))}  translate as they are",
         "#{pc.(Enum.count(rows, &(&1.feats == [])))}  with the environment stubbed",
+        "#{pc.(Enum.count(rows, with_set))}  with the feature set below",
+        "",
+        "Whole modules (every entry point of the module)",
+        "#{pm.(whole.(&(&1.issues == [])))}  translate as they are",
+        "#{pm.(whole.(&(&1.feats == [])))}  with the environment stubbed",
+        "#{pm.(whole.(with_set))}  with the feature set below",
+        "",
+        "Mean over the #{length(apps)} applications: #{mean.(&(&1.stubbed / &1.entries))}% of entry points with stubs, #{mean.(&(&1.set / &1.entries))}% with the set, #{mean.(&(&1.whole / &1.modules))}% of modules whole with the set",
         "",
         "By kind of process"
       ] ++
         kinds ++
+        ["", "By application"] ++
+        app_lines ++
         ["", "Missing features, by entry points they block"] ++
         Enum.map(freq, fn {{t, f}, k} -> "#{pc.(k)}  [#{t}] #{f}" end) ++
         [
           "",
-          "Smallest set found that reaches 80% (#{MapSet.size(kept)} of #{MapSet.size(every)}), cumulative"
+          "Smallest set found that reaches 80% of entry points (#{MapSet.size(kept)} of #{MapSet.size(every)} groups), cumulative.",
+          "A group is credited as a whole once chosen and effort is not priced: read it as a backlog, not a forecast."
         ] ++
         order ++ details,
       "\n"
@@ -787,12 +966,19 @@ defmodule GlaPlus.Census do
 
   defp pad(v, n), do: String.pad_leading(to_string(v), n)
 
+  @doc "One line per application: name, version, modules, entry points."
+  def manifest(results) do
+    for r <- Enum.sort_by(results, & &1.app) do
+      "#{r.app} #{r.version}: #{r.modules} modules, #{length(r.rows)} entry points"
+    end
+  end
+
   @doc "Collects several applications, `[{name, ebin}]`, in parallel."
-  def collect_all(apps) do
+  def collect_all(apps, opts \\ []) do
     index(apps)
 
     apps
-    |> Task.async_stream(fn {app, dir} -> collect(app, dir) end,
+    |> Task.async_stream(fn {app, dir} -> collect(app, dir, opts) end,
       timeout: :infinity,
       max_concurrency: System.schedulers_online()
     )

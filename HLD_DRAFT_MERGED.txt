@@ -651,22 +651,137 @@ Layout:
   test/witness/   (real-BEAM gated schedules)
 
 
-9. ROADMAP AFTER THE POC
+9. ROADMAP (revision 3, 2026-11-25)
 --------------------------------------------------------------------------------
-  P1  GenServer complete: handle_continue, GenServer.reply, stop/terminate,
-      call timeouts and late replies, monitors, DOWN, names. Process
-      dictionary. Recursion and closures -> Agent, Task. Stdlib intrinsics
-      (:maps, :lists, the Enum subset that shows up) and cutoffs.
-      GlaPlus.Case with invariants in Elixir.
-  P2  Shared state: ETS (single-object ops, protection, ownership), then
-      persistent_term, registry, Registry, atomics/counters.
-  P3  Raw processes with selective receive (lifted recv loops), timers,
-      crash injection, links, trap_exit, Supervisor.
-  P4  gen_statem, gen_event. Liveness properties. Pairwise delivery mode.
-      Trace validation and counterexample replay.
-  P5  Refinement against abstract specs, most-general client (any request
-      from a declared finite set), Apalache back end, ETS traversal,
-      distribution.
+9.1 Where the original roadmap stands
+
+  P1  GenServer.reply, monitors, DOWN, names, closures, pure recursion,
+      Map/Keyword/List and part of Enum: done. Open: handle_continue,
+      terminate, call timeouts and late replies, process dictionary,
+      effects in recursive functions and general closures, Agent, Task.
+  P2  ETS owned by one process (bag, set, match specs): done. Open: tables
+      used by more than one process, ownership transfer, persistent_term,
+      Registry, atomics.
+  P3  receive (selective, after), timers with a budget, links, trap_exit:
+      done. Open: receive inside recursion, crash injection, Supervisor,
+      processes started during a run.
+  P4  gen_statem (both modes, postpone, next_event, timeouts): done. Open:
+      state enter calls, repeat_state, gen_event, liveness, replay.
+  P5  untouched.
+
+Outside the roadmap: stubs, loops with effects, callback modules, the
+real Phoenix.Tracker.Shard in the model, two findings in phoenix_pubsub
+with a standalone reproduction (docs/upstream_repro), a census of 144
+applications (docs/SURVEY_OSS.md).
+
+9.2 What decides the order now
+
+The census ranks missing features by the entry points they block. It is a
+backlog, not a forecast: static, all-or-nothing, and it does not price
+effort. Its 17 groups reach 80% of infrastructure entry points but only
+60% of whole modules, and nothing in it says that a property worth
+checking can be stated. So the order below is driven by one target
+protocol at a time, taken all the way through the checker, and the census
+is used to choose between features of similar cost.
+
+Second target, after Tracker: the checkout protocol of db_connection,
+DBConnection.Ownership.Proxy with the real DBConnection.Holder. One
+holder, two clients, one queued checkout. Properties: at most one live
+client owns the holder; a deadline that arrives after checkin and
+reassignment does not disconnect the new owner; then the owner dying
+during the handoff. Acceptance: a control run in which checkout succeeds,
+and a mutation that accepts a stale deadline and is caught. The database
+is a stub. This is a different class of error from Tracker (ownership and
+time, not replicated data) in a second independent library.
+
+The path was priced with GlaPlus.Survey.price. It needs, in the modules
+themselves: try (7 sites) and raise; :queue (new, in, out, len); ETS with
+a table handed from process to process (give_away 3 sites, heir via
+setopts, update_element, lookup_element, info); start_timer/4 and
+cancel_timer/2 with options; strings built for messages (32 sites);
+three &Mod.fun/arity literals; node/0,1; Process.info and
+GenServer.whereis for diagnostics. It does not need effects in recursive
+functions.
+
+9.3 Milestones
+
+  M1  Checker soundness from review round 3. DONE (2f92677): timer budget
+      (stuck run = inconclusive, pass with a pending timer = not
+      exhaustive), gen_statem timeout replacement and cancellation, one
+      reply per step, clients exit when they return, receive in a loop
+      closure. Census: state functions, dead logging code, whole-module
+      and per-application figures.
+
+  M2  What the checkout path needs, in this order:
+      a. try / catch / rescue / after for code without effects in the
+         protected part: the error result carries class, reason and the
+         heap (ErrH), so a table changed before the raise stays changed
+         and cleanup runs once. raise as an exit with a reason.
+      b. Strings as values: construction, interpolation, inspect and
+         to_string give a structured value that keeps equality (two
+         processes building "topic:1" get equal values). Bytes, sizes and
+         matching stay unsupported until a target branches on them;
+         protocol parsing is stubbed at the socket boundary.
+      c. :queue, setelement/3, &Mod.fun/arity, node/0,1, the Enum
+         functions the path reaches.
+      d. Tables used by more than one process. A table that another
+         process can reach moves from the owner's heap to shared state,
+         and every operation on it is a step of its own, because each
+         :ets call is atomic on the BEAM and two of them are not.
+         Protection (public, protected, private), give_away with the
+         ETS-TRANSFER message, heir on the owner's death, deletion when
+         the owner dies without heir. This also gives the protected read
+         that Shard.list/2 needs.
+      e. start_timer/4, cancel_timer/2, read_timer; absolute deadlines
+         through a stubbed clock.
+
+  M3  The checkout scenario itself: control, stale-deadline mutation,
+      owner death during handoff. Written up like the Tracker work, with
+      a BEAM replay of any counterexample by forced schedule.
+
+  M4  A stack in the process frame, bounded, overflow = inconclusive.
+      One mechanism for three limits: a call to a function with effects
+      pushes its return point (recursion, receive loops, closures with
+      effects; a tail call pushes nothing, so a loop does not grow), and
+      a try around code with effects pushes its handler, to which an exit
+      or a failed call unwinds instead of killing the process. First
+      users: ranch and cowboy connection loops, Task.Supervised,
+      NimblePool, try around GenServer.call.
+
+  M5  The rest of the GenServer protocol: handle_continue (next step of
+      the same process, before the mailbox), terminate/2 (on stop, and on
+      the parent's exit when trapping), timeout and hibernate returns,
+      and GenServer.call timeouts as a budgeted event: the caller exits
+      with {:timeout, _}, the request stays queued, the late reply
+      arrives as a stray message. gen_statem state enter calls and
+      repeat_state. Process dictionary as a map in the process heap.
+      apply/3 and function_exported?/3 over the scenario's modules.
+      Process.info by field, not as a no-op, where a branch depends on
+      it.
+
+  M6  Processes started during a run: a fixed pool of spare identities
+      (max_spawns), lowest free one taken, more = inconclusive. spawn,
+      spawn_link, spawn_monitor; Task as library code on top. Supervisors
+      as kernel data (children, strategy, restart budget), a restarted
+      child being a new identity so that old monitors see a death. Then
+      one real restart property (a pool replacing a dead worker).
+
+  M7  Registry and pg as models written in Elixir over shared tables and
+      monitors; persistent_term; atomics and counters.
+
+  M8  A counterexample as a test: turn a TLC trace into a forced schedule
+      on the BEAM, as docs/upstream_repro does by hand.
+
+Each milestone ends with: the default suite and the slow explorations
+passing, outcome sets of small cases asserted exactly and compared with
+runs on the BEAM, and a note of what a pass still does not cover.
+
+9.4 Measures to report
+
+Three, per project and as a mean over projects, not one percentage:
+entry points translated; whole modules (every entry point); and process
+protocols exercised end to end through a client operation with a
+property. Today the third is 2: Tracker replication, and the fixtures.
 
 
 10. RISKS
@@ -792,3 +907,48 @@ Not verified by me, and marked so in the text: the contents of the agner
 and fermix specs, Lynx translating gen_server whole-program and lacking
 ETS support, the OTP 29 runtime seen in a reviewer's shell, and the
 controlled-scheduling paper.
+
+
+14. REVIEW DISPOSITION (revision 3, 2026-11-25)
+--------------------------------------------------------------------------------
+Reproduced and fixed (tests in test/step19_review3_test.exs)
+  - A run stuck at the timer budget was a pass (GPT); the budget made
+    every later state stutter, hiding deadlocks (GEMINI).
+  - Two timeouts of one kind in one gen_statem action list: the earlier
+    one fired (GPT).
+  - A gen_statem timeout that had fired behind a queued message was
+    delivered after that message cancelled it (GEMINI).
+  - Several gen_statem replies were sent in one step (GEMINI).
+  - A receive in the closure of Enum.map/each/reduce was unsupported
+    (GEMINI).
+  - A client whose function returned stayed alive (GEMINI, GPT). Now it
+    exits; keep_alive for a process that stands for a long-lived one.
+  - Census: state functions were not entry points; logging code that is
+    never translated was counted; an effect reached through another
+    module was missed at module depth; one percentage stood for
+    "servers" (both).
+
+Accepted as design, scheduled in 9.3
+  - One stack for recursion, closures and try (GEMINI), started from the
+    paths a target needs (GPT). Shared tables as steps of their own, with
+    ownership transfer moved ahead for db_connection (both). Call
+    timeouts as a budgeted event (GEMINI). Supervisors as kernel data and
+    a fixed pool of spare identities (GEMINI). Strings that keep equality
+    rather than fully opaque ones (GPT). Process.info by field (GPT).
+
+Checked and found smaller than stated
+  - "Pruning dead Logger branches removes 60-70% of the binary blockers"
+    (GEMINI). Done; it removes 9 of 138 at module depth for the
+    infrastructure set. Most messages are built in closures handed to a
+    logging helper, which only a run shows to be dead.
+
+Not done yet
+  - Walking client API functions in the census, and following calls
+    through a module held in a variable; both are now listed in the
+    survey's limits, the second also as a per-entry "callback module the
+    scenario has to supply".
+  - The interaction of the proposed Tracker change with replicas going
+    down (GEMINI). The reproduction's README limits its claim to runs
+    without a node going down; a scenario with replica_down is the way to
+    answer it.
+

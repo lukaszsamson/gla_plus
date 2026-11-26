@@ -92,4 +92,12 @@ defmodule GlaPlus.Step30DynamicCallsTest do
     assert r.kind == :unsupported, Check.format(r)
     assert r.reason =~ "not an exported function of the scenario"
   end
+
+  test "apply/2 of a closure with an effect, the arguments in a list (review round 5)" do
+    {r, results} =
+      run("tell_list", c1: {Dyn, :tell_list, [{:pid, :c2}, [1, 2]]}, c2: {Dyn, :note, []})
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [[:told, 3]]
+  end
 end

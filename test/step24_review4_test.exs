@@ -102,13 +102,12 @@ defmodule GlaPlus.Step24Review4Test do
       assert results(r, [:c1, :c2]) == [[1, :ok], [2, :ok]]
     end
 
-    # (a closure called directly is cut into steps: step27_frames_test.exs)
-    test "both inside a closure that a library loop calls: one step, and the pass says so" do
+    # since step 23 a closure with effects handed to a library function
+    # runs as process code too (step32_library_closures_test.exs)
+    test "both inside a closure that a library loop calls: the lost update is found" do
       r = bump(:in_fun)
-      assert r.kind == :pass, Check.format(r)
-      refute r.exhaustive
-      assert Enum.any?(r.limits, &(&1 =~ "shared tables ran as one step"))
-      assert Check.format(r) =~ "not exhaustive"
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results(r, [:c1, :c2]) == [[1, :ok], [2, :ok]]
     end
   end
 

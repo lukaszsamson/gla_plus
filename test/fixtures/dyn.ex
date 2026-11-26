@@ -24,6 +24,16 @@ defmodule Fix.Dyn do
      :erlang.iolist_to_binary("plain")}
   end
 
+  # a closure with an effect, called with its arguments in a list
+  def tell_list(peer, args) do
+    f = fn a, b ->
+      send(peer, {:note, a + b})
+      :told
+    end
+
+    apply(f, args)
+  end
+
   # an optional callback
   def describe(mod, x) do
     if function_exported?(mod, :describe, 1), do: mod.describe(x), else: {:plain, x}

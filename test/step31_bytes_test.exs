@@ -12,7 +12,7 @@ defmodule GlaPlus.Step31BytesTest do
   @moduletag :tlc
   @moduletag :capture_log
   @moduletag timeout: 900_000
-  @compile {:no_warn_undefined, [Bytes, Fix.Str]}
+  @compile {:no_warn_undefined, [Bytes, Fix.Str, Fix.Review5]}
 
   setup_all do
     Loader.compile_file("test/fixtures/bytes.ex")
@@ -90,6 +90,40 @@ defmodule GlaPlus.Step31BytesTest do
     end
   end
 
+  describe "review round 5" do
+    r5 = [
+      {"r5_overlong", :utf8, [<<0xE0, 0x80, 0x80>>]},
+      {"r5_surrogate", :utf8, [<<0xED, 0xA0, 0x80>>]},
+      {"r5_too_large", :utf8, [<<0xF4, 0x90, 0x80, 0x80>>]},
+      {"r5_three_bytes", :utf8, ["€x"]},
+      {"r5_four_bytes", :utf8, ["😀"]},
+      {"r5_encode_surrogate", :encode, [0xD800]},
+      {"r5_encode", :encode, [0x20AC]},
+      {"r5_part", :part, ["abc"]},
+      {"r5_part_bad", :part_bad, ["abc"]},
+      {"r5_lengths", :lengths, []},
+      {"r5_existing", :existing, ["not_utf8"]},
+      {"r5_not_existing", :existing, ["no atom of this program 123"]},
+      {"r5_units", :units, []}
+    ]
+
+    for {name, fun, args} <- r5 do
+      test name do
+        fun = unquote(fun)
+        args = unquote(Macro.escape(args))
+        {r, results} = run(unquote(name), c1: {Fix.Review5, fun, args})
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert results == [[apply(Fix.Review5, fun, args)]]
+      end
+    end
+
+    test "String.length of text that is not ASCII stops the run (graphemes are not modelled)" do
+      assert Fix.Review5.combining("e\u0301") == 1
+      {r, _} = run("r5_combining", c1: {Fix.Review5, :combining, ["e\u0301"]})
+      assert r.kind == :unsupported, Check.format(r)
+    end
+  end
+
   test "case mapping of text that is not ASCII stops the run" do
     {r, _} = run("str_unicode", c1: {Fix.Str, :cases, ["Żółw"]})
     assert r.kind == :unsupported, Check.format(r)
@@ -108,7 +142,10 @@ defmodule GlaPlus.Step31BytesTest do
 
   test "a frame sent as a message and taken apart by a receive" do
     {r, results} =
-      run("message", c1: {Bytes, :send_frame, [{:pid, :c2}, "payload"]}, c2: {Bytes, :take_frame, []})
+      run("message",
+        c1: {Bytes, :send_frame, [{:pid, :c2}, "payload"]},
+        c2: {Bytes, :take_frame, []}
+      )
 
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert results == [[:sent, {:got, "payload"}]]

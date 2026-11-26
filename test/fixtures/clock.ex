@@ -53,6 +53,47 @@ defmodule Fix.Clock do
     b = receive(do: ({:note, m} -> m))
     [a, b]
   end
+
+  # a receive with a long `after`, and a timer that is due long before it
+  def after_and_timer do
+    Process.send_after(self(), :early, 10)
+
+    receive do
+      :early -> :message
+    after
+      5_000 -> :timeout
+    end
+  end
+
+  # the other way round
+  def after_before_timer do
+    Process.send_after(self(), :late, 5_000)
+
+    receive do
+      :late -> :message
+    after
+      10 -> :timeout
+    end
+  end
+
+  # a call with a long timeout to a server that answers after 10
+  def call_and_timer(srv) do
+    try do
+      GenServer.call(srv, :answer_later, 5_000)
+    catch
+      :exit, {:timeout, _} -> :timeout
+    end
+  end
+
+  # ... and with a short timeout to a server that answers after 500
+  def call_times_out(srv) do
+    try do
+      GenServer.call(srv, :answer_much_later, 10)
+    catch
+      :exit, {:timeout, _} -> :timeout
+    end
+  end
+
 end
 
 defmodule Fix.Clock.Srv do
@@ -64,6 +105,21 @@ defmodule Fix.Clock.Srv do
   defp arm(peer) do
     Process.send_after(peer, {:note, :timer}, 40)
     peer
+  end
+
+  def handle_call(:answer_later, from, s) do
+    Process.send_after(self(), {:answer, from}, 10)
+    {:noreply, s}
+  end
+
+  def handle_call(:answer_much_later, from, s) do
+    Process.send_after(self(), {:answer, from}, 500)
+    {:noreply, s}
+  end
+
+  def handle_info({:answer, from}, s) do
+    GenServer.reply(from, :answered)
+    {:noreply, s}
   end
 
   def handle_info(:timeout, peer) do

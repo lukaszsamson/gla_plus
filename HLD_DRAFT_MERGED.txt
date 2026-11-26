@@ -651,7 +651,8 @@ Layout:
   test/witness/   (real-BEAM gated schedules)
 
 
-9. ROADMAP (revision 4, 2026-11-25; M4 status 2026-11-26)
+9. ROADMAP (revision 5, 2026-11-26; the order of the open work is in
+   section 16, which replaces the order of M6 to M8 below)
 --------------------------------------------------------------------------------
 9.1 Where the original roadmap stands
 
@@ -1127,4 +1128,60 @@ Checked, behaves as designed
 Not done yet
   - Yield only after code that can have used a table (M4, with the
     summary). Client API functions in the census. Symmetry.
+
+
+16. REVIEW DISPOSITION (revision 5, 2026-11-26)
+--------------------------------------------------------------------------------
+Details and tests: docs/STEP22.md.
+
+Reproduced and fixed
+  - UTF-8: overlong forms, surrogates and values above U+10FFFF matched
+    a utf8 segment (GPT). binary_part/3 with a negative length crashed
+    (GPT). String.length counted code points, not graphemes (GPT): ASCII
+    only now, other text stops the run. convert_time_unit was the
+    identity (GPT): real conversion, native = millisecond.
+  - clock: :quiet let a receive's `after` or a call timeout happen
+    before an earlier timer, and only that (GEMINI): waits have due
+    times and the clock moves to them, in both clock modes.
+  - apply(fun, list) with a list value used the expression path for a
+    closure with effects (GEMINI).
+  - The answer to an asynchronous cancel_timer ignored the mailbox bound
+    and was enqueued together with the timer message (GEMINI).
+  - An idle timeout overtaken by a message held back later timers
+    (GEMINI).
+  - to_existing_atom stopped the run where the BEAM raises (GEMINI).
+  - #357 was checked by looking for an outcome after a pass (GPT): it is
+    an invariant now, with a named counterexample on the mutant.
+
+Partly
+  - The stack bound inside Settle (GEMINI): added. Deep recursion before
+    the first effect can still exhaust TLC's own stack.
+
+Agreed, in the order of 9.3 from here on
+  1. DONE (docs/STEP22.md, test/step32_library_closures_test.exs):
+     effects in closures handed to library functions. The library
+     function runs as process code from its own source. (The six Oban
+     modules counted here were a census error: their closures go to
+     functions a scenario stubs.) Census: 73% of entry points, 50% of
+     whole modules.
+  2. NimblePool as a third protocol (both).
+  3. OTP gaps one observable operation at a time: Process.info fields
+     from kernel state, sys/proc_lib through one real loop, ETS
+     operations of one protocol (GPT); unique_integer and persistent_term
+     in the kernel (GEMINI).
+  4. A narrow replay of one named counterexample (GPT), with gates at
+     the model's cut points when a boundary cannot be controlled from
+     outside (GEMINI).
+  5. State space: clock steps only where time is observed, shared-table
+     steps only for tables that have escaped, one dispatch operator per
+     arity for computed calls (GEMINI).
+  Plan by whole modules (GPT). 39 of the 69 modules that are not whole
+  lack exactly one feature group (table in docs/STEP22.md); the
+  projection of 9.4 by crediting groups in full is not a plan.
+
+Not adopted now
+  - Normalising timer deadlines relative to the clock so that periodic
+    timers reach a fixed point (GEMINI): sound only when no timestamp is
+    kept in state, which the pool does (CoDel).
+  - Bounded spawn, supervisors (M7): after the items above.
 

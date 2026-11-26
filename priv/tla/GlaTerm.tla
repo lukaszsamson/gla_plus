@@ -143,6 +143,12 @@ Utf8Ok(x, off) ==
      IN  /\ c < 128 \/ (c >= 194 /\ c <= 244)
          /\ off + n <= Len(x.b)
          /\ \A i \in 2..n : x.b[off + i] >= 128 /\ x.b[off + i] <= 191
+         \* not a longer form of a smaller code point, not a surrogate,
+         \* not beyond U+10FFFF
+         /\ c = 224 => x.b[off + 2] >= 160
+         /\ c = 237 => x.b[off + 2] <= 159
+         /\ c = 240 => x.b[off + 2] >= 144
+         /\ c = 244 => x.b[off + 2] <= 143
 Utf8Val(x, off) ==
   LET c == x.b[off + 1]
       n == Utf8Len(x, off)
@@ -160,7 +166,8 @@ BinOfInt(x, n) == IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 /\ x.i >= 0
                   ELSE IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 THEN Err(Unsupported(-5))
                   ELSE Err(TAtom("badarg"))
 BinOfUtf8(x) ==
-  IF ~Is(x, "i") \/ x.i < 0 \/ x.i > 1114111 THEN Err(TAtom("badarg"))
+  IF ~Is(x, "i") \/ x.i < 0 \/ x.i > 1114111 \/ (x.i >= 55296 /\ x.i <= 57343)
+  THEN Err(TAtom("badarg"))
   ELSE LET c == x.i
        IN  Ok(TBin(IF c < 128 THEN <<c>>
                    ELSE IF c < 2048 THEN <<192 + (c \div 64), 128 + (c % 64)>>
@@ -173,10 +180,13 @@ BinTake(x, n) == IF Is(x, "b") /\ Is(n, "i") /\ n.i >= 0 /\ n.i <= Len(x.b)
 \* BIFs on binaries
 BifByteSize(x) == IF Is(x, "b") THEN Ok(TInt(Len(x.b))) ELSE Err(TAtom("badarg"))
 BifBitSize(x)  == IF Is(x, "b") THEN Ok(TInt(8 * Len(x.b))) ELSE Err(TAtom("badarg"))
+\* (a negative length takes the bytes before the position)
 BifBinaryPart(x, pos, len) ==
-  IF Is(x, "b") /\ Is(pos, "i") /\ Is(len, "i") /\ pos.i >= 0 /\ len.i >= 0
-     /\ pos.i + len.i <= Len(x.b)
-  THEN Ok(TBin(SubSeq(x.b, pos.i + 1, pos.i + len.i))) ELSE Err(TAtom("badarg"))
+  IF ~(Is(x, "b") /\ Is(pos, "i") /\ Is(len, "i")) THEN Err(TAtom("badarg"))
+  ELSE LET from == IF len.i >= 0 THEN pos.i ELSE pos.i + len.i
+           to   == IF len.i >= 0 THEN pos.i + len.i ELSE pos.i
+       IN  IF from >= 0 /\ to <= Len(x.b) /\ pos.i >= 0 /\ pos.i <= Len(x.b)
+           THEN Ok(TBin(SubSeq(x.b, from + 1, to))) ELSE Err(TAtom("badarg"))
 BifSplitBinary(x, pos) ==
   IF Is(x, "b") /\ Is(pos, "i") /\ pos.i >= 0 /\ pos.i <= Len(x.b)
   THEN Ok(TTup(<<TBin(SubSeq(x.b, 1, pos.i)), TBin(SubSeq(x.b, pos.i + 1, Len(x.b)))>>))
@@ -223,8 +233,13 @@ Pat(p) == Is(p, "b") /\ p.b # <<>>
 PatsOk(p) == Is(p, "b") \/ (IsList(p) /\ \A i \in 1..Len(p.l) : Is(p.l[i], "b"))
 Pats(p) == IF Is(p, "b") THEN {p.b} ELSE {p.l[i].b : i \in 1..Len(p.l)}
 Ascii(s) == \A i \in 1..Len(s) : s[i] < 128
-StrLength(x) == IF Is(x, "b") THEN Ok(TInt(Cardinality({i \in 1..Len(x.b) : x.b[i] < 128 \/ x.b[i] > 191})))
-                ELSE Err(TAtom("function_clause"))
+\* String.length counts graphemes. For ASCII that is the bytes, with a
+\* carriage return and line feed together as one; other text would need
+\* the Unicode tables.
+StrLength(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                ELSE IF ~Ascii(x.b) THEN StrUnsup
+                ELSE Ok(TInt(Len(x.b) - Cardinality({i \in 1..(Len(x.b) - 1) :
+                                                       x.b[i] = 13 /\ x.b[i + 1] = 10})))
 StrDowncase(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
                   ELSE IF ~Ascii(x.b) THEN StrUnsup
                   ELSE Ok(TBin([i \in 1..Len(x.b) |->
@@ -277,6 +292,18 @@ IntegerParse(x) ==
        IN  IF n = 0 THEN Ok(TAtom("error"))
            ELSE IF val < MinInt \/ val > MaxInt THEN Err(IntOverflow)
            ELSE Ok(TTup(<<TInt(val), TBin(SubSeq(body, n + 1, Len(body)))>>))
+
+\* Time units: parts per second. The native unit is the millisecond here.
+UnitPps(u) == CASE u = TAtom("second") -> 1
+                [] u = TAtom("millisecond") -> 1000
+                [] u = TAtom("microsecond") -> 1000000
+                [] u = TAtom("nanosecond") -> 1000000000
+                [] u = TAtom("native") -> 1000
+                [] Is(u, "i") /\ u.i > 0 -> u.i
+                [] OTHER -> 0
+ConvertTime(v, from, to) ==
+  IF ~Is(v, "i") \/ UnitPps(from) = 0 \/ UnitPps(to) = 0 THEN Err(TAtom("badarg"))
+  ELSE InRange((v.i * UnitPps(to)) \div UnitPps(from))
 
 \* orelse / andalso called as functions: the second argument is a value
 BifOrElse(a, b)  == IF a = True THEN Ok(True) ELSE IF a = False THEN Ok(b)

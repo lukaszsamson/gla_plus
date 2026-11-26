@@ -13,7 +13,7 @@ defmodule GlaPlus.Emit do
     clients = scenario.clients
     modules = scenario.modules
 
-    {parts, compiled} =
+    compile = fn hof_dynamic ->
       Compiler.session(
         modules,
         fn ->
@@ -56,8 +56,19 @@ defmodule GlaPlus.Emit do
         scenario.ebin,
         scenario.stubs,
         shared_ets: scenario.shared_ets,
-        clock: scenario.clock
+        clock: scenario.clock,
+        hof_dynamic: hof_dynamic
       )
+    end
+
+    # A program with closures that have effects is compiled a second time:
+    # then a library call that is given a closure in a variable tests, when
+    # it happens, whether that closure has effects.
+    {parts, compiled} =
+      case compile.(false) do
+        {_, %{effect_closures: true}} -> compile.(true)
+        first -> first
+      end
 
     {server_parts, client_parts, statem_parts} = parts
     kinds = timer_kinds(scenario, compiled)
@@ -85,11 +96,16 @@ defmodule GlaPlus.Emit do
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
     #{Enum.map_join(scenario.registered, "", fn n -> "  ELSE IF t = TAtom(#{Compiler.str(to_string(n))}) THEN #{n}\n" end)}  ELSE "noproc"
 
-    #{order_definitions(names, compiled)}
+    #{order_definitions(names, compiled, Enum.flat_map(all_modules(scenario), &Compiler.module_atoms(&1, scenario.ebin)))}
 
-    \\* Closures with effects: they run as process code.
-    ProcFuns == {#{compiled.funs |> Enum.filter(& &1.pop) |> Enum.map_join(", ", & &1.id)}}
-    IsProcFun(f) == IsFun(f) /\\ f.f[1] \\in ProcFuns
+    \\* Closures with effects run as process code: those that have effects
+    \\* of their own, and those that call a captured closure that has.
+    EffFuns == {#{compiled.funs |> Enum.filter(& &1.eff) |> Enum.map_join(", ", & &1.id)}}
+    WrapFuns == {#{compiled.funs |> Enum.filter(&(&1.pop && !&1.eff)) |> Enum.map_join(", ", & &1.id)}}
+    RECURSIVE IsProcFun(_)
+    IsProcFun(f) ==
+      IsFun(f) /\\ (f.f[1] \\in EffFuns \\/
+                    (f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(f.f[3]) : IsProcFun(f.f[3][i])))
 
     #{recursive_declarations(compiled)}
 
@@ -136,7 +152,15 @@ defmodule GlaPlus.Emit do
 
   # Erlang's atom order for every atom the program can contain, and an
   # order on the scenario's processes (the real one depends on creation).
-  defp order_definitions(names, compiled) do
+  # the modules whose code a scenario can run
+  defp all_modules(scenario) do
+    (scenario.modules ++
+       for({_, {m, _}} <- scenario.servers ++ scenario.statems, do: m) ++
+       for({_, {m, _, _}} <- scenario.clients, do: m))
+    |> Enum.uniq()
+  end
+
+  defp order_definitions(names, compiled, module_atoms) do
     static =
       (Path.wildcard(Path.join(GlaPlus.RunDir.priv(), "tla/*")) |> Enum.map(&File.read!/1)) ++
         [Enum.join(compiled.defs, "\n")]
@@ -154,6 +178,7 @@ defmodule GlaPlus.Emit do
           |> String.to_atom())
       )
       |> Kernel.++(compiled.atoms)
+      |> Kernel.++(module_atoms)
       |> Enum.uniq()
       |> Enum.sort()
 
@@ -198,6 +223,8 @@ defmodule GlaPlus.Emit do
 
     AtomInsp(s) ==
       #{ranked(insp_arms, "Assert(FALSE, \"GLA_UNSUPPORTED the name of an atom the compiler did not see\")")}
+
+    IsAtomName(bs) == bs \\in {#{Enum.map_join(atoms, ", ", &Compiler.bytes(Atom.to_string(&1)))}}
 
     BytesAtom(bs) ==
       #{ranked(atom_of_arms, "Assert(FALSE, \"GLA_UNSUPPORTED an atom made from a string that names no atom of the program\")")}

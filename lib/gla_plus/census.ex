@@ -414,9 +414,10 @@ defmodule GlaPlus.Census do
 
     in_loop = loop_funs ++ bound ++ letrec
 
-    # Closures handed to code outside the application (a library function,
-    # spawn): there they are called from code without effects. One that is
-    # called by the application's own code runs as process code.
+    # Closures handed to library code the compiler translates itself (Enum,
+    # :lists, Map, ... other than the loops it compiles in place): there
+    # they are called from code without effects. One that is called by the
+    # application's own code, or by a stub, runs as process code.
     {out_funs, out_vars} =
       :cerl_trees.fold(
         fn node, {funs, vars} = acc ->
@@ -427,7 +428,14 @@ defmodule GlaPlus.Census do
                false <-
                  :cerl.is_literal(m) and :cerl.is_literal(f) and
                    Compiler.loop_call?({:cerl.concrete(m), :cerl.concrete(f), length(args)}),
-               false <- match?({:call, _}, Survey.classify(node, mod, {app, app})) do
+               false <- match?({:call, _}, Survey.classify(node, mod, {app, app})),
+               # A function the scenario has to stub (telemetry, a repo, a
+               # library the compiler does not translate) is written in
+               # Elixir for the model: the closure it calls runs as process
+               # code. What is left is the compiler's own library code.
+               true <-
+                 :cerl.is_literal(m) and :cerl.is_literal(f) and
+                   Compiler.supported_call?(:cerl.concrete(m), :cerl.concrete(f), length(args)) do
             Enum.reduce(args, acc, fn a, {funs, vars} ->
               case :cerl.type(a) do
                 :fun -> {[a | funs], vars}

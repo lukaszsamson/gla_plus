@@ -385,3 +385,88 @@ defmodule Fix.Frames do
     end)
   end
 end
+
+# Closures with effects handed to library functions.
+defmodule Fix.Hof do
+  defp teller(peer) do
+    fn x ->
+      send(peer, {:note, x})
+      x * 2
+    end
+  end
+
+  # the closure is a value when the library function is called
+  def map(peer, items), do: Enum.map(items, teller(peer))
+  def each(peer, items), do: Enum.each(items, teller(peer))
+  def reduce(peer, items), do: Enum.reduce(items, 0, sum(peer))
+  def filter(peer, items), do: Enum.filter(items, asker(peer))
+  def find(peer, items), do: Enum.find(items, asker(peer))
+  def any(peer, items), do: Enum.any?(items, asker(peer))
+  def erl_map(peer, items), do: :lists.map(teller(peer), items)
+  def over_map(peer), do: Enum.map(%{1 => :x, 2 => :y}, pair(peer))
+
+  defp sum(peer) do
+    fn x, acc ->
+      send(peer, {:note, x})
+      acc + x
+    end
+  end
+
+  defp pair(peer) do
+    fn {k, v} ->
+      send(peer, {:note, k})
+      v
+    end
+  end
+
+  # asks the peer about each element and waits for the answer
+  defp asker(peer) do
+    fn x ->
+      send(peer, {:ask, self(), x})
+
+      receive do
+        {:answer, yes} -> yes
+      end
+    end
+  end
+
+  def answer_even(0), do: :done
+
+  def answer_even(n) do
+    receive do
+      {:ask, from, x} ->
+        send(from, {:answer, rem(x, 2) == 0})
+        answer_even(n - 1)
+    end
+  end
+
+  # written at the call, in a function that is not one of the known loops
+  def flat(peer, items) do
+    Enum.flat_map(items, fn x ->
+      send(peer, {:note, x})
+      [x, x]
+    end)
+  end
+
+  # a recursive function of the application that calls what it is given
+  def my_each([], _f), do: :ok
+
+  def my_each([x | rest], f) do
+    f.(x)
+    my_each(rest, f)
+  end
+
+  def own(peer, items), do: my_each(items, teller(peer))
+
+  # a closure without effects through the same call sites
+  def quiet(items), do: {Enum.map(items, double()), my_each(items, double())}
+  defp double, do: fn x -> x * 2 end
+
+  # two processes going through a list at the same time
+  def racer(peer, tag) do
+    Enum.map([1, 2], fn x ->
+      send(peer, {:note, {tag, x}})
+      x
+    end)
+  end
+end

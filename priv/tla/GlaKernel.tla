@@ -130,7 +130,8 @@ IdleRef(p)  == <<p, -9>>
 TimeLeft(t) == IF GlaClock THEN TInt(IF t.at > sys.now THEN t.at - sys.now ELSE 0) ELSE t.time
 IdleTimer(p, time) ==
   [ref |-> IdleRef(p), to |-> TPid(p), msg |-> TAtom("timeout"), at |-> sys.now + time.i,
-   time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle"]
+   time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle",
+   done |-> FALSE]
 
 Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
@@ -216,7 +217,7 @@ SysCall(p, op, g2, mb, loc) ==
                                   {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
                                     time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE,
                                     at |-> IF TimerAbs(g2) THEN g2[1].i ELSE sys.now + g2[1].i,
-                                    ack |-> NoProc, kind |-> loc]}], mb))
+                                    ack |-> NoProc, kind |-> loc, done |-> FALSE]}], mb))
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
@@ -232,7 +233,7 @@ SysCall(p, op, g2, mb, loc) ==
                   marked == {[t EXCEPT !.gone = TRUE, !.ack = IF quiet THEN NoProc ELSE p] : t \in hit}
                   nack   == Info(TTup(<<TAtom("cancel_timer"), g2[1], False>>))
               IN  IF async /\ ~quiet /\ hit = {}
-                  THEN SysOk(TAtom("ok"), sys, [mb EXCEPT ![p] = Append(@, nack)])
+                  THEN SysEnq(TAtom("ok"), sys, mb, p, nack)
                   ELSE IF async
                   THEN SysOk(TAtom("ok"), [sys EXCEPT !.timers = (@ \ hit) \cup marked], mb)
                   ELSE IF quiet THEN SysOk(TAtom("ok"), [sys EXCEPT !.timers = @ \ hit], mb)
@@ -326,6 +327,7 @@ SmTimer(p, a) ==
    gone |-> FALSE,
    ack  |-> NoProc,
    kind |-> "sm",
+   done |-> FALSE,
    at   |-> sys.now + (IF SmBare(a) THEN (IF IsInt(a) THEN a.i ELSE 0)
                        ELSE IF IsInt(Elem(a, 2)) THEN Elem(a, 2).i ELSE 0),
    time |-> IF SmBare(a) THEN a ELSE Elem(a, 2),
@@ -636,8 +638,11 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
     [] o.tag = "recv" ->     \* block in a receive; Recv continues it
+         \* (at: with the clock, when the `after` time has come)
          Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
-                       wait |-> [w |-> TRUE, after |-> o.after]], st[p], lst)
+                       wait |-> [w |-> TRUE, after |-> o.after,
+                                 at |-> IF IsInt(o.after) THEN sys.now + o.after.i ELSE 0]],
+               st[p], lst)
     [] o.tag = "call" ->
          LET q   == Resolve(o.to)
              ref == <<p, refc[p]>>
@@ -654,7 +659,9 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ frame' = [frame EXCEPT ![p] =
                                  [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                                   wait |-> [w |-> TRUE, ref |-> ref, to |-> q,
-                                            tmo |-> IsInt(o.tmo), mfa |-> o.mfa]]]
+                                            tmo |-> IsInt(o.tmo), mfa |-> o.mfa,
+                                            at |-> IF IsInt(o.tmo) THEN sys.now + o.tmo.i
+                                                   ELSE 0]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
     [] o.tag = "cast" ->
@@ -721,7 +728,8 @@ RECURSIVE Settle(_, _, _)
 Settle(p, o, stk) ==
   LET s == (IF "push" \in DOMAIN o THEN o.push ELSE <<>>) \o stk
       i == CatchIdx(s)
-  IN  IF o.tag = "ret" /\ s # <<>>
+  IN  IF Len(s) > MaxStack THEN [o |-> o, stk |-> s]     \* over the bound: Apply stops
+      ELSE IF o.tag = "ret" /\ s # <<>>
       THEN Settle(p, Via5(Step, p, s[1].k, s[1].env, o.val, o.h), Tail(s))
       ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
       THEN Settle(p, Via5(Step, p, s[i].k, WithRaise(s[i].env, o.class, o.raw),
@@ -845,6 +853,7 @@ CallTimeout(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ Calling(p) /\ frame[p].wait.tmo /\ ReplyIdx(p) = 0
   /\ sys.ctmo < MaxCallTimeouts
+  /\ GlaClock => frame[p].wait.at <= sys.now
   /\ LET r   == TTup(<<TAtom("timeout"), frame[p].wait.mfa>>)
          lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
@@ -897,6 +906,7 @@ Recv(p) ==
                             loc |-> o.loc])
          \/ /\ i = 0
             /\ frame[p].wait.after # TAtom("infinity")
+            /\ GlaClock => frame[p].wait.at <= sys.now
             /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
                                TAtom("$timeout"), HeapOf(p))} :
                   Apply(p, o, mbox, frame[p].ctx,
@@ -996,52 +1006,72 @@ TimerAck(mb, t, res) ==     \* the answer to cancel_timer(Ref, async: true)
   THEN [mb EXCEPT ![t.ack] = Append(@, Info(TTup(<<TAtom("cancel_timer"),
                                                    TRef(t.ref[1], t.ref[2]), res>>)))]
   ELSE mb
+AckFull(t) == t.ack # NoProc /\ Alive(t.ack) /\ Len(mbox[t.ack]) >= MaxMailbox
 Fire(t) ==
-  /\ halt = <<>> /\ Settled
+  /\ halt = <<>> /\ Settled /\ ~t.done
   /\ LET q == Resolve(t.to)
      IN  IF q = NoProc \/ ~Alive(q)
-         THEN /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
-              /\ last' = [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
+         THEN LET lst == [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
                           out |-> <<"timer_dropped", t.msg>>, loc |-> ""]
-              /\ mbox' = TimerAck(mbox, t, TimeLeft(t))
-              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+              IN  IF AckFull(t) THEN Halt(<<"overflow", "mailbox", t.ack>>, lst)
+                                     /\ UNCHANGED <<heap, sys>>
+                  ELSE /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
+                       /\ last' = lst
+                       /\ mbox' = TimerAck(mbox, t, TimeLeft(t))
+                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
          ELSE /\ ~Spent(t)
-              \* with the clock: when its time has come, and after the
-              \* earlier timers for the same process
-              /\ GlaClock => /\ t.at <= sys.now
-                              /\ \A u \in sys.timers :
-                                    (Resolve(u.to) = q /\ ~u.gone /\ ~Spent(u)) => u.at >= t.at
               \* an idle timeout: only while nothing has arrived
               /\ t.ref = IdleRef(q) => mbox[q] = <<>>
+              \* with the clock: when its time has come, and after the
+              \* earlier timers for the same process (an idle timeout that
+              \* a message has overtaken does not count)
+              /\ GlaClock => /\ t.at <= sys.now
+                              /\ \A u \in sys.timers :
+                                    (Resolve(u.to) = q /\ ~u.gone /\ ~Spent(u)
+                                     /\ ~(u.ref = IdleRef(q) /\ mbox[q] # <<>>)) => u.at >= t.at
               /\ IF Len(mbox[q]) >= MaxMailbox
                  THEN Halt(<<"overflow", "mailbox", q>>,
                            [act |-> "fire", p |-> q, in |-> <<>>,
                             out |-> <<"timer", t.msg>>, loc |-> ""])
                       /\ UNCHANGED <<heap, sys>>
-                 ELSE /\ mbox' = TimerAck([mbox EXCEPT ![q] = Append(@,
+                 ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@,
                                    IF t.ev = NoneT THEN Info(t.msg)
                                    ELSE [k |-> "event", type |-> t.ev, content |-> t.msg,
-                                         ref |-> t.ref, nm |-> t.nm])], t, False)
-                      /\ sys'  = [sys EXCEPT !.timers = @ \ {t},
-                                              !.fired[Counter(t)] = @ + 1]
+                                         ref |-> t.ref, nm |-> t.nm])]
+                      \* the answer to an asynchronous cancel that came too
+                      \* late is a step of its own (Forget)
+                      /\ sys'  = [sys EXCEPT
+                                    !.timers = (@ \ {t}) \cup
+                                      (IF t.ack # NoProc THEN {[t EXCEPT !.done = TRUE]} ELSE {}),
+                                    !.fired[Counter(t)] = @ + 1]
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
-(* A timer cancelled asynchronously that did not fire after all. *)
+(* A timer cancelled asynchronously: it did not fire after all, or it did   *)
+(* and the answer to the cancel says so.                                   *)
 Forget(t) ==
   /\ halt = <<>> /\ t.gone
-  /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
-  /\ last' = [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
-              out |-> <<"timer_cancelled", t.msg>>, loc |-> ""]
-  /\ mbox' = TimerAck(mbox, t, TimeLeft(t))
-  /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+  /\ LET lst == [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
+                 out |-> <<IF t.done THEN "timer_late" ELSE "timer_cancelled", t.msg>>, loc |-> ""]
+     IN  IF AckFull(t) THEN Halt(<<"overflow", "mailbox", t.ack>>, lst) /\ UNCHANGED <<heap, sys>>
+         ELSE /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
+              /\ last' = lst
+              /\ mbox' = TimerAck(mbox, t, IF t.done THEN False ELSE TimeLeft(t))
+              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
 (* Time passes: the clock jumps to the next moment at which a timer is     *)
 (* due. Only timers that can still fire draw it on, so time stops when     *)
 (* the budgets are used up; other moments do not exist in a run.           *)
 Due == {t \in sys.timers : /\ LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
                             /\ ~t.gone /\ ~Spent(t) /\ t.at > sys.now}
+\* ... and the moments at which a receive's `after` or a call's timeout is due
+WaitDue ==
+  {frame[p].wait.at : p \in {p \in Procs :
+     /\ Alive(p) /\ frame[p].wait.w /\ frame[p].wait.at > sys.now
+     /\ \/ Receiving(p) /\ IsInt(frame[p].wait.after)
+        \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts}}
+Moments == {t.at : t \in Due} \cup WaitDue
 (* Legitimate quiescence: nobody has anything left to do. *)
 Quiet(p) ==
   \/ ~Alive(p)
@@ -1071,17 +1101,20 @@ CanStep(p) ==
      \/ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
      \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
      \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
-     \/ Receiving(p) /\ (frame[p].wait.after # TAtom("infinity") \/ RecvIdx(p) > 0)
+        /\ (GlaClock => frame[p].wait.at <= sys.now)
+     \/ Receiving(p) /\ (RecvIdx(p) > 0 \/
+                          (frame[p].wait.after # TAtom("infinity")
+                           /\ (GlaClock => frame[p].wait.at <= sys.now)))
      \/ p \in Statems /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
 Tick ==
-  /\ GlaClock /\ halt = <<>> /\ Settled /\ Due # {}
+  /\ GlaClock /\ halt = <<>> /\ Settled /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no
   \* process can take a step and no timer that is due is waiting
   /\ GlaClockQuiet => /\ \A p \in Procs : ~CanStep(p)
                        /\ \A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now)
-  /\ LET next == CHOOSE n \in {t.at : t \in Due} : \A t \in Due : n <= t.at
-         who  == (CHOOSE t \in Due : t.at = next).ref[1]
+  /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
+         who  == CHOOSE p \in Procs : TRUE
          lst  == [act |-> "tick", p |-> who, in |-> <<>>, out |-> <<"time", next>>, loc |-> ""]
      IN  IF next > MaxInt
          THEN Halt(<<"overflow", "clock", who>>, lst) /\ UNCHANGED <<heap, sys>>
@@ -1093,7 +1126,7 @@ Stuck ==
   /\ Settled
   /\ \A p \in Procs : ~CanStep(p)
   /\ \A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ (t.ref[2] = -9 /\ mbox[t.ref[1]] # <<>>))
-  /\ ~(GlaClock /\ Due # {})
+  /\ ~(GlaClock /\ Moments # {})
                            \* (a timer that is dead or cancelled can still be dropped)
 
 (* Stuck with the budget used up: a process may be waiting for a timer     *)
@@ -1127,7 +1160,7 @@ Next ==
 (* which it fires are not explored, whatever happens to the timer later,   *)
 (* so a pass is a pass within that budget. Said once per TLC worker.       *)
 TimerCut == /\ halt = <<>>
-            /\ \E t \in sys.timers : /\ Spent(t) /\ ~Held(t)
+            /\ \E t \in sys.timers : /\ Spent(t) /\ ~Held(t) /\ ~t.done
                                       /\ LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
 GlaTimerProbe ==
   /\ TimerCut => (TLCGet(1) \/ (PrintT("GLA_TIMER_CUT") /\ TLCSet(1, TRUE)))

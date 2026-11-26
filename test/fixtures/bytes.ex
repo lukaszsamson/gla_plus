@@ -60,6 +60,42 @@ defmodule Fix.Bytes do
   end
 end
 
+defmodule Fix.Review5 do
+  # an encoding that is longer than it has to be, a surrogate, too large
+  def utf8(<<c::utf8, _::binary>>), do: {:code_point, c}
+  def utf8(_), do: :not_utf8
+
+  def encode(c) do
+    <<c::utf8>>
+  rescue
+    ArgumentError -> :badarg
+  end
+
+  def part(s), do: {binary_part(s, 2, -1), binary_part(s, 3, -3), binary_part(s, 0, 0)}
+
+  def part_bad(s) do
+    binary_part(s, 1, -2)
+  rescue
+    ArgumentError -> :badarg
+  end
+
+  def lengths, do: {String.length("a\r\nb"), String.length("abc"), String.length("")}
+  def combining(s), do: String.length(s)
+
+  def existing(s) do
+    String.to_existing_atom(s)
+  rescue
+    ArgumentError -> :no_such_atom
+  end
+
+  def units do
+    {System.convert_time_unit(1, :second, :millisecond),
+     System.convert_time_unit(1500, :millisecond, :second),
+     System.convert_time_unit(-1500, :millisecond, :second),
+     System.convert_time_unit(2, :millisecond, :microsecond)}
+  end
+end
+
 defmodule Fix.Str do
   def cases(s), do: {String.downcase(s), String.upcase(s), String.length(s)}
   def split(s), do: {String.split(s, ","), :binary.split(s, ","), :binary.split(s, ",", [:global])}

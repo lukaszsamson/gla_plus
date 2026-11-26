@@ -26,8 +26,24 @@ defmodule GlaPlus.Step23DbConnectionTest do
     {:ok, ebin: ebin}
   end
 
+  # a client that asks with a deadline the scenario lets pass: the #357
+  # property is checked as an invariant of the run
+  @deadline [
+    props: "scenarios/dbconn_deadline_props.tla",
+    invariants: ["NoGrantAfterDeadline"]
+  ]
+
   defp run(name, ebin, clients, opts \\ []) do
     st = Fix.DbStubs
+
+    opts =
+      case clients[:c2] do
+        {Fix.DbClient, :work_by, [_, deadline]} when deadline != nil ->
+          Keyword.merge(opts, @deadline)
+
+        _ ->
+          opts
+      end
 
     r =
       Check.run(
@@ -301,8 +317,10 @@ defmodule GlaPlus.Step23DbConnectionTest do
       {r, results} =
         past_deadline("past_deadline_before_357", Upstream.db_connection_before_357_ebin())
 
-      assert r.kind == :pass, Check.format(r)
-      # (refused only when the deadline timer fires at the proxy first)
+      # a named violation with the steps that lead to it
+      assert r.kind == :counterexample and r.property == "NoGrantAfterDeadline", Check.format(r)
+      assert Check.format(r) =~ "ETS-TRANSFER"
+      # (c2 is refused only when the deadline timer fires at the proxy first)
       assert [[:held, :held], [:held, {:refused, message}]] = results
       assert message =~ "deadline reached while in queue"
     end
@@ -402,7 +420,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
           :now
         )
 
-      assert r.kind == :pass, Check.format(r)
+      assert r.kind == :counterexample and r.property == "NoGrantAfterDeadline", Check.format(r)
       assert [:held, :held] in results
     end
   end
@@ -486,7 +504,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
       {r, results} =
         timed("timed_quiet_before_357", Upstream.db_connection_before_357_ebin(), :quiet)
 
-      assert r.kind == :pass, Check.format(r)
+      assert r.kind == :counterexample and r.property == "NoGrantAfterDeadline", Check.format(r)
       assert [:held, :held] in results
     end
 

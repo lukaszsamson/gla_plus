@@ -122,6 +122,9 @@ StrOf(x) == IF Is(x, "b") THEN Ok(x)
             ELSE Err(Unsupported(-3))
 AtomToBin(x) == IF Is(x, "a") THEN Ok(TBin(AtomBytes(x.a))) ELSE Err(TAtom("badarg"))
 BinToAtom(x) == IF Is(x, "b") THEN Ok(TAtom(BytesAtom(x.b))) ELSE Err(TAtom("badarg"))
+\* to_existing_atom: the atoms that exist are the ones the program contains
+BinToExistingAtom(x) == IF Is(x, "b") /\ IsAtomName(x.b) THEN Ok(TAtom(BytesAtom(x.b)))
+                        ELSE Err(TAtom("badarg"))
 \* inspect: as Elixir prints integers, atoms, strings, tuples, lists and
 \* maps (keys in term order); pids, references and functions by their
 \* names in the model
@@ -353,6 +356,7 @@ EtsHeir(opts) ==
 
 \* what monotonic_time reads with the scenario's clock
 ClockNow(h) == Ok(TInt(h.now))
+ClockIn(h, unit) == ConvertTime(TInt(h.now), TAtom("native"), unit)
 
 \* The process dictionary: h.pd, a function from keys to values. `none` is
 \* what stands for "no value" (nil for Process, undefined for :erlang).

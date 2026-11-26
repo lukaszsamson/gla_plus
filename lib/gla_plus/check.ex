@@ -402,6 +402,7 @@ defmodule GlaPlus.Check do
     do: "the budget of call timeouts is used up and a call is waiting"
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
   defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
+  defp describe_out(["timer_late", msg]), do: "the cancel of #{short(msg)} came too late"
 
   defp describe_out(["timer_dropped", msg]), do: "#{short(msg)} dropped, the receiver is gone"
 

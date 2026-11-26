@@ -25,7 +25,7 @@ defmodule GlaPlus.Step29ClockTest do
           %{
             name: "clock_#{name}",
             files: ["test/fixtures/clock.ex"],
-            bounds: %{max_mailbox: 4, min_int: -10, max_int: 200, max_timer_fires: 2},
+            bounds: %{max_mailbox: 4, min_int: -10, max_int: 6000, max_timer_fires: 2},
             props: "scenarios/results_props.tla",
             observe: true,
             clock: true
@@ -121,5 +121,74 @@ defmodule GlaPlus.Step29ClockTest do
 
     assert r.kind == :inconclusive, Check.format(r)
     assert r.reason =~ "clock bound exceeded"
+  end
+
+  describe "receive timeouts and call timeouts follow the clock (review round 5)" do
+    test "a timer that is due before a receive's `after`" do
+      assert Fix.Clock.after_and_timer() == :message
+
+      for clock <- [:quiet, true] do
+        {r, results} =
+          run("after_#{clock}", clients: [c1: {Fix.Clock, :after_and_timer, []}], clock: clock)
+
+        assert r.kind == :pass, Check.format(r)
+        # quiet: only what an idle machine does; otherwise the message can be late
+        assert results == if(clock == :quiet, do: [:message], else: [:message, :timeout])
+      end
+    end
+
+    test "an `after` that is due before the timer" do
+      assert Fix.Clock.after_before_timer() == :timeout
+
+      {r, results} =
+        run("after_first", clients: [c1: {Fix.Clock, :after_before_timer, []}], clock: :quiet)
+
+      assert r.kind == :pass, Check.format(r)
+      assert results == [:timeout]
+    end
+
+    test "a call with a long timeout that is answered in time" do
+      {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
+      assert Fix.Clock.call_and_timer(srv) == :answered
+
+      {r, results} =
+        run("call_in_time",
+          servers: [s1: {Fix.Clock.Srv, nil}],
+          clients: [c1: {Fix.Clock, :call_and_timer, [{:pid, :s1}]}],
+          clock: :quiet,
+          bounds: %{
+            max_mailbox: 4,
+            min_int: -10,
+            max_int: 6000,
+            max_timer_fires: 2,
+            max_call_timeouts: 1
+          }
+        )
+
+      assert r.kind == :pass, Check.format(r)
+      assert results == [:answered]
+    end
+
+    test "a call with a short timeout that is not" do
+      {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
+      assert Fix.Clock.call_times_out(srv) == :timeout
+
+      {r, results} =
+        run("call_late",
+          servers: [s1: {Fix.Clock.Srv, nil}],
+          clients: [c1: {Fix.Clock, :call_times_out, [{:pid, :s1}]}],
+          clock: :quiet,
+          bounds: %{
+            max_mailbox: 4,
+            min_int: -10,
+            max_int: 6000,
+            max_timer_fires: 2,
+            max_call_timeouts: 1
+          }
+        )
+
+      assert r.kind == :pass, Check.format(r)
+      assert results == [:timeout]
+    end
   end
 end

@@ -228,9 +228,10 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert [in_process(fn -> Fix.TryFx.Front.get_twice(front, back) end)] in results
   end
 
-  test "a recursive call inside the try is reported, not mistranslated" do
-    {r, _} = run("deep", clients: [c1: {Fix.TryFx, :deep, [2]}])
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "not its last call"
+  test "a recursive call inside the try" do
+    assert in_process(fn -> Fix.TryFx.deep(2) end) == :done
+    {r, results} = run("deep", clients: [c1: {Fix.TryFx, :deep, [2]}])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [[:done]]
   end
 end

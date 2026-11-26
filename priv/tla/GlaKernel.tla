@@ -501,17 +501,36 @@ Return(p, v, mb, ctx, lst) ==
          ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
          ELSE BadReturn(p, v, mb, lst)
 
+(* Return frames. Code called through a frame (a closure with effects, a  *)
+(* call of a function with effects from inside itself) returns to the      *)
+(* segment the frame names. The stack is kept with the process's context   *)
+(* (field stk, absent when empty).                                         *)
+StackOf(ctx) == IF "stk" \in DOMAIN ctx THEN ctx.stk ELSE <<>>
+WithStack(ctx, s) ==
+  IF s = <<>> THEN [x \in DOMAIN ctx \ {"stk"} |-> ctx[x]]
+  ELSE [x \in DOMAIN ctx \cup {"stk"} |-> IF x = "stk" THEN s ELSE ctx[x]]
+CatchIdx(s) == LET m == {i \in 1..Len(s) : s[i].k \in CatchSegs}
+               IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
+
 (* An exception raised by the effect itself (a call to a process that is   *)
 (* gone, a send to a name nobody has). When the effect is inside a try,    *)
 (* its continuation takes the exception: it finds class and reason in the  *)
 (* field gla_raise of its environment and runs the handler.                *)
 WithRaise(env, class, reason) ==
   [x \in DOMAIN env \cup {"gla_raise"} |-> IF x = "gla_raise" THEN <<class, reason>> ELSE env[x]]
+(* Otherwise it goes up the stack of return frames to the nearest frame    *)
+(* whose continuation is inside a try; with none, the process exits.       *)
 Raise(p, o, class, reason, mb, ctx, lst) ==
-  IF o.k \in CatchSegs
-  THEN Local(p, mb, [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
-                     env |-> WithRaise(o.env, class, reason)], st[p], lst)
-  ELSE DoExit(p, ExitReason(class, reason), mb, lst)
+  LET stk == StackOf(ctx)
+      i   == CatchIdx(stk)
+  IN  IF o.k \in CatchSegs
+      THEN Local(p, mb, [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
+                         env |-> WithRaise(o.env, class, reason)], st[p], lst)
+      ELSE IF i > 0
+      THEN Local(p, mb, [pc |-> stk[i].k, wait |-> NoWait,
+                         ctx |-> WithStack(ctx, SubSeq(stk, i + 1, Len(stk))),
+                         env |-> WithRaise(stk[i].env, class, reason)], st[p], lst)
+      ELSE DoExit(p, ExitReason(class, reason), mb, lst)
 
 ApplyOutcome(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
@@ -619,7 +638,29 @@ Filed(p, h) ==
 BatchProbe(o) ==
   ("h" \in DOMAIN o /\ (o.h.uses > 1 \/ (o.h.out # <<>> /\ o.tag # "yield")))
     => (TLCGet(2) \/ (PrintT("GLA_ETS_BATCH") /\ TLCSet(2, TRUE)))
-Apply(p, o, mb, ctx, lst) ==
+(* What the step comes to once returns and raises have been taken through *)
+(* the return frames: a return with a frame on the stack continues in that *)
+(* frame's segment, in the same step; an exception continues in the        *)
+(* nearest frame whose segment is inside a try. Frames the step pushed go  *)
+(* on top first.                                                           *)
+RECURSIVE Settle(_, _, _)
+Settle(p, o, stk) ==
+  LET s == (IF "push" \in DOMAIN o THEN o.push ELSE <<>>) \o stk
+      i == CatchIdx(s)
+  IN  IF o.tag = "ret" /\ s # <<>>
+      THEN Settle(p, Via5(Step, p, s[1].k, s[1].env, o.val, o.h), Tail(s))
+      ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
+      THEN Settle(p, Via5(Step, p, s[i].k, WithRaise(s[i].env, o.class, o.raw),
+                          TAtom("ok"), o.h),
+                  SubSeq(s, i + 1, Len(s)))
+      ELSE [o |-> o, stk |-> s]
+
+Apply(p, o0, mb, ctx0, lst0) ==
+  \E gla_s \in {Settle(p, o0, StackOf(ctx0))} :
+  LET o   == gla_s.o
+      ctx == WithStack(ctx0, gla_s.stk)
+      lst == [lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]
+  IN
   /\ BatchProbe(o)
   \* messages the step sent on the side (a table given away) go first
   /\ LET sent == IF "h" \in DOMAIN o
@@ -705,10 +746,8 @@ CallerDown(p) ==
   /\ ReplyIdx(p) = 0
   /\ LET r   == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
          lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
-     IN  IF frame[p].pc \in CatchSegs
-         THEN Local(p, mbox, [pc |-> frame[p].pc, wait |-> NoWait, ctx |-> frame[p].ctx,
-                              env |-> WithRaise(frame[p].env, TAtom("exit"), r)], st[p], lst)
-         ELSE DoExit(p, r, mbox, lst)
+         o   == [k |-> frame[p].pc, env |-> frame[p].env]
+     IN  Raise(p, o, TAtom("exit"), r, mbox, frame[p].ctx, lst)
   /\ UNCHANGED <<heap, sys>>
 
 (* A message as the term a receive sees. *)

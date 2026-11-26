@@ -261,6 +261,7 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
+    Process.put(:gla_procops, %{})
 
     Process.put(:gla_state, %{
       n: 0,
@@ -590,11 +591,9 @@ defmodule GlaPlus.Compiler do
     do: raise_to(c, class, reason, heap(), MapSet.union(fv, cfv))
 
   # (the heap goes along: the tables of a dying process pass to their heirs)
-  defp on_err(_ctx, {reason, fv}, {@error, _}),
-    do: {"OExitH(#{reason}, #{heap()}, #{loc()})", fv}
-
+  # and class and reason too, for a handler further up the return frames)
   defp on_err(_ctx, {reason, fv}, {class, cfv}),
-    do: {"OExitH(ExitReason(#{class}, #{reason}), #{heap()}, #{loc()})", MapSet.union(fv, cfv)}
+    do: {"ORaise(#{class}, #{reason}, #{heap()}, #{loc()})", MapSet.union(fv, cfv)}
 
   # The error result `r` of an operator, passed on unchanged.
   defp propagate(%{mode: :guard}, r), do: {"GuardErr(#{r}.v)", MapSet.new([r])}
@@ -629,8 +628,7 @@ defmodule GlaPlus.Compiler do
 
   defp propagate(_ctx, r),
     do:
-      {"OExitH(ExitReason(ErrClass(#{r}), #{r}.v), ErrHeap(#{r}, #{heap()}), #{loc()})",
-       MapSet.new([r])}
+      {"ORaise(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}), #{loc()})", MapSet.new([r])}
 
   defp raise_to(c, class, reason, heap, fv) do
     {"#{c.name}(#{Enum.join(["self" | c.caps] ++ [heap, "<<#{class}, #{reason}>>"], ", ")})",
@@ -774,12 +772,30 @@ defmodule GlaPlus.Compiler do
         else
           _ ->
             comp_list([op | :cerl.apply_args(node)], env, ctx, fn [f | args] ->
-              hbif(
-                "ApplyFun",
-                [{"self", no_fv()}, f, {"<<" <> codes(args) <> ">>", fvs(args)}],
-                ctx,
-                k
-              )
+              argv = {"<<" <> codes(args) <> ">>", fvs(args)}
+
+              if ctx.mode == :code do
+                # a closure with effects runs as process code, through a
+                # return frame; any other one is evaluated in place
+                k = reify(k)
+
+                with_names([f], [], fn [{fc, ffv} = f] ->
+                  {pure, pfv} = hbif("ApplyFun", [{"self", no_fv()}, f, argv], ctx, k)
+
+                  {dyn, dfv} =
+                    push_call(
+                      {"ApplyFunP(self, #{fc}, #{elem(argv, 0)}, #{heap()})",
+                       MapSet.union(ffv, elem(argv, 1))},
+                      ctx,
+                      k,
+                      "the call of a closure"
+                    )
+
+                  {"IF IsProcFun(#{fc})\nTHEN #{dyn}\nELSE #{pure}", MapSet.union(pfv, dfv)}
+                end)
+              else
+                hbif("ApplyFun", [{"self", no_fv()}, f, argv], ctx, k)
+              end
             end)
         end
 
@@ -1152,10 +1168,12 @@ defmodule GlaPlus.Compiler do
 
   # try Arg of Vars -> Body catch Class, Reason, Trace -> Handler.
   #
-  # The protected part is compiled as code without effects, which evaluates
-  # to a value and a heap or to an error with class, reason and the heap at
-  # the raise: a table changed before the raise stays changed. The model's
-  # own stops (integer bound, unsupported code) are never caught.
+  # In process code see comp_try_steps. Elsewhere (a closure, a recursive
+  # function without effects, a guard) the protected part is compiled as
+  # code without effects, which evaluates to a value and a heap or to an
+  # error with class, reason and the heap at the raise: a table changed
+  # before the raise stays changed. The model's own stops (integer bound,
+  # unsupported code) are never caught.
   defp comp_try(node, env, ctx, k) do
     arg = :cerl.try_arg(node)
     vars = :cerl.try_vars(node)
@@ -1167,8 +1185,9 @@ defmodule GlaPlus.Compiler do
 
       # As process code: the protected part is cut into steps like any
       # other code, and wherever it can raise, the handler is what follows.
-      ctx.mode == :code and
-          (Process.get(:gla_shared_ets) == true or effectful?(arg, ctx.mod, MapSet.new())) ->
+      # (Always: whether a closure called there has effects is only
+      # known when it is called.)
+      ctx.mode == :code ->
         comp_try_steps(node, env, ctx, k)
 
       effectful?(arg, ctx.mod, MapSet.new()) ->
@@ -1177,35 +1196,13 @@ defmodule GlaPlus.Compiler do
           ctx
         )
 
+      # inside a closure or a recursive function: one expression
       true ->
-        # With shared tables the protected part is a step of its own: what
-        # follows it (the `else` part, a handler, the code after the try)
-        # starts a new one, so other processes can run in between.
-        cut? = ctx.mode == :code and Process.get(:gla_shared_ets) == true
         k = reify(k)
         r = fresh("x")
         rfv = MapSet.new([r])
         {ac, afv} = comp(arg, env, %{ctx | mode: :fun}, fun_tail())
-
-        after_arg = fn values, heap_expr, cont ->
-          if cut? do
-            names = Enum.map(values, fn _ -> fresh("x") end)
-            bound = Enum.map(names, &{&1, MapSet.new([&1])})
-
-            {code, fv} =
-              with_heap(heap_expr, fn ->
-                effect("OYield", [], ctx, {:small, fn _ -> cont.(bound) end}, {"TAtom(\"ok\")", MapSet.new()})
-              end)
-
-            lets =
-              names |> Enum.zip(values) |> Enum.map_join("\n     ", fn {n, {c, _}} -> "#{n} == #{c}" end)
-
-            {"(LET #{lets}\n IN  #{code})",
-             fv |> MapSet.difference(MapSet.new(names)) |> MapSet.union(fvs(values))}
-          else
-            with_heap(heap_expr, fn -> cont.(values) end)
-          end
-        end
+        after_arg = fn values, heap_expr, cont -> with_heap(heap_expr, fn -> cont.(values) end) end
 
         {bc, bfv} =
           after_arg.([{"#{r}.v", rfv}], "#{r}.h", fn values ->
@@ -1708,7 +1705,7 @@ defmodule GlaPlus.Compiler do
          node when node != nil <- known_fun(parts.fun, env),
          parts = %{parts | fun: node},
          true <- length(:cerl.fun_vars(parts.fun)) == if(kind == :reduce, do: 2, else: 1),
-         true <- effectful?(:cerl.fun_body(parts.fun), ctx.mod, MapSet.new()) do
+         true <- stepful?(:cerl.fun_body(parts.fun), ctx.mod) do
       {kind, parts}
     else
       _ -> nil
@@ -1716,6 +1713,38 @@ defmodule GlaPlus.Compiler do
   end
 
   defp loop_shape(_mod, _fun, _args, _env, _ctx), do: nil
+
+  # Does this code call a closure held in a variable?
+  defp applies_closure?(body) do
+    :cerl_trees.fold(
+      fn node, acc ->
+        acc or
+          (:cerl.type(node) == :apply and
+             (:cerl.type(:cerl.apply_op(node)) != :var or
+                not match?({f, a} when is_atom(f) and is_integer(a), :cerl.var_name(:cerl.apply_op(node)))))
+      end,
+      false,
+      body
+    )
+  end
+
+  # Does this code have something that ends a step: an effect, or with
+  # tables shared between processes a use of a table?
+  defp stepful?(body, mod) do
+    with_ets_steps(fn -> effectful?(body, mod, MapSet.new()) end)
+  end
+
+  defp stepful_target?(mfa), do: with_ets_steps(fn -> effect_target?(mfa, MapSet.new()) end)
+
+  defp with_ets_steps(fun) do
+    Process.put(:gla_ets_steps, Process.get(:gla_shared_ets) == true)
+
+    try do
+      fun.()
+    after
+      Process.delete(:gla_ets_steps)
+    end
+  end
 
   # Does this code, or a function of the scenario it calls, have an effect?
   defp effectful?(body, mod, seen) do
@@ -1764,6 +1793,9 @@ defmodule GlaPlus.Compiler do
 
     cond do
       mfa in @effects ->
+        true
+
+      mod == :ets and Process.get(:gla_ets_steps) == true and is_map_key(@ets, {fun, a}) ->
         true
 
       MapSet.member?(seen, mfa) or not MapSet.member?(Process.get(:gla_mods), mod) ->
@@ -2141,7 +2173,21 @@ defmodule GlaPlus.Compiler do
 
     Process.put(:gla_loc, here)
 
-    id = register_fun(length(vars), cap_params ++ arg_params, body, "fn at #{here}")
+    # A closure with effects is compiled a second time, as process code:
+    # that is what a call from process code runs (through a return frame).
+    # So is one that calls a closure it was given, which may have effects.
+    proc =
+      if stepful?(:cerl.fun_body(node), ctx.mod) or applies_closure?(:cerl.fun_body(node)) do
+        fn ->
+          {pbody, _} =
+            with_heap("h", fn -> comp(:cerl.fun_body(node), env2, proc_ctx(ctx), tail_k()) end)
+
+          Process.put(:gla_loc, here)
+          pbody
+        end
+      end
+
+    id = register_fun(length(vars), cap_params ++ arg_params, body, "fn at #{here}", proc)
     {"TFun(#{id}, #{length(vars)}, <<#{codes(caps)}>>)", fvs(caps)}
   end
 
@@ -2152,7 +2198,19 @@ defmodule GlaPlus.Compiler do
     args = Enum.map(params, &{&1, MapSet.new([&1])})
     {body, _} = with_heap("h", fn -> inline(mod, f, a, args, %{ctx | mode: :fun}, fun_tail()) end)
     Process.put(:gla_loc, here)
-    id = register_fun(a, params, body, "&#{f}/#{a}")
+
+    proc =
+      if stepful_target?({mod, f, a}) do
+        fn ->
+          {pbody, _} =
+            with_heap("h", fn -> inline(mod, f, a, args, proc_ctx(ctx), tail_k()) end)
+
+          Process.put(:gla_loc, here)
+          pbody
+        end
+      end
+
+    id = register_fun(a, params, body, "&#{f}/#{a}", proc)
     {"TFun(#{id}, #{a}, <<>>)", no_fv()}
   end
 
@@ -2171,7 +2229,19 @@ defmodule GlaPlus.Compiler do
           with_heap("h", fn -> dispatch(mod, f, args, %{ctx | mode: :fun}, fun_tail()) end)
 
         Process.put(:gla_loc, here)
-        id = register_fun(a, params, body, "&#{inspect(mod)}.#{f}/#{a}")
+
+        proc =
+          if stepful_target?(key) do
+            fn ->
+              {pbody, _} =
+                with_heap("h", fn -> dispatch(mod, f, args, proc_ctx(ctx), tail_k()) end)
+
+              Process.put(:gla_loc, here)
+              pbody
+            end
+          end
+
+        id = register_fun(a, params, body, "&#{inspect(mod)}.#{f}/#{a}", proc)
         value = {"TFun(#{id}, #{a}, <<>>)", no_fv()}
         Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, value))
         value
@@ -2181,12 +2251,29 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  defp register_fun(arity, params, body, what) do
+  # Process code called through a return frame starts afresh: no handler
+  # of the code around it, no loop of the code around it.
+  defp proc_ctx(ctx), do: %{mod: ctx.mod, stack: ctx.stack, mode: :code, rec: false}
+
+  defp register_fun(arity, params, body, what, proc) do
     st = Process.get(:gla_state)
     id = length(st.funs) + 1
     op = "F#{id}"
+    pop = if proc, do: "P#{id}"
     ncap = length(params) - arity
-    Process.put(:gla_state, %{st | funs: [%{id: id, arity: arity, ncap: ncap, op: op} | st.funs]})
+
+    Process.put(:gla_state, %{
+      st
+      | funs: [%{id: id, arity: arity, ncap: ncap, op: op, pop: pop} | st.funs]
+    })
+
+    if proc do
+      add_def(
+        pop,
+        length(params) + 2,
+        "\\* #{what}, as process code\n#{pop}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(proc.())}"
+      )
+    end
 
     add_def(
       op,
@@ -2322,15 +2409,26 @@ defmodule GlaPlus.Compiler do
   defp effect(op, _vs, %{mode: :fun} = ctx, _k, _value),
     do: unsup("#{op} effect inside a closure or a recursive function", ctx)
 
-  defp effect(op, vs, ctx, {_, kf}, value) do
+  defp effect(op, vs, ctx, k, value) do
     here = loc()
-    here_text = Process.get(:gla_loc)
-    name = fresh("S")
-    r = fresh("x")
-
     # the heap as it is when the effect happens; the continuation gets it
     # back from the kernel as its parameter
     heap_now = heap()
+
+    {name, env_code, env_vars} =
+      continuation(k, value, ctx, op in ~w(OCall OSend OSys OChoose OReply), "continues after #{op}")
+
+    args = Enum.map(vs, &elem(&1, 0)) ++ [str(name), env_code, heap_now, here]
+
+    {"#{op}(#{Enum.join(args, ", ")})", MapSet.union(MapSet.new(env_vars), fvs(vs))}
+  end
+
+  # The continuation as a segment: its name, the environment to resume it
+  # with, and the variables in it.
+  defp continuation({_, kf}, value, ctx, catching?, what) do
+    here_text = Process.get(:gla_loc)
+    name = fresh("S")
+    r = fresh("x")
 
     {body, fv} =
       with_heap("h", fn ->
@@ -2347,10 +2445,10 @@ defmodule GlaPlus.Compiler do
         do: {"(LET #{r} == e.gla_choice\n IN  #{body})", "r"},
         else: {body, r}
 
-    # Inside a try the runtime's own failure of the effect resumes this
-    # segment with the exception in its environment: the handler.
-    catching = Map.get(ctx, :catch)
-    catching = if op in ~w(OCall OSend OSys OChoose OReply), do: catching
+    # Inside a try an exception resumes this segment with class and reason
+    # in its environment: the handler. (The runtime's own failure of the
+    # effect, or an exception from code called through a return frame.)
+    catching = if catching?, do: Map.get(ctx, :catch)
 
     {body, fv} =
       case catching do
@@ -2364,16 +2462,23 @@ defmodule GlaPlus.Compiler do
       end
 
     env_vars = fv |> MapSet.delete(r) |> Enum.sort()
-    add_segment(name, env_vars, param, body, "continues after #{op} at #{here_text}")
+    add_segment(name, env_vars, param, body, "#{what} at #{here_text}")
 
     env_code =
       if env_vars == [],
         do: "<<>>",
         else: "[" <> Enum.map_join(env_vars, ", ", &"#{&1} |-> #{&1}") <> "]"
 
-    args = Enum.map(vs, &elem(&1, 0)) ++ [str(name), env_code, heap_now, here]
+    {name, env_code, env_vars}
+  end
 
-    {"#{op}(#{Enum.join(args, ", ")})", MapSet.union(MapSet.new(env_vars), fvs(vs))}
+  # A call through a return frame: `call` is code that evaluates to an
+  # outcome (the first step of the callee). The rest of the caller is a
+  # segment; the kernel continues there when the callee returns, however
+  # many steps later, or in the same step if it returns at once.
+  defp push_call({call, cfv}, ctx, k, what) do
+    {name, env_code, env_vars} = continuation(k, :result, ctx, true, "continues after #{what}")
+    {"Push(#{call}, #{str(name)}, #{env_code})", MapSet.union(MapSet.new(env_vars), cfv)}
   end
 
   defp catch_caps(ctx), do: (Map.get(ctx, :catch) || %{caps: []}).caps
@@ -2392,7 +2497,7 @@ defmodule GlaPlus.Compiler do
     mfa = {mod, fun, arity}
 
     cond do
-      recursive?(mfa) and ctx.mode == :code and effect_target?(mfa, MapSet.new()) ->
+      recursive?(mfa) and ctx.mode == :code and stepful_target?(mfa) ->
         effect_loop(mfa, vs, ctx, k)
 
       recursive?(mfa) ->
@@ -2444,15 +2549,30 @@ defmodule GlaPlus.Compiler do
     loops = Map.get(ctx, :loops, %{})
     id = kid(k)
 
+    # inside the function compiled as process code of its own: its last
+    # call is a call of that operator, any other goes through a frame
+    loops =
+      case Map.get(ctx, :procs, %{}) do
+        %{^mfa => proc} -> Map.put_new(loops, mfa, %{name: proc.name, kid: proc.kid, caps: []})
+        _ -> loops
+      end
+
     case loops do
       %{^mfa => %{kid: ^id} = loop} when id != nil ->
         {"#{loop.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ loop.caps ++ [heap()], ", ")})",
          MapSet.union(fvs(vs), MapSet.new(loop.caps))}
 
+      # Not its last call: the rest of the caller waits in a return frame
+      # while the function runs as process code of its own.
       %{^mfa => _} ->
-        unsup(
-          "#{inspect(mod)}.#{fun}/#{arity} has effects and calls itself from a place that is not its last call",
-          ctx
+        proc = proc_operator(mfa, ctx)
+
+        push_call(
+          {"#{proc.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ [heap()], ", ")})",
+           fvs(vs)},
+          ctx,
+          k,
+          "the call of #{inspect(mod)}.#{fun}/#{arity}"
         )
 
       _ ->
@@ -2487,6 +2607,47 @@ defmodule GlaPlus.Compiler do
 
         {"#{name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ caps ++ [heap()], ", ")})",
          MapSet.union(fvs(vs), MapSet.new(caps))}
+    end
+  end
+
+  # A recursive function with effects as process code of its own, for the
+  # calls that are not last calls: it returns through the return frames.
+  defp proc_operator({mod, fun, arity} = mfa, ctx) do
+    case Process.get(:gla_procops, %{}) do
+      %{^mfa => proc} ->
+        proc
+
+      ops ->
+        name = fresh("P")
+        id = fresh("K")
+        proc = %{name: name, kid: id}
+        Process.put(:gla_procops, Map.put(ops, mfa, proc))
+        {:ok, def} = fun_def(mod, fun, arity)
+        params = for _ <- 1..arity//1, do: fresh("x")
+        here = Process.get(:gla_loc)
+        set_loc(def, mod)
+        {_, kf} = k = tail_k()
+        Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), kf, id))
+
+        {body, _} =
+          with_heap("h", fn ->
+            comp(
+              :cerl.fun_body(def),
+              bind_params(:cerl.fun_vars(def), params),
+              %{mod: mod, stack: [mfa | ctx.stack], mode: :code, rec: false, procs: %{mfa => proc}},
+              k
+            )
+          end)
+
+        Process.put(:gla_loc, here)
+
+        add_def(
+          name,
+          arity + 2,
+          "\\* #{inspect(mod)}.#{fun}/#{arity} (process code called through a return frame)\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
+        )
+
+        proc
     end
   end
 

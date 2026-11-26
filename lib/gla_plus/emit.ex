@@ -74,6 +74,10 @@ defmodule GlaPlus.Emit do
 
     #{order_definitions(names, compiled)}
 
+    \\* Closures with effects: they run as process code.
+    ProcFuns == {#{compiled.funs |> Enum.filter(& &1.pop) |> Enum.map_join(", ", & &1.id)}}
+    IsProcFun(f) == IsFun(f) /\\ f.f[1] \\in ProcFuns
+
     #{recursive_declarations(compiled)}
 
     #{File.read!(Path.join(GlaPlus.RunDir.priv(), "tla/GlaLib.inc"))}
@@ -168,7 +172,7 @@ defmodule GlaPlus.Emit do
     do: "CASE " <> Enum.join(arms ++ ["OTHER -> #{default}"], "\n    [] ")
 
   defp recursive_declarations(compiled) do
-    ops = [{"ApplyFun", 4} | compiled.ops]
+    ops = [{"ApplyFun", 4}, {"ApplyFunP", 4} | compiled.ops]
 
     Enum.map_join(ops, "\n", fn {name, n} ->
       "RECURSIVE #{name}(#{Enum.map_join(1..n//1, ", ", fn _ -> "_" end)})"
@@ -194,7 +198,26 @@ defmodule GlaPlus.Emit do
               "\n         [] "
             )
 
-    "\\* Calls a closure with a sequence of arguments.\nApplyFun(self, f, args, h) ==\n  #{body}"
+    procs = Enum.filter(compiled.funs, & &1.pop)
+
+    parms =
+      Enum.map(procs, fn f ->
+        caps = for i <- 1..f.ncap//1, do: "f.f[3][#{i}]"
+        args = for i <- 1..f.arity//1, do: "args[#{i}]"
+
+        "f.f[1] = #{f.id} /\\ Len(args) = #{f.arity} -> #{f.pop}(#{Enum.join(["self"] ++ caps ++ args ++ ["h"], ", ")})"
+      end)
+
+    other = "AsOutcome(ApplyFun(self, f, args, h), h, \"\")"
+
+    pbody =
+      if parms == [],
+        do: other,
+        else: "CASE " <> Enum.join(parms ++ ["OTHER -> #{other}"], "\n      [] ")
+
+    "\\* Calls a closure with a sequence of arguments.\nApplyFun(self, f, args, h) ==\n  #{body}\n\n" <>
+      "\\* A closure called from process code: one with effects runs as process code.\n" <>
+      "ApplyFunP(self, f, args, h) ==\n  #{pbody}"
   end
 
   # How a gen_statem's events reach its callback module, by callback mode:

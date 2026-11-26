@@ -146,9 +146,10 @@ defmodule GlaPlus.Step25EffectLoopsTest do
     assert results == [[:gave_up]]
   end
 
-  test "a call that is not the last one is reported, not mistranslated" do
-    {r, _} = run("count", clients: [c1: {Fix.Loops, :count, [2]}])
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "not its last call"
+  # unsupported until step 16; see step27_frames_test.exs
+  test "a call that is not the last one" do
+    {r, results} = run("count", clients: [c1: {Fix.Loops, :count, [2]}])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [[Fix.Loops.count(2)]]
   end
 end

@@ -187,7 +187,7 @@ defmodule Fix.TryFx do
     end
   end
 
-  # the recursive call is inside the try: not a last call
+  # the recursive call is inside the try: every level keeps its handler
   def deep(0), do: :done
 
   def deep(n) do
@@ -229,5 +229,159 @@ defmodule Fix.TryFx.Front do
     GenServer.cast(back, :stop)
     b = GenServer.call(front, :get)
     {a, b}
+  end
+end
+
+# Calls that need a return frame.
+defmodule Fix.Frames do
+  # not the last call: the addition waits for the inner call
+  def count(0), do: 0
+
+  def count(n) do
+    send(self(), n)
+    1 + count(n - 1)
+  end
+
+  # a receive between the calls, and the result built on the way back
+  def gather(0), do: []
+
+  def gather(n) do
+    x =
+      receive do
+        {:note, x} -> x
+      end
+
+    rest = gather(n - 1)
+    [x | rest]
+  end
+
+  def feed(to, items) do
+    for x <- items, do: send(to, {:note, x})
+    :fed
+  end
+
+  # a closure with effects, called through a variable
+  def with_fun(peer) do
+    f = make(peer)
+    a = run(f, 1)
+    b = run(f, 2)
+    {a, b}
+  end
+
+  defp make(peer) do
+    fn x ->
+      send(peer, {:note, x})
+      x * 10
+    end
+  end
+  defp run(f, x), do: f.(x)
+
+  # the closure is chosen at run time; one has effects, one has none
+  def pick(peer, which) do
+    f =
+      case which do
+        :loud ->
+          fn x ->
+            send(peer, {:note, x})
+            :said
+          end
+
+        :quiet -> fn _ -> :silent end
+      end
+
+    r = run(f, 5)
+    send(peer, {:note, :end})
+    r
+  end
+
+  # a closure that calls a server, used twice
+  def ask_through(srv) do
+    ask = fn req -> GenServer.call(srv, req) end
+    run(ask, :n) + run(ask, :n)
+  end
+
+  # an exception out of a closure with effects, caught by the caller
+  def closure_raises(peer) do
+    f = fn x ->
+      send(peer, {:note, x})
+      throw({:thrown, x})
+    end
+
+    try do
+      run(f, 1)
+    catch
+      {:thrown, x} -> {:caught, x}
+    end
+  end
+
+  # ... and one nobody catches
+  def closure_raises_uncaught(peer) do
+    f = fn x ->
+      send(peer, {:note, x})
+      throw({:thrown, x})
+    end
+
+    run(f, 1)
+  end
+
+  # the try is around the recursive call: every level has its handler
+  def deep(0), do: throw(:bottom)
+
+  def deep(n) do
+    try do
+      send(self(), n)
+      deep(n - 1)
+    catch
+      :bottom when n == 2 -> {:caught_at, n}
+    end
+  end
+
+  # a call to a dead server inside a closure, caught two frames up
+  def call_in_closure(srv) do
+    ref = Process.monitor(srv)
+    GenServer.cast(srv, :stop)
+
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    end
+
+    ask = fn -> GenServer.call(srv, :n) end
+
+    try do
+      run0(ask)
+    catch
+      :exit, _ -> :caught
+    end
+  end
+
+  defp run0(f), do: f.()
+
+  # two writers on a shared table, read and write inside one closure
+  def bump_owner(other) do
+    :ets.new(:fcnt, [:named_table, :public])
+    :ets.insert(:fcnt, {:n, 0})
+    send(other, :go)
+    bump()
+
+    receive do
+      :bumped -> :ets.lookup_element(:fcnt, :n, 2)
+    end
+  end
+
+  def bump_other(owner) do
+    receive do
+      :go -> :ok
+    end
+
+    bump()
+    send(owner, :bumped)
+    :ok
+  end
+
+  defp bump do
+    run0(fn ->
+      n = :ets.lookup_element(:fcnt, :n, 2)
+      :ets.insert(:fcnt, {:n, n + 1})
+    end)
   end
 end

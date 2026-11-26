@@ -64,7 +64,7 @@ defmodule Fix.R4 do
     end
   end
 
-  # read and write inside one closure
+  # read and write inside one closure that a library function calls
   defp bump(:in_fun) do
     run_it(fn ->
       n = :ets.lookup_element(:cnt, :n, 2)
@@ -83,7 +83,8 @@ defmodule Fix.R4 do
     end
   end
 
-  defp run_it(f), do: f.()
+  # the closure runs inside a library loop: one expression in the model
+  defp run_it(f), do: hd(Enum.map([1], fn _ -> f.() end))
 
   def whereis(srv) do
     ref = Process.monitor(srv)

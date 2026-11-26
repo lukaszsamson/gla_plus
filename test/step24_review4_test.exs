@@ -102,7 +102,8 @@ defmodule GlaPlus.Step24Review4Test do
       assert results(r, [:c1, :c2]) == [[1, :ok], [2, :ok]]
     end
 
-    test "both inside one closure: one step, and the pass says so" do
+    # (a closure called directly is cut into steps: step27_frames_test.exs)
+    test "both inside a closure that a library loop calls: one step, and the pass says so" do
       r = bump(:in_fun)
       assert r.kind == :pass, Check.format(r)
       refute r.exhaustive

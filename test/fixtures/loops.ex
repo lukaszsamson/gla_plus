@@ -90,7 +90,7 @@ defmodule Fix.Loops do
     end
   end
 
-  # not the last call: the rest of the caller would have to be kept
+  # not the last call: the rest of the caller waits in a return frame
   def count(0), do: 0
 
   def count(n) do

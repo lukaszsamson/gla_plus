@@ -210,6 +210,21 @@ ORet(v, h, loc)                 == [tag |-> "ret",  val |-> v, h |-> h, loc |-> 
 OExit(r, loc)                   == [tag |-> "exit", reason |-> r, loc |-> loc]
 \* an exit that leaves a heap behind (tables go to their heirs)
 OExitH(r, h, loc)               == [tag |-> "exit", reason |-> r, loc |-> loc, h |-> h]
+\* an exception nobody caught in the code that raised it: class and reason
+\* are kept, for a handler further up the stack of return frames
+ORaise(c, r, h, loc)            == [tag |-> "exit", reason |-> ExitReason(c, r), class |-> c,
+                                    raw |-> r, loc |-> loc, h |-> h]
+\* The outcome of code called through a return frame: when that code
+\* returns (ORet), segment k continues with environment env and the value.
+Push(o, k, env) ==
+  [x \in DOMAIN o \cup {"push"} |->
+     IF x = "push"
+     THEN (IF "push" \in DOMAIN o THEN Append(o.push, [k |-> k, env |-> env])
+           ELSE <<[k |-> k, env |-> env]>>)
+     ELSE o[x]]
+\* the result of code without effects, as an outcome
+AsOutcome(r, h, loc) == IF r.ok THEN ORet(r.v, r.h, loc)
+                        ELSE ORaise(ErrClass(r), r.v, ErrHeap(r, h), loc)
 \* nothing but the end of a step: what follows is a step of its own
 OYield(k, env, h, loc)          == [tag |-> "yield", k |-> k, env |-> env, h |-> h, loc |-> loc]
 OCall(to, req, k, env, h, loc)  == [tag |-> "call", to |-> to, req |-> req,

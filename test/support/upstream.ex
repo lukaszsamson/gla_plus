@@ -9,7 +9,9 @@ defmodule GlaPlus.Upstream do
     phoenix_pubsub: {"https://github.com/phoenixframework/phoenix_pubsub.git", "8ebb24e"},
     # "Reject checkouts after deadline (#357)": has the fix for stale
     # ownership deadline timeouts (#355)
-    db_connection: {"https://github.com/elixir-ecto/db_connection.git", "6599057"}
+    db_connection: {"https://github.com/elixir-ecto/db_connection.git", "6599057"},
+    # release 1.1.0
+    nimble_pool: {"https://github.com/dashbitco/nimble_pool.git", "v1.1.0"}
   }
 
   @doc "The `ebin` directory of the project's compiled application."
@@ -57,7 +59,9 @@ defmodule GlaPlus.Upstream do
       File.rm_rf!(dir)
       File.mkdir_p!(dir)
 
-      for entry <- ["lib", "mix.exs"],
+      # (a README too: some projects read it for their documentation)
+      for entry <- ["lib", "mix.exs", "README.md"],
+          File.exists?(Path.join(source, entry)),
           do: File.cp_r!(Path.join(source, entry), Path.join(dir, entry))
 
       edit.(dir)
@@ -90,6 +94,33 @@ defmodule GlaPlus.Upstream do
         do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
 
       File.write!(path, String.replace(source, clause, ""))
+    end)
+  end
+
+  @doc """
+  A mutant of NimblePool for the tests: the pool ignores the death of a
+  client with a request in it, so a dead client's request stays queued
+  and a worker handed to it never comes back.
+  """
+  def nimble_pool_ignores_down_ebin do
+    patched_ebin(:nimble_pool, "ignores-down", fn dir ->
+      path = Path.join(dir, "lib/nimble_pool.ex")
+      source = File.read!(path)
+
+      from = """
+            %{^ref => request_ref} ->
+              cancel_request_ref(request_ref, :DOWN, state)
+      """
+
+      to = """
+            %{^ref => _request_ref} ->
+              {:noreply, state}
+      """
+
+      unless String.contains?(source, from),
+        do: raise("nimble_pool.ex does not look as expected; the patch was written for 1.1.0")
+
+      File.write!(path, String.replace(source, from, to))
     end)
   end
 

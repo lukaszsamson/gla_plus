@@ -316,6 +316,8 @@ defmodule GlaPlus.Compiler do
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       {mod, fun, arity} in [
+        {Process, :send, 3},
+        {Code, :ensure_loaded, 1},
         {:erlang, :send, 3},
         {:erlang, :garbage_collect, 0},
         {:erlang, :garbage_collect, 1}
@@ -874,7 +876,7 @@ defmodule GlaPlus.Compiler do
       :let ->
         vars = :cerl.let_vars(node)
 
-        comp_values(:cerl.let_arg(node), env, ctx, fn vs ->
+        comp_values(:cerl.let_arg(node), length(vars), env, ctx, fn vs ->
           if length(vs) == length(vars) do
             bind_all(vars, vs, env, fn env2 ->
               comp(:cerl.let_body(node), remember_fun(env2, vars, :cerl.let_arg(node)), ctx, k)
@@ -993,6 +995,13 @@ defmodule GlaPlus.Compiler do
 
       :try ->
         comp_try(node, env, ctx, k)
+
+      # <A, B> as the value of a branch: a sequence, taken apart by the let
+      # it is bound in
+      :values ->
+        comp_list(:cerl.values_es(node), env, ctx, fn vs ->
+          kf.({"<<" <> codes(vs) <> ">>", fvs(vs)})
+        end)
 
       # `catch Expr` (the old form): a try that turns a throw into its
       # value and an exit or an error into {'EXIT', Reason}
@@ -1628,11 +1637,28 @@ defmodule GlaPlus.Compiler do
     )
   end
 
-  defp comp_values(node, env, ctx, fun) do
-    if :cerl.type(node) == :values do
-      comp_list(:cerl.values_es(node), env, ctx, fun)
-    else
-      comp(node, env, ctx, big(fn v -> fun.([v]) end))
+  # The values of an expression that is bound to `n` variables. When it is
+  # not written as <A, B> itself (a case whose branches are), it evaluates
+  # to a sequence of the values: see the :values case of comp.
+  defp comp_values(node, n, env, ctx, fun) do
+    cond do
+      :cerl.type(node) == :values ->
+        comp_list(:cerl.values_es(node), env, ctx, fun)
+
+      n == 1 ->
+        comp(node, env, ctx, big(fn v -> fun.([v]) end))
+
+      true ->
+        comp(
+          node,
+          env,
+          ctx,
+          big(fn v ->
+            with_names([v], [], fn [{vc, vfv}] ->
+              fun.(for i <- 1..n//1, do: {"#{vc}[#{i}]", vfv})
+            end)
+          end)
+        )
     end
   end
 
@@ -1701,7 +1727,7 @@ defmodule GlaPlus.Compiler do
   defp comp_case(node, env, ctx, k) do
     clauses = :cerl.case_clauses(node)
 
-    comp_values(:cerl.case_arg(node), env, ctx, fn vs ->
+    comp_values(:cerl.case_arg(node), 1, env, ctx, fn vs ->
       with_names(vs, [], fn vs ->
         k = if length(clauses) > 1, do: reify(k), else: k
         clauses(clauses, vs, env, ctx, k)
@@ -1728,6 +1754,10 @@ defmodule GlaPlus.Compiler do
           {cs ++ cs2, bs ++ bs2, e2}
         end)
 
+      # the variables that pinned keys and sizes of these patterns are made
+      # of; taken now, before the guard and the body compile patterns of
+      # their own
+      Process.put({:gla_pinned, clause}, Process.delete(:gla_pattern_fv) || [])
       guard = :cerl.clause_guard(clause)
 
       guard_c =
@@ -1762,7 +1792,7 @@ defmodule GlaPlus.Compiler do
         tests = conds ++ if(guard_c, do: ["(#{lets}#{elem(guard_c, 0)})"], else: [])
         gfv = if guard_c, do: elem(guard_c, 1), else: no_fv()
 
-        pinned = Process.delete(:gla_pattern_fv) || []
+        pinned = Process.delete({:gla_pinned, clause}) || []
 
         own =
           bfv
@@ -1958,17 +1988,32 @@ defmodule GlaPlus.Compiler do
   defp comp_apply3(m, f, list, env, ctx, k) do
     here = Process.get(:gla_loc)
 
-    mods =
-      if :cerl.is_literal(m),
-        do: [:cerl.concrete(m)],
-        else: Enum.sort(Process.get(:gla_mods))
+    # a module or a name that is written out, here or where the enclosing
+    # function was called (its argument is then a literal in the code)
+    known = fn node ->
+      cond do
+        :cerl.is_literal(node) and is_atom(:cerl.concrete(node)) ->
+          :cerl.concrete(node)
+
+        :cerl.type(node) == :var and is_map_key(env, :cerl.var_name(node)) ->
+          case Regex.run(~r/^TAtom\("([^"\\\\]+)"\)$/, elem(env[:cerl.var_name(node)], 0)) do
+            [_, name] -> String.to_atom(name)
+            nil -> nil
+          end
+
+        true ->
+          nil
+      end
+    end
+
+    mods = if known.(m), do: [known.(m)], else: Enum.sort(Process.get(:gla_mods))
 
     candidates =
       for mod <- mods,
           set = exports(mod),
           set != nil,
           {fun, arity} <- Enum.sort(set),
-          not :cerl.is_literal(f) or :cerl.concrete(f) == fun,
+          known.(f) == nil or known.(f) == fun,
           fun not in [:module_info, :__info__, :behaviour_info],
           {mod, fun, arity} not in ctx.stack,
           do: {mod, fun, arity}
@@ -2421,6 +2466,7 @@ defmodule GlaPlus.Compiler do
                {:gen_statem, :reply, 2},
                {:erlang, :send, 2},
                {:erlang, :send, 3},
+               {Process, :send, 3},
                {:erlang, :!, 2},
                {GlaPlus.Model, :choose, 1}
              ]
@@ -2877,8 +2923,13 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} in [{:erlang, :send, 2}, {:erlang, :!, 2}] ->
         effect("OSend", vs, ctx, k, List.last(vs))
 
+      # Code.ensure_loaded/1: the modules of a scenario are there
+      {mod, fun, arity} == {Code, :ensure_loaded, 1} ->
+        assume("Code.ensure_loaded/1 finds every module it is asked for")
+        kf.({"TTup(<<TAtom(\"module\"), #{elem(hd(vs), 0)}>>)", fvs(vs)})
+
       # send/3: the options (noconnect, nosuspend) concern other nodes
-      {mod, fun, arity} == {:erlang, :send, 3} ->
+      {mod, fun, arity} in [{:erlang, :send, 3}, {Process, :send, 3}] ->
         effect("OSend", Enum.take(vs, 2), ctx, k, {"TAtom(\"ok\")", no_fv()})
 
       # no heap to collect

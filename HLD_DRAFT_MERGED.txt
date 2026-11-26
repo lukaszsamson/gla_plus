@@ -881,7 +881,8 @@ runs on the BEAM, and a note of what a pass still does not cover.
 Three, per project and as a mean over projects, not one percentage:
 entry points translated; whole modules (every entry point); and process
 protocols exercised end to end through a client operation with a
-property, with the stubs each one needed. Today the third is 3: Tracker
+property, with the stubs each one needed. Today the third is 4 (with
+NimblePool, docs/STEP23.md, no stubs): Tracker
 replication (phoenix_pubsub), ownership checkout through the proxy
 (db_connection, fixture pool) and checkout from the real ConnectionPool
 (connection process and its supervisor stubbed, periodic timers off).
@@ -1164,7 +1165,10 @@ Agreed, in the order of 9.3 from here on
      modules counted here were a census error: their closures go to
      functions a scenario stubs.) Census: 73% of entry points, 50% of
      whole modules.
-  2. NimblePool as a third protocol (both).
+  2. DONE (docs/STEP23.md, test/step33_nimble_pool_test.exs): NimblePool
+     1.1.0 unmodified and without stubs; a client killed at any moment
+     never costs the others the worker; a mutant that ignores the death
+     deadlocks.
   3. OTP gaps one observable operation at a time: Process.info fields
      from kernel state, sys/proc_lib through one real loop, ETS
      operations of one protocol (GPT); unique_integer and persistent_term

@@ -799,11 +799,21 @@ Run(p) ==
        Apply(p, o, mbox, frame[p].ctx,
              [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
+(* A call written out by hand: {'$gen_call', {Pid, Ref}, Request} sent as  *)
+(* a plain message (how a library avoids a second monitor). The server     *)
+(* handles it as a call; the reply goes to Pid as {Ref, Reply}.            *)
+AsCall(m) ==
+  IF /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
+     /\ IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)) /\ IsRef(Elem(Elem(m.msg, 2), 2))
+  THEN [k |-> "call", from |-> PidOf(Elem(Elem(m.msg, 2), 1)),
+        ref |-> RefOf(Elem(Elem(m.msg, 2), 2)), req |-> Elem(m.msg, 3)]
+  ELSE m
+
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
-  /\ LET m   == Head(mbox[p])
+  /\ LET m   == AsCall(Head(mbox[p]))
          mb  == [mbox EXCEPT ![p] = Tail(@)]
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
                   [] m.k = "cast" -> [k |-> "cast"]

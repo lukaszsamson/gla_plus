@@ -77,16 +77,18 @@ every option.
 Supported in translated code: pattern matching, guards, maps, closures
 (with effects too, when the code itself calls them), recursion with
 effects in any position, `try`/`rescue`/`catch`/`after` around code with
-effects, strings as values (no bytes), `Enum`, `:lists`, `:queue` and
-friends translated from their own source, ETS with match specifications,
-and with `shared_ets: true` tables used and handed over between
-processes. In the runtime: GenServer with `handle_continue`, idle
+effects, binaries as bytes (building and matching whole-byte segments and
+code points, common `String` functions), calls whose target is a value
+(`apply`, a module or function name in a variable), `Enum`, `:lists`,
+`:queue` and friends translated from their own source, ETS with match
+specifications, and with `shared_ets: true` tables used and handed over
+between processes. In the runtime: GenServer with `handle_continue`, idle
 timeouts, `terminate/2` and call timeouts (within a budget), gen_statem
 (no state enter calls), `receive`, links, exit signals, monitors, timers,
-the process dictionary.
+a clock (`clock: true`), the process dictionary.
 
 Not yet: a closure with effects handed to a library function (other than
-a loop written at the call), binary matching, floats, processes started
+a loop written at the call), bit-level binary segments, floats, processes started
 during a run, supervisors, Registry, persistent_term. One delivery model
 (enqueue at send time, one node, on-heap queues). Without the scenario option
 `clock` time is not modelled: a timer may fire at any moment, a bounded
@@ -95,4 +97,4 @@ number of times.
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP20.md`.
+the latest state `docs/STEP16.md` to `docs/STEP21.md`.

@@ -837,10 +837,11 @@ functions.
       after_connect) in place of the stand-in. Ownership.Manager.
 
   M6  Breadth, chosen by the property being checked next:
-      - strings in two forms: the opaque one stays the default; a byte
-        sequence where code takes sizes or matches. Until then the order
-        of two strings the compiler did not see stops a run as
-        unsupported (ETS set keys and map keys built at run time);
+      - DONE (docs/STEP21.md): binaries are sequences of bytes (one
+        form, not two): order, sizes, construction and matching of
+        whole-byte segments and code points, common String functions.
+        Open: segments that are not whole bytes, little-endian and
+        signed integers, floats, regular expressions;
       - DONE (docs/STEP20.md): apply/2,3, function names in variables
         and function_exported?/3 over the scenario's modules; catch
         Expr; iolist_to_binary for lists of strings;
@@ -892,11 +893,11 @@ local list, environment stubbed, each group credited in full):
   step 14                                         54%            26%
   step 15 (loops with effects)                    58%            32%
   step 16 (frames, try with effects)              60%            34%
-  now, step 20 (dynamic calls, pdict, catch)      66%            40%
-  + bytes, binary matching, String                75%            51%
+  step 20 (dynamic calls, pdict, catch)           66%            40%
+  now, step 21 (binaries as bytes, String)        72%            47%
   + Process.info, proc_lib/sys, Kernel helpers    83%            64%
 
-(The first four rows are measured, the rest projected with each group
+(The first five rows are measured, the last projected with each group
 credited in full; the list is 489 entry points in 129 modules now.)
 
 A reviewer's independent recalculation before M4 on 560 entry points gave

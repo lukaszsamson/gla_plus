@@ -124,6 +124,160 @@ IoText(x) == IF Is(x, "b") THEN x.b
              ELSE IF x.l = <<>> THEN <<>>
              ELSE IoText(x.l[1]) \o IoText(TList(Tail(x.l)))
 IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x))) ELSE Err(TAtom("badarg"))
+\* Bytes of a binary, for patterns: `off` bytes have been taken already.
+IsBin(x) == Is(x, "b")
+RECURSIVE BytesInt(_)      \* unsigned, the first byte the highest
+BytesInt(s) == IF s = <<>> THEN 0 ELSE BytesInt(SubSeq(s, 1, Len(s) - 1)) * 256 + s[Len(s)]
+BinHas(x, off, n) == n >= 0 /\ off + n <= Len(x.b)
+BinInt(x, off, n) == TInt(BytesInt(SubSeq(x.b, off + 1, off + n)))
+BinSub(x, off, n) == TBin(SubSeq(x.b, off + 1, off + n))
+BinRest(x, off)   == TBin(SubSeq(x.b, off + 1, Len(x.b)))
+BinIs(x, off, bs) == off + Len(bs) <= Len(x.b) /\ SubSeq(x.b, off + 1, off + Len(bs)) = bs
+\* one UTF-8 code point
+Utf8Len(x, off) == LET c == x.b[off + 1]
+                   IN  IF c < 128 THEN 1 ELSE IF c < 224 THEN 2 ELSE IF c < 240 THEN 3 ELSE 4
+Utf8Ok(x, off) ==
+  /\ off < Len(x.b)
+  /\ LET c == x.b[off + 1]
+         n == Utf8Len(x, off)
+     IN  /\ c < 128 \/ (c >= 194 /\ c <= 244)
+         /\ off + n <= Len(x.b)
+         /\ \A i \in 2..n : x.b[off + i] >= 128 /\ x.b[off + i] <= 191
+Utf8Val(x, off) ==
+  LET c == x.b[off + 1]
+      n == Utf8Len(x, off)
+      t(i) == x.b[off + i] - 128
+  IN  TInt(IF n = 1 THEN c
+           ELSE IF n = 2 THEN (c - 192) * 64 + t(2)
+           ELSE IF n = 3 THEN (c - 224) * 4096 + t(2) * 64 + t(3)
+           ELSE (c - 240) * 262144 + t(2) * 4096 + t(3) * 64 + t(4))
+\* Building: an integer as n bytes (what does not fit is cut off), a code
+\* point as UTF-8, the first n bytes of a binary.
+RECURSIVE IntBytesN(_, _)
+IntBytesN(v, n) == IF n = 0 THEN <<>> ELSE IntBytesN(v \div 256, n - 1) \o <<(v % 256)>>
+BinOfInt(x, n) == IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 /\ x.i >= 0
+                  THEN Ok(TBin(IntBytesN(x.i, n.i)))
+                  ELSE IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 THEN Err(Unsupported(-5))
+                  ELSE Err(TAtom("badarg"))
+BinOfUtf8(x) ==
+  IF ~Is(x, "i") \/ x.i < 0 \/ x.i > 1114111 THEN Err(TAtom("badarg"))
+  ELSE LET c == x.i
+       IN  Ok(TBin(IF c < 128 THEN <<c>>
+                   ELSE IF c < 2048 THEN <<192 + (c \div 64), 128 + (c % 64)>>
+                   ELSE IF c < 65536
+                   THEN <<224 + (c \div 4096), 128 + ((c \div 64) % 64), 128 + (c % 64)>>
+                   ELSE <<240 + (c \div 262144), 128 + ((c \div 4096) % 64),
+                          128 + ((c \div 64) % 64), 128 + (c % 64)>>))
+BinTake(x, n) == IF Is(x, "b") /\ Is(n, "i") /\ n.i >= 0 /\ n.i <= Len(x.b)
+                 THEN Ok(TBin(SubSeq(x.b, 1, n.i))) ELSE Err(TAtom("badarg"))
+\* BIFs on binaries
+BifByteSize(x) == IF Is(x, "b") THEN Ok(TInt(Len(x.b))) ELSE Err(TAtom("badarg"))
+BifBitSize(x)  == IF Is(x, "b") THEN Ok(TInt(8 * Len(x.b))) ELSE Err(TAtom("badarg"))
+BifBinaryPart(x, pos, len) ==
+  IF Is(x, "b") /\ Is(pos, "i") /\ Is(len, "i") /\ pos.i >= 0 /\ len.i >= 0
+     /\ pos.i + len.i <= Len(x.b)
+  THEN Ok(TBin(SubSeq(x.b, pos.i + 1, pos.i + len.i))) ELSE Err(TAtom("badarg"))
+BifSplitBinary(x, pos) ==
+  IF Is(x, "b") /\ Is(pos, "i") /\ pos.i >= 0 /\ pos.i <= Len(x.b)
+  THEN Ok(TTup(<<TBin(SubSeq(x.b, 1, pos.i)), TBin(SubSeq(x.b, pos.i + 1, Len(x.b)))>>))
+  ELSE Err(TAtom("badarg"))
+BifBinaryToList(x) == IF Is(x, "b") THEN Ok(TList([i \in 1..Len(x.b) |-> TInt(x.b[i])]))
+                      ELSE Err(TAtom("badarg"))
+IoSize(x) == IF IoDeepOk(x) THEN Ok(TInt(Len(IoText(x)))) ELSE Err(TAtom("badarg"))
+BinIdentity(x) == IF Is(x, "b") THEN Ok(x) ELSE Err(TAtom("badarg"))
+\* digits to an integer, with an optional sign
+IsDigits(s) == s # <<>> /\ \A i \in 1..Len(s) : s[i] >= 48 /\ s[i] <= 57
+RECURSIVE DigitsInt(_)
+DigitsInt(s) == IF s = <<>> THEN 0 ELSE DigitsInt(SubSeq(s, 1, Len(s) - 1)) * 10 + (s[Len(s)] - 48)
+BifBinaryToInteger(x) ==
+  IF ~Is(x, "b") \/ x.b = <<>> THEN Err(TAtom("badarg"))
+  ELSE LET neg  == x.b[1] = 45
+           body == IF x.b[1] = 45 \/ x.b[1] = 43 THEN Tail(x.b) ELSE x.b
+       IN  IF IsDigits(body) THEN InRange(IF neg THEN 0 - DigitsInt(body) ELSE DigitsInt(body))
+           ELSE Err(TAtom("badarg"))
+
+\* String functions, on the bytes. Case mapping is for ASCII; patterns are
+\* binaries (or, where Elixir takes them, lists of binaries).
+StrUnsup == Err(Unsupported(-6))
+FindSub(s, p) ==        \* where p first occurs in s, or 0
+  LET S == {i \in 1..(Len(s) - Len(p) + 1) : SubSeq(s, i, i + Len(p) - 1) = p}
+  IN  IF S = {} THEN 0 ELSE CHOOSE i \in S : \A j \in S : i <= j
+RECURSIVE SplitAll(_, _), ReplaceAll(_, _, _), TrimL(_), TrimR(_), StripL(_, _), StripR(_, _)
+SplitAll(s, p) == LET i == FindSub(s, p)
+                  IN  IF i = 0 THEN <<s>>
+                      ELSE <<SubSeq(s, 1, i - 1)>> \o SplitAll(SubSeq(s, i + Len(p), Len(s)), p)
+ReplaceAll(s, p, r) == LET i == FindSub(s, p)
+                       IN  IF i = 0 THEN s
+                           ELSE SubSeq(s, 1, i - 1) \o r
+                                \o ReplaceAll(SubSeq(s, i + Len(p), Len(s)), p, r)
+IsWs(c) == c \in {32, 9, 10, 11, 12, 13}
+TrimL(s) == IF s # <<>> /\ IsWs(Head(s)) THEN TrimL(Tail(s)) ELSE s
+TrimR(s) == IF s # <<>> /\ IsWs(s[Len(s)]) THEN TrimR(SubSeq(s, 1, Len(s) - 1)) ELSE s
+IsPrefix(p, s) == Len(p) <= Len(s) /\ SubSeq(s, 1, Len(p)) = p
+IsSuffix(p, s) == Len(p) <= Len(s) /\ SubSeq(s, Len(s) - Len(p) + 1, Len(s)) = p
+StripL(s, p) == IF IsPrefix(p, s) THEN StripL(SubSeq(s, Len(p) + 1, Len(s)), p) ELSE s
+StripR(s, p) == IF IsSuffix(p, s) THEN StripR(SubSeq(s, 1, Len(s) - Len(p)), p) ELSE s
+BinList(seqs) == TList([i \in 1..Len(seqs) |-> TBin(seqs[i])])
+Pat(p) == Is(p, "b") /\ p.b # <<>>
+\* a pattern or a list of patterns, as a set of byte sequences
+PatsOk(p) == Is(p, "b") \/ (IsList(p) /\ \A i \in 1..Len(p.l) : Is(p.l[i], "b"))
+Pats(p) == IF Is(p, "b") THEN {p.b} ELSE {p.l[i].b : i \in 1..Len(p.l)}
+Ascii(s) == \A i \in 1..Len(s) : s[i] < 128
+StrLength(x) == IF Is(x, "b") THEN Ok(TInt(Cardinality({i \in 1..Len(x.b) : x.b[i] < 128 \/ x.b[i] > 191})))
+                ELSE Err(TAtom("function_clause"))
+StrDowncase(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                  ELSE IF ~Ascii(x.b) THEN StrUnsup
+                  ELSE Ok(TBin([i \in 1..Len(x.b) |->
+                                 IF x.b[i] >= 65 /\ x.b[i] <= 90 THEN x.b[i] + 32 ELSE x.b[i]]))
+StrUpcase(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                ELSE IF ~Ascii(x.b) THEN StrUnsup
+                ELSE Ok(TBin([i \in 1..Len(x.b) |->
+                               IF x.b[i] >= 97 /\ x.b[i] <= 122 THEN x.b[i] - 32 ELSE x.b[i]]))
+StrSplit(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(BinList(SplitAll(x.b, p.b))) ELSE StrUnsup
+BinSplit(x, p) == IF Is(x, "b") /\ Pat(p)
+                  THEN LET i == FindSub(x.b, p.b)
+                       IN  Ok(IF i = 0 THEN BinList(<<x.b>>)
+                              ELSE BinList(<<SubSeq(x.b, 1, i - 1),
+                                             SubSeq(x.b, i + Len(p.b), Len(x.b))>>))
+                  ELSE StrUnsup
+BinSplit3(x, p, opts) == IF opts = Nil THEN BinSplit(x, p)
+                         ELSE IF opts = TList(<<TAtom("global")>>) THEN StrSplit(x, p)
+                         ELSE StrUnsup
+StrReplace(x, p, r) == IF Is(x, "b") /\ Pat(p) /\ Is(r, "b") THEN Ok(TBin(ReplaceAll(x.b, p.b, r.b)))
+                       ELSE StrUnsup
+StrTrim(x)      == IF Is(x, "b") THEN Ok(TBin(TrimR(TrimL(x.b)))) ELSE Err(TAtom("function_clause"))
+StrTrimL(x)     == IF Is(x, "b") THEN Ok(TBin(TrimL(x.b))) ELSE Err(TAtom("function_clause"))
+StrTrimR(x)     == IF Is(x, "b") THEN Ok(TBin(TrimR(x.b))) ELSE Err(TAtom("function_clause"))
+StrTrim2(x, p)  == IF Is(x, "b") /\ Pat(p) THEN Ok(TBin(StripR(StripL(x.b, p.b), p.b))) ELSE StrUnsup
+StrTrimL2(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(TBin(StripL(x.b, p.b))) ELSE StrUnsup
+StrTrimR2(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(TBin(StripR(x.b, p.b))) ELSE StrUnsup
+StrStartsWith(x, p) == IF Is(x, "b") /\ PatsOk(p) THEN Ok(Bool(\E q \in Pats(p) : IsPrefix(q, x.b)))
+                       ELSE StrUnsup
+StrEndsWith(x, p)   == IF Is(x, "b") /\ PatsOk(p) THEN Ok(Bool(\E q \in Pats(p) : IsSuffix(q, x.b)))
+                       ELSE StrUnsup
+StrContains(x, p)   == IF Is(x, "b") /\ PatsOk(p)
+                       THEN Ok(Bool(\E q \in Pats(p) : q = <<>> \/ FindSub(x.b, q) > 0))
+                       ELSE StrUnsup
+RECURSIVE Utf8Points(_, _)
+Utf8Points(x, off) == IF off = Len(x.b) THEN <<>>
+                      ELSE <<Utf8Val(x, off)>> \o Utf8Points(x, off + Utf8Len(x, off))
+RECURSIVE Utf8All(_, _)
+Utf8All(x, off) == off = Len(x.b) \/ (Utf8Ok(x, off) /\ Utf8All(x, off + Utf8Len(x, off)))
+StrToCharlist(x) == IF Is(x, "b") /\ Utf8All(x, 0) THEN Ok(TList(Utf8Points(x, 0))) ELSE StrUnsup
+\* Integer.parse/1: a sign, digits, and what follows them
+RECURSIVE DigitRun(_)
+DigitRun(s) == IF s # <<>> /\ Head(s) >= 48 /\ Head(s) <= 57 THEN 1 + DigitRun(Tail(s)) ELSE 0
+IntegerParse(x) ==
+  IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+  ELSE LET signed == x.b # <<>> /\ (x.b[1] = 45 \/ x.b[1] = 43)
+           body   == IF signed THEN Tail(x.b) ELSE x.b
+           n      == DigitRun(body)
+           v      == DigitsInt(SubSeq(body, 1, n))
+           val    == IF signed /\ x.b[1] = 45 THEN 0 - v ELSE v
+       IN  IF n = 0 THEN Ok(TAtom("error"))
+           ELSE IF val < MinInt \/ val > MaxInt THEN Err(IntOverflow)
+           ELSE Ok(TTup(<<TInt(val), TBin(SubSeq(body, n + 1, Len(body)))>>))
+
 \* orelse / andalso called as functions: the second argument is a value
 BifOrElse(a, b)  == IF a = True THEN Ok(True) ELSE IF a = False THEN Ok(b)
                     ELSE Err(TTup(<<TAtom("badarg"), a>>))

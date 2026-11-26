@@ -123,8 +123,14 @@ defmodule GlaPlus.Check do
             text = "to_string of a term that is not a string, an atom or an integer"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
-          ["unsupported", -4] ->
-            text = "iolist_to_binary of a list with bytes in it (only strings and lists of strings)"
+          ["unsupported", -5] ->
+            text = "a negative integer as bytes in a binary"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
+          ["unsupported", -6] ->
+            text =
+              "a String function with an argument the model does not handle: case mapping of text that is not ASCII, an empty pattern, a pattern that is not a binary, options"
+
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
           ["unsupported", 0] ->

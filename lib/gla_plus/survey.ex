@@ -261,7 +261,7 @@ defmodule GlaPlus.Survey do
       # building a string is compiled; anything that needs the bytes, and
       # every binary pattern (the census tells those apart), is not
       :binary ->
-        if Compiler.string_binary?(node),
+        if Compiler.bytes_binary?(node),
           do: :ok,
           else: {:issue, {:language, "binaries and strings"}}
 
@@ -504,7 +504,7 @@ defmodule GlaPlus.Survey do
 
   # Printable strings are opaque values the compiler already handles.
   defp literal(b) when is_bitstring(b) do
-    if is_binary(b) and String.printable?(b),
+    if is_binary(b),
       do: :ok,
       else: {:issue, {:language, "binaries and strings"}}
   end

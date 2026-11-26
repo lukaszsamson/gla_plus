@@ -564,14 +564,6 @@ defmodule GlaPlus.Census do
         {effect, recv, uses} = effect(node, effect, recv, uses)
 
         case Survey.classify(node, mod, {app, app}) do
-          # a binary in a pattern is matching, whatever its segments
-          :ok when is_struct(patterns, MapSet) and elem(node, 0) == :c_binary ->
-            if MapSet.member?(patterns, node),
-              do:
-                {[{:language, "binaries and strings", "binary pattern"} | sites], calls, effect,
-                 recv, uses},
-              else: {sites, calls, effect, recv, uses}
-
           :ok ->
             {through_variable(node) ++ sites, calls, effect, recv, uses}
 

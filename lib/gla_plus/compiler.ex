@@ -72,7 +72,16 @@ defmodule GlaPlus.Compiler do
     {:is_record, 3} => "BifIsRecord",
     {:orelse, 2} => "BifOrElse",
     {:andalso, 2} => "BifAndAlso",
-    {:iolist_to_binary, 1} => "IoToBin"
+    {:iolist_to_binary, 1} => "IoToBin",
+    {:list_to_binary, 1} => "IoToBin",
+    {:list_to_bitstring, 1} => "IoToBin",
+    {:iolist_size, 1} => "IoSize",
+    {:byte_size, 1} => "BifByteSize",
+    {:bit_size, 1} => "BifBitSize",
+    {:binary_part, 3} => "BifBinaryPart",
+    {:split_binary, 2} => "BifSplitBinary",
+    {:binary_to_list, 1} => "BifBinaryToList",
+    {:binary_to_integer, 1} => "BifBinaryToInteger"
   }
 
   # Library calls implemented by an operator in GlaLib.inc:
@@ -131,6 +140,28 @@ defmodule GlaPlus.Compiler do
     {:sets, :subtract, 2} => {"SetsSubtract", false, 2},
     {:sets, :intersection, 2} => {"SetsIntersection", false, 2},
     {:sets, :is_subset, 2} => {"SetsIsSubset", false, 2},
+    {String, :length, 1} => {"StrLength", false, 1},
+    {String, :downcase, 1} => {"StrDowncase", false, 1},
+    {String, :upcase, 1} => {"StrUpcase", false, 1},
+    {String, :split, 2} => {"StrSplit", false, 2},
+    {:binary, :split, 2} => {"BinSplit", false, 2},
+    {:binary, :split, 3} => {"BinSplit3", false, 3},
+    {String, :replace, 3} => {"StrReplace", false, 3},
+    {String, :trim, 1} => {"StrTrim", false, 1},
+    {String, :trim_leading, 1} => {"StrTrimL", false, 1},
+    {String, :trim_trailing, 1} => {"StrTrimR", false, 1},
+    {String, :trim, 2} => {"StrTrim2", false, 2},
+    {String, :trim_leading, 2} => {"StrTrimL2", false, 2},
+    {String, :trim_trailing, 2} => {"StrTrimR2", false, 2},
+    {String, :starts_with?, 2} => {"StrStartsWith", false, 2},
+    {String, :ends_with?, 2} => {"StrEndsWith", false, 2},
+    {String, :contains?, 2} => {"StrContains", false, 2},
+    {String, :to_charlist, 1} => {"StrToCharlist", false, 1},
+    {String, :to_integer, 1} => {"BifBinaryToInteger", false, 1},
+    {String, :to_atom, 1} => {"BinToAtom", false, 1},
+    {String, :to_existing_atom, 1} => {"BinToAtom", false, 1},
+    {Integer, :parse, 1} => {"IntegerParse", false, 1},
+    {Integer, :to_string, 1} => {"IntToBin", false, 1},
     {:elixir_erl_pass, :no_parens_remote, 2} => {"NoParensRemote", false, 2}
   }
 
@@ -268,6 +299,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {String.Chars, :to_string, 1} or
       (mod == :erlang and fun == :node and arity in [0, 1]) or
       (mod == :erlang and is_map_key(@text_bifs, {fun, arity})) or
+      {mod, fun, arity} in [{:binary, :copy, 1}, {:binary, :part, 3}] or
       {mod, fun, arity} in [
         {GenServer, :whereis, 1},
         {Process, :whereis, 1},
@@ -1112,52 +1144,64 @@ defmodule GlaPlus.Compiler do
     )
   end
 
-  @doc "Whether a `<<...>>` expression only builds a string (see comp_binary)."
-  def string_binary?(node) do
-    Enum.all?(:cerl.binary_segments(node), fn seg ->
-      val = :cerl.bitstr_val(seg)
-      size = :cerl.bitstr_size(seg)
-      type = :cerl.concrete(:cerl.bitstr_type(seg))
-
-      (type == :binary and :cerl.is_literal(size) and :cerl.concrete(size) == :all) or
-        (type == :integer and :cerl.is_literal(val) and is_integer(:cerl.concrete(val)) and
-           :cerl.is_literal(size) and is_integer(:cerl.concrete(size)) and
-           rem(:cerl.concrete(size), 8) == 0)
-    end)
+  @doc """
+  Whether every segment of a `<<...>>` expression or pattern is one the
+  compiler handles: whole bytes (integers of 8, 16, ... bits, unsigned,
+  the first byte the highest), binaries, UTF-8 code points.
+  """
+  def bytes_binary?(node) do
+    Enum.all?(:cerl.binary_segments(node), &(segment(&1) != :other))
   end
 
-  # <<...>> that builds a string: literal bytes and whole binaries
-  # ("a" <> b, "text #{x}"). The result is a string value that is equal to
-  # any other string with the same text. Anything that needs the bytes
-  # (integers of other sizes, utf8, floats, sizes) is not supported.
+  # What a segment is:
+  #   {:int, value, size}    an integer of `size` bytes
+  #   {:bin, value, size}    a binary of `size` bytes, or :all
+  #   {:utf8, value}         a code point
+  # `size` is a number of bytes or a Core Erlang expression for it.
+  defp segment(seg) do
+    val = :cerl.bitstr_val(seg)
+    size = :cerl.bitstr_size(seg)
+    type = :cerl.concrete(:cerl.bitstr_type(seg))
+    unit = :cerl.concrete(:cerl.bitstr_unit(seg))
+    flags = :cerl.concrete(:cerl.bitstr_flags(seg))
+    plain? = :little not in flags and :native not in flags and :signed not in flags
+    lit = if :cerl.is_literal(size), do: :cerl.concrete(size)
+
+    bytes =
+      cond do
+        is_integer(lit) and rem(lit * unit, 8) == 0 -> div(lit * unit, 8)
+        lit == nil and unit == 8 -> size
+        true -> nil
+      end
+
+    cond do
+      type == :integer and plain? and bytes != nil -> {:int, val, bytes}
+      # (the rest as a bitstring is the rest as a binary: there are only whole bytes)
+      type in [:binary, :bitstring] and lit == :all -> {:bin, val, :all}
+      type == :binary and bytes != nil -> {:bin, val, bytes}
+      type == :utf8 -> {:utf8, val}
+      true -> :other
+    end
+  end
+
+  # <<...>> that builds a binary: whole bytes, binaries, code points.
+  # Literal bytes are joined into literal binaries; every other segment
+  # becomes a binary by an operator, and the parts are concatenated.
   defp comp_binary(node, env, ctx, k) do
     parts =
       Enum.map(:cerl.binary_segments(node), fn seg ->
-        val = :cerl.bitstr_val(seg)
-        size = :cerl.bitstr_size(seg)
-        type = :cerl.concrete(:cerl.bitstr_type(seg))
-        unit = :cerl.concrete(:cerl.bitstr_unit(seg))
+        case segment(seg) do
+          {:int, val, n} when is_integer(n) ->
+            if :cerl.is_literal(val) and is_integer(:cerl.concrete(val)) and
+                 :cerl.concrete(val) >= 0,
+               do: {:bytes, :erlang.binary_to_list(<<:cerl.concrete(val)::size(n * 8)>>)},
+               else: {:int, val, n}
 
-        flags = :cerl.concrete(:cerl.bitstr_flags(seg))
-
-        cond do
-          # literal text; the compiler packs several bytes into one integer
-          type == :integer and :cerl.is_literal(val) and is_integer(:cerl.concrete(val)) and
-            :cerl.is_literal(size) and is_integer(:cerl.concrete(size)) and unit == 1 and
-            rem(:cerl.concrete(size), 8) == 0 and :cerl.concrete(val) >= 0 and
-              :little not in flags ->
-            n = :cerl.concrete(size)
-            {:bytes, :erlang.binary_to_list(<<:cerl.concrete(val)::size(n)>>)}
-
-          type == :binary and :cerl.is_literal(size) and :cerl.concrete(size) == :all ->
-            {:whole, val}
-
-          true ->
-            :other
+          other ->
+            other
         end
       end)
 
-    # runs of literal bytes become string literals
     chunks =
       parts
       |> Enum.chunk_by(&match?({:bytes, _}, &1))
@@ -1169,29 +1213,150 @@ defmodule GlaPlus.Compiler do
           others
       end)
 
-    cond do
-      :other in chunks ->
-        unsup("binary construction that needs the bytes (only strings are built)", ctx)
-
-      true ->
-        nodes = for {:whole, n} <- chunks, do: n
-
-        comp_list(nodes, env, ctx, fn vs ->
-          {items, []} =
-            Enum.map_reduce(chunks, vs, fn
-              {:text, t}, rest -> {{elem(lit(t), 1), no_fv()}, rest}
-              {:whole, _}, [v | rest] -> {v, rest}
-            end)
-
-          bif("BinCat", [{"<<" <> codes(items) <> ">>", fvs(items)}], ctx, k)
-        end)
+    if :other in chunks do
+      unsup(
+        "binary construction with a segment that is not whole bytes, a binary or a code point (floats, bits, little-endian or signed integers)",
+        ctx
+      )
+    else
+      comp_parts(chunks, env, ctx, [], k)
     end
   end
 
-  # letrec: local functions that may call themselves and each other (a
-  # list comprehension in Erlang, a loop the compiler made from
-  # lists:foldl and friends). Each becomes an operator without effects
-  # that takes the variables it uses from outside as extra parameters.
+  defp comp_parts([], _env, ctx, acc, k) do
+    items = Enum.reverse(acc)
+    bif("BinCat", [{"<<" <> codes(items) <> ">>", fvs(items)}], ctx, k)
+  end
+
+  defp comp_parts([part | rest], env, ctx, acc, k) do
+    next = fn v -> comp_parts(rest, env, ctx, [v | acc], k) end
+
+    size = fn n, fun ->
+      if is_integer(n), do: fun.({"TInt(#{n})", no_fv()}), else: comp(n, env, ctx, big(fun))
+    end
+
+    case part do
+      {:text, t} ->
+        next.({elem(lit(t), 1), no_fv()})
+
+      {:bin, val, :all} ->
+        comp(val, env, ctx, big(next))
+
+      {:bin, val, n} ->
+        comp(
+          val,
+          env,
+          ctx,
+          big(fn v -> size.(n, fn sz -> bif("BinTake", [v, sz], ctx, big(next)) end) end)
+        )
+
+      {:int, val, n} ->
+        comp(
+          val,
+          env,
+          ctx,
+          big(fn v -> size.(n, fn sz -> bif("BinOfInt", [v, sz], ctx, big(next)) end) end)
+        )
+
+      {:utf8, val} ->
+        comp(val, env, ctx, big(fn v -> bif("BinOfUtf8", [v], ctx, big(next)) end))
+    end
+  end
+
+  # A binary pattern: the segments in order, each at the place the ones
+  # before it end. Conditions come before what they guard.
+  defp match_binary(pat, v, env) do
+    {conds, binds, env, off, rest?, _local} =
+      Enum.reduce(:cerl.binary_segments(pat), {["IsBin(#{v})"], [], env, "0", false, %{}}, fn seg,
+                                                                                              {cs,
+                                                                                               bs,
+                                                                                               e,
+                                                                                               off,
+                                                                                               _rest?,
+                                                                                               local} ->
+        size_code = fn
+          n when is_integer(n) ->
+            "#{n}"
+
+          node ->
+            name = if :cerl.type(node) == :var, do: :cerl.var_name(node)
+
+            cond do
+              is_map_key(local, name) ->
+                "#{local[name]}.i"
+
+              name != nil and is_map_key(e, name) ->
+                {code, fv} = e[name]
+
+                Process.put(
+                  :gla_pattern_fv,
+                  MapSet.to_list(fv) ++ Process.get(:gla_pattern_fv, [])
+                )
+
+                "(IF Is(#{code}, \"i\") THEN #{code}.i ELSE -1)"
+
+              true ->
+                throw({:gla_unsupported, "binary pattern with a computed size"})
+            end
+        end
+
+        bind = fn val, expr ->
+          {cs2, bs2, e2} = match(val, expr, e)
+          name = if :cerl.type(val) == :var, do: :cerl.var_name(val)
+          {cs2, bs2, e2, if(name, do: Map.put(local, name, expr), else: local)}
+        end
+
+        case segment(seg) do
+          {:int, val, n} ->
+            nb = size_code.(n)
+
+            if :cerl.is_literal(val) and is_integer(n) do
+              bytes = :erlang.binary_to_list(<<:cerl.concrete(val)::size(n * 8)>>)
+
+              {cs ++ ["BinIs(#{v}, #{off}, <<#{Enum.join(bytes, ", ")}>>)"], bs, e,
+               "(#{off} + #{n})", false, local}
+            else
+              {cs2, bs2, e2, local} = bind.(val, "BinInt(#{v}, #{off}, #{nb})")
+
+              {cs ++ ["BinHas(#{v}, #{off}, #{nb})"] ++ cs2, bs ++ bs2, e2, "(#{off} + #{nb})",
+               false, local}
+            end
+
+          {:bin, val, :all} ->
+            {cs2, bs2, e2, local} = bind.(val, "BinRest(#{v}, #{off})")
+            {cs ++ cs2, bs ++ bs2, e2, off, true, local}
+
+          {:bin, val, n} ->
+            nb = size_code.(n)
+            {cs2, bs2, e2, local} = bind.(val, "BinSub(#{v}, #{off}, #{nb})")
+
+            {cs ++ ["BinHas(#{v}, #{off}, #{nb})"] ++ cs2, bs ++ bs2, e2, "(#{off} + #{nb})",
+             false, local}
+
+          {:utf8, val} ->
+            if :cerl.is_literal(val) do
+              bytes = :erlang.binary_to_list(<<:cerl.concrete(val)::utf8>>)
+
+              {cs ++ ["BinIs(#{v}, #{off}, <<#{Enum.join(bytes, ", ")}>>)"], bs, e,
+               "(#{off} + #{length(bytes)})", false, local}
+            else
+              {cs2, bs2, e2, local} = bind.(val, "Utf8Val(#{v}, #{off})")
+
+              {cs ++ ["Utf8Ok(#{v}, #{off})"] ++ cs2, bs ++ bs2, e2,
+               "(#{off} + Utf8Len(#{v}, #{off}))", false, local}
+            end
+
+          :other ->
+            throw(
+              {:gla_unsupported,
+               "binary pattern with a segment that is not whole bytes, a binary or a code point"}
+            )
+        end
+      end)
+
+    {conds ++ if(rest?, do: [], else: ["Len(#{v}.b) = #{off}"]), binds, env}
+  end
+
   defp comp_letrec(node, env, ctx, k) do
     defs = :cerl.letrec_defs(node)
 
@@ -1636,6 +1801,9 @@ defmodule GlaPlus.Compiler do
           {cs ++ ["HasKey(#{v}, #{kc})"] ++ cs2, bs ++ bs2, e2}
         end)
 
+      :binary ->
+        match_binary(pat, v, env)
+
       other ->
         throw({:gla_unsupported, "#{other} pattern"})
     end
@@ -1672,9 +1840,14 @@ defmodule GlaPlus.Compiler do
           # the list is a value: the closure is called with its elements
           :error ->
             comp_list([af, list], env, ctx, fn [f, l] ->
-              bif("ArgList", [l], ctx, big(fn {lc, lfv} ->
-                hbif("ApplyFun", [{"self", no_fv()}, f, {"#{lc}.l", lfv}], ctx, k)
-              end))
+              bif(
+                "ArgList",
+                [l],
+                ctx,
+                big(fn {lc, lfv} ->
+                  hbif("ApplyFun", [{"self", no_fv()}, f, {"#{lc}.l", lfv}], ctx, k)
+                end)
+              )
             end)
         end
 
@@ -1750,7 +1923,8 @@ defmodule GlaPlus.Compiler do
             fv0 = [other_fv, bad_fv, mfv, ffv, lfv] |> Enum.reduce(&MapSet.union/2)
 
             {code, fv} =
-              Enum.reduce(Enum.reverse(candidates), {other, fv0}, fn {mod, fun, arity}, {else_code, fv} ->
+              Enum.reduce(Enum.reverse(candidates), {other, fv0}, fn {mod, fun, arity},
+                                                                     {else_code, fv} ->
                 Process.put(:gla_loc, here)
                 args = for i <- 1..arity//1, do: {"#{lc}.l[#{i}]", lfv}
                 {code, cfv} = inline(mod, fun, arity, args, ctx, k)
@@ -2364,6 +2538,12 @@ defmodule GlaPlus.Compiler do
 
       {mod, fun, arity} == {String.Chars, :to_string, 1} ->
         bif("StrOf", vs, ctx, k)
+
+      {mod, fun, arity} == {:binary, :copy, 1} ->
+        bif("BinIdentity", vs, ctx, k)
+
+      {mod, fun, arity} == {:binary, :part, 3} ->
+        bif("BifBinaryPart", vs, ctx, k)
 
       mod == :erlang and is_map_key(@text_bifs, {fun, arity}) ->
         bif(@text_bifs[{fun, arity}], Enum.take(vs, 1), ctx, k)

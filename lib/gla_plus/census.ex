@@ -7,8 +7,10 @@ defmodule GlaPlus.Census do
 
   Unlike `GlaPlus.Survey` it knows more behaviours than GenServer and
   gen_statem, finds processes written with a bare `receive`, and detects
-  the two structural limits of the compiler: an effect inside a recursive
-  function, and an effect inside a closure that is not the body of a loop.
+  the structural limit of the compiler: an effect inside a closure that is
+  handed to a library function other than a loop the compiler knows.
+  (Recursion with effects, `try` around effects and closures called by
+  the application's own code are translated since step 16.)
   """
 
   alias GlaPlus.{Compiler, Loader, Survey}
@@ -412,10 +414,58 @@ defmodule GlaPlus.Census do
 
     in_loop = loop_funs ++ bound ++ letrec
 
+    # Closures handed to code outside the application (a library function,
+    # spawn): there they are called from code without effects. One that is
+    # called by the application's own code runs as process code.
+    {out_funs, out_vars} =
+      :cerl_trees.fold(
+        fn node, {funs, vars} = acc ->
+          with :call <- :cerl.type(node),
+               m = :cerl.call_module(node),
+               f = :cerl.call_name(node),
+               args = :cerl.call_args(node),
+               false <-
+                 :cerl.is_literal(m) and :cerl.is_literal(f) and
+                   Compiler.loop_call?({:cerl.concrete(m), :cerl.concrete(f), length(args)}),
+               false <- match?({:call, _}, Survey.classify(node, mod, {app, app})) do
+            Enum.reduce(args, acc, fn a, {funs, vars} ->
+              case :cerl.type(a) do
+                :fun -> {[a | funs], vars}
+                :var -> {funs, [:cerl.var_name(a) | vars]}
+                _ -> {funs, vars}
+              end
+            end)
+          else
+            _ -> {funs, vars}
+          end
+        end,
+        {[], []},
+        body
+      )
+
+    out_bound =
+      :cerl_trees.fold(
+        fn node, acc ->
+          with :let <- :cerl.type(node),
+               [v] <- :cerl.let_vars(node),
+               arg = :cerl.let_arg(node),
+               :fun <- :cerl.type(arg),
+               true <- :cerl.var_name(v) in out_vars do
+            [arg | acc]
+          else
+            _ -> acc
+          end
+        end,
+        [],
+        body
+      )
+
+    handed = out_funs ++ out_bound
+
     closures =
       :cerl_trees.fold(
         fn node, acc ->
-          if :cerl.type(node) == :fun and node not in in_loop do
+          if :cerl.type(node) == :fun and node not in in_loop and node in handed do
             {_, c, e, r, _} = facts(:cerl.fun_body(node), mod, app, where)
             [%{calls: c, effect: e, receive: r} | acc]
           else
@@ -681,24 +731,6 @@ defmodule GlaPlus.Census do
              Enum.any?(info(mfa).calls, fn c -> not MapSet.member?(set, c) and effect_deep(c) end))
       end)
 
-    recursive = Enum.filter(set, fn mfa -> cyclic?(mfa, follow) end)
-
-    # A loop that only ever calls itself last is translated; one with a
-    # call back into the loop from any other place is not.
-    reaches = fn a, b -> a == b or cyc(follow.(a), b, MapSet.new(), follow) end
-
-    last_only = fn mfa ->
-      loop = Enum.filter(recursive, &(reaches.(mfa, &1) and reaches.(&1, mfa)))
-      Enum.all?(loop, fn g -> Enum.all?(info(g).nontail, &(&1 not in loop)) end)
-    end
-
-    structural =
-      for mfa <- recursive, MapSet.member?(effectful, mfa), not last_only.(mfa), uniq: true do
-        if info(mfa).receive or Enum.any?(follow.(mfa), &info(&1).receive),
-          do: {:language, "effects in a recursive function", "receive loop"},
-          else: {:language, "effects in a recursive function", "other loop"}
-      end
-
     closures =
       for mfa <- set,
           c <- info(mfa).closures,
@@ -708,24 +740,11 @@ defmodule GlaPlus.Census do
                 (depth == :local and not MapSet.member?(set, x) and effect_deep(x))
             end),
           uniq: true do
-        {:language, "effects in a closure outside a loop call",
+        {:language, "effects in a closure handed to a library function",
          if(c.receive, do: "receive", else: "send / call / runtime")}
       end
 
-    reaches_effect = fn c ->
-      c.effect or
-        Enum.any?(c.calls, fn x ->
-          MapSet.member?(effectful, x) or
-            (depth == :local and not MapSet.member?(set, x) and effect_deep(x))
-        end)
-    end
-
-    tries =
-      for mfa <- set, t <- info(mfa).tries, reaches_effect.(t), uniq: true do
-        {:language, "try around code with effects", "send / call / receive / runtime"}
-      end
-
-    Enum.flat_map(set, &info(&1).sites) ++ structural ++ closures ++ tries
+    Enum.flat_map(set, &info(&1).sites) ++ closures
   end
 
   defp effect_deep(mfa) do
@@ -753,17 +772,6 @@ defmodule GlaPlus.Census do
     end)
     |> Stream.chunk_every(2, 1)
     |> Enum.find_value(fn [a, b] -> if MapSet.size(a) == MapSet.size(b), do: a end)
-  end
-
-  defp cyclic?(mfa, follow), do: cyc(follow.(mfa), mfa, MapSet.new(), follow)
-
-  defp cyc([], _target, _seen, _follow), do: false
-  defp cyc([target | _], target, _seen, _follow), do: true
-
-  defp cyc([m | rest], target, seen, follow) do
-    if MapSet.member?(seen, m),
-      do: cyc(rest, target, seen, follow),
-      else: cyc(follow.(m) ++ rest, target, MapSet.put(seen, m), follow)
   end
 
   # ------------------------------------------------------------------

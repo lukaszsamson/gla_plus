@@ -252,7 +252,7 @@ defmodule GlaPlus.Check do
     [
       "delivery: one mailbox per receiver, enqueue at send time (on-heap queues, one node); off_heap queues and distribution are not covered",
       "no crash injection: a process dies only by its own code or by an exit signal from another process of the scenario",
-      "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}; exceeding one is inconclusive",
+      "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process; exceeding one is inconclusive",
       "properties may observe committed server state, client results and completion only"
     ] ++ compiled.assumptions
   end

@@ -12,7 +12,7 @@ defmodule GlaPlus.Step27FramesTest do
   @moduletag :tlc
   @moduletag :capture_log
   @moduletag timeout: 900_000
-  @compile {:no_warn_undefined, [Fix.Frames, Fix.TryFx, Fix.TryFx.Srv]}
+  @compile {:no_warn_undefined, [Fix.Frames, Fix.TryFx, Fix.TryFx.Srv, :gla_lc]}
 
   setup_all do
     Loader.compile_file("test/fixtures/tryfx.ex")
@@ -70,6 +70,17 @@ defmodule GlaPlus.Step27FramesTest do
     {r, results} = run("count", clients: [c1: {Fix.Frames, :count, [3]}])
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert results == [[3]]
+  end
+
+  test "recursion deeper than the stack bound is inconclusive, not a pass" do
+    {r, _} =
+      run("count_deep",
+        clients: [c1: {Fix.Frames, :count, [8]}],
+        bounds: %{max_mailbox: 8, min_int: 0, max_int: 50, max_timer_fires: 0, max_stack: 3}
+      )
+
+    assert r.kind == :inconclusive, Check.format(r)
+    assert r.reason =~ "stack bound exceeded"
   end
 
   test "a receive at every level, the result built on the way back" do
@@ -175,6 +186,56 @@ defmodule GlaPlus.Step27FramesTest do
 
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert results == [[:caught]]
+  end
+
+  describe "Erlang comprehensions with effects (local loops in Core Erlang)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "gla_lc_ebin")
+      File.mkdir_p!(dir)
+
+      {:ok, :gla_lc} =
+        :compile.file(~c"test/fixtures/erl/gla_lc.erl", [:debug_info, {:outdir, to_charlist(dir)}])
+
+      :code.add_patha(to_charlist(dir))
+      :code.purge(:gla_lc)
+      {:module, :gla_lc} = :code.load_file(:gla_lc)
+      %{ebin: dir}
+    end
+
+    test "a send per element, with a filter", %{ebin: ebin} do
+      {r, results} =
+        run("lc_tell",
+          ebin: [ebin],
+          modules: [:gla_lc],
+          clients: [
+            c1: {:gla_lc, :tell_all, [{:pid, :c2}, [1, :skip, 2]]},
+            c2: {:gla_lc, :notes, [2, []]}
+          ]
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[:told, [1, 2]]]
+
+      me = self()
+      peer = spawn(fn -> send(me, {:notes, :gla_lc.notes(2, [])}) end)
+      assert :gla_lc.tell_all(peer, [1, :skip, 2]) == :told
+      assert_receive {:notes, [1, 2]}
+    end
+
+    test "a call per element, the answers collected on the way back", %{ebin: ebin} do
+      assert :gla_lc.ask_all([srv(3), srv(4)]) == [3, 4]
+
+      {r, results} =
+        run("lc_ask",
+          ebin: [ebin],
+          modules: [:gla_lc],
+          servers: [s1: {Fix.TryFx.Srv, 3}, s2: {Fix.TryFx.Srv, 4}],
+          clients: [c1: {:gla_lc, :ask_all, [[{:pid, :s1}, {:pid, :s2}]]}]
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[[3, 4]]]
+    end
   end
 
   test "read and write of a shared table inside one closure: the lost update is found" do

@@ -764,7 +764,24 @@ defmodule GlaPlus.Compiler do
           comp_list(:cerl.apply_args(node), env, ctx, fn vs ->
             case {env[{:gla_letrec, f, a}], stub(ctx.mod, f, a)} do
               # a function bound by an enclosing letrec
-              {{name, caps}, _} -> hbif(name, [{"self", no_fv()} | caps ++ vs], ctx, k)
+              {{name, caps}, _} ->
+                hbif(name, [{"self", no_fv()} | caps ++ vs], ctx, k)
+
+              # ... one with effects, compiled as process code: its last
+              # call is a call of the operator, any other goes through a
+              # return frame
+              {{name, caps, lkid}, _} when ctx.mode == :code ->
+                call =
+                  {"#{name}(#{Enum.join(["self"] ++ Enum.map(caps ++ vs, &elem(&1, 0)) ++ [heap()], ", ")})",
+                   fvs(caps ++ vs)}
+
+                if kid(k) == lkid,
+                  do: call,
+                  else: push_call(call, ctx, k, "a local loop")
+
+              {{_, _, _}, _} ->
+                unsup("a local loop with effects called inside a closure", ctx)
+
               {nil, nil} -> inline(ctx.mod, f, a, vs, ctx, k)
               {nil, target} -> stubbed(target, {ctx.mod, f, a}, vs, ctx, k)
             end
@@ -1128,6 +1145,25 @@ defmodule GlaPlus.Compiler do
         end)
       )
 
+    # In process code a local loop with effects (an Erlang comprehension
+    # that sends, a `for` that calls a closure) is process code itself.
+    proc? =
+      ctx.mode == :code and
+        Enum.any?(defs, fn {_, fun} ->
+          stepful?(:cerl.fun_body(fun), ctx.mod) or applies_closure?(:cerl.fun_body(fun))
+        end)
+
+    lkid = if proc?, do: fresh("K")
+
+    inner =
+      if proc?,
+        do:
+          Map.new(inner, fn
+            {{:gla_letrec, _, _} = key, {name, caps}} -> {key, {name, caps, lkid}}
+            other -> other
+          end),
+        else: inner
+
     if outer != [] do
       unsup("a letrec inside another letrec", ctx)
     else
@@ -1139,12 +1175,24 @@ defmodule GlaPlus.Compiler do
 
         {body, _} =
           with_heap("h", fn ->
-            comp(
-              :cerl.fun_body(fun),
-              Map.merge(inner, bind_params(:cerl.fun_vars(fun), params)),
-              %{ctx | mode: :fun, rec: true},
-              fun_tail()
-            )
+            if proc? do
+              {_, kf} = k = tail_k()
+              Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), kf, lkid))
+
+              comp(
+                :cerl.fun_body(fun),
+                Map.merge(inner, bind_params(:cerl.fun_vars(fun), params)),
+                proc_ctx(ctx),
+                k
+              )
+            else
+              comp(
+                :cerl.fun_body(fun),
+                Map.merge(inner, bind_params(:cerl.fun_vars(fun), params)),
+                %{ctx | mode: :fun, rec: true},
+                fun_tail()
+              )
+            end
           end)
 
         add_def(
@@ -1159,7 +1207,7 @@ defmodule GlaPlus.Compiler do
 
       env2 =
         Enum.reduce(names, env, fn {{f, a}, name}, acc ->
-          Map.put(acc, {:gla_letrec, f, a}, {name, caps})
+          Map.put(acc, {:gla_letrec, f, a}, if(proc?, do: {name, caps, lkid}, else: {name, caps}))
         end)
 
       comp(:cerl.letrec_body(node), env2, ctx, k)

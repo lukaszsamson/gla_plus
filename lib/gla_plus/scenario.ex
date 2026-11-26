@@ -91,7 +91,7 @@ defmodule GlaPlus.Scenario do
             |> List.flatten()
             |> Kernel.++(~w(self to))
             |> Enum.uniq()
-  @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8, max_timer_fires: 2}
+  @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8, max_timer_fires: 2, max_stack: 16}
 
   def load(path) do
     {map, _} = Code.eval_file(path)

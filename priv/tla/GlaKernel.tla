@@ -23,7 +23,8 @@
 EXTENDS GlaCode
 
 CONSTANTS MaxMailbox,
-          MaxTimerFires    \* how many timers may fire in one behaviour
+          MaxTimerFires,   \* how many timers may fire in one behaviour
+          MaxStack         \* how many return frames a process may have
 
 VARIABLES
   status,   \* [alive |-> TRUE] or [alive |-> FALSE, reason |-> term]
@@ -657,6 +658,10 @@ Settle(p, o, stk) ==
 
 Apply(p, o0, mb, ctx0, lst0) ==
   \E gla_s \in {Settle(p, o0, StackOf(ctx0))} :
+  \* recursion deeper than the bound stops the exploration (inconclusive)
+  IF Len(gla_s.stk) > MaxStack
+  THEN Halt(<<"overflow", "stack", p>>, lst0) /\ UNCHANGED <<heap, sys>>
+  ELSE
   LET o   == gla_s.o
       ctx == WithStack(ctx0, gla_s.stk)
       lst == [lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]

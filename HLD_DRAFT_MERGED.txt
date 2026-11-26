@@ -651,7 +651,7 @@ Layout:
   test/witness/   (real-BEAM gated schedules)
 
 
-9. ROADMAP (revision 4, 2026-11-25)
+9. ROADMAP (revision 4, 2026-11-25; M4 status 2026-11-26)
 --------------------------------------------------------------------------------
 9.1 Where the original roadmap stands
 
@@ -771,19 +771,29 @@ functions.
          blocked by recursion (91 before). Open here: loops the Erlang
          compiler makes itself (letrec) with effects in them, which the
          census already counts as translated.
-      b. Return frames for calls that are not in tail position, closures
-         with effects, and handler frames for try around effects.
-         Acceptance: Fix.R4 bump(:in_try) finds both final values and is
-         exhaustive (today: one value, marked not exhaustive); `after`
-         runs once; an exception keeps earlier table writes;
-         Holder.done/4 is two steps; try around GenServer.call.
-      With the summary in place a step ends only after code that can
-      have used a shared table (today also after every Enum intrinsic
-      and library loop when shared_ets is on), and give_away becomes an
-      effect of the kernel in place of the h.out side channel.
-      Compare observable outcomes and run time before and after, and
-      report state counts; a count is not the acceptance criterion where
-      the change exists to add interleavings.
+      b. DONE (docs/STEP16.md, test/step26_try_effects_test.exs,
+         test/step27_frames_test.exs). Return frames for calls that are
+         not last calls, for closures with effects called by the code
+         itself and for local loops (letrec) with effects; the kernel
+         takes a return or an uncaught exception through the frames in
+         the same step, so frames add no states. try in process code is
+         compiled as steps with the handler as an operator; an effect
+         the runtime fails (call to a dead process, send to a missing
+         name) resumes in the handler. Stack bound max_stack (16),
+         overflow = inconclusive. Acceptance met: Fix.R4 bump(:in_try)
+         finds both final values and is exhaustive; `after` runs once;
+         Holder.done/4 is two steps; try around GenServer.call; every
+         db_connection pass is exhaustive again. Census after it: 60%
+         of infrastructure entry points, 34% of whole modules.
+      c. OPEN. A closure with effects handed to a library function or to
+         a recursive function without effects of its own (27 entry
+         points): choose the process-code version of the callee when an
+         argument is such a closure. The effect summary, so that with
+         shared tables a step ends only after code that can have used
+         one (today also after every library operator and loop: more
+         states, nothing missed). give_away as an effect of the kernel
+         in place of the h.out side channel. Exit reasons of failed
+         calls in OTP's form ({noproc, {gen_server, call, Args}}).
 
   M5  The rest of the GenServer protocol, against the pinned OTP:
       handle_continue (next step of the same process, before the
@@ -860,19 +870,23 @@ What 80% takes, from the per-entry blocker sets of the census
 local list, environment stubbed, each group credited in full):
 
                                               entry points   whole modules
-  now                                             54%            26%
-  + M4 (recursion, closures, try with effects)    60%            38%
-  + bytes, binary matching, String                68%            45%
-  + dynamic calls, process dictionary             73%            50%
-  + Process.info, proc_lib/sys, Kernel helpers    80%            60%
+  step 14                                         54%            26%
+  step 15 (loops with effects)                    58%            32%
+  now, step 16 (frames, try with effects)         60%            34%
+  + bytes, binary matching, String                69%            45%
+  + dynamic calls, process dictionary             74%            51%
+  + Process.info, proc_lib/sys, Kernel helpers    82%            64%
 
-A reviewer's independent recalculation on 560 entry points gave 60%, 74%
-and 82% for the same three sums. M4 alone unlocks about 30 to 45 entry
-points although recursion appears in 91: other blockers remain in the
-same callbacks. "80% of servers" is closer to the whole-module column,
-which this list leaves at 60%; the rest is ranked by modules completed
-per project, and has to include the client API functions and the
-concrete callback module of each target protocol.
+(The first three rows are measured, the rest projected with each group
+credited in full; the list is 489 entry points in 129 modules now.)
+
+A reviewer's independent recalculation before M4 on 560 entry points gave
+60%, 74% and 82% for the three projected sums. M4 moved entry points from
+54% to 60% (about 30 entry points) although recursion appeared in 91:
+other blockers remain in the same callbacks. "80% of servers" is closer to
+the whole-module column, which this list leaves at 64%; the rest is
+ranked by modules completed per project, and has to include the client
+API functions and the concrete callback module of each target protocol.
 
 
 10. RISKS

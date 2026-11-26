@@ -7,7 +7,9 @@ defmodule GlaPlus.ShardReplay do
   and nothing is left to the scheduler:
 
     * a shard's periodic heartbeat is triggered by sending it `:heartbeat`
-      (its own timer is set to an hour),
+      (its own timer is set to 46 days: the first one starts at a random
+      moment within a quarter of the period, and with a period of an hour
+      it fired inside a replay about once in a few hundred runs),
     * after every trigger or delivery the shard is asked for its state, so
       everything it sent in response has been collected before the next step.
 
@@ -26,7 +28,8 @@ defmodule GlaPlus.ShardReplay do
             ]}
 
   @topic "room"
-  @hour 3_600_000
+  # the longest a timer can be set to is 2^32 - 1 ms
+  @period 4_000_000_000
 
   defmodule Transport do
     @moduledoc false
@@ -93,9 +96,9 @@ defmodule GlaPlus.ShardReplay do
             name: tracker(node),
             shard_number: 0,
             pubsub_server: pubsub(node),
-            broadcast_period: @hour,
-            down_period: 4 * @hour,
-            permdown_period: 8 * @hour,
+            broadcast_period: @period,
+            down_period: 4 * @period,
+            permdown_period: 8 * @period,
             clock_sample_periods: 1
           ] ++ opts
         )

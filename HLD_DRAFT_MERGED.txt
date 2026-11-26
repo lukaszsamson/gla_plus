@@ -823,10 +823,15 @@ functions.
       unmodified with one connection. Stubbed: the connection supervisor
       and the connection process (a GenServer of the scenario that uses
       the real Holder.update/4), unique integers, Process.info.
-      OPEN: the pool's queue poll and idle ping are held at zero
-      (timer_budgets), so CoDel dropping (drop_slow, select with guards)
-      and the idle ping are not explored; that needs a clock that moves
-      by itself, in steps, with timers tied to it. The real
+      A clock in the kernel (docs/STEP19.md): scenario option clock,
+      true (time passes at any moment) or :quiet (only when nothing can
+      run); it jumps to the next timer, timers fire in time order,
+      monotonic_time reads it. With it the property holds for the real
+      pool with the queue poll firing once (6,779 states quiet, 1.76
+      million with time passing at any moment).
+      OPEN: two polls with a request waiting through both, so that
+      CoDel drops it (drop_slow, select with guards); the idle ping;
+      receive-after and call timeouts tied to the clock. The real
       DBConnection.Connection (a gen_statem with connect, backoff and
       after_connect) in place of the stand-in. Ownership.Manager.
 

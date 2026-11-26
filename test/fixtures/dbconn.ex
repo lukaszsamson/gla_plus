@@ -171,6 +171,26 @@ defmodule Fix.DbClient do
     end
   end
 
+  # With the scenario's clock: holds the connection until a timer of its
+  # own says that `time` has passed, having told `other` to ask for it.
+  def hold_until(pool, time, other) do
+    case Holder.checkout(pool, [self()], timeout: :infinity) do
+      {:ok, pool_ref, _mod, _checkin_time, _state} ->
+        send(other, :go)
+        Process.send_after(self(), :late, time)
+
+        receive do
+          :late -> :ok
+        end
+
+        Holder.checkin(pool_ref)
+        :held
+
+      {:error, _error} ->
+        :refused
+    end
+  end
+
   # Asks for the connection with a deadline, once it is told to.
   def work_by(proxy, deadline) do
     receive do

@@ -61,6 +61,11 @@ defmodule GlaPlus.Scenario do
             # timers with a budget of their own: %{idle: n} for the timeout a
             # callback returns, %{"file.ex:line" => n} for timers started there
             timer_budgets: %{},
+            # time is modelled: a clock that jumps to the next timer, timers
+            # fire when their time has come, monotonic_time reads the clock.
+            # true: time may pass at any moment; :quiet: only when no process
+            # can take a step (code takes no time)
+            clock: false,
             # ETS tables are used by processes other than their owner
             shared_ets: false,
             registered: [],

@@ -313,6 +313,9 @@ EtsHeir(opts) ==
   IN  IF S = {} THEN NoHeir
       ELSE LET o == opts[CHOOSE i \in S : TRUE] IN <<PidOf(Elem(o, 2)), Elem(o, 3)>>
 
+\* what monotonic_time reads with the scenario's clock
+ClockNow(h) == Ok(TInt(h.now))
+
 \* The process dictionary: h.pd, a function from keys to values. `none` is
 \* what stands for "no value" (nil for Process, undefined for :erlang).
 PdHas(h, k) == k \in DOMAIN h.pd

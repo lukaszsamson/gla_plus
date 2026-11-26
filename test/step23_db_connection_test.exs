@@ -406,4 +406,75 @@ defmodule GlaPlus.Step23DbConnectionTest do
       assert [:held, :held] in results
     end
   end
+
+  describe "the real ConnectionPool with the clock" do
+    # Time is the scenario's clock; the pool's queue poll may fire once
+    # (at 2000), the idle ping is held at zero. c1 holds the connection
+    # until 1600; c2 is queued behind it with the deadline 1500.
+    defp timed(name, ebin, clock) do
+      st = Fix.DbStubs
+      ps = Fix.DbPoolStubs
+
+      clients = [
+        c1: {Fix.DbClient, :hold_until, [{:pid, :pool}, 1600, {:pid, :c2}]},
+        c2: {Fix.DbClient, :work_by, [{:pid, :pool}, 1500]}
+      ]
+
+      run(name, ebin, clients,
+        modules: [
+          DBConnection.ConnectionPool,
+          DBConnection.Holder,
+          DBConnection.Util,
+          DBConnection.ConnectionError
+        ],
+        servers: [
+          dbc: {Fix.DbConnProc, nil},
+          pool: {DBConnection.ConnectionPool, {Fix.DbConn, [conn: {:pid, :dbc}]}}
+        ],
+        clients: clients,
+        keep_alive: [],
+        clock: clock,
+        stubs: %{
+          {:telemetry, :execute, 3} => {st, :telemetry},
+          {System, :unique_integer, 0} => {ps, :unique_integer},
+          {:erlang, :unique_integer, 0} => {ps, :unique_integer},
+          {Process, :info, 2} => {ps, :process_info},
+          {:erlang, :process_info, 2} => {ps, :process_info},
+          {DBConnection.Util, :inspect_pid, 1} => {st, :inspect_pid},
+          {DBConnection, :register_as_pool, 1} => {ps, :register_as_pool},
+          {DBConnection.ConnectionPool.Pool, :start_supervised, 3} => {ps, :start_supervised},
+          {DBConnection.ConnectionPool.Pool, :stop_supervised, 1} => {ps, :stop_supervised},
+          {DBConnection.Connection, :disconnect, 3} => {ps, :reconnect},
+          {DBConnection.Connection, :stop, 3} => {ps, :reconnect},
+          {DBConnection.Connection, :ping, 2} => {ps, :reconnect}
+        },
+        timer_budgets: %{"connection_pool.ex:409" => 1, "connection_pool.ex:415" => 0},
+        bounds: %{max_mailbox: 4, min_int: -3000, max_int: 20_000, max_timer_fires: 2}
+      )
+    end
+
+    test "code takes no time: the late checkout is refused", %{ebin: ebin} do
+      {r, results} = timed("timed_quiet", ebin, :quiet)
+      assert r.kind == :pass, Check.format(r)
+      assert [[:held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
+
+    test "code takes no time, before the fix: it gets the connection" do
+      {r, results} =
+        timed("timed_quiet_before_357", Upstream.db_connection_before_357_ebin(), :quiet)
+
+      assert r.kind == :pass, Check.format(r)
+      assert [:held, :held] in results
+    end
+
+    # 1.76 million states, about 14 minutes
+    @tag :slow
+    test "time may pass at any moment: the late checkout is refused", %{ebin: ebin} do
+      {r, results} = timed("timed_any", ebin, true)
+      assert r.kind == :pass, Check.format(r)
+      assert [[:held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
+  end
 end

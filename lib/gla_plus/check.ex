@@ -271,6 +271,12 @@ defmodule GlaPlus.Check do
       "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process; exceeding one is inconclusive",
       "properties may observe committed server state, client results and completion only"
     ] ++
+      if(scenario.clock == :quiet,
+        do: [
+          "clock: :quiet -- code takes no time: the clock moves only when no process can take a step and every timer that is due has been delivered"
+        ],
+        else: []
+      ) ++
       Enum.map(scenario.timer_budgets, fn
         {:idle, 0} -> "the idle timeout a callback returns never fires (timer_budgets)"
         {:idle, n} -> "idle timeouts fire at most #{n} times in a run (timer_budgets)"
@@ -353,6 +359,7 @@ defmodule GlaPlus.Check do
   defp describe_in("fire", _), do: "timer:"
   defp describe_in("reply", _), do: "next reply of the callback:"
   defp describe_in("stall", _), do: "nothing can run:"
+  defp describe_in("tick", _), do: "time passes:"
   defp describe_in(_, _), do: ""
 
   defp describe_out(["ret", v]), do: "returns #{short(v)}"
@@ -368,6 +375,7 @@ defmodule GlaPlus.Check do
     do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"
 
   defp describe_out(["yield"]), do: "has used a table"
+  defp describe_out(["time", n]), do: "it is #{n}"
 
   defp describe_out(["recv", after_]) do
     if Value.term(after_) == ":infinity",

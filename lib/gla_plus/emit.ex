@@ -55,7 +55,8 @@ defmodule GlaPlus.Emit do
         end,
         scenario.ebin,
         scenario.stubs,
-        shared_ets: scenario.shared_ets
+        shared_ets: scenario.shared_ets,
+        clock: scenario.clock
       )
 
     {server_parts, client_parts, statem_parts} = parts
@@ -75,6 +76,8 @@ defmodule GlaPlus.Emit do
     Statems == {#{Enum.join(Keyword.keys(scenario.statems), ", ")}}
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
+    GlaClock == #{if scenario.clock, do: "TRUE", else: "FALSE"}
+    GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
     ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
     CatchSegs == {#{Enum.map_join(compiled.catch_segs, ", ", &Compiler.str/1)}}
 

@@ -1,0 +1,125 @@
+defmodule GlaPlus.Step29ClockTest do
+  @moduledoc """
+  The scenario option `clock: true`: time is a clock that jumps to the
+  moment the next timer is due, timers fire in the order of their times,
+  and `monotonic_time` reads the clock. Compared with runs on the BEAM.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.TLC.Value
+
+  @moduletag :tlc
+  @moduletag :capture_log
+  @moduletag timeout: 900_000
+  @compile {:no_warn_undefined, [Fix.Clock, Fix.Clock.Srv]}
+
+  setup_all do
+    Loader.compile_file("test/fixtures/clock.ex")
+    :ok
+  end
+
+  defp run(name, opts) do
+    r =
+      Check.run(
+        Map.merge(
+          %{
+            name: "clock_#{name}",
+            files: ["test/fixtures/clock.ex"],
+            bounds: %{max_mailbox: 4, min_int: -10, max_int: 200, max_timer_fires: 2},
+            props: "scenarios/results_props.tla",
+            observe: true,
+            clock: true
+          },
+          Map.new(opts)
+        )
+      )
+
+    results =
+      for obs <- r.terminals || [] do
+        case Value.get(obs, {:mv, "c1"}) do
+          ["ok", v] -> Value.to_elixir(v)
+          ["exit", _] -> :exit
+        end
+      end
+
+    {r, Enum.sort(results)}
+  end
+
+  cases = [
+    two_timers: [:early, :late],
+    waited: true,
+    time_left: true,
+    absolute: true,
+    deadline: {false, true}
+  ]
+
+  describe "clock: :quiet (code takes no time)" do
+    for {fun, value} <- cases do
+      test "#{fun}" do
+        fun = unquote(fun)
+        value = unquote(Macro.escape(value))
+        assert apply(Fix.Clock, fun, []) == value
+        {r, results} = run("quiet_#{fun}", clients: [c1: {Fix.Clock, fun, []}], clock: :quiet)
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert results == [value]
+      end
+    end
+  end
+
+  describe "clock: true (time may pass at any moment)" do
+    for {fun, value} <- cases do
+      test "#{fun}: what the BEAM does is among the outcomes" do
+        fun = unquote(fun)
+        value = unquote(Macro.escape(value))
+        {r, results} = run(fun, clients: [c1: {Fix.Clock, fun, []}])
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert value in results
+      end
+    end
+
+    test "a process can be late between two timers" do
+      {_, results} = run("two", clients: [c1: {Fix.Clock, :two_timers, []}])
+      assert results == [[:early, :late], [:late, :early]]
+    end
+
+    test "what was measured is never less than the timer's time" do
+      {_, results} = run("waited2", clients: [c1: {Fix.Clock, :waited, []}])
+      assert results == [true]
+      {_, results} = run("absolute2", clients: [c1: {Fix.Clock, :absolute, []}])
+      assert results == [true]
+    end
+  end
+
+  test "without the clock two timers arrive in either order" do
+    {r, results} = run("no_clock", clients: [c1: {Fix.Clock, :two_timers, []}], clock: false)
+    assert r.kind == :pass, Check.format(r)
+    assert results == [[:early, :late], [:late, :early]]
+  end
+
+  test "an idle timeout and a timer: the one that is due first" do
+    {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
+    assert Fix.Clock.idle_or_timer(srv) == [:idle, :timer]
+
+    {r, results} =
+      run("idle",
+        servers: [s1: {Fix.Clock.Srv, nil}],
+        clients: [c1: {Fix.Clock, :idle_or_timer, [{:pid, :s1}]}],
+        timer_budgets: %{idle: 1},
+        clock: :quiet
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [[:idle, :timer]]
+  end
+
+  test "a timer beyond the integer bound stops the run as inconclusive" do
+    {r, _} =
+      run("far",
+        clients: [c1: {Fix.Clock, :two_timers, []}],
+        bounds: %{max_mailbox: 4, min_int: 0, max_int: 20, max_timer_fires: 2}
+      )
+
+    assert r.kind == :inconclusive, Check.format(r)
+    assert r.reason =~ "clock bound exceeded"
+  end
+end

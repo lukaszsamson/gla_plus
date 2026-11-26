@@ -275,6 +275,7 @@ defmodule GlaPlus.Compiler do
     # tables may be used by processes other than their owner: every use
     # of a table then ends the step
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
+    Process.put(:gla_clock, Keyword.get(opts, :clock, false) != false)
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
     Process.put(:gla_procops, %{})
@@ -1701,8 +1702,10 @@ defmodule GlaPlus.Compiler do
     {:erlang, :make_ref, 0} => {"make_ref", []},
     {:erlang, :send_after, 3} => {"send_after", [0, 1, 2]},
     {:erlang, :start_timer, 3} => {"start_timer", [0, 1, 2]},
-    # the options (abs: true) concern time, which is not modelled
-    {:erlang, :start_timer, 4} => {"start_timer", [0, 1, 2]},
+    # (abs: true matters with the scenario's clock only)
+    {:erlang, :start_timer, 4} => {"start_timer", [0, 1, 2, 3]},
+    {:erlang, :send_after, 4} => {"send_after", [0, 1, 2, 3]},
+    {Process, :send_after, 4} => {"send_after", [2, 0, 1, 3]},
     {:erlang, :cancel_timer, 1} => {"cancel_timer", [0]},
     {:erlang, :cancel_timer, 2} => {"cancel_timer", [0, 1]},
     {:erlang, :exit, 2} => {"exit", [0, 1]},
@@ -2009,7 +2012,12 @@ defmodule GlaPlus.Compiler do
           update(&%{&1 | timer_sites: MapSet.put(&1.timer_sites, Process.get(:gla_loc))})
 
           assume(
-            "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left; a timer cancelled with async: true may still fire afterwards"
+            if(Process.get(:gla_clock) == true,
+              do:
+                "timers: a timer fires when the clock has reached its time, at most max_timer_fires times in a run; a timer cancelled with async: true may still fire afterwards",
+              else:
+                "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left; a timer cancelled with async: true may still fire afterwards"
+            )
           )
         end
 
@@ -2026,6 +2034,24 @@ defmodule GlaPlus.Compiler do
           k,
           :choice
         )
+
+      # with the scenario's clock: one clock, one unit of time
+      Process.get(:gla_clock) == true and
+          {mod, fun, arity} in [
+            {System, :monotonic_time, 0},
+            {System, :monotonic_time, 1},
+            {:erlang, :monotonic_time, 0},
+            {:erlang, :monotonic_time, 1}
+          ] ->
+        assume(
+          "time: a clock that jumps to the moment the next timer is due; a timer fires when its time has come (then at any later moment); monotonic_time reads the clock, in one unit for every caller"
+        )
+
+        # (bound at once: the heap of a later step has a later time)
+        bif("ClockNow", [{heap(), MapSet.new()}], ctx, k)
+
+      Process.get(:gla_clock) == true and {mod, fun, arity} == {System, :convert_time_unit, 3} ->
+        kf.(hd(vs))
 
       mod == :erlang and is_map_key(@bifs, {fun, arity}) ->
         bif(@bifs[{fun, arity}], vs, ctx, k)

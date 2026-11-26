@@ -50,6 +50,8 @@ Statems == {}
 KeepAlive == {}
 ExpectExit == {}
 CatchSegs == {}
+GlaClock == FALSE
+GlaClockQuiet == FALSE
 HasTerminate == {}
 TimerKinds == {}
 KindBudget(k) == 0

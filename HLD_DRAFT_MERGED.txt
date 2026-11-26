@@ -1175,9 +1175,12 @@ Agreed, in the order of 9.3 from here on
      from kernel state, sys/proc_lib through one real loop, ETS
      operations of one protocol (GPT); unique_integer and persistent_term
      in the kernel (GEMINI).
-  4. A narrow replay of one named counterexample (GPT), with gates at
-     the model's cut points when a boundary cannot be controlled from
-     outside (GEMINI).
+  4. DONE in its narrow form (docs/STEP25.md): GlaPlus.Replay writes a
+     counterexample as a standalone script that runs the processes one
+     at a time in the order of the trace; the NimblePool mutant's
+     deadlock is reproduced on the mutant and not on the real pool.
+     OPEN: gates at the model's cut points for traces that need a cut
+     inside a function (GEMINI); scenarios with stubs; timers.
   5. State space: clock steps only where time is observed, shared-table
      steps only for tables that have escaped, one dispatch operator per
      arity for computed calls (GEMINI).

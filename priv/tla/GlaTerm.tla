@@ -113,6 +113,26 @@ RECURSIVE CatSeq(_)
 CatSeq(s) == IF s = <<>> THEN "" ELSE Head(s).b \o CatSeq(Tail(s))
 BinCat(parts) == IF \A i \in 1..Len(parts) : Is(parts[i], "b") THEN Ok(TBin(CatSeq(parts)))
                  ELSE Err(TAtom("badarg"))
+\* iolist_to_binary for what is made of strings: a string, or a list of
+\* such (nested as deep as it likes). A byte in it needs strings as bytes.
+RECURSIVE IoText(_)
+IoOk(x) == Is(x, "b") \/ (IsList(x) /\ \A i \in 1..Len(x.l) : Is(x.l[i], "b") \/ IsList(x.l[i]))
+IoText(x) == IF Is(x, "b") THEN x.b
+             ELSE IF x.l = <<>> THEN ""
+             ELSE IoText(x.l[1]) \o IoText(TList(Tail(x.l)))
+RECURSIVE IoDeepOk(_)
+IoDeepOk(x) == Is(x, "b") \/ (IsList(x) /\ \A i \in 1..Len(x.l) : IoDeepOk(x.l[i]))
+IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x)))
+              ELSE IF IsList(x) \/ Is(x, "b") THEN Err(Unsupported(-4))
+              ELSE Err(TAtom("badarg"))
+\* orelse / andalso called as functions: the second argument is a value
+BifOrElse(a, b)  == IF a = True THEN Ok(True) ELSE IF a = False THEN Ok(b)
+                    ELSE Err(TTup(<<TAtom("badarg"), a>>))
+BifAndAlso(a, b) == IF a = False THEN Ok(False) ELSE IF a = True THEN Ok(b)
+                    ELSE Err(TTup(<<TAtom("badarg"), a>>))
+\* the arguments of apply/2,3 as a sequence
+ArgList(x) == IF IsList(x) THEN Ok(x) ELSE Err(TAtom("badarg"))
+
 StrOf(x) == IF Is(x, "b") THEN Ok(x)
             ELSE IF x = TAtom("nil") THEN Ok(TBin(""))
             ELSE IF Is(x, "a") THEN Ok(TBin(x.a))

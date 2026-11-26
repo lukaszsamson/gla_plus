@@ -254,8 +254,9 @@ defmodule GlaPlus.Survey do
       :try ->
         :ok
 
+      # compiled as the try it stands for
       :catch ->
-        {:issue, {:language, "try / rescue / catch / after, raise"}}
+        :ok
 
       # building a string is compiled; anything that needs the bytes, and
       # every binary pattern (the census tells those apart), is not
@@ -300,16 +301,19 @@ defmodule GlaPlus.Survey do
         f = :cerl.call_name(node)
 
         cond do
+          # apply with its arguments written out, function_exported? with
+          # name and arity written out
+          Compiler.dynamic_call?(node) ->
+            :ok
+
           :cerl.is_literal(m) and :cerl.is_literal(f) ->
             call(:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node)), scope)
 
-          # a call through a module held in a variable is compiled as a
-          # choice among the scenario's modules that define the function
-          :cerl.is_literal(f) ->
-            :ok
-
+          # a call through a module or a function name held in a variable
+          # is compiled as a choice among the scenario's modules and their
+          # exported functions
           true ->
-            {:issue, {:language, "dynamic calls (computed module, apply, function_exported?)"}}
+            :ok
         end
 
       :literal ->

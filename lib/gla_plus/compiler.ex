@@ -69,7 +69,10 @@ defmodule GlaPlus.Compiler do
     {:abs, 1} => "BifAbs",
     {:list_to_tuple, 1} => "BifListToTuple",
     {:tuple_to_list, 1} => "BifTupleToList",
-    {:is_record, 3} => "BifIsRecord"
+    {:is_record, 3} => "BifIsRecord",
+    {:orelse, 2} => "BifOrElse",
+    {:andalso, 2} => "BifAndAlso",
+    {:iolist_to_binary, 1} => "IoToBin"
   }
 
   # Library calls implemented by an operator in GlaLib.inc:
@@ -228,6 +231,28 @@ defmodule GlaPlus.Compiler do
             # where timers are started ("file:line"), for budgets by place
             timer_sites: []
 
+  @doc """
+  Whether a call node whose target is decided when it runs is translated:
+  `apply/2,3` with the arguments written out, `function_exported?/3` with
+  the name and arity written out.
+  """
+  def dynamic_call?(node) do
+    m = :cerl.call_module(node)
+    f = :cerl.call_name(node)
+    args = :cerl.call_args(node)
+
+    if :cerl.is_literal(m) and :cerl.is_literal(f) do
+      case {:cerl.concrete(m), :cerl.concrete(f), args} do
+        {:erlang, :apply, [_, _]} -> true
+        {:erlang, :apply, [_, _, _]} -> true
+        {:erlang, :function_exported, [_, f, a]} -> :cerl.is_literal(f) and :cerl.is_literal(a)
+        _ -> false
+      end
+    else
+      false
+    end
+  end
+
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
     sys_call?({mod, fun, arity}) or supported_other?(mod, fun, arity)
@@ -255,6 +280,11 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
+      {mod, fun, arity} in [
+        {:erlang, :send, 3},
+        {:erlang, :garbage_collect, 0},
+        {:erlang, :garbage_collect, 1}
+      ] or
       (mod == :erlang and fun in [:error, :exit, :throw] and arity == 1) or
       {mod, fun, arity} == {:erlang, :raise, 3} or
       (fun == :exception and arity == 1 and builtin_exception?(mod)) or
@@ -279,6 +309,7 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
     Process.put(:gla_procops, %{})
+    Process.put(:gla_exports, %{})
 
     Process.put(:gla_state, %{
       n: 0,
@@ -458,10 +489,12 @@ defmodule GlaPlus.Compiler do
   end
 
   defp default_body(:handle_call, [msg, _from, _s]),
-    do: "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_call\"), #{msg}>>), h, \"use GenServer default\")"
+    do:
+      "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_call\"), #{msg}>>), h, \"use GenServer default\")"
 
   defp default_body(:handle_cast, [msg, _s]),
-    do: "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_cast\"), #{msg}>>), h, \"use GenServer default\")"
+    do:
+      "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_cast\"), #{msg}>>), h, \"use GenServer default\")"
 
   defp default_body(:handle_info, [_msg, s]),
     do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), h, \"use GenServer default\")"
@@ -654,8 +687,7 @@ defmodule GlaPlus.Compiler do
   end
 
   defp propagate(_ctx, r),
-    do:
-      {"ORaise(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}), #{loc()})", MapSet.new([r])}
+    do: {"ORaise(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}), #{loc()})", MapSet.new([r])}
 
   defp raise_to(c, class, reason, heap, fv) do
     {"#{c.name}(#{Enum.join(["self" | c.caps] ++ [heap, "<<#{class}, #{reason}>>"], ", ")})",
@@ -809,8 +841,11 @@ defmodule GlaPlus.Compiler do
               {{_, _, _}, _} ->
                 unsup("a local loop with effects called inside a closure", ctx)
 
-              {nil, nil} -> inline(ctx.mod, f, a, vs, ctx, k)
-              {nil, target} -> stubbed(target, {ctx.mod, f, a}, vs, ctx, k)
+              {nil, nil} ->
+                inline(ctx.mod, f, a, vs, ctx, k)
+
+              {nil, target} ->
+                stubbed(target, {ctx.mod, f, a}, vs, ctx, k)
             end
           end)
         else
@@ -877,6 +912,26 @@ defmodule GlaPlus.Compiler do
 
       :try ->
         comp_try(node, env, ctx, k)
+
+      # `catch Expr` (the old form): a try that turns a throw into its
+      # value and an exit or an error into {'EXIT', Reason}
+      :catch ->
+        v = :cerl.c_var(:gla_catch_v)
+        c = :cerl.c_var(:gla_catch_c)
+        r = :cerl.c_var(:gla_catch_r)
+        t = :cerl.c_var(:gla_catch_t)
+        exit = :cerl.c_tuple([:cerl.c_atom(:EXIT), r])
+        # (the stack trace of an error is not modelled: an empty list)
+        error = :cerl.c_tuple([:cerl.c_atom(:EXIT), :cerl.c_tuple([r, :cerl.c_nil()])])
+
+        handler =
+          :cerl.c_case(c, [
+            :cerl.c_clause([:cerl.c_atom(:throw)], r),
+            :cerl.c_clause([:cerl.c_atom(:exit)], exit),
+            :cerl.c_clause([:cerl.c_var(:gla_catch_other)], error)
+          ])
+
+        comp_try(:cerl.c_try(:cerl.catch_body(node), [v], v, [c, r, t], handler), env, ctx, k)
 
       :letrec ->
         case receive_shape(node) do
@@ -1277,7 +1332,10 @@ defmodule GlaPlus.Compiler do
         r = fresh("x")
         rfv = MapSet.new([r])
         {ac, afv} = comp(arg, env, %{ctx | mode: :fun}, fun_tail())
-        after_arg = fn values, heap_expr, cont -> with_heap(heap_expr, fn -> cont.(values) end) end
+
+        after_arg = fn values, heap_expr, cont ->
+          with_heap(heap_expr, fn -> cont.(values) end)
+        end
 
         {bc, bfv} =
           after_arg.([{"#{r}.v", rfv}], "#{r}.h", fn values ->
@@ -1602,26 +1660,259 @@ defmodule GlaPlus.Compiler do
     m = :cerl.call_module(node)
     f = :cerl.call_name(node)
     args = :cerl.call_args(node)
+    lit? = :cerl.is_literal(m) and :cerl.is_literal(f)
+    mfa = if lit?, do: {:cerl.concrete(m), :cerl.concrete(f), length(args)}
 
-    if :cerl.is_literal(m) and :cerl.is_literal(f) do
-      mod = :cerl.concrete(m)
-      fun = :cerl.concrete(f)
-      here = Process.get(:gla_loc)
+    cond do
+      # apply(Mod, Fun, [A, B]) and apply(Fun, [A, B]) with the arguments
+      # written out: the call they stand for
+      mfa == {:erlang, :apply, 3} and stub(:erlang, :apply, 3) == nil ->
+        [am, af, list] = args
 
-      case loop_shape(mod, fun, args, env, ctx) do
-        nil ->
-          comp_list(args, env, ctx, fn vs ->
-            Process.put(:gla_loc, here)
-            dispatch(mod, fun, vs, ctx, k)
+        case list_elements(list) do
+          {:ok, elems} -> comp_call(:cerl.c_call(am, af, elems), env, ctx, k)
+          :error -> comp_apply3(am, af, list, env, ctx, k)
+        end
+
+      mfa == {:erlang, :apply, 2} and stub(:erlang, :apply, 2) == nil ->
+        [af, list] = args
+
+        case list_elements(list) do
+          {:ok, elems} ->
+            comp(:cerl.c_apply(af, elems), env, ctx, k)
+
+          # the list is a value: the closure is called with its elements
+          :error ->
+            comp_list([af, list], env, ctx, fn [f, l] ->
+              bif("ArgList", [l], ctx, big(fn {lc, lfv} ->
+                hbif("ApplyFun", [{"self", no_fv()}, f, {"#{lc}.l", lfv}], ctx, k)
+              end))
+            end)
+        end
+
+      mfa == {:erlang, :function_exported, 3} and stub(:erlang, :function_exported, 3) == nil ->
+        comp_exported(args, env, ctx, k)
+
+      lit? ->
+        {mod, fun, _} = mfa
+        here = Process.get(:gla_loc)
+
+        case loop_shape(mod, fun, args, env, ctx) do
+          nil ->
+            comp_list(args, env, ctx, fn vs ->
+              Process.put(:gla_loc, here)
+              dispatch(mod, fun, vs, ctx, k)
+            end)
+
+          {kind, parts} ->
+            comp_loop(kind, parts, env, ctx, k)
+        end
+
+      :cerl.is_literal(f) ->
+        comp_callback(m, :cerl.concrete(f), args, env, ctx, k)
+
+      true ->
+        comp_computed(m, f, args, env, ctx, k)
+    end
+  end
+
+  # how many functions a call with a computed target may choose among
+  @max_computed 64
+
+  # apply(Mod, Fun, Args) with the arguments in a list that is a value: a
+  # choice among the exported functions, by module, name and the length
+  # of the list.
+  defp comp_apply3(m, f, list, env, ctx, k) do
+    here = Process.get(:gla_loc)
+
+    mods =
+      if :cerl.is_literal(m),
+        do: [:cerl.concrete(m)],
+        else: Enum.sort(Process.get(:gla_mods))
+
+    candidates =
+      for mod <- mods,
+          set = exports(mod),
+          set != nil,
+          {fun, arity} <- Enum.sort(set),
+          not :cerl.is_literal(f) or :cerl.concrete(f) == fun,
+          fun not in [:module_info, :__info__, :behaviour_info],
+          {mod, fun, arity} not in ctx.stack,
+          do: {mod, fun, arity}
+
+    cond do
+      candidates == [] ->
+        unsup("apply/3: no exported function of the scenario can be meant", ctx)
+
+      length(candidates) > @max_computed ->
+        unsup(
+          "apply/3 with module, name or arguments held in variables: #{length(candidates)} functions could be meant (more than #{@max_computed})",
+          ctx
+        )
+
+      true ->
+        comp_list([m, f, list], env, ctx, fn vs ->
+          with_names(vs, [], fn [{mc, mfv}, {fc, ffv}, {lc, lfv}] ->
+            k = reify(k)
+
+            {other, other_fv} =
+              unsup("apply/3 of something that is not an exported function of the scenario", ctx)
+
+            {bad, bad_fv} = on_err(ctx, {"TAtom(\"badarg\")", no_fv()})
+            fv0 = [other_fv, bad_fv, mfv, ffv, lfv] |> Enum.reduce(&MapSet.union/2)
+
+            {code, fv} =
+              Enum.reduce(Enum.reverse(candidates), {other, fv0}, fn {mod, fun, arity}, {else_code, fv} ->
+                Process.put(:gla_loc, here)
+                args = for i <- 1..arity//1, do: {"#{lc}.l[#{i}]", lfv}
+                {code, cfv} = inline(mod, fun, arity, args, ctx, k)
+
+                {"IF #{mc} = #{str_atom(mod)} /\\ #{fc} = #{str_atom(fun)} /\\ Len(#{lc}.l) = #{arity}\nTHEN #{code}\nELSE #{else_code}",
+                 MapSet.union(fv, cfv)}
+              end)
+
+            {"IF ~IsList(#{lc})\nTHEN #{bad}\nELSE #{code}", fv}
           end)
+        end)
+    end
+  end
 
-        {kind, parts} ->
-          comp_loop(kind, parts, env, ctx, k)
+  defp list_elements(node) do
+    if :cerl.is_c_list(node), do: {:ok, :cerl.list_elements(node)}, else: :error
+  end
+
+  # What a module exports, from its Core Erlang.
+  defp exports(mod) do
+    cache = Process.get(:gla_exports, %{})
+
+    case cache do
+      %{^mod => set} ->
+        set
+
+      _ ->
+        set =
+          case Loader.core(mod, Process.get(:gla_beam_dirs, [])) do
+            {:ok, core} ->
+              MapSet.new(:cerl.module_exports(core), &{:cerl.fname_id(&1), :cerl.fname_arity(&1)})
+
+            :error ->
+              nil
+          end
+
+        Process.put(:gla_exports, Map.put(cache, mod, set))
+        set
+    end
+  end
+
+  # function_exported?(Mod, Fun, Arity) with the name and arity written
+  # out: known when compiling, for the module at hand or for each module
+  # of the scenario that the variable can hold.
+  defp comp_exported([m, f, a], env, ctx, {_, kf} = k) do
+    answer = fn mod, fun, arity ->
+      case exports(mod) do
+        nil -> Code.ensure_loaded?(mod) and function_exported?(mod, fun, arity)
+        set -> MapSet.member?(set, {fun, arity})
       end
-    else
-      if :cerl.is_literal(f),
-        do: comp_callback(m, :cerl.concrete(f), args, env, ctx, k),
-        else: unsup("call with a computed function name", ctx)
+    end
+
+    bool = fn b -> {if(b, do: "True", else: "False"), no_fv()} end
+
+    cond do
+      not (:cerl.is_literal(f) and :cerl.is_literal(a)) ->
+        unsup("function_exported?/3 with a computed name or arity", ctx)
+
+      :cerl.is_literal(m) ->
+        kf.(bool.(answer.(:cerl.concrete(m), :cerl.concrete(f), :cerl.concrete(a))))
+
+      true ->
+        fun = :cerl.concrete(f)
+        arity = :cerl.concrete(a)
+
+        comp(
+          m,
+          env,
+          ctx,
+          big(fn v ->
+            with_names([v], [], fn [{mc, mfv}] ->
+              k = reify(k)
+              {_, kf} = k
+
+              {other, ofv} =
+                unsup("function_exported?/3 for a module that is not part of the scenario", ctx)
+
+              Process.get(:gla_mods)
+              |> Enum.sort()
+              |> Enum.reverse()
+              |> Enum.reduce({other, MapSet.union(ofv, mfv)}, fn mod, {else_code, fv} ->
+                {code, cfv} = kf.(bool.(answer.(mod, fun, arity)))
+
+                {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",
+                 MapSet.union(fv, cfv)}
+              end)
+            end)
+          end)
+        )
+    end
+  end
+
+  # `Mod:Fun(Args)` with the function name held in a variable: a choice
+  # among the exported functions of that arity in the scenario's modules
+  # (in the one module, if it is written out).
+  defp comp_computed(m, f, args, env, ctx, k) do
+    arity = length(args)
+    here = Process.get(:gla_loc)
+
+    mods =
+      if :cerl.is_literal(m),
+        do: [:cerl.concrete(m)],
+        else: Enum.sort(Process.get(:gla_mods))
+
+    candidates =
+      for mod <- mods,
+          set = exports(mod),
+          set != nil,
+          {fun, ^arity} <- Enum.sort(set),
+          fun not in [:module_info, :__info__, :behaviour_info],
+          {mod, fun, arity} not in ctx.stack,
+          do: {mod, fun}
+
+    cond do
+      candidates == [] ->
+        unsup(
+          "call of a function held in a variable (no exported function of arity #{arity} in the scenario)",
+          ctx
+        )
+
+      length(candidates) > @max_computed ->
+        unsup(
+          "call of a function held in a variable: #{length(candidates)} functions of arity #{arity} could be meant (more than #{@max_computed})",
+          ctx
+        )
+
+      true ->
+        comp_list([m, f | args], env, ctx, fn vs ->
+          with_names(vs, [], fn [{mc, mfv}, {fc, ffv} | vs] ->
+            k = reify(k)
+
+            {other, other_fv} =
+              unsup(
+                "call of a function held in a variable that is not an exported function of the scenario",
+                ctx
+              )
+
+            Enum.reduce(
+              Enum.reverse(candidates),
+              {other, other_fv |> MapSet.union(mfv) |> MapSet.union(ffv)},
+              fn {mod, fun}, {else_code, fv} ->
+                Process.put(:gla_loc, here)
+                {code, cfv} = inline(mod, fun, arity, vs, ctx, k)
+
+                {"IF #{mc} = #{str_atom(mod)} /\\ #{fc} = #{str_atom(fun)}\nTHEN #{code}\nELSE #{else_code}",
+                 MapSet.union(fv, cfv)}
+              end
+            )
+          end)
+        end)
     end
   end
 
@@ -1748,6 +2039,7 @@ defmodule GlaPlus.Compiler do
                {:gen_statem, :cast, 2},
                {:gen_statem, :reply, 2},
                {:erlang, :send, 2},
+               {:erlang, :send, 3},
                {:erlang, :!, 2},
                {GlaPlus.Model, :choose, 1}
              ]
@@ -1798,7 +2090,10 @@ defmodule GlaPlus.Compiler do
         acc or
           (:cerl.type(node) == :apply and
              (:cerl.type(:cerl.apply_op(node)) != :var or
-                not match?({f, a} when is_atom(f) and is_integer(a), :cerl.var_name(:cerl.apply_op(node)))))
+                not match?(
+                  {f, a} when is_atom(f) and is_integer(a),
+                  :cerl.var_name(:cerl.apply_op(node))
+                )))
       end,
       false,
       body
@@ -2191,6 +2486,14 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} in [{:erlang, :send, 2}, {:erlang, :!, 2}] ->
         effect("OSend", vs, ctx, k, List.last(vs))
 
+      # send/3: the options (noconnect, nosuspend) concern other nodes
+      {mod, fun, arity} == {:erlang, :send, 3} ->
+        effect("OSend", Enum.take(vs, 2), ctx, k, {"TAtom(\"ok\")", no_fv()})
+
+      # no heap to collect
+      {mod, fun} == {:erlang, :garbage_collect} and arity in [0, 1] ->
+        kf.({"True", fvs(vs)})
+
       MapSet.member?(Process.get(:gla_mods), mod) or mod in @library ->
         inline(mod, fun, arity, vs, ctx, k)
 
@@ -2528,7 +2831,13 @@ defmodule GlaPlus.Compiler do
     heap_now = heap()
 
     {name, env_code, env_vars} =
-      continuation(k, value, ctx, op in ~w(OCallT OSend OSys OChoose OReply), "continues after #{op}")
+      continuation(
+        k,
+        value,
+        ctx,
+        op in ~w(OCallT OSend OSys OChoose OReply),
+        "continues after #{op}"
+      )
 
     args = Enum.map(vs, &elem(&1, 0)) ++ [str(name), env_code, heap_now, here]
 
@@ -2704,7 +3013,8 @@ defmodule GlaPlus.Compiler do
             comp(
               :cerl.fun_body(def),
               bind_params(:cerl.fun_vars(def), params),
-              %{ctx | mod: mod, stack: [mfa | ctx.stack]} |> Map.put(:loops, Map.put(loops, mfa, loop)),
+              %{ctx | mod: mod, stack: [mfa | ctx.stack]}
+              |> Map.put(:loops, Map.put(loops, mfa, loop)),
               k
             )
           end)
@@ -2746,7 +3056,13 @@ defmodule GlaPlus.Compiler do
             comp(
               :cerl.fun_body(def),
               bind_params(:cerl.fun_vars(def), params),
-              %{mod: mod, stack: [mfa | ctx.stack], mode: :code, rec: false, procs: %{mfa => proc}},
+              %{
+                mod: mod,
+                stack: [mfa | ctx.stack],
+                mode: :code,
+                rec: false,
+                procs: %{mfa => proc}
+              },
               k
             )
           end)

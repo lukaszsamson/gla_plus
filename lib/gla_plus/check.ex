@@ -123,6 +123,10 @@ defmodule GlaPlus.Check do
             text = "to_string of a term that is not a string, an atom or an integer"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
+          ["unsupported", -4] ->
+            text = "iolist_to_binary of a list with bytes in it (only strings and lists of strings)"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", 0] ->
             text = "enumeration of a value that is not a list, a map, a MapSet or a range"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

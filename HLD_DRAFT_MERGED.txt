@@ -841,7 +841,9 @@ functions.
         sequence where code takes sizes or matches. Until then the order
         of two strings the compiler did not see stops a run as
         unsupported (ETS set keys and map keys built at run time);
-      - apply/3 and function_exported?/3 over the scenario's modules;
+      - DONE (docs/STEP20.md): apply/2,3, function names in variables
+        and function_exported?/3 over the scenario's modules; catch
+        Expr; iolist_to_binary for lists of strings;
       - ets first/next/last, update_counter, select_count;
         unique_integer; Process.info by field where a branch reads it;
       - stubs as declared sets of results (Model.choose), and a run
@@ -889,12 +891,12 @@ local list, environment stubbed, each group credited in full):
                                               entry points   whole modules
   step 14                                         54%            26%
   step 15 (loops with effects)                    58%            32%
-  now, step 16 (frames, try with effects)         60%            34%
-  + bytes, binary matching, String                69%            45%
-  + dynamic calls, process dictionary             74%            51%
-  + Process.info, proc_lib/sys, Kernel helpers    82%            64%
+  step 16 (frames, try with effects)              60%            34%
+  now, step 20 (dynamic calls, pdict, catch)      66%            40%
+  + bytes, binary matching, String                75%            51%
+  + Process.info, proc_lib/sys, Kernel helpers    83%            64%
 
-(The first three rows are measured, the rest projected with each group
+(The first four rows are measured, the rest projected with each group
 credited in full; the list is 489 entry points in 129 modules now.)
 
 A reviewer's independent recalculation before M4 on 560 entry points gave

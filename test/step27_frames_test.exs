@@ -222,6 +222,58 @@ defmodule GlaPlus.Step27FramesTest do
       assert_receive {:notes, [1, 2]}
     end
 
+    test "erlang:apply/3 with the arguments written out", %{ebin: ebin} do
+      assert :gla_lc.via_apply(:gla_lc, :double, 4) == 8
+
+      {r, results} =
+        run("lc_apply",
+          ebin: [ebin],
+          modules: [:gla_lc],
+          clients: [c1: {:gla_lc, :via_apply, [:gla_lc, :double, 4]}]
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[8]]
+    end
+
+    test "catch Expr", %{ebin: ebin} do
+      assert :gla_lc.old_catch(:thrown) == :value
+      assert :gla_lc.old_catch(:exited) == {:EXIT, :reason}
+      assert {:EXIT, {:bad, _stack}} = :gla_lc.old_catch(:failed)
+      assert {:EXIT, {:noproc, _}} = :gla_lc.old_catch({:send, self()})
+
+      for {arg, value} <- [
+            thrown: :value,
+            exited: {:EXIT, :reason},
+            failed: {:EXIT, {:bad, []}},
+            fine: :fine
+          ] do
+        {r, results} =
+          run("lc_catch_#{arg}",
+            ebin: [ebin],
+            modules: [:gla_lc],
+            clients: [c1: {:gla_lc, :old_catch, [arg]}]
+          )
+
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert results == [[value]]
+      end
+
+      # around effects: a send, and a call to a name nobody has
+      {r, results} =
+        run("lc_catch_send",
+          ebin: [ebin],
+          modules: [:gla_lc],
+          clients: [
+            c1: {:gla_lc, :old_catch, [{:send, {:pid, :c2}}]},
+            c2: {:gla_lc, :notes, [1, []]}
+          ]
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert [[{:EXIT, {:noproc, {:gen_server, :call, [:nobody_here, :x]}}}, [1]]] = results
+    end
+
     test "a call per element, the answers collected on the way back", %{ebin: ebin} do
       assert :gla_lc.ask_all([srv(3), srv(4)]) == [3, 4]
 

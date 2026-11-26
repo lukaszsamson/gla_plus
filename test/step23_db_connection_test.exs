@@ -117,7 +117,8 @@ defmodule GlaPlus.Step23DbConnectionTest do
           :ok
 
         {:exit, reason} ->
-          assert reason =~ ~r/^\{(:noproc|\{:shutdown, %\{.*DBConnection\.ConnectionError.*\}\}), \{DBConnection\.Holder, :checkout, \[#PID<proxy>, \[\{:timeout, :infinity\}\]\]\}\}$/s,
+          assert reason =~
+                   ~r/^\{(:noproc|\{:shutdown, %\{.*DBConnection\.ConnectionError.*\}\}), \{DBConnection\.Holder, :checkout, \[#PID<proxy>, \[\{:timeout, :infinity\}\]\]\}\}$/s,
                  reason
       end
     end
@@ -217,7 +218,9 @@ defmodule GlaPlus.Step23DbConnectionTest do
 
   test "with the update protected like the lookup after it, no client gets badarg" do
     {r, _} =
-      run("owner_exits_protected", Upstream.db_connection_checkout_protected_ebin(),
+      run(
+        "owner_exits_protected",
+        Upstream.db_connection_checkout_protected_ebin(),
         [c1: work(:infinity)],
         keep_alive: [],
         allow_crash: true,
@@ -249,5 +252,59 @@ defmodule GlaPlus.Step23DbConnectionTest do
 
     assert r.kind == :pass, Check.format(r)
     assert results == [[:disconnected, {:held, true}]]
+  end
+
+  describe "a checkout whose deadline has passed (#357)" do
+    # c1 holds the connection while the clock passes c2's deadline; only
+    # then does c2 ask. Whether c2 is queued behind c1 or comes after the
+    # checkin, its deadline is behind it when the connection reaches it.
+    defp past_deadline(name, ebin) do
+      st = Fix.DbStubs
+      clock = Fix.DbClock
+
+      run(
+        name,
+        ebin,
+        [
+          c1: {Fix.DbClient, :hold_past, [{:pid, :proxy}, 5, {:pid, :c2}]},
+          c2: {Fix.DbClient, :work_by, [{:pid, :proxy}, 5]}
+        ],
+        clients: [
+          own: {clock, :start, [[{:pid, :c1}]]},
+          c1: {Fix.DbClient, :hold_past, [{:pid, :proxy}, 5, {:pid, :c2}]},
+          c2: {Fix.DbClient, :work_by, [{:pid, :proxy}, 5]}
+        ],
+        stubs: %{
+          {:telemetry, :execute, 3} => {st, :telemetry},
+          {System, :monotonic_time, 0} => {clock, :now},
+          {System, :monotonic_time, 1} => {clock, :now},
+          {:erlang, :monotonic_time, 0} => {clock, :now},
+          {:erlang, :monotonic_time, 1} => {clock, :now},
+          {DBConnection.Util, :inspect_pid, 1} => {st, :inspect_pid},
+          {DBConnection.Ownership.Proxy, :pruned_stacktrace, 1} => {st, :pruned_stacktrace},
+          {DBConnection.Ownership.Proxy, :start_poll, 2} => {st, :start_poll}
+        },
+        # (the time a request has left can be negative here)
+        bounds: %{max_mailbox: 4, min_int: -100, max_int: 20_000, max_timer_fires: 1}
+      )
+    end
+
+    test "is refused", %{ebin: ebin} do
+      {r, results} = past_deadline("past_deadline", ebin)
+      assert r.kind == :pass, Check.format(r)
+
+      assert [[:held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
+
+    test "on the code before the fix it gets the connection" do
+      {r, results} =
+        past_deadline("past_deadline_before_357", Upstream.db_connection_before_357_ebin())
+
+      assert r.kind == :pass, Check.format(r)
+      # (refused only when the deadline timer fires at the proxy first)
+      assert [[:held, :held], [:held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
   end
 end

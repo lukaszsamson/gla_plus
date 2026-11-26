@@ -42,6 +42,27 @@ defmodule Fix.DbStubs do
   def start_poll(_now, state), do: state
 end
 
+# A clock that the scenario moves: a public table that `own` creates. Before
+# it exists the time is 0.
+defmodule Fix.DbClock do
+  def now do
+    :ets.lookup_element(:gla_clock, :now, 2)
+  rescue
+    ArgumentError -> 0
+  end
+
+  def now(_unit), do: now()
+
+  def start(peers) do
+    :ets.new(:gla_clock, [:named_table, :public])
+    :ets.insert(:gla_clock, {:now, 0})
+    for p <- peers, do: send(p, :clock)
+    :owner
+  end
+
+  def set(t), do: :ets.insert(:gla_clock, {:now, t})
+end
+
 defmodule Fix.DbClient do
   alias DBConnection.Holder
 
@@ -82,4 +103,39 @@ defmodule Fix.DbClient do
 
   # the owner of the proxy: it only has to stay alive
   def own, do: :owner
+
+  # Holds the connection while the clock passes `time`, then lets `other`
+  # ask for it and checks in.
+  def hold_past(proxy, time, other) do
+    receive do
+      :clock -> :ok
+    end
+
+    case Holder.checkout(proxy, [self()], timeout: :infinity) do
+      {:ok, pool_ref, _mod, _checkin_time, _state} ->
+        Fix.DbClock.set(time + 1)
+        send(other, :go)
+        Holder.checkin(pool_ref)
+        :held
+
+      {:error, _error} ->
+        :refused
+    end
+  end
+
+  # Asks for the connection with a deadline, once it is told to.
+  def work_by(proxy, deadline) do
+    receive do
+      :go -> :ok
+    end
+
+    case Holder.checkout(proxy, [self()], timeout: :infinity, deadline: deadline) do
+      {:ok, pool_ref, _mod, _checkin_time, _state} ->
+        Holder.checkin(pool_ref)
+        :held
+
+      {:error, error} ->
+        {:refused, error.message}
+    end
+  end
 end

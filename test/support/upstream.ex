@@ -94,6 +94,38 @@ defmodule GlaPlus.Upstream do
   end
 
   @doc """
+  db_connection as it was before "Reject checkouts after deadline (#357)":
+  `Holder.checkout_result` does not look at the deadline.
+  """
+  def db_connection_before_357_ebin do
+    patched_ebin(:db_connection, "pre357", fn dir ->
+      path = Path.join(dir, "lib/db_connection/holder.ex")
+      source = File.read!(path)
+
+      from = """
+          if deadline_reached?(timeout) do
+            err = checkout_deadline_error()
+            disconnect(pool_ref, err)
+            {:error, err}
+          else
+      """
+
+      to = """
+          if false and deadline_reached?(timeout) do
+            err = checkout_deadline_error()
+            disconnect(pool_ref, err)
+            {:error, err}
+          else
+      """
+
+      unless String.contains?(source, from),
+        do: raise("holder.ex does not look as expected; the patch was written for 6599057")
+
+      File.write!(path, String.replace(source, from, to))
+    end)
+  end
+
+  @doc """
   A candidate change for the `badarg` a client gets when the proxy deletes
   the holder between giving it away and the client's first use: the
   client's `:ets.update_element/3` in `Holder.checkout_call/5` gets the

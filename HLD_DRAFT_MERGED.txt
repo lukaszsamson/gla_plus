@@ -816,12 +816,19 @@ functions.
 
   M3b The next protocol property, from db_connection #357 (the fix is in
       Holder; #355's was in the proxy): a checkout whose deadline has
-      passed never enters the user's callback
-      (integration_test/cases/queue_test.exs). First an already expired
-      deadline; then a small monotonic clock that can cross the deadline
-      while the request waits; then the real ConnectionPool in place of
-      the fixture pool, with the queue poll on. Needs M4a, the timer
-      budgets and the process dictionary of M5.
+      passed does not get the connection. DONE in part (docs/STEP18.md):
+      a clock the scenario moves (a shared table); the property holds on
+      6599057 and fails with the fix switched off, both behind the
+      ownership proxy and with the real ConnectionPool, which runs
+      unmodified with one connection. Stubbed: the connection supervisor
+      and the connection process (a GenServer of the scenario that uses
+      the real Holder.update/4), unique integers, Process.info.
+      OPEN: the pool's queue poll and idle ping are held at zero
+      (timer_budgets), so CoDel dropping (drop_slow, select with guards)
+      and the idle ping are not explored; that needs a clock that moves
+      by itself, in steps, with timers tied to it. The real
+      DBConnection.Connection (a gen_statem with connect, backoff and
+      after_connect) in place of the stand-in. Ownership.Manager.
 
   M6  Breadth, chosen by the property being checked next:
       - strings in two forms: the opaque one stays the default; a byte
@@ -864,9 +871,10 @@ runs on the BEAM, and a note of what a pass still does not cover.
 Three, per project and as a mean over projects, not one percentage:
 entry points translated; whole modules (every entry point); and process
 protocols exercised end to end through a client operation with a
-property, with the stubs each one needed. Today the third is 2: Tracker
-replication (phoenix_pubsub) and ownership checkout (db_connection), the
-second with a fixture pool and a replaced client entry.
+property, with the stubs each one needed. Today the third is 3: Tracker
+replication (phoenix_pubsub), ownership checkout through the proxy
+(db_connection, fixture pool) and checkout from the real ConnectionPool
+(connection process and its supervisor stubbed, periodic timers off).
 
 What 80% takes, from the per-entry blocker sets of the census
 (infrastructure applications, 493 entry points in 131 modules in the

@@ -307,4 +307,103 @@ defmodule GlaPlus.Step23DbConnectionTest do
       assert message =~ "deadline reached while in queue"
     end
   end
+
+  describe "the real ConnectionPool" do
+    # DBConnection.ConnectionPool unmodified, with one connection. Stubbed:
+    # the supervisor that starts connections and the connection process
+    # itself (Fix.DbConnProc connects and reconnects), the clock, unique
+    # integers, Process.info. Its two periodic timers (queue poll, idle
+    # ping) are held at zero: they never fire in these runs.
+    defp pooled(name, ebin, clients, clock \\ Fix.DbStubs, clock_fun \\ :monotonic_time) do
+      st = Fix.DbStubs
+      ps = Fix.DbPoolStubs
+
+      run(name, ebin, Keyword.delete(clients, :own),
+        modules: [
+          DBConnection.ConnectionPool,
+          DBConnection.Holder,
+          DBConnection.Util,
+          DBConnection.ConnectionError
+        ],
+        servers: [
+          dbc: {Fix.DbConnProc, nil},
+          pool: {DBConnection.ConnectionPool, {Fix.DbConn, [conn: {:pid, :dbc}]}}
+        ],
+        clients: clients,
+        keep_alive: Keyword.keys(Keyword.take(clients, [:own])),
+        stubs: %{
+          {:telemetry, :execute, 3} => {st, :telemetry},
+          {System, :monotonic_time, 0} => {clock, clock_fun},
+          {System, :monotonic_time, 1} => {clock, clock_fun},
+          {:erlang, :monotonic_time, 0} => {clock, clock_fun},
+          {:erlang, :monotonic_time, 1} => {clock, clock_fun},
+          {System, :convert_time_unit, 3} => {ps, :convert_time_unit},
+          {System, :unique_integer, 0} => {ps, :unique_integer},
+          {Process, :info, 2} => {ps, :process_info},
+          {:erlang, :unique_integer, 0} => {ps, :unique_integer},
+          {:erlang, :process_info, 2} => {ps, :process_info},
+          {DBConnection.Util, :inspect_pid, 1} => {st, :inspect_pid},
+          {DBConnection, :register_as_pool, 1} => {ps, :register_as_pool},
+          {DBConnection.ConnectionPool.Pool, :start_supervised, 3} => {ps, :start_supervised},
+          {DBConnection.ConnectionPool.Pool, :stop_supervised, 1} => {ps, :stop_supervised},
+          {DBConnection.Connection, :disconnect, 3} => {ps, :reconnect},
+          {DBConnection.Connection, :stop, 3} => {ps, :reconnect},
+          {DBConnection.Connection, :ping, 2} => {ps, :reconnect}
+        },
+        timer_budgets: %{"connection_pool.ex:409" => 0, "connection_pool.ex:415" => 0},
+        bounds: %{max_mailbox: 4, min_int: -100, max_int: 20_000, max_timer_fires: 1}
+      )
+    end
+
+    defp pwork(timeout), do: {Fix.DbClient, :work, [{:pid, :pool}, timeout]}
+
+    test "one client", %{ebin: ebin} do
+      {r, results} = pooled("pool_one", ebin, c1: pwork(:infinity))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[{:held, true}]]
+    end
+
+    test "two clients: the second waits in the pool's queue", %{ebin: ebin} do
+      {r, results} = pooled("pool_two", ebin, c1: pwork(:infinity), c2: pwork(:infinity))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[{:held, true}, {:held, true}]]
+    end
+
+    test "a checkout whose deadline has passed is refused (#357)", %{ebin: ebin} do
+      {r, results} =
+        pooled(
+          "pool_past_deadline",
+          ebin,
+          [
+            own: {Fix.DbClock, :start, [[{:pid, :c1}]]},
+            c1: {Fix.DbClient, :hold_past, [{:pid, :pool}, 5, {:pid, :c2}]},
+            c2: {Fix.DbClient, :work_by, [{:pid, :pool}, 5]}
+          ],
+          Fix.DbClock,
+          :now
+        )
+
+      assert r.kind == :pass, Check.format(r)
+      assert [[:held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
+
+    test "on the code before the fix it gets the connection" do
+      {r, results} =
+        pooled(
+          "pool_past_deadline_before_357",
+          Upstream.db_connection_before_357_ebin(),
+          [
+            own: {Fix.DbClock, :start, [[{:pid, :c1}]]},
+            c1: {Fix.DbClient, :hold_past, [{:pid, :pool}, 5, {:pid, :c2}]},
+            c2: {Fix.DbClient, :work_by, [{:pid, :pool}, 5]}
+          ],
+          Fix.DbClock,
+          :now
+        )
+
+      assert r.kind == :pass, Check.format(r)
+      assert [:held, :held] in results
+    end
+  end
 end

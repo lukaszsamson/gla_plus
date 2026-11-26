@@ -416,6 +416,15 @@ EtsDeleteObject(self, t, obj, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : o # obj)])))
 
+\* first/1 and last/1: the keys are in order for set and ordered_set here
+EndOfTable == TAtom("$end_of_table")
+EtsFirst(self, t, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(IF tab.objs = <<>> THEN EndOfTable ELSE KeyOf(tab, tab.objs[1]), h))
+EtsLast(self, t, h) ==
+  WithTab(self, t, h, LAMBDA tab :
+    OkH(IF tab.objs = <<>> THEN EndOfTable ELSE KeyOf(tab, tab.objs[Len(tab.objs)]), h))
+
 EtsTab2List(self, t, h) == WithTab(self, t, h, LAMBDA tab : OkH(TList(tab.objs), h))
 
 \* lookup_element(Tab, Key, Pos): badarg without the key (set tables)

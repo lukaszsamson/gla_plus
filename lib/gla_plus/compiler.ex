@@ -142,6 +142,8 @@ defmodule GlaPlus.Compiler do
     {:delete, 1} => "EtsDelete1",
     {:delete_object, 2} => "EtsDeleteObject",
     {:tab2list, 1} => "EtsTab2List",
+    {:first, 1} => "EtsFirst",
+    {:last, 1} => "EtsLast",
     {:match_object, 2} => "EtsMatchObject",
     {:select, 2} => "EtsSelect2",
     {:select, 3} => "EtsSelect3",

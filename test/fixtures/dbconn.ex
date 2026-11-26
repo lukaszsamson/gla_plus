@@ -42,6 +42,54 @@ defmodule Fix.DbStubs do
   def start_poll(_now, state), do: state
 end
 
+# What stands for a DBConnection.Connection process next to the real
+# ConnectionPool: it connects when the pool tells it to (a holder table,
+# given to the pool as a checkin) and again after a disconnect or a ping.
+defmodule Fix.DbConnProc do
+  use GenServer
+  alias DBConnection.Holder
+
+  def init(_), do: {:ok, nil}
+
+  def handle_info({:connect, pool, tag}, _st) do
+    Holder.update(pool, tag, Fix.DbConn, :connected)
+    {:noreply, {pool, tag}}
+  end
+
+  def handle_cast(:reconnect, {pool, tag} = st) do
+    Holder.update(pool, tag, Fix.DbConn, :connected)
+    {:noreply, st}
+  end
+end
+
+# Stubs for the surroundings of the real ConnectionPool.
+defmodule Fix.DbPoolStubs do
+  def register_as_pool(_mod), do: :ok
+
+  # the supervisor of the connections: here one process of the scenario
+  def start_supervised(tag, _mod, opts) do
+    send(Keyword.fetch!(opts, :conn), {:connect, self(), tag})
+    {:ok, make_ref()}
+  end
+
+  def stop_supervised(_ref), do: :ok
+
+  # DBConnection.Connection.disconnect/3, stop/3, ping/2
+  def reconnect({pid, _holder}, _err, _state), do: GenServer.cast(pid, :reconnect)
+  def reconnect({pid, _holder}, _state), do: GenServer.cast(pid, :reconnect)
+
+  def convert_time_unit(time, _from, _to), do: time
+
+  # only the pool asks: a counter of its own is enough
+  def unique_integer do
+    n = Process.get(:gla_unique, 0)
+    Process.put(:gla_unique, n + 1)
+    n
+  end
+
+  def process_info(_pid, _item), do: nil
+end
+
 # A clock that the scenario moves: a public table that `own` creates. Before
 # it exists the time is 0.
 defmodule Fix.DbClock do

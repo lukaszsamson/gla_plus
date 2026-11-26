@@ -1122,7 +1122,7 @@ defmodule GlaPlus.Compiler do
 
       :error in texts ->
         unsup(
-          "a string with characters the model does not hold (newline, quote, non-printable)",
+          "a string with characters that are not printable",
           ctx
         )
 
@@ -2856,12 +2856,12 @@ defmodule GlaPlus.Compiler do
   end
 
   defp lit(b) when is_binary(b) do
-    if String.printable?(b) and not String.contains?(b, ["\n", "\\", "\""]) do
+    if String.printable?(b) do
       # remembered so the emitter can generate the order of strings
       if st = Process.get(:gla_state),
         do: Process.put(:gla_state, %{st | binaries: MapSet.put(st.binaries, b)})
 
-      {:ok, "TBin(#{str(b)})"}
+      {:ok, "TBin(#{bin_str(b)})"}
     else
       :error
     end
@@ -2883,6 +2883,25 @@ defmodule GlaPlus.Compiler do
       do: Process.put(:gla_state, %{st | atoms: MapSet.put(st.atoms, a)})
 
     "TAtom(#{str(Atom.to_string(a))})"
+  end
+
+  @doc """
+  The text of a string value as a TLA+ string. Characters that a TLA+
+  string (or TLC's output of one) does not carry are written with `%`:
+  newline `%n`, tab `%t`, return `%r`, quote `%q`, backslash `%b`, and `%`
+  itself `%p`. Equal strings stay equal, and concatenation is kept.
+  `GlaPlus.TLC.Value` turns them back.
+  """
+  def bin_str(b) do
+    "\"" <>
+      String.replace(b, ["%", "\n", "\t", "\r", "\"", "\\"], fn
+        "%" -> "%p"
+        "\n" -> "%n"
+        "\t" -> "%t"
+        "\r" -> "%r"
+        "\"" -> "%q"
+        "\\" -> "%b"
+      end) <> "\""
   end
 
   @doc "A TLA+ string literal."

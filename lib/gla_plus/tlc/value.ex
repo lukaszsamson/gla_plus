@@ -79,7 +79,7 @@ defmodule GlaPlus.TLC.Value do
   def term({:rec, %{"l" => es}}), do: "[" <> Enum.map_join(es, ", ", &term/1) <> "]"
   def term({:rec, %{"p" => p}}), do: "#PID<" <> pid(p) <> ">"
   def term({:rec, %{"r" => [p, n]}}), do: "#Ref<#{pid(p)}.#{n}>"
-  def term({:rec, %{"b" => s}}), do: inspect(s)
+  def term({:rec, %{"b" => s}}), do: inspect(text(s))
 
   def term({:rec, %{"m" => f}}) do
     pairs =
@@ -98,7 +98,7 @@ defmodule GlaPlus.TLC.Value do
   def to_elixir({:rec, %{"a" => a}}), do: String.to_atom(a)
   def to_elixir({:rec, %{"t" => es}}), do: es |> Enum.map(&to_elixir/1) |> List.to_tuple()
   def to_elixir({:rec, %{"l" => es}}), do: Enum.map(es, &to_elixir/1)
-  def to_elixir({:rec, %{"b" => s}}), do: s
+  def to_elixir({:rec, %{"b" => s}}), do: text(s)
 
   def to_elixir({:rec, %{"m" => {:fun, pairs}}}),
     do: Map.new(pairs, fn {k, v} -> {to_elixir(k), to_elixir(v)} end)
@@ -126,4 +126,17 @@ defmodule GlaPlus.TLC.Value do
 
   def plain(s) when is_binary(s), do: inspect(s)
   def plain(other), do: to_string(other)
+
+  # the text of a string value (see Compiler.bin_str/1)
+  defp text(s) do
+    Regex.replace(~r/%(.)/, s, fn
+      _, "p" -> "%"
+      _, "n" -> "\n"
+      _, "t" -> "\t"
+      _, "r" -> "\r"
+      _, "q" -> "\""
+      _, "b" -> "\\"
+      all, _ -> all
+    end)
+  end
 end

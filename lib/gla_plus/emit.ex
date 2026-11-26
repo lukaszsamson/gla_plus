@@ -168,7 +168,7 @@ defmodule GlaPlus.Emit do
       compiled.binaries
       |> Enum.sort()
       |> Enum.with_index(1)
-      |> Enum.map(fn {b, i} -> "s = #{Compiler.str(b)} -> #{i}" end)
+      |> Enum.map(fn {b, i} -> "s = #{Compiler.bin_str(b)} -> #{i}" end)
 
     # '$1', '$2', ... are match specification variables
     ms_arms =

@@ -411,14 +411,16 @@ defmodule GlaPlus.Step23DbConnectionTest do
     # Time is the scenario's clock; the pool's queue poll may fire once
     # (at 2000), the idle ping is held at zero. c1 holds the connection
     # until 1600; c2 is queued behind it with the deadline 1500.
-    defp timed(name, ebin, clock) do
+    defp timed(name, ebin, clock, opts \\ []) do
       st = Fix.DbStubs
       ps = Fix.DbPoolStubs
 
-      clients = [
-        c1: {Fix.DbClient, :hold_until, [{:pid, :pool}, 1600, {:pid, :c2}]},
-        c2: {Fix.DbClient, :work_by, [{:pid, :pool}, 1500]}
-      ]
+      clients =
+        opts[:clients] ||
+          [
+            c1: {Fix.DbClient, :hold_until, [{:pid, :pool}, 1600, {:pid, :c2}]},
+            c2: {Fix.DbClient, :work_by, [{:pid, :pool}, 1500]}
+          ]
 
       run(name, ebin, clients,
         modules: [
@@ -448,9 +450,29 @@ defmodule GlaPlus.Step23DbConnectionTest do
           {DBConnection.Connection, :stop, 3} => {ps, :reconnect},
           {DBConnection.Connection, :ping, 2} => {ps, :reconnect}
         },
-        timer_budgets: %{"connection_pool.ex:409" => 1, "connection_pool.ex:415" => 0},
+        timer_budgets:
+          opts[:timer_budgets] || %{"connection_pool.ex:409" => 1, "connection_pool.ex:415" => 0},
         bounds: %{max_mailbox: 4, min_int: -3000, max_int: 20_000, max_timer_fires: 2}
       )
+    end
+
+    # c1 holds the connection through two polls of the queue (at 2000 and
+    # 4000); c2 waits behind it all that time, without a deadline.
+    test "a request that waits through two polls is dropped from the queue", %{ebin: ebin} do
+      {r, results} =
+        timed("timed_drop", ebin, :quiet,
+          clients: [
+            c1: {Fix.DbClient, :hold_until, [{:pid, :pool}, 4500, {:pid, :c2}]},
+            c2: {Fix.DbClient, :work_by, [{:pid, :pool}, nil]}
+          ],
+          timer_budgets: %{"connection_pool.ex:409" => 2, "connection_pool.ex:415" => 0}
+        )
+
+      assert r.kind == :pass, Check.format(r)
+      assert [[:held, {:refused, message}]] = results
+      assert message =~ "request was dropped from queue after 4000ms"
+      # the message is the library's own, line breaks included
+      assert message =~ "fast enough. You can address this by:\n\n  1. Ensuring"
     end
 
     test "code takes no time: the late checkout is refused", %{ebin: ebin} do

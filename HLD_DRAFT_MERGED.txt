@@ -829,9 +829,10 @@ functions.
       monotonic_time reads it. With it the property holds for the real
       pool with the queue poll firing once (6,779 states quiet, 1.76
       million with time passing at any moment).
-      OPEN: two polls with a request waiting through both, so that
-      CoDel drops it (drop_slow, select with guards); the idle ping;
-      receive-after and call timeouts tied to the clock. The real
+      A request that waits through two polls is dropped by CoDel
+      (drop_slow), with the library's message.
+      OPEN: the idle ping; receive-after and call timeouts tied to the
+      clock. The real
       DBConnection.Connection (a gen_statem with connect, backoff and
       after_connect) in place of the stand-in. Ownership.Manager.
 

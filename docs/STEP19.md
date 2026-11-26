@@ -58,6 +58,21 @@ pool is between two steps, the deadline message can be late, and the
 poll can fire before or after the checkin: the property holds in all of
 it, at 260 times the states of the quiet run.
 
+## A request dropped from the queue
+
+`c1` holds the connection until 4500; `c2` waits behind it without a
+deadline; the poll may fire twice (2000 and 4000). At the second poll
+the pool finds that nothing has moved for longer than its target and
+drops the request (`timeout/5`, `drop_slow/3`: `:ets.select/2` and
+`select_delete/2` with a guard, a reply per dropped request). `c2` gets
+
+    connection not available and request was dropped from queue after 4000ms. ...
+
+in every run (`:quiet`, 1,469 states), the library's own message with
+its line breaks. For that, strings in the model now carry newlines,
+quotes and backslashes (written with `%` inside TLA+, turned back in
+results).
+
 ## Limits
 
 - Time has only the moments at which timers are due. A deadline that no
@@ -66,6 +81,4 @@ it, at 260 times the states of the quiet run.
 - `receive ... after` and call timeouts are not tied to the clock: they
   may happen at any moment, as before.
 - One clock and one unit: native time and milliseconds are the same.
-- The poll fires once here. The path that drops requests from the queue
-  (`drop_slow`) needs two polls with a request waiting through both, and
-  a second request to be dropped; not explored yet.
+- The idle ping is held at zero in every run.

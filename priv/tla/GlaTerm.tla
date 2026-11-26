@@ -419,6 +419,12 @@ Push(o, k, env) ==
      THEN (IF "push" \in DOMAIN o THEN Append(o.push, [k |-> k, env |-> env])
            ELSE <<[k |-> k, env |-> env]>>)
      ELSE o[x]]
+\* proc_lib:hibernate(M, F, A): the process goes on in M:F(A) with nothing
+\* of its caller left. `o` is the first step of that call; the frames it
+\* pushed itself stay, every other frame of the process goes.
+Become(o) ==
+  [x \in DOMAIN o \cup {"reset"} |->
+     IF x = "reset" THEN (IF "push" \in DOMAIN o THEN Len(o.push) ELSE 0) ELSE o[x]]
 \* the result of code without effects, as an outcome
 AsOutcome(r, h, loc) == IF r.ok THEN ORet(r.v, r.h, loc)
                         ELSE ORaise(ErrClass(r), r.v, ErrHeap(r, h), loc)

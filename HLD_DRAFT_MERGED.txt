@@ -1171,6 +1171,10 @@ Agreed, in the order of 9.3 from here on
      deadlocks.
      Also done (docs/STEP24.md): the real DBConnection.Connection
      next to the real ConnectionPool, in place of the stand-in.
+     Also done (docs/STEP26.md): the sys protocol, from OTP's own
+     sys.erl and gen.erl, through cowboy_loop unmodified; and
+     proc_lib:hibernate/3. Census: 75% of entry points, 53% of whole
+     modules.
   3. OTP gaps one observable operation at a time: Process.info fields
      from kernel state, sys/proc_lib through one real loop, ETS
      operations of one protocol (GPT); unique_integer and persistent_term

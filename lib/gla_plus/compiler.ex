@@ -213,6 +213,12 @@ defmodule GlaPlus.Compiler do
     :proplists
   ]
 
+  # OTP modules with process code (receive loops, sends) that a scenario
+  # may reach: translated from their own source like the scenario's modules.
+  # sys is the system-message protocol (suspend, resume, get_state,
+  # terminate), gen what it replies with.
+  @otp_process [:sys, :gen]
+
   # Conversions between strings, atoms and integers (the encoding argument
   # of the two-argument forms is ignored: text is text here).
   @text_bifs %{
@@ -310,6 +316,8 @@ defmodule GlaPlus.Compiler do
       (mod == Kernel and fun == :inspect and arity in [1, 2]) or
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
+      {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
+      (mod in @otp_process and Loader.core(mod) != :error) or
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
       is_map_key(@pdict, {mod, fun, arity}) or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
@@ -368,7 +376,9 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_heap, "h")
     Process.put(:gla_recops, %{})
     Process.put(:gla_callees, %{})
-    Process.put(:gla_mods, MapSet.new(modules))
+    Process.put(:gla_mods, MapSet.new(modules ++ @otp_process))
+    # (a call whose target is a value chooses among the scenario's own modules)
+    Process.put(:gla_user_mods, MapSet.new(modules))
     Process.put(:gla_loc, "")
     Process.put(:gla_cores, %{})
     Process.put(:gla_entries, %{})
@@ -1931,6 +1941,35 @@ defmodule GlaPlus.Compiler do
       mfa == {:erlang, :function_exported, 3} and stub(:erlang, :function_exported, 3) == nil ->
         comp_exported(args, env, ctx, k)
 
+      # proc_lib:hibernate(M, F, [A, B]): the process continues in M:F(A, B)
+      # and nothing of the caller is left (its stack is thrown away); when
+      # that function returns, the process ends
+      mfa == {:proc_lib, :hibernate, 3} and stub(:proc_lib, :hibernate, 3) == nil ->
+        [hm, hf, list] = args
+
+        with true <- ctx.mode == :code,
+             true <- :cerl.is_literal(hm) and :cerl.is_literal(hf),
+             {:ok, elems} <- list_elements(list),
+             target = {:cerl.concrete(hm), :cerl.concrete(hf), length(elems)},
+             {:ok, _} <- fun_def(elem(target, 0), elem(target, 1), elem(target, 2)) do
+          assume(
+            "proc_lib:hibernate/3 continues in the function it names with the caller's stack gone; that the process sleeps until a message arrives is not modelled"
+          )
+
+          comp_list(elems, env, ctx, fn vs ->
+            proc = proc_operator(target, ctx)
+
+            {"Become(#{proc.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ [heap()], ", ")}))",
+             fvs(vs)}
+          end)
+        else
+          _ ->
+            unsup(
+              "proc_lib:hibernate/3 with a module, function or arguments that are not written out, or inside a closure",
+              ctx
+            )
+        end
+
       lit? ->
         {mod, fun, _} = mfa
         here = Process.get(:gla_loc)
@@ -2006,7 +2045,7 @@ defmodule GlaPlus.Compiler do
       end
     end
 
-    mods = if known.(m), do: [known.(m)], else: Enum.sort(Process.get(:gla_mods))
+    mods = if known.(m), do: [known.(m)], else: Enum.sort(Process.get(:gla_user_mods))
 
     candidates =
       for mod <- mods,
@@ -2266,7 +2305,7 @@ defmodule GlaPlus.Compiler do
               {other, ofv} =
                 unsup("function_exported?/3 for a module that is not part of the scenario", ctx)
 
-              Process.get(:gla_mods)
+              Process.get(:gla_user_mods)
               |> Enum.sort()
               |> Enum.reverse()
               |> Enum.reduce({other, MapSet.union(ofv, mfv)}, fn mod, {else_code, fv} ->
@@ -2291,7 +2330,7 @@ defmodule GlaPlus.Compiler do
     mods =
       if :cerl.is_literal(m),
         do: [:cerl.concrete(m)],
-        else: Enum.sort(Process.get(:gla_mods))
+        else: Enum.sort(Process.get(:gla_user_mods))
 
     candidates =
       for mod <- mods,
@@ -2351,7 +2390,7 @@ defmodule GlaPlus.Compiler do
     here = Process.get(:gla_loc)
 
     candidates =
-      Process.get(:gla_mods)
+      Process.get(:gla_user_mods)
       |> Enum.filter(
         &(match?({:ok, _}, fun_def(&1, fun, arity)) and {&1, fun, arity} not in ctx.stack)
       )

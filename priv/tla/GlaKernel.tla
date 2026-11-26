@@ -726,7 +726,9 @@ BatchProbe(o) ==
 (* on top first.                                                           *)
 RECURSIVE Settle(_, _, _)
 Settle(p, o, stk) ==
-  LET s == (IF "push" \in DOMAIN o THEN o.push ELSE <<>>) \o stk
+  LET pushed == IF "push" \in DOMAIN o THEN o.push ELSE <<>>
+      \* (after a hibernate only the frames of the new call are left)
+      s == IF "reset" \in DOMAIN o THEN SubSeq(pushed, 1, o.reset) ELSE pushed \o stk
       i == CatchIdx(s)
   IN  IF Len(s) > MaxStack THEN [o |-> o, stk |-> s]     \* over the bound: Apply stops
       ELSE IF o.tag = "ret" /\ s # <<>>

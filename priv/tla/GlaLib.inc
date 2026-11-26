@@ -2,13 +2,20 @@
 \* GlaLib: pasted into every generated GlaCode module. It needs three
 \* generated definitions that come before it:
 \*   AtomRank(s)   position of an atom in Erlang's atom order
-\*   BinRank(s)    the same for the strings the program contains
+\*   AtomBytes(s), AtomInsp(s)  the name of an atom and how inspect prints
+\*                 it, as bytes; BytesAtom(bs) the atom with that name
 \*   PidRank(p)    an order on the scenario's processes
 \*   ApplyFun(self, f, args, h)   calls a closure; declared RECURSIVE above
 \* ===========================================================================
 
 \* ---- Erlang term order ----------------------------------------------------
 \* number < atom < reference < fun < pid < tuple < map < list < bitstring
+\* binaries compare byte by byte, a prefix before what it is a prefix of
+RECURSIVE BytesLess(_, _)
+BytesLess(a, b) == IF b = <<>> THEN FALSE
+                   ELSE IF a = <<>> THEN TRUE
+                   ELSE IF Head(a) # Head(b) THEN Head(a) < Head(b)
+                   ELSE BytesLess(Tail(a), Tail(b))
 RECURSIVE TermLess(_, _), SeqLess(_, _), SortTermSet(_), InsertSorted(_, _), SortTerms(_)
 
 \* An unnamed table id is a reference on the BEAM; here it sorts after the
@@ -50,7 +57,7 @@ TermLess(a, b) ==
                   ELSE IF ka # kb THEN SeqLess(ka, kb)
                   ELSE SeqLess([i \in 1..Len(ka) |-> a.m[ka[i]]],
                                [i \in 1..Len(kb) |-> b.m[kb[i]]])
-         [] Is(a, "b") -> BinRank(a.b) < BinRank(b.b)
+         [] Is(a, "b") -> BytesLess(a.b, b.b)
          [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of functions")
 
 InsertSorted(x, s) ==
@@ -106,6 +113,37 @@ ListsSort(a)        == IF IsList(a) THEN Ok(TList(SortTerms(a.l))) ELSE BadArg
 \* ---- maps ------------------------------------------------------------------
 BadMap(m) == Err(TTup(<<TAtom("badmap"), m>>))
 MapKeysSeq(m)  == SortTermSet(DOMAIN m.m)
+
+\* to_string, atoms and inspect
+StrOf(x) == IF Is(x, "b") THEN Ok(x)
+            ELSE IF x = TAtom("nil") THEN Ok(TBin(<<>>))
+            ELSE IF Is(x, "a") THEN Ok(TBin(AtomBytes(x.a)))
+            ELSE IF Is(x, "i") THEN Ok(TBin(IntBytes(x.i)))
+            ELSE Err(Unsupported(-3))
+AtomToBin(x) == IF Is(x, "a") THEN Ok(TBin(AtomBytes(x.a))) ELSE Err(TAtom("badarg"))
+BinToAtom(x) == IF Is(x, "b") THEN Ok(TAtom(BytesAtom(x.b))) ELSE Err(TAtom("badarg"))
+\* inspect: as Elixir prints integers, atoms, strings, tuples, lists and
+\* maps (keys in term order); pids, references and functions by their
+\* names in the model
+RECURSIVE InspBytes(_), InspSeq(_), InspPairs(_, _)
+InspSeq(s) == IF s = <<>> THEN <<>>
+              ELSE InspBytes(Head(s)) \o (IF Len(s) = 1 THEN <<>> ELSE <<44, 32>> \o InspSeq(Tail(s)))
+InspPairs(m, ks) ==
+  IF ks = <<>> THEN <<>>
+  ELSE InspBytes(Head(ks)) \o <<32, 61, 62, 32>> \o InspBytes(m.m[Head(ks)])
+       \o (IF Len(ks) = 1 THEN <<>> ELSE <<44, 32>> \o InspPairs(m, Tail(ks)))
+InspBytes(x) ==
+  CASE Is(x, "i") -> IntBytes(x.i)
+    [] Is(x, "a") -> AtomInsp(x.a)
+    [] Is(x, "b") -> <<34>> \o x.b \o <<34>>
+    [] IsTuple(x) -> <<123>> \o InspSeq(x.t) \o <<125>>
+    [] IsList(x)  -> <<91>> \o InspSeq(x.l) \o <<93>>
+    [] IsMap(x)   -> <<37, 123>> \o InspPairs(x, MapKeysSeq(x)) \o <<125>>
+    [] IsPid(x)   -> <<35, 80, 73, 68, 60>> \o IntBytes(PidRank(PidOf(x))) \o <<62>>
+    [] IsRef(x)   -> <<35, 82, 101, 102, 60>> \o IntBytes(PidRank(RefOf(x)[1])) \o <<46>>
+                     \o IntBytes(RefOf(x)[2]) \o <<62>>
+    [] OTHER      -> <<35, 70, 117, 110, 99, 116, 105, 111, 110, 60, 62>>
+Inspect(x) == Ok(TBin(InspBytes(x)))
 MapPairsSeq(m) == LET ks == MapKeysSeq(m)
                   IN  [i \in 1..Len(ks) |-> TTup(<<ks[i], m.m[ks[i]]>>)]
 Restrict(m, S) == TMap([k \in S |-> m.m[k]])

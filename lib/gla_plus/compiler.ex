@@ -1169,17 +1169,9 @@ defmodule GlaPlus.Compiler do
           others
       end)
 
-    texts = for {:text, t} <- chunks, do: lit(t)
-
     cond do
       :other in chunks ->
         unsup("binary construction that needs the bytes (only strings are built)", ctx)
-
-      :error in texts ->
-        unsup(
-          "a string with characters that are not printable",
-          ctx
-        )
 
       true ->
         nodes = for {:whole, n} <- chunks, do: n
@@ -1190,10 +1182,6 @@ defmodule GlaPlus.Compiler do
               {:text, t}, rest -> {{elem(lit(t), 1), no_fv()}, rest}
               {:whole, _}, [v | rest] -> {v, rest}
             end)
-
-          assume(
-            "strings are values with equality and concatenation; their bytes, sizes and order are not modelled"
-          )
 
           bif("BinCat", [{"<<" <> codes(items) <> ">>", fvs(items)}], ctx, k)
         end)
@@ -2395,7 +2383,7 @@ defmodule GlaPlus.Compiler do
 
       mod == Kernel and fun == :inspect and arity in [1, 2] ->
         assume(
-          "inspect/1 gives a text that is equal for equal terms; it is not the text Elixir prints"
+          "inspect/1 prints integers, atoms, strings, tuples, lists and maps as Elixir does (no escapes, map keys in term order, structs as maps); pids, references and functions by their names in the model"
         )
 
         bif("Inspect", [hd(vs)], ctx, k)
@@ -3171,17 +3159,8 @@ defmodule GlaPlus.Compiler do
       else: :error
   end
 
-  defp lit(b) when is_binary(b) do
-    if String.printable?(b) do
-      # remembered so the emitter can generate the order of strings
-      if st = Process.get(:gla_state),
-        do: Process.put(:gla_state, %{st | binaries: MapSet.put(st.binaries, b)})
-
-      {:ok, "TBin(#{bin_str(b)})"}
-    else
-      :error
-    end
-  end
+  # a binary: its bytes
+  defp lit(b) when is_binary(b), do: {:ok, "TBin(#{bytes(b)})"}
 
   defp lit(_), do: :error
 
@@ -3201,24 +3180,8 @@ defmodule GlaPlus.Compiler do
     "TAtom(#{str(Atom.to_string(a))})"
   end
 
-  @doc """
-  The text of a string value as a TLA+ string. Characters that a TLA+
-  string (or TLC's output of one) does not carry are written with `%`:
-  newline `%n`, tab `%t`, return `%r`, quote `%q`, backslash `%b`, and `%`
-  itself `%p`. Equal strings stay equal, and concatenation is kept.
-  `GlaPlus.TLC.Value` turns them back.
-  """
-  def bin_str(b) do
-    "\"" <>
-      String.replace(b, ["%", "\n", "\t", "\r", "\"", "\\"], fn
-        "%" -> "%p"
-        "\n" -> "%n"
-        "\t" -> "%t"
-        "\r" -> "%r"
-        "\"" -> "%q"
-        "\\" -> "%b"
-      end) <> "\""
-  end
+  @doc "The bytes of a binary as a TLA+ sequence."
+  def bytes(b), do: "<<" <> (b |> :erlang.binary_to_list() |> Enum.join(", ")) <> ">>"
 
   @doc "A TLA+ string literal."
   def str(s) do

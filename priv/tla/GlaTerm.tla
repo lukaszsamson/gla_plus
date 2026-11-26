@@ -100,31 +100,30 @@ Exc(mod, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom
 ExcNormalize(kind, x) ==
   IF kind # TAtom("error") THEN Ok(x)
   ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m THEN Ok(x)
-  ELSE IF x = TAtom("badarg") THEN Ok(Exc("Elixir.ArgumentError", "argument error"))
+  ELSE IF x = TAtom("badarg") THEN Ok(Exc("Elixir.ArgumentError", <<97, 114, 103, 117, 109, 101, 110, 116, 32, 101, 114, 114, 111, 114>>))   \* "argument error"
   ELSE IF x = TAtom("badarith")
-  THEN Ok(Exc("Elixir.ArithmeticError", "bad argument in arithmetic expression"))
+  THEN Ok(Exc("Elixir.ArithmeticError",   \* "bad argument in arithmetic expression"
+              <<98, 97, 100, 32, 97, 114, 103, 117, 109, 101, 110, 116, 32, 105, 110, 32, 97, 114, 105, 116, 104, 109, 101, 116, 105, 99, 32, 101, 120, 112, 114, 101, 115, 115, 105, 111, 110>>))
   ELSE Ok(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("original"),
                        TAtom("reason")} |->
                   IF k = TAtom("__struct__") THEN TAtom("Elixir.ErlangError")
                   ELSE IF k = TAtom("__exception__") THEN True
                   ELSE IF k = TAtom("original") THEN x ELSE TAtom("nil")]))
-(* Strings: values with equality and concatenation. *)
+(* Binaries: sequences of bytes. *)
 RECURSIVE CatSeq(_)
-CatSeq(s) == IF s = <<>> THEN "" ELSE Head(s).b \o CatSeq(Tail(s))
+CatSeq(s) == IF s = <<>> THEN <<>> ELSE Head(s).b \o CatSeq(Tail(s))
 BinCat(parts) == IF \A i \in 1..Len(parts) : Is(parts[i], "b") THEN Ok(TBin(CatSeq(parts)))
                  ELSE Err(TAtom("badarg"))
-\* iolist_to_binary for what is made of strings: a string, or a list of
-\* such (nested as deep as it likes). A byte in it needs strings as bytes.
-RECURSIVE IoText(_)
-IoOk(x) == Is(x, "b") \/ (IsList(x) /\ \A i \in 1..Len(x.l) : Is(x.l[i], "b") \/ IsList(x.l[i]))
+\* iolist_to_binary: bytes, binaries, and lists of those, nested as deep
+\* as they like
+RECURSIVE IoText(_), IoDeepOk(_)
+IsByte(x) == Is(x, "i") /\ x.i >= 0 /\ x.i <= 255
+IoDeepOk(x) == Is(x, "b") \/ (IsList(x) /\ \A i \in 1..Len(x.l) : IsByte(x.l[i]) \/ IoDeepOk(x.l[i]))
 IoText(x) == IF Is(x, "b") THEN x.b
-             ELSE IF x.l = <<>> THEN ""
+             ELSE IF Is(x, "i") THEN <<x.i>>
+             ELSE IF x.l = <<>> THEN <<>>
              ELSE IoText(x.l[1]) \o IoText(TList(Tail(x.l)))
-RECURSIVE IoDeepOk(_)
-IoDeepOk(x) == Is(x, "b") \/ (IsList(x) /\ \A i \in 1..Len(x.l) : IoDeepOk(x.l[i]))
-IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x)))
-              ELSE IF IsList(x) \/ Is(x, "b") THEN Err(Unsupported(-4))
-              ELSE Err(TAtom("badarg"))
+IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x))) ELSE Err(TAtom("badarg"))
 \* orelse / andalso called as functions: the second argument is a value
 BifOrElse(a, b)  == IF a = True THEN Ok(True) ELSE IF a = False THEN Ok(b)
                     ELSE Err(TTup(<<TAtom("badarg"), a>>))
@@ -133,15 +132,11 @@ BifAndAlso(a, b) == IF a = False THEN Ok(False) ELSE IF a = True THEN Ok(b)
 \* the arguments of apply/2,3 as a sequence
 ArgList(x) == IF IsList(x) THEN Ok(x) ELSE Err(TAtom("badarg"))
 
-StrOf(x) == IF Is(x, "b") THEN Ok(x)
-            ELSE IF x = TAtom("nil") THEN Ok(TBin(""))
-            ELSE IF Is(x, "a") THEN Ok(TBin(x.a))
-            ELSE IF Is(x, "i") THEN Ok(TBin(ToString(x.i)))
-            ELSE Err(Unsupported(-3))
-IntToBin(x)  == IF Is(x, "i") THEN Ok(TBin(ToString(x.i))) ELSE Err(TAtom("badarg"))
-AtomToBin(x) == IF Is(x, "a") THEN Ok(TBin(x.a)) ELSE Err(TAtom("badarg"))
-BinToAtom(x) == IF Is(x, "b") THEN Ok(TAtom(x.b)) ELSE Err(TAtom("badarg"))
-Inspect(x) == Ok(TBin("#inspect<" \o ToString(x) \o ">"))
+\* the decimal digits of an integer, as bytes
+RECURSIVE Digits(_)
+Digits(n) == IF n < 10 THEN <<48 + n>> ELSE Digits(n \div 10) \o <<48 + (n % 10)>>
+IntBytes(n) == IF n < 0 THEN <<45>> \o Digits(0 - n) ELSE Digits(n)
+IntToBin(x)  == IF Is(x, "i") THEN Ok(TBin(IntBytes(x.i))) ELSE Err(TAtom("badarg"))
 UtilsRaise(x) == IF Is(x, "b") THEN Ok(Exc("Elixir.RuntimeError", x.b)) ELSE Ok(x)
 GuardErr(r) == IF r = IntOverflow
                THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
@@ -176,7 +171,7 @@ BifIsTuple(a)   == Ok(Bool(IsTuple(a)))
 BifIsList(a)    == Ok(Bool(IsList(a)))
 BifIsMap(a)     == Ok(Bool(IsMap(a)))
 BifIsPid(a)     == Ok(Bool(IsPid(a)))
-BifIsBinary(a)  == Ok(Bool(Is(a, "b")))      \* binaries are whole strings here
+BifIsBinary(a)  == Ok(Bool(Is(a, "b")))
 BifIsReference(a) == Ok(Bool(IsRef(a)))
 BifIsFunction(a) == Ok(Bool(IsFun(a)))
 BifIsFunction2(a, n) == Ok(Bool(IsFun(a) /\ IsInt(n) /\ a.f[2] = n.i))

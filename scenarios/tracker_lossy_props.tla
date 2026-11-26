@@ -9,7 +9,8 @@ EXTENDS GlaKernel
 Views  == Elem(Result(driver), 1)
 Clocks == Elem(Result(driver), 2)
 Audit(i) == Elem(Elem(Result(driver), 3), i)
-Truth  == TList(<<TBin("k"), TBin("peer-own")>>)
+\* "k" and "peer-own" as bytes
+Truth  == TList(<<TBin(<<107>>), TBin(<<112, 101, 101, 114, 45, 111, 119, 110>>)>>)
 
 EqualClocks == Elem(Clocks, 1) = Elem(Clocks, 2) /\ Elem(Clocks, 2) = Elem(Clocks, 3)
 

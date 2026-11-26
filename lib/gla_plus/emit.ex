@@ -164,11 +164,21 @@ defmodule GlaPlus.Emit do
 
     pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
 
-    bin_arms =
-      compiled.binaries
-      |> Enum.sort()
-      |> Enum.with_index(1)
-      |> Enum.map(fn {b, i} -> "s = #{Compiler.bin_str(b)} -> #{i}" end)
+    # the name of each atom and how inspect prints it, as bytes
+    name_arms =
+      Enum.map(atoms, fn a ->
+        "s = #{Compiler.str(Atom.to_string(a))} -> #{Compiler.bytes(Atom.to_string(a))}"
+      end)
+
+    insp_arms =
+      Enum.map(atoms, fn a ->
+        "s = #{Compiler.str(Atom.to_string(a))} -> #{Compiler.bytes(inspect(a))}"
+      end)
+
+    atom_of_arms =
+      Enum.map(atoms, fn a ->
+        "bs = #{Compiler.bytes(Atom.to_string(a))} -> #{Compiler.str(Atom.to_string(a))}"
+      end)
 
     # '$1', '$2', ... are match specification variables
     ms_arms =
@@ -183,8 +193,14 @@ defmodule GlaPlus.Emit do
     PidRank(p) ==
       CASE #{Enum.join(pid_arms ++ ["OTHER -> 0"], "\n    [] ")}
 
-    BinRank(s) ==
-      #{ranked(bin_arms, "Assert(FALSE, \"GLA_UNSUPPORTED order of a string the compiler did not see\")")}
+    AtomBytes(s) ==
+      #{ranked(name_arms, "Assert(FALSE, \"GLA_UNSUPPORTED the name of an atom the compiler did not see\")")}
+
+    AtomInsp(s) ==
+      #{ranked(insp_arms, "Assert(FALSE, \"GLA_UNSUPPORTED the name of an atom the compiler did not see\")")}
+
+    BytesAtom(bs) ==
+      #{ranked(atom_of_arms, "Assert(FALSE, \"GLA_UNSUPPORTED an atom made from a string that names no atom of the program\")")}
 
     MsVar(s) ==
       #{ranked(ms_arms, "0")}

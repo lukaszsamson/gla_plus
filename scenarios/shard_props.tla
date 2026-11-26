@@ -18,7 +18,8 @@ Listed(p) == [i \in 1..Len(Values(p)) |->
 Seen(p)   == st[p].m[TAtom("tracker_state")].l
 
 Shards == {owner, peer, obs}
-Truth  == <<TBin("k"), TBin("peer-own")>>
+\* "k" and "peer-own" as bytes
+Truth  == <<TBin(<<107>>), TBin(<<112, 101, 101, 114, 45, 111, 119, 110>>)>>
 
 EqualClocks ==
   \A p, q \in Shards : Field(Presences(p), "context") = Field(Presences(q), "context")

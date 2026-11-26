@@ -79,7 +79,7 @@ defmodule GlaPlus.TLC.Value do
   def term({:rec, %{"l" => es}}), do: "[" <> Enum.map_join(es, ", ", &term/1) <> "]"
   def term({:rec, %{"p" => p}}), do: "#PID<" <> pid(p) <> ">"
   def term({:rec, %{"r" => [p, n]}}), do: "#Ref<#{pid(p)}.#{n}>"
-  def term({:rec, %{"b" => s}}), do: inspect(text(s))
+  def term({:rec, %{"b" => s}}), do: inspect(text(s), binaries: :as_strings)
 
   def term({:rec, %{"m" => f}}) do
     pairs =
@@ -127,16 +127,6 @@ defmodule GlaPlus.TLC.Value do
   def plain(s) when is_binary(s), do: inspect(s)
   def plain(other), do: to_string(other)
 
-  # the text of a string value (see Compiler.bin_str/1)
-  defp text(s) do
-    Regex.replace(~r/%(.)/, s, fn
-      _, "p" -> "%"
-      _, "n" -> "\n"
-      _, "t" -> "\t"
-      _, "r" -> "\r"
-      _, "q" -> "\""
-      _, "b" -> "\\"
-      all, _ -> all
-    end)
-  end
+  # a binary value: a sequence of bytes
+  defp text(bytes) when is_list(bytes), do: :erlang.list_to_binary(bytes)
 end

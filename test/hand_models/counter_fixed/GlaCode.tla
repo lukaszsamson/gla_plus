@@ -46,5 +46,6 @@ RecvMatch(self, pc, e, m, h) == FALSE   \* no receive in this model
 Statems == {}
 KeepAlive == {}
 ExpectExit == {}
+CatchSegs == {}
 HandleEvent(p, type, content, state, data, h) == OUnsup(0, "")
 =============================================================================

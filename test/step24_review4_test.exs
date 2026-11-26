@@ -95,8 +95,15 @@ defmodule GlaPlus.Step24Review4Test do
       assert results(r, [:c1, :c2]) == [[1, :ok], [2, :ok]]
     end
 
-    test "both in the protected part: one step, and the pass says so" do
+    # since step 16 the protected part is cut into steps like other code
+    test "both in the protected part: the lost update is found" do
       r = bump(:in_try)
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results(r, [:c1, :c2]) == [[1, :ok], [2, :ok]]
+    end
+
+    test "both inside one closure: one step, and the pass says so" do
+      r = bump(:in_fun)
       assert r.kind == :pass, Check.format(r)
       refute r.exhaustive
       assert Enum.any?(r.limits, &(&1 =~ "shared tables ran as one step"))

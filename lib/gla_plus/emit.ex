@@ -66,6 +66,7 @@ defmodule GlaPlus.Emit do
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
     ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
+    CatchSegs == {#{Enum.map_join(compiled.catch_segs, ", ", &Compiler.str/1)}}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)

@@ -209,7 +209,9 @@ defmodule GlaPlus.Compiler do
             # every generated operator as {name, number of parameters}
             ops: [],
             atoms: [],
-            binaries: []
+            binaries: [],
+            # continuations of effects inside a try: they take an exception
+            catch_segs: []
 
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
@@ -270,7 +272,8 @@ defmodule GlaPlus.Compiler do
       receives: [],
       ops: [],
       atoms: MapSet.new(),
-      binaries: MapSet.new()
+      binaries: MapSet.new(),
+      catch_segs: []
     })
 
     Process.put(:gla_heap, "h")
@@ -296,6 +299,7 @@ defmodule GlaPlus.Compiler do
          ops: Enum.reverse(st.ops),
          atoms: Enum.sort(st.atoms),
          binaries: Enum.sort(st.binaries),
+         catch_segs: Enum.reverse(st.catch_segs),
          deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
@@ -581,6 +585,10 @@ defmodule GlaPlus.Compiler do
   defp on_err(%{mode: :fun}, {reason, fv}, {class, cfv}),
     do: {"ErrC(#{class}, #{reason}, #{heap()})", MapSet.union(fv, cfv)}
 
+  # In the protected part of a try compiled as process code: the handler.
+  defp on_err(%{catch: c}, {reason, fv}, {class, cfv}),
+    do: raise_to(c, class, reason, heap(), MapSet.union(fv, cfv))
+
   # (the heap goes along: the tables of a dying process pass to their heirs)
   defp on_err(_ctx, {reason, fv}, {@error, _}),
     do: {"OExitH(#{reason}, #{heap()}, #{loc()})", fv}
@@ -594,10 +602,40 @@ defmodule GlaPlus.Compiler do
   defp propagate(%{mode: :fun}, r),
     do: {"ErrC(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}))", MapSet.new([r])}
 
+  # With shared tables the failed operation was a use of a table: the
+  # handler starts a step of its own.
+  defp propagate(%{catch: c} = ctx, r) do
+    if Process.get(:gla_shared_ets) == true do
+      class = fresh("x")
+      reason = fresh("x")
+
+      {code, fv} =
+        with_heap("ErrHeap(#{r}, #{heap()})", fn ->
+          effect(
+            "OYield",
+            [],
+            ctx,
+            {:small, fn _ -> raise_to(c, class, reason, heap(), MapSet.new([class, reason])) end},
+            {"TAtom(\"ok\")", MapSet.new()}
+          )
+        end)
+
+      {"(LET #{class} == ErrClass(#{r})\n     #{reason} == #{r}.v\n IN  #{code})",
+       fv |> MapSet.delete(class) |> MapSet.delete(reason) |> MapSet.put(r)}
+    else
+      raise_to(c, "ErrClass(#{r})", "#{r}.v", "ErrHeap(#{r}, #{heap()})", MapSet.new([r]))
+    end
+  end
+
   defp propagate(_ctx, r),
     do:
       {"OExitH(ExitReason(ErrClass(#{r}), #{r}.v), ErrHeap(#{r}, #{heap()}), #{loc()})",
        MapSet.new([r])}
+
+  defp raise_to(c, class, reason, heap, fv) do
+    {"#{c.name}(#{Enum.join(["self" | c.caps] ++ [heap, "<<#{class}, #{reason}>>"], ", ")})",
+     MapSet.union(fv, MapSet.new(c.caps))}
+  end
 
   defp fun_tail, do: {:small, fn {v, fv} -> {"OkH(#{v}, #{heap()})", fv} end}
 
@@ -622,7 +660,7 @@ defmodule GlaPlus.Compiler do
   end
 
   defp reify({:small, _} = k), do: k
-  defp reify({:big, _} = k), do: elem(join_point(k), 0)
+  defp reify({:big, _} = k), do: same_k(elem(join_point(k), 0), k)
 
   # The continuation as an operator, and the variables it takes along.
   defp join_point({_, fun}) do
@@ -1127,9 +1165,15 @@ defmodule GlaPlus.Compiler do
       length(vars) != 1 or length(evars) not in [2, 3] ->
         unsup("try expression of an unusual shape", ctx)
 
+      # As process code: the protected part is cut into steps like any
+      # other code, and wherever it can raise, the handler is what follows.
+      ctx.mode == :code and
+          (Process.get(:gla_shared_ets) == true or effectful?(arg, ctx.mod, MapSet.new())) ->
+        comp_try_steps(node, env, ctx, k)
+
       effectful?(arg, ctx.mod, MapSet.new()) ->
         unsup(
-          "try around code with effects (a send, a call, a receive, a runtime operation)",
+          "try around code with effects inside a closure or a recursive function",
           ctx
         )
 
@@ -1194,6 +1238,62 @@ defmodule GlaPlus.Compiler do
         {code,
          [bfv, hfv, pfv] |> Enum.reduce(&MapSet.union/2) |> MapSet.delete(r) |> MapSet.union(afv)}
     end
+  end
+
+  # The handler becomes an operator that takes <<class, reason>>. It is
+  # called where the protected part raises; an effect in the protected part
+  # that the runtime fails (a call to a dead process) gets there through
+  # its continuation (see `effect`). The model's own stops pass through.
+  defp comp_try_steps(node, env, ctx, k) do
+    vars = :cerl.try_vars(node)
+    evars = :cerl.try_evars(node)
+    k = reify(k)
+    here = Process.get(:gla_loc)
+    name = fresh("J")
+    pair = fresh("x")
+    pfv = MapSet.new([pair])
+    outer = ctx
+
+    {hbody, hfv} =
+      with_heap("h", fn ->
+        caught =
+          Enum.take(
+            [
+              {"#{pair}[1]", pfv},
+              {"#{pair}[2]", pfv},
+              {"TTup(<<TAtom(\"$gla_trace\"), #{pair}[1]>>)", pfv}
+            ],
+            length(evars)
+          )
+
+        {hc, hfv} =
+          bind_all(evars, caught, env, fn env2 ->
+            comp(:cerl.try_handler(node), env2, outer, k)
+          end)
+
+        {pc, ppfv} = on_err(outer, {"#{pair}[2]", pfv}, {"#{pair}[1]", pfv})
+        {"IF Uncatchable(#{pair}[2])\nTHEN #{pc}\nELSE #{hc}", MapSet.union(hfv, ppfv)}
+      end)
+
+    Process.put(:gla_loc, here)
+    caps = hfv |> MapSet.delete(pair) |> Enum.sort()
+
+    add_def(
+      name,
+      length(caps) + 3,
+      "\\* handler of the try at #{here}\n#{name}(#{Enum.join(["self" | caps] ++ ["h", pair], ", ")}) ==\n#{indent(hbody)}"
+    )
+
+    inside = Map.put(ctx, :catch, %{name: name, caps: caps})
+
+    comp(
+      :cerl.try_arg(node),
+      env,
+      inside,
+      big(fn v ->
+        bind_all(vars, [v], env, fn env2 -> comp(:cerl.try_body(node), env2, ctx, k) end)
+      end)
+    )
   end
 
   defp comp_values(node, env, ctx, fun) do
@@ -1722,6 +1822,7 @@ defmodule GlaPlus.Compiler do
            rest =
              done_fv
              |> MapSet.union(fvs(captured))
+             |> MapSet.union(MapSet.new(catch_caps(ctx)))
              |> MapSet.delete(items)
              |> MapSet.delete(acc)
              |> Enum.sort()
@@ -2221,7 +2322,7 @@ defmodule GlaPlus.Compiler do
   defp effect(op, _vs, %{mode: :fun} = ctx, _k, _value),
     do: unsup("#{op} effect inside a closure or a recursive function", ctx)
 
-  defp effect(op, vs, _ctx, {_, kf}, value) do
+  defp effect(op, vs, ctx, {_, kf}, value) do
     here = loc()
     here_text = Process.get(:gla_loc)
     name = fresh("S")
@@ -2246,6 +2347,22 @@ defmodule GlaPlus.Compiler do
         do: {"(LET #{r} == e.gla_choice\n IN  #{body})", "r"},
         else: {body, r}
 
+    # Inside a try the runtime's own failure of the effect resumes this
+    # segment with the exception in its environment: the handler.
+    catching = Map.get(ctx, :catch)
+    catching = if op in ~w(OCall OSend OSys OChoose OReply), do: catching
+
+    {body, fv} =
+      case catching do
+        nil ->
+          {body, fv}
+
+        c ->
+          update(&%{&1 | catch_segs: [name | &1.catch_segs]})
+          {hc, hfv} = raise_to(c, "e.gla_raise[1]", "e.gla_raise[2]", "h", MapSet.new())
+          {"IF \"gla_raise\" \\in DOMAIN e\nTHEN #{hc}\nELSE #{body}", MapSet.union(fv, hfv)}
+      end
+
     env_vars = fv |> MapSet.delete(r) |> Enum.sort()
     add_segment(name, env_vars, param, body, "continues after #{op} at #{here_text}")
 
@@ -2258,6 +2375,8 @@ defmodule GlaPlus.Compiler do
 
     {"#{op}(#{Enum.join(args, ", ")})", MapSet.union(MapSet.new(env_vars), fvs(vs))}
   end
+
+  defp catch_caps(ctx), do: (Map.get(ctx, :catch) || %{caps: []}).caps
 
   defp stub(mod, fun, arity), do: Map.get(Process.get(:gla_stubs, %{}), {mod, fun, arity})
 
@@ -2338,6 +2457,7 @@ defmodule GlaPlus.Compiler do
 
       _ ->
         {k, caps} = join_point(k)
+        caps = Enum.uniq(caps ++ catch_caps(ctx))
         id = id || fresh("K")
         Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), elem(k, 1), id))
         name = fresh("L")

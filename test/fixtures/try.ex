@@ -117,7 +117,7 @@ defmodule Fix.Try do
     end
   end
 
-  # a send inside the protected part is not supported yet
+  # a send inside the protected part
   def with_effect(pid) do
     try do
       send(pid, :hello)

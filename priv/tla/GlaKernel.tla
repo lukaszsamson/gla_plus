@@ -123,7 +123,9 @@ SysEnq(v, s, mb, q, m) ==
   IF Len(mb[q]) >= MaxMailbox THEN [SysOk(v, s, mb) EXCEPT !.over = <<q>>]
   ELSE SysOk(v, s, [mb EXCEPT ![q] = Append(@, m)])
 SysExit(reason) == [kind |-> "exit", reason |-> reason]
-SysBad == SysExit(TAtom("badarg"))
+\* an exception in the caller, which a try around the call can catch
+SysRaise(class, reason) == [kind |-> "raise", class |-> class, reason |-> reason]
+SysBad == SysRaise(TAtom("error"), TAtom("badarg"))
 SysUnsup(text) == [kind |-> "unsup", text |-> text]
 OneRef(r) == [r EXCEPT !.refs = 1]
 SysDoom(p, q, reason, mb) ==
@@ -144,7 +146,7 @@ SysCall(p, op, g2, mb) ==
                   ELSE IF ~Alive(q)
                   THEN (IF p \in sys.trap
                         THEN SysEnq(True, sys, mb, p, ExitMsg(q, TAtom("noproc")))
-                        ELSE SysExit(TAtom("noproc")))
+                        ELSE SysRaise(TAtom("error"), TAtom("noproc")))
                   ELSE SysOk(True, [sys EXCEPT !.links = @ \cup {{p, q}}], mb)
     [] op = "unlink" ->
          IF ~IsPid(g2[1]) THEN SysBad
@@ -499,6 +501,18 @@ Return(p, v, mb, ctx, lst) ==
          ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
          ELSE BadReturn(p, v, mb, lst)
 
+(* An exception raised by the effect itself (a call to a process that is   *)
+(* gone, a send to a name nobody has). When the effect is inside a try,    *)
+(* its continuation takes the exception: it finds class and reason in the  *)
+(* field gla_raise of its environment and runs the handler.                *)
+WithRaise(env, class, reason) ==
+  [x \in DOMAIN env \cup {"gla_raise"} |-> IF x = "gla_raise" THEN <<class, reason>> ELSE env[x]]
+Raise(p, o, class, reason, mb, ctx, lst) ==
+  IF o.k \in CatchSegs
+  THEN Local(p, mb, [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
+                     env |-> WithRaise(o.env, class, reason)], st[p], lst)
+  ELSE DoExit(p, ExitReason(class, reason), mb, lst)
+
 ApplyOutcome(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
     [] o.tag = "exit" ->
@@ -512,7 +526,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
     [] o.tag = "choose" ->
          \* One successor per option. The continuation reads the chosen
          \* value from the field gla_choice of its environment.
-         IF ~IsList(o.opts) \/ o.opts.l = <<>> THEN DoExit(p, TAtom("badarg"), mb, lst)
+         IF ~IsList(o.opts) \/ o.opts.l = <<>>
+         THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
          ELSE \E i \in 1..Len(o.opts.l) :
                 Local(p, mb,
                       [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
@@ -524,6 +539,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          LET r == SysCall(p, o.op, o.args, mb)
          IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
              ELSE IF r.kind = "exit" THEN DoExit(p, r.reason, mb, lst)
+             ELSE IF r.kind = "raise" THEN Raise(p, o, r.class, r.reason, mb, ctx, lst)
              ELSE IF r.over # <<>> THEN Halt(<<"overflow", "mailbox", r.over[1]>>, lst)
              ELSE /\ mbox'  = r.mb
                   /\ refc'  = [refc EXCEPT ![p] = @ + r.refs]
@@ -539,9 +555,9 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
     [] o.tag = "call" ->
          LET q   == Resolve(o.to)
              ref == <<p, refc[p]>>
-         IN  IF q = NoProc THEN DoExit(p, TAtom("noproc"), mb, lst)
-             ELSE IF q = p THEN DoExit(p, TAtom("calling_self"), mb, lst)
-             ELSE IF ~Alive(q) THEN DoExit(p, TAtom("noproc"), mb, lst)
+         IN  IF q = NoProc THEN Raise(p, o, TAtom("exit"), TAtom("noproc"), mb, ctx, lst)
+             ELSE IF q = p THEN Raise(p, o, TAtom("exit"), TAtom("calling_self"), mb, ctx, lst)
+             ELSE IF ~Alive(q) THEN Raise(p, o, TAtom("exit"), TAtom("noproc"), mb, ctx, lst)
              ELSE IF Len(mb[q]) >= MaxMailbox
              THEN Halt(<<"overflow", "mailbox", q>>, lst)
              ELSE /\ mbox'  = [mb EXCEPT ![q] =
@@ -562,9 +578,9 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          \* or a name. A dead pid is fine: the message is dropped.
          LET q == Resolve(o.to)
          IN  IF ~IsPid(o.to) /\ ~IsAtom(o.to)
-             THEN DoExit(p, TAtom("badarg"), mb, lst)
+             THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
-             THEN DoExit(p, TAtom("badarg"), mb, lst)
+             THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE SendOrDrop(p, q, [k |-> "info", msg |-> o.msg],
                              mb, Continue(o, ctx), lst)
     [] o.tag = "reply" ->   \* GenServer.reply(from, value), from = {pid, ref}
@@ -572,7 +588,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          THEN SendOrDrop(p, Resolve(Elem(o.from, 1)),
                          [k |-> "reply", ref |-> RefOf(Elem(o.from, 2)), val |-> o.val],
                          mb, Continue(o, ctx), lst)
-         ELSE DoExit(p, TAtom("badarg"), mb, lst)
+         ELSE Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
 
 (* What a step sees of the heaps: the process's own tables, and the NAMES   *)
 (* of the named tables of the other processes. Their contents are not      *)
@@ -615,7 +631,8 @@ Apply(p, o, mb, ctx, lst) ==
   \* them to their heirs).
   /\ heap' = IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
   /\ sys' = IF halt' # <<>> \/ ~status'[p].alive THEN sys
-            ELSE IF o.tag = "sys" THEN SysCall(p, o.op, o.args, mb).sys
+            ELSE IF o.tag = "sys"
+            THEN (LET r == SysCall(p, o.op, o.args, mb) IN IF r.kind = "ok" THEN r.sys ELSE sys)
             ELSE IF o.tag = "ret" /\ ctx.k \in {"statem", "sminit"}
             THEN SmResult(p, o.val, ctx).sys
             ELSE sys
@@ -679,15 +696,19 @@ Resume(p) ==
                   Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
                         [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
-(* The callee died before replying: the caller exits with its reason. *)
+(* The callee died before replying: the caller exits with its reason, or  *)
+(* a try around the call catches that exit.                                *)
 CallerDown(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ Calling(p)
   /\ ~Alive(frame[p].wait.to)
   /\ ReplyIdx(p) = 0
-  /\ LET r == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
-     IN  DoExit(p, r, mbox,
-                [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""])
+  /\ LET r   == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
+         lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
+     IN  IF frame[p].pc \in CatchSegs
+         THEN Local(p, mbox, [pc |-> frame[p].pc, wait |-> NoWait, ctx |-> frame[p].ctx,
+                              env |-> WithRaise(frame[p].env, TAtom("exit"), r)], st[p], lst)
+         ELSE DoExit(p, r, mbox, lst)
   /\ UNCHANGED <<heap, sys>>
 
 (* A message as the term a receive sees. *)

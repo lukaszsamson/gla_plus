@@ -63,9 +63,12 @@ defmodule GlaPlus.Step20TryTest do
     end
   end
 
-  test "a try around a send is reported as unsupported, not mistranslated" do
+  # unsupported until step 16; see step26_try_effects_test.exs
+  test "a try around a send" do
     r = run(:with_effect, [{:pid, :c1}])
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "try around code with effects"
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert [obs] = r.terminals
+    assert ["ok", v] = Value.get(obs, {:mv, "c1"})
+    assert Value.to_elixir(v) == :hello
   end
 end

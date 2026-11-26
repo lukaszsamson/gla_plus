@@ -64,6 +64,14 @@ defmodule Fix.R4 do
     end
   end
 
+  # read and write inside one closure
+  defp bump(:in_fun) do
+    run_it(fn ->
+      n = :ets.lookup_element(:cnt, :n, 2)
+      :ets.insert(:cnt, {:n, n + 1})
+    end)
+  end
+
   # read in the protected part, write in the `else` part
   defp bump(:try_else) do
     try do
@@ -74,6 +82,8 @@ defmodule Fix.R4 do
       n -> :ets.insert(:cnt, {:n, n + 1})
     end
   end
+
+  defp run_it(f), do: f.()
 
   def whereis(srv) do
     ref = Process.monitor(srv)

@@ -89,11 +89,9 @@ defmodule GlaPlus.Step23DbConnectionTest do
 
   test "one client checks out, finds the connection usable and checks in", %{ebin: ebin} do
     {r, results} = run("one", ebin, c1: work(:infinity))
-    assert r.kind == :pass, Check.format(r)
-    # Holder.done/4 updates the table and gives it away inside one try:
-    # one step in the model, and the result says so
-    refute r.exhaustive
-    assert Enum.any?(r.limits, &(&1 =~ "shared tables ran as one step"))
+    # Holder.done/4 updates the table and gives it away inside one try;
+    # since step 16 those are two steps, and the pass is exhaustive again
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert results == [[{:held, true}]]
   end
 

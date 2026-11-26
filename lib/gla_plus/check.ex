@@ -150,6 +150,15 @@ defmodule GlaPlus.Check do
                 trace: render(out.trace)
             }
 
+          ["cutoff", "calls", n] ->
+            %{
+              result
+              | kind: :inconclusive,
+                reason:
+                  "the budget of call timeouts (max_call_timeouts: #{n}) was used up and a call with a timeout is still waiting",
+                trace: render(out.trace)
+            }
+
           ["overflow", what, who] ->
             %{
               result
@@ -199,12 +208,13 @@ defmodule GlaPlus.Check do
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
           cut = String.contains?(out.raw, "GLA_TIMER_CUT")
           batch = String.contains?(out.raw, "GLA_ETS_BATCH")
+          calls = String.contains?(out.raw, "GLA_CALL_CUT")
 
           %{
             result
             | kind: :pass,
               terminals: if(scenario.observe, do: out.terminals),
-              exhaustive: not cut and not batch,
+              exhaustive: not cut and not batch and not calls,
               limits:
                 if(cut,
                   do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
@@ -212,7 +222,13 @@ defmodule GlaPlus.Check do
                 ) ++
                   if(batch,
                     do: [
-                      "several uses of shared tables ran as one step (inside a try or a closure): what other processes could do between them was not explored"
+                      "several uses of shared tables ran as one step (inside a closure a library function calls): what other processes could do between them was not explored"
+                    ],
+                    else: []
+                  ) ++
+                  if(calls,
+                    do: [
+                      "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
                     ],
                     else: []
                   )
@@ -254,7 +270,13 @@ defmodule GlaPlus.Check do
       "no crash injection: a process dies only by its own code or by an exit signal from another process of the scenario",
       "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process; exceeding one is inconclusive",
       "properties may observe committed server state, client results and completion only"
-    ] ++ compiled.assumptions
+    ] ++
+      Enum.map(scenario.timer_budgets, fn
+        {:idle, 0} -> "the idle timeout a callback returns never fires (timer_budgets)"
+        {:idle, n} -> "idle timeouts fire at most #{n} times in a run (timer_budgets)"
+        {where, 0} -> "timers started at #{where} never fire (timer_budgets)"
+        {where, n} -> "timers started at #{where} fire at most #{n} times in a run (timer_budgets)"
+      end) ++ compiled.assumptions
   end
 
   # ------------------------------------------------------------------
@@ -357,6 +379,9 @@ defmodule GlaPlus.Check do
     do: "#{n} EXIT / DOWN message(s) delivered to linked and monitoring processes"
 
   defp describe_out(["timers", _n]), do: "the timer budget is used up and a timer is pending"
+
+  defp describe_out(["calls", _n]),
+    do: "the budget of call timeouts is used up and a call is waiting"
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
   defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
 

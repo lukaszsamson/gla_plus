@@ -795,21 +795,24 @@ functions.
          in place of the h.out side channel. Exit reasons of failed
          calls in OTP's form ({noproc, {gen_server, call, Args}}).
 
-  M5  The rest of the GenServer protocol, against the pinned OTP:
-      handle_continue (next step of the same process, before the
-      mailbox), terminate/2 (on stop, and on the parent's exit when
-      trapping), timeout and hibernate returns. GenServer.call with a
-      timeout as a budgeted event: the caller exits with {:timeout, _}
-      (or catches it), THE REQUEST STAYS QUEUED AND THE SERVER STILL
-      RUNS IT; the late reply is dropped, because since OTP 24 the call
-      goes through a process alias (revision 3 said it arrives as a
-      stray message, which is the behaviour before OTP 24).
-      Timer budgets by kind: max_timer_fires per message tag or source
-      line, so that a periodic timer (ConnectionPool starts a poll and
-      an idle timer in init/1) can be held at zero without using up the
-      budget of the deadline under test and without marking every run
-      as cut. gen_statem state enter calls and repeat_state. Process
-      dictionary as a map in the process heap.
+  M5  The rest of the GenServer protocol. DONE (docs/STEP17.md,
+      test/step28_genserver_rest_test.exs): handle_continue (next step
+      of the same process, before the mailbox); terminate/2 on stop and
+      on an exception in a callback; the timeout a callback returns as
+      an idle timer; hibernate accepted; a thrown return value.
+      GenServer.call with a timeout as a budgeted event
+      (max_call_timeouts): the caller exits with {timeout, {GenServer,
+      call, Args}} or catches it, the request stays queued and the
+      server still runs it, the late reply is dropped (the call goes
+      through a process alias since OTP 24). Exit reasons of failed
+      calls in OTP's form. Timer budgets by kind (timer_budgets: idle,
+      or the place a timer is started); a kind held at zero is an
+      assumption, not a cut. The process dictionary as part of the
+      process heap.
+      OPEN: terminate/2 on the parent's exit when trapping (no parent
+      in the model); a second answer to the same call is still
+      delivered; gen_statem state enter calls, repeat_state and
+      terminate/3; {reason, stacktrace} as the reason of an error.
 
   M3b The next protocol property, from db_connection #357 (the fix is in
       Holder; #355's was in the proxy): a checkout whose deadline has

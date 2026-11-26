@@ -80,17 +80,18 @@ effects in any position, `try`/`rescue`/`catch`/`after` around code with
 effects, strings as values (no bytes), `Enum`, `:lists`, `:queue` and
 friends translated from their own source, ETS with match specifications,
 and with `shared_ets: true` tables used and handed over between
-processes. In the runtime: GenServer, gen_statem (no state enter calls),
-`receive`, links, exit signals, monitors, timers.
+processes. In the runtime: GenServer with `handle_continue`, idle
+timeouts, `terminate/2` and call timeouts (within a budget), gen_statem
+(no state enter calls), `receive`, links, exit signals, monitors, timers,
+the process dictionary.
 
 Not yet: a closure with effects handed to a library function (other than
-a loop written at the call), binary matching, floats, `handle_continue`,
-`terminate/2`, call timeouts, processes started during a run, supervisors,
-Registry, persistent_term, the process dictionary. One delivery model
+a loop written at the call), binary matching, floats, processes started
+during a run, supervisors, Registry, persistent_term. One delivery model
 (enqueue at send time, one node, on-heap queues). Time is not modelled: a
 timer may fire at any moment, a bounded number of times.
 
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md`.
+the latest state `docs/STEP16.md` and `docs/STEP17.md`.

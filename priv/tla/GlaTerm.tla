@@ -37,7 +37,7 @@ Err(r) == [ok |-> FALSE, v |-> r]
 (* Code that can change the process's private ETS tables (closures,        *)
 (* recursive functions, ETS calls) also returns the heap.                  *)
 OkH(v, h) == [ok |-> TRUE, v |-> v, h |-> h]
-EmptyHeap == [next |-> 0, tabs |-> <<>>]
+EmptyHeap == [next |-> 0, tabs |-> <<>>, pd |-> <<>>]
 
 (* An error also has a class (error, exit, throw) and the heap as it was   *)
 (* when it was raised. Operators of the library return Err(reason), which  *)
@@ -227,8 +227,13 @@ AsOutcome(r, h, loc) == IF r.ok THEN ORet(r.v, r.h, loc)
                         ELSE ORaise(ErrClass(r), r.v, ErrHeap(r, h), loc)
 \* nothing but the end of a step: what follows is a step of its own
 OYield(k, env, h, loc)          == [tag |-> "yield", k |-> k, env |-> env, h |-> h, loc |-> loc]
-OCall(to, req, k, env, h, loc)  == [tag |-> "call", to |-> to, req |-> req,
-                                    k |-> k, env |-> env, h |-> h, loc |-> loc]
+\* tmo: the call's timeout; mfa: what the exit reason of a failed call
+\* names, {Module, call, Args}
+OCallT(to, req, tmo, mfa, k, env, h, loc) ==
+  [tag |-> "call", to |-> to, req |-> req, tmo |-> tmo, mfa |-> mfa,
+   k |-> k, env |-> env, h |-> h, loc |-> loc]
+OCall(to, req, k, env, h, loc)  ==
+  OCallT(to, req, TAtom("infinity"), TAtom("call"), k, env, h, loc)
 OCast(to, req, k, env, h, loc)  == [tag |-> "cast", to |-> to, req |-> req,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
 OSend(to, msg, k, env, h, loc)  == [tag |-> "send", to |-> to, msg |-> msg,

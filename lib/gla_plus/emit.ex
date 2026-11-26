@@ -26,7 +26,16 @@ defmodule GlaPlus.Emit do
                 init: frame(seg, env, "init"),
                 call: Compiler.entry_operator(mod, :handle_call, 3),
                 cast: Compiler.entry_operator(mod, :handle_cast, 2),
-                info: Compiler.entry_operator(mod, :handle_info, 2)
+                info: Compiler.entry_operator(mod, :handle_info, 2),
+                # only when the module defines them itself
+                cont:
+                  if(Compiler.callback_kind(mod, :handle_continue, 2) == :user,
+                    do: Compiler.entry_operator(mod, :handle_continue, 2)
+                  ),
+                term:
+                  if(Compiler.callback_kind(mod, :terminate, 2) == :user,
+                    do: Compiler.entry_operator(mod, :terminate, 2)
+                  )
               }
             end
 
@@ -50,6 +59,7 @@ defmodule GlaPlus.Emit do
       )
 
     {server_parts, client_parts, statem_parts} = parts
+    kinds = timer_kinds(scenario, compiled)
     names = Keyword.keys(servers) ++ Keyword.keys(scenario.statems) ++ Keyword.keys(clients)
 
     text = """
@@ -103,6 +113,18 @@ defmodule GlaPlus.Emit do
       #{dispatch(server_parts, :info, "msg, s, h")}
     HandleEvent(p, type, content, state, data, h) ==
       #{cases(Enum.map(statem_parts, &"p = #{&1.name} -> #{&1.event}"))}
+    \\* handle_continue/2; a module without one fails as the BEAM does
+    HandleContinue(p, arg, s, h) ==
+      #{optional(server_parts, :cont, "arg, s, h", "ORaise(TAtom(\"error\"), TAtom(\"undef\"), h, \"handle_continue/2 is not defined\")")}
+    \\* terminate/2 of the servers that define one
+    HasTerminate == {#{server_parts |> Enum.filter(& &1.term) |> Enum.map_join(", ", & &1.name)}}
+    HandleTerminate(p, reason, s, h) ==
+      #{optional(server_parts, :term, "reason, s, h", "ORet(TAtom(\"ok\"), h, \"\")")}
+    \\* Timers with a budget of their own, by where they are started
+    \\* ("idle": the timeout a callback returns).
+    TimerKinds == {#{Enum.map_join(kinds, ", ", fn {k, _} -> Compiler.str(k) end)}}
+    KindBudget(k) ==
+      #{if kinds == [], do: "0", else: "CASE " <> Enum.map_join(kinds, " [] ", fn {k, n} -> "k = #{Compiler.str(k)} -> #{n}" end) <> " [] OTHER -> 0"}
     =============================================================================
     """
 
@@ -247,6 +269,38 @@ defmodule GlaPlus.Emit do
       "(CASE " <>
         Enum.join(arms ++ ["OTHER -> OExit(TAtom(\"undef\"), \"\")"], "\n       [] ") <> ")"
     end
+  end
+
+  # Callbacks a module may not have: the servers that have one, else `other`.
+  defp optional(server_parts, key, args, other) do
+    case Enum.filter(server_parts, &Map.fetch!(&1, key)) do
+      [] ->
+        other
+
+      parts ->
+        "CASE " <>
+          Enum.map_join(parts, " [] ", &"p = #{&1.name} -> #{Map.fetch!(&1, key)}(p, #{args})") <>
+          " [] OTHER -> #{other}"
+    end
+  end
+
+  # The scenario's timer budgets as {kind, budget}: `:idle`, or the end of
+  # the place ("file.ex:line") where the timer is started.
+  defp timer_kinds(scenario, compiled) do
+    Enum.flat_map(scenario.timer_budgets, fn
+      {:idle, n} ->
+        [{"idle", n}]
+
+      {key, n} ->
+        case Enum.filter(compiled.timer_sites, &String.ends_with?(&1, to_string(key))) do
+          [] ->
+            raise ArgumentError,
+                  "timer_budgets: no timer is started at #{inspect(key)}; timers are started at #{inspect(compiled.timer_sites)}"
+
+          sites ->
+            Enum.map(sites, &{&1, n})
+        end
+    end)
   end
 
   defp dispatch(server_parts, key, args) do

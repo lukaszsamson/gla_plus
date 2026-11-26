@@ -77,7 +77,7 @@ defmodule GlaPlus.Step2PingPongTest do
 
     r = Check.run(scenario)
     assert r.kind == :counterexample and r.property == "NoCrash"
-    assert Check.format(r) =~ "EXITS with :calling_self"
+    assert Check.format(r) =~ "EXITS with {:calling_self, {GenServer, :call, "
   end
 
   test "repaired: passes and every client is answered :pong" do

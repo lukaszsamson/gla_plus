@@ -50,5 +50,10 @@ Statems == {}
 KeepAlive == {}
 ExpectExit == {}
 CatchSegs == {}
+HasTerminate == {}
+TimerKinds == {}
+KindBudget(k) == 0
+HandleContinue(p, arg, s, h) == OExit(TAtom("undef"), "")
+HandleTerminate(p, reason, s, h) == ORet(TAtom("ok"), h, "")
 HandleEvent(p, type, content, state, data, h) == OUnsup(0, "")
 =============================================================================

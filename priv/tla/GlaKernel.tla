@@ -24,7 +24,8 @@ EXTENDS GlaCode
 
 CONSTANTS MaxMailbox,
           MaxTimerFires,   \* how many timers may fire in one behaviour
-          MaxStack         \* how many return frames a process may have
+          MaxStack,        \* how many return frames a process may have
+          MaxCallTimeouts  \* how many calls may time out in one behaviour
 
 VARIABLES
   status,   \* [alive |-> TRUE] or [alive |-> FALSE, reason |-> term]
@@ -58,6 +59,12 @@ NoEnv   == <<>>
 IdleFrame == [pc |-> "idle", env |-> NoEnv, wait |-> NoWait, ctx |-> [k |-> "none"]]
 DoneFrame == [pc |-> "done", env |-> NoEnv, wait |-> NoWait, ctx |-> [k |-> "none"]]
 DeadFrame == [pc |-> "exited", env |-> NoEnv, wait |-> NoWait, ctx |-> [k |-> "none"]]
+\* about to run handle_continue(arg, state) / terminate(reason, state)
+ContFrame(arg) == [pc |-> "cont", env |-> [arg |-> arg], wait |-> NoWait, ctx |-> [k |-> "none"]]
+TermFrame(reason) ==
+  [pc |-> "term", env |-> [reason |-> reason], wait |-> NoWait, ctx |-> [k |-> "none"]]
+\* the callbacks of a GenServer after init
+ServerKinds == {"call", "cast", "info", "cont"}
 
 Alive(p) == status[p].alive
 IsTagged(v, n, tag) == IsTup(v, n) /\ Elem(v, 1) = TAtom(tag)
@@ -72,6 +79,10 @@ RemoveAt(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 (* A process waits either for the reply to a call ([w, ref, to]) or in a  *)
 (* receive ([w, after]).                                                   *)
 Calling(p)   == frame[p].wait.w /\ "ref" \in DOMAIN frame[p].wait
+\* A reply goes to the alias of the call (OTP 24 and later): the answer to
+\* a call that timed out is dropped. (sys.late: the references of such
+\* calls. A reference a process made itself is not an alias.)
+ReplyLive(q, ref) == Alive(q) /\ ref \notin sys.late
 Receiving(p) == frame[p].wait.w /\ "after" \in DOMAIN frame[p].wait
 
 IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
@@ -98,8 +109,24 @@ ReplyIdx(p) == LET ref == frame[p].wait.ref
 (*           timeouts); post, the postponed events                         *)
 (* A timer is [ref, to, msg, time, ev, nm]; ev and nm are NoneT except for *)
 (* gen_statem timeouts, which arrive as events of type ev.                 *)
-SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {}, fired |-> 0, doomed |-> {},
+(*   fired   how many timers have fired, per budget: one for each kind of   *)
+(*           timer the scenario gives a budget of its own (TimerKinds: the  *)
+(*           place it is started, or "idle"), and "any" for all the others  *)
+(*   ctmo    how many calls have timed out; late: their references          *)
+SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
+            fired |-> [c \in TimerKinds \cup {"any"} |-> 0], ctmo |-> 0, late |-> {},
+            doomed |-> {},
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
+Counter(t)  == IF t.kind \in TimerKinds THEN t.kind ELSE "any"
+Budget(c)   == IF c = "any" THEN MaxTimerFires ELSE KindBudget(c)
+Spent(t)    == sys.fired[Counter(t)] >= Budget(Counter(t))
+\* a kind held at zero: the scenario assumes such a timer never fires
+Held(t)     == Counter(t) # "any" /\ Budget(Counter(t)) = 0
+\* the timeout a callback returned: {noreply, State, Timeout}
+IdleRef(p)  == <<p, -9>>
+IdleTimer(p, time) ==
+  [ref |-> IdleRef(p), to |-> TPid(p), msg |-> TAtom("timeout"),
+   time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle"]
 
 Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
@@ -133,7 +160,7 @@ SysDoom(p, q, reason, mb) ==
   IF q = p THEN SysExit(reason)
   ELSE SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<q, reason>>}], mb)
 
-SysCall(p, op, g2, mb) ==
+SysCall(p, op, g2, mb, loc) ==
   CASE op = "flag" ->          \* process_flag(flag, value)
          IF g2[1] # TAtom("trap_exit")
          THEN SysUnsup("process_flag/2 with a flag other than :trap_exit is not modelled")
@@ -181,7 +208,7 @@ SysCall(p, op, g2, mb) ==
                                [sys EXCEPT !.timers = @ \cup
                                   {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
                                     time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE,
-                                    ack |-> NoProc]}], mb))
+                                    ack |-> NoProc, kind |-> loc]}], mb))
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
@@ -290,6 +317,7 @@ SmTimer(p, a) ==
    nm   |-> IF ActNamedT(a) THEN Elem(Elem(a, 1), 2) ELSE NoneT,
    gone |-> FALSE,
    ack  |-> NoProc,
+   kind |-> "sm",
    time |-> IF SmBare(a) THEN a ELSE Elem(a, 2),
    msg  |-> IF SmBare(a) THEN a ELSE Elem(a, 3)]
 
@@ -358,6 +386,7 @@ RECURSIVE EnqSeq(_, _)
 EnqSeq(mb, s) ==      \* s: sequence of <<receiver, message>>; the dead get nothing
   IF s = <<>> THEN [mb |-> mb, over |-> <<>>]
   ELSE IF ~Alive(Head(s)[1]) THEN EnqSeq(mb, Tail(s))
+  ELSE IF Head(s)[2].k = "reply" /\ ~ReplyLive(Head(s)[1], Head(s)[2].ref) THEN EnqSeq(mb, Tail(s))
   ELSE IF Len(mb[Head(s)[1]]) >= MaxMailbox THEN [mb |-> mb, over |-> <<Head(s)[1]>>]
   ELSE EnqSeq([mb EXCEPT ![Head(s)[1]] = Append(@, Head(s)[2])], Tail(s))
 
@@ -417,21 +446,37 @@ SendOrDrop(p, q, m, mb, fr, lst) ==
   THEN Local(p, mb, fr, st[p], lst)
   ELSE EnqThen(p, q, m, mb, fr, st[p], lst)
 
-(* Exit and commit the state the callback returned with {:stop, ...}. *)
+(* Exit and commit the state the callback returned with {:stop, ...}. A   *)
+(* server with a terminate/2 of its own runs it first, with that state.    *)
 DoStop(p, reason, s, mb, lst) ==
-  /\ status' = [status EXCEPT ![p] = [alive |-> FALSE, reason |-> reason]]
-  /\ frame'  = [frame EXCEPT ![p] = DeadFrame]
-  /\ mbox'   = [mb EXCEPT ![p] = <<>>]
-  /\ st'     = [st EXCEPT ![p] = s]
-  /\ last'   = lst
-  /\ UNCHANGED <<result, refc, halt>>
+  IF p \in HasTerminate
+  THEN Local(p, mb, TermFrame(reason), s, lst)
+  ELSE /\ status' = [status EXCEPT ![p] = [alive |-> FALSE, reason |-> reason]]
+       /\ frame'  = [frame EXCEPT ![p] = DeadFrame]
+       /\ mbox'   = [mb EXCEPT ![p] = <<>>]
+       /\ st'     = [st EXCEPT ![p] = s]
+       /\ last'   = lst
+       /\ UNCHANGED <<result, refc, halt>>
 
-(* Return forms OTP accepts but this kernel does not implement. They stop  *)
-(* the check as "unsupported"; they are never reported as a crash.         *)
-NotModelled(lst) ==
-  Halt(<<"unsupported",
-         "a callback returned a timeout, :hibernate or {:continue, _}; these return forms are not modelled">>,
-       lst)
+(* An exception ends a callback: terminate/2 runs with the reason and the  *)
+(* state as it was before the callback, then the process exits.            *)
+Die(p, reason, mb, ctx, lst) ==
+  IF p \in HasTerminate /\ ctx.k \in ServerKinds
+  THEN Local(p, mb, TermFrame(reason), st[p], lst)
+  ELSE DoExit(p, reason, mb, lst)
+
+(* What follows the state in a return: a timeout, :hibernate, or           *)
+(* {:continue, Arg}.                                                       *)
+ExtraOk(x) == \/ IsTagged(x, 2, "continue") \/ x = TAtom("infinity") \/ x = TAtom("hibernate")
+              \/ IsInt(x) /\ x.i >= 0
+FrameAfter(x) == IF IsTagged(x, 2, "continue") THEN ContFrame(Elem(x, 2)) ELSE IdleFrame
+(* The idle timeout a return asks for, or NoneT. *)
+IdleOf(v, ctx) ==
+  LET x == IF ctx.k = "init" /\ IsTagged(v, 3, "ok") THEN Elem(v, 3)
+           ELSE IF ctx.k = "call" /\ IsTagged(v, 4, "reply") THEN Elem(v, 4)
+           ELSE IF ctx.k \in ServerKinds /\ IsTagged(v, 3, "noreply") THEN Elem(v, 3)
+           ELSE NoneT
+  IN  IF IsInt(x) /\ x.i >= 0 THEN x ELSE NoneT
 
 BadReturn(p, v, mb, lst) == DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb, lst)
 
@@ -473,21 +518,24 @@ Return(p, v, mb, ctx, lst) ==
                       ELSE Local(p, e.mb, IdleFrame, s, lst)
     [] ctx.k = "init" ->
          IF IsTagged(v, 2, "ok") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
-         ELSE IF IsTagged(v, 3, "ok") THEN NotModelled(lst)
+         ELSE IF IsTagged(v, 3, "ok") /\ ExtraOk(Elem(v, 3))
+         THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
          ELSE IF IsTagged(v, 2, "stop") THEN DoExit(p, Elem(v, 2), mb, lst)
          ELSE IF v = TAtom("ignore") THEN DoExit(p, TAtom("normal"), mb, lst)
          ELSE BadReturn(p, v, mb, lst)
     [] ctx.k = "call" ->
-         IF IsTagged(v, 3, "reply")
-         THEN IF Alive(ctx.from)
-              THEN EnqThen(p, ctx.from,
-                           [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 2)],
-                           mb, IdleFrame, Elem(v, 3), lst)
-              ELSE Local(p, mb, IdleFrame, Elem(v, 3), lst)
+         IF IsTagged(v, 3, "reply") \/ (IsTagged(v, 4, "reply") /\ ExtraOk(Elem(v, 4)))
+         THEN LET fr == IF Len(v.t) = 4 THEN FrameAfter(Elem(v, 4)) ELSE IdleFrame
+              IN  IF ReplyLive(ctx.from, ctx.ref)
+                  THEN EnqThen(p, ctx.from,
+                               [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 2)],
+                               mb, fr, Elem(v, 3), lst)
+                  ELSE Local(p, mb, fr, Elem(v, 3), lst)
          ELSE IF IsTagged(v, 2, "noreply") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
-         ELSE IF IsTagged(v, 4, "reply") \/ IsTagged(v, 3, "noreply") THEN NotModelled(lst)
+         ELSE IF IsTagged(v, 3, "noreply") /\ ExtraOk(Elem(v, 3))
+         THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
          ELSE IF IsTagged(v, 4, "stop")   \* {:stop, reason, reply, state}
-         THEN IF ~Alive(ctx.from) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
+         THEN IF ~ReplyLive(ctx.from, ctx.ref) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
               ELSE IF Len(mb[ctx.from]) >= MaxMailbox
               THEN Halt(<<"overflow", "mailbox", ctx.from>>, lst)
               ELSE DoStop(p, Elem(v, 2), Elem(v, 4),
@@ -496,9 +544,12 @@ Return(p, v, mb, ctx, lst) ==
                           lst)
          ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
          ELSE BadReturn(p, v, mb, lst)
-    [] OTHER ->   \* cast, info
+    [] ctx.k = "term" ->   \* terminate/2 returned: the process ends
+         DoExit(p, ctx.reason, mb, lst)
+    [] OTHER ->   \* cast, info, continue
          IF IsTagged(v, 2, "noreply") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
-         ELSE IF IsTagged(v, 3, "noreply") THEN NotModelled(lst)
+         ELSE IF IsTagged(v, 3, "noreply") /\ ExtraOk(Elem(v, 3))
+         THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
          ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
          ELSE BadReturn(p, v, mb, lst)
 
@@ -531,7 +582,7 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
       THEN Local(p, mb, [pc |-> stk[i].k, wait |-> NoWait,
                          ctx |-> WithStack(ctx, SubSeq(stk, i + 1, Len(stk))),
                          env |-> WithRaise(stk[i].env, class, reason)], st[p], lst)
-      ELSE DoExit(p, ExitReason(class, reason), mb, lst)
+      ELSE Die(p, ExitReason(class, reason), mb, ctx, lst)
 
 ApplyOutcome(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
@@ -540,6 +591,11 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          THEN Halt(<<"overflow", "integer", p>>, lst)
          ELSE IF IsUnsupported(o.reason)   \* raised inside a function or closure
          THEN Halt(<<"unsupported", IntOf(Elem(o.reason, 2))>>, lst)
+         \* gen_server takes a value thrown by a callback as its return value
+         ELSE IF "class" \in DOMAIN o /\ o.class = TAtom("throw")
+                 /\ ctx.k \in ServerKinds \cup {"init", "term"}
+         THEN Return(p, o.raw, mb, ctx, lst)
+         ELSE IF "class" \in DOMAIN o THEN Die(p, o.reason, mb, ctx, lst)
          ELSE DoExit(p, o.reason, mb, lst)
     [] o.tag = "ret" -> Return(p, o.val, mb, ctx, lst)
     [] o.tag = "yield" -> Local(p, mb, Continue(o, ctx), st[p], lst)
@@ -556,7 +612,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                       st[p], [lst EXCEPT !.out = <<"chose", o.opts.l[i]>>])
     [] o.tag = "sys" ->
          \* The continuation reads the call's value from gla_choice.
-         LET r == SysCall(p, o.op, o.args, mb)
+         LET r == SysCall(p, o.op, o.args, mb, o.loc)
          IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
              ELSE IF r.kind = "exit" THEN DoExit(p, r.reason, mb, lst)
              ELSE IF r.kind = "raise" THEN Raise(p, o, r.class, r.reason, mb, ctx, lst)
@@ -575,9 +631,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
     [] o.tag = "call" ->
          LET q   == Resolve(o.to)
              ref == <<p, refc[p]>>
-         IN  IF q = NoProc THEN Raise(p, o, TAtom("exit"), TAtom("noproc"), mb, ctx, lst)
-             ELSE IF q = p THEN Raise(p, o, TAtom("exit"), TAtom("calling_self"), mb, ctx, lst)
-             ELSE IF ~Alive(q) THEN Raise(p, o, TAtom("exit"), TAtom("noproc"), mb, ctx, lst)
+             why(r) == TTup(<<r, o.mfa>>)     \* the exit reason of a failed call
+         IN  IF q = NoProc THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
+             ELSE IF q = p THEN Raise(p, o, TAtom("exit"), why(TAtom("calling_self")), mb, ctx, lst)
+             ELSE IF ~Alive(q) THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
              ELSE IF Len(mb[q]) >= MaxMailbox
              THEN Halt(<<"overflow", "mailbox", q>>, lst)
              ELSE /\ mbox'  = [mb EXCEPT ![q] =
@@ -586,7 +643,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ refc'  = [refc EXCEPT ![p] = @ + 1]
                   /\ frame' = [frame EXCEPT ![p] =
                                  [pc |-> o.k, env |-> o.env, ctx |-> ctx,
-                                  wait |-> [w |-> TRUE, ref |-> ref, to |-> q]]]
+                                  wait |-> [w |-> TRUE, ref |-> ref, to |-> q,
+                                            tmo |-> IsInt(o.tmo), mfa |-> o.mfa]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
     [] o.tag = "cast" ->
@@ -605,9 +663,11 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                              mb, Continue(o, ctx), lst)
     [] o.tag = "reply" ->   \* GenServer.reply(from, value), from = {pid, ref}
          IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsRef(Elem(o.from, 2))
-         THEN SendOrDrop(p, Resolve(Elem(o.from, 1)),
-                         [k |-> "reply", ref |-> RefOf(Elem(o.from, 2)), val |-> o.val],
-                         mb, Continue(o, ctx), lst)
+         THEN LET q == Resolve(Elem(o.from, 1))
+              IN  SendOrDrop(p, IF q # NoProc /\ ReplyLive(q, RefOf(Elem(o.from, 2)))
+                                THEN q ELSE NoProc,
+                             [k |-> "reply", ref |-> RefOf(Elem(o.from, 2)), val |-> o.val],
+                             mb, Continue(o, ctx), lst)
          ELSE Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
 
 (* What a step sees of the heaps: the process's own tables, and the NAMES   *)
@@ -620,6 +680,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
 TabIds == UNION {DOMAIN heap[q].tabs : q \in Procs}
 HeapOf(p) ==
   [next |-> heap[p].next,
+   pd   |-> heap[p].pd,           \* the process dictionary
    tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
    out |-> <<>>,
    uses |-> 0,          \* uses of tables other processes can see, in this step
@@ -628,6 +689,7 @@ HeapOf(p) ==
 Filed(p, h) ==
   [q \in Procs |->
      [next |-> IF q = p THEN h.next ELSE heap[q].next,
+      pd   |-> IF q = p THEN h.pd ELSE heap[q].pd,
       tabs |-> [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |-> h.tabs[t]]]]
 
 (* The heap the step left behind becomes the process's heap. A process    *)
@@ -676,18 +738,26 @@ Apply(p, o0, mb, ctx0, lst0) ==
   \* A process that dies keeps its tables until it is buried (Bury hands
   \* them to their heirs).
   /\ heap' = IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
-  /\ sys' = IF halt' # <<>> \/ ~status'[p].alive THEN sys
-            ELSE IF o.tag = "sys"
-            THEN (LET r == SysCall(p, o.op, o.args, mb) IN IF r.kind = "ok" THEN r.sys ELSE sys)
-            ELSE IF o.tag = "ret" /\ ctx.k \in {"statem", "sminit"}
-            THEN SmResult(p, o.val, ctx).sys
-            ELSE sys
+  /\ LET sysA == IF halt' # <<>> \/ ~status'[p].alive THEN sys
+               ELSE IF o.tag = "sys"
+               THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)
+                     IN  IF r.kind = "ok" THEN r.sys ELSE sys)
+               ELSE IF o.tag = "ret" /\ ctx.k \in {"statem", "sminit"}
+               THEN SmResult(p, o.val, ctx).sys
+               ELSE sys
+         \* a GenServer taking a message stops its idle timeout; a return
+         \* with a timeout starts one
+         idle == IF o.tag = "ret" THEN IdleOf(o.val, ctx) ELSE NoneT
+     IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN sysA
+                ELSE [sysA EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
+                                            (IF idle = NoneT \/ ~status'[p].alive THEN {}
+                                             ELSE {IdleTimer(p, idle)})]
 
 -----------------------------------------------------------------------------
 (* Actions *)
 
 Init ==
-  /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE)     \* "said already" for the two probes
+  /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE) /\ TLCSet(3, FALSE)   \* "said already", per probe
   /\ status = [p \in Procs |-> [alive |-> TRUE]]
   /\ st     = [p \in Procs |-> NoneT]
   /\ frame  = [p \in Procs |-> InitFrame(p)]
@@ -702,7 +772,7 @@ Init ==
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
-  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush"}
+  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "term"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
   \* LET, so that TLC holds it as a value (see bind_result in the compiler).
@@ -749,11 +819,43 @@ CallerDown(p) ==
   /\ Calling(p)
   /\ ~Alive(frame[p].wait.to)
   /\ ReplyIdx(p) = 0
-  /\ LET r   == TTup(<<TAtom("down"), status[frame[p].wait.to].reason>>)
+  /\ LET r   == TTup(<<status[frame[p].wait.to].reason, frame[p].wait.mfa>>)
          lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
      IN  Raise(p, o, TAtom("exit"), r, mbox, frame[p].ctx, lst)
   /\ UNCHANGED <<heap, sys>>
+
+(* A call with a finite timeout gives up: the caller exits with            *)
+(* {timeout, {Module, call, Args}} or a try around the call catches that.  *)
+(* The request stays where it is (queued, or being handled), and its       *)
+(* answer will be dropped. Time is not modelled: this may happen at any    *)
+(* moment while the call waits, MaxCallTimeouts times in a behaviour.      *)
+CallTimeout(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ Calling(p) /\ frame[p].wait.tmo /\ ReplyIdx(p) = 0
+  /\ sys.ctmo < MaxCallTimeouts
+  /\ LET r   == TTup(<<TAtom("timeout"), frame[p].wait.mfa>>)
+         lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
+         o   == [k |-> frame[p].pc, env |-> frame[p].env]
+     IN  Raise(p, o, TAtom("exit"), r, mbox, frame[p].ctx, lst)
+  /\ sys' = [sys EXCEPT !.ctmo = @ + 1, !.late = @ \cup {frame[p].wait.ref}]
+  /\ UNCHANGED heap
+
+(* handle_continue: the next thing the server does, before its mailbox. *)
+Cont(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ frame[p].pc = "cont"
+  /\ \E o \in {Via4(HandleContinue, p, frame[p].env.arg, st[p], HeapOf(p))} :
+       Apply(p, o, mbox, [k |-> "cont"],
+             [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
+
+(* terminate/2, with the reason the server is stopping for. *)
+Terminate(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ frame[p].pc = "term"
+  /\ \E o \in {Via4(HandleTerminate, p, frame[p].env.reason, st[p], HeapOf(p))} :
+       Apply(p, o, mbox, [k |-> "term", reason |-> frame[p].env.reason],
+             [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
 (* A message as the term a receive sees. *)
 AsTerm(m) ==
@@ -892,7 +994,9 @@ Fire(t) ==
                           out |-> <<"timer_dropped", t.msg>>, loc |-> ""]
               /\ mbox' = TimerAck(mbox, t, t.time)
               /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
-         ELSE /\ sys.fired < MaxTimerFires
+         ELSE /\ ~Spent(t)
+              \* an idle timeout: only while nothing has arrived
+              /\ t.ref = IdleRef(q) => mbox[q] = <<>>
               /\ IF Len(mbox[q]) >= MaxMailbox
                  THEN Halt(<<"overflow", "mailbox", q>>,
                            [act |-> "fire", p |-> q, in |-> <<>>,
@@ -902,7 +1006,8 @@ Fire(t) ==
                                    IF t.ev = NoneT THEN Info(t.msg)
                                    ELSE [k |-> "event", type |-> t.ev, content |-> t.msg,
                                          ref |-> t.ref, nm |-> t.nm])], t, False)
-                      /\ sys'  = [sys EXCEPT !.timers = @ \ {t}, !.fired = @ + 1]
+                      /\ sys'  = [sys EXCEPT !.timers = @ \ {t},
+                                              !.fired[Counter(t)] = @ + 1]
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
@@ -931,7 +1036,11 @@ Stutter == ((Terminal /\ Settled) \/ halt # <<>>) /\ UNCHANGED vars
 (* The timer budget is used up while a timer for a live process is still   *)
 (* pending: behaviours in which it fires are not explored.                 *)
 LiveTimer(t) == LET q == Resolve(t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-BudgetOut == sys.fired >= MaxTimerFires /\ \E t \in sys.timers : LiveTimer(t)
+BudgetOut == \E t \in sys.timers : LiveTimer(t) /\ Spent(t) /\ ~Held(t)
+(* The same for calls: the budget of timeouts is used up while a call with *)
+(* a timeout waits. (With a budget of zero calls are assumed to wait.)     *)
+CallOut == /\ MaxCallTimeouts > 0 /\ sys.ctmo >= MaxCallTimeouts
+           /\ \E p \in Procs : Alive(p) /\ Calling(p) /\ frame[p].wait.tmo
 
 (* No action of a process, signal or timer is enabled. (The guards of the  *)
 (* actions above, repeated: ENABLED would evaluate every step twice.)      *)
@@ -940,13 +1049,14 @@ CanStep(p) ==
   /\ \/ frame[p].pc \notin {"idle", "done", "exited", "smflush"} /\ ~frame[p].wait.w
      \/ p \in Servers /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
      \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
+     \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
      \/ Receiving(p) /\ (frame[p].wait.after # TAtom("infinity") \/ RecvIdx(p) > 0)
      \/ p \in Statems /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
 Stuck ==
   /\ Settled
   /\ \A p \in Procs : ~CanStep(p)
-  /\ \A t \in sys.timers : LiveTimer(t) /\ sys.fired >= MaxTimerFires
+  /\ \A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ (t.ref[2] = -9 /\ mbox[t.ref[1]] # <<>>))
                            \* (a timer that is dead or cancelled can still be dropped)
 
 (* Stuck with the budget used up: a process may be waiting for a timer     *)
@@ -954,25 +1064,36 @@ Stuck ==
 (* deadlock nor a finished run, and it ends the check as inconclusive.     *)
 TimerStall ==
   /\ halt = <<>> /\ BudgetOut /\ ~Terminal /\ Stuck
-  /\ Halt(<<"cutoff", "timers", sys.fired>>,
-          [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"timers", sys.fired>>, loc |-> ""])
+  /\ Halt(<<"cutoff", "timers", sys.fired["any"]>>,
+          [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"timers", sys.fired["any"]>>,
+           loc |-> ""])
+  /\ UNCHANGED <<heap, sys>>
+CallStall ==
+  /\ halt = <<>> /\ CallOut /\ ~BudgetOut /\ ~Terminal /\ Stuck
+  /\ Halt(<<"cutoff", "calls", sys.ctmo>>,
+          [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"calls", sys.ctmo>>, loc |-> ""])
   /\ UNCHANGED <<heap, sys>>
 
 Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p)
+                         \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ TimerStall
+  \/ CallStall
   \/ Stutter
 
 (* For the runner: the budget is used up and a timer could still reach a   *)
 (* live process (one cancelled asynchronously included). The behaviours in *)
 (* which it fires are not explored, whatever happens to the timer later,   *)
 (* so a pass is a pass within that budget. Said once per TLC worker.       *)
-TimerCut == /\ halt = <<>> /\ sys.fired >= MaxTimerFires
-            /\ \E t \in sys.timers : LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
-GlaTimerProbe == TimerCut => (TLCGet(1) \/ (PrintT("GLA_TIMER_CUT") /\ TLCSet(1, TRUE)))
+TimerCut == /\ halt = <<>>
+            /\ \E t \in sys.timers : /\ Spent(t) /\ ~Held(t)
+                                      /\ LET q == Resolve(t.to) IN q # NoProc /\ Alive(q)
+GlaTimerProbe ==
+  /\ TimerCut => (TLCGet(1) \/ (PrintT("GLA_TIMER_CUT") /\ TLCSet(1, TRUE)))
+  /\ (halt = <<>> /\ CallOut) => (TLCGet(3) \/ (PrintT("GLA_CALL_CUT") /\ TLCSet(3, TRUE)))
 
 -----------------------------------------------------------------------------
 (* Generic properties *)

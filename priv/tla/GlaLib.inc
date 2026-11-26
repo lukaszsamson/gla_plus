@@ -313,6 +313,17 @@ EtsHeir(opts) ==
   IN  IF S = {} THEN NoHeir
       ELSE LET o == opts[CHOOSE i \in S : TRUE] IN <<PidOf(Elem(o, 2)), Elem(o, 3)>>
 
+\* The process dictionary: h.pd, a function from keys to values. `none` is
+\* what stands for "no value" (nil for Process, undefined for :erlang).
+PdHas(h, k) == k \in DOMAIN h.pd
+PdGet(k, none, h) == OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none, h)
+PdPut(k, v, none, h) ==
+  OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
+      [h EXCEPT !.pd = [x \in DOMAIN h.pd \cup {k} |-> IF x = k THEN v ELSE h.pd[x]]])
+PdErase(k, none, h) ==
+  OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
+      [h EXCEPT !.pd = [x \in DOMAIN h.pd \ {k} |-> h.pd[x]]])
+
 HeapPut(tabs, t, tab) == [x \in DOMAIN tabs \cup {t} |-> IF x = t THEN tab ELSE tabs[x]]
 HasTab(h, t) == t \in DOMAIN h.tabs
 SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]

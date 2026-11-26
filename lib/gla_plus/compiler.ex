@@ -189,6 +189,17 @@ defmodule GlaPlus.Compiler do
     {:binary_to_existing_atom, 2} => "BinToAtom"
   }
 
+  # The process dictionary: operator, and what stands for "no value".
+  @pdict %{
+    {Process, :put, 2} => {"PdPut", "nil"},
+    {Process, :get, 1} => {"PdGet", "nil"},
+    {Process, :get, 2} => {"PdGet", :arg},
+    {Process, :delete, 1} => {"PdErase", "nil"},
+    {:erlang, :put, 2} => {"PdPut", "undefined"},
+    {:erlang, :get, 1} => {"PdGet", "undefined"},
+    {:erlang, :erase, 1} => {"PdErase", "undefined"}
+  }
+
   @maps_bifs %{
     {:get, 2} => "BifMapGet",
     {:put, 3} => "BifMapPut",
@@ -211,7 +222,9 @@ defmodule GlaPlus.Compiler do
             atoms: [],
             binaries: [],
             # continuations of effects inside a try: they take an exception
-            catch_segs: []
+            catch_segs: [],
+            # where timers are started ("file:line"), for budgets by place
+            timer_sites: []
 
   @doc "Whether a remote call is translated by the compiler itself."
   def supported_call?(mod, fun, arity) do
@@ -236,6 +249,7 @@ defmodule GlaPlus.Compiler do
       (mod == Kernel and fun == :inspect and arity in [1, 2]) or
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
+      is_map_key(@pdict, {mod, fun, arity}) or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
@@ -274,7 +288,8 @@ defmodule GlaPlus.Compiler do
       ops: [],
       atoms: MapSet.new(),
       binaries: MapSet.new(),
-      catch_segs: []
+      catch_segs: [],
+      timer_sites: MapSet.new()
     })
 
     Process.put(:gla_heap, "h")
@@ -301,6 +316,7 @@ defmodule GlaPlus.Compiler do
          atoms: Enum.sort(st.atoms),
          binaries: Enum.sort(st.binaries),
          catch_segs: Enum.reverse(st.catch_segs),
+         timer_sites: Enum.sort(st.timer_sites),
          deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
@@ -419,6 +435,14 @@ defmodule GlaPlus.Compiler do
       name
   end
 
+  @doc "Whether a module defines a callback itself (`:user`), has the default of `use GenServer` (`:default`) or none."
+  def callback_kind(mod, fun, arity) do
+    case fun_def(mod, fun, arity) do
+      {:ok, def} -> if default_callback?(def), do: :default, else: :user
+      :error -> :none
+    end
+  end
+
   # `use GenServer` injects defaults whose bodies (logging, Process.info)
   # are not translatable. They are recognised by their source file and
   # replaced by what they do: an unexpected call or cast stops the server,
@@ -431,10 +455,10 @@ defmodule GlaPlus.Compiler do
   end
 
   defp default_body(:handle_call, [msg, _from, _s]),
-    do: "OExit(TTup(<<TAtom(\"bad_call\"), #{msg}>>), \"use GenServer default\")"
+    do: "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_call\"), #{msg}>>), h, \"use GenServer default\")"
 
   defp default_body(:handle_cast, [msg, _s]),
-    do: "OExit(TTup(<<TAtom(\"bad_cast\"), #{msg}>>), \"use GenServer default\")"
+    do: "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_cast\"), #{msg}>>), h, \"use GenServer default\")"
 
   defp default_body(:handle_info, [_msg, s]),
     do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), h, \"use GenServer default\")"
@@ -1980,6 +2004,8 @@ defmodule GlaPlus.Compiler do
           end)
 
         if op in ["send_after", "start_timer"] do
+          update(&%{&1 | timer_sites: MapSet.put(&1.timer_sites, Process.get(:gla_loc))})
+
           assume(
             "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left; a timer cancelled with async: true may still fire afterwards"
           )
@@ -2070,6 +2096,14 @@ defmodule GlaPlus.Compiler do
         assume("Logger calls are skipped")
         kf.({"TAtom(\"nil\")", no_fv()})
 
+      is_map_key(@pdict, {mod, fun, arity}) ->
+        {op, none} = @pdict[{mod, fun, arity}]
+
+        args =
+          if none == :arg, do: vs, else: vs ++ [{"TAtom(\"#{none}\")", no_fv()}]
+
+        hbif(op, args, ctx, k)
+
       mod == :ets and is_map_key(@ets, {fun, arity}) ->
         assume(
           if(Process.get(:gla_shared_ets),
@@ -2100,17 +2134,19 @@ defmodule GlaPlus.Compiler do
         bif("ExceptionOf", [{"TAtom(#{str(Atom.to_string(mod))})", no_fv()} | vs], ctx, k)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :call and arity in [2, 3] ->
-        if arity == 3,
-          do: assume("GenServer.call timeouts are not modelled; every call waits forever")
+        assume(
+          "GenServer.call timeouts are not modelled unless the scenario sets the bound max_call_timeouts: with it, a call with a finite timeout (the default 5 s included) may time out at any moment while it waits, that many times in a run; the request stays with the server and its late answer is dropped"
+        )
 
-        if arity == 2,
-          do:
-            assume(
-              "GenServer.call/2's default 5 s timeout is not modelled; the call waits forever"
-            )
+        [to, req | rest] = vs
+        tmo = List.first(rest) || {"TInt(5000)", no_fv()}
+        # what the exit reason of a failed call names: {Reason, {Module, call, Args}}
+        shown = if mod == GenServer or rest != [], do: [to, req, tmo], else: [to, req]
 
-        [to, req | _] = vs
-        effect("OCall", [to, req], ctx, k, :result)
+        mfa =
+          {"TTup(<<#{str_atom(mod)}, TAtom(\"call\"), TList(<<#{codes(shown)}>>)>>)", fvs(shown)}
+
+        effect("OCallT", [to, req, tmo, mfa], ctx, k, :result)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :cast and arity == 2 ->
         effect("OCast", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
@@ -2464,7 +2500,7 @@ defmodule GlaPlus.Compiler do
     heap_now = heap()
 
     {name, env_code, env_vars} =
-      continuation(k, value, ctx, op in ~w(OCall OSend OSys OChoose OReply), "continues after #{op}")
+      continuation(k, value, ctx, op in ~w(OCallT OSend OSys OChoose OReply), "continues after #{op}")
 
     args = Enum.map(vs, &elem(&1, 0)) ++ [str(name), env_code, heap_now, here]
 

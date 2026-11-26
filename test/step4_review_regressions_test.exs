@@ -117,10 +117,11 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       )
     end
 
-    test "a valid form the kernel does not implement is unsupported, not a crash" do
+    # modelled since step 17; this server has no handle_continue/2
+    test "{:continue, _} without a handle_continue/2 fails as on the BEAM" do
       r = call("return_continue", :continue)
-      assert r.kind == :unsupported
-      assert r.reason =~ "{:continue, _}"
+      assert r.kind == :counterexample and r.property == "NoCrash"
+      assert Check.format(r) =~ "undef"
     end
 
     test "a form OTP rejects is a crash" do

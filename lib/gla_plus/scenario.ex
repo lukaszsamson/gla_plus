@@ -58,6 +58,9 @@ defmodule GlaPlus.Scenario do
             keep_alive: [],
             # processes that are meant to end with an exit: [name: reason]
             expect_exit: [],
+            # timers with a budget of their own: %{idle: n} for the timeout a
+            # callback returns, %{"file.ex:line" => n} for timers started there
+            timer_budgets: %{},
             # ETS tables are used by processes other than their owner
             shared_ets: false,
             registered: [],
@@ -91,7 +94,14 @@ defmodule GlaPlus.Scenario do
             |> List.flatten()
             |> Kernel.++(~w(self to))
             |> Enum.uniq()
-  @default_bounds %{max_mailbox: 4, min_int: -8, max_int: 8, max_timer_fires: 2, max_stack: 16}
+  @default_bounds %{
+    max_mailbox: 4,
+    min_int: -8,
+    max_int: 8,
+    max_timer_fires: 2,
+    max_stack: 16,
+    max_call_timeouts: 0
+  }
 
   def load(path) do
     {map, _} = Code.eval_file(path)

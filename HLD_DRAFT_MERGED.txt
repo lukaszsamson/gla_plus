@@ -1169,6 +1169,8 @@ Agreed, in the order of 9.3 from here on
      1.1.0 unmodified and without stubs; a client killed at any moment
      never costs the others the worker; a mutant that ignores the death
      deadlocks.
+     Also done (docs/STEP24.md): the real DBConnection.Connection
+     next to the real ConnectionPool, in place of the stand-in.
   3. OTP gaps one observable operation at a time: Process.info fields
      from kernel state, sys/proc_lib through one real loop, ETS
      operations of one protocol (GPT); unique_integer and persistent_term

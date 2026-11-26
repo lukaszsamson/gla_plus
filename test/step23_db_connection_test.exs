@@ -517,4 +517,116 @@ defmodule GlaPlus.Step23DbConnectionTest do
       assert message =~ "deadline reached while in queue"
     end
   end
+
+  describe "ConnectionPool with the real DBConnection.Connection" do
+    # The pool and the connection process (a gen_statem) are the library's.
+    # Stubbed now: the supervisor that starts the connection (a message to
+    # the process that waits to be it), telemetry, unique integers,
+    # Process.info, Util.set_label, the clock (it stands still), and the
+    # callback module that would talk to a database.
+    defp real(name, ebin, clients, opts \\ []) do
+      st = Fix.DbStubs
+      ps = Fix.DbPoolStubs
+      # the clock: standing still, or the table a client moves
+      {clock, now} = opts[:clock] || {st, :monotonic_time}
+      opts = Keyword.delete(opts, :clock)
+
+      run(
+        name,
+        ebin,
+        clients,
+        Keyword.merge(
+          [
+            modules: [
+              DBConnection.ConnectionPool,
+              DBConnection.Connection,
+              DBConnection.Backoff,
+              DBConnection.Holder,
+              DBConnection.Util,
+              DBConnection.ConnectionError
+            ],
+            servers: [
+              pool: {DBConnection.ConnectionPool, {Fix.DbConn, [conn: {:pid, :dbc}]}}
+            ],
+            statems: [dbc: {Fix.DbConnStatem, [backoff_type: :exp]}],
+            clients: clients,
+            keep_alive: Keyword.keys(Keyword.take(clients, [:own])),
+            stubs: %{
+              {:telemetry, :execute, 3} => {st, :telemetry},
+              {System, :monotonic_time, 0} => {clock, now},
+              {System, :monotonic_time, 1} => {clock, now},
+              {:erlang, :monotonic_time, 0} => {clock, now},
+              {:erlang, :monotonic_time, 1} => {clock, now},
+              {System, :convert_time_unit, 3} => {ps, :convert_time_unit},
+              {System, :unique_integer, 0} => {ps, :unique_integer},
+              {:erlang, :unique_integer, 0} => {ps, :unique_integer},
+              {Process, :info, 2} => {ps, :process_info},
+              {:erlang, :process_info, 2} => {ps, :process_info},
+              {DBConnection.Util, :inspect_pid, 1} => {st, :inspect_pid},
+              {DBConnection.Util, :set_label, 1} => {ps, :set_label},
+              {DBConnection, :register_as_pool, 1} => {ps, :register_as_pool},
+              {DBConnection.ConnectionPool.Pool, :start_supervised, 3} => {ps, :start_supervised},
+              {DBConnection.ConnectionPool.Pool, :stop_supervised, 1} => {ps, :stop_supervised}
+            },
+            timer_budgets: %{"connection_pool.ex:409" => 0, "connection_pool.ex:415" => 0},
+            bounds: %{max_mailbox: 4, min_int: -100, max_int: 40_000, max_timer_fires: 1}
+          ],
+          opts
+        )
+      )
+    end
+
+    test "one client", %{ebin: ebin} do
+      {r, results} = real("real_one", ebin, c1: pwork(:infinity))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[{:held, true}]]
+    end
+
+    test "two clients", %{ebin: ebin} do
+      {r, results} = real("real_two", ebin, c1: pwork(:infinity), c2: pwork(:infinity))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[{:held, true}, {:held, true}]]
+    end
+
+    # c1 disconnects: the pool tells the connection process, which
+    # disconnects, connects again and gives the pool a new holder
+    test "a disconnect, then the connection again for the next client", %{ebin: ebin} do
+      {r, results} =
+        real("real_break", ebin,
+          c1: {Fix.DbClient, :break, [{:pid, :pool}, :infinity]},
+          c2: pwork(:infinity)
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [[:disconnected, {:held, true}]]
+    end
+
+    # #357 once more, now with nothing of the pool or the connection replaced
+    defp real_deadline(name, ebin) do
+      real(
+        name,
+        ebin,
+        [
+          own: {Fix.DbClock, :start, [[{:pid, :c1}]]},
+          c1: {Fix.DbClient, :hold_past, [{:pid, :pool}, 5, {:pid, :c2}]},
+          c2: {Fix.DbClient, :work_by, [{:pid, :pool}, 5]}
+        ],
+        clock: {Fix.DbClock, :now}
+      )
+    end
+
+    test "a checkout whose deadline has passed is refused", %{ebin: ebin} do
+      {r, results} = real_deadline("real_past_deadline", ebin)
+      assert r.kind == :pass, Check.format(r)
+      assert [[:owner, :held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
+
+    test "before the fix: a named counterexample" do
+      {r, _} =
+        real_deadline("real_past_deadline_before_357", Upstream.db_connection_before_357_ebin())
+
+      assert r.kind == :counterexample and r.property == "NoGrantAfterDeadline", Check.format(r)
+    end
+  end
 end

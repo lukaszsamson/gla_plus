@@ -96,4 +96,4 @@ number of times.
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP23.md`.
+the latest state `docs/STEP16.md` to `docs/STEP24.md`.

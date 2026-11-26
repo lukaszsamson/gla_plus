@@ -62,6 +62,39 @@ defmodule Fix.DbConnProc do
   end
 end
 
+# The real DBConnection.Connection (a gen_statem), started the way the
+# model can start it: the process exists from the beginning and waits for
+# what the pool's supervisor would have started it with (the pool and the
+# pool's queue table). From there on every callback is the library's.
+defmodule Fix.DbConnStatem do
+  @behaviour :gen_statem
+
+  @impl true
+  def callback_mode, do: :handle_event_function
+
+  @impl true
+  def init(opts) do
+    receive do
+      {:connect, pool, tag} ->
+        DBConnection.Connection.init(
+          {Fix.DbConn, %DBConnection.SensitiveData{data: opts}, pool, tag}
+        )
+    end
+  end
+
+  @impl true
+  def handle_event(type, content, state, data),
+    do: DBConnection.Connection.handle_event(type, content, state, data)
+end
+
+# The callback module of the connection: what talks to the database.
+defmodule Fix.DbConn do
+  def connect(_opts), do: {:ok, :connected}
+  def checkout(state), do: {:ok, state}
+  def ping(state), do: {:ok, state}
+  def disconnect(_err, _state), do: :ok
+end
+
 # Stubs for the surroundings of the real ConnectionPool.
 defmodule Fix.DbPoolStubs do
   def register_as_pool(_mod), do: :ok
@@ -88,6 +121,7 @@ defmodule Fix.DbPoolStubs do
   end
 
   def process_info(_pid, _item), do: nil
+  def set_label(_label), do: :ok
 end
 
 # A clock that the scenario moves: a public table that `own` creates. Before

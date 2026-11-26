@@ -73,20 +73,23 @@ was replaced by a copy without its redirect branch; it is the real
 function now. The redirect itself is not reached in these scenarios (it
 needs `Ownership.Manager`).
 
-| Run | Result | States | Time |
-|---|---|---|---|
-| one client | pass; holds a usable connection | 288 | 6 s |
-| two clients, the second queued | pass; both hold a usable connection | 2,944 | 10 s |
-| a client with a deadline and one without | pass; the one without never finds its connection closed | 12,484 | 17 s |
-| client disconnects, its deadline arrives late | pass | 1,252 | 4 s |
-| the same on the code before fix #355 | **counterexample**: the proxy exits with `:function_clause` | 901 | 3 s |
-| a client dies while it holds the connection | no violation; the proxy inherits the table and the pool's log ends `[:checkout, :disconnect]` | 304 | 4 s |
-| the same with a second client | no violation; in every end state the pool has its connection back | 2,868 | 9 s |
+| Run | Result | States |
+|---|---|---|
+| one client | pass; holds a usable connection | 284 |
+| two clients, the second queued | pass; both hold a usable connection | 3,000 |
+| a client with a deadline and one without | pass; the one without never finds its connection closed | 15,543 |
+| client disconnects, its deadline arrives late | pass | 1,592 |
+| the same on the code before fix #355 | **counterexample**: the proxy exits with `:function_clause` | 1,285 |
+| a client dies while it holds the connection | pass; the proxy inherits the table and the pool's log ends `[:checkout, :disconnect]` | 308 |
+| the same with a second client | pass; in every end state the pool has its connection back | 2,916 |
 
-The last two are passes since step 15: the scenario declares the client's
-exit (`expect_exit`). Also since step 15 every pass here is marked not
-exhaustive, because `Holder.done/4` uses the table twice inside one `try`,
-which is one step in the model (`docs/STEP15.md`).
+Figures as of step 16. The two client-death runs are passes since step
+15: the scenario declares the client's exit (`expect_exit`). Between
+steps 15 and 16 every pass here was marked not exhaustive, because
+`Holder.done/4` uses the table twice inside one `try` and the proxy calls
+`Holder.disconnect/2` through a closure, each of which ran as one step.
+Since step 16 both are cut into steps (`docs/STEP16.md`) and the passes
+are exhaustive for their scenarios and bounds.
 
 ### The acceptance test: a bug that was really there
 
@@ -166,5 +169,3 @@ observations and the vacuity probe now look at settled states only.
 - `DBConnection.Ownership.Manager`, the real `ConnectionPool` and
   `DBConnection.Connection` are not in the scenario; neither is the
   owner of the proxy dying.
-- Several table operations inside one `try` (Holder's `done/4`:
-  `update_element` then `give_away`) are one step.

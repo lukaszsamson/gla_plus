@@ -1247,30 +1247,28 @@ Not adopted
     (GPT).
 
 Order of the open work (replaces the OPEN list of M7 in 9.3)
-  1. The slow suite alone on the commit of the fixes
-     (mix test --only slow): not run to its end since 56109c6.
-  2. gen_statem processes started during a run
-     (:gen_statem.start_link/3,4 as GenServer.start_link is), so that a
-     supervisor can have gen_statem children.
-  3. db_connection under its real supervision tree: ConnectionPool.Pool
-     through DBConnection.Watcher, DynamicSupervisor, the pool's
-     supervisor and Connection started with :gen_statem.start_link. One
-     worker; kill it during a checkout; the replacement is started; the
-     old holder cannot be used, at most one client owns the
-     replacement, a later client can check out. Then the pool owner's
-     death (the watcher's cleanup). This is the restart property M7
-     asked for: ownership across process generations.
-  4. Census again (last: 76% of entry points, 56% of 129 whole modules,
-     before supervisors and Task), by whole modules, and the next API
-     family chosen from it.
-  5. The rest of the supervisor surface, each as a small case against
-     the BEAM: Supervisor.start_child / terminate_child / restart_child
-     / delete_child, rest_for_one, simple_one_for_one; Task.async_stream.
-  6. Size of the generated module (2 to 6 MB for supervision
-     scenarios; seconds of TLC reading it for a few dozen states):
-     functions above a size written once instead of at every call,
-     definitions nothing reaches left out.
-  7. Registry, pg, persistent_term, more Process.info items: when one of
-     them completes a concrete protocol of the census (GPT), not before.
+  1. DONE: the slow suite alone on the commit of the fixes, 13 passed.
+  2. DONE (docs/STEP31.md): gen_statem processes started during a run;
+     a supervisor's gen_statem children.
+  3. DONE (docs/STEP31.md, test/step43_db_tree_test.exs): db_connection
+     under its real supervision tree. A connection killed while a client
+     holds it is started again and serves the next checkout: one
+     outcome, the BEAM's, over 80,106 states.
+     OPEN: two clients around the kill; the pool owner's death (the
+     watcher's cleanup); the same with the pool's timers firing.
+  4. DONE: census. 79% of entry points, 78 of 129 whole modules (60%).
+     The goal by whole modules is 104.
+  5. DONE (test/step44_supervisor_surface_test.exs): start_child,
+     terminate_child, restart_child, delete_child, rest_for_one,
+     simple_one_for_one. OPEN: Task.async_stream (enumerating a stream).
+  6. PARTLY (docs/STEP31.md): functions with steps above a size are
+     written once; a step that used no table others can see goes on.
+     12.5 MB to 5.3 MB for the tree; the shard scenario 122 s to 44 s.
+     OPEN: the same for functions without steps (operators written once
+     instead of expressions written out), definitions nothing reaches.
+  7. Next by the census, three whole modules each: ETS operations still
+     missing, Registry / pg / global, closures, dynamic calls, more pure
+     :erlang BIFs. Registry and pg when one of them completes a concrete
+     protocol.
   8. Replay of processes started during the run (tracing spawns) and of
      gen_statem processes.

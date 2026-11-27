@@ -46,8 +46,8 @@ Elixir 1.21-dev / OTP 28, a JDK 11 or newer (found under Homebrew's
 `openjdk@21`, or set `GLA_JAVA`), and `curl` to fetch `tla2tools.jar` on first
 use into `_gla/tools`.
 
-    mix test                  # includes TLC runs; about 6 min
-    mix test --include slow   # plus the large explorations; about 40 min
+    mix test                  # includes TLC runs; about 30 min
+    mix test --only slow      # the large explorations; about 50 min
 
 ## Scenarios
 
@@ -92,12 +92,21 @@ Processes started during a run (`spawn`, `spawn_link`, `spawn_monitor`,
 number of spare processes (`max_spawns`).
 
 Supervisors run from OTP's own `supervisor.erl`: start, restart, giving
-up, shutdown. `DynamicSupervisor`, `Task` and `Task.Supervisor` run from
-Elixir's own source (`async`/`await`, `yield`, `shutdown`, `start_child`,
-`terminate_child`, `GenServer.stop`), with process aliases underneath.
+up, shutdown, all three strategies and `simple_one_for_one`, children
+added and removed while it runs. `DynamicSupervisor`, `Task` and
+`Task.Supervisor` run from Elixir's own source (`async`/`await`, `yield`,
+`shutdown`, `start_child`, `terminate_child`, `GenServer.stop`), with
+process aliases underneath. GenServer and gen_statem processes can be
+started during a run and be a supervisor's children.
+
+db_connection's pool is checked under its real supervision tree
+(`test/step43_db_tree_test.exs`): a connection process killed while a
+client holds the connection is started again and serves the next
+checkout, in every interleaving. `docs/STEP31.md`.
 
 Not yet: bit-level binary segments, floats, `Task.async_stream`,
-Registry, persistent_term. One delivery model
+Registry, persistent_term, improper lists, start and stop with a finite
+timeout, `sys` requests to a GenServer. One delivery model
 (enqueue at send time, one node, on-heap queues). Without the scenario option
 `clock` time is not modelled: a timer may fire at any moment, a bounded
 number of times.
@@ -105,4 +114,4 @@ number of times.
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP29.md`.
+the latest state `docs/STEP16.md` to `docs/STEP31.md`.

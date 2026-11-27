@@ -10,27 +10,57 @@ defmodule GlaPlus.Prelude do
   @doc """
   `GenServer.stop/3`. On the BEAM `proc_lib:stop/3` starts a helper
   process that monitors the server, sends it the system message
-  `{terminate, Reason}` and waits for it to be gone. Here the caller does
-  that itself: the kernel takes `{:"$gla_stop", reason}` in its turn, like
-  any message of the mailbox, runs `terminate/2` and ends the server with
-  `reason`. The timeout is not modelled.
+  `{terminate, Reason}`, takes the answer and waits for the server to be
+  gone. Here the caller does that itself. The request is a mailbox entry
+  of its own kind, which the kernel takes in its turn: it answers
+  `{ref, :ok}`, runs `terminate/2` and ends the server with `reason`.
+
+  As on the BEAM the result is `:ok` only when the server answered and
+  then ended with `reason`. A server that was gone already, or that
+  ended before it took the request, is an exit, whatever its reason. A
+  finite timeout stops the check as unsupported.
   """
   def stop(server, reason, timeout) do
+    mfa = {GenServer, :stop, [server, reason, timeout]}
+    if timeout != :infinity, do: GlaPlus.Prelude.stop_timeout()
+
     case GenServer.whereis(server) do
       nil ->
-        exit({:noproc, {GenServer, :stop, [server, reason, timeout]}})
+        exit({:noproc, mfa})
+
+      pid when pid == self() ->
+        exit({:calling_self, mfa})
 
       pid ->
         ref = Process.monitor(pid)
-        send(pid, {:"$gla_stop", reason})
+        GlaPlus.Prelude.stop_request(pid, reason, ref)
 
         receive do
-          {:DOWN, ^ref, _, _, ^reason} ->
-            :ok
+          {^ref, :ok} ->
+            receive do
+              {:DOWN, ^ref, _, _, ^reason} -> :ok
+              {:DOWN, ^ref, _, _, other} -> exit({other, mfa})
+            end
+
+          {:DOWN, ^ref, _, _, :noproc} ->
+            exit({:noproc, mfa})
 
           {:DOWN, ^ref, _, _, other} ->
-            exit({other, {GenServer, :stop, [server, reason, timeout]}})
+            exit({{other, {:sys, :terminate, [pid, reason, timeout]}}, mfa})
         end
     end
+  end
+
+  @doc false
+  # (kernel operations: the compiler answers these calls itself)
+  def stop_request(_pid, _reason, _ref), do: :erlang.nif_error(:model_only)
+  @doc false
+  def stop_timeout, do: :erlang.nif_error(:model_only)
+
+  @doc """
+  `Process.register/2`: the names Elixir refuses, then `register/2`.
+  """
+  def register(pid, name) when is_atom(name) and name not in [nil, false, true, :undefined] do
+    :erlang.register(name, pid)
   end
 end

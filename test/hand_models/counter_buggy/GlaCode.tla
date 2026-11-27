@@ -10,6 +10,7 @@ Servers == {srv}
 Clients == {ca, cb}
 
 Resolve(t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN PidOf(t) ELSE "noproc"
+StaticName(q) == Nil
 
 \* Counter.init/1                                   counter.ex:4
 S1(self, e, r, h) == ORet(TTup(<<TAtom("ok"), e.n>>), h, "counter.ex:4")

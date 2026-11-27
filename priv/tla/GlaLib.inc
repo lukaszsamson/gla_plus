@@ -81,7 +81,7 @@ BifAppend(a, b) ==      \* a ++ b
   IF ~IsList(a) THEN BadArg
   ELSE IF a.l = <<>> THEN Ok(b)
   ELSE IF IsList(b) THEN Ok(TList(a.l \o b.l))
-  ELSE Err(TAtom("$gla_improper_list"))
+  ELSE Err(Unsupported(-7))
 
 RECURSIVE RemoveFirst(_, _), Subtract(_, _)
 RemoveFirst(s, x) == IF s = <<>> THEN <<>>

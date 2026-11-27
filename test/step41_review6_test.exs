@@ -1,0 +1,151 @@
+defmodule GlaPlus.Step41Review6Test do
+  @moduledoc """
+  Review round 6: programs on which the model and the BEAM disagreed.
+  Each is run on the BEAM and in the model; the model must have the
+  BEAM's result as its only outcome.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, Loader, Replay}
+  alias GlaPlus.TLC.Value
+  alias Fix.R6
+
+  @moduletag :tlc
+  @moduletag :capture_log
+  @moduletag timeout: 600_000
+  @compile {:no_warn_undefined, [R6]}
+  @file_ "test/fixtures/review6.ex"
+
+  setup_all do
+    Loader.compile_file(@file_)
+    :ok
+  end
+
+  defp scenario(fun, opts) do
+    Map.merge(
+      %{
+        name: "r6_#{fun}",
+        files: [@file_],
+        props: "scenarios/results_props.tla",
+        observe: true,
+        clients: [c1: {R6, fun, []}],
+        clock: :quiet,
+        timer_budgets: %{idle: 0},
+        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 3}
+      },
+      Map.new(opts)
+    )
+  end
+
+  defp model(fun, opts \\ []) do
+    r = Check.run(scenario(fun, opts))
+
+    results =
+      for obs <- r.terminals || [] do
+        case Value.get(obs, {:mv, "c1"}) do
+          ["ok", v] -> Value.to_elixir(v)
+          ["exit", v] -> {:exit, Value.to_elixir(v)}
+        end
+      end
+
+    {r, results |> Enum.uniq() |> Enum.sort()}
+  end
+
+  defp beam(fun) do
+    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(R6, fun, [])}) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+    end
+  end
+
+  for {fun, opts} <- [
+        nil_name: [],
+        register_nil: [],
+        register_twice: [],
+        spawned_waits: [],
+        stop_dead_noproc: [expect_exit: [spawned1: :killed]],
+        stop_dead_normal: [expect_exit: [spawned1: :killed]],
+        stop_self: [],
+        stop_self_server: [],
+        stop_lookalike: [],
+        demonitor_other: [],
+        closure_param: [],
+        closure_param_enum: []
+      ] do
+    test "#{fun}: as on the BEAM" do
+      {r, results} = model(unquote(fun), unquote(opts))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [beam(unquote(fun))]
+    end
+  end
+
+  test "a start with a finite timeout is not modelled, and says so" do
+    assert beam(:start_timeout) == {:error, :timeout}
+    {r, _} = model(:start_timeout)
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "finite timeout"
+  end
+
+  test "a sys request to a GenServer is not answered by the model, and says so" do
+    assert beam(:sys_by_hand) == {:ok, 7}
+    {r, _} = model(:sys_by_hand)
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "sys request"
+  end
+
+  test "an improper list stops the check: it is not an exit of the program" do
+    # (:sys.get_state/1 goes through gen:call, which tags with [alias | ref])
+    assert beam(:sys_get_state) == 7
+    {r, _} = model(:sys_get_state)
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "improper list"
+  end
+
+  test "a translation that does not finish in time is inconclusive, TLC is not started" do
+    r = Check.run(scenario(:nil_name, translate_timeout: 0))
+    assert r.kind == :inconclusive
+    assert r.reason =~ "translation"
+  end
+
+  describe "replay" do
+    setup do
+      {r, _} = model(:exits_normal)
+      {:ok, r: r, scenario: scenario(:exits_normal, [])}
+    end
+
+    test "without an expectation there is no verdict", %{r: r, scenario: scenario} do
+      path =
+        Path.join(System.tmp_dir!(), "gla_r6_replay_#{System.unique_integer([:positive])}.exs")
+
+      File.write!(path, Replay.script(%{r | trace: r.trace || []}, scenario))
+      {out, code} = System.cmd("elixir", [path], stderr_to_stdout: true)
+      File.rm(path)
+      assert out =~ "NO VERDICT"
+      refute out =~ "REPRODUCED"
+      assert code == 2
+    end
+
+    test "a client that ends with exit(:normal) is not reported as waiting", %{
+      r: r,
+      scenario: scenario
+    } do
+      path =
+        Path.join(System.tmp_dir!(), "gla_r6_replay_#{System.unique_integer([:positive])}.exs")
+
+      File.write!(path, Replay.script(r, scenario, c1: {:exit, :normal}))
+      {out, code} = System.cmd("elixir", [path], stderr_to_stdout: true)
+      File.rm(path)
+      assert out =~ "c1: {:exit, :normal}"
+      assert out =~ "REPRODUCED" and not (out =~ "NOT REPRODUCED")
+      assert code == 0
+    end
+
+    test "an expectation for something that is not a client is refused", %{
+      r: r,
+      scenario: scenario
+    } do
+      assert_raise ArgumentError, fn -> Replay.script(r, scenario, nobody: :waiting) end
+      assert_raise ArgumentError, fn -> Replay.script(r, scenario, c1: :finished) end
+    end
+  end
+end

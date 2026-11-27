@@ -278,7 +278,8 @@ defmodule GlaPlus.Compiler do
     {GenServer, :stop, 2} => {:stop, [:infinity]},
     {GenServer, :stop, 3} => {:stop, []},
     {:gen_server, :stop, 1} => {:stop, [:normal, :infinity]},
-    {:gen_server, :stop, 3} => {:stop, []}
+    {:gen_server, :stop, 3} => {:stop, []},
+    {Process, :register, 2} => {:register, []}
   }
 
   # Logging has no effect on the model: the call is skipped, and its
@@ -1078,7 +1079,10 @@ defmodule GlaPlus.Compiler do
                       {forced, ffv} = hof_call(mfa, vs, ctx, k)
                       Process.put(:gla_loc, here)
                       {plain, pfv} = inline(ctx.mod, f, a, vs, Map.put(ctx, :nohof, true), k)
-                      test = Enum.map_join(at, " \\/ ", &"IsProcFun(#{elem(Enum.at(vs, &1), 0)})")
+
+                      test =
+                        Enum.map_join(at, " \\/ ", &"MayProcFun(#{elem(Enum.at(vs, &1), 0)})")
+
                       {"IF #{test}\nTHEN #{forced}\nELSE #{plain}", MapSet.union(ffv, pfv)}
                     end)
                 end
@@ -2092,9 +2096,11 @@ defmodule GlaPlus.Compiler do
       lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
         {pf, defaults} = @prelude[mfa]
 
-        assume(
-          "GenServer.stop: the server takes the request in its turn, like a message of its mailbox, runs terminate/2 and ends; the caller waits for that without a timeout"
-        )
+        if pf == :stop,
+          do:
+            assume(
+              "GenServer.stop: the caller itself monitors the server and sends the request (no helper process); the server takes it in its turn, like a message of its mailbox"
+            )
 
         comp_call(
           :cerl.c_call(
@@ -2189,7 +2195,7 @@ defmodule GlaPlus.Compiler do
                     {forced, ffv} = hof_call(mfa, vs, ctx, k)
                     Process.put(:gla_loc, here)
                     {plain, pfv} = dispatch(mod, fun, vs, Map.put(ctx, :nohof, true), k)
-                    test = Enum.map_join(at, " \\/ ", &"IsProcFun(#{elem(Enum.at(vs, &1), 0)})")
+                    test = Enum.map_join(at, " \\/ ", &"MayProcFun(#{elem(Enum.at(vs, &1), 0)})")
                     {"IF #{test}\nTHEN #{forced}\nELSE #{plain}", MapSet.union(ffv, pfv)}
                   end)
                 end)
@@ -2328,7 +2334,8 @@ defmodule GlaPlus.Compiler do
           "the call of a closure"
         )
 
-      {"IF IsProcFun(#{fc})\nTHEN #{dyn}\nELSE #{pure}", MapSet.union(pfv, dfv)}
+      {"IF IsProcCall(#{fc}, #{elem(argv, 0)})\nTHEN #{dyn}\nELSE #{pure}",
+       MapSet.union(pfv, dfv)}
     end)
   end
 
@@ -2826,7 +2833,8 @@ defmodule GlaPlus.Compiler do
     {:proc_lib, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
     # names given during the run
     {:erlang, :register, 2} => {"register", [0, 1]},
-    {Process, :register, 2} => {"register", [1, 0]},
+    {GlaPlus.Prelude, :stop_request, 3} => {"stopreq", [0, 1, 2]},
+    {GlaPlus.Prelude, :stop_timeout, 0} => {"stop_timeout", []},
     {:erlang, :unregister, 1} => {"unregister", [0]},
     {Process, :unregister, 1} => {"unregister", [0]}
   }

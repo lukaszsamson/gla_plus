@@ -651,8 +651,8 @@ Layout:
   test/witness/   (real-BEAM gated schedules)
 
 
-9. ROADMAP (revision 5, 2026-11-26; the order of the open work is in
-   section 16, which replaces the order of M6 to M8 below)
+9. ROADMAP (revision 6, 2026-11-27; the order of the open work is in
+   section 17, which replaces the order of M6 to M8 below)
 --------------------------------------------------------------------------------
 9.1 Where the original roadmap stands
 
@@ -868,11 +868,9 @@ functions.
       and Task (async / await / yield / shutdown, Task.Supervisor) from
       Elixir's own source; process aliases; GenServer.stop; computed
       calls written once and limited to functions that are named.
-      OPEN: rest_for_one, simple_one_for_one, Supervisor.start_child /
-      terminate_child / restart_child; Task.async_stream. Then
-      one real restart property (a pool replacing a dead worker).
-      Registry and pg as models written in Elixir over shared tables and
-      monitors; persistent_term; atomics and counters.
+      OPEN: see the order in section 17 (gen_statem started during a
+      run, db_connection under its real supervision tree, the rest of
+      the supervisor surface, Registry / pg / persistent_term).
 
   M8  A counterexample as a test: a forced schedule on the BEAM from a
       TLC trace, as docs/upstream_repro does by hand. Start with the
@@ -1212,3 +1210,67 @@ Not adopted now
     kept in state, which the pool does (CoDel).
   - (Bounded spawn was listed here; it is done, see M7 in section 9.)
 
+
+17. REVIEW DISPOSITION (revision 6, 2026-11-27)
+--------------------------------------------------------------------------------
+Reviews of steps 22 to 29. Details and tests: docs/STEP30.md,
+test/step41_review6_test.exs.
+
+Reproduced and fixed
+  - name: nil registered the atom nil; Process.register(pid, nil);
+    a second name for a process the scenario names (GEMINI).
+  - A spawned process waiting in a receive was a deadlock when the
+    clients were done (GEMINI).
+  - demonitor by a process that does not own the monitor (GPT).
+  - GenServer.stop: :ok for a dead server, stop(self()), a look-alike
+    message stopping a server, gen_statem (GEMINI, GPT). The request is
+    a mailbox entry of its own kind and is answered, as sys does.
+  - What a dead process kept stayed in the state (GEMINI).
+  - A closure with effects handed to a closure as an argument (GEMINI).
+  - Replay: a verdict without an expectation, turns of started
+    processes dropped silently, exit(:normal) read as waiting (both).
+  - No time limit on the translation (GPT): translate_timeout, and
+    every result says where the time went.
+
+Fixed by refusing (unsupported instead of another program)
+  - GenServer.start and GenServer.stop with a finite timeout (GPT).
+  - sys requests other than terminate to a GenServer or gen_statem
+    (GEMINI).
+  - Improper lists, among them gen:call's [alias | ref] (found on the
+    way; GEMINI asks for them to be modelled).
+
+Not adopted
+  - Reusing the identity of a dead spare (GEMINI): a pid names one
+    process for the whole run.
+  - Symmetry, simulation mode, clock and shared-table reductions
+    (GEMINI) before the real supervision tree shows where time goes
+    (GPT).
+
+Order of the open work (replaces the OPEN list of M7 in 9.3)
+  1. The slow suite alone on the commit of the fixes
+     (mix test --only slow): not run to its end since 56109c6.
+  2. gen_statem processes started during a run
+     (:gen_statem.start_link/3,4 as GenServer.start_link is), so that a
+     supervisor can have gen_statem children.
+  3. db_connection under its real supervision tree: ConnectionPool.Pool
+     through DBConnection.Watcher, DynamicSupervisor, the pool's
+     supervisor and Connection started with :gen_statem.start_link. One
+     worker; kill it during a checkout; the replacement is started; the
+     old holder cannot be used, at most one client owns the
+     replacement, a later client can check out. Then the pool owner's
+     death (the watcher's cleanup). This is the restart property M7
+     asked for: ownership across process generations.
+  4. Census again (last: 76% of entry points, 56% of 129 whole modules,
+     before supervisors and Task), by whole modules, and the next API
+     family chosen from it.
+  5. The rest of the supervisor surface, each as a small case against
+     the BEAM: Supervisor.start_child / terminate_child / restart_child
+     / delete_child, rest_for_one, simple_one_for_one; Task.async_stream.
+  6. Size of the generated module (2 to 6 MB for supervision
+     scenarios; seconds of TLC reading it for a few dozen states):
+     functions above a size written once instead of at every call,
+     definitions nothing reaches left out.
+  7. Registry, pg, persistent_term, more Process.info items: when one of
+     them completes a concrete protocol of the census (GPT), not before.
+  8. Replay of processes started during the run (tracing spawns) and of
+     gen_statem processes.

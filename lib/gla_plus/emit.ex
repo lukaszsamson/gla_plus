@@ -118,6 +118,13 @@ defmodule GlaPlus.Emit do
     IsProcFun(f) ==
       IsFun(f) /\\ (f.f[1] \\in EffFuns \\/
                     (f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(f.f[3]) : IsProcFun(f.f[3][i])))
+    \\* ... and a closure that calls a closure it is given as an argument,
+    \\* when that one has effects
+    IsProcCall(f, args) ==
+      IsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(args) : IsProcFun(args[i]))
+    \\* A closure handed to a function that calls it for the elements of a
+    \\* list: the elements can be such closures
+    MayProcFun(f) == IsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns)
 
     #{recursive_declarations(compiled)}
 

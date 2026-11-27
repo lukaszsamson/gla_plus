@@ -48,8 +48,60 @@ defmodule GlaPlus.Check do
       | modules: Enum.uniq(scenario.modules ++ compiled_mods ++ stub_mods)
     }
 
-    {code, compiled} = Emit.code(scenario)
+    t0 = System.monotonic_time(:millisecond)
 
+    case translate(scenario) do
+      {:ok, {code, compiled}} ->
+        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0)
+
+      :timeout ->
+        %__MODULE__{
+          kind: :inconclusive,
+          exhaustive: false,
+          reason:
+            "the translation to TLA+ did not finish in #{scenario.translate_timeout} s (TLC was not started; translate_timeout: sets the limit)",
+          stats: %{translate_ms: System.monotonic_time(:millisecond) - t0}
+        }
+    end
+  end
+
+  # The translation in a process of its own, so that it can be given up.
+  defp translate(scenario) do
+    parent = self()
+    ref = make_ref()
+
+    {pid, mon} =
+      spawn_monitor(fn ->
+        answer =
+          try do
+            {:ok, Emit.code(scenario)}
+          catch
+            kind, e -> {:raise, kind, e, __STACKTRACE__}
+          end
+
+        send(parent, {ref, answer})
+      end)
+
+    receive do
+      {^ref, answer} ->
+        Process.demonitor(mon, [:flush])
+
+        case answer do
+          {:raise, kind, e, stack} -> :erlang.raise(kind, e, stack)
+          ok -> ok
+        end
+
+      {:DOWN, ^mon, _, _, reason} ->
+        exit(reason)
+    after
+      scenario.translate_timeout * 1000 ->
+        Process.demonitor(mon, [:flush])
+        Process.exit(pid, :kill)
+        :timeout
+    end
+  end
+
+  defp check(scenario, code, compiled, translate_ms) do
     # With deferred replies a wait-for cycle is not necessarily a deadlock.
     scenario =
       if compiled.deferred_reply,
@@ -80,7 +132,20 @@ defmodule GlaPlus.Check do
       )
 
     result = %__MODULE__{dir: dir, assumptions: assumptions(scenario, compiled)}
+    t1 = System.monotonic_time(:millisecond)
     result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
+
+    # where the time went: translating, or TLC (reading the module and
+    # exploring; TLC's own "states" line tells the two apart)
+    result = %{
+      result
+      | stats:
+          Map.merge(result.stats, %{
+            translate_ms: translate_ms,
+            tlc_ms: System.monotonic_time(:millisecond) - t1,
+            code_bytes: byte_size(code)
+          })
+    }
 
     result =
       if scenario.observe and result.kind == :counterexample,
@@ -117,6 +182,12 @@ defmodule GlaPlus.Check do
           ["unsupported", -1] ->
             text =
               "an ETS table was used by a process that does not own it; set shared_ets: true in the scenario"
+
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
+          ["unsupported", -7] ->
+            text =
+              "a list whose tail is not a list (an improper list, like the [alias | ref] of gen:call) is not modelled"
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
@@ -477,12 +548,16 @@ defmodule GlaPlus.Check do
         r.stats[:distinct] &&
           "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <>
             if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),
-        "model: #{Path.relative_to_cwd(r.dir)}"
+        r.stats[:tlc_ms] &&
+          "time: translation #{secs(r.stats[:translate_ms])}, TLC #{secs(r.stats[:tlc_ms])} (generated module #{div(r.stats[:code_bytes], 1024)} KB)",
+        r.dir && "model: #{Path.relative_to_cwd(r.dir)}"
       ]
       |> Enum.reject(&is_nil/1)
 
     Enum.join([head] ++ steps ++ tail, "\n")
   end
+
+  defp secs(ms), do: "#{:erlang.float_to_binary(ms / 1000, decimals: 1)} s"
 
   defp write_manifest(dir, scenario, compiled, result) do
     sha = fn path -> :crypto.hash(:sha256, File.read!(path)) |> Base.encode16(case: :lower) end

@@ -77,6 +77,8 @@ defmodule GlaPlus.Scenario do
             skip_generic: [],
             observe: false,
             timeout: 300,
+            # seconds the translation to TLA+ may take, before TLC starts
+            translate_timeout: 300,
             # TLC worker threads; a number or "auto"
             workers: 1
 

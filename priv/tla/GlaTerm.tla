@@ -375,7 +375,7 @@ BifHd(x)         == IF IsCons(x) THEN Ok(Hd(x)) ELSE Err(TAtom("badarg"))
 BifTl(x)         == IF IsCons(x) THEN Ok(Tl(x)) ELSE Err(TAtom("badarg"))
 BifLength(x)     == IF IsList(x) THEN Ok(TInt(Len(x.l))) ELSE Err(TAtom("badarg"))
 BifCons(h, x)    == IF IsList(x) THEN Ok(TList(<<h>> \o x.l))
-                    ELSE Err(TAtom("$gla_improper_list"))
+                    ELSE Err(Unsupported(-7))
 
 (* Maps as finite functions from terms to terms. *)
 EmptyMap == TMap(<<>>)

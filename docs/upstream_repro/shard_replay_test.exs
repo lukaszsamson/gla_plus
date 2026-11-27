@@ -17,12 +17,14 @@ defmodule Phoenix.Tracker.ShardReplay do
   Three real `Phoenix.Tracker.Shard` processes in one VM, each behind its
   own `Phoenix.PubSub` whose adapter hands every outgoing message to the
   calling test process instead of the network. The test then decides, one
-  message at a time, what is delivered and in which order. Nothing sleeps
-  and nothing is left to the scheduler:
+  message at a time, what is delivered and in which order. Nothing sleeps,
+  and the order of messages is the test's (with one reservation, below):
 
     * a shard's periodic heartbeat is triggered by sending it `:heartbeat`
-      (its own timer is set to 46 days: the first one starts at a random
-      moment within a quarter of the period),
+      (its own timer is set to 46 days. The shard starts its first one
+      at a random moment within a quarter of the period, from zero on:
+      that it fires during a run of this test is very unlikely, about 1
+      in 10^9 per shard and second, and not impossible),
     * after every trigger or delivery the shard is asked for its state, so
       everything it sent in response has been collected before the next step.
 

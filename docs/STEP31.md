@@ -88,6 +88,12 @@ scenario has no use for and leaves out.
 | the tree starts, one client checks out and in | `{:held, true}` | the same, 754 states |
 | a client checks out, kills the connection process, checks in, checks out again | `{{:killed, true, :ok}, {:held, true}, true}` | the same and nothing else, 80,106 states, 5.6 min (slow suite) |
 
+A third one, with two clients (one kills the connection it holds while
+the other asks for it), was run once by hand: 788,008 states in 36
+minutes, no deadlock, no crash besides the killed process. My time limit
+cut the second pass, which collects the outcomes, so what each client
+ended with is not recorded and the case is not in a suite.
+
 What the second one says: in every interleaving of the supervisor
 starting the connection again, the pool, and the client, the client's
 next checkout is served by a connection; nobody is left waiting and

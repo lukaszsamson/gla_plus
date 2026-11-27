@@ -51,7 +51,7 @@ defmodule GlaPlus.Emit do
               %{name: name, init: frame(seg, env, "sminit"), event: statem_dispatch(mod)}
             end
 
-          {server_parts, client_parts, statem_parts, started_parts(modules, [])}
+          {server_parts, client_parts, statem_parts, started_parts(modules, [], [])}
         end,
         scenario.ebin,
         scenario.stubs,
@@ -73,7 +73,7 @@ defmodule GlaPlus.Emit do
         first -> first
       end
 
-    {server_parts, client_parts, statem_parts, started} = parts
+    {server_parts, client_parts, statem_parts, {started, started_sm}} = parts
     kinds = timer_kinds(scenario, compiled)
     spares = spares(scenario, compiled)
 
@@ -139,8 +139,10 @@ defmodule GlaPlus.Emit do
 
     \\* A GenServer started during the run: its module is in h.mod.
     StartMods == {#{Enum.map_join(started, ", ", & &1.name)}}
+    \\* ... and a gen_statem
+    StartSmMods == {#{Enum.map_join(started_sm, ", ", & &1.name)}}
     gla_started(self, e, r, h) ==
-      #{cases(Enum.map(started, &"e.m = #{&1.name} -> #{&1.init}(self, e.a, h)"))}
+      #{cases(Enum.map(started ++ started_sm, &"e.m = #{&1.name} -> #{&1.init}(self, e.a, h)"))}
 
     Step(self, pc, e, r, h) ==
       #{cases(Enum.map(compiled.segments ++ ["gla_spawned", "gla_started"], &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
@@ -158,7 +160,7 @@ defmodule GlaPlus.Emit do
     HandleInfo(p, msg, s, h) ==
       #{dispatch(server_parts ++ started, :info, "msg, s, h")}
     HandleEvent(p, type, content, state, data, h) ==
-      #{cases(Enum.map(statem_parts, &"p = #{&1.name} -> #{&1.event}"))}
+      #{cases(Enum.map(statem_parts ++ started_sm, &"#{who(&1)} -> #{&1.event}"))}
     \\* handle_continue/2; a module without one fails as the BEAM does
     HandleContinue(p, arg, s, h) ==
       #{optional(server_parts ++ started, :cont, "arg, s, h", "ORaise(TAtom(\"error\"), TAtom(\"undef\"), h, \"handle_continue/2 is not defined\")")}
@@ -398,12 +400,26 @@ defmodule GlaPlus.Emit do
 
   # The callbacks of the modules started as GenServers during the run.
   # Compiling one can reach the start of another.
-  defp started_parts(modules, done) do
-    case Compiler.start_mods(modules) -- Enum.map(done, & &1.module) do
-      [] ->
-        Enum.reverse(done)
+  defp started_parts(modules, done, done_sm) do
+    servers = Compiler.start_mods(modules) -- Enum.map(done, & &1.module)
+    statems = Compiler.start_statem_mods(modules) -- Enum.map(done_sm, & &1.module)
 
-      [mod | _] ->
+    case {servers, statems} do
+      {[], []} ->
+        {Enum.reverse(done), Enum.reverse(done_sm)}
+
+      {[], [mod | _]} ->
+        part = %{
+          mod: true,
+          module: mod,
+          name: "TAtom(#{Compiler.str(Atom.to_string(mod))})",
+          init: Compiler.entry_operator(mod, :init, 1),
+          event: statem_dispatch(mod)
+        }
+
+        started_parts(modules, done, [part | done_sm])
+
+      {[mod | _], _} ->
         part = %{
           mod: true,
           module: mod,
@@ -422,7 +438,7 @@ defmodule GlaPlus.Emit do
             )
         }
 
-        started_parts(modules, [part | done])
+        started_parts(modules, [part | done], done_sm)
     end
   end
 

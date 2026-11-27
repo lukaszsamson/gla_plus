@@ -79,7 +79,9 @@ SpareSet  == {Spares[i] : i \in 1..Len(Spares)}
 Unborn(p) == ~status[p].alive /\ status[p].reason = TAtom("$unborn")
 \* A GenServer started during the run: its module (sys.dyn), else NoneT.
 DynMod(p)   == IF p \in SpareSet THEN sys.dyn[p] ELSE TAtom("$none")
-IsServer(p) == p \in Servers \/ DynMod(p) # TAtom("$none")
+IsServer(p) == p \in Servers \/ DynMod(p) \in StartMods
+\* ... and a gen_statem started during the run
+IsStatem(p) == p \in Statems \/ DynMod(p) \in StartSmMods
 HasTerm(p)  == p \in HasTerminate \/ DynMod(p) \in TermMods
 FreeSpares  == {i \in 1..Len(Spares) : Unborn(Spares[i])}
 FirstSpare  == Spares[CHOOSE i \in FreeSpares : \A j \in FreeSpares : i <= j]
@@ -194,6 +196,7 @@ Unburied(p) ==
      \/ heap[p] # EmptyHeap
      \/ \E a \in sys.als : a.ref[1] = p
      \/ \E e \in sys.reg : e[2] = p
+     \/ sys.sm[p] # [q |-> <<>>, post |-> <<>>]
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 
 (* Result of a system call by p: a value for the continuation, the new     *)
@@ -364,8 +367,8 @@ SysCall(p, op, g2, mb, loc) ==
                                              /\ Elem(opts[i], 2) # TAtom("infinity")}
          IN
          IF ~IsAtom(g2[1]) THEN SysBad
-         ELSE IF g2[1] \notin StartMods
-         THEN SysUnsup("GenServer.start of a module that is not a GenServer module of the scenario")
+         ELSE IF g2[1] \notin StartMods \cup StartSmMods
+         THEN SysUnsup("GenServer.start of a module that is not a GenServer or gen_statem module of the scenario")
          ELSE IF ~IsList(g2[3]) \/ \E i \in 1..Len(opts) :
                    ~IsTagged(opts[i], 2, "name") /\ ~IsTagged(opts[i], 2, "timeout")
          THEN SysUnsup("GenServer.start with options other than name and timeout is not modelled")
@@ -392,7 +395,8 @@ SysCall(p, op, g2, mb, loc) ==
                      !.born = q, !.hold = TRUE,
                      !.bfr = [pc |-> "gla_started", env |-> [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
-                              ctx |-> [k |-> "init", starter |-> p, sref |-> <<p, refc[p]>>]]]
+                              ctx |-> [k |-> IF g2[1] \in StartSmMods THEN "sminit" ELSE "init",
+                                       starter |-> p, sref |-> <<p, refc[p]>>]]]
     [] op = "stopreq" ->         \* GlaPlus.Prelude.stop/3: (pid, reason, ref)
          LET q == PidOf(g2[1])
          IN  IF ~Alive(q) THEN SysOk(TAtom("ok"), sys, mb)
@@ -670,8 +674,16 @@ Return(p, v, mb, ctx, lst) ==
                       s   == TTup(<<r.state, r.data>>)
                       \* the first reply is sent with the return; any further
                       \* ones in steps of their own (SmFlush)
-                      e   == EnqSeq(mb1, IF r.replies = <<>> THEN <<>> ELSE <<Head(r.replies)>>)
-                      more == IF r.replies = <<>> THEN <<>> ELSE Tail(r.replies)
+                      \* a gen_statem started during the run tells the process
+                      \* that waits in start_link, as a GenServer does
+                      told == ctx.k = "sminit" /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
+                      ack(val) == <<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> val]>>
+                      reps == IF told /\ r.kind = "go"
+                              THEN <<ack(TTup(<<TAtom("ok"), TPid(p)>>))>> \o r.replies
+                              ELSE IF told /\ v = TAtom("ignore") THEN <<ack(TAtom("ignore"))>>
+                              ELSE r.replies
+                      e   == EnqSeq(mb1, IF reps = <<>> THEN <<>> ELSE <<Head(reps)>>)
+                      more == IF reps = <<>> THEN <<>> ELSE Tail(reps)
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
                       ELSE IF more # <<>>
                       THEN Local(p, e.mb,
@@ -1001,9 +1013,11 @@ AsCall(m) ==
 FromParent(p, m) ==
   /\ p \in SpareSet /\ sys.par[p] # "noproc"
   /\ m.k = "info" /\ IsTagged(m.msg, 3, "EXIT") /\ Elem(m.msg, 2) = TPid(sys.par[p])
+Behaviour(p) == \/ IsServer(p)
+                \/ IsStatem(p) /\ sys.sm[p].q = <<>>
 ParentExit(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
-  /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ FromParent(p, Head(mbox[p]))
   /\ LET m == Head(mbox[p])
      IN  DoStop(p, Elem(m.msg, 3), st[p], [mbox EXCEPT ![p] = Tail(@)],
@@ -1019,8 +1033,6 @@ ParentExit(p) ==
 (* ends, and the caller tells by that answer whether the server ended      *)
 (* because it was asked to.                                                *)
 StopReq(m) == m.k = "stop"
-Behaviour(p) == \/ IsServer(p)
-                \/ p \in Statems /\ sys.sm[p].q = <<>>
 StopAsked(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
@@ -1200,9 +1212,10 @@ Recv(p) ==
 (* if there is one, else the oldest message.                               *)
 SmStep(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
-  /\ p \in Statems /\ frame[p].pc = "idle"
+  /\ IsStatem(p) /\ frame[p].pc = "idle"
   /\ sys.sm[p].q # <<>> \/ mbox[p] # <<>>
-  /\ sys.sm[p].q = <<>> => ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
+  /\ sys.sm[p].q = <<>> => /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
+                           /\ ~FromParent(p, Head(mbox[p]))
   /\ LET internal == sys.sm[p].q # <<>>
          ev  == IF internal THEN Head(sys.sm[p].q) ELSE SmEvent(Head(mbox[p]))
          mb  == IF internal THEN mbox ELSE [mbox EXCEPT ![p] = Tail(@)]
@@ -1275,6 +1288,7 @@ Bury(p) ==
                                             \E m \in sys.mons : m.of = p /\ m.ref = a.ref)},
                             !.trap   = @ \ {p},
                             !.reg    = {e \in @ : e[2] # p},
+                            !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                             !.doomed = @ \cup
                               (IF reason = TAtom("normal") THEN {}
                                ELSE {<<q, reason>> : q \in peers \ trapping})]
@@ -1366,7 +1380,7 @@ Quiet(p) ==
   \/ ~Alive(p)
   \/ p \in Clients /\ frame[p].pc = "done"
   \/ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] = <<>>
-  \/ p \in Statems /\ frame[p].pc = "idle" /\ mbox[p] = <<>> /\ sys.sm[p].q = <<>>
+  \/ IsStatem(p) /\ frame[p].pc = "idle" /\ mbox[p] = <<>> /\ sys.sm[p].q = <<>>
   \* a process started with spawn that waits in a receive without `after`
   \* for a message it has not got: a loop of its own that has nothing to
   \* do, as an idle server has. (The scenario's clients are the processes
@@ -1401,7 +1415,7 @@ CanStep(p) ==
      \/ Receiving(p) /\ (RecvIdx(p) > 0 \/
                           (frame[p].wait.after # TAtom("infinity")
                            /\ (GlaClock => frame[p].wait.at <= sys.now)))
-     \/ p \in Statems /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
+     \/ IsStatem(p) /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
 Tick ==
   /\ GlaClock /\ halt = <<>> /\ Settled /\ Moments # {}
@@ -1487,7 +1501,7 @@ NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected
 Owes(q, ref) ==
   \/ \E i \in 1..Len(mbox[q]) : mbox[q][i].k = "call" /\ mbox[q][i].ref = ref
   \/ frame[q].ctx.k = "call" /\ frame[q].ctx.ref = ref
-  \/ q \in Statems     \* a gen_statem may reply at any later point
+  \/ IsStatem(q)     \* a gen_statem may reply at any later point
 WaitsOn(p) ==
   IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)

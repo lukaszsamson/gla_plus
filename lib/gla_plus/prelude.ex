@@ -22,7 +22,6 @@ defmodule GlaPlus.Prelude do
   """
   def stop(server, reason, timeout) do
     mfa = {GenServer, :stop, [server, reason, timeout]}
-    if timeout != :infinity, do: GlaPlus.Prelude.stop_timeout()
 
     case GenServer.whereis(server) do
       nil ->
@@ -32,21 +31,69 @@ defmodule GlaPlus.Prelude do
         exit({:calling_self, mfa})
 
       pid ->
+        try do
+          proc_stop(pid, reason, timeout)
+        catch
+          :exit, err -> exit({err, mfa})
+        end
+    end
+  end
+
+  @doc """
+  `:gen_server.stop/1,3` and `:gen_statem.stop/1,3` (`gen:stop/3`): the
+  same without the wrapping of the exit reason, and without the check for
+  the caller stopping itself (which waits for ever, there as here).
+  """
+  def gen_stop(server, reason, timeout) do
+    case GenServer.whereis(server) do
+      nil -> exit(:noproc)
+      pid -> proc_stop(pid, reason, timeout)
+    end
+  end
+
+  # proc_lib:stop/3
+  defp proc_stop(pid, reason, timeout) do
+    if timeout != :infinity, do: GlaPlus.Prelude.stop_timeout()
+    ref = Process.monitor(pid)
+    GlaPlus.Prelude.stop_request(pid, reason, ref)
+
+    receive do
+      {^ref, :ok} ->
+        receive do
+          {:DOWN, ^ref, _, _, ^reason} -> :ok
+          {:DOWN, ^ref, _, _, other} -> exit(other)
+        end
+
+      {:DOWN, ^ref, _, _, :noproc} ->
+        exit(:noproc)
+
+      {:DOWN, ^ref, _, _, other} ->
+        exit({other, {:sys, :terminate, [pid, reason, timeout]}})
+    end
+  end
+
+  @doc """
+  `:sys.terminate/2,3`: the request, and its answer. It does not wait for
+  the process to be gone. A timeout is not modelled (the call waits).
+  """
+  def sys_terminate(name, reason, timeout) do
+    mfa = {:sys, :terminate, [name, reason, timeout]}
+
+    case GenServer.whereis(name) do
+      nil ->
+        exit({:noproc, mfa})
+
+      pid ->
         ref = Process.monitor(pid)
         GlaPlus.Prelude.stop_request(pid, reason, ref)
 
         receive do
           {^ref, :ok} ->
-            receive do
-              {:DOWN, ^ref, _, _, ^reason} -> :ok
-              {:DOWN, ^ref, _, _, other} -> exit({other, mfa})
-            end
-
-          {:DOWN, ^ref, _, _, :noproc} ->
-            exit({:noproc, mfa})
+            Process.demonitor(ref, [:flush])
+            :ok
 
           {:DOWN, ^ref, _, _, other} ->
-            exit({{other, {:sys, :terminate, [pid, reason, timeout]}}, mfa})
+            exit({other, mfa})
         end
     end
   end

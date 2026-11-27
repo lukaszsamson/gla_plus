@@ -47,6 +47,7 @@ RecvMatch(self, pc, e, m, h) == FALSE   \* no receive in this model
 Statems == {}
 Spares == <<>>
 StartMods == {}
+StartSmMods == {}
 TermMods == {}
 KeepAlive == {}
 ExpectExit == {}

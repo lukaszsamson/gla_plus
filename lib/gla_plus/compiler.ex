@@ -277,8 +277,12 @@ defmodule GlaPlus.Compiler do
     {GenServer, :stop, 1} => {:stop, [:normal, :infinity]},
     {GenServer, :stop, 2} => {:stop, [:infinity]},
     {GenServer, :stop, 3} => {:stop, []},
-    {:gen_server, :stop, 1} => {:stop, [:normal, :infinity]},
-    {:gen_server, :stop, 3} => {:stop, []},
+    {:gen_server, :stop, 1} => {:gen_stop, [:normal, :infinity]},
+    {:gen_server, :stop, 3} => {:gen_stop, []},
+    {:gen_statem, :stop, 1} => {:gen_stop, [:normal, :infinity]},
+    {:gen_statem, :stop, 3} => {:gen_stop, []},
+    {:sys, :terminate, 2} => {:sys_terminate, [5000]},
+    {:sys, :terminate, 3} => {:sys_terminate, []},
     {Process, :register, 2} => {:register, []}
   }
 
@@ -375,7 +379,11 @@ defmodule GlaPlus.Compiler do
     {:gen_server, :start_link, 3},
     {:gen_server, :start, 3},
     {:gen_server, :start_link, 4},
-    {:gen_server, :start, 4}
+    {:gen_server, :start, 4},
+    {:gen_statem, :start_link, 3},
+    {:gen_statem, :start, 3},
+    {:gen_statem, :start_link, 4},
+    {:gen_statem, :start, 4}
   ]
 
   # spawn(M, F, Args) is spawn(fun() -> apply(M, F, Args) end)
@@ -542,6 +550,22 @@ defmodule GlaPlus.Compiler do
     case Process.get(:gla_start_mods, MapSet.new()) do
       :any -> servers
       set -> Enum.filter(servers, &(&1 in set))
+    end
+  end
+
+  @doc """
+  The same for gen_statem modules (`:gen_statem.start_link(Mod, arg, opts)`):
+  the modules with a `callback_mode/0`.
+  """
+  def start_statem_mods(modules) do
+    statems =
+      Enum.filter(modules, fn m ->
+        match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :callback_mode, 0))
+      end)
+
+    case Process.get(:gla_start_mods, MapSet.new()) do
+      :any -> statems
+      set -> Enum.filter(statems, &(&1 in set))
     end
   end
 
@@ -2096,7 +2120,7 @@ defmodule GlaPlus.Compiler do
       lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
         {pf, defaults} = @prelude[mfa]
 
-        if pf == :stop,
+        if pf in [:stop, :gen_stop, :sys_terminate],
           do:
             assume(
               "GenServer.stop: the caller itself monitors the server and sends the request (no helper process); the server takes it in its turn, like a message of its mailbox"

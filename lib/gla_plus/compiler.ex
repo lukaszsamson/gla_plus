@@ -485,6 +485,13 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_recops, %{})
     Process.put(:gla_callees, %{})
     Process.put(:gla_recursive, %{})
+    for {{:gla_shared_code, _} = key, _} <- Process.get(), do: Process.delete(key)
+
+    Process.put(
+      :gla_shared_code_limit,
+      String.to_integer(System.get_env("GLA_SHARED_CODE") || "60")
+    )
+
     Process.put(:gla_mods, MapSet.new(modules ++ @otp_process))
     # (a call whose target is a value chooses among the scenario's own modules)
     # (and Supervisor.Default, the callback module Supervisor.start_link/2
@@ -4060,6 +4067,22 @@ defmodule GlaPlus.Compiler do
       mfa in ctx.stack ->
         unsup("recursive call to #{inspect(mod)}.#{fun}/#{arity}", ctx)
 
+      # A function with steps that is not small: written once, as process
+      # code of its own, and called through a return frame (which is
+      # taken again in the same step). Written out at every call instead,
+      # a module grows with the number of paths to the function, not with
+      # the code: Access.get/3 under a supervisor was there 500 times.
+      ctx.mode == :code and not Map.get(ctx, :nohof, false) and shared_code?(mfa) ->
+        proc = proc_operator(mfa, ctx)
+
+        push_call(
+          {"#{proc.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ [heap()], ", ")})",
+           fvs(vs)},
+          ctx,
+          reify(k),
+          "the call of #{inspect(mod)}.#{fun}/#{arity}"
+        )
+
       true ->
         case fun_def(mod, fun, arity) do
           {:ok, def} ->
@@ -4088,6 +4111,31 @@ defmodule GlaPlus.Compiler do
             unsup("call to undefined #{inspect(mod)}.#{fun}/#{arity}", ctx)
         end
     end
+  end
+
+  # Is the function written once (see inline/6)? One with steps whose body
+  # is not small. (GLA_SHARED_CODE: the size from which, 0 for never.)
+  defp shared_code?({mod, fun, arity} = mfa) do
+    limit = Process.get(:gla_shared_code_limit)
+
+    limit > 0 and
+      case Process.get({:gla_shared_code, mfa}) do
+        nil ->
+          r =
+            case fun_def(mod, fun, arity) do
+              {:ok, def} ->
+                :cerl_trees.size(:cerl.fun_body(def)) >= limit and stepful_target?(mfa)
+
+              :error ->
+                false
+            end
+
+          Process.put({:gla_shared_code, mfa}, r)
+          r
+
+        r ->
+          r
+      end
   end
 
   # A function with effects that calls itself (a receive loop, a retry).

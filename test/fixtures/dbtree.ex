@@ -1,0 +1,73 @@
+# db_connection's pool under its real supervision tree. Nothing of the
+# library is replaced here: the pool's supervisor is started through
+# DBConnection.Watcher by a DynamicSupervisor, and it starts the
+# connection process (a gen_statem) and starts it again when it dies.
+defmodule Fix.DbTree do
+  alias DBConnection.Holder
+
+  # What DBConnection.App starts, without the two supervisors this
+  # scenario has no use for (Task.Supervisor and the ownership one), then
+  # one pool with one connection. The clients are told where the pool is.
+  def boot(clients) do
+    children = [
+      Supervisor.child_spec(
+        {DynamicSupervisor, name: DBConnection.ConnectionPool.Supervisor, strategy: :one_for_one},
+        id: DBConnection.ConnectionPool.Supervisor
+      ),
+      DBConnection.Watcher
+    ]
+
+    {:ok, _} = Supervisor.start_link(children, strategy: :one_for_all)
+    {:ok, pool} = DBConnection.ConnectionPool.start_link({Fix.DbConn, [backoff_type: :exp]})
+    for c <- clients, do: send(c, {:pool, pool})
+    :booted
+  end
+
+  # the connection process, found the way an operator would: through the tree
+  def connection do
+    [{_, pool_sup, _, _}] =
+      DynamicSupervisor.which_children(DBConnection.ConnectionPool.Supervisor)
+
+    [{_, conn, _, _}] = Supervisor.which_children(pool_sup)
+    conn
+  end
+
+  def work do
+    receive do
+      {:pool, pool} -> Fix.DbClient.work(pool, :infinity)
+    end
+  end
+
+  # Checks the connection out and, while it holds it, kills the connection
+  # process. What it holds is then of no use; the supervisor starts
+  # another connection process.
+  def kill_while_holding do
+    receive do
+      {:pool, pool} ->
+        {:ok, pool_ref, _mod, _checkin_time, _state} =
+          Holder.checkout(pool, [self()], timeout: :infinity)
+
+        conn = connection()
+        ref = Process.monitor(conn)
+        Process.exit(conn, :kill)
+
+        receive do
+          {:DOWN, ^ref, _, _, reason} ->
+            usable = Holder.status?(pool_ref, :ok)
+            {reason, usable, Holder.checkin(pool_ref)}
+        end
+    end
+  end
+
+  # ... and then asks again: the replacement serves it
+  def kill_then_work do
+    receive do
+      {:pool, pool} ->
+        send(self(), {:pool, pool})
+        first = kill_while_holding()
+        {first, Fix.DbClient.work(pool, :infinity), connection_replaced?(first)}
+    end
+  end
+
+  defp connection_replaced?(_), do: is_pid(connection())
+end

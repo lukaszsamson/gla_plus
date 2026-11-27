@@ -71,7 +71,7 @@ that is taken, a process that has one, a process that is dead).
   with other options (`spawn_opt`, `hibernate_after`, `debug`): the
   check stops as unsupported, except `timeout:`, which is ignored.
 - A failed `init/1` gives `{:error, reason}` with the bare reason.
-- Supervisors, `Task`, `Registry`: next.
+- `Registry`: next. (Supervisors: step 28; `DynamicSupervisor` and `Task`: step 29.)
 
 ## Tests
 

@@ -84,7 +84,8 @@ defmodule GlaPlus.Step30DynamicCallsTest do
   test "a name that no module of the scenario exports stops the run, it is not guessed" do
     {r, _} = run("missing", c1: {Dyn, :run, [A, :nothing_like_this, 1]})
     assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "not an exported function of the scenario"
+    # (the name is given, but no function has it: nothing can be meant)
+    assert r.reason =~ "call of a function held in a variable"
   end
 
   test "apply/3 with a list that fits no function fails as on the BEAM" do

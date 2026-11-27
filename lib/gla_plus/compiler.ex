@@ -225,7 +225,65 @@ defmodule GlaPlus.Compiler do
   # may reach: translated from their own source like the scenario's modules.
   # sys is the system-message protocol (suspend, resume, get_state,
   # terminate), gen what it replies with.
-  @otp_process [:sys, :gen, :supervisor]
+  @otp_process [
+    :sys,
+    :gen,
+    :supervisor,
+    DynamicSupervisor,
+    Task,
+    Task.Supervised,
+    Task.Supervisor,
+    GlaPlus.Prelude
+  ]
+
+  # Library modules that a behaviour reaches through a module held in a
+  # value (a callback module, the M of an {M, F, A}), like the scenario's
+  # own modules: by the library module the scenario's code has to mention
+  # for them to be reached. (A computed call can then mean their functions
+  # too, so they are not there for a scenario that has no use for them.)
+  @otp_callbacks %{
+    Supervisor => [],
+    DynamicSupervisor => [DynamicSupervisor],
+    Task => [Task.Supervised],
+    Task.Supervisor => [Task.Supervisor, Task.Supervised, DynamicSupervisor]
+  }
+
+  # The modules a call of a value can mean, written in `caller`. In the
+  # scenario's own code: the scenario's modules. In library code (a
+  # supervisor starting its child, a task running its function): those and
+  # the library's callback modules. So a pool that calls its worker module
+  # does not get every function of DynamicSupervisor as a candidate.
+  defp value_mods(caller) do
+    own = Process.get(:gla_user_mods, MapSet.new())
+
+    if MapSet.member?(own, caller),
+      do: own,
+      else: MapSet.union(own, Process.get(:gla_lib_mods, MapSet.new()))
+  end
+
+  defp otp_callbacks(modules, beam_dirs) do
+    atoms = modules |> Enum.flat_map(&module_atoms(&1, beam_dirs)) |> MapSet.new()
+
+    # (Supervisor.Default: what Supervisor.start_link/2 hands to :supervisor)
+    Enum.uniq([
+      Supervisor.Default
+      | for({m, cbs} <- @otp_callbacks, m in atoms, cb <- cbs, do: cb)
+    ])
+  end
+
+  # Calls answered by a function of GlaPlus.Prelude (same arguments, the
+  # defaults filled in).
+  @prelude %{
+    {GenServer, :stop, 1} => {:stop, [:normal, :infinity]},
+    {GenServer, :stop, 2} => {:stop, [:infinity]},
+    {GenServer, :stop, 3} => {:stop, []},
+    {:gen_server, :stop, 1} => {:stop, [:normal, :infinity]},
+    {:gen_server, :stop, 3} => {:stop, []}
+  }
+
+  # Logging has no effect on the model: the call is skipped, and its
+  # arguments (reports with funs in them) are not looked at.
+  @log_levels [:emergency, :alert, :critical, :error, :warning, :notice, :info, :debug, :log]
 
   # Conversions between strings, atoms and integers (the encoding argument
   # of the two-argument forms is ignored: text is text here).
@@ -352,6 +410,11 @@ defmodule GlaPlus.Compiler do
       is_map_key(@pdict, {mod, fun, arity}) or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
       {mod, fun, arity} == {:logger, :allow, 2} or
+      {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] or
+      {mod, fun, arity} == {:erlang, :fun_info_mfa, 1} or
+      {mod, fun, arity} == {:proc_lib, :get_label, 1} or
+      (mod == :logger and fun in @log_levels) or
+      is_map_key(@prelude, {mod, fun, arity}) or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       {mod, fun, arity} in [
@@ -385,7 +448,9 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
     Process.put(:gla_spawns, false)
-    for {{:gla_dyn_effect, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_dyn_effect, _, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+    Process.delete(:gla_named)
+    Process.put(:gla_named_given, Keyword.get(opts, :named))
     Process.put(:gla_start_mods, MapSet.new())
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
@@ -410,11 +475,13 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_heap, "h")
     Process.put(:gla_recops, %{})
     Process.put(:gla_callees, %{})
+    Process.put(:gla_recursive, %{})
     Process.put(:gla_mods, MapSet.new(modules ++ @otp_process))
     # (a call whose target is a value chooses among the scenario's own modules)
     # (and Supervisor.Default, the callback module Supervisor.start_link/2
     # hands to :supervisor)
-    Process.put(:gla_user_mods, MapSet.new(modules ++ [Supervisor.Default]))
+    Process.put(:gla_user_mods, MapSet.new(modules))
+    Process.put(:gla_lib_mods, MapSet.new(otp_callbacks(modules, beam_dirs)))
     Process.put(:gla_loc, "")
     Process.put(:gla_cores, %{})
     Process.put(:gla_entries, %{})
@@ -450,6 +517,8 @@ defmodule GlaPlus.Compiler do
             :gla_deferred_reply,
             :gla_recops,
             :gla_callees,
+            :gla_recursive,
+            :gla_lib_mods,
             :gla_heap,
             :gla_stubs,
             :gla_pattern_fv
@@ -2020,6 +2089,30 @@ defmodule GlaPlus.Compiler do
           (mfa == {:maps, :fold, 3} and hof_plan(mfa, args, env, ctx) != :normal) ->
         comp(maps_over_list(mfa, args), env, ctx, k)
 
+      lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
+        {pf, defaults} = @prelude[mfa]
+
+        assume(
+          "GenServer.stop: the server takes the request in its turn, like a message of its mailbox, runs terminate/2 and ends; the caller waits for that without a timeout"
+        )
+
+        comp_call(
+          :cerl.c_call(
+            :cerl.c_atom(GlaPlus.Prelude),
+            :cerl.c_atom(pf),
+            args ++ Enum.map(defaults, &:cerl.abstract/1)
+          ),
+          env,
+          ctx,
+          k
+        )
+
+      lit? and elem(mfa, 0) == :logger and elem(mfa, 1) in @log_levels and
+          stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
+        assume("Logger calls are skipped")
+        {_, kf} = k
+        kf.({"TAtom(\"ok\")", no_fv()})
+
       mfa in @spawn3 and stub(elem(mfa, 0), elem(mfa, 1), 3) == nil ->
         [sm, sf, list] = args
 
@@ -2141,20 +2234,23 @@ defmodule GlaPlus.Compiler do
       end
     end
 
-    mods = if known.(m), do: [known.(m)], else: Enum.sort(Process.get(:gla_user_mods))
+    mods = if known.(m), do: [known.(m)], else: Enum.sort(value_mods(ctx.mod))
 
     candidates =
       for mod <- mods,
           set = exports(mod),
           set != nil,
           {fun, arity} <- Enum.sort(set),
-          known.(f) == nil or known.(f) == fun,
+          known.(f) == fun or (known.(f) == nil and named?(mod, fun)),
           fun not in [:module_info, :__info__, :behaviour_info],
           {mod, fun, arity} not in ctx.stack,
           do: {mod, fun, arity}
 
+    # apply(:erlang, :apply, [fun, args]): how Task carries a closure
+    closure? = known.(m) in [nil, :erlang] and known.(f) in [nil, :apply]
+
     cond do
-      candidates == [] ->
+      candidates == [] and not closure? ->
         unsup("apply/3: no exported function of the scenario can be meant", ctx)
 
       length(candidates) > @max_computed ->
@@ -2169,7 +2265,30 @@ defmodule GlaPlus.Compiler do
             k = reify(k)
 
             {other, other_fv} =
-              unsup("apply/3 of something that is not an exported function of the scenario", ctx)
+              unsup(
+                "apply/3 of something that is not an exported function of the scenario, or whose name is not written next to a module in its code",
+                ctx
+              )
+
+            {other, other_fv} =
+              if closure? do
+                Process.put(:gla_loc, here)
+
+                {code, cfv} =
+                  bif(
+                    "ArgList",
+                    [{"#{lc}.l[2]", lfv}],
+                    ctx,
+                    big(fn {ac, afv} ->
+                      apply_closure({"#{lc}.l[1]", lfv}, {"#{ac}.l", afv}, ctx, k)
+                    end)
+                  )
+
+                {"IF #{mc} = TAtom(\"erlang\") /\\ #{fc} = TAtom(\"apply\") /\\ Len(#{lc}.l) = 2\nTHEN #{code}\nELSE #{other}",
+                 MapSet.union(other_fv, cfv)}
+              else
+                {other, other_fv}
+              end
 
             {bad, bad_fv} = on_err(ctx, {"TAtom(\"badarg\")", no_fv()})
             fv0 = [other_fv, bad_fv, mfv, ffv, lfv] |> Enum.reduce(&MapSet.union/2)
@@ -2179,7 +2298,7 @@ defmodule GlaPlus.Compiler do
                                                                      {else_code, fv} ->
                 Process.put(:gla_loc, here)
                 args = for i <- 1..arity//1, do: {"#{lc}.l[#{i}]", lfv}
-                {code, cfv} = inline(mod, fun, arity, args, ctx, k)
+                {code, cfv} = inline_one_of(length(candidates), mod, fun, arity, args, ctx, k)
 
                 {"IF #{mc} = #{str_atom(mod)} /\\ #{fc} = #{str_atom(fun)} /\\ Len(#{lc}.l) = #{arity}\nTHEN #{code}\nELSE #{else_code}",
                  MapSet.union(fv, cfv)}
@@ -2343,6 +2462,122 @@ defmodule GlaPlus.Compiler do
   end
 
   # What a module exports, from its Core Erlang.
+  # Can a call whose function name is a value mean `mod.fun`? A name
+  # comes from somewhere: only a function whose name is written in the
+  # scenario's code next to a module is taken as a candidate:
+  # `{Mod, :fun, args}` and `f(Mod, :fun, args)` with the module written
+  # out or in a variable, `{Mod, :fun}` with the module written out. Any other target is reported as unsupported when a run
+  # gets there.
+  defp named?(mod, fun) do
+    set = named()
+    MapSet.member?(set, {mod, fun}) or MapSet.member?(set, {:any, fun})
+  end
+
+  defp named do
+    case Process.get(:gla_named) do
+      nil ->
+        mods = value_mods(nil)
+
+        set =
+          for mod <- mods,
+              {:ok, core} <- [Loader.core(mod, Process.get(:gla_beam_dirs, []))],
+              {_name, def} <- :cerl.module_defs(core),
+              pair <- named_in(def, mods),
+              into: MapSet.new(),
+              do: pair
+
+        # ... or as an atom in the arguments the scenario gives its processes
+        set =
+          for a <- atoms_in(Process.get(:gla_named_given)),
+              into: set,
+              do: {:any, a}
+
+        Process.put(:gla_named, set)
+        set
+
+      set ->
+        set
+    end
+  end
+
+  defp atoms_in(a) when is_atom(a), do: [a]
+  defp atoms_in(t) when is_tuple(t), do: atoms_in(Tuple.to_list(t))
+  defp atoms_in([h | t]), do: atoms_in(h) ++ atoms_in(t)
+  defp atoms_in(m) when is_map(m) and not is_struct(m), do: atoms_in(Map.to_list(m))
+  defp atoms_in(_), do: []
+
+  defp named_in(def, mods) do
+    atom = fn f -> :cerl.is_literal(f) and is_atom(:cerl.concrete(f)) end
+    module = fn x -> :cerl.is_literal(x) and :cerl.concrete(x) in mods end
+
+    # what stands where the arguments of an {M, F, Args} are: not a number,
+    # an atom or another literal that is no list
+    args = fn z -> not :cerl.is_literal(z) or is_list(:cerl.concrete(z)) end
+
+    triple = fn x, f, z ->
+      cond do
+        not (atom.(f) and args.(z)) -> []
+        :cerl.type(x) == :var -> [{:any, :cerl.concrete(f)}]
+        module.(x) -> [{:cerl.concrete(x), :cerl.concrete(f)}]
+        true -> []
+      end
+    end
+
+    triples = fn list ->
+      list
+      |> Enum.chunk_every(3, 1, :discard)
+      |> Enum.flat_map(fn [x, f, z] -> triple.(x, f, z) end)
+    end
+
+    :cerl_trees.fold(
+      fn node, acc ->
+        case :cerl.type(node) do
+          :tuple ->
+            case :cerl.tuple_es(node) do
+              [x, f, z] ->
+                triple.(x, f, z) ++ acc
+
+              [x, f] ->
+                if module.(x) and atom.(f),
+                  do: [{:cerl.concrete(x), :cerl.concrete(f)} | acc],
+                  else: acc
+
+              _ ->
+                acc
+            end
+
+          :call ->
+            triples.(:cerl.call_args(node)) ++ acc
+
+          :apply ->
+            triples.(:cerl.apply_args(node)) ++ acc
+
+          :literal ->
+            named_in_term(:cerl.concrete(node), mods) ++ acc
+
+          _ ->
+            acc
+        end
+      end,
+      [],
+      def
+    )
+  end
+
+  defp named_in_term({m, f, _} = t, mods) when is_atom(m) and is_atom(f),
+    do: if(m in mods, do: [{m, f}], else: []) ++ named_in_term(Tuple.to_list(t), mods)
+
+  defp named_in_term({m, f}, mods) when is_atom(m) and is_atom(f),
+    do: if(m in mods, do: [{m, f}], else: [])
+
+  defp named_in_term(t, mods) when is_tuple(t), do: named_in_term(Tuple.to_list(t), mods)
+  defp named_in_term([h | t], mods), do: named_in_term(h, mods) ++ named_in_term(t, mods)
+
+  defp named_in_term(m, mods) when is_map(m) and not is_struct(m),
+    do: named_in_term(Map.to_list(m), mods)
+
+  defp named_in_term(_, _), do: []
+
   defp exports(mod) do
     cache = Process.get(:gla_exports, %{})
 
@@ -2401,7 +2636,7 @@ defmodule GlaPlus.Compiler do
               {other, ofv} =
                 unsup("function_exported?/3 for a module that is not part of the scenario", ctx)
 
-              Process.get(:gla_user_mods)
+              value_mods(ctx.mod)
               |> Enum.sort()
               |> Enum.reverse()
               |> Enum.reduce({other, MapSet.union(ofv, mfv)}, fn mod, {else_code, fv} ->
@@ -2426,13 +2661,14 @@ defmodule GlaPlus.Compiler do
     mods =
       if :cerl.is_literal(m),
         do: [:cerl.concrete(m)],
-        else: Enum.sort(Process.get(:gla_user_mods))
+        else: Enum.sort(value_mods(ctx.mod))
 
     candidates =
       for mod <- mods,
           set = exports(mod),
           set != nil,
           {fun, ^arity} <- Enum.sort(set),
+          named?(mod, fun),
           fun not in [:module_info, :__info__, :behaviour_info],
           {mod, fun, arity} not in ctx.stack,
           do: {mod, fun}
@@ -2466,7 +2702,7 @@ defmodule GlaPlus.Compiler do
               {other, other_fv |> MapSet.union(mfv) |> MapSet.union(ffv)},
               fn {mod, fun}, {else_code, fv} ->
                 Process.put(:gla_loc, here)
-                {code, cfv} = inline(mod, fun, arity, vs, ctx, k)
+                {code, cfv} = inline_one_of(length(candidates), mod, fun, arity, vs, ctx, k)
 
                 {"IF #{mc} = #{str_atom(mod)} /\\ #{fc} = #{str_atom(fun)}\nTHEN #{code}\nELSE #{else_code}",
                  MapSet.union(fv, cfv)}
@@ -2486,7 +2722,7 @@ defmodule GlaPlus.Compiler do
     here = Process.get(:gla_loc)
 
     candidates =
-      Process.get(:gla_user_mods)
+      value_mods(ctx.mod)
       |> Enum.filter(
         &(match?({:ok, _}, fun_def(&1, fun, arity)) and {&1, fun, arity} not in ctx.stack)
       )
@@ -2509,7 +2745,7 @@ defmodule GlaPlus.Compiler do
                                                                                          {else_code,
                                                                                           fv} ->
             Process.put(:gla_loc, here)
-            {code, cfv} = inline(mod, fun, arity, vs, ctx, k)
+            {code, cfv} = inline_one_of(length(candidates), mod, fun, arity, vs, ctx, k)
 
             {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",
              MapSet.union(fv, cfv)}
@@ -2549,6 +2785,14 @@ defmodule GlaPlus.Compiler do
     {:erlang, :link, 1} => {"link", [0]},
     {:erlang, :unlink, 1} => {"unlink", [0]},
     {:erlang, :monitor, 2} => {"monitor", [0, 1]},
+    {:erlang, :monitor, 3} => {"monitor", [0, 1, 2]},
+    {Process, :monitor, 2} => {"monitor", ["TAtom(\"process\")", 0, 1]},
+    {:erlang, :alias, 0} => {"alias", []},
+    {:erlang, :alias, 1} => {"alias", [0]},
+    {:erlang, :unalias, 1} => {"unalias", [0]},
+    {Process, :alias, 0} => {"alias", []},
+    {Process, :alias, 1} => {"alias", [0]},
+    {Process, :unalias, 1} => {"unalias", [0]},
     {:erlang, :demonitor, 1} => {"demonitor", [0]},
     {:erlang, :demonitor, 2} => {"demonitor", [0, 1]},
     {:erlang, :make_ref, 0} => {"make_ref", []},
@@ -2599,6 +2843,7 @@ defmodule GlaPlus.Compiler do
 
   @effects Map.keys(@sys) ++
              @spawn3 ++
+             Map.keys(@prelude) ++
              @starts ++
              [
                {GenServer, :call, 2},
@@ -2720,13 +2965,13 @@ defmodule GlaPlus.Compiler do
                       :error -> nil
                     end
 
-                  dynamic_effect?(am, af, arity, seen)
+                  dynamic_effect?(mod, am, af, arity, seen)
 
                 lit? ->
                   effect_target?({:cerl.concrete(m), :cerl.concrete(f), length(args)}, seen)
 
                 true ->
-                  dynamic_effect?(m, f, length(args), seen)
+                  dynamic_effect?(mod, m, f, length(args), seen)
               end
 
             :apply ->
@@ -2752,26 +2997,27 @@ defmodule GlaPlus.Compiler do
 
   # A call whose module or function is a value: has one of the functions
   # it can mean (as comp_apply3 chooses them) an effect?
-  defp dynamic_effect?(m, f, arity, seen) do
+  defp dynamic_effect?(caller, m, f, arity, seen) do
     atom = fn node ->
       if :cerl.is_literal(node) and is_atom(:cerl.concrete(node)), do: :cerl.concrete(node)
     end
 
-    key = {:gla_dyn_effect, atom.(m), atom.(f), arity}
+    own = MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), caller)
+    key = {:gla_dyn_effect, own, atom.(m), atom.(f), arity}
 
     case {MapSet.size(seen), Process.get(key)} do
       {0, known} when is_boolean(known) ->
         known
 
       _ ->
-        mods = if atom.(m), do: [atom.(m)], else: Enum.sort(Process.get(:gla_user_mods))
+        mods = if atom.(m), do: [atom.(m)], else: Enum.sort(value_mods(caller))
 
         candidates =
           for mod <- mods,
               set = exports(mod),
               set != nil,
               {fun, a} <- Enum.sort(set),
-              atom.(f) == nil or atom.(f) == fun,
+              atom.(f) == fun or (atom.(f) == nil and named?(mod, fun)),
               arity == nil or arity == a,
               fun not in [:module_info, :__info__, :behaviour_info],
               do: {mod, fun, a}
@@ -3034,6 +3280,29 @@ defmodule GlaPlus.Compiler do
 
       {mod, fun, arity} == {GenServer, :whereis, 1} ->
         bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
+
+      # Process.info(pid, :registered_name); other items are not modelled
+      {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
+          elem(Enum.at(vs, 1), 0) == "TAtom(\"registered_name\")" ->
+        {dead, none} =
+          if mod == Process,
+            do: {"TAtom(\"nil\")", "TTup(<<TAtom(\"registered_name\"), Nil>>)"},
+            else: {"TAtom(\"undefined\")", "Nil"}
+
+        bif(
+          "InfoRegName",
+          [hd(vs), {dead, MapSet.new()}, {none, MapSet.new()}, {heap(), MapSet.new()}],
+          ctx,
+          k
+        )
+
+      # the name a closure has for crash reports ($initial_call): no
+      # meaning in the model
+      {mod, fun, arity} == {:proc_lib, :get_label, 1} ->
+        kf.({"TAtom(\"undefined\")", fvs(vs)})
+
+      {mod, fun, arity} == {:erlang, :fun_info_mfa, 1} ->
+        kf.({"TTup(<<TAtom(\"erlang\"), TAtom(\"apply\"), TInt(2)>>)", fvs(vs)})
 
       {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] ->
         none = if mod == Process, do: "nil", else: "undefined"
@@ -3454,19 +3723,53 @@ defmodule GlaPlus.Compiler do
   end
 
   # Can the function reach itself through translatable calls?
-  defp recursive?(mfa), do: reaches?(callees(mfa), mfa, MapSet.new())
+  #
+  # Through the calls written in the code. And, for a function without
+  # effects, through the calls whose target is a value as well (any
+  # function such a call can mean): Supervisor.child_spec/2 calls the
+  # child_spec/1 of a module, which calls Supervisor.child_spec/2. A
+  # function with effects is not looked at that way: a computed call that
+  # can mean it calls it as process code of its own (inline_one_of), which
+  # needs no such knowledge, and taking every function a computed call
+  # reaches for a loop would write most of a callback module out as loops.
+  defp recursive?(mfa) do
+    case Process.get(:gla_recursive, %{}) do
+      %{^mfa => r} ->
+        r
 
-  defp reaches?([], _target, _seen), do: false
+      cache ->
+        r =
+          reaches?(callees(mfa), mfa, MapSet.new(), &callees/1) or
+            (not stepful_target?(mfa) and
+               reaches?(callees_wide(mfa), mfa, MapSet.new(), &callees_wide/1))
 
-  defp reaches?([mfa | rest], target, seen) do
-    cond do
-      mfa == target -> true
-      MapSet.member?(seen, mfa) -> reaches?(rest, target, seen)
-      true -> reaches?(callees(mfa) ++ rest, target, MapSet.put(seen, mfa))
+        Process.put(:gla_recursive, Map.put(cache, mfa, r))
+        r
     end
   end
 
-  defp callees({mod, fun, arity} = mfa) do
+  defp reaches?([], _target, _seen, _next), do: false
+
+  defp reaches?([mfa | rest], target, seen, next) do
+    cond do
+      mfa == target -> true
+      MapSet.member?(seen, mfa) -> reaches?(rest, target, seen, next)
+      true -> reaches?(next.(mfa) ++ rest, target, MapSet.put(seen, mfa), next)
+    end
+  end
+
+  # The calls written in the code.
+  defp callees(mfa), do: for({_, _, _} = c <- all_callees(mfa), do: c)
+
+  # Those, and what the calls of a value can mean.
+  defp callees_wide(mfa) do
+    Enum.map(all_callees(mfa), fn
+      {:value, c} -> c
+      c -> c
+    end)
+  end
+
+  defp all_callees({mod, fun, arity} = mfa) do
     cache = Process.get(:gla_callees)
 
     case cache do
@@ -3498,17 +3801,63 @@ defmodule GlaPlus.Compiler do
                       m = :cerl.call_module(node)
                       f = :cerl.call_name(node)
 
-                      if :cerl.is_literal(m) and :cerl.is_literal(f) and
-                           translated?(
-                             :cerl.concrete(m),
-                             :cerl.concrete(f),
-                             length(:cerl.call_args(node))
-                           ),
-                         do: [
-                           {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))}
-                           | acc
-                         ],
-                         else: acc
+                      n = length(:cerl.call_args(node))
+
+                      cond do
+                        :cerl.is_literal(m) and :cerl.is_literal(f) and
+                            translated?(:cerl.concrete(m), :cerl.concrete(f), n) ->
+                          [{:cerl.concrete(m), :cerl.concrete(f), n} | acc]
+
+                        # apply(M, F, Args) and M:F(Args) with the name held
+                        # in a value: any function that can be meant
+                        (:cerl.is_literal(m) and :cerl.is_literal(f) and
+                           {:cerl.concrete(m), :cerl.concrete(f), n} == {:erlang, :apply, 3}) or
+                            not :cerl.is_literal(f) ->
+                          {am, af, arity} =
+                            if :cerl.is_literal(f) do
+                              [am, af, list] = :cerl.call_args(node)
+
+                              case list_elements(list) do
+                                {:ok, elems} -> {am, af, length(elems)}
+                                :error -> {am, af, nil}
+                              end
+                            else
+                              {m, f, n}
+                            end
+
+                          atom = fn x ->
+                            if :cerl.is_literal(x) and is_atom(:cerl.concrete(x)),
+                              do: :cerl.concrete(x)
+                          end
+
+                          mods =
+                            if atom.(am),
+                              do: [atom.(am)],
+                              else: Enum.sort(value_mods(mod))
+
+                          for um <- mods,
+                              set = exports(um),
+                              set != nil,
+                              {fun, a} <- Enum.sort(set),
+                              atom.(af) == fun or (atom.(af) == nil and named?(um, fun)),
+                              arity == nil or arity == a,
+                              reduce: acc,
+                              do: (acc -> [{:value, {um, fun, a}} | acc])
+
+                        # a callback (the module is a value): any module of
+                        # the scenario that has the function can be meant;
+                        # child_spec/1 of a module calls Supervisor.child_spec/2,
+                        # which calls child_spec/1 of a module
+                        not :cerl.is_literal(m) and :cerl.is_literal(f) and
+                            is_atom(:cerl.concrete(f)) ->
+                          for um <- Enum.sort(value_mods(mod)),
+                              match?({:ok, _}, fun_def(um, :cerl.concrete(f), n)),
+                              reduce: acc,
+                              do: (acc -> [{:value, {um, :cerl.concrete(f), n}} | acc])
+
+                        true ->
+                          acc
+                      end
 
                     _ ->
                       acc
@@ -3629,6 +3978,40 @@ defmodule GlaPlus.Compiler do
     )
 
     inline(smod, sfun, arity, vs, ctx, k)
+  end
+
+  # One of several functions a computed call can mean. Written out at the
+  # call, every candidate with effects would be there once per call site
+  # (and a supervisor's apply(M, F, A) can mean any exported function of
+  # the scenario). So such a candidate is process code of its own, written
+  # once and called through a return frame; the return is taken in the
+  # same step, so nothing changes in what can interleave.
+  defp inline_one_of(n, mod, fun, arity, vs, ctx, k) do
+    mfa = {mod, fun, arity}
+
+    # (A recursive candidate too, unless this is a call from inside its own
+    # loop, which the loop answers. Written out here it would be a loop per
+    # call site, and candidates that reach each other through such calls,
+    # like the init/1 of DynamicSupervisor and of Task.Supervisor, would
+    # be copied into each other without end.)
+    in_loop =
+      Map.has_key?(Map.get(ctx, :loops, %{}), mfa) or
+        Map.has_key?(Map.get(ctx, :procs, %{}), mfa)
+
+    if (n > 1 or mfa in ctx.stack) and ctx.mode == :code and not in_loop and
+         match?({:ok, _}, fun_def(mod, fun, arity)) and stepful_target?(mfa) do
+      proc = proc_operator(mfa, ctx)
+
+      push_call(
+        {"#{proc.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ [heap()], ", ")})",
+         fvs(vs)},
+        ctx,
+        reify(k),
+        "the call of #{inspect(mod)}.#{fun}/#{arity}"
+      )
+    else
+      inline(mod, fun, arity, vs, ctx, k)
+    end
   end
 
   defp inline(mod, fun, arity, vs, ctx, k) do
@@ -3778,7 +4161,9 @@ defmodule GlaPlus.Compiler do
               bind_params(:cerl.fun_vars(def), params),
               %{
                 mod: mod,
-                stack: [mfa | ctx.stack],
+                # (its own stack: the operator is the same one wherever it
+                # is called from)
+                stack: [mfa],
                 mode: :code,
                 rec: false,
                 procs: %{mfa => proc},

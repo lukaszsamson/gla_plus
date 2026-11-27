@@ -57,7 +57,10 @@ defmodule GlaPlus.Emit do
         scenario.stubs,
         shared_ets: scenario.shared_ets,
         clock: scenario.clock,
-        hof_dynamic: hof_dynamic
+        hof_dynamic: hof_dynamic,
+        # (atoms in the arguments the scenario gives its processes can be
+        # the names of functions that computed calls mean)
+        named: {scenario.servers, scenario.statems, scenario.clients}
       )
     end
 
@@ -100,6 +103,10 @@ defmodule GlaPlus.Emit do
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
     #{Enum.map_join(scenario.registered, "", fn n -> "  ELSE IF t = TAtom(#{Compiler.str(to_string(n))}) THEN #{n}\n" end)}  ELSE "noproc"
+
+    \\* the name a process has from the scenario (registered:), else Nil
+    StaticName(q) ==
+    #{Enum.map_join(scenario.registered, "", fn n -> "  IF q = #{n} THEN TAtom(#{Compiler.str(to_string(n))}) ELSE\n" end)}  Nil
 
     #{order_definitions(names, compiled, Enum.flat_map(all_modules(scenario), &Compiler.module_atoms(&1, scenario.ebin)))}
 

@@ -208,6 +208,19 @@ WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
 WhereisA(x, none, h) == IF ~IsAtom(x) THEN BadArg
                         ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(none)
 
+\* process_info(pid, registered_name): `dead` for a process that is gone,
+\* `none` for one without a name (Erlang: undefined and []; Elixir: nil
+\* and {:registered_name, []})
+InfoRegName(x, dead, none, h) ==
+  IF ~IsPid(x) THEN BadArg
+  ELSE LET q   == PidOf(x)
+           dyn == {e \in h.reg : e[2] = q}
+           tag(n) == Ok(TTup(<<TAtom("registered_name"), n>>))
+       IN  IF q \notin h.alive THEN Ok(dead)
+           ELSE IF dyn # {} THEN tag((CHOOSE e \in dyn : TRUE)[1])
+           ELSE IF StaticName(q) # Nil THEN tag(StaticName(q))
+           ELSE Ok(none)
+
 \* ---- enumerables -----------------------------------------------------------
 \* Lists in their own order. Maps and MapSets in key order: that is what the
 \* BEAM does for maps of up to 32 keys whose keys are not atoms; it is not a

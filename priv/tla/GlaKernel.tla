@@ -148,6 +148,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             doomed |-> {},
             dyn |-> [p \in SpareSet |-> TAtom("$none")],   \* modules of started GenServers
             reg |-> {},     \* names registered during the run
+            als |-> {},     \* active aliases: [ref, mode]
             par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
 Counter(t)  == IF t.kind \in TimerKinds THEN t.kind ELSE "any"
@@ -174,6 +175,10 @@ Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
 DownMsg(ref, obj, reason) ==
   Info(TTup(<<TAtom("DOWN"), TRef(ref[1], ref[2]), TAtom("process"), obj, reason>>))
+AliasOpt(mode) == TList(<<TTup(<<TAtom("alias"), TAtom(mode)>>)>>)
+\* Who a message sent to a reference goes to: the process the reference is
+\* an alias of, while it is one; else nobody (the message is dropped).
+AliasOf(r) == IF \E a \in sys.als : a.ref = r THEN r[1] ELSE NoProc
 IsDownFor(m, ref) ==
   m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 1) = TAtom("DOWN") /\ Elem(m.msg, 2) = ref
 
@@ -227,22 +232,43 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "unlink" ->
          IF ~IsPid(g2[1]) THEN SysBad
          ELSE SysOk(True, [sys EXCEPT !.links = @ \ {{p, PidOf(g2[1])}}], mb)
-    [] op = "monitor" ->         \* monitor(:process, pid | name)
+    [] op = "monitor" ->         \* monitor(:process, pid | name) or (..., [alias: mode])
          IF g2[1] # TAtom("process") \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad
+         ELSE IF Len(g2) = 3 /\ g2[3] \notin {Nil, AliasOpt("demonitor"), AliasOpt("explicit_unalias")}
+         THEN SysUnsup("monitor/3 with options other than [alias: :demonitor] and [alias: :explicit_unalias] is not modelled")
          ELSE LET q   == Res(g2[2])
                   ref == <<p, refc[p]>>
                   obj == IF IsAtom(g2[2]) THEN TTup(<<g2[2], TAtom("nonode@nohost")>>) ELSE g2[2]
-              IN  OneRef(IF q = NoProc \/ ~Alive(q)
-                         THEN SysEnq(TRef(p, refc[p]), sys, mb, p,
+                  \* the reference is an alias of the caller too; with
+                  \* :demonitor it is one for as long as the monitor is there
+                  mode == IF Len(g2) = 3 /\ g2[3] # Nil THEN Elem(g2[3].l[1], 2).a ELSE "none"
+                  dead == q = NoProc \/ ~Alive(q)
+                  als  == IF mode = "explicit_unalias" \/ (mode = "demonitor" /\ ~dead)
+                          THEN {[ref |-> ref, mode |-> mode]} ELSE {}
+                  sysA == [sys EXCEPT !.als = @ \cup als]
+              IN  OneRef(IF dead
+                         THEN SysEnq(TRef(p, refc[p]), sysA, mb, p,
                                      DownMsg(ref, obj, TAtom("noproc")))
                          ELSE SysOk(TRef(p, refc[p]),
-                                    [sys EXCEPT !.mons = @ \cup
+                                    [sysA EXCEPT !.mons = @ \cup
                                        {[ref |-> ref, by |-> p, of |-> q, obj |-> obj]}], mb))
+    [] op = "alias" ->           \* alias(): a reference that messages can be sent to
+         IF Len(g2) = 1 /\ g2[1] \notin {Nil, TList(<<TAtom("explicit_unalias")>>)}
+         THEN SysUnsup("alias/1 with options other than [:explicit_unalias] is not modelled")
+         ELSE OneRef(SysOk(TRef(p, refc[p]),
+                           [sys EXCEPT !.als = @ \cup {[ref |-> <<p, refc[p]>>,
+                                                        mode |-> "explicit_unalias"]}], mb))
+    [] op = "unalias" ->
+         IF ~IsRef(g2[1]) THEN SysBad
+         ELSE SysOk(Bool(\E a \in sys.als : a.ref = RefOf(g2[1]) /\ a.ref[1] = p),
+                    [sys EXCEPT !.als = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p}], mb)
     [] op = "demonitor" ->       \* demonitor(ref) or demonitor(ref, [:flush])
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE IF Len(g2) = 2 /\ g2[2] \notin {Nil, TList(<<TAtom("flush")>>)}
          THEN SysUnsup("demonitor/2 with options other than [:flush] is not modelled")
-         ELSE SysOk(True, [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1])}],
+         ELSE SysOk(True, [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1])},
+                                      !.als  = {a \in @ : a.ref # RefOf(g2[1])
+                                                           \/ a.mode # "demonitor"}],
                     IF Len(g2) = 2 /\ g2[2] # Nil
                     THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
                     ELSE mb)
@@ -801,8 +827,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          \* send/2 raises badarg for a name that is not registered (a dead
          \* process's name is gone too) and for anything that is not a pid
          \* or a name. A dead pid is fine: the message is dropped.
-         LET q == Res(o.to)
-         IN  IF ~IsPid(o.to) /\ ~IsAtom(o.to)
+         LET q == IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE Res(o.to)
+         IN  IF ~IsPid(o.to) /\ ~IsAtom(o.to) /\ ~IsRef(o.to)
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
@@ -961,11 +987,26 @@ ParentExit(p) ==
                  loc |-> ""])
   /\ UNCHANGED <<heap, sys>>
 
+(* GenServer.stop(server, reason): the server takes the request in its    *)
+(* turn, runs terminate/2 and ends with that reason (GlaPlus.Prelude has   *)
+(* the caller's side).                                                     *)
+StopReq(m) == m.k = "info" /\ IsTagged(m.msg, 2, "$gla_stop")
+StopAsked(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ StopReq(Head(mbox[p]))
+  /\ LET m == Head(mbox[p])
+     IN  DoStop(p, Elem(m.msg, 2), st[p], [mbox EXCEPT ![p] = Tail(@)],
+                [act |-> "recv", p |-> p, in |-> m, out |-> <<"exit", Elem(m.msg, 2)>>,
+                 loc |-> ""])
+  /\ UNCHANGED <<heap, sys>>
+
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ ~FromParent(p, Head(mbox[p]))
+  /\ ~StopReq(Head(mbox[p]))
   /\ LET m   == AsCall(Head(mbox[p]))
          mb  == [mbox EXCEPT ![p] = Tail(@)]
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
@@ -1177,6 +1218,10 @@ Bury(p) ==
               /\ sys'  = [sys EXCEPT
                             !.links  = {l \in @ : p \notin l},
                             !.mons   = {m \in @ : m.of # p /\ m.by # p},
+                            \* (the DOWN message ends an [alias: :demonitor])
+                            !.als    = {a \in @ : a.ref[1] # p /\
+                                          ~(a.mode = "demonitor" /\
+                                            \E m \in sys.mons : m.of = p /\ m.ref = a.ref)},
                             !.trap   = @ \ {p},
                             !.doomed = @ \cup
                               (IF reason = TAtom("normal") THEN {}
@@ -1341,7 +1386,7 @@ Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p)
                          \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
-                         \/ ParentExit(p)
+                         \/ ParentExit(p) \/ StopAsked(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ Tick

@@ -58,7 +58,8 @@ defmodule GlaPlus.Check do
 
     names =
       Keyword.keys(scenario.servers) ++
-        Keyword.keys(scenario.statems) ++ Keyword.keys(scenario.clients)
+        Keyword.keys(scenario.statems) ++
+        Keyword.keys(scenario.clients) ++ Emit.spares(scenario, compiled)
 
     constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
 
@@ -166,6 +167,15 @@ defmodule GlaPlus.Check do
               | kind: :inconclusive,
                 reason:
                   "the budget of call timeouts (max_call_timeouts: #{n}) was used up and a call with a timeout is still waiting",
+                trace: render(out.trace)
+            }
+
+          ["overflow", "spawn", who] ->
+            %{
+              result
+              | kind: :inconclusive,
+                reason:
+                  "#{Value.pid(who)} starts a process and all #{Map.get(scenario.bounds, :max_spawns, 3)} spare processes (max_spawns) are used",
                 trace: render(out.trace)
             }
 
@@ -278,7 +288,7 @@ defmodule GlaPlus.Check do
     [
       "delivery: one mailbox per receiver, enqueue at send time (on-heap queues, one node); off_heap queues and distribution are not covered",
       "no crash injection: a process dies only by its own code or by an exit signal from another process of the scenario",
-      "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process; exceeding one is inconclusive",
+      "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process, #{Map.get(scenario.bounds, :max_spawns, 3)} processes started during the run; exceeding one is inconclusive",
       "properties may observe committed server state, client results and completion only"
     ] ++
       if(scenario.clock == :quiet,
@@ -288,10 +298,17 @@ defmodule GlaPlus.Check do
         else: []
       ) ++
       Enum.map(scenario.timer_budgets, fn
-        {:idle, 0} -> "the idle timeout a callback returns never fires (timer_budgets)"
-        {:idle, n} -> "idle timeouts fire at most #{n} times in a run (timer_budgets)"
-        {where, 0} -> "timers started at #{where} never fire (timer_budgets)"
-        {where, n} -> "timers started at #{where} fire at most #{n} times in a run (timer_budgets)"
+        {:idle, 0} ->
+          "the idle timeout a callback returns never fires (timer_budgets)"
+
+        {:idle, n} ->
+          "idle timeouts fire at most #{n} times in a run (timer_budgets)"
+
+        {where, 0} ->
+          "timers started at #{where} never fire (timer_budgets)"
+
+        {where, n} ->
+          "timers started at #{where} fire at most #{n} times in a run (timer_budgets)"
       end) ++ compiled.assumptions
   end
 
@@ -358,6 +375,7 @@ defmodule GlaPlus.Check do
 
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
   defp describe_in("down", _), do: "callee is dead"
+  defp describe_in("started", {:rec, m}), do: "the start returned #{short(m["val"])}"
 
   defp describe_in("event", {:rec, %{"type" => type, "content" => content}}),
     do: "event #{short(type, 40)}: #{short(content)}"
@@ -384,6 +402,15 @@ defmodule GlaPlus.Check do
   defp describe_out(["sys", op, args]),
     do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"
 
+  defp describe_out(["spawn", who, how]) do
+    "starts #{Value.pid(who)}" <>
+      case Value.term(how) do
+        ":link" -> ", linked"
+        ":monitor" -> ", monitored"
+        _ -> ""
+      end
+  end
+
   defp describe_out(["yield"]), do: "has used a table"
   defp describe_out(["time", n]), do: "it is #{n}"
 
@@ -400,6 +427,7 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["calls", _n]),
     do: "the budget of call timeouts is used up and a call is waiting"
+
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
   defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
   defp describe_out(["timer_late", msg]), do: "the cancel of #{short(msg)} came too late"

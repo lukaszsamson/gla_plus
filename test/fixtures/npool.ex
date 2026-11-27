@@ -16,7 +16,12 @@ end
 defmodule Fix.NpClient do
   # checks the worker out, uses it and checks it in
   def use(pool) do
-    NimblePool.checkout!(pool, :checkout, fn _from, worker -> {{:used, worker}, worker} end, :infinity)
+    NimblePool.checkout!(
+      pool,
+      :checkout,
+      fn _from, worker -> {{:used, worker}, worker} end,
+      :infinity
+    )
   end
 
   # ... and tells `other` while it holds the worker
@@ -34,7 +39,12 @@ defmodule Fix.NpClient do
 
   # the function given to checkout! fails
   def use_and_fail(pool) do
-    NimblePool.checkout!(pool, :checkout, fn _from, _worker -> exit(:client_failed) end, :infinity)
+    NimblePool.checkout!(
+      pool,
+      :checkout,
+      fn _from, _worker -> exit(:client_failed) end,
+      :infinity
+    )
   end
 
   # waits until the worker is held, asks for it and dies while it waits

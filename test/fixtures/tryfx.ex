@@ -274,6 +274,7 @@ defmodule Fix.Frames do
       x * 10
     end
   end
+
   defp run(f, x), do: f.(x)
 
   # the closure is chosen at run time; one has effects, one has none
@@ -286,7 +287,8 @@ defmodule Fix.Frames do
             :said
           end
 
-        :quiet -> fn _ -> :silent end
+        :quiet ->
+          fn _ -> :silent end
       end
 
     r = run(f, 5)

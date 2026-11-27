@@ -268,7 +268,9 @@ defmodule GlaPlus.Compiler do
             # where timers are started ("file:line"), for budgets by place
             timer_sites: [],
             # the program has a closure with effects (compiled as process code)
-            effect_closures: false
+            effect_closures: false,
+            # the program starts processes (spawn)
+            spawns: false
 
   @doc """
   Whether a call node whose target is decided when it runs is translated:
@@ -297,6 +299,24 @@ defmodule GlaPlus.Compiler do
     sys_call?({mod, fun, arity}) or supported_other?(mod, fun, arity)
   end
 
+  # a GenServer started during the run
+  @starts [
+    {GenServer, :start_link, 2},
+    {GenServer, :start_link, 3},
+    {GenServer, :start, 2},
+    {GenServer, :start, 3},
+    {:gen_server, :start_link, 3},
+    {:gen_server, :start, 3},
+    {:gen_server, :start_link, 4},
+    {:gen_server, :start, 4}
+  ]
+
+  # spawn(M, F, Args) is spawn(fun() -> apply(M, F, Args) end)
+  @spawn3 for m <- [:erlang, :proc_lib],
+              f <- [:spawn, :spawn_link, :spawn_monitor],
+              {m, f} != {:proc_lib, :spawn_monitor},
+              do: {m, f, 3}
+
   defp supported_other?(mod, fun, arity) do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
       is_map_key(@intrinsics, {mod, fun, arity}) or
@@ -317,6 +337,8 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
+      {mod, fun, arity} in @spawn3 or
+      {mod, fun, arity} in @starts or
       (mod in @otp_process and Loader.core(mod) != :error) or
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
       is_map_key(@pdict, {mod, fun, arity}) or
@@ -353,6 +375,8 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_clock, Keyword.get(opts, :clock, false) != false)
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
+    Process.put(:gla_spawns, false)
+    Process.put(:gla_start_mods, MapSet.new())
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
     Process.put(:gla_procops, %{})
@@ -401,6 +425,7 @@ defmodule GlaPlus.Compiler do
          catch_segs: Enum.reverse(st.catch_segs),
          timer_sites: Enum.sort(st.timer_sites),
          effect_closures: Process.get(:gla_effect_closures, false),
+         spawns: Process.get(:gla_spawns, false),
          deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
@@ -418,6 +443,23 @@ defmodule GlaPlus.Compiler do
             :gla_pattern_fv
           ],
           do: Process.delete(key)
+    end
+  end
+
+  @doc """
+  The modules that the code compiled so far starts as GenServers
+  (`GenServer.start_link(Mod, arg)`), among `modules`: those named at
+  the calls, or every GenServer module when one call does not name it.
+  """
+  def start_mods(modules) do
+    servers =
+      Enum.filter(modules, fn m ->
+        match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :handle_call, 3))
+      end)
+
+    case Process.get(:gla_start_mods, MapSet.new()) do
+      :any -> servers
+      set -> Enum.filter(servers, &(&1 in set))
     end
   end
 
@@ -1941,6 +1983,23 @@ defmodule GlaPlus.Compiler do
       mfa == {:erlang, :function_exported, 3} and stub(:erlang, :function_exported, 3) == nil ->
         comp_exported(args, env, ctx, k)
 
+      mfa in @spawn3 and stub(elem(mfa, 0), elem(mfa, 1), 3) == nil ->
+        [sm, sf, list] = args
+
+        # (written out, the call itself: its effects are then seen)
+        body =
+          case list_elements(list) do
+            {:ok, elems} -> :cerl.c_call(sm, sf, elems)
+            :error -> :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), args)
+          end
+
+        comp_call(
+          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(elem(mfa, 1)), [:cerl.c_fun([], body)]),
+          env,
+          ctx,
+          k
+        )
+
       # proc_lib:hibernate(M, F, [A, B]): the process continues in M:F(A, B)
       # and nothing of the caller is left (its stack is thrown away); when
       # that function returns, the process ends
@@ -2476,7 +2535,19 @@ defmodule GlaPlus.Compiler do
     {Process, :send_after, 3} => {"send_after", [2, 0, 1]},
     {Process, :cancel_timer, 1} => {"cancel_timer", [0]},
     {Process, :exit, 2} => {"exit", [0, 1]},
-    {Process, :alive?, 1} => {"alive", [0]}
+    {Process, :alive?, 1} => {"alive", [0]},
+    # a process started during the run takes one of the scenario's spare
+    # processes (bounds: max_spawns)
+    {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
+    {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
+    {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},
+    {:proc_lib, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
+    {:proc_lib, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
+    # names given during the run
+    {:erlang, :register, 2} => {"register", [0, 1]},
+    {Process, :register, 2} => {"register", [1, 0]},
+    {:erlang, :unregister, 1} => {"unregister", [0]},
+    {Process, :unregister, 1} => {"unregister", [0]}
   }
 
   defp sys_call?(mfa), do: is_map_key(@sys, mfa)
@@ -2490,6 +2561,8 @@ defmodule GlaPlus.Compiler do
     do: builtin_exception?(mod) and not MapSet.member?(Process.get(:gla_mods), mod)
 
   @effects Map.keys(@sys) ++
+             @spawn3 ++
+             @starts ++
              [
                {GenServer, :call, 2},
                {GenServer, :call, 3},
@@ -2782,6 +2855,14 @@ defmodule GlaPlus.Compiler do
           )
         end
 
+        if op == "spawn" do
+          Process.put(:gla_spawns, true)
+
+          assume(
+            "processes started during the run: at most max_spawns in a run; a started process is there when spawn returns and takes its first step at any later moment; an uncaught error ends it with the bare reason, without a stacktrace"
+          )
+        end
+
         if op in ["link", "exit", "monitor", "flag"] do
           assume(
             "exit signals take effect when sent: nothing runs between a death and the EXIT / DOWN messages and kills it causes"
@@ -2862,12 +2943,17 @@ defmodule GlaPlus.Compiler do
         kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
 
       {mod, fun, arity} == {GenServer, :whereis, 1} ->
-        bif("WhereisG", vs ++ [{"#{heap()}.alive", MapSet.new()}], ctx, k)
+        bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
 
       {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] ->
         none = if mod == Process, do: "nil", else: "undefined"
-        alive = {"#{heap()}.alive", MapSet.new()}
-        bif("WhereisA", vs ++ [{"TAtom(\"#{none}\")", MapSet.new()}, alive], ctx, k)
+
+        bif(
+          "WhereisA",
+          vs ++ [{"TAtom(\"#{none}\")", MapSet.new()}, {heap(), MapSet.new()}],
+          ctx,
+          k
+        )
 
       mod == Kernel and fun == :inspect and arity in [1, 2] ->
         assume(
@@ -2931,6 +3017,44 @@ defmodule GlaPlus.Compiler do
       # Exception modules of the scenario are translated like other code.
       fun == :exception and arity == 1 and exception_module?(mod) ->
         bif("ExceptionOf", [{"TAtom(#{str(Atom.to_string(mod))})", no_fv()} | vs], ctx, k)
+
+      {mod, fun, arity} in @starts and stub(mod, fun, arity) == nil ->
+        Process.put(:gla_spawns, true)
+
+        assume(
+          "a GenServer started during the run takes a spare process (max_spawns); start and start_link return when its init/1 has returned, without a timeout; an init/1 that fails gives {:error, reason} with the bare reason, without a stacktrace"
+        )
+
+        # gen_server:start_link(Name, Module, Arg, Opts)
+        {name, [m, arg | rest]} = if arity == 4, do: {[hd(vs)], tl(vs)}, else: {[], vs}
+        opts = List.first(rest) || {"Nil", no_fv()}
+        link = if fun == :start_link, do: "link", else: "none"
+
+        # the modules that are started: their callbacks are compiled too
+        started =
+          case Regex.run(~r/^TAtom\("([^"]*)"\)$/, elem(m, 0)) do
+            [_, name] -> MapSet.new([String.to_atom(name)])
+            nil -> :any
+          end
+
+        Process.put(
+          :gla_start_mods,
+          case {Process.get(:gla_start_mods, MapSet.new()), started} do
+            {:any, _} -> :any
+            {_, :any} -> :any
+            {a, b} -> MapSet.union(a, b)
+          end
+        )
+
+        args = [m, arg, opts, {"TAtom(\"#{link}\")", no_fv()}] ++ name
+
+        effect(
+          "OSys",
+          [{"\"start\"", no_fv()}, {"<<" <> codes(args) <> ">>", fvs(args)}],
+          ctx,
+          k,
+          :choice
+        )
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :call and arity in [2, 3] ->
         assume(

@@ -36,7 +36,9 @@ defmodule Fix.Bytes do
   # conversions
   def numbers(s) do
     n = :erlang.binary_to_integer(s)
-    {n, Integer.to_string(n + 1), :erlang.binary_to_list("ab"), :erlang.list_to_binary([104, "i", [33]])}
+
+    {n, Integer.to_string(n + 1), :erlang.binary_to_list("ab"),
+     :erlang.list_to_binary([104, "i", [33]])}
   end
 
   def parts(s), do: {binary_part(s, 1, 2), :erlang.split_binary(s, 2), :binary.copy(s)}
@@ -98,12 +100,16 @@ end
 
 defmodule Fix.Str do
   def cases(s), do: {String.downcase(s), String.upcase(s), String.length(s)}
-  def split(s), do: {String.split(s, ","), :binary.split(s, ","), :binary.split(s, ",", [:global])}
+
+  def split(s),
+    do: {String.split(s, ","), :binary.split(s, ","), :binary.split(s, ",", [:global])}
+
   def replace(s), do: {String.replace(s, "-", "_"), String.replace(s, "--", "")}
 
   def trim(s) do
-    {String.trim(s), String.trim_leading(s), String.trim_trailing(s), String.trim_trailing("a//", "/"),
-     String.trim_leading("//a/", "/"), String.trim("xxaxx", "x")}
+    {String.trim(s), String.trim_leading(s), String.trim_trailing(s),
+     String.trim_trailing("a//", "/"), String.trim_leading("//a/", "/"),
+     String.trim("xxaxx", "x")}
   end
 
   def tests(s) do
@@ -119,8 +125,11 @@ defmodule Fix.Str do
   # a line of a text protocol
   def parse(line) do
     case String.split(String.trim(line), " ") do
-      [verb, path, "HTTP/" <> version] -> {String.downcase(verb), String.split(path, "/"), version}
-      _ -> :bad_request
+      [verb, path, "HTTP/" <> version] ->
+        {String.downcase(verb), String.split(path, "/"), version}
+
+      _ ->
+        :bad_request
     end
   end
 end

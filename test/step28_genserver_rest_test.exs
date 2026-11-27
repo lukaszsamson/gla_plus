@@ -281,7 +281,9 @@ defmodule GlaPlus.Step28GenServerRestTest do
 
   describe "the process dictionary" do
     test "put, get, delete in both spellings" do
-      {r, results} = run("dict", clients: [c1: {Dict, :put_get, []}, c2: {Dict, :erlang_forms, []}])
+      {r, results} =
+        run("dict", clients: [c1: {Dict, :put_get, []}, c2: {Dict, :erlang_forms, []}])
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
 
       mine = fn fun ->

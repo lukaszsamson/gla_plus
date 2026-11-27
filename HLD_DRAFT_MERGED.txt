@@ -852,10 +852,17 @@ functions.
         lists the stubs it reached.
 
   M7  Processes started during a run: a fixed pool of spare identities
-      (max_spawns), lowest free one taken, more = inconclusive. spawn,
-      spawn_link, spawn_monitor; Task as library code on top. Supervisors
-      as kernel data (children, strategy, restart budget), a restarted
-      child being a new identity so that old monitors see a death. Then
+      (max_spawns), lowest free one taken, more = inconclusive.
+      DONE (docs/STEP27.md): spawn, spawn_link, spawn_monitor (closure
+      and MFA, proc_lib's too); GenServer.start / start_link of any
+      GenServer module of the scenario, with init/1's outcomes and the
+      caller waiting for it; names given during the run (name:,
+      register, unregister).
+      OPEN: Task as library code on top; supervisors -- first try
+      OTP's supervisor.erl as an ordinary callback module of a started
+      GenServer (as sys.erl was taken from source), kernel data only if
+      that does not hold; a restarted child is a new identity, so old
+      monitors see a death. Then
       one real restart property (a pool replacing a dead worker).
       Registry and pg as models written in Elixir over shared tables and
       monitors; persistent_term; atomics and counters.
@@ -1196,5 +1203,5 @@ Not adopted now
   - Normalising timer deadlines relative to the clock so that periodic
     timers reach a fixed point (GEMINI): sound only when no timestamp is
     kept in state, which the pool does (CoDel).
-  - Bounded spawn, supervisors (M7): after the items above.
+  - (Bounded spawn was listed here; it is done, see M7 in section 9.)
 

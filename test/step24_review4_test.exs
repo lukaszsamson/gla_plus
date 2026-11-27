@@ -48,7 +48,9 @@ defmodule GlaPlus.Step24Review4Test do
 
   describe "a timer that is cancelled after the budget stopped it from firing" do
     test "with no firing allowed the pass is not called exhaustive" do
-      r = run("cancel0", clients: [c1: {Fix.R4, :start_cancel, []}], bounds: %{max_timer_fires: 0})
+      r =
+        run("cancel0", clients: [c1: {Fix.R4, :start_cancel, []}], bounds: %{max_timer_fires: 0})
+
       assert r.kind == :pass, Check.format(r)
       refute r.exhaustive
       assert hd(r.limits) =~ "timers never fire"

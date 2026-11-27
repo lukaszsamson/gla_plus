@@ -47,7 +47,9 @@ defmodule GlaPlus.Replay do
     # runtime takes by itself (signals, timers, the clock)
     turns =
       result.trace
-      |> Enum.reject(&(&1.text =~ ~r/^(killed by an exit signal|is dead:|timer:|time passes:|nothing can run:)/))
+      |> Enum.reject(
+        &(&1.text =~ ~r/^(killed by an exit signal|is dead:|timer:|time passes:|nothing can run:)/)
+      )
       |> Enum.map(&String.to_atom(String.trim(&1.proc)))
       |> Enum.filter(&(&1 in names))
       |> Enum.dedup()

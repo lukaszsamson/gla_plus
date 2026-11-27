@@ -193,13 +193,16 @@ SetsIntersection(a, b) == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m
 SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subseteq DOMAIN b.m)) ELSE BadArg
 
 \* whereis: a name is registered while its process is alive.
-Registered(x, alive) == Resolve(x) # "noproc" /\ Resolve(x) \in alive
+\* (h.reg: the names given during the run, which come first)
+NameOf(x, h) == LET live == {e \in h.reg : e[1] = x /\ e[2] \in h.alive}
+                IN  IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(x)
+Registered(x, h) == NameOf(x, h) # "noproc" /\ NameOf(x, h) \in h.alive
 \* GenServer.whereis/1: a pid as it is, the pid behind a name, or nil
-WhereisG(x, alive) == IF IsPid(x) THEN Ok(x)
-                      ELSE IF Registered(x, alive) THEN Ok(TPid(Resolve(x))) ELSE Ok(TAtom("nil"))
+WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
+                  ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(TAtom("nil"))
 \* Process.whereis/1 (none = nil) and erlang:whereis/1 (undefined): atoms only
-WhereisA(x, none, alive) == IF ~IsAtom(x) THEN BadArg
-                            ELSE IF Registered(x, alive) THEN Ok(TPid(Resolve(x))) ELSE Ok(none)
+WhereisA(x, none, h) == IF ~IsAtom(x) THEN BadArg
+                        ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(none)
 
 \* ---- enumerables -----------------------------------------------------------
 \* Lists in their own order. Maps and MapSets in key order: that is what the

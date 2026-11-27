@@ -93,7 +93,6 @@ defmodule Fix.Clock do
       :exit, {:timeout, _} -> :timeout
     end
   end
-
 end
 
 defmodule Fix.Clock.Srv do

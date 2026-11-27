@@ -529,10 +529,18 @@ defmodule GlaPlus.Census do
   # The calls whose result is the result of the expression.
   defp last_calls(node) do
     case :cerl.type(node) do
-      t when t in [:call, :apply] -> [node]
-      :let -> last_calls(:cerl.let_body(node))
-      :seq -> last_calls(:cerl.seq_body(node))
-      :case -> Enum.flat_map(:cerl.case_clauses(node), &last_calls(:cerl.clause_body(&1)))
+      t when t in [:call, :apply] ->
+        [node]
+
+      :let ->
+        last_calls(:cerl.let_body(node))
+
+      :seq ->
+        last_calls(:cerl.seq_body(node))
+
+      :case ->
+        Enum.flat_map(:cerl.case_clauses(node), &last_calls(:cerl.clause_body(&1)))
+
       :letrec ->
         last_calls(:cerl.letrec_body(node)) ++
           Enum.flat_map(:cerl.letrec_defs(node), fn {_, f} -> last_calls(:cerl.fun_body(f)) end)
@@ -541,7 +549,8 @@ defmodule GlaPlus.Census do
         Enum.flat_map(:cerl.receive_clauses(node), &last_calls(:cerl.clause_body(&1))) ++
           last_calls(:cerl.receive_action(node))
 
-      _ -> []
+      _ ->
+        []
     end
   end
 

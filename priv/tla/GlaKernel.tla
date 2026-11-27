@@ -148,6 +148,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             doomed |-> {},
             dyn |-> [p \in SpareSet |-> TAtom("$none")],   \* modules of started GenServers
             reg |-> {},     \* names registered during the run
+            par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
 Counter(t)  == IF t.kind \in TimerKinds THEN t.kind ELSE "any"
 Budget(c)   == IF c = "any" THEN MaxTimerFires ELSE KindBudget(c)
@@ -159,8 +160,13 @@ IdleRef(p)  == <<p, -9>>
 \* With the clock (GlaClock) a timer fires when the time has come: t.at.
 \* The time left of a timer, as cancel_timer reports it:
 TimeLeft(t) == IF GlaClock THEN TInt(IF t.at > sys.now THEN t.at - sys.now ELSE 0) ELSE t.time
-IdleTimer(p, time) ==
-  [ref |-> IdleRef(p), to |-> TPid(p), msg |-> TAtom("timeout"), at |-> sys.now + time.i,
+\* (idle: the time, or {timeout, Time, Message} of OTP 28, which sends
+\* Message instead of timeout)
+IdleTimer(p, idle) ==
+  LET time == IF IsInt(idle) THEN idle ELSE Elem(idle, 2)
+  IN
+  [ref |-> IdleRef(p), to |-> TPid(p),
+   msg |-> IF IsInt(idle) THEN TAtom("timeout") ELSE Elem(idle, 3), at |-> sys.now + time.i,
    time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle",
    done |-> FALSE]
 
@@ -335,6 +341,7 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF FreeSpares = {} THEN [kind |-> "full"]
          ELSE LET q == FirstSpare
                   sysA == [sys EXCEPT !.dyn[q] = g2[1],
+                                    !.par[q] = IF g2[4] = TAtom("link") THEN p ELSE "noproc",
                                     !.links = IF g2[4] = TAtom("link") THEN @ \cup {{p, q}} ELSE @]
                   \* (registered before init/1 runs)
                   sysB == IF nm = TAtom("$none") THEN sysA ELSE Named(sysA, nm, q)
@@ -573,6 +580,8 @@ Die(p, reason, mb, ctx, lst) ==
 (* {:continue, Arg}.                                                       *)
 ExtraOk(x) == \/ IsTagged(x, 2, "continue") \/ x = TAtom("infinity") \/ x = TAtom("hibernate")
               \/ IsInt(x) /\ x.i >= 0
+              \/ IsTagged(x, 3, "timeout") /\ (Elem(x, 2) = TAtom("infinity")
+                                                \/ (IsInt(Elem(x, 2)) /\ Elem(x, 2).i >= 0))
 FrameAfter(x) == IF IsTagged(x, 2, "continue") THEN ContFrame(Elem(x, 2)) ELSE IdleFrame
 (* The idle timeout a return asks for, or NoneT. *)
 IdleOf(v, ctx) ==
@@ -580,7 +589,9 @@ IdleOf(v, ctx) ==
            ELSE IF ctx.k = "call" /\ IsTagged(v, 4, "reply") THEN Elem(v, 4)
            ELSE IF ctx.k \in ServerKinds /\ IsTagged(v, 3, "noreply") THEN Elem(v, 3)
            ELSE NoneT
-  IN  IF IsInt(x) /\ x.i >= 0 THEN x ELSE NoneT
+  IN  IF IsInt(x) /\ x.i >= 0 THEN x
+      ELSE IF IsTagged(x, 3, "timeout") /\ IsInt(Elem(x, 2)) /\ Elem(x, 2).i >= 0 THEN x
+      ELSE NoneT
 
 BadReturn(p, v, mb, lst) == DoExit(p, TTup(<<TAtom("bad_return_value"), v>>), mb, lst)
 
@@ -740,7 +751,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
              ELSE IF r.over # <<>> THEN Halt(<<"overflow", "mailbox", r.over[1]>>, lst)
              ELSE LET mine == IF r.hold     \* waits for the started process (StartDone)
                               THEN [pc |-> o.k, env |-> o.env, ctx |-> ctx,
-                                    wait |-> [w |-> TRUE, start |-> <<p, refc[p]>>, to |-> r.born]]
+                                    wait |-> [w |-> TRUE, start |-> <<p, refc[p]>>, to |-> r.born,
+                                              at |-> 0]]
                               ELSE [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
                                     env |-> [x \in DOMAIN o.env \cup {"gla_choice"} |->
                                                IF x = "gla_choice" THEN r.val ELSE o.env[x]]]
@@ -933,10 +945,27 @@ AsCall(m) ==
         ref |-> RefOf(Elem(Elem(m.msg, 2), 2)), req |-> Elem(m.msg, 3)]
   ELSE m
 
+(* The exit signal of its parent ends a GenServer that traps exits: it    *)
+(* is not a message for handle_info/2. terminate/2 runs with the reason.   *)
+(* (The parent: who started it with start_link during the run.)            *)
+FromParent(p, m) ==
+  /\ p \in SpareSet /\ sys.par[p] # "noproc"
+  /\ m.k = "info" /\ IsTagged(m.msg, 3, "EXIT") /\ Elem(m.msg, 2) = TPid(sys.par[p])
+ParentExit(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ FromParent(p, Head(mbox[p]))
+  /\ LET m == Head(mbox[p])
+     IN  DoStop(p, Elem(m.msg, 3), st[p], [mbox EXCEPT ![p] = Tail(@)],
+                [act |-> "recv", p |-> p, in |-> m, out |-> <<"exit", Elem(m.msg, 3)>>,
+                 loc |-> ""])
+  /\ UNCHANGED <<heap, sys>>
+
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ ~FromParent(p, Head(mbox[p]))
   /\ LET m   == AsCall(Head(mbox[p]))
          mb  == [mbox EXCEPT ![p] = Tail(@)]
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
@@ -1312,6 +1341,7 @@ Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p)
                          \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
+                         \/ ParentExit(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ Tick

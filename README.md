@@ -91,8 +91,11 @@ Processes started during a run (`spawn`, `spawn_link`, `spawn_monitor`,
 `GenServer.start_link` with a name or without) take one of a bounded
 number of spare processes (`max_spawns`).
 
-Not yet: bit-level binary segments, floats, supervisors, Task, Registry,
-persistent_term. One delivery model
+Supervisors run from OTP's own `supervisor.erl`: start, restart, giving
+up, shutdown.
+
+Not yet: bit-level binary segments, floats, DynamicSupervisor, Task,
+Registry, persistent_term. One delivery model
 (enqueue at send time, one node, on-heap queues). Without the scenario option
 `clock` time is not modelled: a timer may fire at any moment, a bounded
 number of times.
@@ -100,4 +103,4 @@ number of times.
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP27.md`.
+the latest state `docs/STEP16.md` to `docs/STEP28.md`.

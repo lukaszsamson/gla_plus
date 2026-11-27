@@ -858,11 +858,13 @@ functions.
       GenServer module of the scenario, with init/1's outcomes and the
       caller waiting for it; names given during the run (name:,
       register, unregister).
-      OPEN: Task as library code on top; supervisors -- first try
-      OTP's supervisor.erl as an ordinary callback module of a started
-      GenServer (as sys.erl was taken from source), kernel data only if
-      that does not hold; a restarted child is a new identity, so old
-      monitors see a death. Then
+      DONE (docs/STEP28.md): supervisors, not as kernel data but from
+      OTP's own supervisor.erl (and Elixir's Supervisor) as the
+      callback module of a started GenServer: start, restart of a
+      crashed child (a new identity, so old monitors see the death),
+      giving up, shutdown, one_for_all.
+      OPEN: DynamicSupervisor, start_child / terminate_child,
+      simple_one_for_one; Task as library code on top. Then
       one real restart property (a pool replacing a dead worker).
       Registry and pg as models written in Elixir over shared tables and
       monitors; persistent_term; atomics and counters.

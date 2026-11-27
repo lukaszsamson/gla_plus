@@ -117,6 +117,9 @@ defmodule GlaPlus.Compiler do
     {:maps, :keys, 1} => {"MapsKeys", false, 1},
     {:maps, :values, 1} => {"MapsValues", false, 1},
     {:maps, :to_list, 1} => {"MapsToList", false, 1},
+    # an iterator is the list of what is left
+    {:maps, :iterator, 1} => {"MapsToList", false, 1},
+    {:maps, :next, 1} => {"MapsNext", false, 1},
     {:maps, :remove, 2} => {"MapsRemove", false, 2},
     {:maps, :find, 2} => {"MapsFind", false, 2},
     {:maps, :get, 3} => {"MapsGet3", false, 3},
@@ -210,14 +213,19 @@ defmodule GlaPlus.Compiler do
     :lists,
     :orddict,
     :ordsets,
-    :proplists
+    :proplists,
+    # (what is not a BIF or an intrinsic: update_with/3,4 and the like)
+    :maps,
+    # the Elixir side of supervisors: child specs, then :supervisor
+    Supervisor,
+    Supervisor.Default
   ]
 
   # OTP modules with process code (receive loops, sends) that a scenario
   # may reach: translated from their own source like the scenario's modules.
   # sys is the system-message protocol (suspend, resume, get_state,
   # terminate), gen what it replies with.
-  @otp_process [:sys, :gen]
+  @otp_process [:sys, :gen, :supervisor]
 
   # Conversions between strings, atoms and integers (the encoding argument
   # of the two-argument forms is ignored: text is text here).
@@ -343,6 +351,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
       is_map_key(@pdict, {mod, fun, arity}) or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
+      {mod, fun, arity} == {:logger, :allow, 2} or
       (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
       {mod, fun, arity} in [{:erlang, :self, 0}, {:erlang, :send, 2}, {:erlang, :!, 2}] or
       {mod, fun, arity} in [
@@ -376,6 +385,7 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
     Process.put(:gla_spawns, false)
+    for {{:gla_dyn_effect, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
     Process.put(:gla_start_mods, MapSet.new())
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
@@ -402,7 +412,9 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_callees, %{})
     Process.put(:gla_mods, MapSet.new(modules ++ @otp_process))
     # (a call whose target is a value chooses among the scenario's own modules)
-    Process.put(:gla_user_mods, MapSet.new(modules))
+    # (and Supervisor.Default, the callback module Supervisor.start_link/2
+    # hands to :supervisor)
+    Process.put(:gla_user_mods, MapSet.new(modules ++ [Supervisor.Default]))
     Process.put(:gla_loc, "")
     Process.put(:gla_cores, %{})
     Process.put(:gla_entries, %{})
@@ -453,7 +465,7 @@ defmodule GlaPlus.Compiler do
   """
   def start_mods(modules) do
     servers =
-      Enum.filter(modules, fn m ->
+      Enum.filter(modules ++ @otp_process, fn m ->
         match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :handle_call, 3))
       end)
 
@@ -1943,6 +1955,25 @@ defmodule GlaPlus.Compiler do
   # ---------------------------------------------------------------------
   # Calls and effects
 
+  defp maps_over_list({:maps, name, _}, args) do
+    call = fn m, f, as -> :cerl.c_call(:cerl.c_atom(m), :cerl.c_atom(f), as) end
+    [fv, pv, av] = for n <- [:"gla$f", :"gla$p", :"gla$a"], do: :cerl.c_var(n)
+    part = fn i -> call.(:erlang, :element, [:cerl.c_int(i), pv]) end
+
+    {f, body} =
+      case {name, args} do
+        {:fold, [f, init, map]} ->
+          each = :cerl.c_fun([pv, av], :cerl.c_apply(fv, [part.(1), part.(2), av]))
+          {f, call.(:lists, :foldl, [each, init, call.(:maps, :to_list, [map])])}
+
+        {:foreach, [f, map]} ->
+          each = :cerl.c_fun([pv], :cerl.c_apply(fv, [part.(1), part.(2)]))
+          {f, call.(:lists, :foreach, [each, call.(:maps, :to_list, [map])])}
+      end
+
+    :cerl.c_let([fv], f, body)
+  end
+
   defp comp_call(node, env, ctx, k) do
     m = :cerl.call_module(node)
     f = :cerl.call_name(node)
@@ -1982,6 +2013,12 @@ defmodule GlaPlus.Compiler do
 
       mfa == {:erlang, :function_exported, 3} and stub(:erlang, :function_exported, 3) == nil ->
         comp_exported(args, env, ctx, k)
+
+      # maps:fold/3 and maps:foreach/2 with a closure that has (or may
+      # have) effects: over the list of the map's pairs
+      mfa == {:maps, :foreach, 2} or
+          (mfa == {:maps, :fold, 3} and hof_plan(mfa, args, env, ctx) != :normal) ->
+        comp(maps_over_list(mfa, args), env, ctx, k)
 
       mfa in @spawn3 and stub(elem(mfa, 0), elem(mfa, 1), 3) == nil ->
         [sm, sf, list] = args
@@ -2667,11 +2704,30 @@ defmodule GlaPlus.Compiler do
               m = :cerl.call_module(node)
               f = :cerl.call_name(node)
 
-              :cerl.is_literal(m) and :cerl.is_literal(f) and
-                effect_target?(
-                  {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))},
-                  seen
-                )
+              args = :cerl.call_args(node)
+              lit? = :cerl.is_literal(m) and :cerl.is_literal(f)
+
+              cond do
+                # apply(M, F, Args) whose target is a value: any function
+                # of the scenario that could be meant
+                lit? and
+                    {:cerl.concrete(m), :cerl.concrete(f), length(args)} == {:erlang, :apply, 3} ->
+                  [am, af, list] = args
+
+                  arity =
+                    case list_elements(list) do
+                      {:ok, elems} -> length(elems)
+                      :error -> nil
+                    end
+
+                  dynamic_effect?(am, af, arity, seen)
+
+                lit? ->
+                  effect_target?({:cerl.concrete(m), :cerl.concrete(f), length(args)}, seen)
+
+                true ->
+                  dynamic_effect?(m, f, length(args), seen)
+              end
 
             :apply ->
               op = :cerl.apply_op(node)
@@ -2692,6 +2748,40 @@ defmodule GlaPlus.Compiler do
       false,
       body
     )
+  end
+
+  # A call whose module or function is a value: has one of the functions
+  # it can mean (as comp_apply3 chooses them) an effect?
+  defp dynamic_effect?(m, f, arity, seen) do
+    atom = fn node ->
+      if :cerl.is_literal(node) and is_atom(:cerl.concrete(node)), do: :cerl.concrete(node)
+    end
+
+    key = {:gla_dyn_effect, atom.(m), atom.(f), arity}
+
+    case {MapSet.size(seen), Process.get(key)} do
+      {0, known} when is_boolean(known) ->
+        known
+
+      _ ->
+        mods = if atom.(m), do: [atom.(m)], else: Enum.sort(Process.get(:gla_user_mods))
+
+        candidates =
+          for mod <- mods,
+              set = exports(mod),
+              set != nil,
+              {fun, a} <- Enum.sort(set),
+              atom.(f) == nil or atom.(f) == fun,
+              arity == nil or arity == a,
+              fun not in [:module_info, :__info__, :behaviour_info],
+              do: {mod, fun, a}
+
+        result =
+          length(candidates) <= @max_computed and Enum.any?(candidates, &effect_target?(&1, seen))
+
+        if MapSet.size(seen) == 0, do: Process.put(key, result)
+        result
+    end
   end
 
   defp effect_target?({m, f, a}, seen) do
@@ -2980,6 +3070,11 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {Logger, :__should_log__, 2} ->
         assume("Logger calls are skipped")
         kf.({"TAtom(\"nil\")", no_fv()})
+
+      # ... and what Erlang's ?LOG_ macros ask
+      {mod, fun, arity} == {:logger, :allow, 2} ->
+        assume("Logger calls are skipped")
+        kf.({"False", no_fv()})
 
       is_map_key(@pdict, {mod, fun, arity}) ->
         {op, none} = @pdict[{mod, fun, arity}]

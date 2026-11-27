@@ -927,6 +927,12 @@ Settle(p, o, stk) ==
   IN  IF Len(s) > MaxStack THEN [o |-> o, stk |-> s]     \* over the bound: Apply stops
       ELSE IF o.tag = "ret" /\ s # <<>>
       THEN Settle(p, Via5(Step, p, s[1].k, s[1].env, o.val, o.h), Tail(s))
+      \* A step that ends because a table may have been used, when none
+      \* that another process can see was, and nothing was sent: what
+      \* follows is the same step. (What the step did so far nobody else
+      \* can tell from what it does next.)
+      ELSE IF o.tag = "yield" /\ o.h.uses = 0 /\ o.h.out = <<>>
+      THEN Settle(p, Via5(Step, p, o.k, o.env, TAtom("ok"), o.h), s)
       ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
       THEN Settle(p, Via5(Step, p, s[i].k, WithRaise(s[i].env, o.class, o.raw),
                           TAtom("ok"), o.h),

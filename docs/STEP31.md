@@ -123,3 +123,10 @@ pg / global, closures, dynamic calls, and more pure `:erlang` BIFs
 
 The goal was 80% of the servers, which by whole modules is 104. The
 count stands at 78.
+
+## Verification
+
+On `4fbcbbc`: default suite 515 passed (510 in the full run, the 5 cases
+of `step44` on their own after it), slow suite 14 passed (63 minutes),
+among them the tree scenario with the killed connection and the
+1,760,069-state db_connection run.

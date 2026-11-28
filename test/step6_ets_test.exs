@@ -36,7 +36,7 @@ defmodule GlaPlus.Step6EtsTest do
         try do
           {:ok, apply(Fix.EtsOps, fun, args)}
         rescue
-          ArgumentError -> {:exit, :badarg}
+          ArgumentError -> {:exit, {:badarg, []}}
         end
       end)
 
@@ -127,7 +127,7 @@ defmodule GlaPlus.Step6EtsTest do
 
     [obs] = r.terminals
     assert ["exit", reason] = Value.get(obs, {:mv, "c1"})
-    assert Value.to_elixir(reason) == :badarg
+    assert Value.to_elixir(reason) == {:badarg, []}
   end
 
   test "table ids can be compared" do

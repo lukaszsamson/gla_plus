@@ -33,12 +33,14 @@ defmodule GlaPlus.Step1DifferentialTest do
   defp beam(fun, args) do
     {:ok, apply(Fix.Pure, fun, args)}
   rescue
-    _ in [ArithmeticError] -> {:exit, :badarith}
-    _ in [FunctionClauseError] -> {:exit, :function_clause}
-    _ in [CaseClauseError] -> {:exit, :case_clause}
-    _ in [MatchError] -> {:exit, :badmatch}
-    e in [BadMapError] -> {:exit, {:badmap, e.term}}
-    e in [KeyError] -> {:exit, {:badkey, e.key}}
+    # (a process that an error ends has the reason {Reason, Stacktrace};
+    # the model's stacktrace is the empty list)
+    _ in [ArithmeticError] -> {:exit, {:badarith, []}}
+    _ in [FunctionClauseError] -> {:exit, {:function_clause, []}}
+    _ in [CaseClauseError] -> {:exit, {:case_clause, []}}
+    _ in [MatchError] -> {:exit, {:badmatch, []}}
+    e in [BadMapError] -> {:exit, {{:badmap, e.term}, []}}
+    e in [KeyError] -> {:exit, {{:badkey, e.key}, []}}
   end
 
   for {fun, inputs} <- @cases do

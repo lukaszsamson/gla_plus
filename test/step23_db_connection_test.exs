@@ -160,7 +160,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
       assert text =~ "cancel_timer"
       assert text =~ ~r/\[proxy\] timer:, receives \{:timeout/
       # ... after the proxy has dropped its holder, and no clause matches
-      assert text =~ "EXITS with :function_clause"
+      assert text =~ "EXITS with {:function_clause, []}"
     end
   end
 
@@ -229,7 +229,7 @@ defmodule GlaPlus.Step23DbConnectionTest do
     text = Check.format(r)
     assert text =~ ~r/\[proxy\] handle_info\(\{:DOWN/
     assert text =~ ~r/\[c1 +\] receive takes \{:"ETS-TRANSFER"/
-    assert text =~ ~r/\[c1 +\] EXITS with :badarg/
+    assert text =~ ~r/\[c1 +\] EXITS with \{:badarg, \[\]\}/
   end
 
   test "with the update protected like the lookup after it, no client gets badarg" do

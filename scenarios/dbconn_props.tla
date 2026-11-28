@@ -9,5 +9,5 @@ TerminalObs == <<[c \in Clients |-> IF Done(c) THEN <<"ok", Result(c)>>
 (* A client may get a connection, an error, or see the proxy go away. It   *)
 (* must not crash with badarg, which is an ETS call on a table that is     *)
 (* gone, outside any `try`.                                                *)
-NoBadarg == \A c \in Clients : Alive(c) \/ Done(c) \/ status[c].reason # TAtom("badarg")
+NoBadarg == \A c \in Clients : Alive(c) \/ Done(c) \/ status[c].reason # TTup(<<TAtom("badarg"), TList(<<>>)>>)
 =============================================================================

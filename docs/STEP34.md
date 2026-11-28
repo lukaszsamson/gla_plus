@@ -43,6 +43,45 @@ changes compiler options of the VM, the tracker tests replace loaded
 modules, and two checks with one name share a directory (GPT); that
 wants separate VMs and directories first.
 
+Measured on the whole default suite, alone on the machine: 33 minutes
+before, 18 minutes after (617 cases).
+
+## The primitives, in bulk
+
+Three review rounds in a row found their bugs below the libraries: in
+links, monitors, aliases, timers. `test/step55_primitives_test.exs` is
+48 small programs, each run on the BEAM and in the model: links and exit
+signals, monitors, aliases, timers, names, exceptions, ETS between
+processes, the Registry model. The first run had 14 of the first 34
+differ. Most were the harness; four were the model:
+
+- **A message sent through an alias.** On the BEAM
+  `send(alias, m); Process.unalias(alias)` loses `m`, also when a process
+  sends to itself: the message is the receiver's only once the receiver
+  has handled it as a signal, which it does at a receive, and the alias
+  is looked at then. The model delivered at send time. Now a message
+  that came through an alias is taken back if the alias ends before the
+  receiver gets to a receive, or kept if the receive comes first: both
+  are outcomes, as both happen on the BEAM (a process that is scheduled
+  out in between keeps the message). Not when the alias ends by the
+  sender's own `DOWN`: signals of one process arrive in order.
+- **The exit reason of an error.** A process that a `raise` ends has
+  the reason `{exception, stacktrace}`, one that a `throw` ends
+  `{{:nocatch, value}, stacktrace}`. The model had the bare reason, and
+  a program that matches the tuple waited for ever: a deadlock that the
+  BEAM does not have. The model's stacktrace is the empty list.
+  **This changes what properties and `expect_exit` see**: `:badarg`
+  became `{:badarg, []}` (one property file of the repository compared
+  with the bare atom and had to follow).
+- `Process.demonitor(ref, [:info])` and `read_timer/1` were missing.
+
+The 14 programs for ETS and the Registry model all agreed.
+
+A lesson about names: a new operator of the kernel, `Seen`, had the
+name of a definition in a property file, and that scenario stopped
+parsing. Property modules extend the kernel, so its names are theirs
+too; the operator is `AliasSeen` now, and the guide says so.
+
 ## Towards publishing
 
 - `mix gla.check` takes `--replay` (writes `replay.exs` next to a

@@ -176,7 +176,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
     for {fun, value, ends} <- [
           {:stop_by_call, {:terminated, :normal, 101}, []},
           {:stop_by_cast, {:terminated, :shutdown, 0}, []},
-          {:crash, {:terminated, :error, 0}, [s1: {:crashed, 0}]},
+          {:crash, {:terminated, :error, 0}, [s1: {{:crashed, 0}, []}]},
           {:leave, {:exit, {:terminated, :leaving, 0}}, [s1: :leaving]},
           {:thrown, :thrown, []}
         ] do

@@ -83,7 +83,7 @@ defmodule GlaPlus.Step37StartTest do
         {:stops_start, [:no], [spawned1: :no]},
         {:ignored, [], []},
         {:ignored_linked, [], []},
-        {:raises, [], [spawned1: :bad_init]},
+        {:raises, [], [spawned1: {:bad_init, []}]},
         {:stop_it, [], []},
         {:crash_it, [], [spawned1: :crashed]},
         {:terminated, [], []},

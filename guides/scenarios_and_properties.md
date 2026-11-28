@@ -79,6 +79,16 @@ A property module sees the kernel's state through a few operators:
 | `Alive(p)`, `status[p].reason` | Whether the process lives, and its exit reason. |
 | `Clients`, `Servers`, `Procs` | The sets of processes. |
 
+Two things to know about what these hold:
+
+- The exit reason of a process that an error ends is `{reason, []}`
+  (the BEAM's `{reason, stacktrace}` with an empty stacktrace), of one a
+  `throw` ends `{{:nocatch, value}, []}`, of one that called `exit/1`
+  the reason itself. `expect_exit` takes the same terms.
+- A property module extends the kernel, so every name the kernel
+  defines is taken. A definition of your own with such a name is an
+  error when TLC reads the module; pick another name.
+
 Terms are records. To look inside:
 
 | Elixir | TLA+ |

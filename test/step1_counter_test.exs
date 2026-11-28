@@ -124,7 +124,7 @@ defmodule GlaPlus.Step1CounterTest do
         )
 
       assert r.kind == :counterexample and r.property == "NoCrash"
-      assert Check.format(r) =~ "handle_call(:increment) from c1, EXITS with :function_clause"
+      assert Check.format(r) =~ "handle_call(:increment) from c1, EXITS with {:function_clause, []}"
     end
   end
 

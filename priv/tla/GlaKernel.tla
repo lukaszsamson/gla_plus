@@ -194,7 +194,7 @@ DownMsg(ref, obj, reason) ==
 \* Until then it is taken back if the alias ends first: on the BEAM
 \* send(Alias, M), unalias(Alias) loses M even when a process sends to
 \* itself. (al: the alias the message came through, while it is unseen.)
-Seen(q) == [i \in 1..Len(q) |-> IF "al" \in DOMAIN q[i] THEN [k |-> "info", msg |-> q[i].msg]
+AliasSeen(q) == [i \in 1..Len(q) |-> IF "al" \in DOMAIN q[i] THEN [k |-> "info", msg |-> q[i].msg]
                                 ELSE q[i]]
 AliasOpt(mode) == TList(<<TTup(<<TAtom("alias"), TAtom(mode)>>)>>)
 \* Who a message sent to a reference goes to: the process the reference is
@@ -1032,7 +1032,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ UNCHANGED <<st, result, halt>>
     [] o.tag = "recv" ->     \* block in a receive; Recv continues it
          \* (at: with the clock, when the `after` time has come)
-         Local(p, [mb EXCEPT ![p] = Seen(@)],
+         Local(p, [mb EXCEPT ![p] = AliasSeen(@)],
                   [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                        wait |-> [w |-> TRUE, after |-> o.after,
                                  at |-> IF IsInt(o.after) THEN sys.now + o.after.i ELSE 0]],
@@ -1429,7 +1429,7 @@ Recv(p) ==
             /\ LET m == mbox[p][i]
                IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
                                   TTup(<<TAtom("$msg"), AsTerm(m)>>), HeapOf(p))} :
-                     Apply(p, o, [mbox EXCEPT ![p] = Seen(RemoveAt(@, i))], frame[p].ctx,
+                     Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(RemoveAt(@, i))], frame[p].ctx,
                            [act |-> "receive", p |-> p, in |-> m, out |-> Brief(o),
                             loc |-> o.loc])
          \/ /\ i = 0

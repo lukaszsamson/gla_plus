@@ -74,7 +74,7 @@ defmodule GlaPlus.Step36SpawnTest do
         proclib: [],
         linked_trap: [spawned1: :boom],
         monitored: [],
-        monitored_error: [spawned1: :bad],
+        monitored_error: [spawned1: {:bad, []}],
         nested: []
       ] do
     test "#{fun}: as on the BEAM" do

@@ -43,8 +43,38 @@ defmodule GlaPlus.Check do
   end
 
   def run(scenario) do
+    started = System.monotonic_time(:millisecond)
     scenario = Scenario.new(scenario)
+    result = run_scenario(scenario)
+    log_timing(scenario, result, System.monotonic_time(:millisecond) - started)
+    result
+  end
 
+  # GLA_TIMING=FILE: one line per check (name, kind, whole time,
+  # translation, TLC, runs of TLC, all in ms), to see where a suite's
+  # time goes.
+  defp log_timing(scenario, result, wall) do
+    if path = System.get_env("GLA_TIMING") do
+      stats = result.stats || %{}
+
+      line =
+        Enum.join(
+          [
+            scenario.name,
+            result.kind,
+            wall,
+            stats[:translate_ms] || 0,
+            stats[:tlc_ms] || 0,
+            length(stats[:tlc_runs] || [])
+          ],
+          ","
+        )
+
+      File.write!(path, line <> "\n", [:append])
+    end
+  end
+
+  defp run_scenario(scenario) do
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 

@@ -29,11 +29,20 @@ defmodule GlaPlus.Step43DbTreeTest do
     {:ok, ebin: ebin}
   end
 
-  defp clients(funs),
-    do: funs |> Enum.with_index(1) |> Enum.map(fn {f, i} -> {:"c#{i}", {Fix.DbTree, f, []}} end)
+  # a function of Fix.DbTree, or {function, arguments}
+  defp clients(funs) do
+    funs
+    |> Enum.with_index(1)
+    |> Enum.map(fn
+      {{f, args}, i} -> {:"c#{i}", {Fix.DbTree, f, args}}
+      {f, i} -> {:"c#{i}", {Fix.DbTree, f, []}}
+    end)
+  end
 
   defp model(name, ebin, funs, opts \\ []) do
     {boot, opts} = Keyword.pop(opts, :boot, :boot)
+    # the clock: standing still, or the table a client moves
+    {{clock, now}, opts} = Keyword.pop(opts, :clock_stub, {Fix.DbStubs, :monotonic_time})
     st = Fix.DbStubs
     ps = Fix.DbPoolStubs
     clients = clients(funs)
@@ -64,10 +73,10 @@ defmodule GlaPlus.Step43DbTreeTest do
             clock: :quiet,
             stubs: %{
               {:telemetry, :execute, 3} => {st, :telemetry},
-              {System, :monotonic_time, 0} => {st, :monotonic_time},
-              {System, :monotonic_time, 1} => {st, :monotonic_time},
-              {:erlang, :monotonic_time, 0} => {st, :monotonic_time},
-              {:erlang, :monotonic_time, 1} => {st, :monotonic_time},
+              {System, :monotonic_time, 0} => {clock, now},
+              {System, :monotonic_time, 1} => {clock, now},
+              {:erlang, :monotonic_time, 0} => {clock, now},
+              {:erlang, :monotonic_time, 1} => {clock, now},
               {System, :convert_time_unit, 3} => {ps, :convert_time_unit},
               {System, :unique_integer, 0} => {ps, :unique_integer},
               {:erlang, :unique_integer, 0} => {ps, :unique_integer},
@@ -147,6 +156,43 @@ defmodule GlaPlus.Step43DbTreeTest do
     {r, results} = model("work", ebin, [:work])
     assert r.kind == :pass, Check.format(r)
     assert results == [[{:held, true}]]
+  end
+
+  # The scenarios that step 23 has with a stub for the pool's supervisor,
+  # on the tree: the same outcomes.
+  test "two clients share the one connection", %{ebin: ebin} do
+    {r, results} = model("two", ebin, [:work, :work])
+    assert r.kind == :pass, Check.format(r)
+    assert results == [[{:held, true}, {:held, true}]]
+  end
+
+  test "a disconnect, then the connection again for the next client", %{ebin: ebin} do
+    {r, results} = model("break", ebin, [:break, :work])
+    assert r.kind == :pass, Check.format(r)
+    assert results == [[:disconnected, {:held, true}]]
+  end
+
+  describe "a checkout whose deadline has passed (db_connection #357), on the tree" do
+    defp deadline(name, ebin) do
+      model(name, ebin, [{:hold_past, [5, {:pid, :c2}]}, {:work_by, [5]}],
+        boot: :boot_clock,
+        clock_stub: {Fix.DbClock, :now},
+        props: "scenarios/dbconn_deadline_props.tla",
+        invariants: ["NoGrantAfterDeadline"]
+      )
+    end
+
+    test "it is refused", %{ebin: ebin} do
+      {r, results} = deadline("deadline", ebin)
+      assert r.kind == :pass, Check.format(r)
+      assert [[:held, {:refused, message}]] = results
+      assert message =~ "deadline reached while in queue"
+    end
+
+    test "before the fix: a named counterexample" do
+      {r, _} = deadline("deadline_before_357", Upstream.db_connection_before_357_ebin())
+      assert r.kind == :counterexample and r.property == "NoGrantAfterDeadline", Check.format(r)
+    end
   end
 
   # 80,000 states, about 6 minutes

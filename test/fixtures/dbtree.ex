@@ -82,6 +82,36 @@ defmodule Fix.DbTree do
     end
   end
 
+  # The deadline of a checkout (db_connection #357), on the tree. The
+  # scenario's clock is a table that boot_clock makes and a client moves.
+  def boot_clock(clients) do
+    :ets.new(:gla_clock, [:named_table, :public])
+    :ets.insert(:gla_clock, {:now, 0})
+    for c <- clients, do: send(c, :clock)
+    boot(clients)
+  end
+
+  # holds the connection while the clock passes `time`, then lets `other` ask
+  def hold_past(time, other) do
+    receive do
+      {:pool, pool} -> Fix.DbClient.hold_past(pool, time, other)
+    end
+  end
+
+  # asks with a deadline that has passed by then
+  def work_by(deadline) do
+    receive do
+      {:pool, pool} -> Fix.DbClient.work_by(pool, deadline)
+    end
+  end
+
+  # checks out and disconnects, as after a connection error
+  def break do
+    receive do
+      {:pool, pool} -> Fix.DbClient.break(pool, :infinity)
+    end
+  end
+
   # Checks the connection out and, while it holds it, kills the connection
   # process. What it holds is then of no use; the supervisor starts
   # another connection process.

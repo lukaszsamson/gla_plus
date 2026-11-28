@@ -1,4 +1,4 @@
-# db_connection: two behaviours of the ownership proxy
+# db_connection: two behaviours of the ownership proxy, and one of the pool's tree
 
 Both were shown by a model of the checkout protocol (the unmodified
 `DBConnection.Ownership.Proxy` and `DBConnection.Holder`, explored with a
@@ -93,3 +93,18 @@ and without them.
 The model's passes for these scenarios are marked not exhaustive:
 `Holder.done/4` updates the holder and gives it away inside one `try`,
 which is one step in the model.
+
+## 3. Connections are started again after their pool has died
+
+`reconnects_after_pool_death.exs`, draft in
+`ISSUE_DRAFT_reconnects_after_pool_death.md`. Deterministic with the
+watcher suspended while the pool is killed: the connection process stops
+with `{:shutdown, :no_more_pool}`, its supervisor starts it again, and
+it calls `connect/1` again, three times (the supervisor's restart
+limit), for a pool that no longer exists. With nothing forced
+(`NO_SUSPEND=1`) no reconnect showed in 20 runs out of 20: the watcher
+usually shuts the supervisor down first. Nothing is left behind either
+way.
+
+In the model (`test/step43_db_tree_test.exs`, the pool's death, slow
+suite): 42,178 states, two sets of exit reasons.

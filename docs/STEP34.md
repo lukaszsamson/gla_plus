@@ -143,6 +143,24 @@ With floats counted as not translated (they are an option with another
 arithmetic): 94% of entry points, 109 of 129 whole modules (84%). With
 the option: 96% and 114.
 
+## The older db_connection scenarios on the real tree
+
+Step 23 has its pool scenarios with a stub for the pool's supervisor:
+one process of the scenario stood for the connection. Four of them now
+also run with nothing of the tree replaced
+(`test/step43_db_tree_test.exs`):
+
+| Scenario | With the stub (step 23) | On the tree |
+|---|---|---|
+| two clients, one connection | both hold it in turn | the same; 12,444 states, 36 s |
+| a client disconnects, the next asks | the connection is made again | the same; 17,568 states, 45 s |
+| #357: a checkout whose deadline has passed | refused | the same; 18,228 states, 47 s |
+| ... on the code before the fix | `NoGrantAfterDeadline` | the same counterexample; 7,958 states |
+
+The scenarios with the stub stay: they are the small ones (hundreds of
+states), and the ones with time passing at any moment are too large
+with seven more processes.
+
 ## Task.async_stream
 
 `GlaPlus.Models.TaskStream` (`test/step57_async_stream_test.exs`, 11

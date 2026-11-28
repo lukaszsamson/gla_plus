@@ -1338,8 +1338,11 @@ Order of the open work (replaces section 17's)
   4. DONE (test/step56_finch_pool_test.exs): Finch's HTTP/1 pool,
      unmodified; a client killed with the connection; a mutant of the
      pool's count is caught.
-  5. The older db_connection scenarios on the real tree instead of the
-     supervisor stub.
+  5. DONE (test/step43_db_tree_test.exs): two clients, disconnect and
+     reconnect, and the deadline of #357 before and after its fix, on
+     the real tree. The stubbed ones stay as the small versions.
+  5a. DONE (test/step57_async_stream_test.exs): Task.async_stream as a
+     model. The licence is Apache-2.0; mix hex.build builds.
   6. Measure the suite (translation, each run of TLC, the BEAM side),
      then decide about separate VMs for parallel runs.
   7. After the alpha: Task.async_stream, streams with effects, more

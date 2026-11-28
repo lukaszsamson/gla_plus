@@ -130,6 +130,15 @@ one a scenario stubs. 15 modules are left: string functions (`URI`,
 streams and tasks (4), and one each of `:math.pow/2`, `net_kernel`,
 `group_leader`, a module without debug information, and others.
 
+## The tree with time passing at any moment
+
+The kill scenario of step 31 with `clock: true` and one timer allowed to
+fire, run by hand: **inconclusive**. TLC did not finish in 90 minutes;
+it had explored 1,528,553 distinct states to depth 86 without a
+violation and had 171,293 left on its queue (and a queue that was still
+growing says nothing about how many more there are). With `clock:
+:quiet` the same scenario is 80,142 states.
+
 ## Still not done
 
 - `Task.async_stream`, `Stream` with effects.

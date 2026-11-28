@@ -226,6 +226,13 @@ defmodule GlaPlus.Compiler do
     Access,
     Enum,
     Stream.Reducers,
+    Stream,
+    Enumerable.List,
+    Enumerable.Map,
+    Enumerable.Range,
+    Enumerable.MapSet,
+    Enumerable.Function,
+    Enumerable.Stream,
     Range,
     :queue,
     :lists,
@@ -305,10 +312,19 @@ defmodule GlaPlus.Compiler do
     atoms = modules |> Enum.flat_map(&module_atoms(&1, beam_dirs)) |> MapSet.new()
 
     # (Supervisor.Default: what Supervisor.start_link/2 hands to :supervisor)
-    Enum.uniq([
-      Supervisor.Default
-      | for({m, cbs} <- @otp_callbacks, m in atoms, cb <- cbs, do: cb)
-    ])
+    # (and the implementations of Enumerable: Enum calls reduce/3 of the
+    # module that Enumerable.count/1 or slice/1 names)
+    Enum.uniq(
+      [
+        Supervisor.Default,
+        Enumerable.List,
+        Enumerable.Map,
+        Enumerable.Range,
+        Enumerable.MapSet,
+        Enumerable.Function,
+        Enumerable.Stream
+      ] ++ for({m, cbs} <- @otp_callbacks, m in atoms, cb <- cbs, do: cb)
+    )
   end
 
   # Calls answered by a function of GlaPlus.Prelude (same arguments, the
@@ -2233,9 +2249,58 @@ defmodule GlaPlus.Compiler do
         {:foreach, [f, map]} ->
           each = :cerl.c_fun([pv], :cerl.c_apply(fv, [part.(1), part.(2)]))
           {f, call.(:lists, :foreach, [each, call.(:maps, :to_list, [map])])}
+
+        {:map, [f, map]} ->
+          each =
+            :cerl.c_fun(
+              [pv],
+              :cerl.c_tuple_skel([part.(1), :cerl.c_apply(fv, [part.(1), part.(2)])])
+            )
+
+          {f,
+           call.(:maps, :from_list, [call.(:lists, :map, [each, call.(:maps, :to_list, [map])])])}
+
+        {:filter, [f, map]} ->
+          each = :cerl.c_fun([pv], :cerl.c_apply(fv, [part.(1), part.(2)]))
+
+          {f,
+           call.(:maps, :from_list, [
+             call.(:lists, :filter, [each, call.(:maps, :to_list, [map])])
+           ])}
       end
 
     :cerl.c_let([fv], f, body)
+  end
+
+  # Enumerable.fun(Value, ...) as a case on what Value is.
+  defp enumerable_dispatch(fun, [value | rest]) do
+    x = :cerl.c_var(:"gla$e")
+    call = fn impl -> :cerl.c_call(:cerl.c_atom(impl), :cerl.c_atom(fun), [x | rest]) end
+    test = fn guard -> :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(guard), [x]) end
+
+    struct = fn name ->
+      :cerl.c_map_pattern([
+        :cerl.c_map_pair_exact(:cerl.c_atom(:__struct__), :cerl.c_atom(name))
+      ])
+    end
+
+    clauses =
+      [
+        :cerl.c_clause([:cerl.c_alias(x, struct.(Stream))], call.(Enumerable.Stream)),
+        :cerl.c_clause([:cerl.c_alias(x, struct.(Range))], call.(Enumerable.Range)),
+        :cerl.c_clause([:cerl.c_alias(x, struct.(MapSet))], call.(Enumerable.MapSet)),
+        :cerl.c_clause([x], test.(:is_list), call.(Enumerable.List)),
+        :cerl.c_clause([x], test.(:is_map), call.(Enumerable.Map)),
+        :cerl.c_clause([x], test.(:is_function), call.(Enumerable.Function)),
+        :cerl.c_clause(
+          [x],
+          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [
+            :cerl.abstract({:gla_no_enumerable, fun})
+          ])
+        )
+      ]
+
+    :cerl.c_case(value, clauses)
   end
 
   defp comp_call(node, env, ctx, k) do
@@ -2283,6 +2348,19 @@ defmodule GlaPlus.Compiler do
       mfa == {:maps, :foreach, 2} or
           (mfa == {:maps, :fold, 3} and hof_plan(mfa, args, env, ctx) != :normal) ->
         comp(maps_over_list(mfa, args), env, ctx, k)
+
+      # maps:map/2 and maps:filter/2 (their own source walks an iterator
+      # of the VM): over the list of the map's pairs too
+      mfa in [{:maps, :map, 2}, {:maps, :filter, 2}] and stub(:maps, elem(mfa, 1), 2) == nil ->
+        comp(maps_over_list(mfa, args), env, ctx, k)
+
+      # The Enumerable protocol: the implementation for what the value is
+      # (a list, a map, a range, a MapSet, a function, a stream), each from
+      # its own source.
+      lit? and elem(mfa, 0) == Enumerable and
+        elem(mfa, 1) in [:reduce, :count, :member?, :slice] and
+          stub(Enumerable, elem(mfa, 1), elem(mfa, 2)) == nil ->
+        comp(enumerable_dispatch(elem(mfa, 1), args), env, ctx, k)
 
       lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
         {pf, defaults} = @prelude[mfa]
@@ -3522,12 +3600,34 @@ defmodule GlaPlus.Compiler do
           )
         end
 
-        args = Enum.take(vs, take)
+        native = fn vs, k ->
+          args = Enum.take(vs, take)
 
-        cond do
-          self? -> hbif(op, [{"self", no_fv()} | args], ctx, k)
-          args == [] -> bif_value(op, ctx, k)
-          true -> bif(op, args, ctx, k)
+          cond do
+            self? -> hbif(op, [{"self", no_fv()} | args], ctx, k)
+            args == [] -> bif_value(op, ctx, k)
+            true -> bif(op, args, ctx, k)
+          end
+        end
+
+        # A function or a stream as the enumerable: the operators above
+        # know lists, maps, MapSets and ranges. For those two the function
+        # of Enum runs from its own source (written once), which goes
+        # through the Enumerable protocol.
+        if mod == Enum and arity >= 1 and ctx.mode != :guard and
+             {Enum, fun, arity} not in ctx.stack and
+             match?({:ok, _}, fun_def(Enum, fun, arity)) do
+          with_names(vs, [], fn vs ->
+            k = reify(k)
+            {nat, nfv} = native.(vs, k)
+
+            {src, sfv} =
+              hbif(rec_operator({Enum, fun, arity}, ctx), [{"self", no_fv()} | vs], ctx, k)
+
+            {"IF LazyEnum(#{elem(hd(vs), 0)})\nTHEN #{src}\nELSE #{nat}", MapSet.union(nfv, sfv)}
+          end)
+        else
+          native.(vs, k)
         end
 
       mod == :erlang and fun == :error and arity in [2, 3] ->

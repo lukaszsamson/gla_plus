@@ -11,5 +11,9 @@
   bounds: %{max_int: 2},
   props: "examples/counter/counter_props.tla",
   invariants: ["NoLostIncrement"],
-  observe: true
+  observe: true,
+  # for `mix gla.check --replay`: what the counterexample's schedule ends
+  # with on the BEAM. Both clients return :ok either way; the witness is
+  # the counter, which is 1 after two increments.
+  replay: [counter: {:state, 1}]
 }

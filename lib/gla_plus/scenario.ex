@@ -73,6 +73,10 @@ defmodule GlaPlus.Scenario do
             # == 0.3 holds); a result then holds for that arithmetic only
             floats: nil,
             registered: [],
+            # what a replay of a counterexample on the BEAM is expected to
+            # end with (see GlaPlus.Replay): [client: {:ok, value} | {:exit,
+            # reason} | :waiting, server: {:state, value}]
+            replay: [],
             bounds: %{},
             props: nil,
             invariants: [],

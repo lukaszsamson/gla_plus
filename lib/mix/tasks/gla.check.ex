@@ -14,6 +14,10 @@ defmodule Mix.Tasks.Gla.Check do
       order of the trace and prints what each ended with. (Not for
       scenarios with stubs. Without an expectation the script reports and
       gives no verdict; see `GlaPlus.Replay`.)
+    * `--exhaustive` - for continuous integration: a pass counts only if
+      every state within the bounds was explored. A pass that says "not
+      exhaustive" (a timer that was never allowed to fire, a call
+      timeout outside its budget) is reported and exits with 2.
     * `--timeout SECONDS` - the time TLC may take, per run
     * `--workers N` - TLC worker threads (`auto` for one per core)
 
@@ -24,17 +28,26 @@ defmodule Mix.Tasks.Gla.Check do
     * 2 - no counterexample, but a scenario was unsupported or inconclusive
 
   A pass with `floats: :fractions`, or one that says "not exhaustive",
-  is a pass for what the result line says and exits with 0.
+  is a pass for what the result line says and exits with 0, unless
+  `--exhaustive` is given.
+
+  Every run also writes `manifest.json` into its directory under
+  `_gla/runs`: the result, whether it was exhaustive, the bounds, the
+  assumptions the model made, digests of the inputs and the toolchain.
   """
   use Mix.Task
 
   @impl true
   def run(args) do
     {opts, paths, invalid} =
-      OptionParser.parse(args, strict: [replay: :boolean, timeout: :integer, workers: :string])
+      OptionParser.parse(args,
+        strict: [replay: :boolean, timeout: :integer, workers: :string, exhaustive: :boolean]
+      )
 
     if invalid != [] or paths == [] do
-      Mix.raise("usage: mix gla.check SCENARIO.exs [...] [--replay] [--timeout S] [--workers N]")
+      Mix.raise(
+        "usage: mix gla.check SCENARIO.exs [...] [--replay] [--exhaustive] [--timeout S] [--workers N]"
+      )
     end
 
     Mix.Task.run("compile")
@@ -51,7 +64,13 @@ defmodule Mix.Tasks.Gla.Check do
         result = GlaPlus.Check.run(scenario)
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
         if opts[:replay], do: replay(result, scenario)
-        result.kind
+
+        if result.kind == :pass and opts[:exhaustive] == true and result.exhaustive != true do
+          Mix.shell().info("--exhaustive: this pass is not exhaustive and does not count\n")
+          :inconclusive
+        else
+          result.kind
+        end
       end
 
     cond do

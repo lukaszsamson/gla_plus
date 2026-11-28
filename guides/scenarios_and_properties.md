@@ -16,6 +16,7 @@ A scenario is a map (in an `.exs` file for `mix gla.check`, or passed to
 | `registered` | Names of the above that can also be reached as registered atoms. |
 | `keep_alive` | Clients that stay alive after their function returns (a test process, the owner of a tree). |
 | `expect_exit` | `[name: reason]`: a process that is meant to end with that reason. It is then no crash. |
+| `replay` | what a replay of a counterexample on the BEAM is expected to end with: `[client: {:ok, value} \| {:exit, reason} \| :waiting, server: {:state, value}]`; used by `mix gla.check --replay` for its verdict |
 
 `{:pid, name}` anywhere in an argument is that process's pid. Process
 names are lower case, at least two characters, and not a word the

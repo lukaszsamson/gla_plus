@@ -109,9 +109,19 @@ in the order of the trace.
 
     elixir _gla/runs/example_lost_update/replay.exs
 
-It prints what each client ended with. To get a verdict, generate the
-script with an expectation (see `GlaPlus.Replay`); without one it
-reports and says `NO VERDICT`.
+```
+alice: {:ok, :ok}
+bob: {:ok, :ok}
+counter: state 1
+REPRODUCED
+```
+
+Both clients return `:ok`, as they do in the repaired program too. What
+shows the bug is the counter: 1 after two increments. The verdict
+compares what the script saw with the scenario's `replay:` entry
+(`replay: [counter: {:state, 1}]` in `lost_update.exs`); a scenario
+without one gets the report and `NO VERDICT`. The exit status is 0 for
+`REPRODUCED`, 1 for `NOT REPRODUCED`.
 
 ## The repair
 

@@ -50,7 +50,10 @@ defmodule GlaPlus.Replay do
   `scenario` the scenario it came from (a map, as given to
   `GlaPlus.Check.run/1`), `expect` what the clients are expected to end
   with: `name: :waiting`, `name: {:ok, value}` or `name: {:exit, reason}`;
-  clients not named are only printed.
+  clients not named are only printed. For a server of the scenario,
+  `name: {:state, value}` is the state it is expected to have at the
+  end; the script prints the state of every server that is still alive.
+  Without `expect`, the scenario's own `replay:` is used.
   """
   def script(result, scenario, expect \\ []) do
     scenario = Scenario.new(scenario)
@@ -63,6 +66,7 @@ defmodule GlaPlus.Replay do
       Keyword.keys(scenario.servers) ++
         Keyword.keys(scenario.statems) ++ Keyword.keys(scenario.clients)
 
+    expect = if expect == [], do: scenario.replay, else: expect
     wait = Keyword.get(expect, :wait, 300)
     expect = Keyword.delete(expect, :wait)
 
@@ -73,11 +77,14 @@ defmodule GlaPlus.Replay do
             "replay gives a verdict for a counterexample with a trace; this result is #{inspect(result.kind)}. Without an expectation the script only reports what it observes."
     end
 
+    servers = Keyword.keys(scenario.servers)
+
     for {c, e} <- expect do
-      unless (c in names or to_string(c) =~ ~r/^spawned\d+$/) and
-               (e == :waiting or match?({:ok, _}, e) or match?({:exit, _}, e)) do
+      unless ((c in names or to_string(c) =~ ~r/^spawned\d+$/) and
+                (e == :waiting or match?({:ok, _}, e) or match?({:exit, _}, e))) or
+               (c in servers and match?({:state, _}, e)) do
         raise ArgumentError,
-              "replay expects `process: :waiting | {:ok, value} | {:exit, reason}` for processes of the scenario, got #{inspect({c, e})}"
+              "replay expects `process: :waiting | {:ok, value} | {:exit, reason}` for processes of the scenario, or `server: {:state, value}`, got #{inspect({c, e})}"
       end
     end
 
@@ -319,6 +326,25 @@ defmodule GlaPlus.Replay do
       IO.puts("\#{name}: {:exit, \#{inspect(reason)}}")
     end
 
+    # the state of the servers that are alive: often that, and not what a
+    # client returned, is what the property is about
+    states =
+      for name <- #{inspect(servers)}, p = pids[name], Process.alive?(p), into: %{} do
+        state =
+          try do
+            {:state, :sys.get_state(p, 1000)}
+          catch
+            :exit, _ -> :no_answer
+          end
+
+        case state do
+          {:state, value} -> IO.puts("\#{name}: state \#{inspect(value)}")
+          :no_answer -> IO.puts("\#{name}: gave no state within a second")
+        end
+
+        {name, state}
+      end
+
     # a turn of a process that did not exist: the schedule was not the trace's
     case Enum.reverse(Process.get(:gla_missing, [])) do
       [] ->
@@ -334,7 +360,12 @@ defmodule GlaPlus.Replay do
       System.halt(2)
     end
 
-    same? = Enum.all?(expect, fn {c, e} -> Map.get(ended, c, :waiting) == e end)
+    same? =
+      Enum.all?(expect, fn
+        {c, {:state, _} = e} -> Map.get(states, c) == e
+        {c, e} -> Map.get(ended, c, :waiting) == e
+      end)
+
     IO.puts(if same?, do: "REPRODUCED", else: "NOT REPRODUCED")
     System.halt(if same?, do: 0, else: 1)
     """

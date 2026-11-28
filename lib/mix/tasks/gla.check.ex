@@ -1,24 +1,79 @@
 defmodule Mix.Tasks.Gla.Check do
   @shortdoc "Model checks a GLA+ scenario with TLC"
   @moduledoc """
-      mix gla.check scenarios/two_increments.exs
+      mix gla.check SCENARIO.exs [SCENARIO.exs ...] [options]
 
-  Compiles the scenario's modules to TLA+, runs TLC and prints the result.
-  Exits with status 0 only for a pass.
+  Compiles the scenario's modules to TLA+, runs TLC and prints the result
+  of each scenario: a pass, a counterexample with its trace, `unsupported`
+  or `inconclusive`. See the guide "What a result means".
+
+  ## Options
+
+    * `--replay` - for a counterexample, also write `replay.exs` into the
+      run directory: a script that runs the processes on the BEAM in the
+      order of the trace and prints what each ended with. (Not for
+      scenarios with stubs. Without an expectation the script reports and
+      gives no verdict; see `GlaPlus.Replay`.)
+    * `--timeout SECONDS` - the time TLC may take, per run
+    * `--workers N` - TLC worker threads (`auto` for one per core)
+
+  ## Exit status
+
+    * 0 - every scenario passed
+    * 1 - a counterexample was found
+    * 2 - no counterexample, but a scenario was unsupported or inconclusive
+
+  A pass with `floats: :fractions`, or one that says "not exhaustive",
+  is a pass for what the result line says and exits with 0.
   """
   use Mix.Task
 
   @impl true
-  def run(paths) do
+  def run(args) do
+    {opts, paths, invalid} =
+      OptionParser.parse(args, strict: [replay: :boolean, timeout: :integer, workers: :string])
+
+    if invalid != [] or paths == [] do
+      Mix.raise("usage: mix gla.check SCENARIO.exs [...] [--replay] [--timeout S] [--workers N]")
+    end
+
     Mix.Task.run("compile")
 
-    results =
+    kinds =
       for path <- paths do
-        result = path |> GlaPlus.Scenario.load() |> GlaPlus.Check.run()
+        scenario = GlaPlus.Scenario.load(path)
+
+        scenario =
+          scenario
+          |> then(&if(opts[:timeout], do: %{&1 | timeout: opts[:timeout]}, else: &1))
+          |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
+
+        result = GlaPlus.Check.run(scenario)
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
+        if opts[:replay], do: replay(result, scenario)
         result.kind
       end
 
-    unless Enum.all?(results, &(&1 == :pass)), do: exit({:shutdown, 1})
+    cond do
+      Enum.all?(kinds, &(&1 == :pass)) -> :ok
+      :counterexample in kinds -> exit({:shutdown, 1})
+      true -> exit({:shutdown, 2})
+    end
   end
+
+  defp workers("auto"), do: "auto"
+  defp workers(n), do: String.to_integer(n)
+
+  defp replay(%{kind: :counterexample, dir: dir} = result, scenario) do
+    path = Path.join(dir, "replay.exs")
+    File.write!(path, GlaPlus.Replay.script(result, scenario))
+
+    Mix.shell().info(
+      "replay: elixir #{Path.relative_to_cwd(path)}   (add -pa EBIN for libraries that are not compiled by the scenario's files)\n"
+    )
+  rescue
+    e in ArgumentError -> Mix.shell().info("replay: not written (#{Exception.message(e)})\n")
+  end
+
+  defp replay(_result, _scenario), do: :ok
 end

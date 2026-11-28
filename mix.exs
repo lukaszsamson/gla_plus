@@ -9,7 +9,29 @@ defmodule GlaPlus.MixProject do
       start_permanent: Mix.env() == :prod,
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       test_ignore_filters: [~r"^test/fixtures/", ~r"^test/support/"],
-      deps: deps()
+      deps: deps(),
+      description:
+        "Model checks how Elixir/OTP processes interact: compiles the modules' Core Erlang to TLA+ and explores every schedule with TLC.",
+      package: package(),
+      docs: [
+        main: "readme",
+        extras: [
+          "README.md",
+          "guides/getting_started.md",
+          "guides/scenarios_and_properties.md",
+          "guides/what_a_result_means.md"
+        ]
+      ]
+    ]
+  end
+
+  # Not publishable yet: a licence has to be chosen (`licenses:`, and a
+  # LICENSE file) and `links:` needs the repository's address. `mix
+  # hex.build` refuses until both are there.
+  defp package do
+    [
+      files:
+        ~w(lib priv guides examples scenarios/results_props.tla mix.exs README.md .formatter.exs)
     ]
   end
 

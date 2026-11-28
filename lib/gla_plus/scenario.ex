@@ -153,6 +153,19 @@ defmodule GlaPlus.Scenario do
             "scenario name #{inspect(s.name)} must match [A-Za-z0-9][A-Za-z0-9_-]*"
     end
 
+    # a bound that is misspelt would be ignored, and the default used
+    case Map.keys(s.bounds) -- Map.keys(@default_bounds) do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "unknown bounds #{inspect(unknown)}; the bounds are #{inspect(Map.keys(@default_bounds))}"
+    end
+
+    unless s.floats in [nil, :fractions],
+      do: raise(ArgumentError, "floats: is nil or :fractions, got #{inspect(s.floats)}")
+
     %{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)}
   end
 end

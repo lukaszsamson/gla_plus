@@ -205,12 +205,6 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
-          ["unsupported", -7] ->
-            text =
-              "a list whose tail is not a list (an improper list, like the [alias | ref] of gen:call) is not modelled"
-
-            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
-
           ["unsupported", -8] ->
             text = "process_info(pid, :links) of a process other than the caller"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

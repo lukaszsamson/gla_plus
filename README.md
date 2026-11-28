@@ -1,25 +1,47 @@
 # GLA+
 
-Compiles Elixir/OTP process code to TLA+ and model checks the interaction
-between processes with TLC. Proof of concept.
+Model checks how Elixir/OTP processes interact. The modules under test
+are ordinary, unmodified Elixir or Erlang: their Core Erlang is compiled
+to TLA+, and the TLC model checker explores every order in which the
+processes can take their steps.
 
-    mix gla.check scenarios/two_increments.exs
+    mix gla.check examples/counter/lost_update.exs --replay
 
 ```
 COUNTEREXAMPLE  NoLostIncrement
-    1 [srv] returns {:ok, 0}    (test/fixtures/counter.ex:6)
-    2 [c1 ] calls srv with :read    (test/fixtures/counter.ex:13)
-    3 [srv] handle_call(:read) from c1, returns {:reply, 0, 0}    (test/fixtures/counter.ex:7)
-    4 [c2 ] calls srv with :read    (test/fixtures/counter.ex:13)
-    5 [srv] handle_call(:read) from c2, returns {:reply, 0, 0}    (test/fixtures/counter.ex:7)
-    6 [c1 ] got reply 0, calls srv with {:write, 1}    (test/fixtures/counter.ex:14)
+    1 [counter] returns {:ok, 0}    (examples/counter/counter.ex:6)
+    2 [alice  ] calls counter with :read    (examples/counter/counter.ex:15)
+    3 [counter] handle_call(:read) from alice, returns {:reply, 0, 0}
+    4 [bob    ] calls counter with :read
+    5 [counter] handle_call(:read) from bob, returns {:reply, 0, 0}
+    6 [alice  ] got reply 0, calls counter with {:write, 1}
     ...
 terminal observations: 1, 2
 ```
 
-The modules under test are ordinary, unmodified Elixir. A scenario
-(`scenarios/*.exs`) says which processes exist, what the clients run, the
-bounds, and which property from a small hand-written TLA+ file to check.
+A scenario says which processes exist, what the clients run, the
+bounds, and which property (a few lines of TLA+) to check. The result
+is a counterexample with its trace, a pass, `unsupported` (a run
+reached something the model does not have) or `inconclusive` (a bound
+or a time limit was exceeded). A counterexample can be written out as a
+script that runs the same schedule on the BEAM.
+
+Status: a research prototype. A pass is a bounded check under stated
+assumptions, not a proof.
+
+## Guides
+
+- `guides/getting_started.md`: the counter example from scenario to
+  replay to repair.
+- `guides/scenarios_and_properties.md`: every scenario option, the
+  bounds, and how to write a property.
+- `guides/what_a_result_means.md`: what a pass covers and what it does
+  not, the assumptions, and the libraries that have actually been
+  checked.
+
+Design and roadmap: `HLD_DRAFT_MERGED.txt`. Development notes, one per
+step, with measurements: `docs/STEP0.md` to `docs/STEP33.md`. Census of
+process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works
 
@@ -36,20 +58,7 @@ bounds, and which property from a small hand-written TLA+ file to check.
    `unsupported` (reachable code that cannot be translated) or `inconclusive`
    (a bound was exceeded, or a pass would have been vacuous).
 
-Design and roadmap: `HLD_DRAFT_MERGED.txt`. Results per step:
-`docs/STEP0.md` … `docs/STEP14.md`. Census of process code in 144
-open-source applications: `docs/SURVEY_OSS.md`.
-
-## Requirements
-
-Elixir 1.21-dev / OTP 28, a JDK 11 or newer (found under Homebrew's
-`openjdk@21`, or set `GLA_JAVA`), and `curl` to fetch `tla2tools.jar` on first
-use into `_gla/tools`.
-
-    mix test                  # includes TLC runs; about 30 min
-    mix test --only slow      # the large explorations; about 50 min
-
-## Scenarios
+## Scenarios in this repository
 
 | Scenario | Expected |
 |---|---|
@@ -72,58 +81,54 @@ before the fix. `docs/STEP14.md`.
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.
 
-## Limits
+## Requirements
 
-Supported in translated code: pattern matching, guards, maps, closures
-(with effects too, also when handed to `Enum` and `:lists` functions), recursion with
-effects in any position, `try`/`rescue`/`catch`/`after` around code with
-effects, binaries (segments of bytes and of bits, code points, common
-`String` functions), calls whose target is a value
-(`apply`, a module or function name in a variable), `Enum`, `:lists`,
-`:queue` and friends translated from their own source, ETS with match
-specifications, and with `shared_ets: true` tables used and handed over
-between processes. In the runtime: GenServer with `handle_continue`, idle
-timeouts, `terminate/2` and call timeouts (within a budget), gen_statem
-(no state enter calls), `receive`, links, exit signals, monitors, timers,
-a clock (`clock: true`), the process dictionary.
+Developed on Elixir 1.21-dev and OTP 28. A JDK 11 or newer (`GLA_JAVA`,
+or Homebrew's OpenJDK, or `java` on the path), `curl` and `perl`.
+`tla2tools.jar` (TLC 1.8.0) is fetched on first use into `_gla/tools`
+and installed only when its SHA-256 is the pinned one.
 
-Processes started during a run (`spawn`, `spawn_link`, `spawn_monitor`,
-`GenServer.start_link` with a name or without) take one of a bounded
-number of spare processes (`max_spawns`).
+    mix test                  # includes TLC runs; about 30 min
+    mix test --only slow      # the large explorations; about 50 min
 
-Supervisors run from OTP's own `supervisor.erl`: start, restart, giving
-up, shutdown, all three strategies and `simple_one_for_one`, children
-added and removed while it runs. `DynamicSupervisor`, `Task` and
-`Task.Supervisor` run from Elixir's own source (`async`/`await`, `yield`,
-`shutdown`, `start_child`, `terminate_child`, `GenServer.stop`), with
-process aliases underneath. GenServer and gen_statem processes can be
-started during a run and be a supervisor's children.
+## What is translated
 
-db_connection's pool is checked under its real supervision tree
-(`test/step43_db_tree_test.exs`): a connection process killed while a
-client holds the connection is started again and serves the next
-checkout, in every interleaving. `docs/STEP31.md`.
+Language: pattern matching, guards, maps, closures (with effects too,
+also when handed to `Enum`, `:lists` and `:maps` functions), recursion
+with effects in any position, `try`/`rescue`/`catch`/`after` around
+code with effects, binaries (segments of bytes and of bits, little-endian
+and signed integers, code points, common `String` functions), improper
+lists, calls whose target is a value (`apply`, a module or function name
+in a variable), the `Enumerable` protocol for lists, maps, ranges,
+MapSets, functions and streams without effects.
 
-`Registry` (also as `{:via, Registry, _}` names), `:pg` and the locks of
-`:global` are models written in Elixir over kernel operations
-(`lib/gla_plus/models`); `persistent_term`, `counters` and `atomics` are
-kernel state. `docs/STEP32.md`.
+Runtime: GenServer (with `handle_continue`, idle timeouts,
+`terminate/2`, call timeouts within a budget, `stop`), gen_statem (with
+state enter calls), `receive`, links, exit signals, monitors, aliases,
+timers, a clock, names, the process dictionary, ETS with match
+specifications (shared between processes with `shared_ets: true`),
+`persistent_term`, `counters`, `atomics`. Processes started during a
+run: `spawn`, `GenServer.start_link`, `:gen_statem.start_link`.
 
-Since step 33: improper lists (so `:dict`), bit fields and little-endian
-or signed integers in binaries, floats as exact fractions (an assumption
-every such result states), gen_statem state enter calls, streams
-without effects, `sys:get_state/1`. A counterexample can be replayed on
-the BEAM also when it starts processes. `docs/STEP33.md`.
+Libraries from their own source: `supervisor` (all strategies, children
+added and removed while it runs), `DynamicSupervisor`, `Task`,
+`Task.Supervisor`, `sys`, `:queue`, `:dict`, `Enum`, `Stream`, `Map`,
+`Keyword` and friends. As models written for the checker: `Registry`
+(also as `{:via, Registry, _}` names), `:pg`, the locks of `:global`.
 
-Not yet: bitstrings that do not end at a whole byte, `Task.async_stream`
-and streams with effects, start and stop with a finite timeout, `sys`
-requests other than `get_state` and `terminate`, more than one node.
-One delivery model
-(enqueue at send time, one node, on-heap queues). Without the scenario option
-`clock` time is not modelled: a timer may fire at any moment, a bounded
-number of times.
+## What is not
 
-A pass is a pass for the scenario and its bounds, with the assumptions
-listed in the result; when a bound cut the exploration short without an
-error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP33.md`.
+- More than one node.
+- Floats, unless the scenario asks for them as exact fractions
+  (`floats: :fractions`).
+- `Task.async_stream` and streams whose function has an effect.
+- Bitstrings that do not end at a whole byte.
+- A start or a stop with a finite timeout; `sys` requests other than
+  `get_state` and `terminate`.
+- `URI`, `Regex`, `erlang:md5/1`, `group_leader/0`.
+- Atoms a library makes at run time have to be written somewhere in the
+  scenario's code.
+
+Reaching one of these stops the check as `unsupported`; it does not
+pass.
+

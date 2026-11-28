@@ -143,6 +143,15 @@ violation and had 171,293 left on its queue (and a queue that was still
 growing says nothing about how many more there are). With `clock:
 :quiet` the same scenario is 80,142 states.
 
+## Verification
+
+On `81b0600`, alone on the machine: default suite 569 passed (33
+minutes); slow suite 14 of 15 (53 minutes). The one failure was the
+test's, not the model's: on that run the BEAM gave the pool-death
+scenario's second outcome, which the model had predicted and three
+earlier BEAM runs had not shown; the test now accepts either from the
+BEAM and still requires both from the model.
+
 ## Still not done
 
 - `Task.async_stream`, `Stream` with effects.

@@ -166,8 +166,14 @@ defmodule GlaPlus.Step43DbTreeTest do
   # 42,000 states, about 10 minutes
   @tag :slow
   test "the pool dies: the watcher takes its supervisor and the connection down", %{ebin: ebin} do
-    expected = beam([:pool_dies], :boot_unlinked)
-    assert expected == [{:shutdown, :shutdown, [], true}]
+    # two outcomes, and the BEAM has shown both: the supervisor shuts the
+    # connection down, or the connection has found its pool gone first
+    outcomes = [
+      [{:shutdown, :shutdown, [], true}],
+      [{:shutdown, {:shutdown, :no_more_pool}, [], true}]
+    ]
+
+    assert beam([:pool_dies], :boot_unlinked) in outcomes
 
     {r, results} =
       model("pooldies", ebin, [:pool_dies],
@@ -183,11 +189,6 @@ defmodule GlaPlus.Step43DbTreeTest do
       )
 
     assert r.kind == :pass, Check.format(r)
-    # the BEAM's outcome, and the one in which the connection process has
-    # found its pool gone before the supervisor shuts it down
-    assert results == [
-             [{:shutdown, :shutdown, [], true}],
-             [{:shutdown, {:shutdown, :no_more_pool}, [], true}]
-           ]
+    assert results == outcomes
   end
 end

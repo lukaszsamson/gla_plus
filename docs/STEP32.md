@@ -13,8 +13,10 @@ stops with `{:shutdown, :no_more_pool}` before the supervisor shuts it
 down. Its supervisor may start it again in between, and the new one
 stops the same way, until the watcher's `:sys.terminate/3` reaches the
 supervisor or the restart limit does. Three runs on the BEAM did not
-show it (the connection there connects at once); the model says it is
-possible. In every state the tree is gone in the end and the watcher is
+show it (the connection there connects at once); the model said it is
+possible, and a later run of the slow suite on the BEAM ended that way
+(the test had claimed the BEAM always gives the first outcome, and
+failed on it). In every state the tree is gone in the end and the watcher is
 alive.
 
 The path is the watcher's cleanup: its monitor of the pool fires, it

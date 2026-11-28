@@ -88,8 +88,8 @@ or Homebrew's OpenJDK, or `java` on the path), `curl` and `perl`.
 `tla2tools.jar` (TLC 1.8.0) is fetched on first use into `_gla/tools`
 and installed only when its SHA-256 is the pinned one.
 
-    mix test                  # includes TLC runs; about 30 min
-    mix test --only slow      # the large explorations; about 50 min
+    mix test                  # includes TLC runs; about 23 min
+    mix test --only slow      # the large explorations; about 38 min
 
 ## What is translated
 

@@ -69,8 +69,10 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
     end
   end
 
-  test "Task.async_stream is not supported yet, and says so" do
-    {r, _} = run(:async_stream, [])
-    assert r.kind == :unsupported, Check.format(r)
+  # (more of it in step 57)
+  test "Task.async_stream: the BEAM's outcome" do
+    {r, results} = run(:async_stream, [])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [beam(:async_stream)]
   end
 end

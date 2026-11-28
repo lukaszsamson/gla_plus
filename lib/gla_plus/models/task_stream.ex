@@ -7,7 +7,7 @@ defmodule GlaPlus.Models.TaskStream do
   is cannot be told by the compiler without trying every closure of the
   scenario, so the model returns this struct instead and enumerates it
   with `reduce/3` below. That function and the monitor process it
-  starts follow `Task.Supervised.stream/7` of Elixir (Apache-2.0)
+  starts follow `stream/7` of Elixir's Task.Supervised (Apache-2.0)
   1.21 statement by statement (and of 1.20 where the two differ in what
   the task is told):
 
@@ -15,7 +15,7 @@ defmodule GlaPlus.Models.TaskStream do
     * a process between the caller and the tasks starts the tasks, is
       linked to them, monitors the caller and holds the timers;
     * the input is taken one element at a time, as a task becomes free;
-    * the tasks are Elixir's own (`Task.Supervised.reply/3`), under the
+    * the tasks are Elixir's own (`reply/3` of the same module), under the
       task supervisor where there is one;
     * `timeout`, `on_timeout`, `ordered`, `zip_input_on_exit`.
 

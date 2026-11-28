@@ -106,7 +106,7 @@ RemoveFirst(s, x) == IF s = <<>> THEN <<>>
 Subtract(s, u) == IF u = <<>> THEN s ELSE Subtract(RemoveFirst(s, Head(u)), Tail(u))
 BifSubtract(a, b) == IF IsList(a) /\ IsList(b) THEN Ok(TList(Subtract(a.l, b.l))) ELSE BadArg
 
-ListsReverse(a)     == IF IsList(a) THEN Ok(TList(Rev(a.l))) ELSE BadArg
+ListsReverse(a)     == IF IsList(a) THEN Ok(TList(Rev(a.l))) ELSE Err(TAtom("function_clause"))
 ListsReverse2(a, b) == IF IsList(a) /\ IsList(b) THEN Ok(TList(Rev(a.l) \o b.l)) ELSE BadArg
 ListsMember(x, a)   == IF IsList(a) THEN Ok(Bool(\E i \in 1..Len(a.l) : a.l[i] = x)) ELSE BadArg
 \* keyfind / keymember / keydelete: tuples whose n-th element equals the key

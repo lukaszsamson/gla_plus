@@ -312,7 +312,7 @@ defmodule GlaPlus.Emit do
         else:
           "IF ~IsFun(f) THEN Err(TTup(<<TAtom(\"badfun\"), f>>))\n  ELSE CASE " <>
             Enum.join(
-              arms ++ ["OTHER -> Err(TTup(<<TAtom(\"badarity\"), f>>))"],
+              arms ++ ["OTHER -> Err(TTup(<<TAtom(\"badarity\"), TTup(<<f, TList(args)>>)>>))"],
               "\n         [] "
             )
 

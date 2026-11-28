@@ -112,19 +112,52 @@ ExceptionOf(mod, arg) ==
 Exc(mod, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
                         IF k = TAtom("__struct__") THEN TAtom(mod)
                         ELSE IF k = TAtom("__exception__") THEN True ELSE TBin(msg)])
-(* Exception.normalize/3 for the reasons the model raises itself. *)
+(* Exception.normalize/3: the struct that `rescue` sees for an error that   *)
+(* is not an exception yet (ErlangError.normalize/2 of Elixir). Fields     *)
+(* that the BEAM fills from the stack trace (the module, function and      *)
+(* arity of a FunctionClauseError or an UndefinedFunctionError) are nil:   *)
+(* the model has no stack traces.                                          *)
+ExcS(mod, names, vals) ==
+  TMap([k \in {TAtom("__struct__"), TAtom("__exception__")} \cup {TAtom(names[i]) : i \in 1..Len(names)} |->
+          IF k = TAtom("__struct__") THEN TAtom(mod)
+          ELSE IF k = TAtom("__exception__") THEN True
+          ELSE vals[CHOOSE i \in 1..Len(names) : TAtom(names[i]) = k]])
+ExcTagged(x, tag, n) == Is(x, "t") /\ Len(x.t) = n /\ x.t[1] = TAtom(tag)
 ExcNormalize(kind, x) ==
   IF kind # TAtom("error") THEN Ok(x)
   ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m THEN Ok(x)
-  ELSE IF x = TAtom("badarg") THEN Ok(Exc("Elixir.ArgumentError", <<97, 114, 103, 117, 109, 101, 110, 116, 32, 101, 114, 114, 111, 114>>))   \* "argument error"
+  ELSE IF x = TAtom("badarg") \/ ExcTagged(x, "badarg", 2)
+  THEN Ok(Exc("Elixir.ArgumentError", <<97, 114, 103, 117, 109, 101, 110, 116, 32, 101, 114, 114, 111, 114>>))   \* "argument error"
   ELSE IF x = TAtom("badarith")
   THEN Ok(Exc("Elixir.ArithmeticError",   \* "bad argument in arithmetic expression"
               <<98, 97, 100, 32, 97, 114, 103, 117, 109, 101, 110, 116, 32, 105, 110, 32, 97, 114, 105, 116, 104, 109, 101, 116, 105, 99, 32, 101, 120, 112, 114, 101, 115, 115, 105, 111, 110>>))
-  ELSE Ok(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("original"),
-                       TAtom("reason")} |->
-                  IF k = TAtom("__struct__") THEN TAtom("Elixir.ErlangError")
-                  ELSE IF k = TAtom("__exception__") THEN True
-                  ELSE IF k = TAtom("original") THEN x ELSE TAtom("nil")]))
+  ELSE IF x = TAtom("system_limit")
+  THEN Ok(Exc("Elixir.SystemLimitError", <<97, 32, 115, 121, 115, 116, 101, 109, 32, 108, 105, 109, 105, 116, 32, 104, 97, 115, 32, 98, 101, 101, 110, 32, 114, 101, 97, 99, 104, 101, 100>>))
+  ELSE IF x = TAtom("cond_clause")
+  THEN Ok(Exc("Elixir.CondClauseError", <<110, 111, 32, 99, 111, 110, 100, 32, 99, 108, 97, 117, 115, 101, 32, 101, 118, 97, 108, 117, 97, 116, 101, 100, 32, 116, 111, 32, 97, 32, 116, 114, 117, 116, 104, 121, 32, 118, 97, 108, 117, 101>>))
+  ELSE IF x = TAtom("function_clause")
+  THEN Ok(ExcS("Elixir.FunctionClauseError",
+               <<"module", "function", "arity", "kind", "args", "clauses">>,
+               <<TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil")>>))
+  ELSE IF x = TAtom("undef")
+  THEN Ok(ExcS("Elixir.UndefinedFunctionError",
+               <<"module", "function", "arity", "reason", "message">>,
+               <<TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil")>>))
+  ELSE IF ExcTagged(x, "badmatch", 2) THEN Ok(ExcS("Elixir.MatchError", <<"term">>, <<x.t[2]>>))
+  ELSE IF ExcTagged(x, "case_clause", 2) THEN Ok(ExcS("Elixir.CaseClauseError", <<"term">>, <<x.t[2]>>))
+  ELSE IF ExcTagged(x, "else_clause", 2) THEN Ok(ExcS("Elixir.WithClauseError", <<"term">>, <<x.t[2]>>))
+  ELSE IF ExcTagged(x, "try_clause", 2) THEN Ok(ExcS("Elixir.TryClauseError", <<"term">>, <<x.t[2]>>))
+  ELSE IF ExcTagged(x, "badmap", 2) THEN Ok(ExcS("Elixir.BadMapError", <<"term">>, <<x.t[2]>>))
+  ELSE IF ExcTagged(x, "badfun", 2) THEN Ok(ExcS("Elixir.BadFunctionError", <<"term">>, <<x.t[2]>>))
+  ELSE IF ExcTagged(x, "badkey", 2)
+  THEN Ok(ExcS("Elixir.KeyError", <<"key", "term", "message">>, <<x.t[2], TAtom("nil"), TAtom("nil")>>))
+  ELSE IF ExcTagged(x, "badkey", 3)
+  THEN Ok(ExcS("Elixir.KeyError", <<"key", "term", "message">>, <<x.t[2], x.t[3], TAtom("nil")>>))
+  ELSE IF ExcTagged(x, "badbool", 3)
+  THEN Ok(ExcS("Elixir.BadBooleanError", <<"operator", "term">>, <<x.t[2], x.t[3]>>))
+  ELSE IF ExcTagged(x, "badarity", 2) /\ Is(x.t[2], "t") /\ Len(x.t[2].t) = 2
+  THEN Ok(ExcS("Elixir.BadArityError", <<"function", "args">>, <<x.t[2].t[1], x.t[2].t[2]>>))
+  ELSE Ok(ExcS("Elixir.ErlangError", <<"original", "reason">>, <<x, TAtom("nil")>>))
 (* Binaries: sequences of bytes. *)
 RECURSIVE CatSeq(_)
 CatSeq(s) == IF s = <<>> THEN <<>> ELSE Head(s).b \o CatSeq(Tail(s))
@@ -140,6 +173,8 @@ IoText(x) == IF Is(x, "b") THEN x.b
              ELSE IF x.l = <<>> THEN <<>>
              ELSE IoText(x.l[1]) \o IoText(TList(Tail(x.l)))
 IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x))) ELSE Err(TAtom("badarg"))
+\* list_to_binary/1 takes a list only (iolist_to_binary/1 a binary too)
+ListToBin(x) == IF Is(x, "l") THEN IoToBin(x) ELSE Err(TAtom("badarg"))
 \* Bytes of a binary, for patterns: `off` bytes have been taken already.
 IsBin(x) == Is(x, "b")
 RECURSIVE Pow2(_)
@@ -487,6 +522,18 @@ BifDeleteElement(i, x) ==
   IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
   THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o SubSeq(x.t, i.i + 1, Len(x.t))))
   ELSE Err(TAtom("badarg"))
+BifInsertElement(i, x, v) ==
+  IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t) + 1
+  THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o <<v>> \o SubSeq(x.t, i.i, Len(x.t))))
+  ELSE Err(TAtom("badarg"))
+BifMakeTuple(n, v) == IF IsInt(n) /\ n.i >= 0 THEN Ok(TTup([j \in 1..n.i |-> v]))
+                      ELSE Err(TAtom("badarg"))
+BifXor(a, b) == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a # b)) ELSE Err(TAtom("badarg"))
+\* binary:copy/2
+RECURSIVE RepSeq(_, _)
+RepSeq(q, n) == IF n = 0 THEN <<>> ELSE q \o RepSeq(q, n - 1)
+BinCopyN(x, n) == IF Is(x, "b") /\ IsInt(n) /\ n.i >= 0 THEN Ok(TBin(RepSeq(x.b, n.i)))
+                  ELSE Err(TAtom("badarg"))
 \* integer_to_binary/2 and integer_to_list/2: digits in a base from 2 to 36
 RECURSIVE BaseDigits(_, _), BitOp(_, _, _)
 BaseDigit(d) == IF d < 10 THEN 48 + d ELSE 55 + d

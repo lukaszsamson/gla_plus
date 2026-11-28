@@ -78,6 +78,9 @@ defmodule GlaPlus.Compiler do
     {:abs, 1} => "BifAbs",
     {:list_to_tuple, 1} => "BifListToTuple",
     {:delete_element, 2} => "BifDeleteElement",
+    {:insert_element, 3} => "BifInsertElement",
+    {:make_tuple, 2} => "BifMakeTuple",
+    {:xor, 2} => "BifXor",
     {:integer_to_binary, 2} => "IntToBinBase",
     {:integer_to_list, 2} => "IntToListBase",
     {:band, 2} => "BifBand",
@@ -90,7 +93,7 @@ defmodule GlaPlus.Compiler do
     {:orelse, 2} => "BifOrElse",
     {:andalso, 2} => "BifAndAlso",
     {:iolist_to_binary, 1} => "IoToBin",
-    {:list_to_binary, 1} => "IoToBin",
+    {:list_to_binary, 1} => "ListToBin",
     {:list_to_bitstring, 1} => "IoToBin",
     {:iolist_size, 1} => "IoSize",
     {:byte_size, 1} => "BifByteSize",
@@ -248,6 +251,9 @@ defmodule GlaPlus.Compiler do
     Kernel,
     Node,
     Base,
+    Integer,
+    Atom,
+    :sets,
     :proplists,
     # (what is not a BIF or an intrinsic: update_with/3,4 and the like)
     :maps,
@@ -3800,6 +3806,9 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:binary, :copy, 1} ->
         bif("BinIdentity", vs, ctx, k)
 
+      {mod, fun, arity} == {:binary, :copy, 2} ->
+        bif("BinCopyN", vs, ctx, k)
+
       {mod, fun, arity} == {:binary, :part, 3} ->
         bif("BifBinaryPart", vs, ctx, k)
 
@@ -4823,8 +4832,17 @@ defmodule GlaPlus.Compiler do
     with :match_fail <- name,
          [arg] <- :cerl.primop_args(node),
          {:ok, reason} <- fail_reason(arg) do
-      _ = env
-      on_err(ctx, {str_atom(reason), no_fv()})
+      # The reason as the BEAM has it: {badmatch, Value}, {case_clause,
+      # Value}, ... with the value (a `rescue MatchError` and a
+      # `catch :error, {:badmatch, _}` look at it). A function that has no
+      # clause for its arguments fails with the atom function_clause; the
+      # arguments are in the stack trace, which the model does not have.
+      if reason == :function_clause or ctx.mode == :guard or
+           :cerl.type(arg) not in [:tuple, :literal] do
+        on_err(ctx, {str_atom(reason), no_fv()})
+      else
+        comp(arg, env, ctx, big(fn value -> on_err(ctx, value) end))
+      end
     else
       _ -> unsup("primop #{name}", ctx)
     end

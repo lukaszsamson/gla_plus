@@ -99,6 +99,10 @@ module does not grow per call).
   through the protocol), and to `:maps.map/2` and `:maps.filter/2`
   (which now go over the list of the map's pairs, like `fold`).
 
+The fallback is there only in a scenario whose code mentions `Stream`.
+As first written it sat at every call of `Enum`, and a tracker scenario
+without any stream went from 45 s to 214 s; the slow suite showed it.
+
 Not: a stream whose function has an effect (the function is kept inside
 the stream), so not `Task.async_stream`.
 `test/step52_streams_test.exs`.

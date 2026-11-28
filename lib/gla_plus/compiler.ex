@@ -572,6 +572,12 @@ defmodule GlaPlus.Compiler do
     # hands to :supervisor)
     Process.put(:gla_user_mods, MapSet.new(modules))
     Process.put(:gla_lib_mods, MapSet.new(otp_callbacks(modules, beam_dirs)))
+
+    Process.put(
+      :gla_lazy_enum,
+      Enum.any?(modules, &(Stream in module_atoms(&1, beam_dirs)))
+    )
+
     Process.put(:gla_loc, "")
     Process.put(:gla_cores, %{})
     Process.put(:gla_entries, %{})
@@ -609,6 +615,7 @@ defmodule GlaPlus.Compiler do
             :gla_callees,
             :gla_recursive,
             :gla_lib_mods,
+            :gla_lazy_enum,
             :gla_heap,
             :gla_stubs,
             :gla_pattern_fv
@@ -3629,8 +3636,11 @@ defmodule GlaPlus.Compiler do
         # A function or a stream as the enumerable: the operators above
         # know lists, maps, MapSets and ranges. For those two the function
         # of Enum runs from its own source (written once), which goes
-        # through the Enumerable protocol.
-        if mod == Enum and arity >= 1 and ctx.mode != :guard and
+        # through the Enumerable protocol. Only in a scenario whose code
+        # mentions Stream: the test at every call of Enum made TLC several
+        # times slower on scenarios that have no stream at all.
+        if Process.get(:gla_lazy_enum) == true and mod == Enum and arity >= 1 and
+             ctx.mode != :guard and
              {Enum, fun, arity} not in ctx.stack and
              match?({:ok, _}, fun_def(Enum, fun, arity)) do
           with_names(vs, [], fn vs ->

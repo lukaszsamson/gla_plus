@@ -1331,13 +1331,13 @@ Order of the open work (replaces section 17's)
   2. The owner's decisions: the licence, the repository's address, the
      Elixir / OTP / JDK versions to promise. Then mix hex.build and a
      check from a clean consumer project.
-  3. Differential tests at the model's boundaries, in bulk: Registry
-     ownership and duplicates, alias lifetime, ETS ownership on death,
-     timer cancellation, exception paths (GPT, GEMINI). Three review
-     rounds in a row found their bugs there.
-  4. One protocol that did not drive the implementation (a Finch pool):
-     through its public API, with a property about ownership or
-     cancellation, and a mutant that the property catches (GPT).
+  3. DONE (test/step55_primitives_test.exs, docs/STEP34.md): 48 small
+     programs at the model's boundaries against the BEAM. They found
+     the delivery of a message through an alias and the exit reason of
+     an error.
+  4. DONE (test/step56_finch_pool_test.exs): Finch's HTTP/1 pool,
+     unmodified; a client killed with the connection; a mutant of the
+     pool's count is caught.
   5. The older db_connection scenarios on the real tree instead of the
      supervisor stub.
   6. Measure the suite (translation, each run of TLC, the BEAM side),

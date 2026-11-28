@@ -82,6 +82,41 @@ name of a definition in a property file, and that scenario stopped
 parsing. Property modules extend the kernel, so its names are theirs
 too; the operator is `AliasSeen` now, and the guide says so.
 
+## A protocol that did not drive the implementation
+
+Finch's HTTP/1 pool (finch 0.21.0, `Finch.HTTP1.Pool` over NimblePool),
+unmodified, chosen because nothing in the model was built for it
+(`test/step56_finch_pool_test.exs`). It keeps itself in a `Registry`,
+its metrics in `atomics` behind a `persistent_term`, starts its
+connections lazily, and its tests here ask the pool for its state with
+`sys:get_state/1`. Replaced: the connection (Mint underneath),
+telemetry, the clock.
+
+It ran on the second attempt; the first lacked one module in the
+scenario's list. What it needed that earlier steps had built for other
+reasons: the Registry model, atomics, persistent_term, improper lists
+(for `sys:get_state`), `put_in`/`update_in`.
+
+| Scenario | BEAM | Model |
+|---|---|---|
+| one request | `{:ok, [{:status, 200}, :get]}` | the same; 182 states |
+| a request, then the pool's metrics | 0 in use, 1 available | the same |
+| two clients, one connection | both served | the same; 2,752 states |
+| a client is killed while it has the connection, the next asks | served; 0 in use, 1 available | the same and nothing else; 748 states |
+
+The last is the property: a death must not cost the pool its connection
+or leave its count wrong. A mutant of the pool without the line that
+corrects the count in `handle_cancelled/2` is caught: the request is
+still served, and one connection counts as in use for ever.
+
+Without `clock: :quiet` the first result was a counterexample, and a
+true one for a model without time: the checkout's 5 s timeout fires and
+Finch raises "unable to provide a connection".
+
+The tests take finch and nimble_pool from a local build
+(`GLA_FINCH_EBIN`, `GLA_NIMBLE_POOL_EBIN`); they are not fetched, and
+the cases do nothing where there is none.
+
 ## Towards publishing
 
 - `mix gla.check` takes `--replay` (writes `replay.exs` next to a

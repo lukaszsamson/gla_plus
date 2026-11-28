@@ -82,6 +82,7 @@ have actually been checked, each unmodified:
 | db_connection | `Ownership.Proxy`, `Holder`, `ConnectionPool`, `Connection`, and the tree: `Watcher`, `DynamicSupervisor`, the pool's supervisor | no grant after the deadline (#357), late deadline timeout (#355); a connection killed while held is replaced; the pool's death cleans up | telemetry, the clock, the database callback module |
 | NimblePool 1.1.0 | the pool | a client killed at any moment never costs the others the worker; a mutant deadlocks, replayed on the BEAM | nothing |
 | cowboy 2.14.0 | `cowboy_loop` with OTP's `sys` | suspend, resume, get_state, terminate | the transport |
+| Finch 0.21.0 | `HTTP1.Pool` over NimblePool, with its metrics | a client killed with the connection: the next is served and the count of connections in use is right; a mutant is caught | the connection (Mint), telemetry, the clock |
 | Phoenix.PubSub (8ebb24e) | `Supervisor`, `PG2`, `PG2Worker` on one node | subscribe, broadcast, broadcast_from; a broadcast racing a subscription | `Module.concat/2`, `phash2/2` (one broadcast group) |
 
 One node means the PG2 adapter has nothing to forward: that path is not

@@ -190,8 +190,17 @@ defmodule GlaPlus.TLC do
     meta = Path.join(dir, "states_" <> Path.rootname(config))
     File.rm_rf!(meta)
 
+    # TLC 1.7 unpacks its standard modules into the JVM's temporary
+    # directory and removes them when it ends: two runs at the same time
+    # (two test VMs, two shells) took each other's files away ("Cannot
+    # find source file for module Naturals"). Every run gets its own.
+    tmp = Path.expand(meta <> "_tmp")
+    File.rm_rf!(tmp)
+    File.mkdir_p!(tmp)
+
     java_args =
       [
+        "-Djava.io.tmpdir=#{tmp}",
         "-XX:+UseParallelGC",
         # a long stretch of pure code is one deeply nested expression
         "-Xss1g",
@@ -225,6 +234,7 @@ defmodule GlaPlus.TLC do
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     deadline = System.monotonic_time(:millisecond) + timeout * 1000
     {out, code} = collect(port, os_pid, deadline, [])
+    File.rm_rf!(tmp)
 
     File.rm_rf!(meta)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)

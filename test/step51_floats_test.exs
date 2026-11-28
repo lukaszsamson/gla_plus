@@ -31,6 +31,7 @@ defmodule GlaPlus.Step51FloatsTest do
         clients: [c1: {D, fun, []}],
         keep_alive: [:c1],
         expect_exit: exits,
+        floats: :fractions,
         clock: :quiet,
         timer_budgets: %{idle: 0},
         bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
@@ -69,5 +70,27 @@ defmodule GlaPlus.Step51FloatsTest do
   test "a result with floats says what floats are here" do
     {r, _} = run(:interval, [])
     assert Enum.any?(r.assumptions, &(&1 =~ "floats are exact fractions"))
+  end
+
+  # (review round 7: 0.1 + 0.2 is 0.3 in fractions and is not in doubles;
+  # a program that tells the two apart must not get a pass by default)
+  test "without the option a float stops the check" do
+    Loader.compile_file("test/fixtures/review7.ex")
+
+    scenario = %{
+      name: "floats_default",
+      files: ["test/fixtures/review7.ex"],
+      clients: [c1: {Fix.R7, :float_exit, []}],
+      bounds: %{max_mailbox: 4, min_int: 0, max_int: 50}
+    }
+
+    r = Check.run(scenario)
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "floats: :fractions"
+
+    # asked for: a pass, for the other arithmetic, and it says so
+    r = Check.run(Map.put(scenario, :floats, :fractions))
+    assert r.kind == :pass
+    assert Check.format(r) =~ "with floats as exact fractions"
   end
 end

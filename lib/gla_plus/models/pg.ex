@@ -22,9 +22,18 @@ defmodule GlaPlus.Models.Pg do
     case Process.whereis(scope) do
       nil ->
         pid = spawn_link(fn -> K.idle() end)
-        Process.register(pid, scope)
-        K.pg_new(scope, pid)
-        {:ok, pid}
+
+        try do
+          Process.register(pid, scope)
+        rescue
+          ArgumentError ->
+            send(pid, :gla_idle_not_needed)
+            {:error, {:already_started, Process.whereis(scope)}}
+        else
+          true ->
+            K.pg_new(scope, pid)
+            {:ok, pid}
+        end
 
       pid ->
         {:error, {:already_started, pid}}

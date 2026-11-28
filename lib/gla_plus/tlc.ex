@@ -16,23 +16,57 @@ defmodule GlaPlus.TLC do
   def jar_url, do: @jar_url
   def pinned_sha256, do: @jar_sha256
 
-  @doc "Path of the TLC jar, downloading it on first use."
+  # What is found once per VM: looking for Java starts a JVM, and the jar
+  # is 4 MB to hash.
+  defp once(key, fun) do
+    case :persistent_term.get({__MODULE__, key}, nil) do
+      nil ->
+        value = fun.()
+        :persistent_term.put({__MODULE__, key}, value)
+        value
+
+      value ->
+        value
+    end
+  end
+
+  defp sha256(path), do: :crypto.hash(:sha256, File.read!(path)) |> Base.encode16(case: :lower)
+
+  @doc """
+  Path of the TLC jar. On first use it is downloaded: to a temporary
+  file, which becomes the jar only when its SHA-256 is the pinned one
+  (a download that was cut short, or a page of a captive portal, is never
+  run). `GLA_TLA2TOOLS` names a jar of your own, which is not checked.
+  """
   def jar! do
     path = System.get_env("GLA_TLA2TOOLS") || Path.join([work_dir(), "tools", "tla2tools.jar"])
 
     unless File.exists?(path) do
       File.mkdir_p!(Path.dirname(path))
-      {out, code} = System.cmd("curl", ["-sSL", "-o", path, @jar_url], stderr_to_stdout: true)
+      tmp = path <> ".download"
+      {out, code} = System.cmd("curl", ["-sSL", "-o", tmp, @jar_url], stderr_to_stdout: true)
       if code != 0, do: raise("could not download #{@jar_url}: #{out}")
+
+      case sha256(tmp) do
+        @jar_sha256 ->
+          File.rename!(tmp, path)
+
+        other ->
+          File.rm(tmp)
+
+          raise "the download of #{@jar_url} has SHA-256 #{other}, not the pinned #{@jar_sha256}; nothing was installed"
+      end
     end
 
     path
   end
 
-  def jar_sha256, do: :crypto.hash(:sha256, File.read!(jar!())) |> Base.encode16(case: :lower)
+  def jar_sha256, do: once({:jar_sha256, jar!()}, fn -> sha256(jar!()) end)
 
   @doc "A `java` executable of version 11 or newer. Set GLA_JAVA to override."
-  def java! do
+  def java!, do: once(:java, &find_java/0)
+
+  defp find_java do
     candidates =
       [System.get_env("GLA_JAVA")] ++
         @java_candidates ++
@@ -46,7 +80,9 @@ defmodule GlaPlus.TLC do
     end) || raise "no Java 11+ found; set GLA_JAVA to a java executable"
   end
 
-  def java_version(path) do
+  def java_version(path), do: once({:java_version, path}, fn -> read_java_version(path) end)
+
+  defp read_java_version(path) do
     {out, _} = System.cmd(path, ["-version"], stderr_to_stdout: true)
 
     case Regex.run(~r/version "([^"]+)"/, out) do

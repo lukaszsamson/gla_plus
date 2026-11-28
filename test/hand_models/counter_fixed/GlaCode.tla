@@ -14,6 +14,7 @@ StaticName(q) == Nil
 \* (what the kernel takes from the generated library for registries and
 \* pg, which a hand-written model has no use for)
 ViaReg(t) == FALSE
+ViaBad(t, rgk, alive) == FALSE
 ViaIn(t, rg, alive) == "noproc"
 PidRank(p) == 0
 SortTermSet(S) == <<>>

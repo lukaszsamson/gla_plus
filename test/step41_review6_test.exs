@@ -135,20 +135,30 @@ defmodule GlaPlus.Step41Review6Test do
       path =
         Path.join(System.tmp_dir!(), "gla_r6_replay_#{System.unique_integer([:positive])}.exs")
 
-      File.write!(path, Replay.script(r, scenario, c1: {:exit, :normal}))
+      File.write!(path, Replay.script(r, scenario))
       {out, code} = System.cmd("elixir", [path], stderr_to_stdout: true)
       File.rm(path)
       assert out =~ "c1: {:exit, :normal}"
-      assert out =~ "REPRODUCED" and not (out =~ "NOT REPRODUCED")
-      assert code == 0
+      assert out =~ "NO VERDICT"
+      assert code == 2
+    end
+
+    # (review round 7: a pass has no schedule to reproduce)
+    test "a verdict needs a counterexample", %{r: r, scenario: scenario} do
+      assert r.kind != :counterexample
+
+      assert_raise ArgumentError, ~r/counterexample/, fn ->
+        Replay.script(r, scenario, c1: {:exit, :normal})
+      end
     end
 
     test "an expectation for something that is not a client is refused", %{
       r: r,
       scenario: scenario
     } do
-      assert_raise ArgumentError, fn -> Replay.script(r, scenario, nobody: :waiting) end
-      assert_raise ArgumentError, fn -> Replay.script(r, scenario, c1: :finished) end
+      cx = %{r | kind: :counterexample}
+      assert_raise ArgumentError, fn -> Replay.script(cx, scenario, nobody: :waiting) end
+      assert_raise ArgumentError, fn -> Replay.script(cx, scenario, c1: :finished) end
     end
   end
 end

@@ -68,6 +68,10 @@ defmodule GlaPlus.Scenario do
             clock: false,
             # ETS tables are used by processes other than their owner
             shared_ets: false,
+            # nil: a float stops the check as unsupported. :fractions: floats
+            # are exact fractions, which is not what a double is (0.1 + 0.2
+            # == 0.3 holds); a result then holds for that arithmetic only
+            floats: nil,
             registered: [],
             bounds: %{},
             props: nil,

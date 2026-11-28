@@ -34,13 +34,28 @@ defmodule GlaPlus.Models.Registry do
     name = Keyword.fetch!(opts, :name)
     keys = Keyword.fetch!(opts, :keys)
 
+    # (listeners, compressed: they change what a registry does)
+    if Keyword.keys(opts) -- [:keys, :name, :meta, :partitions] != [],
+      do: K.unsupported(:registry_options)
+
     case Process.whereis(name) do
       nil ->
         pid = spawn_link(fn -> K.idle() end)
-        Process.register(pid, name)
-        K.rg_new(name, keys, pid)
-        for {key, value} <- Keyword.get(opts, :meta, []), do: K.rg_put_meta(name, key, value)
-        {:ok, pid}
+
+        # two processes can start the same registry at once: the name
+        # goes to one of them
+        try do
+          Process.register(pid, name)
+        rescue
+          ArgumentError ->
+            send(pid, :gla_idle_not_needed)
+            {:error, {:already_started, Process.whereis(name)}}
+        else
+          true ->
+            K.rg_new(name, keys, pid)
+            for {key, value} <- Keyword.get(opts, :meta, []), do: K.rg_put_meta(name, key, value)
+            {:ok, pid}
+        end
 
       pid ->
         {:error, {:already_started, pid}}
@@ -68,7 +83,10 @@ defmodule GlaPlus.Models.Registry do
   def meta(registry, key), do: K.rg_meta(registry, key)
   def put_meta(registry, key, value), do: K.rg_put_meta(registry, key, value)
 
-  def dispatch(registry, key, mfa_or_fun, _opts \\ []) do
+  def dispatch(registry, key, mfa_or_fun, opts \\ []) do
+    # (with parallel: true the callbacks run in other processes)
+    if Keyword.get(opts, :parallel, false), do: K.unsupported(:registry_parallel)
+
     case K.rg_lookup(registry, key) do
       [] ->
         :ok

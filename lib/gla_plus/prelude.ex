@@ -104,9 +104,21 @@ defmodule GlaPlus.Prelude do
   """
   def idle do
     receive do
-      :gla_never_sent_to_an_idle_process -> :ok
+      # stopped as the gen_server it stands for would be (GenServer.stop,
+      # sys:terminate): it answers and ends with the reason
+      {:system, {from, tag}, {:terminate, reason}} ->
+        send(from, {tag, :ok})
+        exit(reason)
+
+      # (started by the loser of a race for the name: not needed)
+      :gla_idle_not_needed ->
+        :ok
     end
   end
+
+  @doc false
+  # (a library feature the model does not have: stops the check)
+  def unsupported(_what), do: :erlang.nif_error(:model_only)
 
   @doc false
   # (kernel operations of GlaPlus.Models: the compiler answers them)

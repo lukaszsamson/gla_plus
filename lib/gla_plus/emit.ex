@@ -62,6 +62,7 @@ defmodule GlaPlus.Emit do
         scenario.ebin,
         scenario.stubs,
         shared_ets: scenario.shared_ets,
+        floats: scenario.floats,
         clock: scenario.clock,
         hof_dynamic: hof_dynamic,
         # (atoms in the arguments the scenario gives its processes can be

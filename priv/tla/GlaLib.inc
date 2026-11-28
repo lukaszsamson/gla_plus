@@ -226,12 +226,19 @@ ViaIn(t, rg, alive) ==
   LET hit == {e \in rg : e.reg = Elem(Elem(t, 3), 1) /\ e.key = Elem(Elem(t, 3), 2)
                          /\ e.pid \in alive}
   IN  IF hit = {} THEN "noproc" ELSE (CHOOSE e \in hit : TRUE).pid
+\* Such a name is for a registry that is started and has unique keys: of
+\* any other, Registry.whereis_name/1 raises ArgumentError (rgk: the
+\* registries, [name, kind, owner]).
+ViaBad(t, rgk, alive) ==
+  ViaReg(t) /\ ~\E e \in rgk : e.name = Elem(Elem(t, 3), 1) /\ e.kind = TAtom("unique")
+                                 /\ e.owner \in alive
 NameOf(x, h) == LET live == {e \in h.reg : e[1] = x /\ e[2] \in h.alive}
                 IN  IF ViaReg(x) THEN ViaIn(x, h.rg, h.alive)
                     ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(x)
 Registered(x, h) == NameOf(x, h) # "noproc" /\ NameOf(x, h) \in h.alive
 \* GenServer.whereis/1: a pid as it is, the pid behind a name, or nil
 WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
+                  ELSE IF ViaBad(x, h.rgk, h.alive) THEN BadArg
                   ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(TAtom("nil"))
 \* Process.whereis/1 (none = nil) and erlang:whereis/1 (undefined): atoms only
 WhereisA(x, none, h) == IF ~IsAtom(x) THEN BadArg

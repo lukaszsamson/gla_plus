@@ -326,6 +326,10 @@ defmodule GlaPlus.Survey do
 
   defp call(mod, fun, arity, {scope, app}) do
     cond do
+      # (float arithmetic is an option of the scenario, not a translation)
+      mod == :erlang and {fun, arity} in [{:/, 2}, {:float, 1}] ->
+        {:issue, {:language, "floats"}}
+
       Compiler.supported_call?(mod, fun, arity) ->
         :ok
 
@@ -499,13 +503,9 @@ defmodule GlaPlus.Survey do
       else: {:stub, "other libraries"}
   end
 
-  # (floats are exact fractions in the model; one that is no fraction with
-  # a small denominator is not translated)
-  defp literal(f) when is_float(f) do
-    if Enum.any?(1..10_000, fn d -> round(f * d) / d == f end),
-      do: :ok,
-      else: {:issue, {:language, "floats"}}
-  end
+  # (floats are an option of the scenario, floats: :fractions, with another
+  # arithmetic than a double's: not counted as translated)
+  defp literal(f) when is_float(f), do: {:issue, {:language, "floats"}}
 
   # &Mod.fun/arity is a closure that makes the call; any other function
   # in a literal has no source to translate

@@ -516,6 +516,8 @@ SysCall(p, op, g2, mb, loc) ==
                               [sys EXCEPT !.rgm = {e \in @ : e.reg # g2[1] \/ e.key # g2[2]} \cup
                                                    {[reg |-> g2[1], key |-> g2[2], val |-> g2[3],
                                                      owner |-> k.owner]}], mb)
+                   \* (update_value/3 is for unique registries: ArgumentError)
+                   [] op \in {"rg_own", "rg_set"} /\ k.kind # TAtom("unique") -> SysBad
                    [] op = "rg_own" ->
                         SysOk(TList(IF mine = {} THEN <<>> ELSE <<(CHOOSE e \in mine : TRUE).val>>), sys, mb)
                    [] OTHER ->          \* rg_set(registry, key, value)
@@ -1016,7 +1018,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          LET q   == Res(o.to)
              ref == <<p, refc[p]>>
              why(r) == TTup(<<r, o.mfa>>)     \* the exit reason of a failed call
-         IN  IF q = NoProc THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
+         IN  \* (a via name of a registry that is not there: ArgumentError)
+             IF ViaBad(o.to, sys.rgk, {x \in Procs : Alive(x)})
+             THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
+             ELSE IF q = NoProc THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
              ELSE IF q = p THEN Raise(p, o, TAtom("exit"), why(TAtom("calling_self")), mb, ctx, lst)
              ELSE IF ~Alive(q) THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
              ELSE IF Len(mb[q]) >= MaxMailbox
@@ -1034,8 +1039,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
     [] o.tag = "cast" ->
-         SendOrDrop(p, Res(o.to), [k |-> "cast", req |-> o.req],
-                    mb, Continue(o, ctx), lst)
+         IF ViaBad(o.to, sys.rgk, {x \in Procs : Alive(x)})
+         THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
+         ELSE SendOrDrop(p, Res(o.to), [k |-> "cast", req |-> o.req],
+                         mb, Continue(o, ctx), lst)
     [] o.tag = "send" ->
          \* send/2 raises badarg for a name that is not registered (a dead
          \* process's name is gone too) and for anything that is not a pid
@@ -1071,6 +1078,7 @@ HeapOf(p) ==
    mod  |-> DynMod(p),            \* of a GenServer started during the run
    reg  |-> sys.reg,              \* names registered during the run
    rg   |-> sys.rg,               \* entries of registries
+   rgk  |-> sys.rgk,              \* the registries
    links |-> {q \in Procs : {p, q} \in sys.links},   \* what process_info(self(), links) reads
    tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
    out |-> <<>>,
@@ -1158,6 +1166,7 @@ Apply(p, o0, mb, ctx0, lst0) ==
 
 Init ==
   /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE) /\ TLCSet(3, FALSE)   \* "said already", per probe
+  /\ TLCSet(4, FALSE)
   /\ status = [p \in Procs |-> IF p \in SpareSet
                                  THEN [alive |-> FALSE, reason |-> TAtom("$unborn")]
                                  ELSE [alive |-> TRUE]]
@@ -1527,18 +1536,22 @@ TimerAck(mb, t, res) ==     \* the answer to cancel_timer(Ref, async: true)
                                                    TRef(t.ref[1], t.ref[2]), res>>)))]
   ELSE mb
 AckFull(t) == t.ack # NoProc /\ Alive(t.ack) /\ Len(mbox[t.ack]) >= MaxMailbox
+\* A timer for a name that nobody has now: with the clock it waits for
+\* its time, at which the name may have a process.
+NamedWait(t) == GlaClock /\ IsAtom(t.to) /\ ~t.gone /\ t.at > sys.now
 Fire(t) ==
   /\ halt = <<>> /\ Settled /\ ~t.done
   /\ LET q == Res(t.to)
      IN  IF q = NoProc \/ ~Alive(q)
-         THEN LET lst == [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
-                          out |-> <<"timer_dropped", t.msg>>, loc |-> ""]
-              IN  IF AckFull(t) THEN Halt(<<"overflow", "mailbox", t.ack>>, lst)
-                                     /\ UNCHANGED <<heap, sys>>
-                  ELSE /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
-                       /\ last' = lst
-                       /\ mbox' = TimerAck(mbox, t, TimeLeft(t))
-                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+         THEN /\ ~NamedWait(t)
+              /\ LET lst == [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
+                             out |-> <<"timer_dropped", t.msg>>, loc |-> ""]
+                 IN  IF AckFull(t) THEN Halt(<<"overflow", "mailbox", t.ack>>, lst)
+                                        /\ UNCHANGED <<heap, sys>>
+                     ELSE /\ sys'  = [sys EXCEPT !.timers = @ \ {t}]
+                          /\ last' = lst
+                          /\ mbox' = TimerAck(mbox, t, TimeLeft(t))
+                          /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
          ELSE /\ ~Spent(t)
               \* an idle timeout: only while nothing has arrived
               /\ t.ref = IdleRef(q) => mbox[q] = <<>>
@@ -1591,7 +1604,7 @@ Forget(t) ==
 (* Time passes: the clock jumps to the next moment at which a timer is     *)
 (* due. Only timers that can still fire draw it on, so time stops when     *)
 (* the budgets are used up; other moments do not exist in a run.           *)
-Due == {t \in sys.timers : /\ LET q == Res(t.to) IN q # NoProc /\ Alive(q)
+Due == {t \in sys.timers : /\ ((LET q == Res(t.to) IN q # NoProc /\ Alive(q)) \/ NamedWait(t))
                             /\ ~t.gone /\ ~Spent(t) /\ t.at > sys.now}
 \* ... and the moments at which a receive's `after` or a call's timeout is due
 WaitDue ==
@@ -1651,7 +1664,7 @@ Tick ==
   \* the number of processes to evaluate it.)
   /\ (IF GlaClockQuiet
       THEN (\A p \in Procs : ~CanStep(p))
-           /\ (\A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))
+           /\ (\A t \in sys.timers : NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now)))
       ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
          who  == CHOOSE p \in Procs : TRUE
@@ -1665,7 +1678,7 @@ Tick ==
 Stuck ==
   /\ Settled
   /\ \A p \in Procs : ~CanStep(p)
-  /\ \A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ (t.ref[2] = -9 /\ mbox[t.ref[1]] # <<>>))
+  /\ \A t \in sys.timers : NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ (t.ref[2] = -9 /\ mbox[t.ref[1]] # <<>>)))
   /\ ~(GlaClock /\ Moments # {})
                            \* (a timer that is dead or cancelled can still be dropped)
 
@@ -1750,6 +1763,11 @@ SuccessTerminal ==
   /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p)
   /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p)
 GlaNotSuccess == ~SuccessTerminal
+(* The same in the run that checks the properties: the first successful    *)
+(* terminal state says so, and a pass needs no second run to know that     *)
+(* there is one.                                                           *)
+GlaSuccessProbe ==
+  SuccessTerminal => (TLCGet(4) \/ (PrintT("GLA_SUCCESS_REACHED") /\ TLCSet(4, TRUE)))
 
 -----------------------------------------------------------------------------
 (* Observations for user properties. Properties may use these and nothing  *)

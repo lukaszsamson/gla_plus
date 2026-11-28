@@ -22,6 +22,8 @@ defmodule GlaPlus.Compiler do
 
   alias GlaPlus.Loader
 
+  @no_floats "a float (floats are not modelled; with floats: :fractions in the scenario they are exact fractions, which is not what a double is)"
+
   @bifs %{
     {:+, 2} => "BifAdd",
     {:-, 2} => "BifSub",
@@ -527,6 +529,7 @@ defmodule GlaPlus.Compiler do
     # tables may be used by processes other than their owner: every use
     # of a table then ends the step
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
+    Process.put(:gla_floats, Keyword.get(opts, :floats))
     Process.put(:gla_clock, Keyword.get(opts, :clock, false) != false)
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
@@ -1099,6 +1102,7 @@ defmodule GlaPlus.Compiler do
           :error ->
             case unfold_literal(value) do
               {:ok, tree} -> comp(tree, env, ctx, k)
+              :error when is_float(value) -> unsup(@no_floats, ctx)
               :error -> unsup("literal #{inspect(value, limit: 5)}", ctx)
             end
         end
@@ -2287,6 +2291,10 @@ defmodule GlaPlus.Compiler do
     call = fn impl -> :cerl.c_call(:cerl.c_atom(impl), :cerl.c_atom(fun), [x | rest]) end
     test = fn guard -> :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(guard), [x]) end
 
+    stop = fn what ->
+      :cerl.c_call(:cerl.c_atom(GlaPlus.Prelude), :cerl.c_atom(:unsupported), [:cerl.c_atom(what)])
+    end
+
     struct = fn name ->
       :cerl.c_map_pattern([
         :cerl.c_map_pair_exact(:cerl.c_atom(:__struct__), :cerl.c_atom(name))
@@ -2298,15 +2306,20 @@ defmodule GlaPlus.Compiler do
         :cerl.c_clause([:cerl.c_alias(x, struct.(Stream))], call.(Enumerable.Stream)),
         :cerl.c_clause([:cerl.c_alias(x, struct.(Range))], call.(Enumerable.Range)),
         :cerl.c_clause([:cerl.c_alias(x, struct.(MapSet))], call.(Enumerable.MapSet)),
+        # (any other struct has an implementation of its own, or none:
+        # neither is looked up, and it is not a map to enumerate)
+        :cerl.c_clause(
+          [
+            :cerl.c_map_pattern([
+              :cerl.c_map_pair_exact(:cerl.c_atom(:__struct__), :cerl.c_var(:"gla$s"))
+            ])
+          ],
+          stop.(:enumerable_struct)
+        ),
         :cerl.c_clause([x], test.(:is_list), call.(Enumerable.List)),
         :cerl.c_clause([x], test.(:is_map), call.(Enumerable.Map)),
         :cerl.c_clause([x], test.(:is_function), call.(Enumerable.Function)),
-        :cerl.c_clause(
-          [x],
-          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [
-            :cerl.abstract({:gla_no_enumerable, fun})
-          ])
-        )
+        :cerl.c_clause([x], stop.(:enumerable_other))
       ]
 
     :cerl.c_case(value, clauses)
@@ -2362,6 +2375,28 @@ defmodule GlaPlus.Compiler do
       # of the VM): over the list of the map's pairs too
       mfa in [{:maps, :map, 2}, {:maps, :filter, 2}] and stub(:maps, elem(mfa, 1), 2) == nil ->
         comp(maps_over_list(mfa, args), env, ctx, k)
+
+      # GlaPlus.Prelude.unsupported(what): a library feature the model
+      # does not have, named by the model's own code
+      mfa == {GlaPlus.Prelude, :unsupported, 1} ->
+        what = if :cerl.is_literal(hd(args)), do: :cerl.concrete(hd(args))
+
+        unsup(
+          Map.get(
+            %{
+              registry_options:
+                "Registry.start_link with options other than keys, name, meta and partitions",
+              registry_parallel: "Registry.dispatch with parallel: true",
+              enumerable_struct:
+                "enumeration of a struct other than a Range, a MapSet or a Stream (its own Enumerable implementation is not looked up)",
+              enumerable_other:
+                "enumeration of a value that is not a list, a map, a MapSet, a range, a function or a stream"
+            },
+            what,
+            "a library feature the model does not have"
+          ),
+          ctx
+        )
 
       # The Enumerable protocol: the implementation for what the value is
       # (a list, a map, a range, a MapSet, a function, a stream), each from
@@ -3603,13 +3638,19 @@ defmodule GlaPlus.Compiler do
         bif("ConvertTime", vs, ctx, k)
 
       mod == :erlang and is_map_key(@bifs, {fun, arity}) ->
-        if fun in [:/, :float],
+        float? = fun in [:/, :float]
+
+        if float? and Process.get(:gla_floats) == :fractions,
           do:
             assume(
               "floats are exact fractions: arithmetic is exact (0.1 + 0.2 == 0.3), so a result that depends on how a double is rounded differs from the BEAM's"
             )
 
-        bif(@bifs[{fun, arity}], vs, ctx, k)
+        if float? and Process.get(:gla_floats) != :fractions do
+          unsup(@no_floats, ctx)
+        else
+          bif(@bifs[{fun, arity}], vs, ctx, k)
+        end
 
       mod == :maps and is_map_key(@maps_bifs, {fun, arity}) ->
         bif(@maps_bifs[{fun, arity}], vs, ctx, k)
@@ -4751,8 +4792,9 @@ defmodule GlaPlus.Compiler do
 
   # a float: the fraction with the smallest denominator that is this float
   defp lit(f) when is_float(f) do
-    case Enum.find(1..10_000, fn d -> round(f * d) / d == f end) do
-      nil ->
+    case Process.get(:gla_floats) == :fractions &&
+           Enum.find(1..10_000, fn d -> round(f * d) / d == f end) do
+      no when no in [nil, false] ->
         :error
 
       d ->

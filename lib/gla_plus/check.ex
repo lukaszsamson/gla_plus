@@ -29,7 +29,14 @@ defmodule GlaPlus.Check do
             assumptions: [],
             dir: nil
 
-  @generic ["GlaNoHalt", "NoCrash", "NoWaitCycle", "GlaTerminalProbe", "GlaTimerProbe"]
+  @generic [
+    "GlaNoHalt",
+    "NoCrash",
+    "NoWaitCycle",
+    "GlaTerminalProbe",
+    "GlaTimerProbe",
+    "GlaSuccessProbe"
+  ]
 
   defp generic(scenario) do
     @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
@@ -132,25 +139,28 @@ defmodule GlaPlus.Check do
       )
 
     result = %__MODULE__{dir: dir, assumptions: assumptions(scenario, compiled)}
-    t1 = System.monotonic_time(:millisecond)
+    Process.put(:gla_tlc_runs, [])
     result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
-
-    # where the time went: translating, or TLC (reading the module and
-    # exploring; TLC's own "states" line tells the two apart)
-    result = %{
-      result
-      | stats:
-          Map.merge(result.stats, %{
-            translate_ms: translate_ms,
-            tlc_ms: System.monotonic_time(:millisecond) - t1,
-            code_bytes: byte_size(code)
-          })
-    }
 
     result =
       if scenario.observe and result.kind == :counterexample,
         do: add_terminals(result, dir, scenario),
         else: result
+
+    # where the time went: translating, and every run of TLC (reading the
+    # module and exploring; TLC's own "states" line tells the two apart)
+    runs = Enum.reverse(Process.delete(:gla_tlc_runs))
+
+    result = %{
+      result
+      | stats:
+          Map.merge(result.stats, %{
+            translate_ms: translate_ms,
+            tlc_ms: runs |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
+            tlc_runs: runs,
+            code_bytes: byte_size(code)
+          })
+    }
 
     write_manifest(dir, scenario, compiled, result)
     result
@@ -164,10 +174,20 @@ defmodule GlaPlus.Check do
     do: Enum.uniq([props | Path.wildcard(Path.join(Path.dirname(props), "*.tla"))])
 
   defp tlc(dir, config, scenario) do
-    case TLC.run(dir, config: config, timeout: scenario.timeout, workers: scenario.workers) do
-      {:finished, raw} -> Output.parse(raw)
-      {:timeout, raw} -> %Output{outcome: :timeout, raw: raw}
-    end
+    t = System.monotonic_time(:millisecond)
+
+    out =
+      case TLC.run(dir, config: config, timeout: scenario.timeout, workers: scenario.workers) do
+        {:finished, raw} -> Output.parse(raw)
+        {:timeout, raw} -> %Output{outcome: :timeout, raw: raw}
+      end
+
+    Process.put(:gla_tlc_runs, [
+      {Path.rootname(config), System.monotonic_time(:millisecond) - t}
+      | Process.get(:gla_tlc_runs, [])
+    ])
+
+    out
   end
 
   defp classify(result, %Output{} = out, compiled, dir, scenario) do
@@ -301,8 +321,16 @@ defmodule GlaPlus.Check do
         %{result | kind: :inconclusive, reason: "TLC failed: " <> message}
 
       :no_error ->
-        # A pass only counts if a successful run exists at all.
-        probe = tlc(dir, "probe.cfg", scenario)
+        # A pass only counts if a successful run exists at all. The run
+        # that checked the properties says when it has seen one
+        # (GlaSuccessProbe); when it has not said so, a run of its own
+        # looks for one.
+        reached = String.contains?(out.raw, "GLA_SUCCESS_REACHED")
+
+        probe =
+          if reached,
+            do: %Output{outcome: {:invariant, "GlaNotSuccess"}},
+            else: tlc(dir, "probe.cfg", scenario)
 
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
           cut = String.contains?(out.raw, "GLA_TIMER_CUT")
@@ -541,6 +569,13 @@ defmodule GlaPlus.Check do
           "INCONCLUSIVE  #{r.reason}"
       end
 
+    head =
+      if Enum.any?(r.assumptions, &String.starts_with?(&1, "floats are exact fractions")),
+        do:
+          head <>
+            "\n  with floats as exact fractions (floats: :fractions): not what the BEAM computes where a double is rounded",
+        else: head
+
     width = r.trace |> Enum.map(&String.length(&1.proc)) |> Enum.max(fn -> 0 end)
 
     steps =
@@ -557,13 +592,27 @@ defmodule GlaPlus.Check do
           "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <>
             if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),
         r.stats[:tlc_ms] &&
-          "time: translation #{secs(r.stats[:translate_ms])}, TLC #{secs(r.stats[:tlc_ms])} (generated module #{div(r.stats[:code_bytes], 1024)} KB)",
+          "time: translation #{secs(r.stats[:translate_ms])}, TLC #{secs(r.stats[:tlc_ms])}#{runs_text(r.stats[:tlc_runs])} (generated module #{div(r.stats[:code_bytes], 1024)} KB)",
         r.dir && "model: #{Path.relative_to_cwd(r.dir)}"
       ]
       |> Enum.reject(&is_nil/1)
 
     Enum.join([head] ++ steps ++ tail, "\n")
   end
+
+  # more than one run of TLC: what each was for
+  defp runs_text(runs) when is_list(runs) and length(runs) > 1 do
+    names = %{
+      "MC" => "properties",
+      "probe" => "is there a successful run",
+      "outcomes" => "all outcomes"
+    }
+
+    " in #{length(runs)} runs (" <>
+      Enum.map_join(runs, ", ", fn {c, ms} -> "#{names[c] || c} #{secs(ms)}" end) <> ")"
+  end
+
+  defp runs_text(_), do: ""
 
   defp secs(ms), do: "#{:erlang.float_to_binary(ms / 1000, decimals: 1)} s"
 
@@ -582,7 +631,15 @@ defmodule GlaPlus.Check do
       assumptions: result.assumptions,
       unsupported_sites:
         Enum.map(compiled.diagnostics, &%{id: &1.id, what: &1.what, loc: &1.loc}),
-      stats: Map.new(result.stats, fn {k, v} -> {Atom.to_string(k), v} end),
+      stats:
+        Map.new(result.stats, fn
+          {:tlc_runs, runs} ->
+            {"tlc_runs", Enum.map(runs, fn {c, ms} -> %{config: c, ms: ms} end)}
+
+          {k, v} ->
+            {Atom.to_string(k), v}
+        end),
+      exhaustive: result.exhaustive,
       toolchain: %{
         elixir: System.version(),
         otp: System.otp_release(),

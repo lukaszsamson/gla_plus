@@ -25,13 +25,14 @@ defmodule GlaPlus.MixProject do
     ]
   end
 
-  # Not publishable yet: a licence has to be chosen (`licenses:`, and a
-  # LICENSE file) and `links:` needs the repository's address. `mix
-  # hex.build` refuses until both are there.
+  # (`links:` wants the repository's address before the package is
+  # published.)
   defp package do
     [
+      licenses: ["Apache-2.0"],
+      links: %{},
       files:
-        ~w(lib priv guides examples scenarios/results_props.tla mix.exs README.md .formatter.exs)
+        ~w(lib priv guides examples scenarios/results_props.tla mix.exs README.md LICENSE .formatter.exs)
     ]
   end
 

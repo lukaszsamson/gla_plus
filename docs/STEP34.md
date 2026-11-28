@@ -142,3 +142,27 @@ Elixir 1.21-dev and OTP 28 only.
 With floats counted as not translated (they are an option with another
 arithmetic): 94% of entry points, 109 of 129 whole modules (84%). With
 the option: 96% and 114.
+
+## Task.async_stream
+
+`GlaPlus.Models.TaskStream` (`test/step57_async_stream_test.exs`, 11
+cases against the BEAM). Elixir's own goes through a process between
+the caller and the tasks and a stream of functions with effects. In the
+model the process that enumerates the stream starts the tasks itself, at
+most `max_concurrency` at a time, and takes their results; a function of
+`Enum` given such a stream runs as process code.
+
+Checked against the BEAM first, and modelled accordingly: a caller that
+traps exits gets `{:exit, reason}` for a task that failed and no `EXIT`
+message; one that does not ends with the task's reason. Two tasks that
+each read a counter and write it back plus one: 2, or 1 (a lost update).
+
+Not modelled: the timeout (a task that never answers is waited for),
+`on_timeout`, `zip_input_on_exit`, a suspended stream (zip). Without
+`max_concurrency` the scenario has to stub `System.schedulers_online/0`,
+which is the default and differs from machine to machine.
+
+## Licence
+
+Apache License 2.0. `mix hex.build` builds the package; `links:` is
+empty until the repository has an address.

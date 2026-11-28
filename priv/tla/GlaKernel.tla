@@ -1106,6 +1106,7 @@ HeapOf(p) ==
    rg   |-> sys.rg,               \* entries of registries
    rgk  |-> sys.rgk,              \* the registries
    links |-> {q \in Procs : {p, q} \in sys.links},   \* what process_info(self(), links) reads
+   trap  |-> p \in sys.trap,                         \* ... and process_info(self(), trap_exit)
    tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
    out |-> <<>>,
    uses |-> 0,          \* uses of tables other processes can see, in this step

@@ -269,6 +269,7 @@ defmodule GlaPlus.Compiler do
     Task.Supervised,
     Task.Supervisor,
     GlaPlus.Prelude,
+    GlaPlus.Models.TaskStream,
     # (models: see @models)
     Registry,
     :pg,
@@ -326,7 +327,8 @@ defmodule GlaPlus.Compiler do
         Enumerable.Range,
         Enumerable.MapSet,
         Enumerable.Function,
-        Enumerable.Stream
+        Enumerable.Stream,
+        GlaPlus.Models.TaskStream
       ] ++ for({m, cbs} <- @otp_callbacks, m in atoms, cb <- cbs, do: cb)
     )
   end
@@ -345,6 +347,10 @@ defmodule GlaPlus.Compiler do
     {:sys, :terminate, 3} => {:sys_terminate, []},
     {Process, :register, 2} => {:register, []},
     {Process, :sleep, 1} => {:sleep, []},
+    {Task, :async_stream, 2} => {:task_async_stream, [[]]},
+    {Task, :async_stream, 3} => {:task_async_stream, []},
+    {Task, :async_stream, 4} => {:task_async_stream_mfa, [[]]},
+    {Task, :async_stream, 5} => {:task_async_stream_mfa, []},
     {:timer, :sleep, 1} => {:sleep, []},
     {:ets, :match, 2} => {:ets_match, []},
     {:ets, :match_delete, 2} => {:ets_match_delete, []},
@@ -576,9 +582,13 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_user_mods, MapSet.new(modules))
     Process.put(:gla_lib_mods, MapSet.new(otp_callbacks(modules, beam_dirs)))
 
+    # (Task.async_stream: a stream whose enumeration has effects)
+    tasks = Enum.any?(modules, &(:async_stream in module_atoms(&1, beam_dirs)))
+    Process.put(:gla_task_stream, tasks)
+
     Process.put(
       :gla_lazy_enum,
-      Enum.any?(modules, &(Stream in module_atoms(&1, beam_dirs)))
+      tasks or Enum.any?(modules, &(Stream in module_atoms(&1, beam_dirs)))
     )
 
     Process.put(:gla_loc, "")
@@ -619,6 +629,7 @@ defmodule GlaPlus.Compiler do
             :gla_recursive,
             :gla_lib_mods,
             :gla_lazy_enum,
+            :gla_task_stream,
             :gla_heap,
             :gla_stubs,
             :gla_pattern_fv
@@ -2301,26 +2312,39 @@ defmodule GlaPlus.Compiler do
       ])
     end
 
+    # (what Task.async_stream returns in the model: only in a scenario that
+    # has one)
+    tasks =
+      if Process.get(:gla_task_stream) == true,
+        do: [
+          :cerl.c_clause(
+            [:cerl.c_alias(x, struct.(GlaPlus.Models.TaskStream))],
+            call.(GlaPlus.Models.TaskStream)
+          )
+        ],
+        else: []
+
     clauses =
-      [
-        :cerl.c_clause([:cerl.c_alias(x, struct.(Stream))], call.(Enumerable.Stream)),
-        :cerl.c_clause([:cerl.c_alias(x, struct.(Range))], call.(Enumerable.Range)),
-        :cerl.c_clause([:cerl.c_alias(x, struct.(MapSet))], call.(Enumerable.MapSet)),
-        # (any other struct has an implementation of its own, or none:
-        # neither is looked up, and it is not a map to enumerate)
-        :cerl.c_clause(
-          [
-            :cerl.c_map_pattern([
-              :cerl.c_map_pair_exact(:cerl.c_atom(:__struct__), :cerl.c_var(:"gla$s"))
-            ])
-          ],
-          stop.(:enumerable_struct)
-        ),
-        :cerl.c_clause([x], test.(:is_list), call.(Enumerable.List)),
-        :cerl.c_clause([x], test.(:is_map), call.(Enumerable.Map)),
-        :cerl.c_clause([x], test.(:is_function), call.(Enumerable.Function)),
-        :cerl.c_clause([x], stop.(:enumerable_other))
-      ]
+      tasks ++
+        [
+          :cerl.c_clause([:cerl.c_alias(x, struct.(Stream))], call.(Enumerable.Stream)),
+          :cerl.c_clause([:cerl.c_alias(x, struct.(Range))], call.(Enumerable.Range)),
+          :cerl.c_clause([:cerl.c_alias(x, struct.(MapSet))], call.(Enumerable.MapSet)),
+          # (any other struct has an implementation of its own, or none:
+          # neither is looked up, and it is not a map to enumerate)
+          :cerl.c_clause(
+            [
+              :cerl.c_map_pattern([
+                :cerl.c_map_pair_exact(:cerl.c_atom(:__struct__), :cerl.c_var(:"gla$s"))
+              ])
+            ],
+            stop.(:enumerable_struct)
+          ),
+          :cerl.c_clause([x], test.(:is_list), call.(Enumerable.List)),
+          :cerl.c_clause([x], test.(:is_map), call.(Enumerable.Map)),
+          :cerl.c_clause([x], test.(:is_function), call.(Enumerable.Function)),
+          :cerl.c_clause([x], stop.(:enumerable_other))
+        ]
 
     :cerl.c_case(value, clauses)
   end
@@ -2387,6 +2411,12 @@ defmodule GlaPlus.Compiler do
               registry_options:
                 "Registry.start_link with options other than keys, name, meta and partitions",
               registry_parallel: "Registry.dispatch with parallel: true",
+              task_stream_options:
+                "Task.async_stream with options other than max_concurrency, ordered and timeout",
+              task_stream_suspend:
+                "a Task.async_stream that is suspended (zipped with another stream)",
+              task_stream_foreign_down:
+                "a DOWN message of another monitor arriving while a Task.async_stream is enumerated",
               enumerable_struct:
                 "enumeration of a struct other than a Range, a MapSet or a Stream (its own Enumerable implementation is not looked up)",
               enumerable_other:
@@ -3690,8 +3720,22 @@ defmodule GlaPlus.Compiler do
             k = reify(k)
             {nat, nfv} = native.(vs, k)
 
+            # (a stream of tasks has effects: the function of Enum runs as
+            # process code then, where that is possible)
             {src, sfv} =
-              hbif(rec_operator({Enum, fun, arity}, ctx), [{"self", no_fv()} | vs], ctx, k)
+              if Process.get(:gla_task_stream) == true and ctx.mode == :code do
+                proc = proc_operator({Enum, fun, arity}, Map.put(ctx, :hof, true))
+
+                push_call(
+                  {"#{proc.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ [heap()], ", ")})",
+                   fvs(vs)},
+                  ctx,
+                  k,
+                  "the call of Enum.#{fun}/#{arity}"
+                )
+              else
+                hbif(rec_operator({Enum, fun, arity}, ctx), [{"self", no_fv()} | vs], ctx, k)
+              end
 
             {"IF LazyEnum(#{elem(hd(vs), 0)})\nTHEN #{src}\nELSE #{nat}", MapSet.union(nfv, sfv)}
           end)
@@ -3727,6 +3771,10 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
           elem(Enum.at(vs, 1), 0) == "TAtom(\"links\")" ->
         bif("InfoLinks", [{"self", no_fv()}, hd(vs), {heap(), MapSet.new()}], ctx, k)
+
+      {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
+          elem(Enum.at(vs, 1), 0) == "TAtom(\"trap_exit\")" ->
+        bif("InfoTrap", [{"self", no_fv()}, hd(vs), {heap(), MapSet.new()}], ctx, k)
 
       # Process.info(pid, :registered_name); other items are not modelled
       {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and

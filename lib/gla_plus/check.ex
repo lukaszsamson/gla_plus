@@ -206,7 +206,9 @@ defmodule GlaPlus.Check do
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
           ["unsupported", -8] ->
-            text = "process_info(pid, :links) of a process other than the caller"
+            text =
+              "process_info(pid, :links) or (pid, :trap_exit) of a process other than the caller"
+
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
           ["unsupported", -9] ->

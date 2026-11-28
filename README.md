@@ -121,7 +121,8 @@ added and removed while it runs), `DynamicSupervisor`, `Task`,
 - More than one node.
 - Floats, unless the scenario asks for them as exact fractions
   (`floats: :fractions`).
-- `Task.async_stream` and streams whose function has an effect.
+- Streams whose function has an effect (`Task.async_stream` is a model
+  of its own: tasks, `max_concurrency`, `ordered`; no timeout).
 - Bitstrings that do not end at a whole byte.
 - A start or a stop with a finite timeout; `sys` requests other than
   `get_state` and `terminate`.
@@ -132,3 +133,6 @@ added and removed while it runs), `DynamicSupervisor`, `Task`,
 Reaching one of these stops the check as `unsupported`; it does not
 pass.
 
+## Licence
+
+Apache License 2.0, see `LICENSE`.

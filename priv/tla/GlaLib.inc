@@ -264,6 +264,10 @@ RECURSIVE PidSeq(_)
 PidSeq(S) == IF S = {} THEN <<>>
              ELSE LET q == CHOOSE q \in S : \A r \in S : PidRank(q) <= PidRank(r)
                   IN  <<TPid(q)>> \o PidSeq(S \ {q})
+InfoTrap(self, x, h) ==
+  IF ~IsPid(x) THEN BadArg
+  ELSE IF PidOf(x) # self THEN Err(Unsupported(-8))
+  ELSE Ok(TTup(<<TAtom("trap_exit"), Bool(h.trap)>>))
 InfoLinks(self, x, h) ==
   IF ~IsPid(x) THEN BadArg
   ELSE IF PidOf(x) # self THEN Err(Unsupported(-8))

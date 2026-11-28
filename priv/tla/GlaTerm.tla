@@ -392,7 +392,8 @@ GuardErr(r) == IF r = IntOverflow
 (* BIFs. Each returns Ok(term) or Err(reason). *)
 \* a function or a %Stream{}: enumerated through the Enumerable protocol
 LazyEnum(x) == IsFun(x) \/ (IsMap(x) /\ HasKey(x, TAtom("__struct__"))
-                                     /\ x.m[TAtom("__struct__")] = TAtom("Elixir.Stream"))
+                                     /\ x.m[TAtom("__struct__")] \in
+                                          {TAtom("Elixir.Stream"), TAtom("Elixir.GlaPlus.Models.TaskStream")})
 
 (* Floats are exact fractions n/d in lowest terms, d > 0: TLC has no    *)
 (* reals and its integers have 32 bits, so the 53 bits of a double do not  *)

@@ -152,6 +152,14 @@ defmodule GlaPlus.Prelude do
   def stop_timeout, do: :erlang.nif_error(:model_only)
 
   @doc """
+  `Task.async_stream/3,5`: see `GlaPlus.Models.TaskStream`.
+  """
+  def task_async_stream(enum, fun, opts), do: GlaPlus.Models.TaskStream.new(enum, fun, opts)
+
+  def task_async_stream_mfa(enum, mod, fun, args, opts),
+    do: GlaPlus.Models.TaskStream.new(enum, fn x -> apply(mod, fun, [x | args]) end, opts)
+
+  @doc """
   `Process.sleep/1`, `:timer.sleep/1`: a receive that accepts nothing.
   """
   def sleep(:infinity), do: receive(do: (:gla_never_sent_to_a_sleeper -> :ok))

@@ -21,18 +21,23 @@ defmodule GlaPlus.Step55PrimitivesTest do
     :ok
   end
 
-  defp model(fun, exits) do
+  defp model(fun, exits, mod \\ Fix.Prim, file \\ @file_, opts \\ %{}) do
     r =
-      Check.run(%{
-        name: "prim_#{fun}",
-        files: [@file_],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {Fix.Prim, fun, []}],
-        expect_exit: exits,
-        clock: :quiet,
-        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 3}
-      })
+      Check.run(
+        Map.merge(
+          %{
+            name: "prim_#{fun}",
+            files: [file],
+            props: "scenarios/results_props.tla",
+            observe: true,
+            clients: [c1: {mod, fun, []}],
+            expect_exit: exits,
+            clock: :quiet,
+            bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 4}
+          },
+          opts
+        )
+      )
 
     results =
       for obs <- r.terminals || [] do
@@ -43,8 +48,8 @@ defmodule GlaPlus.Step55PrimitivesTest do
     {r, results |> Enum.uniq() |> Enum.sort()}
   end
 
-  defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix.Prim, fun, [])}) end)
+  defp beam(fun, mod \\ Fix.Prim) do
+    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(mod, fun, [])}) end)
     receive(do: ({:DOWN, ^ref, :process, ^pid, {:value, v}} -> v))
   end
 
@@ -91,6 +96,29 @@ defmodule GlaPlus.Step55PrimitivesTest do
         both ->
           assert expected in both
           assert results == both
+      end
+    end
+  end
+
+  describe "ETS between processes, and the Registry model" do
+    setup do
+      Loader.compile_file("test/fixtures/primitives2.ex")
+      :ok
+    end
+
+    for fun <- ~w(owner_dies heir_inherits give_away protected_table private_table named_table
+          kinds lookups selects unique_two_processes duplicate_two_processes via_name_freed
+          registry_dies unknown_registry)a do
+      test "#{fun}" do
+        fun = unquote(fun)
+        expected = beam(fun, Fix.Prim2)
+        exits = apply(Keyword, :get, [[registry_dies: [spawned1: :killed]], fun, []])
+
+        {r, results} =
+          model(fun, exits, Fix.Prim2, "test/fixtures/primitives2.ex", %{shared_ets: true})
+
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert results == [expected]
       end
     end
   end

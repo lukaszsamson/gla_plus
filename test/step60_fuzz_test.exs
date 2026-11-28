@@ -76,7 +76,12 @@ defmodule GlaPlus.Step60FuzzTest do
         {"Tuple.duplicate/2", ~S[Tuple.duplicate(-3, 2)]},
         {"String.duplicate/2", ~S[String.duplicate("12", 3)]},
         {"Integer.floor_div/2 by zero", ~S[Integer.floor_div(5, 0)]},
-        {"Integer.gcd/2", ~S[Integer.gcd(2, 6)]}
+        {"Integer.gcd/2", ~S[Integer.gcd(2, 6)]},
+        {"inspect of a map with atom keys", ~S[inspect(%{a: 5})]},
+        {"inspect of a keyword list", ~S|inspect([a: 1, b: [c: 2]])|},
+        {"inspect of a list of characters", ~S|inspect([97, 98, 10])|},
+        {"inspect of a string with a quote and a newline", ~S|inspect("a\"b\n")|},
+        {"inspect of mixed keys", ~S|inspect(%{:a => 1, 2 => 3})|}
       ] do
     test "found by the generator: #{name}" do
       assert Fuzz.compare([unquote(source)]) == [:same]

@@ -144,9 +144,31 @@ BinToExistingAtom(x) == IF Is(x, "b") /\ IsAtomName(x.b) THEN Ok(TAtom(BytesAtom
 \* inspect: as Elixir prints integers, atoms, strings, tuples, lists and
 \* maps (keys in term order); pids, references and functions by their
 \* names in the model
-RECURSIVE InspBytes(_), InspSeq(_), InspPairs(_, _)
+RECURSIVE InspBytes(_), InspSeq(_), InspPairs(_, _), InspKw(_), InspKwMap(_, _), EscBytes(_)
+\* a byte inside "..." or ~c"...": the escapes Elixir writes
+EscByte(c) == CASE c = 34 -> <<92, 34>> [] c = 92 -> <<92, 92>> [] c = 10 -> <<92, 110>>
+                [] c = 9 -> <<92, 116>> [] c = 13 -> <<92, 114>> [] c = 7 -> <<92, 97>>
+                [] c = 8 -> <<92, 98>> [] c = 11 -> <<92, 118>> [] c = 12 -> <<92, 102>>
+                [] c = 27 -> <<92, 101>> [] c = 127 -> <<92, 100>> [] OTHER -> <<c>>
+EscBytes(s) == IF s = <<>> THEN <<>> ELSE EscByte(Head(s)) \o EscBytes(Tail(s))
+\* a list of printable characters is written ~c"..."
+InspChar(c) == Is(c, "i") /\ (c.i \in 32..126 \/ c.i \in {7, 8, 9, 10, 11, 12, 13, 27, 127})
+InspCharlist(l) == l # <<>> /\ \A i \in 1..Len(l) : InspChar(l[i])
+\* an atom that is written `name: value` as a key (not an alias, not quoted)
+InspKey(a) == Is(a, "a") /\
+              (a \in {TAtom("nil"), TAtom("true"), TAtom("false")} \/
+               LET s == AtomInsp(a.a) IN s[1] = 58 /\ ~(Len(s) >= 2 /\ s[2] = 34))
+InspKeyBytes(a) == LET s == AtomInsp(a.a) IN (IF s[1] = 58 THEN Tail(s) ELSE s) \o <<58, 32>>
+InspKwList(l) == l # <<>> /\ \A i \in 1..Len(l) : IsTuple(l[i]) /\ Len(l[i].t) = 2 /\ InspKey(l[i].t[1])
 InspSeq(s) == IF s = <<>> THEN <<>>
               ELSE InspBytes(Head(s)) \o (IF Len(s) = 1 THEN <<>> ELSE <<44, 32>> \o InspSeq(Tail(s)))
+InspKw(s) == IF s = <<>> THEN <<>>
+             ELSE InspKeyBytes(Head(s).t[1]) \o InspBytes(Head(s).t[2])
+                  \o (IF Len(s) = 1 THEN <<>> ELSE <<44, 32>> \o InspKw(Tail(s)))
+InspKwMap(m, ks) ==
+  IF ks = <<>> THEN <<>>
+  ELSE InspKeyBytes(Head(ks)) \o InspBytes(m.m[Head(ks)])
+       \o (IF Len(ks) = 1 THEN <<>> ELSE <<44, 32>> \o InspKwMap(m, Tail(ks)))
 InspPairs(m, ks) ==
   IF ks = <<>> THEN <<>>
   ELSE InspBytes(Head(ks)) \o <<32, 61, 62, 32>> \o InspBytes(m.m[Head(ks)])
@@ -154,10 +176,15 @@ InspPairs(m, ks) ==
 InspBytes(x) ==
   CASE Is(x, "i") -> IntBytes(x.i)
     [] Is(x, "a") -> AtomInsp(x.a)
-    [] Is(x, "b") -> <<34>> \o x.b \o <<34>>
+    [] Is(x, "b") -> <<34>> \o EscBytes(x.b) \o <<34>>
     [] IsTuple(x) -> <<123>> \o InspSeq(x.t) \o <<125>>
-    [] IsList(x)  -> <<91>> \o InspSeq(x.l) \o <<93>>
-    [] IsMap(x)   -> <<37, 123>> \o InspPairs(x, MapKeysSeq(x)) \o <<125>>
+    [] IsList(x)  -> IF InspCharlist(x.l)
+                     THEN <<126, 99, 34>> \o EscBytes([i \in 1..Len(x.l) |-> x.l[i].i]) \o <<34>>
+                     ELSE IF InspKwList(x.l) THEN <<91>> \o InspKw(x.l) \o <<93>>
+                     ELSE <<91>> \o InspSeq(x.l) \o <<93>>
+    [] IsMap(x)   -> IF DOMAIN x.m # {} /\ \A k \in DOMAIN x.m : InspKey(k)
+                     THEN <<37, 123>> \o InspKwMap(x, MapKeysSeq(x)) \o <<125>>
+                     ELSE <<37, 123>> \o InspPairs(x, MapKeysSeq(x)) \o <<125>>
     [] IsPid(x)   -> <<35, 80, 73, 68, 60>> \o IntBytes(PidRank(PidOf(x))) \o <<62>>
     [] IsRef(x)   -> <<35, 82, 101, 102, 60>> \o IntBytes(PidRank(RefOf(x)[1])) \o <<46>>
                      \o IntBytes(RefOf(x)[2]) \o <<62>>

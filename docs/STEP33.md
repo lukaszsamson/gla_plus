@@ -144,7 +144,12 @@ growing says nothing about how many more there are). With `clock:
 - `Task.async_stream`, `Stream` with effects.
 - `erlang:md5/1`, `group_leader/0`.
 - Functions without steps are still written out at every call (only
-  those with steps are written once).
+  those with steps are written once). Measured on the shard scenario:
+  the large ones that are written out many times
+  (`Phoenix.Tracker.State.merge/3`, 24 times) call closures, and a
+  function that calls a closure cannot become an operator without
+  effects: the closure may have effects. What could be shared safely is
+  small.
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code: a TLA+ string cannot be made from bytes.
 - More than one node.

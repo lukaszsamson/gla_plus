@@ -8,7 +8,8 @@ defmodule GlaPlus.Models.TaskStream do
   scenario, so the model returns this struct instead and enumerates it
   with `reduce/3` below. That function and the monitor process it
   starts follow `Task.Supervised.stream/7` of Elixir (Apache-2.0)
-  statement by statement:
+  1.21 statement by statement (and of 1.20 where the two differ in what
+  the task is told):
 
     * the options are checked when the stream is made;
     * a process between the caller and the tasks starts the tasks, is
@@ -25,6 +26,10 @@ defmodule GlaPlus.Models.TaskStream do
   Not meant to be called on the BEAM.
   """
   defstruct [:enum, :fun, :options, :kind]
+
+  # (the Elixir this library is compiled with is the one whose task code
+  # the model runs)
+  @task_announces Version.match?(System.version(), ">= 1.21.0-dev")
 
   @doc false
   # kind: :link, or {supervisor, :link | :nolink, shutdown}
@@ -370,7 +375,14 @@ defmodule GlaPlus.Models.TaskStream do
 
           {:ok, type, pid} ->
             ref = Process.monitor(pid)
-            send(pid, {:spawned, {monitor_ref, position}})
+
+            # Elixir 1.21 tells the task, which tells the caller (so that
+            # the caller hears of the task from the task); 1.20 tells the
+            # caller. The task is Elixir's own code: as it expects it.
+            if @task_announces,
+              do: send(pid, {:spawned, {monitor_ref, position}}),
+              else: send(parent_pid, {:spawned, {monitor_ref, position}, pid})
+
             stream_monitor_spawned(running_tasks, position, type, pid, ref, config)
 
           {:error, :max_children} ->

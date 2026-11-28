@@ -264,6 +264,11 @@ defmodule GlaPlus.Compiler do
     :sys,
     :gen,
     :supervisor,
+    # (Supervisor.start_link/2,3: whether a function has effects is asked
+    # of the modules listed here. Without it, compiled by Elixir 1.20,
+    # the start of a supervisor under a supervisor was taken for a
+    # function without effects.)
+    Supervisor,
     DynamicSupervisor,
     Task,
     Task.Supervised,

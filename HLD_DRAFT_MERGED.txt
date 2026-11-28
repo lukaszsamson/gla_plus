@@ -1256,8 +1256,9 @@ Order of the open work (replaces the OPEN list of M7 in 9.3)
      outcome, the BEAM's, over 80,106 states.
      DONE (docs/STEP32.md): two clients around the kill (788,008
      states, one outcome); the pool's death and the watcher's cleanup
-     (42,178 states, two outcomes). OPEN: the same with the pool's
-     timers firing.
+     (42,178 states, two outcomes); one timer firing at the quiet
+     points. OPEN: timers firing at any moment (clock: true) on the
+     tree.
   4. DONE: census. 79% of entry points, 78 of 129 whole modules (60%).
      The goal by whole modules is 104.
   5. DONE (test/step44_supervisor_surface_test.exs): start_child,

@@ -27,7 +27,13 @@ to come. (The scenario's stub for `process_info` answered `nil` there:
 a crash of the supervisor that was the stub's, not the library's. The
 tree scenarios no longer stub `:erlang.process_info/2`.)
 
-Still open: the same with the pool's and the connection's timers firing.
+With one timer allowed to fire (`max_timer_fires: 1`, run by hand): the
+checkout passes (824 states) and the kill scenario has the same single
+outcome (80,142 states). With `clock: :quiet` a timer fires only when
+nothing else can run, so this adds the timer at the quiet points, not in
+the middle of the protocol. A timer firing at any moment needs
+`clock: true`, which for the simpler deadline scenario of step 19 was
+1.76 million states; not tried on the tree.
 
 ## Calls the census counted as missing
 

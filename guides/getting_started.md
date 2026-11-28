@@ -13,10 +13,9 @@ schedule that produces it, the same schedule on the BEAM, and the repair.
 - Elixir and Erlang/OTP (developed on Elixir 1.21-dev and OTP 28).
 - A JDK, version 11 or newer. `GLA_JAVA` names the `java` to use;
   otherwise Homebrew's OpenJDK and the `java` on the path are tried.
-- `curl` and `perl`. On first use `tla2tools.jar` (TLC 1.8.0) is
-  downloaded into `_gla/tools` and installed only if its SHA-256 is the
-  one this version pins. `GLA_TLA2TOOLS` names a jar of your own.
-- Modules compiled with debug information, which is Mix's default.
+- Nothing else. On first use `tla2tools.jar` (TLC 1.7.4) is downloaded
+  into the user's cache directory and installed only if its SHA-256 is
+  the pinned one. `GLA_TLA2TOOLS` names a jar of your own.
 
 Runs are written under `_gla/` in the directory you run from; add it to
 `.gitignore`.

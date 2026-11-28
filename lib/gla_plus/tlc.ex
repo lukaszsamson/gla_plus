@@ -3,8 +3,12 @@ defmodule GlaPlus.TLC do
   Locates a JDK and the pinned `tla2tools.jar`, and runs TLC in a directory.
   """
 
-  @jar_url "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-  @jar_sha256 "fdffef247f563ef6edbfd44958d2a82db79e7564e07cb673262d896353fa6713"
+  # The last release whose file does not change: what is at v1.8.0 is
+  # built again every night, so a digest of it cannot be pinned (the one
+  # pinned here before could not be downloaded a week later). A newer
+  # TLC of your own: GLA_TLA2TOOLS.
+  @jar_url "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+  @jar_sha256 "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
   @java_candidates [
     "/opt/homebrew/opt/openjdk@21/bin/java",
@@ -33,19 +37,34 @@ defmodule GlaPlus.TLC do
   defp sha256(path), do: :crypto.hash(:sha256, File.read!(path)) |> Base.encode16(case: :lower)
 
   @doc """
-  Path of the TLC jar. On first use it is downloaded: to a temporary
-  file, which becomes the jar only when its SHA-256 is the pinned one
-  (a download that was cut short, or a page of a captive portal, is never
-  run). `GLA_TLA2TOOLS` names a jar of your own, which is not checked.
+  Path of the TLC jar: `GLA_TLA2TOOLS` if set (a jar of your own, which
+  is not checked), else `_gla/tools/tla2tools.jar` of the project if
+  there is one, else the pinned release in the user's cache directory.
+  That one is downloaded on first use: to a temporary file, which
+  becomes the jar only when its SHA-256 is the pinned one (a download
+  that was cut short, or a page of a captive portal, is never run).
   """
   def jar! do
-    path = System.get_env("GLA_TLA2TOOLS") || Path.join([work_dir(), "tools", "tla2tools.jar"])
+    local = Path.join([work_dir(), "tools", "tla2tools.jar"])
 
-    unless File.exists?(path) do
+    cond do
+      path = System.get_env("GLA_TLA2TOOLS") -> path
+      # (a project that already has one keeps it)
+      File.exists?(local) -> local
+      true -> once(:jar_path, &cached_jar!/0)
+    end
+  end
+
+  # One jar for all projects of the user, in the cache directory of the
+  # system (~/Library/Caches/gla_plus, ~/.cache/gla_plus, ...).
+  defp cached_jar! do
+    path =
+      Path.join(to_string(:filename.basedir(:user_cache, ~c"gla_plus")), "tla2tools-1.7.4.jar")
+
+    unless File.exists?(path) and sha256(path) == @jar_sha256 do
       File.mkdir_p!(Path.dirname(path))
-      tmp = path <> ".download"
-      {out, code} = System.cmd("curl", ["-sSL", "-o", tmp, @jar_url], stderr_to_stdout: true)
-      if code != 0, do: raise("could not download #{@jar_url}: #{out}")
+      tmp = path <> ".download.#{System.unique_integer([:positive])}"
+      download!(@jar_url, tmp)
 
       case sha256(tmp) do
         @jar_sha256 ->
@@ -59,6 +78,51 @@ defmodule GlaPlus.TLC do
     end
 
     path
+  end
+
+  # With OTP's own HTTP client and the certificates of the system: no
+  # curl. What arrives is run only if its SHA-256 is the pinned one.
+  defp download!(url, to) do
+    {:ok, _} = Application.ensure_all_started(:inets)
+    {:ok, _} = Application.ensure_all_started(:ssl)
+
+    ssl = [
+      verify: :verify_peer,
+      cacerts: :public_key.cacerts_get(),
+      depth: 4,
+      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+    ]
+
+    request = {String.to_charlist(url), [{~c"user-agent", ~c"gla_plus"}]}
+    http = [ssl: ssl, autoredirect: true, timeout: 120_000]
+
+    # (the whole body in memory, a few megabytes: with `stream:` httpc
+    # writes the body of the redirect into the file)
+    case :httpc.request(:get, request, http, body_format: :binary) do
+      {:ok, {{_, 200, _}, _headers, body}} ->
+        File.write!(to, body)
+
+      other ->
+        problem =
+          case other do
+            {:ok, {{_, status, _}, _, _}} -> "HTTP status #{status}"
+            {:error, reason} -> inspect(reason)
+          end
+
+        raise "could not download #{url}: #{problem}. " <>
+                "Download it yourself and set GLA_TLA2TOOLS to its path."
+    end
+  end
+
+  # TLC after 1.7 writes a specification of the error trace next to the
+  # model unless it is told not to; 1.7 does not know the option.
+  defp no_spec_te do
+    once({:no_spec_te, jar!()}, fn ->
+      {out, _} =
+        System.cmd(java!(), ["-cp", jar!(), "tlc2.TLC", "-h"], stderr_to_stdout: true)
+
+      if out =~ "noGenerateSpecTE", do: ["-noGenerateSpecTE"], else: []
+    end)
   end
 
   def jar_sha256, do: once({:jar_sha256, jar!()}, fn -> sha256(jar!()) end)
@@ -112,34 +176,87 @@ defmodule GlaPlus.TLC do
     meta = Path.join(dir, "states_" <> Path.rootname(config))
     File.rm_rf!(meta)
 
-    java_args = [
-      "-XX:+UseParallelGC",
-      # a long stretch of pure code is one deeply nested expression
-      "-Xss1g",
-      "-cp",
-      jar!(),
-      "tlc2.TLC",
-      "-noGenerateSpecTE",
-      "-workers",
-      to_string(workers),
-      "-metadir",
-      meta,
-      "-config",
-      config,
-      "MC.tla"
-    ]
+    java_args =
+      [
+        "-XX:+UseParallelGC",
+        # a long stretch of pure code is one deeply nested expression
+        "-Xss1g",
+        "-cp",
+        jar!(),
+        "tlc2.TLC"
+      ] ++
+        no_spec_te() ++
+        [
+          "-workers",
+          to_string(workers),
+          "-metadir",
+          meta,
+          "-config",
+          config,
+          "MC.tla"
+        ]
 
-    # `alarm` makes the OS kill TLC after the timeout; exit status 142.
-    {out, code} =
-      System.cmd(
-        "perl",
-        ["-e", "alarm shift; exec @ARGV", to_string(timeout), java!() | java_args],
-        cd: dir,
-        stderr_to_stdout: true
-      )
+    # A port of our own instead of System.cmd/3: after the timeout the
+    # JVM is killed by its process id.
+    port =
+      Port.open({:spawn_executable, java!()}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        :hide,
+        args: java_args,
+        cd: dir
+      ])
+
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    deadline = System.monotonic_time(:millisecond) + timeout * 1000
+    {out, code} = collect(port, os_pid, deadline, [])
 
     File.rm_rf!(meta)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)
-    {if(code == 142, do: :timeout, else: :finished), out}
+    {if(code == :timeout, do: :timeout, else: :finished), out}
+  end
+
+  defp collect(port, os_pid, deadline, acc) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {^port, {:data, data}} ->
+        collect(port, os_pid, deadline, [acc | data])
+
+      {^port, {:exit_status, code}} ->
+        {IO.iodata_to_binary(acc), code}
+    after
+      left ->
+        kill(os_pid)
+
+        # (what it still had to say, and its end)
+        receive do
+          {^port, {:exit_status, _}} -> :ok
+        after
+          5000 -> :ok
+        end
+
+        flush(port)
+        {IO.iodata_to_binary(acc), :timeout}
+    end
+  end
+
+  defp flush(port) do
+    receive do
+      {^port, _} -> flush(port)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp kill(os_pid) do
+    case :os.type() do
+      {:win32, _} ->
+        System.cmd("taskkill", ["/F", "/T", "/PID", "#{os_pid}"], stderr_to_stdout: true)
+
+      _ ->
+        System.cmd("kill", ["-9", "#{os_pid}"], stderr_to_stdout: true)
+    end
   end
 end

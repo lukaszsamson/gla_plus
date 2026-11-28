@@ -83,10 +83,11 @@ every option.
 
 ## Requirements
 
-Developed on Elixir 1.21-dev and OTP 28. A JDK 11 or newer (`GLA_JAVA`,
-or Homebrew's OpenJDK, or `java` on the path), `curl` and `perl`.
-`tla2tools.jar` (TLC 1.8.0) is fetched on first use into `_gla/tools`
-and installed only when its SHA-256 is the pinned one.
+Elixir 1.20 or 1.21 on OTP 28 or 29 (see `docs/STEP35.md` for what was
+run on which). A JDK 11 or newer: `GLA_JAVA`, or Homebrew's OpenJDK, or
+`java` on the path. Nothing else: `tla2tools.jar` (TLC 1.7.4) is fetched
+on first use into the user's cache directory and installed only when
+its SHA-256 is the pinned one; `GLA_TLA2TOOLS` names a jar of your own.
 
     mix test                  # includes TLC runs; about 23 min
     mix test --only slow      # the large explorations; about 38 min

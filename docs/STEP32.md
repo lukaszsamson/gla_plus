@@ -179,7 +179,5 @@ enter calls (4).
 
 ## Verification
 
-Default suite 541 passed, on the code of this step with the kernel fix.
-Slow suite 15 passed on `944df57` (before the kernel fix and the PubSub
-tests; 62 minutes), among them the pool's death. The slow suite has not
-been run on the kernel fix.
+On `b365ff1` (with the kernel fix and the PubSub tests): default suite
+541 passed, slow suite 15 passed in 49 minutes (62 before the fix).

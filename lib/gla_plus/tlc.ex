@@ -16,8 +16,16 @@ defmodule GlaPlus.TLC do
     "/usr/local/opt/openjdk/bin/java"
   ]
 
+  @doc "Where runs are written: `_gla` in the directory the check is run from."
+  @spec work_dir() :: Path.t()
   def work_dir, do: Path.join(File.cwd!(), "_gla")
+
+  @doc "The address the pinned jar is downloaded from."
+  @spec jar_url() :: String.t()
   def jar_url, do: @jar_url
+
+  @doc "The SHA-256 a downloaded jar must have."
+  @spec pinned_sha256() :: String.t()
   def pinned_sha256, do: @jar_sha256
 
   # What is found once per VM: looking for Java starts a JVM, and the jar
@@ -44,6 +52,7 @@ defmodule GlaPlus.TLC do
   becomes the jar only when its SHA-256 is the pinned one (a download
   that was cut short, or a page of a captive portal, is never run).
   """
+  @spec jar!() :: Path.t()
   def jar! do
     local = Path.join([work_dir(), "tools", "tla2tools.jar"])
 
@@ -125,9 +134,12 @@ defmodule GlaPlus.TLC do
     end)
   end
 
+  @doc "The SHA-256 of the jar in use."
+  @spec jar_sha256() :: String.t()
   def jar_sha256, do: once({:jar_sha256, jar!()}, fn -> sha256(jar!()) end)
 
   @doc "A `java` executable of version 11 or newer. Set GLA_JAVA to override."
+  @spec java!() :: Path.t()
   def java!, do: once(:java, &find_java/0)
 
   defp find_java do
@@ -144,6 +156,7 @@ defmodule GlaPlus.TLC do
     end) || raise "no Java 11+ found; set GLA_JAVA to a java executable"
   end
 
+  @spec java_version(Path.t()) :: String.t()
   def java_version(path), do: once({:java_version, path}, fn -> read_java_version(path) end)
 
   defp read_java_version(path) do
@@ -169,6 +182,7 @@ defmodule GlaPlus.TLC do
 
   Returns `{status, output}` where status is `:finished` or `:timeout`.
   """
+  @spec run(Path.t(), keyword()) :: {:finished | :timeout, String.t()}
   def run(dir, opts \\ []) do
     config = Keyword.get(opts, :config, "MC.cfg")
     timeout = Keyword.get(opts, :timeout, 300)

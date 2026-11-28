@@ -55,6 +55,7 @@ defmodule GlaPlus.Replay do
   end; the script prints the state of every server that is still alive.
   Without `expect`, the scenario's own `replay:` is used.
   """
+  @spec script(GlaPlus.Check.t(), Scenario.t() | map(), keyword()) :: String.t()
   def script(result, scenario, expect \\ []) do
     scenario = Scenario.new(scenario)
 

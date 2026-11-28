@@ -13,6 +13,13 @@ defmodule GlaPlus.MixProject do
       description:
         "Model checks how Elixir/OTP processes interact: compiles the modules' Core Erlang to TLA+ and explores every schedule with TLC.",
       package: package(),
+      # (Mix for the tasks, the compiler application for cerl; ExUnit is
+      # used by nothing in lib)
+      dialyzer: [
+        plt_add_apps: [:mix, :compiler],
+        flags: [:error_handling, :unknown],
+        ignore_warnings: ".dialyzer_ignore.exs"
+      ],
       docs: [
         main: "readme",
         extras: [

@@ -90,6 +90,44 @@ defmodule GlaPlus.Scenario do
             # TLC worker threads; a number or "auto"
             workers: 1
 
+  @typedoc "A process of the scenario, by the name the scenario gives it."
+  @type name :: atom()
+
+  @typedoc """
+  An argument of a scenario's process: any term the model has, with
+  `{:pid, name}` for the pid of another process of the scenario.
+  """
+  @type arg :: term()
+
+  @type t :: %__MODULE__{
+          name: String.t() | nil,
+          files: [Path.t()],
+          modules: [module()],
+          ebin: [Path.t()],
+          stubs: %{optional({module(), atom(), arity()}) => {module(), atom()}},
+          servers: [{name(), {module(), arg()}}],
+          statems: [{name(), {module(), arg()}}],
+          clients: [{name(), {module(), atom(), [arg()]}}],
+          keep_alive: [name()],
+          expect_exit: [{name(), term()}],
+          timer_budgets: %{optional(:idle | String.t()) => non_neg_integer()},
+          clock: boolean() | :quiet,
+          shared_ets: boolean(),
+          floats: nil | :fractions,
+          registered: [name()],
+          replay: keyword(),
+          bounds: %{optional(atom()) => integer()},
+          props: Path.t() | nil,
+          invariants: [String.t()],
+          properties: [String.t()],
+          allow_crash: boolean(),
+          skip_generic: [String.t()],
+          observe: boolean(),
+          timeout: pos_integer(),
+          translate_timeout: pos_integer(),
+          workers: pos_integer() | String.t()
+        }
+
   # Process names become TLA+ constants, so none may be an identifier the
   # hand-written TLA+ uses (operators, parameters, bound variables). The
   # list is read from those files, without their comments and strings.
@@ -119,11 +157,18 @@ defmodule GlaPlus.Scenario do
     max_call_timeouts: 0
   }
 
+  @doc "The scenario written in a file: a map, as `new/1` takes it."
+  @spec load(Path.t()) :: t()
   def load(path) do
     {map, _} = Code.eval_file(path)
     new(map)
   end
 
+  @doc """
+  A scenario from a map of its options, checked: unknown options and
+  bounds raise, as do process names that the TLA+ side uses itself.
+  """
+  @spec new(t() | map()) :: t()
   def new(%__MODULE__{} = s), do: s
 
   def new(map) when is_map(map) do

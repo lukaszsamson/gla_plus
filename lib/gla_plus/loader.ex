@@ -9,6 +9,7 @@ defmodule GlaPlus.Loader do
   Modules compiled in memory have no `.beam` on disk, so the binaries are
   kept for later extraction.
   """
+  @spec compile_file(Path.t()) :: [{module(), binary()}]
   def compile_file(path) do
     # Keyed by content, so an edited file is recompiled instead of an old
     # BEAM being checked against a new source.
@@ -55,6 +56,7 @@ defmodule GlaPlus.Loader do
   patched build can be checked next to the original without loading it),
   else as compiled by `compile_file/1`, else from the code path.
   """
+  @spec beam(module(), [Path.t()]) :: {:ok, binary()} | :error
   def beam(module, dirs \\ []) do
     file = Enum.find(Enum.map(dirs, &Path.join(&1, "#{module}.beam")), &File.exists?/1)
 
@@ -74,6 +76,7 @@ defmodule GlaPlus.Loader do
   end
 
   @doc "SHA-256 of the BEAM binary that `core/2` reads, or \"unknown\"."
+  @spec beam_digest(module(), [Path.t()]) :: String.t()
   def beam_digest(module, dirs \\ []) do
     case beam(module, dirs) do
       {:ok, bin} -> :crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)
@@ -82,6 +85,7 @@ defmodule GlaPlus.Loader do
   end
 
   @doc "Core Erlang (`:cerl` records) of a module, or `:error`."
+  @spec core(module(), [Path.t()]) :: {:ok, :cerl.cerl()} | :error
   def core(module, dirs \\ []) do
     with {:ok, bin} <- beam(module, dirs),
          {:ok, {^module, [debug_info: {:debug_info_v1, backend, data}]}} <-
@@ -94,6 +98,7 @@ defmodule GlaPlus.Loader do
   end
 
   @doc "Source file recorded in the module's compile info."
+  @spec source(module()) :: String.t()
   def source(module) do
     with {:ok, bin} <- beam(module),
          {:ok, {^module, [compile_info: info]}} <- :beam_lib.chunks(bin, [:compile_info]),
@@ -105,6 +110,7 @@ defmodule GlaPlus.Loader do
   end
 
   @doc "Pretty-printed Core Erlang, for inspection."
+  @spec core_text(module()) :: String.t()
   def core_text(module) do
     {:ok, core} = core(module)
     core |> :core_pp.format() |> IO.iodata_to_binary()

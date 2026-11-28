@@ -9,7 +9,7 @@ defmodule GlaPlus.Step2PingPongTest do
   @moduletag :tlc
   @moduletag timeout: 600_000
 
-  defp buggy(extra \\ %{}),
+  defp buggy(extra),
     do: Map.merge(Map.from_struct(Scenario.load("scenarios/ping_pong.exs")), extra)
 
   test "buggy: wait-for cycle, found without a user property" do

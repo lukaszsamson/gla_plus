@@ -11,6 +11,7 @@ defmodule GlaPlus.Model do
   `:gla_choices` (a list, consumed from the front), so that a schedule the
   checker found can be run for real; without that it raises.
   """
+  @spec choose([option, ...]) :: option when option: term()
   def choose(options) when is_list(options) and options != [] do
     case Process.get(:gla_choices) do
       [choice | rest] ->

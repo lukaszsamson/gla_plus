@@ -29,6 +29,36 @@ defmodule GlaPlus.Check do
             assumptions: [],
             dir: nil
 
+  @typedoc """
+  The result of a check.
+
+    * `kind` - `:pass`, `:counterexample`, `:unsupported` (a run reached
+      something the model does not have) or `:inconclusive` (a bound or a
+      time limit was exceeded, or a pass would have been vacuous)
+    * `property` - for a counterexample, the invariant or property
+    * `reason` - for the other two, why
+    * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
+    * `terminals` - with `observe: true`, what the finished runs ended with
+    * `exhaustive` - `false` when the run was cut short somewhere without
+      that being an error: what lies beyond was not explored
+    * `assumptions` - what the model assumed about the code it ran
+    * `stats` - states, depth and times
+    * `dir` - the run's directory under `_gla/runs`
+  """
+  @type t :: %__MODULE__{
+          kind: :pass | :counterexample | :unsupported | :inconclusive | nil,
+          property: String.t() | nil,
+          reason: String.t() | nil,
+          trace: [map()] | nil,
+          terminals: [term()] | nil,
+          exhaustive: boolean(),
+          limits: [term()],
+          stats: map(),
+          diagnostics: [map()],
+          assumptions: [String.t()],
+          dir: Path.t() | nil
+        }
+
   @generic [
     "GlaNoHalt",
     "NoCrash",
@@ -42,6 +72,7 @@ defmodule GlaPlus.Check do
     @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
   end
 
+  @spec run(Scenario.t() | map()) :: t()
   def run(scenario) do
     started = System.monotonic_time(:millisecond)
     scenario = Scenario.new(scenario)
@@ -55,7 +86,7 @@ defmodule GlaPlus.Check do
   # time goes.
   defp log_timing(scenario, result, wall) do
     if path = System.get_env("GLA_TIMING") do
-      stats = result.stats || %{}
+      stats = result.stats
 
       line =
         Enum.join(
@@ -579,6 +610,7 @@ defmodule GlaPlus.Check do
   defp target(other), do: Value.term(other)
 
   @doc "Human-readable report."
+  @spec format(t()) :: String.t()
   def format(%__MODULE__{} = r) do
     head =
       case r.kind do

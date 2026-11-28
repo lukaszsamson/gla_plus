@@ -82,6 +82,33 @@ defmodule Fix.C7 do
   def md5, do: byte_size(:erlang.md5("abc"))
   def group_leader, do: is_pid(:erlang.group_leader())
 
+  # lists whose tail is not a list
+  def improper(tail \\ :t) do
+    l = [1, 2 | tail]
+    [a | rest] = l
+    [b | t] = rest
+
+    {a, b, t, is_list(l), is_list(rest), hd(l), tl(rest), [0 | l] == [0, 1, 2 | :t], [0] ++ l,
+     l < [1, 2, 3], l == [1, 2 | :t], [:x | :y],
+     try do
+       length(l)
+     rescue
+       ArgumentError -> :badarg
+     end}
+  end
+
+  # :dict from its own source (it keeps pairs as [key | value]);
+  # erlang:phash/2 is stubbed by the scenario
+  def dict do
+    d = :dict.store(:k, 1, :dict.new())
+    d = :dict.append(:l, 2, d)
+
+    {:dict.find(:k, d), :dict.fetch(:k, d), :dict.size(d), :dict.is_key(:z, d),
+     Enum.sort(:dict.to_list(:dict.erase(:k, d))), :dict.fold(fn _k, _v, n -> n + 1 end, 0, d)}
+  end
+
+  def one_slot(_term, _range), do: 1
+
   # captures inside a literal
   def tell(pid, msg), do: send(pid, msg)
 

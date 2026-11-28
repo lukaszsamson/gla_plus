@@ -162,5 +162,10 @@ defmodule Fix.R6 do
     end
   end
 
+  def sys_suspend do
+    {:ok, s} = GenServer.start_link(Srv, 7)
+    :sys.suspend(s)
+  end
+
   def exits_normal, do: exit(:normal)
 end

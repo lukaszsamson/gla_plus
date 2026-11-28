@@ -712,10 +712,8 @@ defmodule GlaPlus.Census do
           uniq: true,
           do: {:stub, "another module of the same application", inspect(cm)}
 
-    enter =
-      if :state_enter in row.notes,
-        do: [{:runtime, "gen_statem state enter calls", "callback_mode"}],
-        else: []
+    # (state enter calls are modelled since step 33)
+    enter = []
 
     Map.merge(row, %{
       local: Enum.uniq(issues(local, :local) ++ stubs ++ enter),

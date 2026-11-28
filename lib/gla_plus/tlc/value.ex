@@ -77,6 +77,10 @@ defmodule GlaPlus.TLC.Value do
   def term({:rec, %{"a" => a}}), do: inspect(String.to_atom(a))
   def term({:rec, %{"t" => es}}), do: "{" <> Enum.map_join(es, ", ", &term/1) <> "}"
   def term({:rec, %{"l" => es}}), do: "[" <> Enum.map_join(es, ", ", &term/1) <> "]"
+
+  def term({:rec, %{"il" => es, "it" => t}}),
+    do: "[" <> Enum.map_join(es, ", ", &term/1) <> " | " <> term(t) <> "]"
+
   def term({:rec, %{"p" => p}}), do: "#PID<" <> pid(p) <> ">"
   def term({:rec, %{"r" => [p, n]}}), do: "#Ref<#{pid(p)}.#{n}>"
   def term({:rec, %{"b" => s}}), do: inspect(text(s), binaries: :as_strings)
@@ -98,6 +102,10 @@ defmodule GlaPlus.TLC.Value do
   def to_elixir({:rec, %{"a" => a}}), do: String.to_atom(a)
   def to_elixir({:rec, %{"t" => es}}), do: es |> Enum.map(&to_elixir/1) |> List.to_tuple()
   def to_elixir({:rec, %{"l" => es}}), do: Enum.map(es, &to_elixir/1)
+
+  def to_elixir({:rec, %{"il" => es, "it" => t}}),
+    do: es |> Enum.map(&to_elixir/1) |> Enum.reverse() |> Enum.reduce(to_elixir(t), &[&1 | &2])
+
   def to_elixir({:rec, %{"b" => s}}), do: text(s)
 
   def to_elixir({:rec, %{"m" => {:fun, pairs}}}),

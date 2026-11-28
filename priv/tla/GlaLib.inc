@@ -17,12 +17,14 @@ BytesLess(a, b) == IF b = <<>> THEN FALSE
                    ELSE IF Head(a) # Head(b) THEN Head(a) < Head(b)
                    ELSE BytesLess(Tail(a), Tail(b))
 RECURSIVE TermLess(_, _), SeqLess(_, _), SortTermSet(_), InsertSorted(_, _), SortTerms(_)
+RECURSIVE ConsLess(_, _, _, _)
 
 \* An unnamed table id is a reference on the BEAM; here it sorts after the
 \* references the process made, by owner and then by age.
 TypeRank(x) == CASE IsInt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3 [] Is(x, "e") -> 3
                  [] IsFun(x) -> 4
                  [] IsPid(x) -> 6 [] IsTuple(x) -> 7 [] IsMap(x) -> 8 [] IsList(x) -> 9
+                 [] IsImp(x) -> 9
                  [] OTHER -> 10
 
 SeqLess(s, u) ==
@@ -49,7 +51,11 @@ TermLess(a, b) ==
                                         \/ a.e[1] = b.e[1] /\ a.e[2] < b.e[2]
          [] IsTuple(a) -> IF Len(a.t) # Len(b.t) THEN Len(a.t) < Len(b.t)
                           ELSE SeqLess(a.t, b.t)
-         [] IsList(a)  -> SeqLess(a.l, b.l)
+         [] IsList(a) /\ IsList(b) -> SeqLess(a.l, b.l)
+         \* (one of the two is an improper list: cell by cell)
+         [] IsList(a) \/ IsImp(a) ->
+              ConsLess(IF IsImp(a) THEN a.il ELSE a.l, IF IsImp(a) THEN a.it ELSE Nil,
+                       IF IsImp(b) THEN b.il ELSE b.l, IF IsImp(b) THEN b.it ELSE Nil)
          [] IsMap(a)   ->
               LET ka == SortTermSet(DOMAIN a.m)
                   kb == SortTermSet(DOMAIN b.m)
@@ -59,6 +65,14 @@ TermLess(a, b) ==
                                [i \in 1..Len(kb) |-> b.m[kb[i]]])
          [] Is(a, "b") -> BytesLess(a.b, b.b)
          [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of functions")
+
+\* Lists as cons cells: heads in order, then what is left of each.
+ConsLess(sa, ta, sb, tb) ==
+  LET rest(s, t) == IF s = <<>> THEN t ELSE IF t = Nil THEN TList(s) ELSE TImp(s, t)
+  IN  IF sa = <<>> \/ sb = <<>>
+      THEN rest(sa, ta) # rest(sb, tb) /\ TermLess(rest(sa, ta), rest(sb, tb))
+      ELSE IF Head(sa) = Head(sb) THEN ConsLess(Tail(sa), ta, Tail(sb), tb)
+      ELSE TermLess(Head(sa), Head(sb))
 
 InsertSorted(x, s) ==
   IF s = <<>> THEN <<x>>
@@ -81,7 +95,8 @@ BifAppend(a, b) ==      \* a ++ b
   IF ~IsList(a) THEN BadArg
   ELSE IF a.l = <<>> THEN Ok(b)
   ELSE IF IsList(b) THEN Ok(TList(a.l \o b.l))
-  ELSE Err(Unsupported(-7))
+  ELSE IF IsImp(b) THEN Ok(TImp(a.l \o b.il, b.it))
+  ELSE Ok(TImp(a.l, b))
 
 RECURSIVE RemoveFirst(_, _), Subtract(_, _)
 RemoveFirst(s, x) == IF s = <<>> THEN <<>>

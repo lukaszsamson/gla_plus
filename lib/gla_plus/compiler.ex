@@ -224,6 +224,8 @@ defmodule GlaPlus.Compiler do
     :lists,
     :orddict,
     :ordsets,
+    # (its hash, erlang:phash/2, is the scenario's to stub)
+    :dict,
     # (what the compiler does not turn into BIFs: struct!/2, put_in/3, ...)
     Kernel,
     Node,
@@ -4512,7 +4514,16 @@ defmodule GlaPlus.Compiler do
   defp lit([]), do: {:ok, "Nil"}
 
   defp lit(l) when is_list(l) do
-    if List.improper?(l), do: :error, else: lit_all(l, &"TList(<<#{&1}>>)")
+    if List.improper?(l) do
+      # [a, b | t]: the elements and the tail
+      {tail, init} = l |> improper() |> List.pop_at(-1)
+
+      with {:ok, items} <- lit_all(init, & &1),
+           {:ok, t} <- lit(tail),
+           do: {:ok, "TImp(<<#{items}>>, #{t})"}
+    else
+      lit_all(l, &"TList(<<#{&1}>>)")
+    end
   end
 
   defp lit(t) when is_tuple(t), do: lit_all(Tuple.to_list(t), &"TTup(<<#{&1}>>)")

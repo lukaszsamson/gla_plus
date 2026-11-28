@@ -58,6 +58,8 @@ Statems == {}
 Spares == <<>>
 StartMods == {}
 StartSmMods == {}
+EnterStatems == {}
+EnterSmMods == {}
 TermMods == {}
 KeepAlive == {}
 ExpectExit == {}

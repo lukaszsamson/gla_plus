@@ -18,6 +18,9 @@ TInt(n)    == [i |-> n]
 TAtom(s)   == [a |-> s]
 TTup(s)    == [t |-> s]
 TList(s)   == [l |-> s]
+\* A list whose last tail is not a list: [a, b | t]. s is not empty and t
+\* is not a list (BifCons and Tl keep it so).
+TImp(s, t) == [il |-> s, it |-> t]
 TMap(f)    == [m |-> f]
 TPid(p)    == [p |-> p]
 TRef(p, n) == [r |-> <<p, n>>]
@@ -62,15 +65,17 @@ IsAtom(x)   == Is(x, "a")
 IsTuple(x)  == Is(x, "t")
 IsTup(x, n) == Is(x, "t") /\ Len(x.t) = n
 IsList(x)   == Is(x, "l")
-IsCons(x)   == Is(x, "l") /\ Len(x.l) > 0
+IsImp(x)    == DOMAIN x = {"il", "it"}
+IsCons(x)   == (Is(x, "l") /\ Len(x.l) > 0) \/ IsImp(x)
 IsMap(x)    == Is(x, "m")
 IsPid(x)    == Is(x, "p")
 IsRef(x)    == Is(x, "r")
 IsFun(x)    == Is(x, "f")
 IsBool(x)   == Is(x, "a") /\ x.a \in {"true", "false"}
 Elem(x, n)  == x.t[n]
-Hd(x)       == Head(x.l)
-Tl(x)       == TList(Tail(x.l))
+Hd(x)       == IF IsImp(x) THEN Head(x.il) ELSE Head(x.l)
+Tl(x)       == IF IsImp(x) THEN (IF Len(x.il) = 1 THEN x.it ELSE TImp(Tail(x.il), x.it))
+               ELSE TList(Tail(x.l))
 HasKey(x, k) == k \in DOMAIN x.m
 MapGet(x, k) == x.m[k]
 IntOf(x)    == x.i
@@ -359,7 +364,7 @@ BifIsInteger(a) == Ok(Bool(IsInt(a)))
 BifIsAtom(a)    == Ok(Bool(IsAtom(a)))
 BifIsBoolean(a) == Ok(Bool(IsBool(a)))
 BifIsTuple(a)   == Ok(Bool(IsTuple(a)))
-BifIsList(a)    == Ok(Bool(IsList(a)))
+BifIsList(a)    == Ok(Bool(IsList(a) \/ IsImp(a)))
 BifIsMap(a)     == Ok(Bool(IsMap(a)))
 BifIsPid(a)     == Ok(Bool(IsPid(a)))
 BifIsBinary(a)  == Ok(Bool(Is(a, "b")))
@@ -425,7 +430,8 @@ BifHd(x)         == IF IsCons(x) THEN Ok(Hd(x)) ELSE Err(TAtom("badarg"))
 BifTl(x)         == IF IsCons(x) THEN Ok(Tl(x)) ELSE Err(TAtom("badarg"))
 BifLength(x)     == IF IsList(x) THEN Ok(TInt(Len(x.l))) ELSE Err(TAtom("badarg"))
 BifCons(h, x)    == IF IsList(x) THEN Ok(TList(<<h>> \o x.l))
-                    ELSE Err(Unsupported(-7))
+                    ELSE IF IsImp(x) THEN Ok(TImp(<<h>> \o x.il, x.it))
+                    ELSE Ok(TImp(<<h>>, x))
 
 (* Maps as finite functions from terms to terms. *)
 EmptyMap == TMap(<<>>)

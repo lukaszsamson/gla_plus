@@ -48,7 +48,13 @@ defmodule GlaPlus.Emit do
           statem_parts =
             for {name, {mod, arg}} <- scenario.statems do
               {seg, env} = Compiler.entry_segment(mod, :init, [term(arg)])
-              %{name: name, init: frame(seg, env, "sminit"), event: statem_dispatch(mod)}
+
+              %{
+                name: name,
+                init: frame(seg, env, "sminit"),
+                event: statem_dispatch(mod),
+                enter: state_enter?(mod)
+              }
             end
 
           {server_parts, client_parts, statem_parts, started_parts(modules, [], [])}
@@ -139,6 +145,9 @@ defmodule GlaPlus.Emit do
 
     \\* A GenServer started during the run: its module is in h.mod.
     StartMods == {#{Enum.map_join(started, ", ", & &1.name)}}
+    \\* gen_statem processes whose callback_mode has state_enter
+    EnterStatems == {#{statem_parts |> Enum.filter(& &1.enter) |> Enum.map_join(", ", & &1.name)}}
+    EnterSmMods == {#{started_sm |> Enum.filter(& &1.enter) |> Enum.map_join(", ", & &1.name)}}
     \\* ... and a gen_statem
     StartSmMods == {#{Enum.map_join(started_sm, ", ", & &1.name)}}
     gla_started(self, e, r, h) ==
@@ -328,6 +337,11 @@ defmodule GlaPlus.Emit do
       "ApplyFunP(self, f, args, h) ==\n  #{pbody}"
   end
 
+  defp state_enter?(mod) do
+    Code.ensure_loaded(mod)
+    function_exported?(mod, :callback_mode, 0) and :state_enter in List.wrap(mod.callback_mode())
+  end
+
   # How a gen_statem's events reach its callback module, by callback mode:
   # one handle_event/4, or one function of arity 3 per state name.
   defp statem_dispatch(mod) do
@@ -337,9 +351,6 @@ defmodule GlaPlus.Emit do
       if function_exported?(mod, :callback_mode, 0),
         do: List.wrap(mod.callback_mode()),
         else: raise(ArgumentError, "#{inspect(mod)} is not loaded or has no callback_mode/0")
-
-    if :state_enter in modes,
-      do: raise(ArgumentError, "#{inspect(mod)}: state enter calls are not modelled yet")
 
     if :handle_event_function in modes do
       "#{Compiler.entry_operator(mod, :handle_event, 4)}(p, type, content, state, data, h)"
@@ -414,7 +425,8 @@ defmodule GlaPlus.Emit do
           module: mod,
           name: "TAtom(#{Compiler.str(Atom.to_string(mod))})",
           init: Compiler.entry_operator(mod, :init, 1),
-          event: statem_dispatch(mod)
+          event: statem_dispatch(mod),
+          enter: state_enter?(mod)
         }
 
         started_parts(modules, done, [part | done_sm])

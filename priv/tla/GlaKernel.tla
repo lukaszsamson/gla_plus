@@ -69,6 +69,7 @@ TermFrame(reason) ==
   [pc |-> "term", env |-> [reason |-> reason], wait |-> NoWait, ctx |-> [k |-> "none"]]
 \* the callbacks of a GenServer after init
 ServerKinds == {"call", "cast", "info", "cont"}
+EnterFrame(old) == [pc |-> "smenter", env |-> [old |-> old], wait |-> NoWait, ctx |-> [k |-> "none"]]
 
 Alive(p) == status[p].alive
 (* Processes started during the run. The scenario has spare processes      *)
@@ -82,6 +83,8 @@ DynMod(p)   == IF p \in SpareSet THEN sys.dyn[p] ELSE TAtom("$none")
 IsServer(p) == p \in Servers \/ DynMod(p) \in StartMods
 \* ... and a gen_statem started during the run
 IsStatem(p) == p \in Statems \/ DynMod(p) \in StartSmMods
+\* ... with state enter calls (callback_mode has state_enter)
+SmEnters(p) == p \in EnterStatems \/ DynMod(p) \in EnterSmMods
 HasTerm(p)  == p \in HasTerminate \/ DynMod(p) \in TermMods
 FreeSpares  == {i \in 1..Len(Spares) : Unborn(Spares[i])}
 FirstSpare  == Spares[CHOOSE i \in FreeSpares : \A j \in FreeSpares : i <= j]
@@ -654,15 +657,23 @@ SmResult(p, v, ctx) ==
   IN  IF f.kind \in {"bad", "unsup"} THEN f
       ELSE IF \E i \in 1..Len(f.acts) : ~ActKnown(f.acts[i])
       THEN SmUnsup("a gen_statem action that is not modelled")
+      \* a state enter call may not change the state, postpone, or insert events
+      ELSE IF "enter" \in DOMAIN ctx /\
+              (\/ f.kind = "go" /\ f.state # SmKeep /\ f.state # Elem(st[p], 1)
+               \/ \E i \in 1..Len(f.acts) : ActPost(f.acts[i]) \/ ActNext(f.acts[i]))
+      THEN SmBad
       ELSE
         LET acts    == f.acts
             init    == ctx.k = "sminit"
+            \* a state enter call: no event is taken from a queue, and the
+            \* event timeout a transition asked for stays
+            enter   == "enter" \in DOMAIN ctx
             old     == IF init THEN NoneT ELSE Elem(st[p], 1)
             state   == IF f.state = SmKeep THEN old ELSE f.state
             data    == IF f.data = SmKeep /\ ~init THEN Elem(st[p], 2) ELSE f.data
             changed == state # old /\ ~init
             sm      == sys.sm[p]
-            restq   == IF ~init /\ ctx.internal THEN Tail(sm.q) ELSE sm.q
+            restq   == IF ~init /\ ~enter /\ ctx.internal THEN Tail(sm.q) ELSE sm.q
             post1   == IF ~init /\ (\E i \in 1..Len(acts) : ActPost(acts[i]))
                        THEN Append(sm.post, ctx.ev) ELSE sm.post
             nx      == SelectSeq(acts, ActNext)
@@ -687,11 +698,11 @@ SmResult(p, v, ctx) ==
                                    /\ tm[i].time = TInt(0)
                                    /\ tm[i].ref # <<p, -2>> \/ front = <<>>)
             zero    == [i \in 1..Len(zs) |-> [type |-> tm[zs[i]].ev, content |-> tm[zs[i]].msg]]
-            cancel  == <<[ref |-> <<p, -2>>, nm |-> NoneT]>>
+            cancel  == (IF enter THEN <<>> ELSE <<[ref |-> <<p, -2>>, nm |-> NoneT]>>)
                        \o (IF changed THEN <<[ref |-> <<p, -1>>, nm |-> NoneT]>> ELSE <<>>)
                        \o [i \in 1..Len(lasts) |-> [ref |-> tm[lasts[i]].ref, nm |-> tm[lasts[i]].nm]]
             kept    == {t \in sys.timers :
-                          ~ \/ t.ref = <<p, -2>>
+                          ~ \/ ~enter /\ t.ref = <<p, -2>>
                             \/ changed /\ t.ref = <<p, -1>>
                             \/ \E u \in news : t.ref = u.ref /\ t.nm = u.nm}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
@@ -821,6 +832,9 @@ Return(p, v, mb, ctx, lst) ==
     [] ctx.k \in {"statem", "sminit"} ->
          LET r == SmResult(p, v, ctx)
          IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
+             \* (gen_statem's own reason for what an enter call may not return)
+             ELSE IF r.kind = "bad" /\ "enter" \in DOMAIN ctx
+             THEN DoExit(p, TTup(<<TAtom("bad_state_enter_return_from_state_function"), v>>), mb, lst)
              ELSE IF r.kind = "bad" THEN BadReturn(p, v, mb, lst)
              ELSE \* a timeout that already fired and is still queued is
                   \* dropped when it is cancelled or replaced
@@ -840,15 +854,22 @@ Return(p, v, mb, ctx, lst) ==
                               ELSE r.replies
                       e   == EnqSeq(mb1, IF reps = <<>> THEN <<>> ELSE <<Head(reps)>>)
                       more == IF reps = <<>> THEN <<>> ELSE Tail(reps)
+                      \* With state enter calls: after init/1 and after every
+                      \* change of state the callback is called with enter and
+                      \* the state it comes from, before any other event.
+                      enters == /\ SmEnters(p) /\ r.kind = "go" /\ "enter" \notin DOMAIN ctx
+                                /\ (ctx.k = "sminit" \/ r.state # Elem(st[p], 1))
+                      from  == IF ctx.k = "sminit" THEN r.state ELSE Elem(st[p], 1)
+                      next  == IF enters THEN EnterFrame(from) ELSE IdleFrame
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
                       ELSE IF more # <<>>
                       THEN Local(p, e.mb,
                                  [pc |-> "smflush", wait |-> NoWait, ctx |-> [k |-> "none"],
                                   env |-> [rest |-> more, stop |-> r.kind = "stop",
-                                           reason |-> r.reason]],
+                                           reason |-> r.reason, next |-> next]],
                                  s, lst)
                       ELSE IF r.kind = "stop" THEN DoStop(p, r.reason, s, e.mb, lst)
-                      ELSE Local(p, e.mb, IdleFrame, s, lst)
+                      ELSE Local(p, e.mb, next, s, lst)
     [] ctx.k = "init" ->
          \* A GenServer started during the run tells the process that waits
          \* in start / start_link. When init/1 fails that process learns it
@@ -1153,7 +1174,7 @@ Init ==
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
-  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "term"}
+  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "term", "smenter"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
   \* LET, so that TLC holds it as a value (see bind_result in the compiler).
@@ -1216,12 +1237,25 @@ StopAsked(p) ==
 (* gen_statem: their loops are the kernel's, which does not answer them.   *)
 SysReq(m) == m.k = "info" /\ IsTagged(m.msg, 3, "system") /\ IsTup(Elem(m.msg, 2), 2)
              /\ IsPid(Elem(Elem(m.msg, 2), 1))
+\* (get_state is answered: {ok, State}, to the caller or, when the tag of
+\* the request is gen:call's [alias | Ref], to that alias while it is one.)
 SysAsked(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ SysReq(Head(mbox[p]))
-  /\ Halt(<<"unsupported", "a sys request to a GenServer or a gen_statem (only GenServer.stop is modelled)">>,
-          [act |-> "recv", p |-> p, in |-> Head(mbox[p]), out |-> <<"none">>, loc |-> ""])
+  /\ LET m    == Head(mbox[p])
+         from == Elem(m.msg, 2)
+         tag  == Elem(from, 2)
+         via  == IsImp(tag) /\ tag.il = <<TAtom("alias")>> /\ IsRef(tag.it)
+         to   == IF via THEN AliasOf(RefOf(tag.it)) ELSE PidOf(Elem(from, 1))
+         lst  == [act |-> "recv", p |-> p, in |-> m, out |-> <<"none">>, loc |-> ""]
+         mb   == [mbox EXCEPT ![p] = Tail(@)]
+         ans  == Info(TTup(<<tag, TTup(<<TAtom("ok"), st[p]>>)>>))
+     IN  IF Elem(m.msg, 3) # TAtom("get_state")
+         THEN Halt(<<"unsupported", "a sys request to a GenServer or a gen_statem other than get_state and terminate">>, lst)
+         ELSE IF to = NoProc \/ ~Alive(to) THEN Local(p, mb, IdleFrame, st[p], lst)
+         ELSE IF Len(mbox[to]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", to>>, lst)
+         ELSE Local(p, [mb EXCEPT ![to] = Append(@, ans)], IdleFrame, st[p], lst)
   /\ UNCHANGED <<heap, sys>>
 
 (* GenServer loop: take the oldest message and dispatch it. *)
@@ -1403,7 +1437,18 @@ SmFlush(p) ==
          THEN Local(p, e1.mb, [frame[p] EXCEPT !.env.rest = more], st[p], lst) /\ UNCHANGED <<heap, sys>>
          ELSE IF e.stop
          THEN DoStop(p, e.reason, st[p], e1.mb, lst) /\ UNCHANGED <<heap, sys>>
-         ELSE Local(p, e1.mb, IdleFrame, st[p], lst) /\ UNCHANGED <<heap, sys>>
+         ELSE Local(p, e1.mb, e.next, st[p], lst) /\ UNCHANGED <<heap, sys>>
+
+(* A state enter call: the callback with enter and the state it comes from. *)
+SmEnter(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ frame[p].pc = "smenter"
+  /\ LET ev  == [type |-> TAtom("enter"), content |-> frame[p].env.old]
+         ctx == [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE]
+     IN  \E o \in {Via6(HandleEvent, p, ev.type, ev.content,
+                         Elem(st[p], 1), Elem(st[p], 2), HeapOf(p))} :
+           Apply(p, o, mbox, ctx,
+                 [act |-> "event", p |-> p, in |-> ev, out |-> Brief(o), loc |-> o.loc])
 
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
@@ -1641,7 +1686,7 @@ CallStall ==
 
 Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
-                         \/ Recv(p) \/ SmStep(p) \/ SmFlush(p)
+                         \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
                          \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p)
   \/ \E d \in sys.doomed : Reap(d)

@@ -63,6 +63,7 @@ defmodule GlaPlus.Step45CensusBatchTest do
         :capture_send,
         :capture_in_list,
         :capture_in_tuple,
+        :improper,
         :exported,
         :bifs,
         :structs,
@@ -80,6 +81,26 @@ defmodule GlaPlus.Step45CensusBatchTest do
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end
+  end
+
+  test "dict from its own source, with its hash stubbed" do
+    expected = beam(:dict)
+
+    r =
+      Check.run(%{
+        name: "c7_dict",
+        files: ["test/fixtures/census7.ex"],
+        props: "scenarios/results_props.tla",
+        observe: true,
+        clients: [c1: {D, :dict, []}],
+        stubs: %{{:erlang, :phash, 2} => {D, :one_slot}},
+        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000}
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert [obs] = r.terminals
+    assert ["ok", v] = Value.get(obs, {:mv, "c1"})
+    assert Value.to_elixir(v) == expected
   end
 
   test "md5 and the group leader are still unsupported, and say so" do

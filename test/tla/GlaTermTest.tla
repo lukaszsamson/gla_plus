@@ -37,7 +37,12 @@ ASSUME BifDiv(TInt(1), TInt(0)).v = TAtom("badarith")
 ASSUME BifEq(TInt(1), TAtom("ok")).v = False /\ BifEq(M1, M1).v = True
 ASSUME BifElement(TInt(2), TTup(<<TInt(1), TAtom("x")>>)).v = TAtom("x")
 ASSUME ~BifElement(TInt(3), TTup(<<TInt(1)>>)).ok
-ASSUME BifCons(TInt(0), Nil).v = TList(<<TInt(0)>>) /\ ~BifCons(TInt(0), TInt(1)).ok
+ASSUME BifCons(TInt(0), Nil).v = TList(<<TInt(0)>>)
+\* an improper list, and what its cells are
+ASSUME BifCons(TInt(0), TInt(1)).v = TImp(<<TInt(0)>>, TInt(1))
+ASSUME BifCons(TInt(9), TImp(<<TInt(0)>>, TInt(1))).v = TImp(<<TInt(9), TInt(0)>>, TInt(1))
+ASSUME Tl(TImp(<<TInt(9), TInt(0)>>, TInt(1))) = TImp(<<TInt(0)>>, TInt(1))
+ASSUME Tl(TImp(<<TInt(0)>>, TInt(1))) = TInt(1) /\ IsCons(TImp(<<TInt(0)>>, TInt(1)))
 
 (* Mixed terms in a state variable, across a real next-state relation. *)
 Init == x = TInt(1)

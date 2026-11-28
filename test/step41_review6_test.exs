@@ -86,19 +86,22 @@ defmodule GlaPlus.Step41Review6Test do
     assert r.reason =~ "finite timeout"
   end
 
-  test "a sys request to a GenServer is not answered by the model, and says so" do
-    assert beam(:sys_by_hand) == {:ok, 7}
-    {r, _} = model(:sys_by_hand)
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "sys request"
+  # (since step 33: the request goes through OTP's own gen:call, whose tag
+  # is the improper list [alias | ref], and the kernel answers get_state)
+  test "sys:get_state of a GenServer, through sys and written out by hand" do
+    for {fun, expected} <- [sys_get_state: 7, sys_by_hand: {:ok, 7}] do
+      assert beam(fun) == expected
+      {r, results} = model(fun)
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [expected]
+    end
   end
 
-  test "an improper list stops the check: it is not an exit of the program" do
-    # (:sys.get_state/1 goes through gen:call, which tags with [alias | ref])
-    assert beam(:sys_get_state) == 7
-    {r, _} = model(:sys_get_state)
+  test "another sys request to a GenServer is not answered by the model, and says so" do
+    assert beam(:sys_suspend) == :ok
+    {r, _} = model(:sys_suspend)
     assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "improper list"
+    assert r.reason =~ "sys request"
   end
 
   test "a translation that does not finish in time is inconclusive, TLC is not started" do

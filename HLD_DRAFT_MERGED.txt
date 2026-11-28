@@ -1264,12 +1264,11 @@ Order of the open work (replaces the OPEN list of M7 in 9.3)
   5. DONE (test/step44_supervisor_surface_test.exs): start_child,
      terminate_child, restart_child, delete_child, rest_for_one,
      simple_one_for_one. OPEN: Task.async_stream (enumerating a stream).
-  6. DONE, measured (GLA_TIMING): 648 checks in the default suite take
-     1,356 s of its 1,378 s; 1,165 s of that is TLC and 186 s
-     translation, 4 s anything else. 615 checks take under 5 s each and
-     718 s together: about 1.2 s per check is the start of a JVM.
-     Nothing waits needlessly. What would help: several checks in one
-     JVM, or test files in separate VMs; neither is needed for an alpha.
+  6. PARTLY (docs/STEP31.md): functions with steps above a size are
+     written once; a step that used no table others can see goes on.
+     12.5 MB to 5.3 MB for the tree; the shard scenario 122 s to 44 s.
+     OPEN: the same for functions without steps (operators written once
+     instead of expressions written out), definitions nothing reaches.
   7. DONE (docs/STEP32.md): the calls the census counted as missing,
      and Registry, pg and the locks of global as models in Elixir over
      kernel operations. Census: 88% of entry points, 104 of 129 whole
@@ -1344,8 +1343,12 @@ Order of the open work (replaces section 17's)
      the real tree. The stubbed ones stay as the small versions.
   5a. DONE (test/step57_async_stream_test.exs): Task.async_stream as a
      model. The licence is Apache-2.0; mix hex.build builds.
-  6. Measure the suite (translation, each run of TLC, the BEAM side),
-     then decide about separate VMs for parallel runs.
+  6. DONE, measured (GLA_TIMING): 648 checks in the default suite take
+     1,356 s of its 1,378 s; 1,165 s of that is TLC and 186 s
+     translation, 4 s anything else. 615 checks take under 5 s each and
+     718 s together: about 1.2 s per check is the start of a JVM.
+     Nothing waits needlessly. What would help: several checks in one
+     JVM, or test files in separate VMs; neither is needed for an alpha.
   7. After the alpha: Task.async_stream, streams with effects, more
      than one node (the headline of the next version), a clock that
      moves anywhere on large scenarios.

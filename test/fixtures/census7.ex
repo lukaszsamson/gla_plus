@@ -77,7 +77,10 @@ defmodule Fix.C7 do
 
   def floats, do: {trunc(7 / 2), round(2.5), 1.5 * 2 == 3.0}
 
-  def text, do: {Base.encode16("ab"), to_charlist("ab")}
+  def text(s \\ "AbC-d") do
+    {Base.encode16("ab"), to_charlist("ab"), String.downcase(s), String.upcase(s),
+     :binary.at(s, 1), :binary.replace(s, "-", "+"), :binary.replace(s, "zz", "+")}
+  end
 
   def md5, do: byte_size(:erlang.md5("abc"))
   def group_leader, do: is_pid(:erlang.group_leader())

@@ -311,6 +311,16 @@ Utf8Points(x, off) == IF off = Len(x.b) THEN <<>>
 RECURSIVE Utf8All(_, _)
 Utf8All(x, off) == off = Len(x.b) \/ (Utf8Ok(x, off) /\ Utf8All(x, off + Utf8Len(x, off)))
 StrToCharlist(x) == IF Is(x, "b") /\ Utf8All(x, 0) THEN Ok(TList(Utf8Points(x, 0))) ELSE StrUnsup
+\* binary:at/2, binary:replace/3 (the first occurrence)
+BinAt(x, i) == IF Is(x, "b") /\ Is(i, "i") /\ i.i >= 0 /\ i.i < Len(x.b)
+               THEN Ok(TInt(x.b[i.i + 1])) ELSE Err(TAtom("badarg"))
+BinReplaceFirst(x, p, r) ==
+  IF ~Is(x, "b") \/ ~Is(r, "b") THEN Err(TAtom("badarg"))
+  ELSE IF ~Is(p, "b") THEN StrUnsup
+  ELSE IF p.b = <<>> THEN Err(TAtom("badarg"))
+  ELSE LET i == FindSub(x.b, p.b)
+       IN  IF i = 0 THEN Ok(x)
+           ELSE Ok(TBin(SubSeq(x.b, 1, i - 1) \o r.b \o SubSeq(x.b, i + Len(p.b), Len(x.b))))
 \* List.Chars.to_charlist/1 for a string or a list
 ToCharlist(x) == IF Is(x, "b") THEN StrToCharlist(x) ELSE IF IsList(x) THEN Ok(x) ELSE StrUnsup
 \* binary:match/2 with one pattern that is a binary: {Start, Length} or nomatch

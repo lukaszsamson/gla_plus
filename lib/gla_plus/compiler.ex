@@ -178,6 +178,8 @@ defmodule GlaPlus.Compiler do
     {String, :to_charlist, 1} => {"StrToCharlist", false, 1},
     {List.Chars, :to_charlist, 1} => {"ToCharlist", false, 1},
     {:binary, :match, 2} => {"BinMatch", false, 2},
+    {:binary, :at, 2} => {"BinAt", false, 2},
+    {:binary, :replace, 3} => {"BinReplaceFirst", false, 3},
     {String, :to_integer, 1} => {"BifBinaryToInteger", false, 1},
     {String, :to_atom, 1} => {"BinToAtom", false, 1},
     {String, :to_existing_atom, 1} => {"BinToExistingAtom", false, 1},

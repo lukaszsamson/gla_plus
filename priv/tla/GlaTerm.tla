@@ -131,10 +131,22 @@ IoText(x) == IF Is(x, "b") THEN x.b
 IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x))) ELSE Err(TAtom("badarg"))
 \* Bytes of a binary, for patterns: `off` bytes have been taken already.
 IsBin(x) == Is(x, "b")
+RECURSIVE Pow2(_)
+Pow2(n) == IF n = 0 THEN 1 ELSE 2 * Pow2(n - 1)
 RECURSIVE BytesInt(_)      \* unsigned, the first byte the highest
 BytesInt(s) == IF s = <<>> THEN 0 ELSE BytesInt(SubSeq(s, 1, Len(s) - 1)) * 256 + s[Len(s)]
 BinHas(x, off, n) == n >= 0 /\ off + n <= Len(x.b)
 BinInt(x, off, n) == TInt(BytesInt(SubSeq(x.b, off + 1, off + n)))
+\* an integer of n bytes that is little-endian (the first byte the lowest)
+\* and / or signed (two's complement)
+RevSeq(s) == [i \in 1..Len(s) |-> s[Len(s) + 1 - i]]
+BinIntX(x, off, n, little, signed) ==
+  LET bs == SubSeq(x.b, off + 1, off + n)
+      v  == BytesInt(IF little THEN RevSeq(bs) ELSE bs)
+  IN  TInt(IF signed /\ n > 0 /\ 2 * v >= Pow2(8 * n) THEN v - Pow2(8 * n) ELSE v)
+\* a field of `bits` bits inside the n bytes at off, `shift` bits from their end
+BinBits(x, off, n, shift, bits) ==
+  TInt((BytesInt(SubSeq(x.b, off + 1, off + n)) \div Pow2(shift)) % Pow2(bits))
 BinSub(x, off, n) == TBin(SubSeq(x.b, off + 1, off + n))
 BinRest(x, off)   == TBin(SubSeq(x.b, off + 1, Len(x.b)))
 BinIs(x, off, bs) == off + Len(bs) <= Len(x.b) /\ SubSeq(x.b, off + 1, off + Len(bs)) = bs
@@ -170,6 +182,21 @@ BinOfInt(x, n) == IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 /\ x.i >= 0
                   THEN Ok(TBin(IntBytesN(x.i, n.i)))
                   ELSE IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 THEN Err(Unsupported(-5))
                   ELSE Err(TAtom("badarg"))
+\* <<V:N/little>>, <<V:N/signed>>: the value modulo 2^(8n), as on the BEAM
+BinOfIntX(x, n, little) ==
+  IF ~Is(x, "i") THEN Err(TAtom("badarg"))
+  ELSE LET bs == IntBytesN(x.i % Pow2(8 * n), n)
+       IN  Ok(TBin(IF little THEN RevSeq(bs) ELSE bs))
+\* fields of sizes[i] bits, one after the other, that fill whole bytes
+RECURSIVE BitsSum(_, _)
+BitsSum(vs, sizes) ==
+  IF vs = <<>> THEN 0
+  ELSE (Head(vs).i % Pow2(Head(sizes))) + Pow2(Head(sizes)) * BitsSum(Tail(vs), Tail(sizes))
+RECURSIVE SeqSum(_)
+SeqSum(s) == IF s = <<>> THEN 0 ELSE Head(s) + SeqSum(Tail(s))
+BinOfBits(vs, sizes) ==
+  IF \E i \in 1..Len(vs) : ~Is(vs[i], "i") THEN Err(TAtom("badarg"))
+  ELSE Ok(TBin(IntBytesN(BitsSum(RevSeq(vs), RevSeq(sizes)), SeqSum(sizes) \div 8)))
 BinOfUtf8(x) ==
   IF ~Is(x, "i") \/ x.i < 0 \/ x.i > 1114111 \/ (x.i >= 55296 /\ x.i <= 57343)
   THEN Err(TAtom("badarg"))
@@ -387,7 +414,7 @@ BifDeleteElement(i, x) ==
   THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o SubSeq(x.t, i.i + 1, Len(x.t))))
   ELSE Err(TAtom("badarg"))
 \* integer_to_binary/2 and integer_to_list/2: digits in a base from 2 to 36
-RECURSIVE BaseDigits(_, _), BitOp(_, _, _), Pow2(_)
+RECURSIVE BaseDigits(_, _), BitOp(_, _, _)
 BaseDigit(d) == IF d < 10 THEN 48 + d ELSE 55 + d
 BaseDigits(n, b) == IF n < b THEN <<BaseDigit(n)>>
                     ELSE BaseDigits(n \div b, b) \o <<BaseDigit(n % b)>>
@@ -414,7 +441,6 @@ BifBit(op, a, b) == IF ~IsInt(a) \/ ~IsInt(b) THEN Err(TAtom("badarith"))
 BifBand(a, b) == BifBit("and", a, b)
 BifBor(a, b)  == BifBit("or", a, b)
 BifBxor(a, b) == BifBit("xor", a, b)
-Pow2(n) == IF n = 0 THEN 1 ELSE 2 * Pow2(n - 1)
 BifBsl(a, n) == IF ~IsInt(a) \/ ~IsInt(n) THEN Err(TAtom("badarith"))
                 ELSE IF a.i < 0 \/ n.i < 0 \/ n.i > 62 THEN Err(Unsupported(-9))
                 ELSE InRange(a.i * Pow2(n.i))

@@ -1429,14 +1429,53 @@ defmodule GlaPlus.Compiler do
   compiler handles: whole bytes (integers of 8, 16, ... bits, unsigned,
   the first byte the highest), binaries, UTF-8 code points.
   """
-  def bytes_binary?(node) do
-    Enum.all?(:cerl.binary_segments(node), &(segment(&1) != :other))
+  def bytes_binary?(node), do: :other not in segments(node)
+
+  # The segments of a binary. Integer fields that are not whole bytes by
+  # themselves (<<flag::1, len::15>>) are taken together, a run of them
+  # that fills whole bytes: {:bits, [{value, bits}], bytes}.
+  defp segments(node) do
+    {done, open} =
+      Enum.reduce(:cerl.binary_segments(node), {[], []}, fn seg, {done, open} ->
+        case {bit_field(seg), open, segment(seg)} do
+          # inside a run, or a field that starts one
+          {{val, bits}, open, kind} when open != [] or kind == :other ->
+            open = [{val, bits} | open]
+            total = open |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+
+            if rem(total, 8) == 0,
+              do: {[{:bits, Enum.reverse(open), div(total, 8)} | done], []},
+              else: {done, open}
+
+          {_, [], kind} ->
+            {[kind | done], []}
+
+          # something that is not such a field in the middle of a byte
+          {nil, _open, _kind} ->
+            {[:other | done], []}
+        end
+      end)
+
+    Enum.reverse(if open == [], do: done, else: [:other | done])
+  end
+
+  # an unsigned big-endian integer field with a size that is written out
+  defp bit_field(seg) do
+    size = :cerl.bitstr_size(seg)
+    flags = :cerl.concrete(:cerl.bitstr_flags(seg))
+
+    if :cerl.concrete(:cerl.bitstr_type(seg)) == :integer and :cerl.is_literal(size) and
+         is_integer(:cerl.concrete(size)) and :little not in flags and :native not in flags and
+         :signed not in flags do
+      {:cerl.bitstr_val(seg), :cerl.concrete(size) * :cerl.concrete(:cerl.bitstr_unit(seg))}
+    end
   end
 
   # What a segment is:
   #   {:int, value, size}    an integer of `size` bytes
   #   {:bin, value, size}    a binary of `size` bytes, or :all
   #   {:utf8, value}         a code point
+  #   {:intx, value, size, little?, signed?}   a little-endian or signed integer
   # `size` is a number of bytes or a Core Erlang expression for it.
   defp segment(seg) do
     val = :cerl.bitstr_val(seg)
@@ -1455,12 +1494,24 @@ defmodule GlaPlus.Compiler do
       end
 
     cond do
-      type == :integer and plain? and bytes != nil -> {:int, val, bytes}
+      type == :integer and plain? and bytes != nil ->
+        {:int, val, bytes}
+
+      type == :integer and :native not in flags and is_integer(bytes) ->
+        {:intx, val, bytes, :little in flags, :signed in flags}
+
       # (the rest as a bitstring is the rest as a binary: there are only whole bytes)
-      type in [:binary, :bitstring] and lit == :all -> {:bin, val, :all}
-      type == :binary and bytes != nil -> {:bin, val, bytes}
-      type == :utf8 -> {:utf8, val}
-      true -> :other
+      type in [:binary, :bitstring] and lit == :all ->
+        {:bin, val, :all}
+
+      type == :binary and bytes != nil ->
+        {:bin, val, bytes}
+
+      type == :utf8 ->
+        {:utf8, val}
+
+      true ->
+        :other
     end
   end
 
@@ -1469,8 +1520,8 @@ defmodule GlaPlus.Compiler do
   # becomes a binary by an operator, and the parts are concatenated.
   defp comp_binary(node, env, ctx, k) do
     parts =
-      Enum.map(:cerl.binary_segments(node), fn seg ->
-        case segment(seg) do
+      Enum.map(segments(node), fn kind ->
+        case kind do
           {:int, val, n} when is_integer(n) ->
             if :cerl.is_literal(val) and is_integer(:cerl.concrete(val)) and
                  :cerl.concrete(val) >= 0,
@@ -1495,7 +1546,7 @@ defmodule GlaPlus.Compiler do
 
     if :other in chunks do
       unsup(
-        "binary construction with a segment that is not whole bytes, a binary or a code point (floats, bits, little-endian or signed integers)",
+        "binary construction with a segment that is not an integer, a binary or a code point, or that does not end at a whole byte (floats, bitstrings)",
         ctx
       )
     else
@@ -1540,6 +1591,33 @@ defmodule GlaPlus.Compiler do
 
       {:utf8, val} ->
         comp(val, env, ctx, big(fn v -> bif("BinOfUtf8", [v], ctx, big(next)) end))
+
+      {:intx, val, n, little, _signed} ->
+        comp(
+          val,
+          env,
+          ctx,
+          big(fn v ->
+            bif(
+              "BinOfIntX",
+              [v, {"#{n}", no_fv()}, {if(little, do: "TRUE", else: "FALSE"), no_fv()}],
+              ctx,
+              big(next)
+            )
+          end)
+        )
+
+      {:bits, fields, _bytes} ->
+        comp_list(Enum.map(fields, &elem(&1, 0)), env, ctx, fn vs ->
+          sizes = Enum.map_join(fields, ", ", &to_string(elem(&1, 1)))
+
+          bif(
+            "BinOfBits",
+            [{"<<" <> codes(vs) <> ">>", fvs(vs)}, {"<<#{sizes}>>", no_fv()}],
+            ctx,
+            big(next)
+          )
+        end)
     end
   end
 
@@ -1547,13 +1625,9 @@ defmodule GlaPlus.Compiler do
   # before it end. Conditions come before what they guard.
   defp match_binary(pat, v, env) do
     {conds, binds, env, off, rest?, _local} =
-      Enum.reduce(:cerl.binary_segments(pat), {["IsBin(#{v})"], [], env, "0", false, %{}}, fn seg,
-                                                                                              {cs,
-                                                                                               bs,
-                                                                                               e,
-                                                                                               off,
-                                                                                               _rest?,
-                                                                                               local} ->
+      Enum.reduce(segments(pat), {["IsBin(#{v})"], [], env, "0", false, %{}}, fn seg,
+                                                                                 {cs, bs, e, off,
+                                                                                  _rest?, local} ->
         size_code = fn
           n when is_integer(n) ->
             "#{n}"
@@ -1586,7 +1660,32 @@ defmodule GlaPlus.Compiler do
           {cs2, bs2, e2, if(name, do: Map.put(local, name, expr), else: local)}
         end
 
-        case segment(seg) do
+        case seg do
+          {:intx, val, n, little, signed} ->
+            {cs2, bs2, e2, local} =
+              bind.(
+                val,
+                "BinIntX(#{v}, #{off}, #{n}, #{if little, do: "TRUE", else: "FALSE"}, #{if signed, do: "TRUE", else: "FALSE"})"
+              )
+
+            {cs ++ ["BinHas(#{v}, #{off}, #{n})"] ++ cs2, bs ++ bs2, e2, "(#{off} + #{n})", false,
+             local}
+
+          # fields of bits: each is cut out of the bytes of the run
+          {:bits, fields, n} ->
+            start = {cs ++ ["BinHas(#{v}, #{off}, #{n})"], bs, e, local, 0}
+
+            {cs3, bs3, e3, local3, _} =
+              Enum.reduce(fields, start, fn {val, bits}, {cs, bs, e, local, used} ->
+                expr = "BinBits(#{v}, #{off}, #{n}, #{8 * n - used - bits}, #{bits})"
+                {cs2, bs2, e2} = match(val, expr, e)
+                name = if :cerl.type(val) == :var, do: :cerl.var_name(val)
+                local = if name, do: Map.put(local, name, expr), else: local
+                {cs ++ cs2, bs ++ bs2, e2, local, used + bits}
+              end)
+
+            {cs3, bs3, e3, "(#{off} + #{n})", false, local3}
+
           {:int, val, n} ->
             nb = size_code.(n)
 

@@ -13,9 +13,7 @@ defmodule GlaPlus.Step56FinchPoolTest do
   afterwards the pool counts no connection in use. A mutant of the pool
   that forgets the death in its count is caught.
 
-  Needs a compiled finch and nimble_pool with debug information. The
-  tests do not fetch them: `GLA_FINCH_EBIN` and `GLA_NIMBLE_POOL_EBIN`
-  name the directories, and the cases are skipped when there is none.
+  finch and nimble_pool are dependencies of the test environment.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader}
@@ -26,26 +24,15 @@ defmodule GlaPlus.Step56FinchPoolTest do
   @moduletag timeout: 900_000
   @compile {:no_warn_undefined, [Fix.Finch, Fix.Finch.Conn]}
   @file_ "test/fixtures/finch_pool.ex"
-  @local "/Users/lukaszsamson/phoenix_test/bandit"
-
   defp ebins do
-    finch = System.get_env("GLA_FINCH_EBIN") || Path.join(@local, "_build/dev/lib/finch/ebin")
-
-    pool =
-      System.get_env("GLA_NIMBLE_POOL_EBIN") ||
-        Path.join(@local, "_build/dev/lib/nimble_pool/ebin")
-
-    if File.exists?(Path.join(finch, "Elixir.Finch.HTTP1.Pool.beam")) and
-         File.exists?(Path.join(pool, "Elixir.NimblePool.beam")),
-       do: [finch, pool]
+    for app <- [:finch, :nimble_pool],
+        do: Path.join([Mix.Project.build_path(), "lib", "#{app}", "ebin"])
   end
 
   # The pool with one line taken out: the count of connections in use is
   # not corrected when a client that had one dies.
   defp mutant_ebin([finch, pool]) do
-    source =
-      System.get_env("GLA_FINCH_POOL_SOURCE") ||
-        Path.join(@local, "deps/finch/lib/finch/http1/pool.ex")
+    source = Path.join(Mix.Project.deps_path(), "finch/lib/finch/http1/pool.ex")
 
     dir = Path.join([GlaPlus.TLC.work_dir(), "mutants", "finch_pool_forgets"])
     target = Path.join(dir, "Elixir.Finch.HTTP1.Pool.beam")
@@ -77,15 +64,10 @@ defmodule GlaPlus.Step56FinchPoolTest do
   end
 
   setup_all do
-    case ebins() do
-      nil ->
-        {:ok, ebins: nil}
-
-      ebins ->
-        Enum.each(ebins, &Code.prepend_path/1)
-        Loader.compile_file(@file_)
-        {:ok, ebins: ebins}
-    end
+    ebins = ebins()
+    for dir <- ebins, do: assert(File.dir?(dir), "#{dir} is missing: mix deps.get")
+    Loader.compile_file(@file_)
+    {:ok, ebins: ebins}
   end
 
   defp model(name, ebins, clients, opts) do
@@ -237,41 +219,35 @@ defmodule GlaPlus.Step56FinchPoolTest do
         {"kill", [c1: {:hold, [:c2]}, c2: {:kill_then_get, [:c1]}], [c1: :killed]}
       ] do
     test "#{name}: one outcome, the BEAM's", %{ebins: ebins} do
-      if ebins do
-        clients = unquote(Macro.escape(clients))
-        expected = beam(clients)
-        {r, results} = model(unquote(name), ebins, clients, expect_exit: unquote(exits))
-        assert r.kind == :pass and r.exhaustive, Check.format(r)
-        assert results == [expected]
-      end
+      clients = unquote(Macro.escape(clients))
+      expected = beam(clients)
+      {r, results} = model(unquote(name), ebins, clients, expect_exit: unquote(exits))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [expected]
     end
   end
 
   test "a client killed with the connection: the next is served and nothing counts as in use",
        %{ebins: ebins} do
-    if ebins do
-      clients = [c1: {:hold, [:c2]}, c2: {:kill_then_get, [:c1]}]
-      {r, results} = model("kill", ebins, clients, expect_exit: [c1: :killed])
-      assert r.kind == :pass and r.exhaustive, Check.format(r)
-      # {in use, available}
-      assert results == [[{:exit, :killed}, {@ok, {0, 1}}]]
-    end
+    clients = [c1: {:hold, [:c2]}, c2: {:kill_then_get, [:c1]}]
+    {r, results} = model("kill", ebins, clients, expect_exit: [c1: :killed])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    # {in use, available}
+    assert results == [[{:exit, :killed}, {@ok, {0, 1}}]]
   end
 
   test "the mutant that forgets the death in its count is caught", %{ebins: ebins} do
-    if ebins do
-      [_finch, pool] = ebins
-      clients = [c1: {:hold, [:c2]}, c2: {:kill_then_get, [:c1]}]
+    [_finch, pool] = ebins
+    clients = [c1: {:hold, [:c2]}, c2: {:kill_then_get, [:c1]}]
 
-      {r, results} =
-        model("kill_mutant", [mutant_ebin(ebins) | ebins] -- [], clients,
-          expect_exit: [c1: :killed]
-        )
+    {r, results} =
+      model("kill_mutant", [mutant_ebin(ebins) | ebins] -- [], clients,
+        expect_exit: [c1: :killed]
+      )
 
-      _ = pool
-      assert r.kind == :pass, Check.format(r)
-      # the request is still served, and one connection is in use for ever
-      assert results == [[{:exit, :killed}, {@ok, {1, 0}}]]
-    end
+    _ = pool
+    assert r.kind == :pass, Check.format(r)
+    # the request is still served, and one connection is in use for ever
+    assert results == [[{:exit, :killed}, {@ok, {1, 0}}]]
   end
 end

@@ -48,7 +48,10 @@ defmodule GlaPlus.MixProject do
     [
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:stream_data, "~> 1.1", only: :test}
+      {:stream_data, "~> 1.1", only: :test},
+      # (the pool that test/step56_finch_pool_test.exs checks, unmodified;
+      # the exact version: the test also builds a mutant from its source)
+      {:finch, "0.21.0", only: :test, runtime: false}
     ]
   end
 end

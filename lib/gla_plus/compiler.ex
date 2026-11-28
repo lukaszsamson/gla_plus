@@ -347,10 +347,20 @@ defmodule GlaPlus.Compiler do
     {:sys, :terminate, 3} => {:sys_terminate, []},
     {Process, :register, 2} => {:register, []},
     {Process, :sleep, 1} => {:sleep, []},
+    {:erlang, :spawn_opt, 2} => {:spawn_opt, []},
     {Task, :async_stream, 2} => {:task_async_stream, [[]]},
     {Task, :async_stream, 3} => {:task_async_stream, []},
     {Task, :async_stream, 4} => {:task_async_stream_mfa, [[]]},
     {Task, :async_stream, 5} => {:task_async_stream_mfa, []},
+    {Task.Supervisor, :async_stream, 3} => {:task_sup_stream, [[], :link]},
+    {Task.Supervisor, :async_stream, 4} => {:task_sup_stream, [:link]},
+    {Task.Supervisor, :async_stream, 5} => {:task_sup_stream_mfa, [[], :link]},
+    {Task.Supervisor, :async_stream, 6} => {:task_sup_stream_mfa, [:link]},
+    {Task.Supervisor, :async_stream_nolink, 3} => {:task_sup_stream, [[], :nolink]},
+    {Task.Supervisor, :async_stream_nolink, 4} => {:task_sup_stream, [:nolink]},
+    {Task.Supervisor, :async_stream_nolink, 5} => {:task_sup_stream_mfa, [[], :nolink]},
+    {Task.Supervisor, :async_stream_nolink, 6} => {:task_sup_stream_mfa, [:nolink]},
+    {Process, :spawn, 2} => {:spawn_opt, []},
     {:timer, :sleep, 1} => {:sleep, []},
     {:ets, :match, 2} => {:ets_match, []},
     {:ets, :match_delete, 2} => {:ets_match_delete, []},
@@ -1200,8 +1210,14 @@ defmodule GlaPlus.Compiler do
                   :normal ->
                     inline(ctx.mod, f, a, vs, ctx, k)
 
+                  # (Already process code for its closure: a call of
+                  # the function's own loop stays its last call. Through
+                  # a frame, a loop over a stream of tasks needed a
+                  # stack as deep as the input is long.)
                   :force ->
-                    hof_call(mfa, vs, ctx, k)
+                    if Map.get(ctx, :hof) == true and kid(k) != nil and recursive?(mfa),
+                      do: inline(ctx.mod, f, a, vs, ctx, k),
+                      else: hof_call(mfa, vs, ctx, k)
 
                   {:dynamic, at} ->
                     here = Process.get(:gla_loc)
@@ -2411,6 +2427,7 @@ defmodule GlaPlus.Compiler do
               registry_options:
                 "Registry.start_link with options other than keys, name, meta and partitions",
               registry_parallel: "Registry.dispatch with parallel: true",
+              spawn_opt: "spawn_opt with options other than link and monitor",
               task_stream_options:
                 "Task.async_stream with options other than max_concurrency, ordered and timeout",
               task_stream_suspend:
@@ -2725,66 +2742,81 @@ defmodule GlaPlus.Compiler do
   defp hof_plan(mfa, args, env, %{mode: :code} = ctx) do
     {mod, fun, arity} = mfa
 
-    if stub(mod, fun, arity) != nil do
-      :normal
-    else
-      kinds =
-        for i <- closure_positions(mfa), node = Enum.at(args, i) do
-          lit_fun =
-            if :cerl.is_literal(node) and is_function(:cerl.concrete(node)),
-              do: :cerl.concrete(node)
+    cond do
+      stub(mod, fun, arity) != nil ->
+        :normal
 
-          cond do
-            (known = known_fun(node, env)) != nil and
-                stepful?(:cerl.fun_body(known), ctx.mod) ->
-              :force
+      # In a scenario with a stream of tasks, what a function of Enum is
+      # given may be one: enumerating it has effects, so the function
+      # runs as process code. (Those with an operator of their own test
+      # the value, see comp_call.)
+      Process.get(:gla_task_stream) == true and mod == Enum and arity >= 1 and
+        not is_map_key(@intrinsics, mfa) and not :cerl.is_c_list(hd(args)) and
+          match?({:ok, _}, fun_def(mod, fun, arity)) ->
+        :force
 
-            known_fun(node, env) != nil and
-                not applies_closure?(:cerl.fun_body(known_fun(node, env))) ->
-              :none
-
-            lit_fun != nil ->
-              info = Function.info(lit_fun)
-
-              if info[:type] == :external and
-                   stepful_target?({info[:module], info[:name], info[:arity]}),
-                 do: :force,
-                 else: :none
-
-            # A closure in a variable: inside a function that already runs
-            # as process code for its closure, it is that closure. Elsewhere
-            # it is tested when the call happens, but only in a program that
-            # has closures with effects at all (the second compilation, see
-            # Emit): the test doubles the code of the call.
-            # (or one that only calls a closure it captured)
-            :cerl.type(node) in [:var, :fun] ->
-              cond do
-                Map.get(ctx, :hof) -> :force
-                # (in the branch for "it has none", it has none further in)
-                Map.get(ctx, :nohof) -> :none
-                Process.get(:gla_hof_dynamic) == true -> {:dynamic, i}
-                true -> :none
-              end
-
-            true ->
-              :none
-          end
-        end
-
-      cond do
-        :force in kinds ->
-          :force
-
-        Enum.any?(kinds, &match?({:dynamic, _}, &1)) ->
-          {:dynamic, for({:dynamic, i} <- kinds, do: i)}
-
-        true ->
-          :normal
-      end
+      true ->
+        hof_plan_closures(mfa, args, env, ctx)
     end
   end
 
   defp hof_plan(_mfa, _args, _env, _ctx), do: :normal
+
+  defp hof_plan_closures(mfa, args, env, ctx) do
+    kinds =
+      for i <- closure_positions(mfa), node = Enum.at(args, i) do
+        lit_fun =
+          if :cerl.is_literal(node) and is_function(:cerl.concrete(node)),
+            do: :cerl.concrete(node)
+
+        cond do
+          (known = known_fun(node, env)) != nil and
+              stepful?(:cerl.fun_body(known), ctx.mod) ->
+            :force
+
+          known_fun(node, env) != nil and
+              not applies_closure?(:cerl.fun_body(known_fun(node, env))) ->
+            :none
+
+          lit_fun != nil ->
+            info = Function.info(lit_fun)
+
+            if info[:type] == :external and
+                 stepful_target?({info[:module], info[:name], info[:arity]}),
+               do: :force,
+               else: :none
+
+          # A closure in a variable: inside a function that already runs
+          # as process code for its closure, it is that closure. Elsewhere
+          # it is tested when the call happens, but only in a program that
+          # has closures with effects at all (the second compilation, see
+          # Emit): the test doubles the code of the call.
+          # (or one that only calls a closure it captured)
+          :cerl.type(node) in [:var, :fun] ->
+            cond do
+              Map.get(ctx, :hof) -> :force
+              # (in the branch for "it has none", it has none further in)
+              Map.get(ctx, :nohof) -> :none
+              Process.get(:gla_hof_dynamic) == true -> {:dynamic, i}
+              true -> :none
+            end
+
+          true ->
+            :none
+        end
+      end
+
+    cond do
+      :force in kinds ->
+        :force
+
+      Enum.any?(kinds, &match?({:dynamic, _}, &1)) ->
+        {:dynamic, for({:dynamic, i} <- kinds, do: i)}
+
+      true ->
+        :normal
+    end
+  end
 
   # The call as process code. Enum takes any enumerable: its list first.
   # (One operator per function, shared by every call: the call goes through
@@ -2818,9 +2850,15 @@ defmodule GlaPlus.Compiler do
   # `{Mod, :fun, args}` and `f(Mod, :fun, args)` with the module written
   # out or in a variable, `{Mod, :fun}` with the module written out. Any other target is reported as unsupported when a run
   # gets there.
+  # Functions that a model stands for (GlaPlus.Models.TaskStream): their
+  # names are written in exit reasons, and nothing calls them by name.
+  @never_named [{Task.Supervised, :stream}]
+
   defp named?(mod, fun) do
     set = named()
-    MapSet.member?(set, {mod, fun}) or MapSet.member?(set, {:any, fun})
+
+    {mod, fun} not in @never_named and
+      (MapSet.member?(set, {mod, fun}) or MapSet.member?(set, {:any, fun}))
   end
 
   defp named do
@@ -3224,6 +3262,7 @@ defmodule GlaPlus.Compiler do
     {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
     {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
     {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},
+    {GlaPlus.Prelude, :spawn_link_monitor, 1} => {"spawn", [0, "TAtom(\"link_monitor\")"]},
     {:proc_lib, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
     {:proc_lib, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
     # names given during the run
@@ -3478,6 +3517,10 @@ defmodule GlaPlus.Compiler do
 
       mod == :ets and Process.get(:gla_ets_steps) == true and is_map_key(@ets, {fun, a}) ->
         true
+
+      # a stream of tasks is enumerated with effects
+      mod == Enumerable and Process.get(:gla_task_stream) == true ->
+        effect_target?({GlaPlus.Models.TaskStream, fun, a}, seen)
 
       MapSet.member?(seen, mfa) or not MapSet.member?(Process.get(:gla_mods), mod) ->
         false
@@ -3757,6 +3800,15 @@ defmodule GlaPlus.Compiler do
 
       mod == :erlang and is_map_key(@text_bifs, {fun, arity}) ->
         bif(@text_bifs[{fun, arity}], Enum.take(vs, 1), ctx, k)
+
+      # fun M:F/A made from values (Task.Supervised makes one for its log
+      # report when a task of a stream fails)
+      {mod, fun, arity} == {:erlang, :make_fun, 3} ->
+        assume(
+          "erlang:make_fun/3 (Function.capture/3) gives {:\"$fun\", m, f, a}: a value that can be passed on and compared, not called"
+        )
+
+        kf.({"TTup(<<TAtom(\"$fun\"), #{Enum.map_join(vs, ", ", &elem(&1, 0))}>>)", fvs(vs)})
 
       # one node
       mod == :erlang and fun == :node and arity in [0, 1] ->

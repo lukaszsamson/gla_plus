@@ -387,6 +387,12 @@ SysCall(p, op, g2, mb, loc) ==
                                                [sys EXCEPT !.mons = @ \cup
                                                   {[ref |-> <<p, refc[p]>>, by |-> p, of |-> q,
                                                     obj |-> TPid(q)]}], mb)))
+                        [] g2[2] = TAtom("link_monitor") ->   \* spawn_opt(fun, [link, monitor])
+                             born(OneRef(SysOk(TTup(<<TPid(q), TRef(p, refc[p])>>),
+                                               [sys EXCEPT !.links = @ \cup {{p, q}},
+                                                           !.mons = @ \cup
+                                                  {[ref |-> <<p, refc[p]>>, by |-> p, of |-> q,
+                                                    obj |-> TPid(q)]}], mb)))
                         [] OTHER -> born(SysOk(TPid(q), sys, mb))
     [] op = "register" ->        \* register(Name, Pid)
          IF ~IsAtom(g2[1]) \/ ~IsPid(g2[2]) \/ g2[1] = TAtom("undefined") THEN SysBad
@@ -1301,7 +1307,7 @@ Receive(p) ==
   /\ ~FromParent(p, Head(mbox[p]))
   /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
   /\ LET m   == AsCall(Head(mbox[p]))
-         mb  == [mbox EXCEPT ![p] = Tail(@)]
+         mb  == [mbox EXCEPT ![p] = AliasSeen(Tail(@))]
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
                   [] m.k = "cast" -> [k |-> "cast"]
                   [] OTHER        -> [k |-> "info"]
@@ -1325,7 +1331,7 @@ Resume(p) ==
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
             IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, m.val, HeapOf(p))} :
-                  Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
+                  Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(RemoveAt(@, i))], frame[p].ctx,
                         [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
 (* The callee died before replying: the caller exits with its reason, or  *)
@@ -1338,7 +1344,7 @@ CallerDown(p) ==
   /\ LET r   == TTup(<<status[frame[p].wait.to].reason, frame[p].wait.mfa>>)
          lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
-     IN  Raise(p, o, TAtom("exit"), r, mbox, frame[p].ctx, lst)
+     IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx, lst)
   /\ UNCHANGED <<heap, sys>>
 
 (* GenServer.start / start_link returns: with what the started process    *)
@@ -1365,10 +1371,11 @@ StartDone(p) ==
          noExit(mb) == LET j == FirstMatchIdx(mb[p], exitOf)
                        IN  IF j = 0 THEN mb ELSE [mb EXCEPT ![p] = RemoveAt(@, j)]
      IN  IF i > 0
-         THEN LET mb == [mbox EXCEPT ![p] = RemoveAt(@, i)]
+         THEN LET mb == [mbox EXCEPT ![p] = AliasSeen(RemoveAt(@, i))]
               IN  go(mbox[p][i].val, IF IsTagged(mbox[p][i].val, 2, "ok") THEN mb ELSE noExit(mb))
          ELSE /\ ~Alive(q)
-              /\ go(TTup(<<TAtom("error"), status[q].reason>>), noExit(mbox))
+              /\ go(TTup(<<TAtom("error"), status[q].reason>>),
+                    noExit([mbox EXCEPT ![p] = AliasSeen(@)]))
 
 (* A call with a finite timeout gives up: the caller exits with            *)
 (* {timeout, {Module, call, Args}} or a try around the call catches that.  *)
@@ -1383,7 +1390,7 @@ CallTimeout(p) ==
   /\ LET r   == TTup(<<TAtom("timeout"), frame[p].wait.mfa>>)
          lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
-     IN  Raise(p, o, TAtom("exit"), r, mbox, frame[p].ctx, lst)
+     IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx, lst)
   /\ sys' = [sys EXCEPT !.ctmo = @ + 1, !.late = @ \cup {frame[p].wait.ref}]
   /\ UNCHANGED heap
 
@@ -1438,7 +1445,7 @@ Recv(p) ==
             /\ GlaClock => frame[p].wait.at <= sys.now
             /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
                                TAtom("$timeout"), HeapOf(p))} :
-                  Apply(p, o, mbox, frame[p].ctx,
+                  Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx,
                         [act |-> "timeout", p |-> p, in |-> <<>>, out |-> Brief(o),
                          loc |-> o.loc])
 
@@ -1452,7 +1459,7 @@ SmStep(p) ==
                            /\ ~FromParent(p, Head(mbox[p]))
   /\ LET internal == sys.sm[p].q # <<>>
          ev  == IF internal THEN Head(sys.sm[p].q) ELSE SmEvent(Head(mbox[p]))
-         mb  == IF internal THEN mbox ELSE [mbox EXCEPT ![p] = Tail(@)]
+         mb  == [mbox EXCEPT ![p] = AliasSeen(IF internal THEN @ ELSE Tail(@))]
          ctx == [k |-> "statem", ev |-> ev, internal |-> internal]
      IN  \E o \in {Via6(HandleEvent, p, ev.type, ev.content,
                          Elem(st[p], 1), Elem(st[p], 2), HeapOf(p))} :
@@ -1618,6 +1625,9 @@ Fire(t) ==
 
 (* The alias of a message that has not been seen has ended: the message   *)
 (* is lost. (Or the receiver gets to a receive first, and keeps it.)       *)
+(* Seen: what is in the mailbox whenever the process goes on from a wait   *)
+(* (a receive, a call's reply, a start's answer, a server's next message): *)
+(* the BEAM takes in a process's signals before it looks for a match.      *)
 Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
 AliasDrop(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled

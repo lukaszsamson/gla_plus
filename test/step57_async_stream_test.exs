@@ -1,9 +1,10 @@
 defmodule GlaPlus.Step57AsyncStreamTest do
   @moduledoc """
   `Task.async_stream/3,5` as the model has it
-  (`GlaPlus.Models.TaskStream`): the process that enumerates the stream
-  starts the tasks, at most `max_concurrency` at a time. Results are
-  compared with the BEAM.
+  (`GlaPlus.Models.TaskStream`, which follows `Task.Supervised.stream/7`):
+  a process between the caller and the tasks (spawned1 here) starts
+  them, at most `max_concurrency` at a time. Results are compared with
+  the BEAM. More of it in step 58.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader}
@@ -63,8 +64,8 @@ defmodule GlaPlus.Step57AsyncStreamTest do
         with_server: [],
         take_one: [],
         unordered: [],
-        exit_trapped: [spawned1: :boom],
-        exit_kills: [spawned1: :boom, c1: :boom],
+        exit_trapped: [spawned2: :boom],
+        exit_kills: [spawned2: :boom, spawned1: :boom, c1: :boom],
         one_at_a_time: []
       ] do
     test "#{fun}: one outcome, the BEAM's" do

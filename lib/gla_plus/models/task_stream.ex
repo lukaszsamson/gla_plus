@@ -1,41 +1,62 @@
 defmodule GlaPlus.Models.TaskStream do
   @moduledoc """
-  `Task.async_stream/3,5` as the model has it: what the call returns, and
-  how it is enumerated.
+  `Task.async_stream/3,5` and `Task.Supervisor.async_stream/4,6` (and
+  `async_stream_nolink`) as the model has them.
 
-  Elixir's own goes through a process of its own between the caller and
-  the tasks and a stream of functions with effects, which the compiler
-  does not translate. Here the process that enumerates the stream starts
-  the tasks itself: at most `max_concurrency` at a time, each linked to
-  it and monitored, and takes their results. As on the BEAM:
+  Elixir's own returns a function as the stream; which function a value
+  is cannot be told by the compiler without trying every closure of the
+  scenario, so the model returns this struct instead and enumerates it
+  with `reduce/3` below. That function and the monitor process it
+  starts follow `Task.Supervised.stream/7` of Elixir (Apache-2.0)
+  statement by statement:
 
-    * the results are `{:ok, value}`, in the order of the input (or, with
-      `ordered: false`, as they come in);
-    * a task that ends with an exit takes its linked caller along; a
-      caller that traps exits gets `{:exit, reason}` for that element
-      (its tasks are then not linked to it: if it is killed they go on);
-    * enumeration that stops early (`Enum.take/2`) kills the tasks that
-      are still running.
+    * the options are checked when the stream is made;
+    * a process between the caller and the tasks starts the tasks, is
+      linked to them, monitors the caller and holds the timers;
+    * the input is taken one element at a time, as a task becomes free;
+    * the tasks are Elixir's own (`Task.Supervised.reply/3`), under the
+      task supervisor where there is one;
+    * `timeout`, `on_timeout`, `ordered`, `zip_input_on_exit`.
 
-  Not modelled: the timeout (a task that never answers is waited for),
-  `on_timeout`, `zip_input_on_exit`. `max_concurrency` has to be given,
-  or the scenario stubs `System.schedulers_online/0`, which is its
-  default.
+  Left out: a stream that is suspended (zipped with another one), and
+  the helper process that kills a task that timed out if the monitor
+  process dies between unlinking and killing it.
 
   Not meant to be called on the BEAM.
   """
-  defstruct [:enum, :fun, :max, :ordered]
+  defstruct [:enum, :fun, :options, :kind]
 
   @doc false
-  def new(enum, fun, opts) do
-    if Keyword.keys(opts) -- [:max_concurrency, :ordered, :timeout] != [],
-      do: GlaPlus.Prelude.unsupported(:task_stream_options)
+  # kind: :link, or {supervisor, :link | :nolink, shutdown}
+  def new(enum, fun, opts, kind) do
+    # (Task.Supervised.validate_stream_options/1)
+    max_concurrency = Keyword.get_lazy(opts, :max_concurrency, &System.schedulers_online/0)
+    on_timeout = Keyword.get(opts, :on_timeout, :exit)
+    timeout = Keyword.get(opts, :timeout, 5000)
+
+    if not (is_integer(max_concurrency) and max_concurrency > 0) do
+      raise ArgumentError, ":max_concurrency must be an integer greater than zero"
+    end
+
+    if on_timeout not in [:exit, :kill_task] do
+      raise ArgumentError, ":on_timeout must be either :exit or :kill_task"
+    end
+
+    if not ((is_integer(timeout) and timeout >= 0) or timeout == :infinity) do
+      raise ArgumentError, ":timeout must be either a positive integer or :infinity"
+    end
 
     %__MODULE__{
       enum: enum,
       fun: fun,
-      max: Keyword.get_lazy(opts, :max_concurrency, &System.schedulers_online/0),
-      ordered: Keyword.get(opts, :ordered, true)
+      kind: kind,
+      options: %{
+        max_concurrency: max_concurrency,
+        on_timeout: on_timeout,
+        timeout: timeout,
+        ordered: Keyword.get(opts, :ordered, true),
+        zip_input_on_exit: Keyword.get(opts, :zip_input_on_exit, false)
+      }
     }
   end
 
@@ -45,98 +66,397 @@ defmodule GlaPlus.Models.TaskStream do
   def member?(_stream, _value), do: {:error, __MODULE__}
   def slice(_stream), do: {:error, __MODULE__}
 
-  def reduce(%__MODULE__{} = stream, acc, fun) do
-    items = stream.enum |> Enum.to_list() |> Enum.with_index()
-    loop(items, %{}, %{}, 0, make_ref(), stream, acc, fun)
+  def reduce(%__MODULE__{enum: enumerable, fun: fun, options: options, kind: kind}, acc, reducer) do
+    # The input, one element at a time. Elixir suspends the enumeration;
+    # here the element at an index is asked for, which for an input
+    # without effects (the model has no other) comes to the same: what
+    # an element raises, it raises when it is its turn.
+    next = {enumerable, 0}
+    parent = self()
+    owner = {node(), parent, parent}
+    callers = [parent | Process.get(:"$callers", [])]
+    {:trap_exit, trap_exit?} = Process.info(parent, :trap_exit)
+    spawn = spawner(kind, owner)
+
+    {monitor_pid, monitor_ref} =
+      Process.spawn(fn -> stream_monitor(parent, spawn, trap_exit?, options.timeout) end, [
+        :link,
+        :monitor
+      ])
+
+    send(monitor_pid, {parent, monitor_ref})
+
+    config =
+      Map.merge(options, %{
+        reducer: reducer,
+        monitor_pid: monitor_pid,
+        monitor_ref: monitor_ref,
+        callers: callers,
+        fun: fun
+      })
+
+    stream_reduce(acc, options.max_concurrency, 0, 0, %{}, next, config)
   end
 
-  defp trapping?, do: Process.info(self(), :trap_exit) == {:trap_exit, true}
+  defp where(timeout), do: {Task.Supervised, :stream, [timeout]}
 
-  # items: not started yet, with their index. running: index => {pid, ref}.
-  # done: index => result, not handed out yet. next: the index to hand out.
-  defp loop(_items, running, _done, _next, _tag, _stream, {:halt, acc}, _fun) do
-    for {_, {pid, ref}} <- running do
-      Process.demonitor(ref, [:flush])
-      Process.unlink(pid)
-      Process.exit(pid, :kill)
+  # What the monitor process calls to start one task.
+  defp spawner(:link, owner) do
+    fn ->
+      {pid, ref} =
+        Process.spawn(fn -> Task.Supervised.reply(owner, [], :nomonitor) end, [:link, :monitor])
+
+      {:ok, :link, pid, ref}
     end
+  end
 
+  defp spawner({supervisor, link_type, shutdown}, owner) do
+    fn ->
+      # (Task.Supervisor.start_child_with_spec/4)
+      request = {:start_task, [owner, :monitor], :temporary, shutdown}
+
+      case GenServer.call(supervisor, request, :infinity) do
+        {:ok, pid} ->
+          if link_type == :link, do: Process.link(pid)
+          {:ok, link_type, pid}
+
+        {:error, :max_children} ->
+          {:error, :max_children}
+      end
+    end
+  end
+
+  defp stream_reduce({:halt, acc}, _max, _spawned, _delivered, _waiting, _next, config) do
+    stream_close(config)
     {:halted, acc}
   end
 
-  defp loop(_items, _running, _done, _next, _tag, _stream, {:suspend, _acc}, _fun),
+  defp stream_reduce({:suspend, _acc}, _max, _spawned, _delivered, _waiting, _next, _config),
     do: GlaPlus.Prelude.unsupported(:task_stream_suspend)
 
-  defp loop(items, running, done, next, tag, stream, {:cont, acc}, fun) do
-    ready = if stream.ordered, do: next, else: done |> Map.keys() |> Enum.min(fn -> nil end)
+  defp stream_reduce({:cont, acc}, _max, spawned, delivered, _waiting, next, config)
+       when spawned == delivered and next == :done do
+    stream_close(config)
+    {:done, acc}
+  end
 
-    cond do
-      is_map_key(done, ready) ->
-        {result, done} = Map.pop(done, ready)
-        loop(items, running, done, next + 1, tag, stream, fun.(result, acc), fun)
+  defp stream_reduce({:cont, acc}, max, spawned, delivered, waiting, next, config)
+       when max == 0
+       when next == :done do
+    %{
+      monitor_pid: monitor_pid,
+      monitor_ref: monitor_ref,
+      timeout: timeout,
+      on_timeout: on_timeout,
+      zip_input_on_exit: zip_input_on_exit?,
+      ordered: ordered?
+    } = config
 
-      items != [] and map_size(running) < stream.max ->
-        [{item, index} | rest] = items
-        owner = self()
-        task = stream.fun
-        run = fn -> send(owner, {tag, index, task.(item)}) end
+    receive do
+      {{^monitor_ref, position}, reply} ->
+        %{^position => {:running, _element}} = waiting
+        waiting = Map.put(waiting, position, {:ok, reply})
+        stream_reduce({:cont, acc}, max, spawned, delivered, waiting, next, config)
 
-        # A caller that does not trap exits is linked: a task that fails
-        # takes it along, and it takes its tasks along. One that traps
-        # gets the failure as a result and no EXIT message (on the BEAM
-        # the tasks are linked to a process in between, not to it).
-        {pid, ref} =
-          if trapping?() do
-            spawn_monitor(run)
-          else
-            pid = spawn_link(run)
-            {pid, Process.monitor(pid)}
+      {kind, {^monitor_ref, position}, reason} when kind in [:down, :timed_out] ->
+        result =
+          case waiting do
+            %{^position => {:ok, _} = ok} ->
+              ok
+
+            %{^position => {:running, element}} when kind == :down ->
+              if zip_input_on_exit?, do: {:exit, {element, reason}}, else: {:exit, reason}
+
+            %{^position => {:running, element}} when kind == :timed_out ->
+              if on_timeout == :exit do
+                stream_cleanup_inbox(monitor_pid, monitor_ref)
+                exit({:timeout, where(timeout)})
+              else
+                if zip_input_on_exit?, do: {:exit, {element, :timeout}}, else: {:exit, :timeout}
+              end
           end
 
-        loop(
-          rest,
-          Map.put(running, index, {pid, ref}),
-          done,
-          next,
-          tag,
-          stream,
-          {:cont, acc},
-          fun
-        )
-
-      map_size(running) == 0 ->
-        {:done, acc}
-
-      true ->
-        receive do
-          {^tag, index, value} ->
-            {{_pid, ref}, running} = Map.pop(running, index)
-            Process.demonitor(ref, [:flush])
-            done = Map.put(done, index, {:ok, value})
-            loop(items, running, done, next, tag, stream, {:cont, acc}, fun)
-
-          {:DOWN, ref, :process, pid, reason} ->
-            case Enum.find(running, fn {_, task} -> task == {pid, ref} end) do
-              {index, _} ->
-                done = Map.put(done, index, {:exit, reason})
-
-                loop(
-                  items,
-                  Map.delete(running, index),
-                  done,
-                  next,
-                  tag,
-                  stream,
-                  {:cont, acc},
-                  fun
-                )
-
-              nil ->
-                # a DOWN message of a monitor that is not the stream's: it
-                # cannot be put back where it was, so this is not modelled
-                GlaPlus.Prelude.unsupported(:task_stream_foreign_down)
-            end
+        if ordered? do
+          waiting = Map.put(waiting, position, {:done, result})
+          stream_deliver({:cont, acc}, max + 1, spawned, delivered, waiting, next, config)
+        else
+          pair = deliver_now(result, acc, next, config)
+          waiting = Map.delete(waiting, position)
+          stream_reduce(pair, max + 1, spawned, delivered + 1, waiting, next, config)
         end
+
+      {:DOWN, ^monitor_ref, _, _, reason} ->
+        stream_cleanup_inbox(monitor_pid, monitor_ref)
+        exit({reason, where(timeout)})
     end
   end
+
+  defp stream_reduce({:cont, acc}, max, spawned, delivered, waiting, next, config) do
+    {enumerable, index} = next
+
+    # (The result is taken out of the try before it is used: in the model
+    # a call in the else part of a try is not the last call, and the
+    # stack would grow with the input.)
+    fetched =
+      try do
+        Enum.fetch(enumerable, index)
+      catch
+        kind, reason -> {:caught, kind, reason, __STACKTRACE__}
+      end
+
+    case fetched do
+      {:caught, kind, reason, stacktrace} ->
+        stream_close(config)
+        :erlang.raise(kind, reason, stacktrace)
+
+      {:ok, value} ->
+        waiting = stream_spawn(value, spawned, waiting, config)
+        next = {enumerable, index + 1}
+        stream_reduce({:cont, acc}, max - 1, spawned + 1, delivered, waiting, next, config)
+
+      :error ->
+        stream_reduce({:cont, acc}, max, spawned, delivered, waiting, :done, config)
+    end
+  end
+
+  defp deliver_now(reply, acc, next, config) do
+    %{reducer: reducer} = config
+
+    try do
+      reducer.(reply, acc)
+    catch
+      kind, reason ->
+        _ = next
+        stream_close(config)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  defp stream_deliver({:suspend, _acc}, _max, _spawned, _delivered, _waiting, _next, _config),
+    do: GlaPlus.Prelude.unsupported(:task_stream_suspend)
+
+  defp stream_deliver({:halt, acc}, max, spawned, delivered, waiting, next, config) do
+    stream_reduce({:halt, acc}, max, spawned, delivered, waiting, next, config)
+  end
+
+  defp stream_deliver({:cont, acc}, max, spawned, delivered, waiting, next, config) do
+    %{reducer: reducer} = config
+
+    case waiting do
+      %{^delivered => {:done, reply}} ->
+        reduced =
+          try do
+            {:pair, reducer.(reply, acc)}
+          catch
+            kind, reason -> {:caught, kind, reason, __STACKTRACE__}
+          end
+
+        case reduced do
+          {:caught, kind, reason, stacktrace} ->
+            stream_close(config)
+            :erlang.raise(kind, reason, stacktrace)
+
+          {:pair, pair} ->
+            waiting = Map.delete(waiting, delivered)
+            stream_deliver(pair, max, spawned, delivered + 1, waiting, next, config)
+        end
+
+      %{} ->
+        stream_reduce({:cont, acc}, max, spawned, delivered, waiting, next, config)
+    end
+  end
+
+  defp stream_close(%{monitor_pid: monitor_pid, monitor_ref: monitor_ref, timeout: timeout}) do
+    send(monitor_pid, {:stop, monitor_ref})
+
+    receive do
+      {:DOWN, ^monitor_ref, _, _, :normal} ->
+        stream_cleanup_inbox(monitor_pid, monitor_ref)
+        :ok
+
+      {:DOWN, ^monitor_ref, _, _, reason} ->
+        stream_cleanup_inbox(monitor_pid, monitor_ref)
+        exit({reason, where(timeout)})
+    end
+  end
+
+  defp stream_cleanup_inbox(monitor_pid, monitor_ref) do
+    receive do
+      {:EXIT, ^monitor_pid, _} -> stream_cleanup_inbox(monitor_ref)
+    after
+      0 -> stream_cleanup_inbox(monitor_ref)
+    end
+  end
+
+  defp stream_cleanup_inbox(monitor_ref) do
+    receive do
+      {{^monitor_ref, _}, _} ->
+        stream_cleanup_inbox(monitor_ref)
+
+      {kind, {^monitor_ref, _}, _} when kind in [:down, :timed_out, :spawned] ->
+        stream_cleanup_inbox(monitor_ref)
+    after
+      0 ->
+        :ok
+    end
+  end
+
+  defp stream_spawn(value, spawned, waiting, config) do
+    %{
+      monitor_pid: monitor_pid,
+      monitor_ref: monitor_ref,
+      timeout: timeout,
+      callers: callers,
+      fun: fun,
+      zip_input_on_exit: zip_input_on_exit?
+    } = config
+
+    send(monitor_pid, {:spawn, spawned})
+
+    receive do
+      {:spawned, {^monitor_ref, ^spawned}, pid} ->
+        mfa_with_value = {:erlang, :apply, [fun, [value]]}
+        send(pid, {self(), {monitor_ref, spawned}, self(), callers, mfa_with_value})
+        stored_value = if zip_input_on_exit?, do: value, else: nil
+        Map.put(waiting, spawned, {:running, stored_value})
+
+      {kind, {^monitor_ref, ^spawned}, _reason} = message when kind in [:down, :timed_out] ->
+        send(self(), message)
+        stored_value = if zip_input_on_exit?, do: value, else: nil
+        Map.put(waiting, spawned, {:running, stored_value})
+
+      {:max_children, ^monitor_ref} ->
+        stream_close(config)
+
+        raise "reached the maximum number of tasks for this task supervisor"
+
+      {:DOWN, ^monitor_ref, _, ^monitor_pid, reason} ->
+        stream_cleanup_inbox(monitor_pid, monitor_ref)
+        exit({reason, where(timeout)})
+    end
+  end
+
+  # The process between the caller and the tasks.
+  defp stream_monitor(parent_pid, spawn, trap_exit?, timeout) do
+    Process.flag(:trap_exit, trap_exit?)
+    parent_ref = Process.monitor(parent_pid)
+
+    receive do
+      {^parent_pid, monitor_ref} ->
+        config = %{
+          parent_pid: parent_pid,
+          parent_ref: parent_ref,
+          spawn: spawn,
+          monitor_ref: monitor_ref,
+          timeout: timeout
+        }
+
+        stream_monitor_loop(%{}, config)
+
+      {:DOWN, ^parent_ref, _, _, reason} ->
+        exit(reason)
+    end
+  end
+
+  defp stream_monitor_loop(running_tasks, config) do
+    %{spawn: spawn, parent_pid: parent_pid, monitor_ref: monitor_ref} = config
+
+    receive do
+      {:spawn, position} ->
+        case spawn.() do
+          {:ok, type, pid, ref} ->
+            send(parent_pid, {:spawned, {monitor_ref, position}, pid})
+            stream_monitor_spawned(running_tasks, position, type, pid, ref, config)
+
+          {:ok, type, pid} ->
+            ref = Process.monitor(pid)
+            send(pid, {:spawned, {monitor_ref, position}})
+            stream_monitor_spawned(running_tasks, position, type, pid, ref, config)
+
+          {:error, :max_children} ->
+            send(parent_pid, {:max_children, monitor_ref})
+            stream_waiting_for_stop_loop(running_tasks, config)
+        end
+
+      {:DOWN, ref, _, _, reason} when is_map_key(running_tasks, ref) ->
+        {task, running_tasks} = Map.pop(running_tasks, ref)
+        %{position: position, timer_ref: timer_ref, timed_out?: timed_out?} = task
+        if timer_ref != nil, do: Process.cancel_timer(timer_ref)
+        message_kind = if(timed_out?, do: :timed_out, else: :down)
+        send(parent_pid, {message_kind, {monitor_ref, position}, reason})
+        stream_monitor_loop(running_tasks, config)
+
+      {:timeout, {^monitor_ref, ref}} ->
+        running_tasks =
+          case running_tasks do
+            %{^ref => %{pid: pid, timed_out?: false} = task_info} ->
+              Process.unlink(pid)
+              Process.exit(pid, :kill)
+              Map.put(running_tasks, ref, %{task_info | timed_out?: true})
+
+            _other ->
+              running_tasks
+          end
+
+        stream_monitor_loop(running_tasks, config)
+
+      {:EXIT, _, _} ->
+        stream_monitor_loop(running_tasks, config)
+
+      other ->
+        handle_stop_or_parent_down(other, running_tasks, config)
+        stream_monitor_loop(running_tasks, config)
+    end
+  end
+
+  defp stream_monitor_spawned(running_tasks, position, type, pid, ref, config) do
+    %{monitor_ref: monitor_ref, timeout: timeout} = config
+
+    timer_ref =
+      case timeout do
+        :infinity -> nil
+        timeout -> Process.send_after(self(), {:timeout, {monitor_ref, ref}}, timeout)
+      end
+
+    running_tasks =
+      Map.put(running_tasks, ref, %{
+        position: position,
+        type: type,
+        pid: pid,
+        timer_ref: timer_ref,
+        timed_out?: false
+      })
+
+    stream_monitor_loop(running_tasks, config)
+  end
+
+  defp stream_waiting_for_stop_loop(running_tasks, config) do
+    receive do
+      message ->
+        handle_stop_or_parent_down(message, running_tasks, config)
+        stream_waiting_for_stop_loop(running_tasks, config)
+    end
+  end
+
+  defp handle_stop_or_parent_down({:stop, monitor_ref}, running_tasks, %{monitor_ref: monitor_ref}) do
+    Process.flag(:trap_exit, true)
+    for {_ref, %{pid: pid}} <- running_tasks, do: Process.exit(pid, :kill)
+
+    for {ref, _task} <- running_tasks do
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      end
+    end
+
+    exit(:normal)
+  end
+
+  defp handle_stop_or_parent_down({:DOWN, parent_ref, _, _, reason}, running_tasks, %{
+         parent_ref: parent_ref
+       }) do
+    for {_ref, %{type: :link, pid: pid}} <- running_tasks, do: Process.exit(pid, reason)
+    exit(reason)
+  end
+
+  defp handle_stop_or_parent_down(_other, _running_tasks, _config), do: :ok
 end

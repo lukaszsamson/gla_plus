@@ -152,12 +152,42 @@ defmodule GlaPlus.Prelude do
   def stop_timeout, do: :erlang.nif_error(:model_only)
 
   @doc """
+  `spawn_opt/2` with the options the model has.
+  """
+  def spawn_opt(fun, []), do: spawn(fun)
+  def spawn_opt(fun, [:link]), do: spawn_link(fun)
+  def spawn_opt(fun, [:monitor]), do: spawn_monitor(fun)
+  def spawn_opt(fun, [:link, :monitor]), do: __MODULE__.spawn_link_monitor(fun)
+  def spawn_opt(fun, [:monitor, :link]), do: __MODULE__.spawn_link_monitor(fun)
+  def spawn_opt(_fun, _opts), do: unsupported(:spawn_opt)
+
+  @doc false
+  def spawn_link_monitor(_fun), do: :erlang.nif_error(:model_only)
+
+  @doc """
   `Task.async_stream/3,5`: see `GlaPlus.Models.TaskStream`.
   """
-  def task_async_stream(enum, fun, opts), do: GlaPlus.Models.TaskStream.new(enum, fun, opts)
+  def task_async_stream(enum, fun, opts),
+    do: GlaPlus.Models.TaskStream.new(enum, fun, opts, :link)
 
   def task_async_stream_mfa(enum, mod, fun, args, opts),
-    do: GlaPlus.Models.TaskStream.new(enum, fn x -> apply(mod, fun, [x | args]) end, opts)
+    do: GlaPlus.Models.TaskStream.new(enum, fn x -> apply(mod, fun, [x | args]) end, opts, :link)
+
+  @doc """
+  `Task.Supervisor.async_stream/4,6` and `async_stream_nolink/4,6`.
+  """
+  def task_sup_stream(sup, enum, fun, opts, link) do
+    shutdown = Keyword.get(opts, :shutdown, 5000)
+
+    if not ((is_integer(shutdown) and shutdown >= 0) or shutdown == :brutal_kill) do
+      raise ArgumentError, ":shutdown must be either a positive integer or :brutal_kill"
+    end
+
+    GlaPlus.Models.TaskStream.new(enum, fun, opts, {sup, link, shutdown})
+  end
+
+  def task_sup_stream_mfa(sup, enum, mod, fun, args, opts, link),
+    do: task_sup_stream(sup, enum, fn x -> apply(mod, fun, [x | args]) end, opts, link)
 
   @doc """
   `Process.sleep/1`, `:timer.sleep/1`: a receive that accepts nothing.

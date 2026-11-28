@@ -13,9 +13,10 @@ defmodule GlaPlus.Models.Registry do
 
   Modelled: `start_link/1` and `child_spec/1` with `keys: :unique` or
   `:duplicate` and a name, `register/3`, `unregister/2`, `lookup/2`,
-  `keys/2`, `count/1`, `update_value/3`, `dispatch/3,4` with a function,
-  and `{:via, Registry, {registry, key}}` names. Not modelled:
-  partitions (there is one), listeners, metadata, `select` and `match`.
+  `keys/2`, `count/1`, `update_value/3`, `dispatch/3,4`, `meta/2`,
+  `put_meta/3`, and `{:via, Registry, {registry, key}}` names. Not
+  modelled: partitions (there is one, whatever `partitions:` says),
+  listeners, `select` and `match`.
 
   Not meant to be called on the BEAM.
   """
@@ -38,6 +39,7 @@ defmodule GlaPlus.Models.Registry do
         pid = spawn_link(fn -> K.idle() end)
         Process.register(pid, name)
         K.rg_new(name, keys, pid)
+        for {key, value} <- Keyword.get(opts, :meta, []), do: K.rg_put_meta(name, key, value)
         {:ok, pid}
 
       pid ->
@@ -63,10 +65,19 @@ defmodule GlaPlus.Models.Registry do
     end
   end
 
-  def dispatch(registry, key, fun, _opts \\ []) when is_function(fun, 1) do
+  def meta(registry, key), do: K.rg_meta(registry, key)
+  def put_meta(registry, key, value), do: K.rg_put_meta(registry, key, value)
+
+  def dispatch(registry, key, mfa_or_fun, _opts \\ []) do
     case K.rg_lookup(registry, key) do
-      [] -> :ok
-      entries -> fun.(entries)
+      [] ->
+        :ok
+
+      entries ->
+        case mfa_or_fun do
+          {mod, fun, args} -> apply(mod, fun, [entries | args])
+          fun when is_function(fun, 1) -> fun.(entries)
+        end
     end
 
     :ok

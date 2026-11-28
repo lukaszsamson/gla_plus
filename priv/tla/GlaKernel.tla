@@ -155,6 +155,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             pt  |-> {},     \* persistent_term: pairs <<key, value>>
             rgk |-> {},     \* registries: [name, kind, owner]
             rg  |-> {},     \* their entries: [reg, key, pid, val, owner]
+            rgm |-> {},     \* their metadata: [reg, key, val, owner]
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* group members: <<scope, group, pid>>
             gl  |-> {},     \* global locks: [res, req, pid]
@@ -207,6 +208,7 @@ Unburied(p) ==
      \/ sys.sm[p] # [q |-> <<>>, post |-> <<>>]
      \/ \E e \in sys.rg : e.pid = p \/ e.owner = p
      \/ \E e \in sys.rgk : e.owner = p
+     \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
      \/ \E e \in sys.gl : e.pid = p
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
@@ -473,7 +475,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.rgk = {e \in @ : e.name # g2[1]} \cup
                                          {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3])]}], mb)
-    [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set"} ->
+    [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
+                "rg_meta", "rg_put_meta"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
          IN  IF known = {} THEN SysBad      \* unknown registry: ArgumentError
              ELSE
@@ -501,6 +504,15 @@ SysCall(p, op, g2, mb, loc) ==
                         ELSE SysOk(TList(SortTermSet({e.key : e \in {e \in here : e.pid = PidOf(g2[2])}})),
                                    sys, mb)
                    [] op = "rg_count" -> SysOk(TInt(Cardinality(here)), sys, mb)
+                   [] op = "rg_meta" ->         \* meta(registry, key): {ok, value} or error
+                        LET hit == {e \in sys.rgm : e.reg = g2[1] /\ e.key = g2[2] /\ e.owner = k.owner}
+                        IN  IF hit = {} THEN SysOk(TAtom("error"), sys, mb)
+                            ELSE SysOk(TTup(<<TAtom("ok"), (CHOOSE e \in hit : TRUE).val>>), sys, mb)
+                   [] op = "rg_put_meta" ->
+                        SysOk(TAtom("ok"),
+                              [sys EXCEPT !.rgm = {e \in @ : e.reg # g2[1] \/ e.key # g2[2]} \cup
+                                                   {[reg |-> g2[1], key |-> g2[2], val |-> g2[3],
+                                                     owner |-> k.owner]}], mb)
                    [] op = "rg_own" ->
                         SysOk(TList(IF mine = {} THEN <<>> ELSE <<(CHOOSE e \in mine : TRUE).val>>), sys, mb)
                    [] OTHER ->          \* rg_set(registry, key, value)
@@ -1443,6 +1455,7 @@ Bury(p) ==
                             \* (a registry or a pg scope that ends takes its entries along)
                             !.rg     = {e \in @ : e.pid # p /\ e.owner # p},
                             !.rgk    = {e \in @ : e.owner # p},
+                            !.rgm    = {e \in @ : e.owner # p},
                             \* (a member that ends stays listed until PgForget)
                             !.pg     = {e \in @ : <<e[1], p>> \notin sys.pgs},
                             !.pgs    = {e \in @ : e[2] # p},
@@ -1588,8 +1601,13 @@ Tick ==
   /\ GlaClock /\ halt = <<>> /\ Settled /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no
   \* process can take a step and no timer that is due is waiting
-  /\ GlaClockQuiet => /\ \A p \in Procs : ~CanStep(p)
-                       /\ \A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now)
+  \* (Written as a value compared with TRUE: as a part of the action, an
+  \* implication with a quantifier under it, TLC took time exponential in
+  \* the number of processes to evaluate it.)
+  /\ (IF GlaClockQuiet
+      THEN (\A p \in Procs : ~CanStep(p))
+           /\ (\A t \in sys.timers : LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))
+      ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
          who  == CHOOSE p \in Procs : TRUE
          lst  == [act |-> "tick", p |-> who, in |-> <<>>, out |-> <<"time", next>>, loc |-> ""]
@@ -1610,13 +1628,13 @@ Stuck ==
 (* that would have fired. That is a limit of the exploration, neither a    *)
 (* deadlock nor a finished run, and it ends the check as inconclusive.     *)
 TimerStall ==
-  /\ halt = <<>> /\ BudgetOut /\ ~Terminal /\ Stuck
+  /\ halt = <<>> /\ BudgetOut /\ ~Terminal /\ (Stuck = TRUE)
   /\ Halt(<<"cutoff", "timers", sys.fired["any"]>>,
           [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"timers", sys.fired["any"]>>,
            loc |-> ""])
   /\ UNCHANGED <<heap, sys>>
 CallStall ==
-  /\ halt = <<>> /\ CallOut /\ ~BudgetOut /\ ~Terminal /\ Stuck
+  /\ halt = <<>> /\ CallOut /\ ~BudgetOut /\ ~Terminal /\ (Stuck = TRUE)
   /\ Halt(<<"cutoff", "calls", sys.ctmo>>,
           [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"calls", sys.ctmo>>, loc |-> ""])
   /\ UNCHANGED <<heap, sys>>

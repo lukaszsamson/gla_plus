@@ -119,6 +119,8 @@ defmodule GlaPlus.Prelude do
         rg_count: 1,
         rg_own: 2,
         rg_set: 3,
+        rg_meta: 2,
+        rg_put_meta: 3,
         pg_new: 2,
         pg_join: 3,
         pg_leave: 3,

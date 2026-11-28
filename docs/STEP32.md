@@ -93,6 +93,52 @@ own; this stands for what its callers see.
 Not modelled: Registry partitions, listeners, metadata, `select`,
 `match`; pg's `monitor`; global names.
 
+## Phoenix.PubSub on the models
+
+The census number is a static count, so the models were tried on a
+library that needs them: Phoenix.PubSub (phoenix_pubsub 8ebb24e) with
+its default adapter, unmodified, on one node
+(`test/step47_pubsub_test.exs`).
+
+    boot ─ :pg scope Phoenix.PubSub              (model)
+    boot ─ Supervisor
+            └─ Phoenix.PubSub.Supervisor (rest_for_one)
+                 ├─ Registry, duplicate keys, with metadata   (model)
+                 └─ Phoenix.PubSub.PG2 (a Supervisor)
+                      └─ Phoenix.PubSub.PG2Worker, joins its pg group
+
+Stubbed: `Module.concat/2`, `Code.ensure_loaded?/1`, and
+`:erlang.phash2/2` (the adapter's pick among its broadcast groups, of
+which there is one). The fixture also writes out the four atoms the
+library makes while it runs (`Module.concat`, interpolation into an
+atom): the model knows the atoms that are written in the scenario's
+code.
+
+| Scenario | BEAM | Model |
+|---|---|---|
+| one subscriber, one publisher that waits for it | `{:news, 1}`, `:ok` | the same; 620 states |
+| two subscribers | both get it | the same; 2,360 states |
+| `broadcast_from/4` by a process that is subscribed | the other gets it, the sender does not | the same; 716 states |
+| a broadcast that does not wait for the subscriber | the message (in my runs) | the message, or nothing for a subscriber that came late; 639 states |
+
+For this the Registry model got `meta:`, `meta/2`, `put_meta/3`,
+`dispatch/3` with `{module, function, args}`, and takes `partitions:`
+without having any. On one node the adapter itself has nothing to
+forward (`node(pid) != node()` is never true): the path through
+`PG2Worker.handle_info/2` is not exercised.
+
+## A quantifier TLC took exponential time for
+
+The last PubSub case did not finish in 15 minutes for 639 states. The
+clock moves, with `clock: :quiet`, only when no process can take a step:
+`GlaClockQuiet => \A p \in Procs : ~CanStep(p)`, written as a conjunct
+of the action. TLC evaluated that implication with the quantifier under
+it as part of the action, in time exponential in the number of
+processes (ten here). As a value compared with `TRUE` the same scenario
+takes 2 seconds. The pool-death scenario above went from 754 s to 192 s
+for the same 42,178 states. Every `clock: :quiet` scenario with more
+than a handful of processes paid for this.
+
 ## Census
 
 Infrastructure applications, 489 entry points in 129 modules:
@@ -124,3 +170,10 @@ points), effects in closures handed to library functions where the
 census still counts them (16), floats (12), `:dict` and other Erlang
 data structures (8), string functions (7), streams (5), gen_statem state
 enter calls (4).
+
+## Verification
+
+Default suite 541 passed, on the code of this step with the kernel fix.
+Slow suite 15 passed on `944df57` (before the kernel fix and the PubSub
+tests; 62 minutes), among them the pool's death. The slow suite has not
+been run on the kernel fix.

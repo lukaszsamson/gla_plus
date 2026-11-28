@@ -533,6 +533,9 @@ defmodule GlaPlus.Check do
   defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
   defp describe_out(["timer_late", msg]), do: "the cancel of #{short(msg)} came too late"
 
+  defp describe_out(["alias_dropped"]),
+    do: "a message sent through an alias that has ended is lost, it had not been received"
+
   defp describe_out(["timer_dropped", msg]), do: "#{short(msg)} dropped, the receiver is gone"
 
   defp describe_out(["unsupported", id]) when is_integer(id),

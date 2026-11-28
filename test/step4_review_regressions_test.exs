@@ -59,7 +59,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert_raise ArgumentError, fn -> Fix.Review.send_to(:gla_no_such_process) end
 
       r = results("send_missing_name", c1: {Fix.Review, :send_to, [:nosuchname]})
-      assert terminals(r) == ["(c1 :> <<\"exit\", :badarg>>)"]
+      assert terminals(r) == ["(c1 :> <<\"exit\", {:badarg, []}>>)"]
     end
 
     test "a registered name receives the message" do
@@ -97,7 +97,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       Loader.compile_file(@file_)
       assert_raise ArgumentError, fn -> Fix.Review.send_to(42) end
       r = results("send_garbage", c1: {Fix.Review, :send_to, [1]})
-      assert terminals(r) == ["(c1 :> <<\"exit\", :badarg>>)"]
+      assert terminals(r) == ["(c1 :> <<\"exit\", {:badarg, []}>>)"]
     end
   end
 
@@ -135,7 +135,10 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert r.kind == :pass
       assert terminals(r) == ["(c1 :> <<\"ok\", :bye>>)"]
 
-      state = r.dir |> Path.join("probe.out") |> File.read!() |> GlaPlus.TLC.Output.parse()
+      # the last state of a run that finishes: the probe's counterexample
+      # (a pass no longer runs the probe by itself)
+      {:finished, raw} = GlaPlus.TLC.run(r.dir, config: "probe.cfg")
+      state = GlaPlus.TLC.Output.parse(raw)
       final = List.last(state.trace).vars["st"]
       assert GlaPlus.TLC.Value.term(GlaPlus.TLC.Value.get(final, {:mv, "srv"})) == ":final"
     end

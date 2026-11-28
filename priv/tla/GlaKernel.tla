@@ -189,6 +189,13 @@ Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
 DownMsg(ref, obj, reason) ==
   Info(TTup(<<TAtom("DOWN"), TRef(ref[1], ref[2]), TAtom("process"), obj, reason>>))
+\* A message sent through an alias is the receiver's when the receiver
+\* has handled it as a signal, which it does when it gets to a receive.
+\* Until then it is taken back if the alias ends first: on the BEAM
+\* send(Alias, M), unalias(Alias) loses M even when a process sends to
+\* itself. (al: the alias the message came through, while it is unseen.)
+Seen(q) == [i \in 1..Len(q) |-> IF "al" \in DOMAIN q[i] THEN [k |-> "info", msg |-> q[i].msg]
+                                ELSE q[i]]
 AliasOpt(mode) == TList(<<TTup(<<TAtom("alias"), TAtom(mode)>>)>>)
 \* Who a message sent to a reference goes to: the process the reference is
 \* an alias of, while it is one; else nobody (the message is dropped).
@@ -296,8 +303,18 @@ SysCall(p, op, g2, mb, loc) ==
                     [sys EXCEPT !.als = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p}], mb)
     [] op = "demonitor" ->       \* demonitor(ref) or demonitor(ref, [:flush])
          IF ~IsRef(g2[1]) THEN SysBad
-         ELSE IF Len(g2) = 2 /\ g2[2] \notin {Nil, TList(<<TAtom("flush")>>)}
-         THEN SysUnsup("demonitor/2 with options other than [:flush] is not modelled")
+         ELSE IF Len(g2) = 2 /\ ~(IsList(g2[2]) /\ \A i \in 1..Len(g2[2].l) :
+                                       g2[2].l[i] \in {TAtom("flush"), TAtom("info")})
+         THEN SysUnsup("demonitor/2 with options other than :flush and :info is not modelled")
+         \* (with :info: whether the monitor was there to be removed)
+         ELSE IF Len(g2) = 2 /\ \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("info")
+         THEN SysOk(Bool(\E m \in sys.mons : m.ref = RefOf(g2[1]) /\ m.by = p),
+                    [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
+                                !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
+                                                     \/ a.mode # "demonitor"}],
+                    IF \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("flush")
+                    THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
+                    ELSE mb)
          \* (the monitor of another process stays: only who monitors can
          \* take a monitor away)
          ELSE SysOk(True, [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
@@ -318,6 +335,11 @@ SysCall(p, op, g2, mb, loc) ==
                                     time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE,
                                     at |-> IF TimerAbs(g2) THEN g2[1].i ELSE sys.now + g2[1].i,
                                     ack |-> NoProc, kind |-> loc, done |-> FALSE]}], mb))
+    [] op = "read_timer" ->      \* the time left, or false
+         IF ~IsRef(g2[1]) THEN SysBad
+         ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.gone /\ ~t.done}
+              IN  IF hit = {} THEN SysOk(False, sys, mb)
+                  ELSE SysOk(TimeLeft(CHOOSE t \in hit : TRUE), sys, mb)
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1])}
@@ -1010,7 +1032,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ UNCHANGED <<st, result, halt>>
     [] o.tag = "recv" ->     \* block in a receive; Recv continues it
          \* (at: with the clock, when the `after` time has come)
-         Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
+         Local(p, [mb EXCEPT ![p] = Seen(@)],
+                  [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                        wait |-> [w |-> TRUE, after |-> o.after,
                                  at |-> IF IsInt(o.after) THEN sys.now + o.after.i ELSE 0]],
                st[p], lst)
@@ -1052,7 +1075,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
-             ELSE SendOrDrop(p, q, [k |-> "info", msg |-> o.msg],
+             \* (sent through an alias: the message says which, see AliasDrop)
+             ELSE SendOrDrop(p, q, IF IsRef(o.to)
+                                   THEN [k |-> "info", msg |-> o.msg, al |-> RefOf(o.to)]
+                                   ELSE [k |-> "info", msg |-> o.msg],
                              mb, Continue(o, ctx), lst)
     [] o.tag = "reply" ->   \* GenServer.reply(from, value), from = {pid, ref}
          IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsRef(Elem(o.from, 2))
@@ -1403,7 +1429,7 @@ Recv(p) ==
             /\ LET m == mbox[p][i]
                IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
                                   TTup(<<TAtom("$msg"), AsTerm(m)>>), HeapOf(p))} :
-                     Apply(p, o, [mbox EXCEPT ![p] = RemoveAt(@, i)], frame[p].ctx,
+                     Apply(p, o, [mbox EXCEPT ![p] = Seen(RemoveAt(@, i))], frame[p].ctx,
                            [act |-> "receive", p |-> p, in |-> m, out |-> Brief(o),
                             loc |-> o.loc])
          \/ /\ i = 0
@@ -1496,7 +1522,15 @@ Bury(p) ==
                       out |-> <<"signals", Cardinality(exits) + Cardinality(downs)>>, loc |-> ""]
      IN  IF res.over # <<>>
          THEN Halt(<<"overflow", "mailbox", res.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
-         ELSE /\ mbox' = res.mb
+         \* (What p sent through an alias that its DOWN message ends was
+         \* sent before it died, and signals of one process arrive in
+         \* order: those messages have arrived, they are not taken back.)
+         ELSE /\ mbox' = LET ended == {m.ref : m \in {m \in sys.mons : m.of = p}}
+                         IN  [q \in Procs |->
+                               [i \in 1..Len(res.mb[q]) |->
+                                  IF "al" \in DOMAIN res.mb[q][i] /\ res.mb[q][i].al \in ended
+                                  THEN [k |-> "info", msg |-> res.mb[q][i].msg]
+                                  ELSE res.mb[q][i]]]
               /\ sys'  = [sys EXCEPT
                             !.links  = {l \in @ : p \notin l},
                             !.mons   = {m \in @ : m.of # p /\ m.by # p},
@@ -1580,6 +1614,16 @@ Fire(t) ==
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+
+(* The alias of a message that has not been seen has ended: the message   *)
+(* is lost. (Or the receiver gets to a receive first, and keeps it.)       *)
+Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
+AliasDrop(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
+  /\ mbox' = [mbox EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~Unseen(m))]
+  /\ last' = [act |-> "fire", p |-> p, in |-> <<>>, out |-> <<"alias_dropped">>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, result, refc, heap, sys, halt>>
 
 (* A pg scope learns that a member has ended by a monitor of its own, some *)
 (* time after the death: until then the member is still listed.            *)
@@ -1701,7 +1745,7 @@ Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
                          \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
-                         \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p)
+                         \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ AliasDrop(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ \E e \in sys.pg : PgForget(e)

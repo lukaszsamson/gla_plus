@@ -3148,6 +3148,8 @@ defmodule GlaPlus.Compiler do
     {:erlang, :demonitor, 1} => {"demonitor", [0]},
     {:erlang, :demonitor, 2} => {"demonitor", [0, 1]},
     {:erlang, :make_ref, 0} => {"make_ref", []},
+    {:erlang, :read_timer, 1} => {"read_timer", [0]},
+    {Process, :read_timer, 1} => {"read_timer", [0]},
     {:persistent_term, :put, 2} => {"pt_put", [0, 1]},
     {:persistent_term, :get, 1} => {"pt_get", [0]},
     {:persistent_term, :get, 2} => {"pt_get", [0, 1]},

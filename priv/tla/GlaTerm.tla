@@ -49,7 +49,18 @@ ErrC(c, r, h)  == [ok |-> FALSE, v |-> r, c |-> c, h |-> h]
 ErrClass(x)    == IF "c" \in DOMAIN x THEN x.c ELSE TAtom("error")
 ErrHeap(x, h)  == IF "h" \in DOMAIN x THEN x.h ELSE h
 (* The exit reason of a process that does not catch it. *)
-ExitReason(c, r) == IF c = TAtom("throw") THEN TTup(<<TAtom("nocatch"), r>>) ELSE r
+\* The exit reason of a process that an exception ends: {Reason,
+\* Stacktrace} for an error, {{nocatch, Value}, Stacktrace} for a throw,
+\* the reason itself for an exit. The stacktrace is the empty list.
+\* (The model's own stops, an integer out of bounds and unsupported code,
+\* are not Erlang errors and stay as they are.)
+ExitReason(c, r) ==
+  IF r = TAtom("$gla_int_overflow")
+     \/ (DOMAIN r = {"t"} /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported"))
+  THEN r
+  ELSE IF c = TAtom("throw") THEN TTup(<<TTup(<<TAtom("nocatch"), r>>), TList(<<>>)>>)
+  ELSE IF c = TAtom("error") THEN TTup(<<r, TList(<<>>)>>)
+  ELSE r
 (* What a handler gets in place of the stack trace: enough to raise the    *)
 (* same class again.                                                       *)
 TraceFor(x)    == TTup(<<TAtom("$gla_trace"), ErrClass(x)>>)

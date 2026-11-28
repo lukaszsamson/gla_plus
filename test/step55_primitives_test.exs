@@ -1,0 +1,97 @@
+defmodule GlaPlus.Step55PrimitivesTest do
+  @moduledoc """
+  The runtime's primitives against the BEAM, one small program each:
+  links and exit signals, monitors, aliases, timers, names, exceptions.
+  Three review rounds found their bugs at this level, where a library
+  that is translated from its own source can be right and the primitive
+  under it wrong; so the cases are many and small.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.TLC.Value
+
+  @moduletag :tlc
+  @moduletag :capture_log
+  @moduletag timeout: 600_000
+  @compile {:no_warn_undefined, [Fix.Prim]}
+  @file_ "test/fixtures/primitives.ex"
+
+  setup_all do
+    Loader.compile_file(@file_)
+    :ok
+  end
+
+  defp model(fun, exits) do
+    r =
+      Check.run(%{
+        name: "prim_#{fun}",
+        files: [@file_],
+        props: "scenarios/results_props.tla",
+        observe: true,
+        clients: [c1: {Fix.Prim, fun, []}],
+        expect_exit: exits,
+        clock: :quiet,
+        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 3}
+      })
+
+    results =
+      for obs <- r.terminals || [] do
+        ["ok", v] = Value.get(obs, {:mv, "c1"})
+        Value.to_elixir(v)
+      end
+
+    {r, results |> Enum.uniq() |> Enum.sort()}
+  end
+
+  defp beam(fun) do
+    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix.Prim, fun, [])}) end)
+    receive(do: ({:DOWN, ^ref, :process, ^pid, {:value, v}} -> v))
+  end
+
+  # the processes that are meant to end with an exit, per case
+  @exits %{
+    after_runs: [spawned1: :leaving],
+    crash_takes_linked: [spawned1: :inner, spawned2: :inner],
+    kill_trapping: [spawned1: :killed],
+    monitor_name: [spawned1: :named],
+    monitor_twice: [spawned1: :x],
+    unlink_then_crash: [spawned1: :boom],
+    raise_in_spawned: [spawned1: {%RuntimeError{message: "boom"}, []}],
+    throw_in_spawned: [spawned1: {{:nocatch, :ball}, []}]
+  }
+
+  # A message sent through an alias that then ends: the receiver has it
+  # only if it got to a receive first. Both happen on the BEAM (with a
+  # process that sends to itself: lost, unless it is scheduled out in
+  # between), so the model has both.
+  @either %{
+    alias_unalias: [{true, false, []}, {true, false, [:one]}],
+    alias_demonitor: [[], [:before]]
+  }
+
+  for fun <- ~w(link_dead link_dead_trapping linked_normal_exit kill_trapping unlink_then_crash
+        exit_self_trapping exit_normal_to_other crash_takes_linked monitor_dead demonitor_flush
+        demonitor_info monitor_twice monitor_name monitor_no_name alias_unalias alias_demonitor
+        alias_ends_with_down alias_explicit_survives alias_of_other cancel_before cancel_after
+        timer_order start_timer_shape timer_to_dead read_timer name_free_after_death
+        send_to_no_name unregister_unknown raise_in_spawned throw_in_spawned after_runs
+        catch_kinds reraise_keeps call_dead)a do
+    test "#{fun}" do
+      fun = unquote(fun)
+      expected = beam(fun)
+      # (apply/3: each test has one constant for `fun`, which the compiler
+      # would otherwise warn about as a key the map does not have)
+      {r, results} = model(fun, apply(Map, :get, [@exits, fun, []]))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+
+      case apply(Map, :get, [@either, fun, nil]) do
+        nil ->
+          assert results == [expected]
+
+        both ->
+          assert expected in both
+          assert results == both
+      end
+    end
+  end
+end

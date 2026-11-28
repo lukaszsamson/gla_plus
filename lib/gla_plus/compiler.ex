@@ -28,9 +28,16 @@ defmodule GlaPlus.Compiler do
     {:*, 2} => "BifMul",
     {:div, 2} => "BifDiv",
     {:-, 1} => "BifNeg",
-    {:"=:=", 2} => "BifEq",
+    {:"=:=", 2} => "BifEqExact",
     {:==, 2} => "BifEq",
-    {:"=/=", 2} => "BifNe",
+    {:"=/=", 2} => "BifNeExact",
+    {:/, 2} => "BifFDiv",
+    {:trunc, 1} => "BifTrunc",
+    {:round, 1} => "BifRound",
+    {:floor, 1} => "BifFloor",
+    {:ceil, 1} => "BifCeil",
+    {:float, 1} => "BifFloat",
+    {:is_float, 1} => "BifIsFloat",
     {:"/=", 2} => "BifNe",
     {:<, 2} => "BifLt",
     {:>, 2} => "BifGt",
@@ -48,7 +55,7 @@ defmodule GlaPlus.Compiler do
     {:is_pid, 1} => "BifIsPid",
     {:is_binary, 1} => "BifIsBinary",
     {:is_bitstring, 1} => "BifIsBinary",
-    {:is_number, 1} => "BifIsInteger",
+    {:is_number, 1} => "BifIsNumber",
     {:is_reference, 1} => "BifIsReference",
     {:element, 2} => "BifElement",
     {:tuple_size, 1} => "BifTupleSize",
@@ -3495,6 +3502,12 @@ defmodule GlaPlus.Compiler do
         bif("ConvertTime", vs, ctx, k)
 
       mod == :erlang and is_map_key(@bifs, {fun, arity}) ->
+        if fun in [:/, :float],
+          do:
+            assume(
+              "floats are exact fractions: arithmetic is exact (0.1 + 0.2 == 0.3), so a result that depends on how a double is rounded differs from the BEAM's"
+            )
+
         bif(@bifs[{fun, arity}], vs, ctx, k)
 
       mod == :maps and is_map_key(@maps_bifs, {fun, arity}) ->
@@ -4609,6 +4622,22 @@ defmodule GlaPlus.Compiler do
   defp has_fun?(_), do: false
 
   defp lit(n) when is_integer(n), do: {:ok, "TInt(#{n})"}
+
+  # a float: the fraction with the smallest denominator that is this float
+  defp lit(f) when is_float(f) do
+    case Enum.find(1..10_000, fn d -> round(f * d) / d == f end) do
+      nil ->
+        :error
+
+      d ->
+        assume(
+          "floats are exact fractions: arithmetic is exact (0.1 + 0.2 == 0.3), so a result that depends on how a double is rounded differs from the BEAM's"
+        )
+
+        {:ok, "TFlt(#{round(f * d)}, #{d})"}
+    end
+  end
+
   defp lit(a) when is_atom(a), do: {:ok, str_atom(a)}
   defp lit([]), do: {:ok, "Nil"}
 

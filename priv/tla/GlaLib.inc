@@ -21,7 +21,7 @@ RECURSIVE ConsLess(_, _, _, _)
 
 \* An unnamed table id is a reference on the BEAM; here it sorts after the
 \* references the process made, by owner and then by age.
-TypeRank(x) == CASE IsInt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3 [] Is(x, "e") -> 3
+TypeRank(x) == CASE IsInt(x) -> 1 [] IsFlt(x) -> 1 [] IsAtom(x) -> 2 [] IsRef(x) -> 3 [] Is(x, "e") -> 3
                  [] IsFun(x) -> 4
                  [] IsPid(x) -> 6 [] IsTuple(x) -> 7 [] IsMap(x) -> 8 [] IsList(x) -> 9
                  [] IsImp(x) -> 9
@@ -40,7 +40,8 @@ SortTermSet(S) ==
 
 TermLess(a, b) ==
   IF TypeRank(a) # TypeRank(b) THEN TypeRank(a) < TypeRank(b)
-  ELSE CASE IsInt(a)   -> a.i < b.i
+  ELSE CASE IsInt(a) /\ IsInt(b) -> a.i < b.i
+         [] IsNum(a)   -> NumN(a) * NumD(b) < NumN(b) * NumD(a)
          [] IsAtom(a)  -> AtomRank(a.a) < AtomRank(b.a)
          [] IsPid(a)   -> PidRank(a.p) < PidRank(b.p)
          [] IsRef(a) /\ IsRef(b) -> \/ PidRank(a.r[1]) < PidRank(b.r[1])

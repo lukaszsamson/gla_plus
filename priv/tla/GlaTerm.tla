@@ -369,19 +369,66 @@ GuardErr(r) == IF r = IntOverflow
 
 -----------------------------------------------------------------------------
 (* BIFs. Each returns Ok(term) or Err(reason). *)
-BifAdd(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i + b.i) ELSE Err(TAtom("badarith"))
-BifSub(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i - b.i) ELSE Err(TAtom("badarith"))
-BifMul(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i * b.i) ELSE Err(TAtom("badarith"))
+(* Floats are exact fractions n/d in lowest terms, d > 0: TLC has no    *)
+(* reals and its integers have 32 bits, so the 53 bits of a double do not  *)
+(* fit. What comes of this: 0.1 + 0.2 is 0.3 here, and a result that       *)
+(* depends on how a double is rounded differs from the BEAM's. Numerators  *)
+(* and denominators beyond FltMax stop the check (inconclusive).           *)
+TFlt(n, d) == [fn |-> n, fd |-> d]
+IsFlt(x)   == DOMAIN x = {"fd", "fn"}
+IsNum(x)   == IsInt(x) \/ IsFlt(x)
+NumN(x)    == IF IsInt(x) THEN x.i ELSE x.fn
+NumD(x)    == IF IsInt(x) THEN 1 ELSE x.fd
+FltMax     == 30000
+IntAbs(n)  == IF n < 0 THEN 0 - n ELSE n
+RECURSIVE Gcd(_, _)
+Gcd(a, b)  == IF b = 0 THEN a ELSE Gcd(b, a % b)
+FltFits(x) == IntAbs(NumN(x)) <= FltMax /\ NumD(x) <= FltMax
+Flt(n, d)  == LET g  == Gcd(IntAbs(n), IntAbs(d))
+                  nn == (IF d < 0 THEN 0 - n ELSE n) \div g
+                  dd == IntAbs(d) \div g
+              IN  IF IntAbs(nn) > FltMax \/ dd > FltMax THEN Err(IntOverflow) ELSE Ok(TFlt(nn, dd))
+FltOp(a, b, n, d) == IF ~IsNum(a) \/ ~IsNum(b) THEN Err(TAtom("badarith"))
+                     ELSE IF ~FltFits(a) \/ ~FltFits(b) THEN Err(IntOverflow)
+                     ELSE Flt(n, d)
+BifAdd(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i + b.i)
+                ELSE FltOp(a, b, NumN(a) * NumD(b) + NumN(b) * NumD(a), NumD(a) * NumD(b))
+BifSub(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i - b.i)
+                ELSE FltOp(a, b, NumN(a) * NumD(b) - NumN(b) * NumD(a), NumD(a) * NumD(b))
+BifMul(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i * b.i)
+                ELSE FltOp(a, b, NumN(a) * NumN(b), NumD(a) * NumD(b))
+\* A / B: always a float
+BifFDiv(a, b) == IF ~IsNum(a) \/ ~IsNum(b) \/ NumN(b) = 0 THEN Err(TAtom("badarith"))
+                 ELSE FltOp(a, b, NumN(a) * NumD(b), NumD(a) * NumN(b))
+BifIsFloat(a)  == Ok(Bool(IsFlt(a)))
+BifIsNumber(a) == Ok(Bool(IsNum(a)))
+BifFloat(a) == IF IsFlt(a) THEN Ok(a) ELSE IF IsInt(a) THEN Flt(a.i, 1) ELSE Err(TAtom("badarg"))
+\* trunc towards zero, floor, ceil; round: halves away from zero
+BifTrunc(a) == IF IsInt(a) THEN Ok(a) ELSE IF ~IsFlt(a) THEN Err(TAtom("badarg"))
+               ELSE InRange(IF a.fn >= 0 THEN a.fn \div a.fd ELSE 0 - ((0 - a.fn) \div a.fd))
+BifFloor(a) == IF IsInt(a) THEN Ok(a) ELSE IF ~IsFlt(a) THEN Err(TAtom("badarg"))
+               ELSE InRange(a.fn \div a.fd)
+BifCeil(a)  == IF IsInt(a) THEN Ok(a) ELSE IF ~IsFlt(a) THEN Err(TAtom("badarg"))
+               ELSE InRange(0 - ((0 - a.fn) \div a.fd))
+BifRound(a) == IF IsInt(a) THEN Ok(a) ELSE IF ~IsFlt(a) THEN Err(TAtom("badarg"))
+               ELSE InRange(IF a.fn >= 0 THEN (2 * a.fn + a.fd) \div (2 * a.fd)
+                            ELSE 0 - ((2 * (0 - a.fn) + a.fd) \div (2 * a.fd)))
 BifDiv(a, b) == IF IsInt(a) /\ IsInt(b) /\ b.i # 0
                 THEN InRange(IF (a.i >= 0) = (b.i > 0)
                              THEN a.i \div b.i
                              ELSE -((-a.i) \div b.i))
                 ELSE Err(TAtom("badarith"))
-BifNeg(a)    == IF IsInt(a) THEN InRange(-a.i) ELSE Err(TAtom("badarith"))
+BifNeg(a)    == IF IsInt(a) THEN InRange(-a.i)
+                ELSE IF IsFlt(a) THEN Ok(TFlt(0 - a.fn, a.fd)) ELSE Err(TAtom("badarith"))
 
-(* =:= and ==. They coincide because floats are not modelled. *)
-BifEq(a, b)  == Ok(Bool(a = b))
-BifNe(a, b)  == Ok(Bool(a # b))
+(* =:= is the same term. == also holds for an integer and a float of the   *)
+(* same value (not looked for inside tuples, lists and maps).              *)
+BifEqExact(a, b) == Ok(Bool(a = b))
+BifNeExact(a, b) == Ok(Bool(a # b))
+NumEq(a, b)  == IF IsNum(a) /\ IsNum(b) /\ (IsFlt(a) \/ IsFlt(b))
+                THEN NumN(a) * NumD(b) = NumN(b) * NumD(a) ELSE a = b
+BifEq(a, b)  == Ok(Bool(NumEq(a, b)))
+BifNe(a, b)  == Ok(Bool(~NumEq(a, b)))
 
 BifNot(a)    == IF IsBool(a) THEN Ok(Bool(a = False)) ELSE Err(TAtom("badarg"))
 BifAnd(a, b) == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a = True /\ b = True)) ELSE Err(TAtom("badarg"))
@@ -408,7 +455,8 @@ BifRem(a, b)     == IF IsInt(a) /\ IsInt(b) /\ b.i # 0
                     THEN LET m == (IF a.i < 0 THEN 0 - a.i ELSE a.i) % (IF b.i < 0 THEN 0 - b.i ELSE b.i)
                          IN  Ok(TInt(IF a.i < 0 THEN 0 - m ELSE m))
                     ELSE Err(TAtom("badarith"))
-BifAbs(a)        == IF IsInt(a) THEN InRange(IF a.i < 0 THEN 0 - a.i ELSE a.i) ELSE Err(TAtom("badarg"))
+BifAbs(a)        == IF IsInt(a) THEN InRange(IF a.i < 0 THEN 0 - a.i ELSE a.i)
+                    ELSE IF IsFlt(a) THEN Ok(TFlt(IntAbs(a.fn), a.fd)) ELSE Err(TAtom("badarg"))
 BifDeleteElement(i, x) ==
   IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
   THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o SubSeq(x.t, i.i + 1, Len(x.t))))

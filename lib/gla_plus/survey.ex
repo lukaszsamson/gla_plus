@@ -499,7 +499,13 @@ defmodule GlaPlus.Survey do
       else: {:stub, "other libraries"}
   end
 
-  defp literal(f) when is_float(f), do: {:issue, {:language, "floats"}}
+  # (floats are exact fractions in the model; one that is no fraction with
+  # a small denominator is not translated)
+  defp literal(f) when is_float(f) do
+    if Enum.any?(1..10_000, fn d -> round(f * d) / d == f end),
+      do: :ok,
+      else: {:issue, {:language, "floats"}}
+  end
 
   # &Mod.fun/arity is a closure that makes the call; any other function
   # in a literal has no source to translate

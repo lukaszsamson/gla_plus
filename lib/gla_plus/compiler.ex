@@ -3215,6 +3215,20 @@ defmodule GlaPlus.Compiler do
   @doc "Whether a call is a loop whose closure may contain effects."
   def loop_call?(mfa), do: is_map_key(@loops, mfa)
 
+  @doc """
+  Can a closure with effects be handed to this library function? To the
+  ones the compiler runs from their own source (as process code, or
+  written out where they call the closure) and to maps:fold / map /
+  filter / foreach, which go over a list of pairs. Not to Stream, which
+  keeps the closure inside the stream.
+  """
+  def effect_closure_ok?({mod, fun, arity} = mfa) do
+    loop_call?(mfa) or
+      (mod == :maps and {fun, arity} in [{:fold, 3}, {:foreach, 2}, {:map, 2}, {:filter, 2}]) or
+      (mod in @library and mod not in [Stream, Stream.Reducers, Enumerable.Stream] and
+         (not is_map_key(@intrinsics, mfa) or elem(@intrinsics[mfa], 1)))
+  end
+
   # `let f = fun ... in` (how Elixir passes a closure to a call): keep the
   # closure's code with the variable, so a loop can compile it in place.
   defp remember_fun(env, [var], arg) do

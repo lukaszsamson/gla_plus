@@ -429,6 +429,13 @@ defmodule GlaPlus.Census do
                  :cerl.is_literal(m) and :cerl.is_literal(f) and
                    Compiler.loop_call?({:cerl.concrete(m), :cerl.concrete(f), length(args)}),
                false <- match?({:call, _}, Survey.classify(node, mod, {app, app})),
+               # (library functions that take a closure with effects: the
+               # compiler runs them from their own source)
+               false <-
+                 :cerl.is_literal(m) and :cerl.is_literal(f) and
+                   Compiler.effect_closure_ok?(
+                     {:cerl.concrete(m), :cerl.concrete(f), length(args)}
+                   ),
                # A function the scenario has to stub (telemetry, a repo, a
                # library the compiler does not translate) is written in
                # Elixir for the model: the closure it calls runs as process

@@ -1275,7 +1275,13 @@ Order of the open work (replaces the OPEN list of M7 in 9.3)
      modules (81%): the goal of 80% of the servers by that count. The
      count is static; the next measure to report is how many of those
      modules have a scenario that runs (9.4).
-     Left: bit-level binary patterns, floats, improper lists (:dict),
-     streams, gen_statem state enter calls.
-  8. Replay of processes started during the run (tracing spawns) and of
-     gen_statem processes.
+     DONE (docs/STEP33.md): bit fields and little-endian / signed
+     integers, floats as exact fractions (an assumption), improper
+     lists and :dict, streams without effects, state enter calls,
+     sys:get_state. Census: 96% of entry points, 114 of 129 whole
+     modules (88%).
+     Left: Task.async_stream and streams with effects, string
+     functions (URI, Regex), bitstrings, more than one node.
+  8. DONE (docs/STEP33.md, test/step49_replay_spawn_test.exs): replay
+     of processes started during the run and of gen_statem processes:
+     one scheduler, the script at the highest priority, spawns traced.

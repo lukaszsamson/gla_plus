@@ -77,8 +77,8 @@ every option.
 Supported in translated code: pattern matching, guards, maps, closures
 (with effects too, also when handed to `Enum` and `:lists` functions), recursion with
 effects in any position, `try`/`rescue`/`catch`/`after` around code with
-effects, binaries as bytes (building and matching whole-byte segments and
-code points, common `String` functions), calls whose target is a value
+effects, binaries (segments of bytes and of bits, code points, common
+`String` functions), calls whose target is a value
 (`apply`, a module or function name in a variable), `Enum`, `:lists`,
 `:queue` and friends translated from their own source, ETS with match
 specifications, and with `shared_ets: true` tables used and handed over
@@ -109,9 +109,16 @@ checkout, in every interleaving. `docs/STEP31.md`.
 (`lib/gla_plus/models`); `persistent_term`, `counters` and `atomics` are
 kernel state. `docs/STEP32.md`.
 
-Not yet: bit-level binary segments, floats, `Task.async_stream`,
-improper lists (so `:dict`), start and stop with a finite timeout, `sys`
-requests to a GenServer. One delivery model
+Since step 33: improper lists (so `:dict`), bit fields and little-endian
+or signed integers in binaries, floats as exact fractions (an assumption
+every such result states), gen_statem state enter calls, streams
+without effects, `sys:get_state/1`. A counterexample can be replayed on
+the BEAM also when it starts processes. `docs/STEP33.md`.
+
+Not yet: bitstrings that do not end at a whole byte, `Task.async_stream`
+and streams with effects, start and stop with a finite timeout, `sys`
+requests other than `get_state` and `terminate`, more than one node.
+One delivery model
 (enqueue at send time, one node, on-heap queues). Without the scenario option
 `clock` time is not modelled: a timer may fire at any moment, a bounded
 number of times.
@@ -119,4 +126,4 @@ number of times.
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP32.md`.
+the latest state `docs/STEP16.md` to `docs/STEP33.md`.

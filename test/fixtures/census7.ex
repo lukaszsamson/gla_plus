@@ -129,5 +129,5 @@ defmodule Fix.C7 do
   end
 
   defp pick(:a), do: {&Fix.C7.tell/2, :hello}
-  defp pick(:b), do: {&Fix.C7.helper/2, :other}
+  defp pick(other), do: {&Fix.C7.helper/2, other}
 end

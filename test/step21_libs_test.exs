@@ -68,9 +68,13 @@ defmodule GlaPlus.Step21LibsTest do
     end
   end
 
-  test "a library function that needs a protocol is reported as unsupported" do
+  # (unsupported until step 33: Enum.chunk_every/2 goes through
+  # Enumerable.reduce/3, which is a case on what the value is now)
+  test "a library function that goes through the Enumerable protocol" do
     r = run(:chunks)
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "Enumerable.reduce/3"
+    assert r.kind == :pass, Check.format(r)
+    assert [obs] = r.terminals
+    assert ["ok", v] = Value.get(obs, {:mv, "c1"})
+    assert Value.to_elixir(v) == Fix.Libs.chunks()
   end
 end

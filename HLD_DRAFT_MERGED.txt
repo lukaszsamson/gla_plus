@@ -1352,3 +1352,126 @@ Order of the open work (replaces section 17's)
   7. After the alpha: Task.async_stream, streams with effects, more
      than one node (the headline of the next version), a clock that
      moves anywhere on large scenarios.
+
+19. REVIEW DISPOSITION (revision 8, 2026-11-29) AND THE WAY TO A BETA
+
+Two reviews of 1960a66 (GPT, GEMINI), merged with the author's own
+list. Every behavioural claim was run on the BEAM and in the model
+first; all seven held.
+
+Fixed (docs/STEP35.md, test/step58_review8_test.exs)
+  - Task.async_stream evaluated its whole input before the first task:
+    a lazy input that raises at its third element raised although one
+    result was asked for (GPT).
+  - max_concurrency: 0 returned [] instead of raising (GPT, GEMINI).
+  - A finite timeout was ignored: a task that never answers was a
+    Deadlock, on the BEAM the caller exits (GPT).
+  - A caller that traps exits and is killed left its tasks running
+    (GEMINI).
+  - Task.Supervisor.async_stream and async_stream_nolink were not
+    there (GEMINI).
+  - A message sent through an alias could be lost although a call's
+    receive had already passed it (GEMINI).
+  All five stream findings have one cause: a model written from the
+  documentation. It was replaced by one that follows Elixir's
+  Task.Supervised.stream/7 statement by statement, with its monitor
+  process and Elixir's own task code. The rule for the models that
+  remain (Registry, :pg, :global): a model is reviewed against the
+  source it stands for, and tested at invalid input, cancellation,
+  early termination and cleanup, not only at success (GPT).
+
+Found on the way, not in a review
+  - A first run on a new machine failed: the file at TLC's v1.8.0
+    release is rebuilt every night, so the pinned digest could not be
+    downloaded a week later. Pinned now: v1.7.4, an immutable file.
+  - Two TLC runs at the same time took each other's standard modules
+    away (TLC 1.7 unpacks them into the JVM's temporary directory).
+  - Elixir 1.20.5 and 1.21 differ in what a stream's task is told, and
+    in how a supervisor under a supervisor compiles.
+  - The generator of programs (below) found that `rescue` saw
+    ErlangError for every error but two, and that a failed match was
+    raised without its value.
+
+Adopted from the reviews
+  - perl and curl are gone; the jar is in the user's cache (GEMINI).
+  - finch is a dependency of the tests: its tests always run (GPT).
+  - mix gla.check --exhaustive; the manifest was already there (GPT).
+  - The replay prints the servers' states and takes its expectation
+    from the scenario: the example ends with "counter: state 1" and
+    REPRODUCED (GPT).
+  - The forecast "97-98% is reachable" is withdrawn: the count per
+    module is below (GPT).
+  - Generated programs against the BEAM (GPT, GEMINI, the owner).
+
+Not adopted, or later
+  - Properties written in Elixir and compiled by the compiler
+    (GEMINI): the right idea, and after the first outside user; GPT's
+    order (a replay that shows the property first) was followed.
+  - TLC's SYMMETRY: GEMINI's warning is right (PidRank orders pids);
+    not before there is a benchmark that needs it.
+  - Behaviour adapters (Phoenix.Channel, GenStage, Oban.Worker), more
+    than one node: after the beta. Counted separately from single-node
+    coverage (GPT).
+
+The count (census of 2026-11-29, 145 applications, supervisors left out)
+  Two definitions, and the difference matters:
+                               entry points      whole modules
+  35 infrastructure, a module  459/489 (93.9%)   109/129 (84.5%)
+     with the rest stubbed
+  35 infrastructure, calls     370/489 (75.7%)    80/129 (62.0%)
+     followed through the app
+  all, a module with the rest  953/1055 (90.3%)  276/345 (80.0%)
+     stubbed
+  all, calls followed          738/1055 (70.0%)  180/345 (52.2%)
+  Until now only the first line was quoted. It says what one module
+  needs when everything it calls in its application is stubbed; the
+  second says what a scenario needs that stubs nothing.
+
+  What blocks the 69 modules of the third line (a module counts under
+  each of its blockers; in brackets, modules that have only this one):
+    25 (19) String, Regex, URI: String.split/3 5, re:import/1 6 (a
+            regex literal), Regex.* 7, String.replace_suffix/3 2,
+            URI.parse/1 2
+    20 (11) an effect in a closure handed to a library function
+            (a stream, a comprehension over a function with receive)
+    14 (9)  floats (erlang:'/'/2 9, float literals)
+     9 (4)  group_leader/0,2
+     8 (2)  md5 (6), memory/0, list_to_pid/1, is_port/1
+     5 (3)  net_kernel:monitor_nodes/2, rpc:call/4
+     3 (1)  ETS
+     2 (1)  no debug information
+  100% is not a goal: Regex, md5, a module without debug information
+  and more than one node end at a stub or a refusal. What is worth
+  writing for a single-node beta, with what it gains: String.split/3,
+  replace_suffix/3 and URI.parse/1 (up to 9 modules), group_leader (4),
+  effects in the closures of comprehensions and streams (11).
+
+Order of the open work (replaces section 18's)
+  1. DONE: the six review findings; TLC 1.7.4; no perl or curl; finch
+     as a dependency; --exhaustive; the replay with states.
+  2. DONE: Elixir 1.20.5 and 1.21-dev on OTP 28, 1.20.4 on OTP 29 (the
+     numbers are in docs/STEP35.md). mix.exs asks for ~> 1.20.
+  3. DONE, and to be continued: GlaPlus.Fuzz. Next generator: two or
+     three processes (links, monitors, aliases, names, ETS, a server)
+     with every interaction awaited, so that a program still has one
+     outcome; then programs with a forced schedule.
+  4. DONE: types and specs for the public API, dialyzer, no warnings.
+  5. A repository address and continuous integration: the default suite
+     on the two Elixir versions, the slow suite on one, dialyzer, the
+     fuzz test with a fresh seed, and a job that installs the package
+     in a new project and runs the example. (The owner's: where.)
+  6. File the Tracker report; ask about the three db_connection
+     behaviours (docs/upstream_repro). An accepted report is worth more
+     than a benchmark.
+  7. Two outside users with a protocol of their choice. What stops
+     them decides between 8, 9 and 10.
+  8. The coverage batch above (String.split/3, URI.parse/1,
+     group_leader, closures with effects in comprehensions).
+  9. One benchmark for scale: the db_connection tree with time passing
+     at any moment (not finished in 90 minutes today). Candidates, each
+     accepted only if smaller exhaustive cases keep their verdicts:
+     TLC's simulation mode for a first answer (GEMINI), steps of one
+     process that touch nothing shared taken together.
+ 10. Properties in Elixir; several checks in one JVM; the compiler in
+     more than one module.
+ 11. After the beta: behaviour adapters, more than one node.

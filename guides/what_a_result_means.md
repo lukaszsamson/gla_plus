@@ -46,7 +46,7 @@ A pass is a bounded check, not a proof. It covers:
 | Stubs | Whatever the real function does that the stub does not. |
 | Stacktraces are empty | A program that looks into a stacktrace. |
 | A message sent through an alias is lost if the alias ends before the receiver gets to a receive, or kept if it gets there first | Nothing: both happen on the BEAM. |
-| Maps and MapSets are enumerated in key order | An order the BEAM does not promise. |
+| Maps and MapSets are enumerated in key order | An order the BEAM does not promise. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
 | Without `shared_ets`, a table is used by its owner only | With it, uses inside one closure or one `try` are one step. |
 
 ## Models of libraries
@@ -71,10 +71,15 @@ use it to check code whose behaviour depends on rounding.
 ## What has been run
 
 The census of open-source applications says how much process code the
-compiler translates: 94% of entry points and 109 of 129 whole modules
-of 35 infrastructure applications (96% and 114 with floats as
-fractions). That is a static count. These are the protocols that
-have actually been checked, each unmodified:
+compiler translates. It is a static count, and it has two readings:
+
+| 35 infrastructure applications | entry points | whole modules |
+|---|---|---|
+| a module, with what it calls elsewhere in its application stubbed | 94% | 109 of 129 |
+| calls followed through the application, nothing stubbed | 76% | 80 of 129 |
+
+Floats are counted as not translated in both. These are the protocols
+that have actually been checked, each unmodified:
 
 | Library | What runs | Property | Replaced by the scenario |
 |---|---|---|---|

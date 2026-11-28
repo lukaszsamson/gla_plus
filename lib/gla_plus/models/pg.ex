@@ -1,0 +1,44 @@
+defmodule GlaPlus.Models.Pg do
+  @moduledoc """
+  `:pg` as the model has it (see `GlaPlus.Models.Registry` for how such a
+  module is used). A scope is a process that does nothing, registered
+  under the scope's name; the groups are kept by the kernel. A process
+  that ends leaves its groups some time after it has ended, as on the
+  BEAM, where the scope learns of the death by a monitor: until then it
+  is still listed. One node: local members are all members.
+
+  Modelled: `start_link/0,1`, `join/2,3`, `leave/2,3`, `get_members/1,2`,
+  `get_local_members/1,2`, `which_groups/0,1`. A process joins a group
+  once (a second join of the same group stops the check). Not modelled:
+  `monitor`, `monitor_scope`.
+
+  Not meant to be called on the BEAM.
+  """
+  alias GlaPlus.Prelude, as: K
+
+  def start_link, do: start_link(:pg)
+
+  def start_link(scope) do
+    case Process.whereis(scope) do
+      nil ->
+        pid = spawn_link(fn -> K.idle() end)
+        Process.register(pid, scope)
+        K.pg_new(scope, pid)
+        {:ok, pid}
+
+      pid ->
+        {:error, {:already_started, pid}}
+    end
+  end
+
+  def join(group, pids), do: K.pg_join(:pg, group, pids)
+  def join(scope, group, pids), do: K.pg_join(scope, group, pids)
+  def leave(group, pids), do: K.pg_leave(:pg, group, pids)
+  def leave(scope, group, pids), do: K.pg_leave(scope, group, pids)
+  def get_members(group), do: K.pg_members(:pg, group)
+  def get_members(scope, group), do: K.pg_members(scope, group)
+  def get_local_members(group), do: K.pg_members(:pg, group)
+  def get_local_members(scope, group), do: K.pg_members(scope, group)
+  def which_groups, do: K.pg_groups(:pg)
+  def which_groups(scope), do: K.pg_groups(scope)
+end

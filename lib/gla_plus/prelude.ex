@@ -98,11 +98,76 @@ defmodule GlaPlus.Prelude do
     end
   end
 
+  @doc """
+  A process that does nothing: what stands for the process of a registry
+  or of a `:pg` scope (see `GlaPlus.Models`).
+  """
+  def idle do
+    receive do
+      :gla_never_sent_to_an_idle_process -> :ok
+    end
+  end
+
+  @doc false
+  # (kernel operations of GlaPlus.Models: the compiler answers them)
+  for {name, arity} <- [
+        rg_new: 3,
+        rg_register: 3,
+        rg_unregister: 2,
+        rg_lookup: 2,
+        rg_keys: 2,
+        rg_count: 1,
+        rg_own: 2,
+        rg_set: 3,
+        pg_new: 2,
+        pg_join: 3,
+        pg_leave: 3,
+        pg_members: 2,
+        pg_groups: 1,
+        gl_set: 2,
+        gl_del: 1
+      ] do
+    args = Macro.generate_arguments(arity, __MODULE__)
+    def unquote(name)(unquote_splicing(args)), do: :erlang.nif_error({:model_only, unquote(args)})
+  end
+
   @doc false
   # (kernel operations: the compiler answers these calls itself)
   def stop_request(_pid, _reason, _ref), do: :erlang.nif_error(:model_only)
   @doc false
   def stop_timeout, do: :erlang.nif_error(:model_only)
+
+  @doc """
+  `Process.sleep/1`, `:timer.sleep/1`: a receive that accepts nothing.
+  """
+  def sleep(:infinity), do: receive(do: (:gla_never_sent_to_a_sleeper -> :ok))
+
+  def sleep(time) when is_integer(time) and time >= 0 do
+    receive do
+      :gla_never_sent_to_a_sleeper -> :ok
+    after
+      time -> :ok
+    end
+  end
+
+  @doc """
+  ETS calls that come down to `select/2`, `select_delete/2` and
+  `tab2list/1`. (`foldl/3` and `foldr/3` go over the table in the order
+  of `tab2list/1`; for a table that is not ordered the BEAM's order is
+  not specified.)
+  """
+  def ets_match(tab, pattern), do: :ets.select(tab, [{pattern, [], [:"$$"]}])
+
+  def ets_match_delete(tab, pattern) do
+    :ets.select_delete(tab, [{pattern, [], [true]}])
+    true
+  end
+
+  def ets_select_count(tab, spec),
+    do: tab |> :ets.select(spec) |> Enum.count(&(&1 == true))
+
+  def ets_foldl(fun, acc, tab), do: :lists.foldl(fun, acc, :ets.tab2list(tab))
+  def ets_foldr(fun, acc, tab), do: :lists.foldr(fun, acc, :ets.tab2list(tab))
 
   @doc """
   `Process.register/2`: the names Elixir refuses, then `register/2`.

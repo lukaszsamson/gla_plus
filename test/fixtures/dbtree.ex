@@ -23,6 +23,50 @@ defmodule Fix.DbTree do
     :booted
   end
 
+  # The same, with the pool not linked to the process that starts it, so
+  # that the pool can die alone.
+  def boot_unlinked(clients) do
+    children = [
+      Supervisor.child_spec(
+        {DynamicSupervisor, name: DBConnection.ConnectionPool.Supervisor, strategy: :one_for_one},
+        id: DBConnection.ConnectionPool.Supervisor
+      ),
+      DBConnection.Watcher
+    ]
+
+    {:ok, _} = Supervisor.start_link(children, strategy: :one_for_all)
+
+    {:ok, pool} =
+      GenServer.start(DBConnection.ConnectionPool, {Fix.DbConn, [backoff_type: :exp]})
+
+    for c <- clients, do: send(c, {:pool, pool})
+    :booted
+  end
+
+  # The pool dies. The watcher, which monitors it, takes the pool's
+  # supervisor down, and with it the connection process.
+  def pool_dies do
+    receive do
+      {:pool, pool} ->
+        [{_, pool_sup, _, _}] =
+          DynamicSupervisor.which_children(DBConnection.ConnectionPool.Supervisor)
+
+        conn = connection()
+        r1 = Process.monitor(pool_sup)
+        r2 = Process.monitor(conn)
+        Process.exit(pool, :kill)
+
+        receive do
+          {:DOWN, ^r1, _, _, why_sup} ->
+            receive do
+              {:DOWN, ^r2, _, _, why_conn} ->
+                left = DynamicSupervisor.which_children(DBConnection.ConnectionPool.Supervisor)
+                {why_sup, why_conn, left, is_pid(Process.whereis(DBConnection.Watcher))}
+            end
+        end
+    end
+  end
+
   # the connection process, found the way an operator would: through the tree
   def connection do
     [{_, pool_sup, _, _}] =

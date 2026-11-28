@@ -162,6 +162,10 @@ MapsNext(it)   == IF ~IsList(it) THEN BadArg
                   ELSE IF it.l = <<>> THEN Ok(TAtom("none"))
                   ELSE Ok(TTup(<<Elem(it.l[1], 1), Elem(it.l[1], 2), TList(Tail(it.l))>>))
 MapsRemove(k, m) == IF IsMap(m) THEN Ok(Restrict(m, DOMAIN m.m \ {k})) ELSE BadMap(m)
+MapsTake(k, m) == IF ~IsMap(m) THEN BadMap(m)
+                  ELSE IF HasKey(m, k)
+                  THEN Ok(TTup(<<m.m[k], Restrict(m, DOMAIN m.m \ {k})>>))
+                  ELSE Ok(TAtom("error"))
 MapsFind(k, m) == IF ~IsMap(m) THEN BadMap(m)
                   ELSE IF HasKey(m, k) THEN Ok(TTup(<<TAtom("ok"), m.m[k]>>))
                   ELSE Ok(TAtom("error"))
@@ -198,8 +202,17 @@ SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subset
 
 \* whereis: a name is registered while its process is alive.
 \* (h.reg: the names given during the run, which come first)
+\* {:via, Registry, {registry, key}} (or {registry, key, value}): the
+\* process that has the key in that registry (h.rg: the entries)
+ViaReg(t) == IsTup(t, 3) /\ Elem(t, 1) = TAtom("via") /\ Elem(t, 2) = TAtom("Elixir.Registry")
+             /\ IsTuple(Elem(t, 3)) /\ Len(Elem(t, 3).t) \in {2, 3}
+ViaIn(t, rg, alive) ==
+  LET hit == {e \in rg : e.reg = Elem(Elem(t, 3), 1) /\ e.key = Elem(Elem(t, 3), 2)
+                         /\ e.pid \in alive}
+  IN  IF hit = {} THEN "noproc" ELSE (CHOOSE e \in hit : TRUE).pid
 NameOf(x, h) == LET live == {e \in h.reg : e[1] = x /\ e[2] \in h.alive}
-                IN  IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(x)
+                IN  IF ViaReg(x) THEN ViaIn(x, h.rg, h.alive)
+                    ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(x)
 Registered(x, h) == NameOf(x, h) # "noproc" /\ NameOf(x, h) \in h.alive
 \* GenServer.whereis/1: a pid as it is, the pid behind a name, or nil
 WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
@@ -220,6 +233,18 @@ InfoRegName(x, dead, none, h) ==
            ELSE IF dyn # {} THEN tag((CHOOSE e \in dyn : TRUE)[1])
            ELSE IF StaticName(q) # Nil THEN tag(StaticName(q))
            ELSE Ok(none)
+
+\* process_info(self(), links): the processes it is linked to (in the order
+\* of the scenario's processes; the BEAM's order is not specified). Of
+\* another process: not modelled.
+RECURSIVE PidSeq(_)
+PidSeq(S) == IF S = {} THEN <<>>
+             ELSE LET q == CHOOSE q \in S : \A r \in S : PidRank(q) <= PidRank(r)
+                  IN  <<TPid(q)>> \o PidSeq(S \ {q})
+InfoLinks(self, x, h) ==
+  IF ~IsPid(x) THEN BadArg
+  ELSE IF PidOf(x) # self THEN Err(Unsupported(-8))
+  ELSE Ok(TTup(<<TAtom("links"), TList(PidSeq(h.links))>>))
 
 \* ---- enumerables -----------------------------------------------------------
 \* Lists in their own order. Maps and MapSets in key order: that is what the
@@ -385,6 +410,12 @@ PdGet(k, none, h) == OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none, h)
 PdPut(k, v, none, h) ==
   OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
       [h EXCEPT !.pd = [x \in DOMAIN h.pd \cup {k} |-> IF x = k THEN v ELSE h.pd[x]]])
+\* get_keys/0, get_keys/1, get/0 (in term order; the BEAM's order is not
+\* specified)
+PdKeys(h) == Ok(TList(SortTermSet(DOMAIN h.pd)))
+PdKeysOf(v, h) == Ok(TList(SortTermSet({k \in DOMAIN h.pd : h.pd[k] = v})))
+PdAll(h) == LET ks == SortTermSet(DOMAIN h.pd)
+            IN  Ok(TList([i \in 1..Len(ks) |-> TTup(<<ks[i], h.pd[ks[i]]>>)]))
 PdErase(k, none, h) ==
   OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
       [h EXCEPT !.pd = [x \in DOMAIN h.pd \ {k} |-> h.pd[x]]])
@@ -614,10 +645,17 @@ MsShort(stop, es, b, obj) ==
       ELSE IF ~IsBool(r.v) THEN BadArg
       ELSE MsShort(stop, Tail(es), b, obj)
 
+\* '$$': the values of all the variables, in the order of their numbers
+RECURSIVE MsAll(_, _)
+MsAll(b, S) == IF S = {} THEN <<>>
+               ELSE LET n == CHOOSE n \in S : \A m \in S : n <= m
+                    IN  <<b[n]>> \o MsAll(b, S \ {n})
+
 \* A guard or body expression.
 MsEval(e, b, obj) ==
   IF IsAtom(e)
   THEN IF e.a = "$_" THEN Ok(obj)
+       ELSE IF e.a = "$$" THEN Ok(TList(MsAll(b, DOMAIN b)))
        ELSE IF MsVar(e.a) > 0
        THEN (IF MsVar(e.a) \in DOMAIN b THEN Ok(b[MsVar(e.a)]) ELSE BadArg)
        ELSE Ok(e)

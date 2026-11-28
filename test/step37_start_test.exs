@@ -141,9 +141,11 @@ defmodule GlaPlus.Step37StartTest do
     end
   end
 
-  test "a name that is not an atom is reported as not modelled" do
+  # ({:via, Registry, _} names are modelled since step 32, for a registry
+  # that has been started)
+  test "a via name for a registry that is not started is reported as not modelled" do
     {r, _} = run("via", clients: [c1: {S, :via, []}])
     assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "not an atom"
+    assert r.reason =~ "registry that is not started"
   end
 end

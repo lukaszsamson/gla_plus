@@ -33,6 +33,7 @@ defmodule GlaPlus.Step43DbTreeTest do
     do: funs |> Enum.with_index(1) |> Enum.map(fn {f, i} -> {:"c#{i}", {Fix.DbTree, f, []}} end)
 
   defp model(name, ebin, funs, opts \\ []) do
+    {boot, opts} = Keyword.pop(opts, :boot, :boot)
     st = Fix.DbStubs
     ps = Fix.DbPoolStubs
     clients = clients(funs)
@@ -55,7 +56,7 @@ defmodule GlaPlus.Step43DbTreeTest do
               DBConnection.ConnectionError
             ],
             clients:
-              [boot: {Fix.DbTree, :boot, [Enum.map(clients, fn {c, _} -> {:pid, c} end)]}] ++
+              [boot: {Fix.DbTree, boot, [Enum.map(clients, fn {c, _} -> {:pid, c} end)]}] ++
                 clients,
             # boot started the tree with start_link: it stays
             keep_alive: [:boot],
@@ -71,7 +72,6 @@ defmodule GlaPlus.Step43DbTreeTest do
               {System, :unique_integer, 0} => {ps, :unique_integer},
               {:erlang, :unique_integer, 0} => {ps, :unique_integer},
               {Process, :info, 2} => {ps, :process_info},
-              {:erlang, :process_info, 2} => {ps, :process_info},
               {DBConnection.Util, :inspect_pid, 1} => {st, :inspect_pid},
               {DBConnection.Util, :set_label, 1} => {ps, :set_label},
               {DBConnection, :register_as_pool, 1} => {ps, :register_as_pool}
@@ -107,13 +107,13 @@ defmodule GlaPlus.Step43DbTreeTest do
   end
 
   # the same processes on the BEAM
-  defp beam(funs) do
+  defp beam(funs, bootf \\ :boot) do
     me = self()
     pids = for f <- funs, do: spawn(fn -> send(me, {self(), apply(Fix.DbTree, f, [])}) end)
 
     boot =
       spawn(fn ->
-        Fix.DbTree.boot(pids)
+        apply(Fix.DbTree, bootf, [pids])
         receive(do: (:stop -> :ok))
       end)
 
@@ -161,5 +161,33 @@ defmodule GlaPlus.Step43DbTreeTest do
 
     assert r.kind == :pass, Check.format(r)
     assert results == [expected]
+  end
+
+  # 42,000 states, about 10 minutes
+  @tag :slow
+  test "the pool dies: the watcher takes its supervisor and the connection down", %{ebin: ebin} do
+    expected = beam([:pool_dies], :boot_unlinked)
+    assert expected == [{:shutdown, :shutdown, [], true}]
+
+    {r, results} =
+      model("pooldies", ebin, [:pool_dies],
+        boot: :boot_unlinked,
+        expect_exit: [spawned4: :killed],
+        bounds: %{
+          max_mailbox: 5,
+          min_int: -100,
+          max_int: 40_000,
+          max_timer_fires: 0,
+          max_spawns: 12
+        }
+      )
+
+    assert r.kind == :pass, Check.format(r)
+    # the BEAM's outcome, and the one in which the connection process has
+    # found its pool gone before the supervisor shuts it down
+    assert results == [
+             [{:shutdown, :shutdown, [], true}],
+             [{:shutdown, {:shutdown, :no_more_pool}, [], true}]
+           ]
   end
 end

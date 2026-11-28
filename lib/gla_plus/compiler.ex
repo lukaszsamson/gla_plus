@@ -68,6 +68,14 @@ defmodule GlaPlus.Compiler do
     {:rem, 2} => "BifRem",
     {:abs, 1} => "BifAbs",
     {:list_to_tuple, 1} => "BifListToTuple",
+    {:delete_element, 2} => "BifDeleteElement",
+    {:integer_to_binary, 2} => "IntToBinBase",
+    {:integer_to_list, 2} => "IntToListBase",
+    {:band, 2} => "BifBand",
+    {:bor, 2} => "BifBor",
+    {:bxor, 2} => "BifBxor",
+    {:bsl, 2} => "BifBsl",
+    {:bsr, 2} => "BifBsr",
     {:tuple_to_list, 1} => "BifTupleToList",
     {:is_record, 3} => "BifIsRecord",
     {:orelse, 2} => "BifOrElse",
@@ -122,6 +130,7 @@ defmodule GlaPlus.Compiler do
     {:maps, :next, 1} => {"MapsNext", false, 1},
     {:maps, :remove, 2} => {"MapsRemove", false, 2},
     {:maps, :find, 2} => {"MapsFind", false, 2},
+    {:maps, :take, 2} => {"MapsTake", false, 2},
     {:maps, :get, 3} => {"MapsGet3", false, 3},
     {:maps, :merge, 2} => {"MapsMerge", false, 2},
     {:maps, :with, 2} => {"MapsWith", false, 2},
@@ -160,6 +169,8 @@ defmodule GlaPlus.Compiler do
     {String, :ends_with?, 2} => {"StrEndsWith", false, 2},
     {String, :contains?, 2} => {"StrContains", false, 2},
     {String, :to_charlist, 1} => {"StrToCharlist", false, 1},
+    {List.Chars, :to_charlist, 1} => {"ToCharlist", false, 1},
+    {:binary, :match, 2} => {"BinMatch", false, 2},
     {String, :to_integer, 1} => {"BifBinaryToInteger", false, 1},
     {String, :to_atom, 1} => {"BinToAtom", false, 1},
     {String, :to_existing_atom, 1} => {"BinToExistingAtom", false, 1},
@@ -213,6 +224,10 @@ defmodule GlaPlus.Compiler do
     :lists,
     :orddict,
     :ordsets,
+    # (what the compiler does not turn into BIFs: struct!/2, put_in/3, ...)
+    Kernel,
+    Node,
+    Base,
     :proplists,
     # (what is not a BIF or an intrinsic: update_with/3,4 and the like)
     :maps,
@@ -233,8 +248,22 @@ defmodule GlaPlus.Compiler do
     Task,
     Task.Supervised,
     Task.Supervisor,
-    GlaPlus.Prelude
+    GlaPlus.Prelude,
+    # (models: see @models)
+    Registry,
+    :pg,
+    :global
   ]
+
+  # Library modules whose code in the model is another module's: one
+  # written for the model, in Elixir, over operations of the kernel.
+  @models %{
+    Registry => GlaPlus.Models.Registry,
+    :pg => GlaPlus.Models.Pg,
+    :global => GlaPlus.Models.Global
+  }
+
+  defp core_of(mod, dirs \\ []), do: Loader.core(Map.get(@models, mod, mod), dirs)
 
   # Library modules that a behaviour reaches through a module held in a
   # value (a callback module, the M of an {M, F, A}), like the scenario's
@@ -245,7 +274,9 @@ defmodule GlaPlus.Compiler do
     Supervisor => [],
     DynamicSupervisor => [DynamicSupervisor],
     Task => [Task.Supervised],
-    Task.Supervisor => [Task.Supervisor, Task.Supervised, DynamicSupervisor]
+    Task.Supervisor => [Task.Supervisor, Task.Supervised, DynamicSupervisor],
+    Registry => [Registry],
+    :pg => [:pg]
   }
 
   # The modules a call of a value can mean, written in `caller`. In the
@@ -283,7 +314,14 @@ defmodule GlaPlus.Compiler do
     {:gen_statem, :stop, 3} => {:gen_stop, []},
     {:sys, :terminate, 2} => {:sys_terminate, [5000]},
     {:sys, :terminate, 3} => {:sys_terminate, []},
-    {Process, :register, 2} => {:register, []}
+    {Process, :register, 2} => {:register, []},
+    {Process, :sleep, 1} => {:sleep, []},
+    {:timer, :sleep, 1} => {:sleep, []},
+    {:ets, :match, 2} => {:ets_match, []},
+    {:ets, :match_delete, 2} => {:ets_match_delete, []},
+    {:ets, :select_count, 2} => {:ets_select_count, []},
+    {:ets, :foldl, 3} => {:ets_foldl, []},
+    {:ets, :foldr, 3} => {:ets_foldr, []}
   }
 
   # Logging has no effect on the model: the call is skipped, and its
@@ -357,7 +395,7 @@ defmodule GlaPlus.Compiler do
       case {:cerl.concrete(m), :cerl.concrete(f), args} do
         {:erlang, :apply, [_, _]} -> true
         {:erlang, :apply, [_, _, _]} -> true
-        {:erlang, :function_exported, [_, f, a]} -> :cerl.is_literal(f) and :cerl.is_literal(a)
+        {:erlang, :function_exported, [_, _, _]} -> true
         _ -> false
       end
     else
@@ -396,7 +434,7 @@ defmodule GlaPlus.Compiler do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
       is_map_key(@intrinsics, {mod, fun, arity}) or
       (mod == :ets and is_map_key(@ets, {fun, arity})) or
-      (mod in @library and Loader.core(mod) != :error) or
+      (mod in @library and core_of(mod) != :error) or
       (mod == :erlang and fun == :error and arity in [2, 3]) or
       {mod, fun, arity} == {Exception, :normalize, 3} or
       {mod, fun, arity} == {String.Chars, :to_string, 1} or
@@ -414,12 +452,21 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
       {mod, fun, arity} in @spawn3 or
       {mod, fun, arity} in @starts or
-      (mod in @otp_process and Loader.core(mod) != :error) or
+      (mod in @otp_process and core_of(mod) != :error) or
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
       is_map_key(@pdict, {mod, fun, arity}) or
       {mod, fun, arity} == {Logger, :__should_log__, 2} or
       {mod, fun, arity} == {:logger, :allow, 2} or
       {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] or
+      {mod, fun, arity} in [
+        {:erlang, :get_keys, 0},
+        {Process, :get_keys, 0},
+        {:erlang, :get_keys, 1},
+        {Process, :get_keys, 1},
+        {:erlang, :get, 0},
+        {Process, :get, 0},
+        {:erlang, :nodes, 0}
+      ] or
       {mod, fun, arity} == {:erlang, :fun_info_mfa, 1} or
       {mod, fun, arity} == {:proc_lib, :get_label, 1} or
       (mod == :logger and fun in @log_levels) or
@@ -679,7 +726,7 @@ defmodule GlaPlus.Compiler do
   own name. (What "an existing atom" means for the scenario's modules.)
   """
   def module_atoms(mod, beam_dirs \\ []) do
-    case Loader.core(mod, beam_dirs) do
+    case core_of(mod, beam_dirs) do
       {:ok, core} ->
         names = for {name, _} <- :cerl.module_defs(core), do: :cerl.fname_id(name)
 
@@ -798,7 +845,7 @@ defmodule GlaPlus.Compiler do
 
         _ ->
           defs =
-            case Loader.core(mod, Process.get(:gla_beam_dirs, [])) do
+            case core_of(mod, Process.get(:gla_beam_dirs, [])) do
               {:ok, core} ->
                 Map.new(:cerl.module_defs(core), fn {name, def} ->
                   {{:cerl.fname_id(name), :cerl.fname_arity(name)}, def}
@@ -1013,8 +1060,13 @@ defmodule GlaPlus.Compiler do
               unsup("a closure in a literal", ctx)
             end
 
+          # a literal with &Mod.fun/arity somewhere inside: built from
+          # its parts, so that the capture becomes the closure it is
           :error ->
-            unsup("literal #{inspect(value, limit: 5)}", ctx)
+            case unfold_literal(value) do
+              {:ok, tree} -> comp(tree, env, ctx, k)
+              :error -> unsup("literal #{inspect(value, limit: 5)}", ctx)
+            end
         end
 
       :var ->
@@ -2518,7 +2570,7 @@ defmodule GlaPlus.Compiler do
 
         set =
           for mod <- mods,
-              {:ok, core} <- [Loader.core(mod, Process.get(:gla_beam_dirs, []))],
+              {:ok, core} <- [core_of(mod, Process.get(:gla_beam_dirs, []))],
               {_name, def} <- :cerl.module_defs(core),
               pair <- named_in(def, mods),
               into: MapSet.new(),
@@ -2625,7 +2677,7 @@ defmodule GlaPlus.Compiler do
 
       _ ->
         set =
-          case Loader.core(mod, Process.get(:gla_beam_dirs, [])) do
+          case core_of(mod, Process.get(:gla_beam_dirs, [])) do
             {:ok, core} ->
               MapSet.new(:cerl.module_exports(core), &{:cerl.fname_id(&1), :cerl.fname_arity(&1)})
 
@@ -2652,8 +2704,40 @@ defmodule GlaPlus.Compiler do
     bool = fn b -> {if(b, do: "True", else: "False"), no_fv()} end
 
     cond do
+      # the name or the arity is a value: looked up among the exports of
+      # the modules that can be meant
       not (:cerl.is_literal(f) and :cerl.is_literal(a)) ->
-        unsup("function_exported?/3 with a computed name or arity", ctx)
+        mods =
+          if :cerl.is_literal(m),
+            do: [:cerl.concrete(m)],
+            else: Enum.sort(value_mods(ctx.mod))
+
+        triples =
+          for mod <- mods,
+              {fun, arity} <-
+                (case exports(mod) do
+                   nil -> if(Code.ensure_loaded?(mod), do: mod.module_info(:exports), else: [])
+                   set -> Enum.sort(set)
+                 end) do
+            "<<#{str_atom(mod)}, #{str_atom(fun)}, TInt(#{arity})>>"
+          end
+
+        comp_list([m, f, a], env, ctx, fn vs ->
+          with_names(vs, [], fn [{mc, _}, {fc, _}, {ac, _}] = vs ->
+            k = reify(k)
+            {_, kf} = k
+            fv = fvs(vs)
+
+            {yes, yfv} =
+              kf.({"Bool(<<#{mc}, #{fc}, #{ac}>> \\in {#{Enum.join(triples, ", ")}})", fv})
+
+            {other, ofv} =
+              unsup("function_exported?/3 for a module that is not part of the scenario", ctx)
+
+            {"IF #{mc} \\in {#{Enum.map_join(mods, ", ", &str_atom/1)}}\nTHEN #{yes}\nELSE #{other}",
+             fv |> MapSet.union(yfv) |> MapSet.union(ofv)}
+          end)
+        end)
 
       :cerl.is_literal(m) ->
         kf.(bool.(answer.(:cerl.concrete(m), :cerl.concrete(f), :cerl.concrete(a))))
@@ -2834,6 +2918,24 @@ defmodule GlaPlus.Compiler do
     {:erlang, :demonitor, 1} => {"demonitor", [0]},
     {:erlang, :demonitor, 2} => {"demonitor", [0, 1]},
     {:erlang, :make_ref, 0} => {"make_ref", []},
+    {:persistent_term, :put, 2} => {"pt_put", [0, 1]},
+    {:persistent_term, :get, 1} => {"pt_get", [0]},
+    {:persistent_term, :get, 2} => {"pt_get", [0, 1]},
+    {:persistent_term, :erase, 1} => {"pt_erase", [0]},
+    {:counters, :new, 2} => {"cnt_new", [0, 1, "TAtom(\"counters\")"]},
+    {:atomics, :new, 2} => {"cnt_new", [0, 1, "TAtom(\"atomics\")"]},
+    {:counters, :get, 2} => {"cnt", ["\"get\"", 0, 1]},
+    {:counters, :add, 3} => {"cnt", ["\"add\"", 0, 1, 2]},
+    {:counters, :sub, 3} => {"cnt", ["\"sub\"", 0, 1, 2]},
+    {:counters, :put, 3} => {"cnt", ["\"put\"", 0, 1, 2]},
+    {:atomics, :get, 2} => {"cnt", ["\"get\"", 0, 1]},
+    {:atomics, :add, 3} => {"cnt", ["\"add\"", 0, 1, 2]},
+    {:atomics, :sub, 3} => {"cnt", ["\"sub\"", 0, 1, 2]},
+    {:atomics, :put, 3} => {"cnt", ["\"put\"", 0, 1, 2]},
+    {:atomics, :add_get, 3} => {"cnt", ["\"add_get\"", 0, 1, 2]},
+    {:atomics, :sub_get, 3} => {"cnt", ["\"sub_get\"", 0, 1, 2]},
+    {:atomics, :exchange, 3} => {"cnt", ["\"exchange\"", 0, 1, 2]},
+    {:atomics, :compare_exchange, 4} => {"cnt", ["\"cas\"", 0, 1, 2, 3]},
     {:erlang, :send_after, 3} => {"send_after", [0, 1, 2]},
     {:erlang, :start_timer, 3} => {"start_timer", [0, 1, 2]},
     # (abs: true matters with the scenario's clock only)
@@ -2865,6 +2967,21 @@ defmodule GlaPlus.Compiler do
     # names given during the run
     {:erlang, :register, 2} => {"register", [0, 1]},
     {GlaPlus.Prelude, :stop_request, 3} => {"stopreq", [0, 1, 2]},
+    {GlaPlus.Prelude, :rg_new, 3} => {"rg_new", [0, 1, 2]},
+    {GlaPlus.Prelude, :rg_register, 3} => {"rg_register", [0, 1, 2]},
+    {GlaPlus.Prelude, :rg_unregister, 2} => {"rg_unregister", [0, 1]},
+    {GlaPlus.Prelude, :rg_lookup, 2} => {"rg_lookup", [0, 1]},
+    {GlaPlus.Prelude, :rg_keys, 2} => {"rg_keys", [0, 1]},
+    {GlaPlus.Prelude, :rg_count, 1} => {"rg_count", [0]},
+    {GlaPlus.Prelude, :rg_own, 2} => {"rg_own", [0, 1]},
+    {GlaPlus.Prelude, :rg_set, 3} => {"rg_set", [0, 1, 2]},
+    {GlaPlus.Prelude, :pg_new, 2} => {"pg_new", [0, 1]},
+    {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
+    {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},
+    {GlaPlus.Prelude, :pg_members, 2} => {"pg_members", [0, 1]},
+    {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
+    {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
+    {GlaPlus.Prelude, :gl_del, 1} => {"gl_del", [0]},
     {GlaPlus.Prelude, :stop_timeout, 0} => {"stop_timeout", []},
     {:erlang, :unregister, 1} => {"unregister", [0]},
     {Process, :unregister, 1} => {"unregister", [0]}
@@ -3320,6 +3437,12 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {GenServer, :whereis, 1} ->
         bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
 
+      # process_info(self(), :links): supervisor.erl asks, to know whether
+      # the EXIT message of a child that is gone is still to come
+      {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
+          elem(Enum.at(vs, 1), 0) == "TAtom(\"links\")" ->
+        bif("InfoLinks", [{"self", no_fv()}, hd(vs), {heap(), MapSet.new()}], ctx, k)
+
       # Process.info(pid, :registered_name); other items are not modelled
       {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
           elem(Enum.at(vs, 1), 0) == "TAtom(\"registered_name\")" ->
@@ -3383,6 +3506,32 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:logger, :allow, 2} ->
         assume("Logger calls are skipped")
         kf.({"False", no_fv()})
+
+      {mod, fun, arity} in [{:erlang, :get_keys, 0}, {Process, :get_keys, 0}] ->
+        assume(
+          "the keys of the process dictionary come in term order (the BEAM's order is not specified)"
+        )
+
+        bif("PdKeys", [{heap(), MapSet.new()}], ctx, k)
+
+      {mod, fun, arity} in [{:erlang, :get_keys, 1}, {Process, :get_keys, 1}] ->
+        assume(
+          "the keys of the process dictionary come in term order (the BEAM's order is not specified)"
+        )
+
+        bif("PdKeysOf", vs ++ [{heap(), MapSet.new()}], ctx, k)
+
+      {mod, fun, arity} in [{:erlang, :get, 0}, {Process, :get, 0}] ->
+        assume(
+          "the keys of the process dictionary come in term order (the BEAM's order is not specified)"
+        )
+
+        bif("PdAll", [{heap(), MapSet.new()}], ctx, k)
+
+      # one node
+      {mod, fun, arity} == {:erlang, :nodes, 0} ->
+        assume("one node: nodes/0 is []")
+        kf.({"Nil", no_fv()})
 
       is_map_key(@pdict, {mod, fun, arity}) ->
         {op, none} = @pdict[{mod, fun, arity}]
@@ -4334,6 +4483,27 @@ defmodule GlaPlus.Compiler do
 
   # ---------------------------------------------------------------------
   # Literals and text
+
+  # One level of a literal as the expression that builds it (only for a
+  # literal that holds a function capture, which has no term of its own).
+  defp unfold_literal(t) when is_tuple(t) and tuple_size(t) > 0 do
+    if has_fun?(t),
+      do: {:ok, :cerl.c_tuple_skel(t |> Tuple.to_list() |> Enum.map(&:cerl.abstract/1))},
+      else: :error
+  end
+
+  defp unfold_literal([h | t] = l) do
+    if has_fun?(l) and not List.improper?(l),
+      do: {:ok, :cerl.c_cons_skel(:cerl.abstract(h), :cerl.abstract(t))},
+      else: :error
+  end
+
+  defp unfold_literal(_), do: :error
+
+  defp has_fun?(f) when is_function(f), do: :erlang.fun_info(f, :type) == {:type, :external}
+  defp has_fun?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&has_fun?/1)
+  defp has_fun?([h | t]), do: has_fun?(h) or has_fun?(t)
+  defp has_fun?(_), do: false
 
   defp lit(n) when is_integer(n), do: {:ok, "TInt(#{n})"}
   defp lit(a) when is_atom(a), do: {:ok, str_atom(a)}

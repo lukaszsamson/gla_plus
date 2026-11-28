@@ -347,7 +347,9 @@ defmodule GlaPlus.Survey do
   #   :stub      environment; replace by a declared stub
   @process ~w(monitor demonitor link unlink exit process_flag spawn spawn_link spawn_monitor spawn_opt is_process_alive alias unalias whereis register unregister process_info garbage_collect hibernate group_leader node nodes monitor_node)a
   @timers ~w(send_after start_timer cancel_timer read_timer)a
-  @clock ~w(monotonic_time system_time unique_integer time_offset convert_time_unit timestamp now phash2)a
+  # (the wall clock and the hashes of the VM: what a scenario declares a
+  # stub for, like the other clocks)
+  @clock ~w(monotonic_time system_time unique_integer time_offset convert_time_unit timestamp now phash2 phash localtime universaltime date time)a
   @dynamic ~w(apply make_fun function_exported is_function)a
   @binary ~w(is_binary is_bitstring byte_size bit_size binary_part binary_to_atom binary_to_existing_atom atom_to_binary atom_to_list list_to_binary list_to_bitstring iolist_to_binary iolist_size integer_to_binary binary_to_integer integer_to_list list_to_atom list_to_integer binary_to_list term_to_binary binary_to_term split_binary float_to_binary list_to_existing_atom)a
 
@@ -499,8 +501,13 @@ defmodule GlaPlus.Survey do
 
   defp literal(f) when is_float(f), do: {:issue, {:language, "floats"}}
 
-  defp literal(f) when is_function(f),
-    do: {:issue, {:language, "closures (fn, &, and calling them)"}}
+  # &Mod.fun/arity is a closure that makes the call; any other function
+  # in a literal has no source to translate
+  defp literal(f) when is_function(f) do
+    if :erlang.fun_info(f, :type) == {:type, :external},
+      do: :ok,
+      else: {:issue, {:language, "closures (fn, &, and calling them)"}}
+  end
 
   # Printable strings are opaque values the compiler already handles.
   defp literal(b) when is_bitstring(b) do

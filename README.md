@@ -104,9 +104,14 @@ db_connection's pool is checked under its real supervision tree
 client holds the connection is started again and serves the next
 checkout, in every interleaving. `docs/STEP31.md`.
 
+`Registry` (also as `{:via, Registry, _}` names), `:pg` and the locks of
+`:global` are models written in Elixir over kernel operations
+(`lib/gla_plus/models`); `persistent_term`, `counters` and `atomics` are
+kernel state. `docs/STEP32.md`.
+
 Not yet: bit-level binary segments, floats, `Task.async_stream`,
-Registry, persistent_term, improper lists, start and stop with a finite
-timeout, `sys` requests to a GenServer. One delivery model
+improper lists (so `:dict`), start and stop with a finite timeout, `sys`
+requests to a GenServer. One delivery model
 (enqueue at send time, one node, on-heap queues). Without the scenario option
 `clock` time is not modelled: a timer may fire at any moment, a bounded
 number of times.
@@ -114,4 +119,4 @@ number of times.
 A pass is a pass for the scenario and its bounds, with the assumptions
 listed in the result; when a bound cut the exploration short without an
 error it says so ("not exhaustive"). The roadmap is section 9 of the HLD,
-the latest state `docs/STEP16.md` to `docs/STEP31.md`.
+the latest state `docs/STEP16.md` to `docs/STEP32.md`.

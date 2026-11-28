@@ -89,7 +89,8 @@ FirstSpare  == Spares[CHOOSE i \in FreeSpares : \A j \in FreeSpares : i <= j]
 \* name) come before the scenario's own; a name is free again when its
 \* process is dead.
 Res(t) == LET live == {e \in sys.reg : e[1] = t /\ status[e[2]].alive}
-          IN  IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(t)
+          IN  IF ViaReg(t) THEN ViaIn(t, sys.rg, {q \in Procs : status[q].alive})
+              ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(t)
 NameTaken(n) == Res(n) # "noproc" /\ status[Res(n)].alive
 Named(s, n, q) == [s EXCEPT !.reg = {e \in @ : e[1] # n} \cup {<<n, q>>}]
 \* A process that waits for the GenServer it started to finish init/1.
@@ -151,6 +152,13 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             dyn |-> [p \in SpareSet |-> TAtom("$none")],   \* modules of started GenServers
             reg |-> {},     \* names registered during the run
             als |-> {},     \* active aliases: [ref, mode]
+            pt  |-> {},     \* persistent_term: pairs <<key, value>>
+            rgk |-> {},     \* registries: [name, kind, owner]
+            rg  |-> {},     \* their entries: [reg, key, pid, val, owner]
+            pgs |-> {},     \* pg scopes: <<scope, owner>>
+            pg  |-> {},     \* group members: <<scope, group, pid>>
+            gl  |-> {},     \* global locks: [res, req, pid]
+            cnt |-> {},     \* counters and atomics: [ref, v], v the values
             par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
 Counter(t)  == IF t.kind \in TimerKinds THEN t.kind ELSE "any"
@@ -197,6 +205,10 @@ Unburied(p) ==
      \/ \E a \in sys.als : a.ref[1] = p
      \/ \E e \in sys.reg : e[2] = p
      \/ sys.sm[p] # [q |-> <<>>, post |-> <<>>]
+     \/ \E e \in sys.rg : e.pid = p \/ e.owner = p
+     \/ \E e \in sys.rgk : e.owner = p
+     \/ \E e \in sys.pgs : e[2] = p
+     \/ \E e \in sys.gl : e.pid = p
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 
 (* Result of a system call by p: a value for the continuation, the new     *)
@@ -217,6 +229,13 @@ OneRef(r) == [r EXCEPT !.refs = 1]
 SysDoom(p, q, reason, mb) ==
   IF q = p THEN SysExit(reason)
   ELSE SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<q, reason>>}], mb)
+
+\* The entries of a registry as lookup/2 gives them: {pid, value}, in the
+\* order of the scenario's processes.
+RECURSIVE RgSeq(_)
+RgSeq(S) == IF S = {} THEN <<>>
+            ELSE LET e == CHOOSE e \in S : \A f \in S : PidRank(e.pid) <= PidRank(f.pid)
+                 IN  <<TTup(<<TPid(e.pid), e.val>>)>> \o RgSeq(S \ {e})
 
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
 TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
@@ -378,8 +397,10 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GenServer.start with a finite timeout is not modelled")
          ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local")
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} is not modelled")
-         ELSE IF ~IsAtom(nm)
-         THEN SysUnsup("GenServer.start with a name that is not an atom ({:via, _, _}, {:global, _}) is not modelled")
+         ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm)
+         THEN SysUnsup("GenServer.start with a name that is not an atom or {:via, Registry, _} ({:global, _}, another :via module) is not modelled")
+         ELSE IF ViaReg(nm) /\ ~\E e \in sys.rgk : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
+         THEN SysUnsup("a {:via, Registry, _} name for a registry that is not started, or is not unique")
          \* the name is taken: no process is left behind
          ELSE IF nm # TAtom("$none") /\ NameTaken(nm)
          THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(Res(nm))>>)>>),
@@ -390,13 +411,136 @@ SysCall(p, op, g2, mb, loc) ==
                                     !.par[q] = IF g2[4] = TAtom("link") THEN p ELSE "noproc",
                                     !.links = IF g2[4] = TAtom("link") THEN @ \cup {{p, q}} ELSE @]
                   \* (registered before init/1 runs)
-                  sysB == IF nm = TAtom("$none") THEN sysA ELSE Named(sysA, nm, q)
+                  via  == Elem(nm, 3)
+                  sysB == IF nm = TAtom("$none") THEN sysA
+                          ELSE IF ViaReg(nm)
+                          THEN LET k == CHOOSE e \in sys.rgk : e.name = Elem(via, 1)
+                               IN  [sysA EXCEPT
+                                      !.rg = @ \cup {[reg |-> Elem(via, 1), key |-> Elem(via, 2), pid |-> q,
+                                                      val |-> IF Len(via.t) = 3 THEN Elem(via, 3)
+                                                              ELSE TAtom("nil"),
+                                                      owner |-> k.owner]},
+                                      !.links = @ \cup {{q, k.owner}}]
+                          ELSE Named(sysA, nm, q)
               IN  [OneRef(SysOk(TAtom("$none"), sysB, mb)) EXCEPT
                      !.born = q, !.hold = TRUE,
                      !.bfr = [pc |-> "gla_started", env |-> [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
                               ctx |-> [k |-> IF g2[1] \in StartSmMods THEN "sminit" ELSE "init",
                                        starter |-> p, sref |-> <<p, refc[p]>>]]]
+    [] op = "pt_put" ->          \* persistent_term:put(Key, Value)
+         SysOk(TAtom("ok"), [sys EXCEPT !.pt = {e \in @ : e[1] # g2[1]} \cup {<<g2[1], g2[2]>>}], mb)
+    [] op = "pt_get" ->          \* get(Key), get(Key, Default)
+         LET hit == {e \in sys.pt : e[1] = g2[1]}
+         IN  IF hit # {} THEN SysOk((CHOOSE e \in hit : TRUE)[2], sys, mb)
+             ELSE IF Len(g2) = 2 THEN SysOk(g2[2], sys, mb)
+             ELSE SysBad
+    [] op = "pt_erase" ->
+         SysOk(Bool(\E e \in sys.pt : e[1] = g2[1]),
+               [sys EXCEPT !.pt = {e \in @ : e[1] # g2[1]}], mb)
+    [] op = "cnt_new" ->         \* counters:new(Size, Opts), atomics:new(Size, Opts)
+         IF ~IsInt(g2[1]) \/ g2[1].i < 1 THEN SysBad
+         ELSE OneRef(SysOk(IF g2[3] = TAtom("counters")
+                           THEN TTup(<<TAtom("atomics"), TRef(p, refc[p])>>)
+                           ELSE TRef(p, refc[p]),
+                           [sys EXCEPT !.cnt = @ \cup {[ref |-> <<p, refc[p]>>,
+                                                        v |-> [i \in 1..g2[1].i |-> 0]]}], mb))
+    [] op = "cnt" ->             \* (what, ref, index, value...): one atomic operation
+         LET r   == IF IsRef(g2[2]) THEN g2[2]
+                    ELSE IF IsTup(g2[2], 2) THEN Elem(g2[2], 2) ELSE g2[2]
+             hit == IF IsRef(r) THEN {c \in sys.cnt : c.ref = RefOf(r)} ELSE {}
+         IN  IF hit = {} \/ ~IsInt(g2[3]) THEN SysBad
+             ELSE LET c  == CHOOSE c \in hit : TRUE
+                      i  == g2[3].i
+                      old == c.v[i]
+                      set(n) == [sys EXCEPT !.cnt = (@ \ {c}) \cup {[c EXCEPT !.v[i] = n]}]
+                  IN  IF i < 1 \/ i > Len(c.v) THEN SysBad
+                      ELSE IF g2[1] = "get" THEN SysOk(TInt(old), sys, mb)
+                      ELSE IF ~IsInt(g2[4]) THEN SysBad
+                      ELSE (CASE g2[1] = "put" -> SysOk(TAtom("ok"), set(g2[4].i), mb)
+                              [] g2[1] = "add" -> SysOk(TAtom("ok"), set(old + g2[4].i), mb)
+                             [] g2[1] = "sub" -> SysOk(TAtom("ok"), set(old - g2[4].i), mb)
+                             [] g2[1] = "add_get" -> SysOk(TInt(old + g2[4].i), set(old + g2[4].i), mb)
+                             [] g2[1] = "sub_get" -> SysOk(TInt(old - g2[4].i), set(old - g2[4].i), mb)
+                             [] g2[1] = "exchange" -> SysOk(TInt(old), set(g2[4].i), mb)
+                             [] g2[1] = "cas" ->      \* compare_exchange(Ref, Ix, Expected, Desired)
+                                  IF old = g2[4].i THEN SysOk(TAtom("ok"), set(g2[5].i), mb)
+                                  ELSE SysOk(TInt(old), sys, mb))
+    \* ---- Registry (GlaPlus.Models.Registry) -------------------------------
+    [] op = "rg_new" ->          \* (name, keys, owner)
+         IF g2[2] \notin {TAtom("unique"), TAtom("duplicate")}
+         THEN SysUnsup("Registry.start_link with keys other than :unique and :duplicate is not modelled")
+         ELSE SysOk(TAtom("ok"),
+                    [sys EXCEPT !.rgk = {e \in @ : e.name # g2[1]} \cup
+                                         {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3])]}], mb)
+    [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set"} ->
+         LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
+         IN  IF known = {} THEN SysBad      \* unknown registry: ArgumentError
+             ELSE
+             LET k    == CHOOSE e \in known : TRUE
+                 here == {e \in sys.rg : e.reg = g2[1] /\ Alive(e.pid)}
+                 mine == {e \in here : e.pid = p /\ e.key = g2[2]}
+             IN  CASE op = "rg_register" ->
+                        LET taken == {e \in here : e.key = g2[2]}
+                        IN  IF k.kind = TAtom("unique") /\ taken # {}
+                            THEN SysOk(TTup(<<TAtom("error"),
+                                              TTup(<<TAtom("already_registered"),
+                                                     TPid((CHOOSE e \in taken : TRUE).pid)>>)>>), sys, mb)
+                            ELSE IF mine # {}
+                            THEN SysUnsup("the same key registered twice by one process in a :duplicate registry")
+                            ELSE SysOk(TTup(<<TAtom("ok"), TPid(k.owner)>>),
+                                       [sys EXCEPT !.rg = @ \cup {[reg |-> g2[1], key |-> g2[2], pid |-> p,
+                                                                   val |-> g2[3], owner |-> k.owner]},
+                                                   !.links = @ \cup {{p, k.owner}}], mb)
+                   [] op = "rg_unregister" ->
+                        SysOk(TAtom("ok"), [sys EXCEPT !.rg = @ \ mine], mb)
+                   [] op = "rg_lookup" ->
+                        SysOk(TList(RgSeq({e \in here : e.key = g2[2]})), sys, mb)
+                   [] op = "rg_keys" ->
+                        IF ~IsPid(g2[2]) THEN SysBad
+                        ELSE SysOk(TList(SortTermSet({e.key : e \in {e \in here : e.pid = PidOf(g2[2])}})),
+                                   sys, mb)
+                   [] op = "rg_count" -> SysOk(TInt(Cardinality(here)), sys, mb)
+                   [] op = "rg_own" ->
+                        SysOk(TList(IF mine = {} THEN <<>> ELSE <<(CHOOSE e \in mine : TRUE).val>>), sys, mb)
+                   [] OTHER ->          \* rg_set(registry, key, value)
+                        SysOk(TAtom("ok"),
+                              [sys EXCEPT !.rg = (@ \ mine) \cup {[e EXCEPT !.val = g2[3]] : e \in mine}], mb)
+    \* ---- pg (GlaPlus.Models.Pg) -------------------------------------------
+    [] op = "pg_new" ->          \* (scope, owner)
+         SysOk(TAtom("ok"), [sys EXCEPT !.pgs = @ \cup {<<g2[1], PidOf(g2[2])>>}], mb)
+    [] op \in {"pg_join", "pg_leave", "pg_members", "pg_groups"} ->
+         IF ~\E e \in sys.pgs : e[1] = g2[1] /\ Alive(e[2]) THEN SysBad    \* no such scope
+         ELSE IF op = "pg_members"
+         THEN SysOk(TList(PidSeq({e[3] : e \in {e \in sys.pg : e[1] = g2[1] /\ e[2] = g2[2]}})),
+                    sys, mb)
+         ELSE IF op = "pg_groups"
+         THEN SysOk(TList(SortTermSet({e[2] : e \in {e \in sys.pg : e[1] = g2[1]}})),
+                    sys, mb)
+         ELSE LET who == IF IsPid(g2[3]) THEN {PidOf(g2[3])}
+                         ELSE IF IsList(g2[3]) /\ \A i \in 1..Len(g2[3].l) : IsPid(g2[3].l[i])
+                         THEN {PidOf(g2[3].l[i]) : i \in 1..Len(g2[3].l)}
+                         ELSE {}
+                  ents == {<<g2[1], g2[2], q>> : q \in who}
+              IN  IF who = {} THEN SysBad
+                  ELSE IF op = "pg_join"
+                  THEN (IF ents \cap sys.pg # {} \/ (IsList(g2[3]) /\ Cardinality(who) # Len(g2[3].l))
+                        THEN SysUnsup("a process joining a pg group it is in already is not modelled")
+                        ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = @ \cup ents], mb))
+                  ELSE (IF ents \cap sys.pg = {} THEN SysOk(TAtom("not_joined"), sys, mb)
+                        ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = @ \ ents], mb))
+    \* ---- global locks (GlaPlus.Models.Global) ------------------------------
+    [] op \in {"gl_set", "gl_del"} ->       \* ({ResourceId, LockRequesterId}, retries)
+         IF ~IsTup(g2[1], 2) THEN SysBad
+         ELSE LET res  == Elem(g2[1], 1)
+                  req  == Elem(g2[1], 2)
+                  held == {e \in sys.gl : e.res = res /\ Alive(e.pid)}
+              IN  IF op = "gl_del"
+                  THEN SysOk(True, [sys EXCEPT !.gl = {e \in @ : e.res # res \/ e.req # req}], mb)
+                  ELSE IF \E e \in held : e.req # req
+                  THEN (IF g2[2] = TInt(0) THEN SysOk(False, sys, mb)
+                        ELSE SysUnsup("waiting for a :global lock that is taken is not modelled"))
+                  ELSE SysOk(True, [sys EXCEPT !.gl = @ \cup {[res |-> res, req |-> req, pid |-> p]}], mb)
     [] op = "stopreq" ->         \* GlaPlus.Prelude.stop/3: (pid, reason, ref)
          LET q == PidOf(g2[1])
          IN  IF ~Alive(q) THEN SysOk(TAtom("ok"), sys, mb)
@@ -893,6 +1037,8 @@ HeapOf(p) ==
    now  |-> sys.now,              \* what monotonic_time reads
    mod  |-> DynMod(p),            \* of a GenServer started during the run
    reg  |-> sys.reg,              \* names registered during the run
+   rg   |-> sys.rg,               \* entries of registries
+   links |-> {q \in Procs : {p, q} \in sys.links},   \* what process_info(self(), links) reads
    tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
    out |-> <<>>,
    uses |-> 0,          \* uses of tables other processes can see, in this step
@@ -1294,6 +1440,13 @@ Bury(p) ==
                                             \E m \in sys.mons : m.of = p /\ m.ref = a.ref)},
                             !.trap   = @ \ {p},
                             !.reg    = {e \in @ : e[2] # p},
+                            \* (a registry or a pg scope that ends takes its entries along)
+                            !.rg     = {e \in @ : e.pid # p /\ e.owner # p},
+                            !.rgk    = {e \in @ : e.owner # p},
+                            \* (a member that ends stays listed until PgForget)
+                            !.pg     = {e \in @ : <<e[1], p>> \notin sys.pgs},
+                            !.pgs    = {e \in @ : e[2] # p},
+                            !.gl     = {e \in @ : e.pid # p},
                             !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                             !.doomed = @ \cup
                               (IF reason = TAtom("normal") THEN {}
@@ -1356,6 +1509,14 @@ Fire(t) ==
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+
+(* A pg scope learns that a member has ended by a monitor of its own, some *)
+(* time after the death: until then the member is still listed.            *)
+PgForget(e) ==
+  /\ halt = <<>> /\ Settled /\ ~Alive(e[3])
+  /\ sys' = [sys EXCEPT !.pg = @ \ {e}]
+  /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
 (* A timer cancelled asynchronously: it did not fire after all, or it did   *)
 (* and the answer to the cancel says so.                                   *)
@@ -1467,6 +1628,7 @@ Next ==
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
+  \/ \E e \in sys.pg : PgForget(e)
   \/ Tick
   \/ TimerStall
   \/ CallStall

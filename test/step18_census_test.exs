@@ -17,8 +17,15 @@ defmodule GlaPlus.Step18CensusTest do
 
   test "names the exact call behind each issue and maps it to a feature", %{results: [app]} do
     row = Enum.find(app.rows, &(&1.module == Logger.Backends.Config and &1.entry == {:init, 1}))
-    assert {:runtime, "atomics / counters", ":counters.add/3"} in row.local
-    assert {:runtime, "atomics / counters"} in Enum.map(row.local, &GlaPlus.Census.feature/1)
+    # (counters:add/3 was the example here until counters were modelled)
+    assert Enum.any?(row.local, &match?({:runtime, _, ":gen_event.notify/2"}, &1))
+    refute Enum.any?(row.local, &match?({_, _, ":counters.add/3"}, &1))
+
+    assert {:runtime,
+            "GenServer / gen_statem API beyond call, cast, reply (start, stop, whereis, multi_call)"} in Enum.map(
+             row.local,
+             &GlaPlus.Census.feature/1
+           )
   end
 
   test "the report gives entry points, whole modules and a backlog", %{results: results} do

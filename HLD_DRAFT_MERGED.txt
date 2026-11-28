@@ -1254,8 +1254,10 @@ Order of the open work (replaces the OPEN list of M7 in 9.3)
      under its real supervision tree. A connection killed while a client
      holds it is started again and serves the next checkout: one
      outcome, the BEAM's, over 80,106 states.
-     OPEN: two clients around the kill; the pool owner's death (the
-     watcher's cleanup); the same with the pool's timers firing.
+     DONE (docs/STEP32.md): two clients around the kill (788,008
+     states, one outcome); the pool's death and the watcher's cleanup
+     (42,178 states, two outcomes). OPEN: the same with the pool's
+     timers firing.
   4. DONE: census. 79% of entry points, 78 of 129 whole modules (60%).
      The goal by whole modules is 104.
   5. DONE (test/step44_supervisor_surface_test.exs): start_child,
@@ -1266,9 +1268,13 @@ Order of the open work (replaces the OPEN list of M7 in 9.3)
      12.5 MB to 5.3 MB for the tree; the shard scenario 122 s to 44 s.
      OPEN: the same for functions without steps (operators written once
      instead of expressions written out), definitions nothing reaches.
-  7. Next by the census, three whole modules each: ETS operations still
-     missing, Registry / pg / global, closures, dynamic calls, more pure
-     :erlang BIFs. Registry and pg when one of them completes a concrete
-     protocol.
+  7. DONE (docs/STEP32.md): the calls the census counted as missing,
+     and Registry, pg and the locks of global as models in Elixir over
+     kernel operations. Census: 88% of entry points, 104 of 129 whole
+     modules (81%): the goal of 80% of the servers by that count. The
+     count is static; the next measure to report is how many of those
+     modules have a scenario that runs (9.4).
+     Left: bit-level binary patterns, floats, improper lists (:dict),
+     streams, gen_statem state enter calls.
   8. Replay of processes started during the run (tracing spawns) and of
      gen_statem processes.

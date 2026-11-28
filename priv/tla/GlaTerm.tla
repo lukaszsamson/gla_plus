@@ -279,6 +279,16 @@ Utf8Points(x, off) == IF off = Len(x.b) THEN <<>>
 RECURSIVE Utf8All(_, _)
 Utf8All(x, off) == off = Len(x.b) \/ (Utf8Ok(x, off) /\ Utf8All(x, off + Utf8Len(x, off)))
 StrToCharlist(x) == IF Is(x, "b") /\ Utf8All(x, 0) THEN Ok(TList(Utf8Points(x, 0))) ELSE StrUnsup
+\* List.Chars.to_charlist/1 for a string or a list
+ToCharlist(x) == IF Is(x, "b") THEN StrToCharlist(x) ELSE IF IsList(x) THEN Ok(x) ELSE StrUnsup
+\* binary:match/2 with one pattern that is a binary: {Start, Length} or nomatch
+BinMatch(x, p) ==
+  IF ~Is(x, "b") THEN Err(TAtom("badarg"))
+  ELSE IF ~Is(p, "b") THEN StrUnsup
+  ELSE IF p.b = <<>> THEN Err(TAtom("badarg"))
+  ELSE LET i == FindSub(x.b, p.b)
+       IN  IF i = 0 THEN Ok(TAtom("nomatch"))
+           ELSE Ok(TTup(<<TInt(i - 1), TInt(Len(p.b))>>))
 \* Integer.parse/1: a sign, digits, and what follows them
 RECURSIVE DigitRun(_)
 DigitRun(s) == IF s # <<>> /\ Head(s) >= 48 /\ Head(s) <= 57 THEN 1 + DigitRun(Tail(s)) ELSE 0
@@ -367,6 +377,46 @@ BifRem(a, b)     == IF IsInt(a) /\ IsInt(b) /\ b.i # 0
                          IN  Ok(TInt(IF a.i < 0 THEN 0 - m ELSE m))
                     ELSE Err(TAtom("badarith"))
 BifAbs(a)        == IF IsInt(a) THEN InRange(IF a.i < 0 THEN 0 - a.i ELSE a.i) ELSE Err(TAtom("badarg"))
+BifDeleteElement(i, x) ==
+  IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
+  THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o SubSeq(x.t, i.i + 1, Len(x.t))))
+  ELSE Err(TAtom("badarg"))
+\* integer_to_binary/2 and integer_to_list/2: digits in a base from 2 to 36
+RECURSIVE BaseDigits(_, _), BitOp(_, _, _), Pow2(_)
+BaseDigit(d) == IF d < 10 THEN 48 + d ELSE 55 + d
+BaseDigits(n, b) == IF n < b THEN <<BaseDigit(n)>>
+                    ELSE BaseDigits(n \div b, b) \o <<BaseDigit(n % b)>>
+BaseBytes(n, b) == IF n < 0 THEN <<45>> \o BaseDigits(0 - n, b) ELSE BaseDigits(n, b)
+BaseOk(x, b) == Is(x, "i") /\ Is(b, "i") /\ b.i >= 2 /\ b.i <= 36
+IntToBinBase(x, b) == IF BaseOk(x, b) THEN Ok(TBin(BaseBytes(x.i, b.i))) ELSE Err(TAtom("badarg"))
+IntToListBase(x, b) ==
+  IF BaseOk(x, b)
+  THEN LET bs == BaseBytes(x.i, b.i) IN Ok(TList([i \in 1..Len(bs) |-> TInt(bs[i])]))
+  ELSE Err(TAtom("badarg"))
+\* band, bor, bxor, bsl, bsr on integers that are not negative (two's
+\* complement is not modelled: a negative operand stops the check)
+BitOp(op, a, b) ==
+  IF a = 0 /\ b = 0 THEN 0
+  ELSE LET x == a % 2
+           y == b % 2
+           bit == IF op = "and" THEN x * y
+                  ELSE IF op = "or" THEN (IF x + y > 0 THEN 1 ELSE 0)
+                  ELSE (IF x # y THEN 1 ELSE 0)
+       IN  bit + 2 * BitOp(op, a \div 2, b \div 2)
+BifBit(op, a, b) == IF ~IsInt(a) \/ ~IsInt(b) THEN Err(TAtom("badarith"))
+                    ELSE IF a.i < 0 \/ b.i < 0 THEN Err(Unsupported(-9))
+                    ELSE InRange(BitOp(op, a.i, b.i))
+BifBand(a, b) == BifBit("and", a, b)
+BifBor(a, b)  == BifBit("or", a, b)
+BifBxor(a, b) == BifBit("xor", a, b)
+Pow2(n) == IF n = 0 THEN 1 ELSE 2 * Pow2(n - 1)
+BifBsl(a, n) == IF ~IsInt(a) \/ ~IsInt(n) THEN Err(TAtom("badarith"))
+                ELSE IF a.i < 0 \/ n.i < 0 \/ n.i > 62 THEN Err(Unsupported(-9))
+                ELSE InRange(a.i * Pow2(n.i))
+BifBsr(a, n) == IF ~IsInt(a) \/ ~IsInt(n) THEN Err(TAtom("badarith"))
+                ELSE IF a.i < 0 \/ n.i < 0 THEN Err(Unsupported(-9))
+                ELSE IF n.i > 62 THEN Ok(TInt(0))
+                ELSE Ok(TInt(a.i \div Pow2(n.i)))
 BifListToTuple(x) == IF IsList(x) THEN Ok(TTup(x.l)) ELSE Err(TAtom("badarg"))
 BifTupleToList(x) == IF IsTuple(x) THEN Ok(TList(x.t)) ELSE Err(TAtom("badarg"))
 BifIsRecord(x, tag, n) == Ok(Bool(IsTuple(x) /\ IsInt(n) /\ Len(x.t) = n.i /\ n.i >= 1 /\ x.t[1] = tag))

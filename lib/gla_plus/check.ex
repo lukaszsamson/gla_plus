@@ -191,6 +191,14 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
+          ["unsupported", -8] ->
+            text = "process_info(pid, :links) of a process other than the caller"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
+          ["unsupported", -9] ->
+            text = "a bit operation (band, bor, bxor, bsl, bsr) on a negative integer"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", -3] ->
             text = "to_string of a term that is not a string, an atom or an integer"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

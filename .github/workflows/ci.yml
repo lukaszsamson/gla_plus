@@ -1,0 +1,113 @@
+# Written before the repository had an address: it has not run yet.
+#
+# The default suite on the pairs of Elixir and OTP that are supported
+# (docs/STEP38.md says what was run on which by hand), in four partitions
+# each; formatting, warnings and dialyzer once; generated programs with a
+# seed of the day; the slow suite once a week.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+
+env:
+  MIX_ENV: test
+
+jobs:
+  test:
+    name: test (Elixir ${{ matrix.pair.elixir }}, OTP ${{ matrix.pair.otp }}, part ${{ matrix.partition }})
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.pair.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4]
+        pair:
+          - {elixir: "1.19", otp: "27"}
+          - {elixir: "1.19", otp: "28"}
+          - {elixir: "1.20", otp: "27"}
+          - {elixir: "1.20", otp: "28"}
+          - {elixir: "1.20", otp: "29"}
+          - {elixir: "main", otp: "29", experimental: true}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ matrix.pair.elixir }}
+          otp-version: ${{ matrix.pair.otp }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+            ~/.cache/gla_plus
+          key: ${{ runner.os }}-${{ matrix.pair.elixir }}-${{ matrix.pair.otp }}-${{ hashFiles('mix.lock') }}
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix test --partitions 4
+        env:
+          MIX_TEST_PARTITION: ${{ matrix.partition }}
+
+  static:
+    name: format, dialyzer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "28"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-static-${{ hashFiles('mix.lock') }}
+      - run: mix deps.get
+      - run: mix format --check-formatted
+      - run: mix dialyzer
+
+  fuzz:
+    name: generated programs against the BEAM, seed of the day
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "28"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: mix deps.get
+      - run: |
+          seed=$(date +%Y%m%d)
+          echo "seed $seed"
+          GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 \
+            mix test test/step60_fuzz_test.exs test/step63_regex_test.exs
+
+  slow:
+    name: the large explorations
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "28"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: mix deps.get
+      - run: mix test --only slow

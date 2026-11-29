@@ -136,9 +136,10 @@ defmodule GlaPlus.Replay do
     #   elixir THIS_FILE
     # The compiled code the scenario's modules were read from (this
     # project's applications and its dependencies, as they were when the
-    # script was written) is put on the code path here. The applications
-    # are not started.
-    for dir <- #{inspect(code_paths(scenario), limit: :infinity)}, File.dir?(dir), do: Code.prepend_path(dir)
+    # script was written) is put at the end of the code path here: what
+    # is given with -pa comes first, so the same schedule can be run on
+    # another build of a library. The applications are not started.
+    for dir <- #{inspect(code_paths(scenario), limit: :infinity)}, File.dir?(dir), do: Code.append_path(dir)
     #{Enum.map_join(scenario.files, "\n", &"Code.require_file(#{inspect(Path.relative_to_cwd(Path.expand(&1)))})")}
 
     defmodule GlaReplay do

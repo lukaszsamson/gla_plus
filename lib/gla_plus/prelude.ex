@@ -353,6 +353,15 @@ defmodule GlaPlus.Prelude do
   defp gs_timeout(_), do: unsupported(:absolute_timeout)
 
   @doc """
+  `Agent.Server.get_initial_call/1`: what a crash report names as the
+  agent's function. For a closure the BEAM has its module and generated
+  name, which the model does not have; `{:erlang, :apply, 0}` stands
+  for it. Only the process dictionary's `:"$initial_call"` sees it.
+  """
+  def agent_initial_call({mod, fun, args}), do: {mod, fun, length(args)}
+  def agent_initial_call(fun) when is_function(fun, 0), do: {:erlang, :apply, 0}
+
+  @doc """
   `erlang:iolist_to_iovec/1`. The BEAM gives the bytes as one binary as
   long as no binary in the data is large (512 bytes are still joined,
   1000 are a binary of their own; measured on OTP 28), and `[]` for no

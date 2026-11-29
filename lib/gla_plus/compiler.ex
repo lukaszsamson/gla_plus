@@ -316,6 +316,8 @@ defmodule GlaPlus.Compiler do
     Task,
     Task.Supervised,
     Task.Supervisor,
+    Agent,
+    Agent.Server,
     GlaPlus.Prelude,
     GlaPlus.Models.TaskStream,
     # (models: see @models)
@@ -411,6 +413,9 @@ defmodule GlaPlus.Compiler do
     # (Elixir's are two regular expressions and a table in ETS)
     {URI, :parse, 1} => {:uri_parse, []},
     {:erlang, :iolist_to_iovec, 1} => {:iolist_to_iovec, []},
+    # (what Agent.Server puts into the process dictionary as
+    # :"$initial_call", from fun_info/2 of the function it is given)
+    {Agent.Server, :get_initial_call, 1} => {:agent_initial_call, []},
     # a call in two halves (gen.erl's send_request and its receives)
     {:gen_server, :send_request, 2} => {:gs_send_request, []},
     {:gen_server, :wait_response, 2} => {:gs_wait_response, []},

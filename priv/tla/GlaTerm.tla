@@ -331,6 +331,18 @@ StrUpcase(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
                 ELSE IF ~Ascii(x.b) THEN StrUnsup
                 ELSE Ok(TBin([i \in 1..Len(x.b) |->
                                IF x.b[i] >= 97 /\ x.b[i] <= 122 THEN x.b[i] - 32 ELSE x.b[i]]))
+\* downcase/2, upcase/2: the modes that are the same for ASCII
+StrDowncase2(x, mode) == IF mode \in {TAtom("default"), TAtom("ascii")} THEN StrDowncase(x) ELSE StrUnsup
+StrUpcase2(x, mode)   == IF mode \in {TAtom("default"), TAtom("ascii")} THEN StrUpcase(x) ELSE StrUnsup
+\* String.split/1: the words between white space (ASCII text)
+RECURSIVE WordsOf(_, _)
+WordsOf(s, cur) ==
+  IF s = <<>> THEN (IF cur = <<>> THEN <<>> ELSE <<cur>>)
+  ELSE IF IsWs(Head(s)) THEN (IF cur = <<>> THEN <<>> ELSE <<cur>>) \o WordsOf(Tail(s), <<>>)
+  ELSE WordsOf(Tail(s), Append(cur, Head(s)))
+StrSplit1(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                ELSE IF ~Ascii(x.b) THEN StrUnsup
+                ELSE Ok(BinList(WordsOf(x.b, <<>>)))
 StrSplit(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(BinList(SplitAll(x.b, p.b))) ELSE StrUnsup
 \* String.split/3: trim: and parts: (one of them, or none)
 RECURSIVE SplitN(_, _, _)
@@ -401,6 +413,20 @@ StrPadTrailing2(x, n) == StrPad(x, n, TBin(<<32>>), FALSE)
 StrReplacePrefix(x, p, r) ==
   IF ~Is(x, "b") \/ ~Is(p, "b") \/ ~Is(r, "b") THEN Err(TAtom("function_clause"))
   ELSE Ok(IF IsPrefix(p.b, x.b) THEN TBin(r.b \o SubSeq(x.b, Len(p.b) + 1, Len(x.b))) ELSE x)
+\* String.replace_leading/3, replace_trailing/3: every repetition at that end
+RECURSIVE CountL(_, _), CountR(_, _), Times(_, _)
+CountL(s, p) == IF IsPrefix(p, s) THEN 1 + CountL(SubSeq(s, Len(p) + 1, Len(s)), p) ELSE 0
+CountR(s, p) == IF IsSuffix(p, s) THEN 1 + CountR(SubSeq(s, 1, Len(s) - Len(p)), p) ELSE 0
+Times(r, n)  == IF n = 0 THEN <<>> ELSE r \o Times(r, n - 1)
+StrReplaceLeading(x, p, r) ==
+  IF ~Is(x, "b") \/ ~Is(p, "b") \/ ~Is(r, "b") THEN Err(TAtom("function_clause"))
+  ELSE IF p.b = <<>> THEN StrUnsup
+  ELSE Ok(TBin(Times(r.b, CountL(x.b, p.b)) \o StripL(x.b, p.b)))
+StrReplaceTrailing(x, p, r) ==
+  IF ~Is(x, "b") \/ ~Is(p, "b") \/ ~Is(r, "b") THEN Err(TAtom("function_clause"))
+  ELSE IF p.b = <<>> THEN StrUnsup
+  ELSE Ok(TBin(StripR(x.b, p.b) \o Times(r.b, CountR(x.b, p.b))))
+\* String.downcase/2, upcase/2: the modes that are the same for ASCII
 StrReplaceSuffix(x, p, r) ==
   IF ~Is(x, "b") \/ ~Is(p, "b") \/ ~Is(r, "b") THEN Err(TAtom("function_clause"))
   ELSE Ok(IF IsSuffix(p.b, x.b) THEN TBin(SubSeq(x.b, 1, Len(x.b) - Len(p.b)) \o r.b) ELSE x)
@@ -433,6 +459,7 @@ Utf8Points(x, off) == IF off = Len(x.b) THEN <<>>
                       ELSE <<Utf8Val(x, off)>> \o Utf8Points(x, off + Utf8Len(x, off))
 RECURSIVE Utf8All(_, _)
 Utf8All(x, off) == off = Len(x.b) \/ (Utf8Ok(x, off) /\ Utf8All(x, off + Utf8Len(x, off)))
+StrValid(x) == IF Is(x, "b") THEN Ok(Bool(Utf8All(x, 0))) ELSE Err(TAtom("function_clause"))
 StrToCharlist(x) == IF Is(x, "b") /\ Utf8All(x, 0) THEN Ok(TList(Utf8Points(x, 0))) ELSE StrUnsup
 \* binary:at/2, binary:replace/3 (the first occurrence)
 BinAt(x, i) == IF Is(x, "b") /\ Is(i, "i") /\ i.i >= 0 /\ i.i < Len(x.b)
@@ -449,6 +476,18 @@ BinReplaceFirst(x, p, r) ==
 \* List.Chars.to_charlist/1 for a string or a list
 ToCharlist(x) == IF Is(x, "b") THEN StrToCharlist(x) ELSE IF IsList(x) THEN Ok(x) ELSE StrUnsup
 \* binary:match/2 with one pattern that is a binary: {Start, Length} or nomatch
+\* binary:matches/2: every occurrence, none overlapping another
+RECURSIVE MatchesFrom(_, _, _)
+MatchesFrom(s, p, off) ==
+  LET i == FindSub(s, p)
+  IN  IF i = 0 THEN <<>>
+      ELSE <<TTup(<<TInt(off + i - 1), TInt(Len(p))>>)>>
+           \o MatchesFrom(SubSeq(s, i + Len(p), Len(s)), p, off + i - 1 + Len(p))
+BinMatches(x, p) ==
+  IF ~Is(x, "b") THEN Err(TAtom("badarg"))
+  ELSE IF ~Is(p, "b") THEN StrUnsup
+  ELSE IF p.b = <<>> THEN Err(TAtom("badarg"))
+  ELSE Ok(TList(MatchesFrom(x.b, p.b, 0)))
 BinMatch(x, p) ==
   IF ~Is(x, "b") THEN Err(TAtom("badarg"))
   ELSE IF ~Is(p, "b") THEN StrUnsup
@@ -586,6 +625,10 @@ BifIsBinary(a)  == Ok(Bool(Is(a, "b")))
 BifIsReference(a) == Ok(Bool(IsRef(a) \/ Is(a, "e")))
 BifIsFunction(a) == Ok(Bool(IsFun(a)))
 BifIsFunction2(a, n) == Ok(Bool(IsFun(a) /\ IsInt(n) /\ a.f[2] = n.i))
+\* fun_info(Fun, arity); the other items are not in the model
+BifFunInfo(f, item) == IF ~IsFun(f) THEN Err(TAtom("badarg"))
+                       ELSE IF item = TAtom("arity") THEN Ok(TTup(<<item, TInt(f.f[2])>>))
+                       ELSE Err(Unsupported(-10))
 
 BifElement(i, x) == IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
                     THEN Ok(x.t[i.i]) ELSE Err(TAtom("badarg"))
@@ -639,6 +682,18 @@ BitOp(op, a, b) ==
 BifBit(op, a, b) == IF ~IsInt(a) \/ ~IsInt(b) THEN Err(TAtom("badarith"))
                     ELSE IF a.i < 0 \/ b.i < 0 THEN Err(Unsupported(-9))
                     ELSE InRange(BitOp(op, a.i, b.i))
+\* (the model has no ports)
+BifIsPort(a) == Ok(False)
+BifBnot(a)   == IF IsInt(a) THEN InRange(0 - a.i - 1) ELSE Err(TAtom("badarith"))
+\* integer_to_list/1, list_to_integer/1: the binary's functions, on a list
+\* of characters
+BifIntToList(x) == IF Is(x, "i") THEN Ok(TList([i \in 1..Len(IntBytes(x.i)) |-> TInt(IntBytes(x.i)[i])]))
+                   ELSE Err(TAtom("badarg"))
+CharBytes(x) == [i \in 1..Len(x.l) |-> x.l[i].i]
+IsChars(x)   == IsList(x) /\ \A i \in 1..Len(x.l) : IsByte(x.l[i])
+BifListToInt(x) == IF IsChars(x) THEN BifBinaryToInteger(TBin(CharBytes(x))) ELSE Err(TAtom("badarg"))
+\* Process.set_label/1: a name for tools that look at processes
+SetLabel(x) == Ok(TAtom("ok"))
 BifBand(a, b) == BifBit("and", a, b)
 BifBor(a, b)  == BifBit("or", a, b)
 BifBxor(a, b) == BifBit("xor", a, b)

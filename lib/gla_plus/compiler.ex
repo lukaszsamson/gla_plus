@@ -73,6 +73,7 @@ defmodule GlaPlus.Compiler do
     {:min, 2} => "BifMin",
     {:is_function, 1} => "BifIsFunction",
     {:is_function, 2} => "BifIsFunction2",
+    {:fun_info, 2} => "BifFunInfo",
     {:setelement, 3} => "BifSetElement",
     {:rem, 2} => "BifRem",
     {:abs, 1} => "BifAbs",
@@ -85,6 +86,10 @@ defmodule GlaPlus.Compiler do
     {:integer_to_binary, 2} => "IntToBinBase",
     {:integer_to_list, 2} => "IntToListBase",
     {:band, 2} => "BifBand",
+    {:bnot, 1} => "BifBnot",
+    {:is_port, 1} => "BifIsPort",
+    {:integer_to_list, 1} => "BifIntToList",
+    {:list_to_integer, 1} => "BifListToInt",
     {:bor, 2} => "BifBor",
     {:bxor, 2} => "BifBxor",
     {:bsl, 2} => "BifBsl",
@@ -167,7 +172,10 @@ defmodule GlaPlus.Compiler do
     {:sets, :is_subset, 2} => {"SetsIsSubset", false, 2},
     {String, :length, 1} => {"StrLength", false, 1},
     {String, :downcase, 1} => {"StrDowncase", false, 1},
+    {String, :downcase, 2} => {"StrDowncase2", false, 2},
+    {String, :upcase, 2} => {"StrUpcase2", false, 2},
     {String, :upcase, 1} => {"StrUpcase", false, 1},
+    {String, :split, 1} => {"StrSplit1", false, 1},
     {String, :split, 2} => {"StrSplit", false, 2},
     {String, :split, 3} => {"StrSplit3", false, 3},
     {String, :at, 2} => {"StrAt", false, 2},
@@ -182,6 +190,12 @@ defmodule GlaPlus.Compiler do
     {String, :pad_trailing, 2} => {"StrPadTrailing2", false, 2},
     {String, :pad_trailing, 3} => {"StrPadTrailing", false, 3},
     {String, :replace_prefix, 3} => {"StrReplacePrefix", false, 3},
+    {String, :replace_leading, 3} => {"StrReplaceLeading", false, 3},
+    {String, :replace_trailing, 3} => {"StrReplaceTrailing", false, 3},
+    {String, :valid?, 1} => {"StrValid", false, 1},
+    {:binary, :matches, 2} => {"BinMatches", false, 2},
+    {Process, :set_label, 1} => {"SetLabel", false, 1},
+    {:proc_lib, :set_label, 1} => {"SetLabel", false, 1},
     {String, :replace_suffix, 3} => {"StrReplaceSuffix", false, 3},
     {:binary, :split, 2} => {"BinSplit", false, 2},
     {:binary, :split, 3} => {"BinSplit3", false, 3},
@@ -260,6 +274,8 @@ defmodule GlaPlus.Compiler do
     Range,
     URI,
     String.Chars.URI,
+    Regex,
+    GlaPlus.Models.Regex,
     :queue,
     :lists,
     :orddict,
@@ -376,6 +392,18 @@ defmodule GlaPlus.Compiler do
     {:sys, :terminate, 2} => {:sys_terminate, [5000]},
     {:sys, :terminate, 3} => {:sys_terminate, []},
     {Process, :register, 2} => {:register, []},
+    # Regular expressions: Regex from its own source, and what it asks
+    # :re for from GlaPlus.Models.Regex
+    {Regex, :do_run, 3} => {:regex_do_run, []},
+    {Regex, :names, 1} => {:regex_names, []},
+    {:re, :compile, 2} => {:re_compile, []},
+    {Kernel, :=~, 2} => {:match_op, []},
+    {String, :match?, 2} => {:string_match, []},
+    # (a pattern can be a regular expression)
+    {String, :replace, 3} => {:string_replace, []},
+    {String, :replace, 4} => {:string_replace, []},
+    {String, :split, 2} => {:string_split, []},
+    {String, :split, 3} => {:string_split, []},
     # (Elixir's are two regular expressions and a table in ETS)
     {URI, :parse, 1} => {:uri_parse, []},
     {URI, :default_port, 1} => {:uri_default_port, []},
@@ -411,6 +439,9 @@ defmodule GlaPlus.Compiler do
   @text_bifs %{
     {:integer_to_binary, 1} => "IntToBin",
     {:atom_to_binary, 1} => "AtomToBin",
+    {:atom_to_list, 1} => "AtomToList",
+    {:list_to_atom, 1} => "ListToAtom",
+    {:list_to_existing_atom, 1} => "ListToExistingAtom",
     {:atom_to_binary, 2} => "AtomToBin",
     {:binary_to_atom, 1} => "BinToAtom",
     {:binary_to_atom, 2} => "BinToAtom",
@@ -518,7 +549,13 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {String.Chars, :to_string, 1} or
       (mod == :erlang and fun == :node and arity in [0, 1]) or
       (mod == :erlang and is_map_key(@text_bifs, {fun, arity})) or
-      {mod, fun, arity} in [{:binary, :copy, 1}, {:binary, :part, 3}] or
+      {mod, fun, arity} in [
+        {:binary, :copy, 1},
+        {:binary, :copy, 2},
+        {:binary, :part, 3},
+        {:erlang, :make_fun, 3},
+        {:re, :import, 1}
+      ] or
       {mod, fun, arity} in [
         {GenServer, :whereis, 1},
         {Process, :whereis, 1},
@@ -2562,7 +2599,18 @@ defmodule GlaPlus.Compiler do
           stub(Enumerable, elem(mfa, 1), elem(mfa, 2)) == nil ->
         comp(enumerable_dispatch(elem(mfa, 1), args), env, ctx, k)
 
-      lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
+      # A regular expression written in the code: `:re.import(Exported)`
+      # is the compiled pattern of its %Regex{}. The model matches by the
+      # struct's source; the pattern is a name and no more.
+      lit? and mfa == {:re, :import, 1} and stub(:re, :import, 1) == nil ->
+        {:ok, code} = lit(:gla_re_pattern)
+        {_, kf} = k
+        kf.({code, no_fv()})
+
+      # (not inside the prelude's own function for it: there the call
+      # means the function it replaces)
+      lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil and
+          {GlaPlus.Prelude, elem(@prelude[mfa], 0), length(args) + length(elem(@prelude[mfa], 1))} not in ctx.stack ->
         {pf, defaults} = @prelude[mfa]
 
         if pf in [:stop, :gen_stop, :sys_terminate],

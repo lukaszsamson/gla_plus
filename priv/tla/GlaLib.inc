@@ -137,6 +137,18 @@ StrOf(x) == IF Is(x, "b") THEN Ok(x)
             ELSE IF Is(x, "i") THEN Ok(TBin(IntBytes(x.i)))
             ELSE Err(Unsupported(-3))
 AtomToBin(x) == IF Is(x, "a") THEN Ok(TBin(AtomBytes(x.a))) ELSE Err(TAtom("badarg"))
+\* atom_to_list/1, list_to_atom/1, list_to_existing_atom/1 (characters
+\* below 128: the name's bytes are its characters)
+AtomToList(x) == IF ~Is(x, "a") THEN Err(TAtom("badarg"))
+                 ELSE IF ~Ascii(AtomBytes(x.a)) THEN StrUnsup
+                 ELSE Ok(TList([i \in 1..Len(AtomBytes(x.a)) |-> TInt(AtomBytes(x.a)[i])]))
+ListToAtom(x) == IF ~IsChars(x) THEN Err(TAtom("badarg"))
+                 ELSE IF ~Ascii(CharBytes(x)) THEN StrUnsup
+                 ELSE Ok(TAtom(BytesAtom(CharBytes(x))))
+ListToExistingAtom(x) == IF ~IsChars(x) THEN Err(TAtom("badarg"))
+                         ELSE IF ~Ascii(CharBytes(x)) THEN StrUnsup
+                         ELSE IF IsAtomName(CharBytes(x)) THEN Ok(TAtom(BytesAtom(CharBytes(x))))
+                         ELSE Err(TAtom("badarg"))
 BinToAtom(x) == IF Is(x, "b") THEN Ok(TAtom(BytesAtom(x.b))) ELSE Err(TAtom("badarg"))
 \* to_existing_atom: the atoms that exist are the ones the program contains
 BinToExistingAtom(x) == IF Is(x, "b") /\ IsAtomName(x.b) THEN Ok(TAtom(BytesAtom(x.b)))

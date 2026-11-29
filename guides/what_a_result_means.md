@@ -75,8 +75,8 @@ compiler translates. It is a static count, and it has two readings:
 
 | 35 infrastructure applications | entry points | whole modules |
 |---|---|---|
-| a module, with what it calls elsewhere in its application stubbed | 96% | 115 of 129 |
-| calls followed through the application, nothing stubbed | 77% | 85 of 129 |
+| a module, with what it calls elsewhere in its application stubbed | 96% | 116 of 129 |
+| calls followed through the application, nothing stubbed | 83% | 99 of 129 |
 
 Floats are counted as not translated in both. These are the protocols
 that have actually been checked, each unmodified:

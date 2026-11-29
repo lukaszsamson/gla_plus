@@ -1,0 +1,210 @@
+defmodule GlaPlus.Step63RegexTest do
+  @moduledoc """
+  Regular expressions. `Regex` is Elixir's own module; what it asks `:re`
+  for is answered by `GlaPlus.Models.Regex`, which is compared here with
+  `:re.run/3` on generated patterns and subjects (on the BEAM, without
+  TLC), and then through the model on a number of calls.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.TLC.Value
+  alias GlaPlus.Models.Regex, as: Rx
+  alias Fix.Rx, as: F
+
+  @moduletag :capture_log
+  @moduletag timeout: 900_000
+  @compile {:no_warn_undefined, F}
+
+  setup_all do
+    Loader.compile_file("test/fixtures/rx.ex")
+    :ok
+  end
+
+  @atoms ["a", "b", "A", "_", " ", "1", ".", "\\d", "\\w", "\\s", "\\D", "\\W", "\\S", "[ab]"] ++
+           ["[^a]", "[a-c1]", "[\\d_]", "[[:alpha:]]", "[^\\w]", "[]a]", "[a-]", "\\.", "\\n"] ++
+           ["-", "{", "x{", ","]
+
+  defp pattern(0), do: Enum.random(@atoms)
+
+  defp pattern(d) do
+    case :rand.uniform(14) do
+      x when x <= 4 ->
+        pattern(0)
+
+      5 ->
+        pattern(d - 1) <> pattern(d - 1)
+
+      6 ->
+        pattern(d - 1) <> pattern(d - 1) <> pattern(d - 1)
+
+      7 ->
+        pattern(d - 1) <> "|" <> pattern(d - 1)
+
+      8 ->
+        "(" <>
+          pattern(d - 1) <>
+          ")" <>
+          Enum.random(["", "*", "+", "?", "*?", "+?", "??", "{2}", "{1,2}", "{0,}", "{1,}?"])
+
+      9 ->
+        "(?:" <> pattern(d - 1) <> ")" <> Enum.random(["", "*", "+", "?", "{2,3}"])
+
+      10 ->
+        pattern(0) <> Enum.random(["*", "+", "?", "*?", "+?", "??", "{2}", "{0,2}", "{1,}"])
+
+      11 ->
+        Enum.random(["^", "$", "\\b", "\\B", "\\A", "\\z", "\\Z"])
+
+      12 ->
+        "(?<n" <> Integer.to_string(:rand.uniform(99)) <> ">" <> pattern(d - 1) <> ")"
+
+      13 ->
+        Enum.random(["(?=", "(?!"]) <> pattern(d - 1) <> ")"
+
+      14 ->
+        "(" <> pattern(d - 1) <> ")" <> pattern(0) <> "\\1"
+    end
+  end
+
+  @compile_opts [[], [], [:caseless], [:multiline], [:dotall], [:caseless, :multiline]] ++
+                  [[:unicode, :ucp], [:dotall, {:newline, :anycrlf}]]
+  @run_opts [[], [], [{:capture, :none}], [:global], [:global, {:capture, :all, :binary}]] ++
+              [[{:capture, :all, :binary}], [{:capture, :first, :index}]] ++
+              [[{:capture, :all_but_first, :binary}], [{:capture, :all_names, :binary}]] ++
+              [[:global, {:capture, :all_but_first, :index}], [{:offset, 1}]] ++
+              [
+                [:global, {:offset, 2}, {:capture, :all, :binary}],
+                [{:capture, [1, 0, 3], :binary}]
+              ] ++
+              [[:global, {:capture, :first, :binary}], [{:capture, [], :binary}]] ++
+              [[:global, {:capture, [], :index}], [{:capture, ["n1", :n2, 7], :binary}]]
+
+  test "the matcher gives what :re.run/3 gives, on generated patterns and subjects" do
+    n = String.to_integer(System.get_env("GLA_FUZZ_REGEX") || "20000")
+    seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
+    :rand.seed(:exsss, {seed, 2, 3})
+
+    results =
+      for _ <- 1..n do
+        p = pattern(:rand.uniform(3))
+
+        s =
+          for _ <- 1..(:rand.uniform(8) - 1)//1,
+              into: "",
+              do: <<Enum.random(~c"aabbA_ 1\n.-,{x")>>
+
+        compile = Enum.random(@compile_opts)
+        run = Enum.random(@run_opts)
+
+        run =
+          case List.keyfind(run, :offset, 0) do
+            {:offset, o} when o > byte_size(s) -> []
+            _ -> run
+          end
+
+        case :re.compile(p, compile) do
+          {:error, _} ->
+            :invalid
+
+          {:ok, _} ->
+            real = :re.run(s, p, compile ++ run)
+
+            mine =
+              try do
+                Rx.run(p, compile, s, run)
+              rescue
+                # (GlaPlus.Prelude.unsupported/1 outside the model)
+                ErlangError -> :unsupported
+              end
+
+            cond do
+              mine == :unsupported -> :unsupported
+              mine == real -> :same
+              true -> {:different, p, s, compile, run, real, mine}
+            end
+        end
+      end
+
+    different = Enum.filter(results, &is_tuple/1)
+    assert different == []
+    # (the generator keeps to what the matcher has: nearly all are compared)
+    assert Enum.count(results, &(&1 == :same)) > n * 0.99
+  end
+
+  defp in_model(fun, args) do
+    r =
+      Check.run(%{
+        name: "rx_#{fun}",
+        files: ["test/fixtures/rx.ex"],
+        clients: [c1: {F, fun, args}],
+        bounds: %{max_mailbox: 2, min_int: -10, max_int: 5000, max_timer_fires: 0},
+        props: "scenarios/results_props.tla",
+        observe: true
+      })
+
+    results =
+      for obs <- r.terminals || [] do
+        case Value.get(obs, {:mv, "c1"}) do
+          ["ok", v] -> Value.to_elixir(v)
+          ["exit", _] -> :exit
+        end
+      end
+
+    {r, results}
+  end
+
+  for {fun, arg} <- [
+        {:match, "AAb"},
+        {:match, "ba"},
+        {:op, "ab12"},
+        {:op, "x"},
+        {:run, "to: bob@example.com."},
+        {:run, "nobody"},
+        {:run_index, "aabbba"},
+        {:run_rest, "ac"},
+        {:run_rest, "x"},
+        {:named, "port=80;"},
+        {:named, "none"},
+        {:scan, "1a 2 3b"},
+        {:scan_empty, "baac"},
+        {:replace, "a=1, b=22"},
+        {:replace_fun, "a1b2"},
+        {:replace_once, "banana"},
+        {:split, "a , b,c"},
+        {:split, ""},
+        {:split_opts, "-a-b-c"},
+        {:split_captures, "a,b;c"},
+        {:string_match, "abc"},
+        {:string_match, "ab1"},
+        {:string_replace, "banana"},
+        {:string_split, "a1b1c"},
+        {:compiled, "a"},
+        {:compile_opts, "xa\n"},
+        {:escape, "a.b"},
+        {:escape, "a+b"}
+      ] do
+    @tag :tlc
+    test "#{fun} #{inspect(arg)}: the BEAM's result" do
+      fun = unquote(fun)
+      arg = unquote(arg)
+      {r, results} = in_model(fun, [arg])
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [apply(F, fun, [arg])]
+    end
+  end
+
+  @tag :tlc
+  test "source, opts and names" do
+    {r, results} = in_model(:source, [])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [F.source()]
+  end
+
+  @tag :tlc
+  test "what the matcher does not have stops the run: lookbehind, text that is not ASCII" do
+    for {fun, arg} <- [lookbehind: "ab", non_ascii: "é"] do
+      {r, _} = in_model(fun, [arg])
+      assert r.kind == :unsupported, Check.format(r)
+    end
+  end
+end

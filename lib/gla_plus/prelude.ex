@@ -237,6 +237,53 @@ defmodule GlaPlus.Prelude do
   end
 
   @doc """
+  `Regex.do_run/3`, the one place where `Regex` calls `:re.run/3`: the
+  model's matcher, by the source of the expression.
+  """
+  def regex_do_run(%Regex{source: source, opts: opts}, string, options),
+    do: GlaPlus.Models.Regex.run(source, opts, string, options)
+
+  def regex_names(%Regex{source: source}), do: GlaPlus.Models.Regex.names(source)
+
+  @doc "`:re.compile/2`, for `Regex.compile/2`: the pattern has to be one the model matches."
+  def re_compile(source, opts) when is_binary(source) and is_list(opts) do
+    :ok = GlaPlus.Models.Regex.check(source, opts)
+    {:ok, :gla_re_pattern}
+  end
+
+  @doc "`=~`"
+  def match_op(left, "") when is_binary(left), do: true
+
+  def match_op(left, right) when is_binary(left) and is_binary(right),
+    do: :binary.match(left, right) != :nomatch
+
+  def match_op(left, right) when is_binary(left), do: Regex.match?(right, left)
+
+  @doc "`String.match?/2`, `replace/3,4` and `split/2,3` with a regular expression."
+  def string_match(string, regex) when is_binary(string), do: Regex.match?(regex, string)
+
+  def string_replace(string, %Regex{} = regex, replacement),
+    do: Regex.replace(regex, string, replacement)
+
+  def string_replace(string, pattern, replacement),
+    do: String.replace(string, pattern, replacement)
+
+  def string_replace(string, %Regex{} = regex, replacement, options),
+    do: Regex.replace(regex, string, replacement, options)
+
+  def string_replace(string, pattern, replacement, options) do
+    if options == [] or options == [global: true],
+      do: String.replace(string, pattern, replacement),
+      else: unsupported(:string_replace_options)
+  end
+
+  def string_split(string, %Regex{} = regex), do: Regex.split(regex, string)
+  def string_split(string, pattern), do: String.split(string, pattern)
+
+  def string_split(string, %Regex{} = regex, options), do: Regex.split(regex, string, options)
+  def string_split(string, pattern, options), do: String.split(string, pattern, options)
+
+  @doc """
   `URI.parse/1`, which Elixir writes with two regular expressions, without
   them: the same parts, taken byte by byte.
 

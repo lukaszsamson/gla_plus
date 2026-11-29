@@ -1430,6 +1430,14 @@ The count (census of 2026-11-29, 145 applications, supervisors left out)
   35 infrastructure, followed  377/489 (77.1%)    85/129 (65.9%)
   all, stubbed                 987/1055 (93.6%)  301/345 (87.2%)
   all, followed                789/1055 (74.8%)  209/345 (60.6%)
+  After step 37 (regular expressions, is_port/1 and other small
+  functions; docs/STEP37.md):
+  35 infrastructure, stubbed   468/489 (95.7%)   116/129 (89.9%)
+  35 infrastructure, followed  406/489 (83.0%)    99/129 (76.7%)
+  all, stubbed                1000/1055 (94.8%)  311/345 (90.1%)
+  all, followed                903/1055 (85.6%)  268/345 (77.7%)
+  Left, calls followed: floats 26 modules, md5 15, more than one node
+  14, gen_server:send_request 9.
   Until now only the first line was quoted. It says what one module
   needs when everything it calls in its application is stubbed; the
   second says what a scenario needs that stubs nothing.

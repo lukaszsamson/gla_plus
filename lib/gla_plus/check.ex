@@ -276,6 +276,10 @@ defmodule GlaPlus.Check do
             text = "a bit operation (band, bor, bxor, bsl, bsr) on a negative integer"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
+          ["unsupported", -10] ->
+            text = "erlang:fun_info/2 for an item other than :arity"
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", -3] ->
             text = "to_string of a term that is not a string, an atom or an integer"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

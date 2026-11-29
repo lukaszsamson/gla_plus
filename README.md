@@ -41,7 +41,7 @@ assumptions, not a proof.
 
 Design and roadmap: `HLD_DRAFT_MERGED.txt` (the plan is its last
 section). Development notes, one per step, with measurements:
-`docs/STEP0.md` to `docs/STEP36.md`. Census of
+`docs/STEP0.md` to `docs/STEP37.md`. Census of
 process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works
@@ -123,8 +123,10 @@ on, not written to). Processes started during a run: `spawn`,
 Libraries from their own source: `supervisor` (all strategies, children
 added and removed while it runs), `DynamicSupervisor`, `Task`,
 `Task.Supervisor`, `sys`, `:queue`, `:dict`, `Enum`, `Stream`, `Map`,
-`Keyword`, `URI` and friends (`URI.parse/1` rewritten without its
-regular expressions and compared with Elixir's on 200,000 strings). As models written for the checker: `Registry`
+`Keyword`, `URI`, `Regex` and friends. `Regex` is Elixir's module with
+a matcher of the model's underneath, compared with `:re.run/3` on
+450,000 generated cases; what the matcher does not have (lookbehind,
+`\p{..}`, text that is not ASCII with `u`) stops the check. As models written for the checker: `Registry`
 (also as `{:via, Registry, _}` names), `:pg`, the locks of `:global`.
 
 ## What is not
@@ -136,8 +138,7 @@ regular expressions and compared with Elixir's on 200,000 strings). As models wr
 - Bitstrings that do not end at a whole byte.
 - A start or a stop with a finite timeout; `sys` requests other than
   `get_state` and `terminate`.
-- `Regex`, `URI.new/1`, `erlang:md5/1`, I/O (a message to the group
-  leader); the functions of `String` that count graphemes, for text that
+- `URI.new/1`, `erlang:md5/1`, I/O (a message to the group leader); the functions of `String` that count graphemes, for text that
   is not plain ASCII.
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code.

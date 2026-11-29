@@ -107,6 +107,50 @@ defmodule GlaPlus.Step60FuzzTest do
     end
   end
 
+  # Step 37: functions the census found in many modules.
+  test "is_port, bnot, lists of characters, more of String and :binary: the BEAM's results" do
+    statements = [
+      ~S|is_port(self())|,
+      ~S|:erlang.is_port(3)|,
+      ~S|:erlang.bnot(5)|,
+      ~S|:erlang.bnot(-1)|,
+      ~S|:erlang.bnot(:a)|,
+      ~S|:erlang.integer_to_list(-42)|,
+      ~S|:erlang.integer_to_list(:a)|,
+      ~S|:erlang.list_to_integer(~c"+17")|,
+      ~S|:erlang.list_to_integer(~c"1x")|,
+      ~S|:erlang.list_to_integer("12")|,
+      ~S|:erlang.atom_to_list(:ok)|,
+      ~S|:erlang.atom_to_list("ok")|,
+      ~S|:erlang.list_to_atom(~c"ok")|,
+      ~S|:erlang.list_to_existing_atom(~c"ok")|,
+      ~S|:erlang.list_to_atom([:a])|,
+      ~S|String.downcase("AbC", :ascii)|,
+      ~S|String.upcase("AbC", :default)|,
+      ~S|String.replace_leading("aaab", "a", "xy")|,
+      ~S|String.replace_leading("aab", "aa", "")|,
+      ~S|String.replace_trailing("baaa", "a", "xy")|,
+      ~S|String.replace_trailing("abab", "ab", "c")|,
+      ~S|String.replace_leading("b", "a", "x")|,
+      ~S|String.valid?("aé")|,
+      ~S|String.valid?(<<255>>)|,
+      ~S|String.valid?(:a)|,
+      ~S|String.split(" a  b\tc\n")|,
+      ~S|String.split("")|,
+      ~S|:binary.matches("abcabcab", "ab")|,
+      ~S|:binary.matches("aaaa", "aa")|,
+      ~S|:binary.matches("abc", "x")|,
+      ~S|:binary.matches("abc", "")|,
+      ~S|Process.set_label({:conn, 1})|,
+      ~S|:binary.copy("ab", 3)|,
+      ~S|:erlang.fun_info(fn a, b -> a + b end, :arity)|
+    ]
+
+    results = Fuzz.compare(statements)
+    bad = for {s, r} <- Enum.zip(statements, results), r != :same, do: {s, r}
+    assert bad == []
+  end
+
   # What the generator found, kept as written: each is the BEAM's result.
   for {name, source} <- [
         {"KeyError from a map update", ~S[%{%{nil: :ok} | a: "Abc"}]},

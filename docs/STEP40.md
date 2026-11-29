@@ -122,3 +122,19 @@ never dropped". A second reply is a stray message
 (`:no_stray_messages`), a dropped one a client that waits for ever
 (`Deadlock`, without being asked). "No stale monitor reference in a
 state": the kernel cannot tell a monitor's reference from any other.
+
+## A generator for the gen_statem loop
+
+The loop of gen_statem is written by hand in the kernel. A thrown
+result was found wrong by reading; the next mistake should be found by
+a machine. `test/step71_statem_fuzz_test.exs` generates sequences of
+requests to one state machine that uses state enter calls, postponed
+events, `next_event`, replies as actions (also to a caller that was
+left waiting), a thrown result, an info message and stopping, and
+compares the outcome with the BEAM's. 84 sequences (seeds 20261130 and
+7): no difference. Ten in the suite, forty with the day's seed in the
+workflow. A machine with state functions, timeouts that fire, and
+`{:via, ...}` names is not generated yet.
+
+Generated protocols between processes with `async_signals: true`: 29
+of 29 have the BEAM's outcome among the model's.

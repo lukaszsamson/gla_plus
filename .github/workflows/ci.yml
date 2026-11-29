@@ -95,7 +95,8 @@ jobs:
           seed=$(date +%Y%m%d)
           echo "seed $seed"
           GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 \
-            mix test test/step60_fuzz_test.exs test/step63_regex_test.exs
+            GLA_FUZZ_STATEM=40 \
+            mix test test/step60_fuzz_test.exs test/step63_regex_test.exs test/step71_statem_fuzz_test.exs
 
   slow:
     name: the large explorations

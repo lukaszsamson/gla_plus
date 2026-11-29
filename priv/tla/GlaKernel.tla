@@ -162,6 +162,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* group members: <<scope, group, pid>>
             gl  |-> {},     \* global locks: [res, req, pid]
+            ldr |-> {},     \* group leaders that were set: <<process, leader>>
             cnt |-> {},     \* counters and atomics: [ref, v], v the values
             par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
@@ -222,6 +223,18 @@ Unburied(p) ==
      \/ \E e \in sys.pgs : e[2] = p
      \/ \E e \in sys.gl : e.pid = p
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
+LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
+
+(* Group leaders. Every process of a run starts with the same one, which  *)
+(* is not a process of the model: it can be read, compared, kept and given *)
+(* to group_leader/2, and nothing else (a message to it is an I/O request, *)
+(* which the model does not have). A process started during the run has   *)
+(* the leader of the process that started it.                              *)
+IoLeader  == TPid("gla_io")
+Leader(p) == IF \E e \in sys.ldr : e[1] = p
+             THEN (CHOOSE e \in sys.ldr : e[1] = p)[2] ELSE IoLeader
+WithLeader(s, q, l) == [s EXCEPT !.ldr = {e \in @ : e[1] # q} \cup
+                                        (IF l = IoLeader THEN {} ELSE {<<q, l>>})]
 
 (* Result of a system call by p: a value for the continuation, the new     *)
 (* sys and mailboxes; or an exit of p; or "not modelled".                  *)
@@ -253,7 +266,15 @@ RgSeq(S) == IF S = {} THEN <<>>
 TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
                   g2[4].l[i] = TTup(<<TAtom("abs"), True>>)
 SysCall(p, op, g2, mb, loc) ==
-  CASE op = "flag" ->          \* process_flag(flag, value)
+  CASE op = "group_leader" -> SysOk(Leader(p), sys, mb)
+    [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
+         IF ~IsPid(g2[1]) \/ ~IsPid(g2[2]) \/ g2[2] = IoLeader THEN SysBad
+         ELSE IF ~Alive(PidOf(g2[2])) THEN SysBad
+         ELSE SysOk(True, WithLeader(sys, PidOf(g2[2]), g2[1]), mb)
+    [] /\ op \in {"link", "unlink", "monitor", "exit", "alive", "send_after", "start_timer"}
+       /\ \E i \in 1..Len(g2) : g2[i] = IoLeader ->
+         SysUnsup("the group leader the run starts with is not a process of the model: it can only be read and given to group_leader/2")
+    [] op = "flag" ->          \* process_flag(flag, value)
          IF g2[1] # TAtom("trap_exit")
          THEN SysUnsup("process_flag/2 with a flag other than :trap_exit is not modelled")
          ELSE IF ~IsBool(g2[2]) THEN SysBad
@@ -282,15 +303,15 @@ SysCall(p, op, g2, mb, loc) ==
                   \* :demonitor it is one for as long as the monitor is there
                   mode == IF Len(g2) = 3 /\ g2[3] # Nil THEN Elem(g2[3].l[1], 2).a ELSE "none"
                   dead == q = NoProc \/ ~Alive(q)
-                  als  == IF mode = "explicit_unalias" \/ (mode = "demonitor" /\ ~dead)
+                  als  == IF mode \in {"explicit_unalias", "demonitor"}
                           THEN {[ref |-> ref, mode |-> mode]} ELSE {}
                   sysA == [sys EXCEPT !.als = @ \cup als]
-              IN  OneRef(IF dead
-                         THEN SysEnq(TRef(p, refc[p]), sysA, mb, p,
-                                     DownMsg(ref, obj, TAtom("noproc")))
-                         ELSE SysOk(TRef(p, refc[p]),
-                                    [sysA EXCEPT !.mons = @ \cup
-                                       {[ref |-> ref, by |-> p, of |-> q, obj |-> obj]}], mb))
+                  \* (of a process that is gone: the monitor is there until
+                  \* its DOWN message arrives, which is later, see LateDown)
+              IN  OneRef(SysOk(TRef(p, refc[p]),
+                               [sysA EXCEPT !.mons = @ \cup
+                                  {[ref |-> ref, by |-> p, of |-> IF dead THEN NoProc ELSE q,
+                                    obj |-> obj]}], mb))
     [] op = "alias" ->           \* alias(): a reference that messages can be sent to
          IF Len(g2) = 1 /\ g2[1] \notin {Nil, TList(<<TAtom("explicit_unalias")>>)}
          THEN SysUnsup("alias/1 with options other than [:explicit_unalias] is not modelled")
@@ -1077,7 +1098,9 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          \* process's name is gone too) and for anything that is not a pid
          \* or a name. A dead pid is fine: the message is dropped.
          LET q == IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE Res(o.to)
-         IN  IF ~IsPid(o.to) /\ ~IsAtom(o.to) /\ ~IsRef(o.to)
+         IN  IF o.to = IoLeader
+             THEN Halt(<<"unsupported", "a message to the group leader the run starts with (an I/O request): it is not a process of the model">>, lst)
+             ELSE IF ~IsPid(o.to) /\ ~IsAtom(o.to) /\ ~IsRef(o.to)
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
@@ -1182,7 +1205,9 @@ Apply(p, o0, mb, ctx0, lst0) ==
   /\ LET sysA == IF halt' # <<>> \/ ~status'[p].alive THEN sys
                ELSE IF o.tag = "sys"
                THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)
-                     IN  IF r.kind = "ok" THEN r.sys ELSE sys)
+                     IN  IF r.kind # "ok" THEN sys
+                         ELSE IF r.born = NoProc THEN r.sys
+                         ELSE WithLeader(r.sys, r.born, Leader(p)))
                ELSE IF o.tag = "ret" /\ ctx.k \in {"statem", "sminit"}
                THEN SmResult(p, o.val, ctx).sys
                ELSE sys
@@ -1556,6 +1581,7 @@ Bury(p) ==
                             !.pg     = {e \in @ : <<e[1], p>> \notin sys.pgs},
                             !.pgs    = {e \in @ : e[2] # p},
                             !.gl     = {e \in @ : e.pid # p},
+                            !.ldr    = {e \in @ : e[1] # p},
                             !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                             !.doomed = @ \cup
                               (IF reason = TAtom("normal") THEN {}
@@ -1628,6 +1654,24 @@ Fire(t) ==
 (* Seen: what is in the mailbox whenever the process goes on from a wait   *)
 (* (a receive, a call's reply, a start's answer, a server's next message): *)
 (* the BEAM takes in a process's signals before it looks for a match.      *)
+(* The DOWN message of a monitor of a process that was already gone. It    *)
+(* does not arrive with the call: on the BEAM                              *)
+(*   r = monitor(process, Dead), receive {'DOWN', r, ...} after 0 -> none  *)
+(* gives none nearly always, and demonitor(r, [info]) right after the      *)
+(* call is true. It arrives before time passes.                            *)
+LateDown(m) ==
+  /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by) /\ sys.doomed = {}
+  /\ LET lst == [act |-> "fire", p |-> m.by, in |-> <<>>,
+                 out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
+     IN  IF Len(mbox[m.by]) >= MaxMailbox
+         THEN Halt(<<"overflow", "mailbox", m.by>>, lst) /\ UNCHANGED <<heap, sys>>
+         ELSE /\ mbox' = [mbox EXCEPT ![m.by] =
+                            Append(@, DownMsg(m.ref, m.obj, TAtom("noproc")))]
+              /\ sys' = [sys EXCEPT !.mons = @ \ {m},
+                                    !.als = {a \in @ : a.ref # m.ref \/ a.mode # "demonitor"}]
+              /\ last' = lst
+              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+
 Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
 AliasDrop(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
@@ -1680,7 +1724,8 @@ Quiet(p) ==
   \* that have to finish.)
   \/ /\ p \in SpareSet /\ ~IsServer(p) /\ Receiving(p)
      /\ frame[p].wait.after = TAtom("infinity") /\ RecvIdx(p) = 0
-Terminal == \A p \in Procs : Quiet(p)
+Terminal == /\ \A p \in Procs : Quiet(p)
+            /\ ~LatePending
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
@@ -1711,7 +1756,7 @@ CanStep(p) ==
      \/ IsStatem(p) /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
 Tick ==
-  /\ GlaClock /\ halt = <<>> /\ Settled /\ Moments # {}
+  /\ GlaClock /\ halt = <<>> /\ Settled /\ ~LatePending /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no
   \* process can take a step and no timer that is due is waiting
   \* (Written as a value compared with TRUE: as a part of the action, an
@@ -1758,6 +1803,7 @@ Next ==
                          \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ AliasDrop(p)
   \/ \E d \in sys.doomed : Reap(d)
+  \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ \E e \in sys.pg : PgForget(e)
   \/ Tick

@@ -167,9 +167,14 @@ BinCat(parts) == IF \A i \in 1..Len(parts) : Is(parts[i], "b") THEN Ok(TBin(CatS
 \* as they like
 RECURSIVE IoText(_), IoDeepOk(_)
 IsByte(x) == Is(x, "i") /\ x.i >= 0 /\ x.i <= 255
-IoDeepOk(x) == Is(x, "b") \/ (IsList(x) /\ \A i \in 1..Len(x.l) : IsByte(x.l[i]) \/ IoDeepOk(x.l[i]))
+\* (an improper list too, when what it ends with is a binary: [A | <<"b">>])
+IoDeepOk(x) == \/ Is(x, "b")
+               \/ IsList(x) /\ \A i \in 1..Len(x.l) : IsByte(x.l[i]) \/ IoDeepOk(x.l[i])
+               \/ "il" \in DOMAIN x /\ Is(x.it, "b")
+                  /\ \A i \in 1..Len(x.il) : IsByte(x.il[i]) \/ IoDeepOk(x.il[i])
 IoText(x) == IF Is(x, "b") THEN x.b
              ELSE IF Is(x, "i") THEN <<x.i>>
+             ELSE IF "il" \in DOMAIN x THEN IoText(TList(x.il)) \o x.it.b
              ELSE IF x.l = <<>> THEN <<>>
              ELSE IoText(x.l[1]) \o IoText(TList(Tail(x.l)))
 IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x))) ELSE Err(TAtom("badarg"))
@@ -432,6 +437,8 @@ StrToCharlist(x) == IF Is(x, "b") /\ Utf8All(x, 0) THEN Ok(TList(Utf8Points(x, 0
 \* binary:at/2, binary:replace/3 (the first occurrence)
 BinAt(x, i) == IF Is(x, "b") /\ Is(i, "i") /\ i.i >= 0 /\ i.i < Len(x.b)
                THEN Ok(TInt(x.b[i.i + 1])) ELSE Err(TAtom("badarg"))
+BinLast(x) == IF Is(x, "b") /\ x.b # <<>> THEN Ok(TInt(x.b[Len(x.b)])) ELSE Err(TAtom("badarg"))
+BinFirst(x) == IF Is(x, "b") /\ x.b # <<>> THEN Ok(TInt(x.b[1])) ELSE Err(TAtom("badarg"))
 BinReplaceFirst(x, p, r) ==
   IF ~Is(x, "b") \/ ~Is(r, "b") THEN Err(TAtom("badarg"))
   ELSE IF ~Is(p, "b") THEN StrUnsup

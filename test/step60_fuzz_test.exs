@@ -83,6 +83,30 @@ defmodule GlaPlus.Step60FuzzTest do
     assert Fuzz.Proc.compare([source]) == [:same]
   end
 
+  # The DOWN message of a monitor of a process that is gone arrives some
+  # time after the call (on the BEAM a `receive ... after 0` right after
+  # it finds nothing 1996 times in 2000, and the message 4 times). The
+  # model has both; what the BEAM does here has to be one of them, and
+  # where the BEAM has one outcome only, the model too.
+  @dead "{pid, r0} = spawn_monitor(fn -> :ok end)\n  _ = down(r0)\n  r = Process.monitor(pid)\n  "
+  @none "receive do {:DOWN, _, _, _, _} -> :more after 0 -> :none end"
+  for {name, body, race} <- [
+        {"[:flush, :info]", "a = Process.demonitor(r, [:flush, :info])\n  {a, #{@none}}", true},
+        {"[:info]", "a = Process.demonitor(r, [:info])\n  {a, #{@none}}", true},
+        {"no options", "a = Process.demonitor(r)\n  {a, #{@none}}", true},
+        {"twice", "{Process.demonitor(r, [:info]), Process.demonitor(r, [:info])}", true},
+        {"after the message was taken",
+         "x = down(r)\n  {x, Process.demonitor(r, [:info]), Process.demonitor(r, [:flush, :info])}",
+         false},
+        {"[:flush] and nothing is left", "a = Process.demonitor(r, [:flush])\n  {a, #{@none}}",
+         false}
+      ] do
+    test "demonitor of a monitor of a process that is gone: #{name}" do
+      source = "isolated(fn ->\n  " <> @dead <> unquote(body) <> "\nend)\n"
+      assert Fuzz.Proc.compare([source], race: unquote(race)) == [:same]
+    end
+  end
+
   # What the generator found, kept as written: each is the BEAM's result.
   for {name, source} <- [
         {"KeyError from a map update", ~S[%{%{nil: :ok} | a: "Abc"}]},

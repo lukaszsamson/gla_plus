@@ -103,10 +103,9 @@ defmodule GlaPlus.Step45CensusBatchTest do
     assert Value.to_elixir(v) == expected
   end
 
-  test "md5 and the group leader are still unsupported, and say so" do
-    for fun <- [:md5, :group_leader] do
-      {r, _} = run(fun, [])
-      assert r.kind == :unsupported, Check.format(r)
-    end
+  # (the group leader was here too until step 36: step61_leader_uri_test.exs)
+  test "md5 is still unsupported, and says so" do
+    {r, _} = run(:md5, [])
+    assert r.kind == :unsupported, Check.format(r)
   end
 end

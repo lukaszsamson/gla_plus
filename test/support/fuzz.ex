@@ -423,6 +423,14 @@ defmodule GlaPlus.Fuzz do
     {"String.upcase(%1)", [:str]},
     {"String.reverse(%1)", [:str]},
     {"String.trim(%1)", [:str]},
+    {"URI.parse(%1)", [:str]},
+    {"URI.parse(\"http://u@Host.example:80\" <> %1)", [:str]},
+    {"URI.parse(\"//[::1]:\" <> %1 <> \"?q#\" <> %2)", [:str, :str]},
+    {"URI.to_string(URI.parse(\"https://example.com:8443/\" <> %1))", [:str]},
+    {"URI.encode(%1)", [:str]},
+    {"URI.decode(%1)", [:str]},
+    {"URI.encode_www_form(%1)", [:str]},
+    {"URI.decode_query(%1 <> \"=1&b=\" <> %2)", [:str, :str]},
     {"String.split(%1, %2)", [:str, :str]},
     {"String.split(%1)", [:str]},
     {"String.split(%1, %2, trim: true)", [:str, :str]},
@@ -540,6 +548,12 @@ defmodule GlaPlus.Fuzz do
       {:ok, ^beam} ->
         Enum.map(statements, fn _ -> :same end)
 
+      # (`race: true`: the BEAM's outcome has to be one of the model's)
+      {:any, outcomes} ->
+        if beam in outcomes,
+          do: Enum.map(statements, fn _ -> :same end),
+          else: [{:different, beam, {:none_of, outcomes}}]
+
       {:ok, model} when length(model) == length(beam) ->
         for {b, m} <- Enum.zip(beam, model), do: if(b == m, do: :same, else: {:different, b, m})
 
@@ -622,7 +636,9 @@ defmodule GlaPlus.Fuzz do
             end
           end
 
-        {:failed, "#{length(several)} outcomes: " <> inspect(outcomes, limit: 60)}
+        if opts[:race],
+          do: {:any, outcomes},
+          else: {:failed, "#{length(several)} outcomes: " <> inspect(outcomes, limit: 60)}
 
       %{kind: :unsupported, reason: reason} ->
         {:unsupported, reason}

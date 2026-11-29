@@ -41,7 +41,7 @@ assumptions, not a proof.
 
 Design and roadmap: `HLD_DRAFT_MERGED.txt` (the plan is its last
 section). Development notes, one per step, with measurements:
-`docs/STEP0.md` to `docs/STEP35.md`. Census of
+`docs/STEP0.md` to `docs/STEP36.md`. Census of
 process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works
@@ -106,20 +106,25 @@ code with effects, binaries (segments of bytes and of bits, little-endian
 and signed integers, code points, common `String` functions), improper
 lists, calls whose target is a value (`apply`, a module or function name
 in a variable), the `Enumerable` protocol for lists, maps, ranges,
-MapSets, functions and streams without effects.
+MapSets, functions and streams, also streams whose functions have
+effects (a `receive` in the function of `Stream.resource/3`, a send in
+the one of `Stream.map/2`).
 
 Runtime: GenServer (with `handle_continue`, idle timeouts,
 `terminate/2`, call timeouts within a budget, `stop`), gen_statem (with
 state enter calls), `receive`, links, exit signals, monitors, aliases,
 timers, a clock, names, the process dictionary, ETS with match
 specifications (shared between processes with `shared_ets: true`),
-`persistent_term`, `counters`, `atomics`. Processes started during a
-run: `spawn`, `GenServer.start_link`, `:gen_statem.start_link`.
+`persistent_term`, `counters`, `atomics`, group leaders
+(`group_leader/0,2`; the one a run starts with can be read and handed
+on, not written to). Processes started during a run: `spawn`,
+`GenServer.start_link`, `:gen_statem.start_link`.
 
 Libraries from their own source: `supervisor` (all strategies, children
 added and removed while it runs), `DynamicSupervisor`, `Task`,
 `Task.Supervisor`, `sys`, `:queue`, `:dict`, `Enum`, `Stream`, `Map`,
-`Keyword` and friends. As models written for the checker: `Registry`
+`Keyword`, `URI` and friends (`URI.parse/1` rewritten without its
+regular expressions and compared with Elixir's on 200,000 strings). As models written for the checker: `Registry`
 (also as `{:via, Registry, _}` names), `:pg`, the locks of `:global`.
 
 ## What is not
@@ -127,14 +132,13 @@ added and removed while it runs), `DynamicSupervisor`, `Task`,
 - More than one node.
 - Floats, unless the scenario asks for them as exact fractions
   (`floats: :fractions`).
-- Streams whose function has an effect. (`Task.async_stream` and the
-  streams of `Task.Supervisor` are there, after Elixir's own code, with
-  their timeout; a stream of tasks that is zipped with another is not.)
+- A stream of tasks (`Task.async_stream`) that is zipped with another.
 - Bitstrings that do not end at a whole byte.
 - A start or a stop with a finite timeout; `sys` requests other than
   `get_state` and `terminate`.
-- `URI`, `Regex`, `erlang:md5/1`, `group_leader/0`; the functions of
-  `String` that count graphemes, for text that is not plain ASCII.
+- `Regex`, `URI.new/1`, `erlang:md5/1`, I/O (a message to the group
+  leader); the functions of `String` that count graphemes, for text that
+  is not plain ASCII.
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code.
 

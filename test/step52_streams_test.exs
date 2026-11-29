@@ -67,9 +67,11 @@ defmodule GlaPlus.Step52StreamsTest do
     end
   end
 
-  test "a stream whose function has an effect is not translated, and says so" do
-    {r, _} = run(:run, [])
-    assert r.kind == :unsupported, Check.format(r)
+  # (unsupported until step 36; more of these in step62_lazy_effects_test.exs)
+  test "a stream whose function has an effect: the effect happens when it is enumerated" do
+    {r, results} = run(:run, [])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [:ok]
   end
 
   describe "closures with effects handed to library functions" do

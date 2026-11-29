@@ -186,6 +186,42 @@ defmodule GlaPlus.Fuzz.Proc do
         """,
         [bool(), how()]
       ),
+      # a group leader of its own while something runs, then the old one
+      fill(
+        """
+        isolated(fn ->
+          me = self()
+          old = Process.group_leader()
+          proxy = spawn(fn -> waiter(%1) end)
+          ref = Process.monitor(proxy)
+          true = Process.group_leader(self(), proxy)
+          spawn(fn -> send(me, {:child, Process.group_leader() == proxy}) end)
+          child = receive do {:child, same} -> same end
+          mine = Process.group_leader() == proxy
+          true = Process.group_leader(self(), old)
+          send(proxy, :go)
+          {child, mine, Process.group_leader() == old, down(ref)}
+        end)
+        """,
+        [how()]
+      ),
+      # a stream whose function sends, or waits for a message
+      fill(
+        """
+        isolated(fn ->
+          me = self()
+          for i <- 1..3, do: send(me, {:ev, i})
+          taken =
+            Stream.repeatedly(fn -> receive do {:ev, i} -> i end end)
+            |> Stream.map(fn i -> send(me, {:seen, i}); i * 2 end)
+            |> Enum.take(%1)
+          seen = Enum.map(taken, fn _ -> receive do {:seen, i} -> i end end)
+          left = receive do {:ev, i} -> i after 0 -> :none end
+          {taken, seen, left}
+        end)
+        """,
+        [member_of(["1", "2", "3"])]
+      ),
       # a monitor of a process that is already gone, and demonitor
       fill(
         """
@@ -445,8 +481,9 @@ defmodule GlaPlus.Fuzz.Proc do
   end
 
   @doc "As `GlaPlus.Fuzz.compare/2`, for these statements."
-  def compare(statements) do
+  def compare(statements, opts \\ []) do
     GlaPlus.Fuzz.compare(statements,
+      race: opts[:race] == true,
       helpers: @helpers,
       # (time passes only when nothing else can happen: the 5 s of
       # Task.await/1 and of a call are not a second outcome)

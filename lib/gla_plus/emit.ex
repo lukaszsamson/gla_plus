@@ -121,17 +121,24 @@ defmodule GlaPlus.Emit do
     \\* of their own, and those that call a captured closure that has.
     EffFuns == {#{compiled.funs |> Enum.filter(& &1.eff) |> Enum.map_join(", ", & &1.id)}}
     WrapFuns == {#{compiled.funs |> Enum.filter(&(&1.pop && !&1.eff)) |> Enum.map_join(", ", & &1.id)}}
-    RECURSIVE IsProcFun(_)
+    \\* (a captured closure can be inside a tuple, a list or a map: the
+    \\* {user, last, after} of Stream.transform, the funs of a %Stream{})
+    RECURSIVE IsProcFun(_), HoldsProcFun(_)
+    HoldsProcFun(v) ==
+      \\/ IsProcFun(v)
+      \\/ IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : HoldsProcFun(v.t[i])
+      \\/ IsList(v) /\\ \\E i \\in 1..Len(v.l) : HoldsProcFun(v.l[i])
+      \\/ IsMap(v) /\\ \\E k \\in DOMAIN v.m : HoldsProcFun(v.m[k])
     IsProcFun(f) ==
       IsFun(f) /\\ (f.f[1] \\in EffFuns \\/
-                    (f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(f.f[3]) : IsProcFun(f.f[3][i])))
+                    (f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(f.f[3]) : HoldsProcFun(f.f[3][i])))
     \\* ... and a closure that calls a closure it is given as an argument,
     \\* when that one has effects
     IsProcCall(f, args) ==
-      IsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(args) : IsProcFun(args[i]))
+      IsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(args) : HoldsProcFun(args[i]))
     \\* A closure handed to a function that calls it for the elements of a
     \\* list: the elements can be such closures
-    MayProcFun(f) == IsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns)
+    MayProcFun(f) == HoldsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns)
 
     #{recursive_declarations(compiled)}
 

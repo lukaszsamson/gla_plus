@@ -235,4 +235,174 @@ defmodule GlaPlus.Prelude do
         )
       )
   end
+
+  @doc """
+  `URI.parse/1`, which Elixir writes with two regular expressions, without
+  them: the same parts, taken byte by byte.
+
+      ^(([a-z][a-z0-9\+\-\.]*):)?(//([^/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?   (i)
+      (^(.*)@)?(\[[a-zA-Z0-9:.]*\]|[^:]*)(:(\d*))?
+
+  (`.` stops at a line feed, as it does there.)
+  """
+  def uri_parse(%URI{} = uri), do: uri
+
+  def uri_parse(string) when is_binary(string) do
+    {scheme, rest} = uri_scheme(string)
+
+    {authority, rest} =
+      case rest do
+        "//" <> more ->
+          {a, rest} = uri_until(more, "", [?/, ??, ?#])
+          {"//" <> a, rest}
+
+        _ ->
+          {"", rest}
+      end
+
+    {path, rest} = uri_until(rest, "", [??, ?#])
+
+    {query, rest} =
+      case rest do
+        "?" <> more -> uri_until(more, "", [?#])
+        _ -> {nil, rest}
+      end
+
+    fragment =
+      case rest do
+        "#" <> more -> more |> uri_until("", [?\n]) |> elem(0)
+        _ -> nil
+      end
+
+    {authority, userinfo, host, port} = uri_authority(authority)
+
+    port =
+      case port && uri_drop(port, ?0) do
+        nil -> scheme && uri_default_port(scheme)
+        "" -> 0
+        port when byte_size(port) <= 6 -> uri_port(:erlang.binary_to_integer(port))
+        _ -> nil
+      end
+
+    %URI{
+      scheme: scheme,
+      path: if(path == "", do: nil, else: path),
+      query: query,
+      fragment: fragment,
+      authority: authority,
+      userinfo: userinfo,
+      host: host,
+      port: port
+    }
+  end
+
+  defp uri_port(n) when n >= 0 and n <= 65535, do: n
+  defp uri_port(_), do: nil
+
+  @doc "`URI.default_port/1`, for the schemes Elixir starts with."
+  def uri_default_port("ftp"), do: 21
+  def uri_default_port("http"), do: 80
+  def uri_default_port("https"), do: 443
+  def uri_default_port("ldap"), do: 389
+  def uri_default_port("sftp"), do: 22
+  def uri_default_port("tftp"), do: 69
+  def uri_default_port("ws"), do: 80
+  def uri_default_port("wss"), do: 443
+  def uri_default_port(scheme) when is_binary(scheme), do: nil
+
+  defp uri_scheme(<<c, rest::binary>> = string)
+       when (c >= ?a and c <= ?z) or (c >= ?A and c <= ?Z) do
+    case uri_scheme(rest, <<uri_lower(c)>>) do
+      nil -> {nil, string}
+      found -> found
+    end
+  end
+
+  defp uri_scheme(string), do: {nil, string}
+
+  defp uri_scheme(<<?:, rest::binary>>, acc), do: {acc, rest}
+
+  defp uri_scheme(<<c, rest::binary>>, acc)
+       when (c >= ?a and c <= ?z) or (c >= ?A and c <= ?Z) or (c >= ?0 and c <= ?9) or
+              c == ?+ or c == ?- or c == ?.,
+       do: uri_scheme(rest, <<acc::binary, uri_lower(c)>>)
+
+  defp uri_scheme(_, _), do: nil
+
+  defp uri_lower(c) when c >= ?A and c <= ?Z, do: c + 32
+  defp uri_lower(c), do: c
+
+  # what comes before the first of the bytes in `stops`, and what is left
+  defp uri_until(<<c, rest::binary>> = all, acc, stops) do
+    if c in stops, do: {acc, all}, else: uri_until(rest, <<acc::binary, c>>, stops)
+  end
+
+  defp uri_until(<<>>, acc, _stops), do: {acc, ""}
+
+  defp uri_authority(""), do: {nil, nil, nil, nil}
+  defp uri_authority("//"), do: {"", nil, "", nil}
+
+  defp uri_authority("//" <> authority) do
+    {userinfo, rest} =
+      case uri_last_at(authority, 0, nil) do
+        nil ->
+          {nil, authority}
+
+        at ->
+          {uri_nilify(binary_part(authority, 0, at)),
+           binary_part(authority, at + 1, byte_size(authority) - at - 1)}
+      end
+
+    {host, rest} =
+      case uri_bracketed(rest) do
+        nil -> uri_until(rest, "", [?:])
+        found -> found
+      end
+
+    port =
+      case rest do
+        ":" <> more -> uri_nilify(uri_digits(more, ""))
+        _ -> nil
+      end
+
+    host = if host != "", do: host |> uri_drop(?[) |> uri_drop_last(?])
+    {authority, userinfo, host, port}
+  end
+
+  defp uri_nilify(""), do: nil
+  defp uri_nilify(other), do: other
+
+  # where the last @ of the first line is
+  defp uri_last_at(<<?\n, _::binary>>, _i, last), do: last
+  defp uri_last_at(<<?@, rest::binary>>, i, _last), do: uri_last_at(rest, i + 1, i)
+  defp uri_last_at(<<_, rest::binary>>, i, last), do: uri_last_at(rest, i + 1, last)
+  defp uri_last_at(<<>>, _i, last), do: last
+
+  defp uri_bracketed(<<?[, rest::binary>>), do: uri_bracketed(rest, "[")
+  defp uri_bracketed(_), do: nil
+
+  defp uri_bracketed(<<?], rest::binary>>, acc), do: {<<acc::binary, ?]>>, rest}
+
+  defp uri_bracketed(<<c, rest::binary>>, acc)
+       when (c >= ?a and c <= ?z) or (c >= ?A and c <= ?Z) or (c >= ?0 and c <= ?9) or
+              c == ?: or c == ?.,
+       do: uri_bracketed(rest, <<acc::binary, c>>)
+
+  defp uri_bracketed(_, _), do: nil
+
+  defp uri_digits(<<c, rest::binary>>, acc) when c >= ?0 and c <= ?9,
+    do: uri_digits(rest, <<acc::binary, c>>)
+
+  defp uri_digits(_, acc), do: acc
+
+  defp uri_drop(<<c, rest::binary>>, c), do: uri_drop(rest, c)
+  defp uri_drop(bin, _c), do: bin
+
+  defp uri_drop_last(bin, c) do
+    n = byte_size(bin)
+
+    if n > 0 and :binary.at(bin, n - 1) == c,
+      do: uri_drop_last(binary_part(bin, 0, n - 1), c),
+      else: bin
+  end
 end

@@ -1423,6 +1423,13 @@ The count (census of 2026-11-29, 145 applications, supervisors left out)
   all, a module with the rest  953/1055 (90.3%)  276/345 (80.0%)
      stubbed
   all, calls followed          738/1055 (70.0%)  180/345 (52.2%)
+  After step 36 (group leaders, URI, streams with effects, and a
+  correction: a closure handed to spawn or to Task was counted as
+  blocked, and is not):
+  35 infrastructure, stubbed   467/489 (95.5%)   115/129 (89.1%)
+  35 infrastructure, followed  377/489 (77.1%)    85/129 (65.9%)
+  all, stubbed                 987/1055 (93.6%)  301/345 (87.2%)
+  all, followed                789/1055 (74.8%)  209/345 (60.6%)
   Until now only the first line was quoted. It says what one module
   needs when everything it calls in its application is stubbed; the
   second says what a scenario needs that stubs nothing.
@@ -1465,8 +1472,10 @@ Order of the open work (replaces section 18's)
      than a benchmark.
   7. Two outside users with a protocol of their choice. What stops
      them decides between 8, 9 and 10.
-  8. The coverage batch above (String.split/3, URI.parse/1,
-     group_leader, closures with effects in comprehensions).
+  8. DONE (docs/STEP36.md): String.split/3, URI, group leaders,
+     streams whose functions have effects. What blocks most of the
+     rest, calls followed: BIFs without effects that are not written
+     yet, String and :binary functions, floats, more than one node.
   9. One benchmark for scale: the db_connection tree with time passing
      at any moment (not finished in 90 minutes today). Candidates, each
      accepted only if smaller exhaustive cases keep their verdicts:

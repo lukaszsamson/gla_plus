@@ -443,10 +443,12 @@ defmodule GlaPlus.Census do
                true <-
                  :cerl.is_literal(m) and :cerl.is_literal(f) and
                    Compiler.supported_call?(:cerl.concrete(m), :cerl.concrete(f), length(args)) do
+            to = {:cerl.concrete(m), :cerl.concrete(f), length(args)}
+
             Enum.reduce(args, acc, fn a, {funs, vars} ->
               case :cerl.type(a) do
-                :fun -> {[a | funs], vars}
-                :var -> {funs, [:cerl.var_name(a) | vars]}
+                :fun -> {[{a, to} | funs], vars}
+                :var -> {funs, [{:cerl.var_name(a), to} | vars]}
                 _ -> {funs, vars}
               end
             end)
@@ -465,8 +467,8 @@ defmodule GlaPlus.Census do
                [v] <- :cerl.let_vars(node),
                arg = :cerl.let_arg(node),
                :fun <- :cerl.type(arg),
-               true <- :cerl.var_name(v) in out_vars do
-            [arg | acc]
+               {_, to} <- List.keyfind(out_vars, :cerl.var_name(v), 0) do
+            [{arg, to} | acc]
           else
             _ -> acc
           end
@@ -480,11 +482,12 @@ defmodule GlaPlus.Census do
     closures =
       :cerl_trees.fold(
         fn node, acc ->
-          if :cerl.type(node) == :fun and node not in in_loop and node in handed do
+          with true <- :cerl.type(node) == :fun and node not in in_loop,
+               {_, to} <- List.keyfind(handed, node, 0) do
             {_, c, e, r, _} = facts(:cerl.fun_body(node), mod, app, where)
-            [%{calls: c, effect: e, receive: r} | acc]
+            [%{calls: c, effect: e, receive: r, to: to} | acc]
           else
-            acc
+            _ -> acc
           end
         end,
         [],
@@ -755,7 +758,9 @@ defmodule GlaPlus.Census do
             end),
           uniq: true do
         {:language, "effects in a closure handed to a library function",
-         if(c.receive, do: "receive", else: "send / call / runtime")}
+         if(c.receive, do: "receive", else: "send / call / runtime") <>
+           " in a closure for " <>
+           Exception.format_mfa(elem(c.to, 0), elem(c.to, 1), elem(c.to, 2))}
       end
 
     Enum.flat_map(set, &info(&1).sites) ++ closures

@@ -564,6 +564,11 @@ defmodule GlaPlus.Fuzz do
     receive do
       {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
       {:DOWN, ^ref, :process, ^pid, reason} -> [{:crashed, reason}]
+    after
+      # a generated program that waits for ever is the generator's mistake
+      10_000 ->
+        Process.exit(pid, :kill)
+        raise "the generated program did not finish on the BEAM: #{inspect(name)}"
     end
   end
 

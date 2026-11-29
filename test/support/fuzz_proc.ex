@@ -208,10 +208,16 @@ defmodule GlaPlus.Fuzz.Proc do
           me = self()
           {child, ref} = spawn_monitor(fn ->
             Process.flag(:trap_exit, %1)
-            grand = spawn_link(fn -> waiter(%2) end)
+            {grand, gref} = spawn_monitor(fn -> waiter(%2) end)
+            Process.link(grand)
             send(grand, :go)
-            receive do
-              {:EXIT, ^grand, r} -> send(me, {:child_saw, r})
+            down(gref)
+            # (one that traps exits waits for the message; one that does
+            # not is gone by now, or the exit was a normal one)
+            if %1 do
+              receive do
+                {:EXIT, ^grand, r} -> send(me, {:child_saw, r})
+              end
             end
           end)
           reason = down(ref)
@@ -260,7 +266,12 @@ defmodule GlaPlus.Fuzz.Proc do
           {reason, msgs.(msgs, [])}
         end)
         """,
-        [how(), member_of([":explicit_unalias", ":demonitor", ":reply_demonitor"])]
+        # (not :reply_demonitor: the first message takes the monitor away,
+        [
+          how(),
+          # and there is no DOWN to wait for)
+          member_of([":explicit_unalias", ":demonitor"])
+        ]
       ),
       # names
       fill(

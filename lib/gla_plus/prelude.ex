@@ -226,5 +226,13 @@ defmodule GlaPlus.Prelude do
   """
   def register(pid, name) when is_atom(name) and name not in [nil, false, true, :undefined] do
     :erlang.register(name, pid)
+  catch
+    # (as Elixir does: an ArgumentError with a message, not the bare badarg)
+    :error, :badarg ->
+      :erlang.error(
+        ArgumentError.exception(
+          "could not register the process: it is not alive, the name is already taken, or it has already been given another name"
+        )
+      )
   end
 end

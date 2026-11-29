@@ -55,6 +55,34 @@ defmodule GlaPlus.Step60FuzzTest do
     assert length(unsupported) * 4 < length(results)
   end
 
+  test "generated protocols between processes: the BEAM's one outcome and no other" do
+    statements = env("GLA_FUZZ_PROTOCOLS", "12")
+    seed = env("GLA_FUZZ_SEED", "20261129")
+    :rand.seed(:exsss, {seed, seed, seed})
+
+    results =
+      Fuzz.Proc.statement()
+      |> Enum.take(statements)
+      |> Enum.uniq()
+      |> Enum.map(fn s -> {s, hd(Fuzz.Proc.compare([s]))} end)
+
+    bad = for {s, r} <- results, r != :same, do: {s, r}
+
+    assert bad == [],
+           Enum.map_join(bad, "\n", fn {s, r} -> "#{s}\n   #{inspect(r, limit: 80)}" end)
+  end
+
+  test "found by the generator of protocols: Process.register/2 fails with an ArgumentError" do
+    source = """
+    isolated(fn ->
+      Process.register(self(), :fz_a)
+      try do Process.register(self(), :fz_b) catch :error, r -> {:error, r} end
+    end)
+    """
+
+    assert Fuzz.Proc.compare([source]) == [:same]
+  end
+
   # What the generator found, kept as written: each is the BEAM's result.
   for {name, source} <- [
         {"KeyError from a map update", ~S[%{%{nil: :ok} | a: "Abc"}]},

@@ -39,8 +39,9 @@ assumptions, not a proof.
   not, the assumptions, and the libraries that have actually been
   checked.
 
-Design and roadmap: `HLD_DRAFT_MERGED.txt`. Development notes, one per
-step, with measurements: `docs/STEP0.md` to `docs/STEP33.md`. Census of
+Design and roadmap: `HLD_DRAFT_MERGED.txt` (the plan is its last
+section). Development notes, one per step, with measurements:
+`docs/STEP0.md` to `docs/STEP35.md`. Census of
 process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works
@@ -89,8 +90,12 @@ run on which). A JDK 11 or newer: `GLA_JAVA`, or Homebrew's OpenJDK, or
 on first use into the user's cache directory and installed only when
 its SHA-256 is the pinned one; `GLA_TLA2TOOLS` names a jar of your own.
 
-    mix test                  # includes TLC runs; about 23 min
-    mix test --only slow      # the large explorations; about 38 min
+    mix test                  # includes TLC runs; about 30 min
+    mix test --only slow      # the large explorations; about 40 min
+    mix dialyzer
+
+    # generated programs against the BEAM, with a seed of your own
+    GLA_FUZZ_PROGRAMS=40 GLA_FUZZ_SEED=7 mix test test/step60_fuzz_test.exs
 
 ## What is translated
 
@@ -122,12 +127,14 @@ added and removed while it runs), `DynamicSupervisor`, `Task`,
 - More than one node.
 - Floats, unless the scenario asks for them as exact fractions
   (`floats: :fractions`).
-- Streams whose function has an effect (`Task.async_stream` is a model
-  of its own: tasks, `max_concurrency`, `ordered`; no timeout).
+- Streams whose function has an effect. (`Task.async_stream` and the
+  streams of `Task.Supervisor` are there, after Elixir's own code, with
+  their timeout; a stream of tasks that is zipped with another is not.)
 - Bitstrings that do not end at a whole byte.
 - A start or a stop with a finite timeout; `sys` requests other than
   `get_state` and `terminate`.
-- `URI`, `Regex`, `erlang:md5/1`, `group_leader/0`.
+- `URI`, `Regex`, `erlang:md5/1`, `group_leader/0`; the functions of
+  `String` that count graphemes, for text that is not plain ASCII.
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code.
 

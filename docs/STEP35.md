@@ -104,6 +104,14 @@ What they found, each kept in `test/step60_fuzz_test.exs`:
 | `:lists.reverse(-2)` | `FunctionClauseError` | `ArgumentError` |
 | `inspect(%{a: 5})`, `inspect([a: 1])`, `inspect([97, 98])`, `inspect("a\"b")` | `%{a: 5}`, `[a: 1]`, `~c"ab"`, `"a\"b"` | `%{:a => 5}`, `[{:a, 1}]`, `[97, 98]`, `"a"b"` |
 
+| `catch :error, r` around a second `Process.register/2` | an `ArgumentError` struct | `:badarg` |
+
+The generator of protocols found the last row only; its 70 distinct
+programs of the last run (seed 3) all have the BEAM's one outcome in
+the model. It found two mistakes of its own templates on the way (a
+process waiting for a message that cannot come), which the BEAM side
+now reports instead of waiting.
+
 The first rows are one bug with a wide reach: every `rescue` that names
 an exception other than `ArgumentError` and `ArithmeticError` took the
 wrong branch. The hand-written tests had `rescue` clauses, and they

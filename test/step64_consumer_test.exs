@@ -7,7 +7,9 @@ defmodule GlaPlus.Step64ConsumerTest do
 
   `mix gla.check` from the umbrella's root and from the application,
   the replay of the counterexample, and `mix test` in the application
-  (`GlaPlus.Check.run/1` from ExUnit).
+  (`GlaPlus.Check.run/1` from ExUnit), and laws that the sibling
+  application ships as data, without depending on GLA+, run on this
+  application's implementations (`GlaPlus.Laws.check!/1`).
   """
   use ExUnit.Case, async: false
 
@@ -86,6 +88,6 @@ defmodule GlaPlus.Step64ConsumerTest do
   test "mix test in the application: checks run from ExUnit", %{consumer: consumer} do
     {out, status} = mix(consumer, ["test"], "test")
     assert status == 0, out
-    assert out =~ "3 passed" or out =~ "3 tests, 0 failures", out
+    assert out =~ "4 passed" or out =~ "4 tests, 0 failures", out
   end
 end

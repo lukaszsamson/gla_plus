@@ -16,6 +16,24 @@ defmodule ConsumerTest do
     assert "lib/worker.ex:3" in locs, inspect(locs)
   end
 
+  # The provider ships its laws as data (it does not depend on GLA+);
+  # this application runs them on its own implementations.
+  test "the provider's laws: kept by one implementation, broken by the other" do
+    [{"provider_two_incrementers", result}] =
+      GlaPlus.Laws.check!(Provider.GlaLaws.scenarios(Consumer.Atomic))
+
+    assert result.kind == :pass and result.exhaustive
+
+    error =
+      assert_raise GlaPlus.Laws.Error, fn ->
+        GlaPlus.Laws.check!(Provider.GlaLaws.scenarios(Consumer.ReadThenWrite))
+      end
+
+    assert error.message =~ "1 of 1 laws do not hold"
+    assert error.message =~ "COUNTEREXAMPLE  Provider.GlaLaws.every_increment_counted/1"
+    assert error.message =~ "(lib/worker.ex:"
+  end
+
   defmodule Inline do
     def run(counter), do: GenServer.call(counter, :inc)
   end

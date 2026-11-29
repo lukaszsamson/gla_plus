@@ -265,8 +265,12 @@ defmodule GlaPlus.Scenario do
       # values of other kinds.
       unless text =~ ~r/^[a-z][a-zA-Z0-9]+$/ and text not in @reserved and
                not (text =~ ~r/^(x|spawned)\d+$/) do
-        raise ArgumentError,
-              "process name #{inspect(name)} must be at least two characters, match [a-z][a-zA-Z0-9]+ and not be reserved"
+        why =
+          if text in @reserved or text =~ ~r/^(x|spawned)\d+$/,
+            do: "is a name the model's own TLA+ uses; choose another (callerA, worker1, ...)",
+            else: "must be at least two characters and match [a-z][a-zA-Z0-9]+"
+
+        raise ArgumentError, "process name #{inspect(name)} #{why}"
       end
     end
 

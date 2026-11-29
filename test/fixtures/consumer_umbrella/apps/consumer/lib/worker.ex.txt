@@ -6,3 +6,18 @@ defmodule Consumer.Worker do
 
   def increment_atomically(counter), do: GenServer.call(counter, :inc)
 end
+
+defmodule Consumer.Atomic do
+  @behaviour Provider.Incrementer
+  @impl true
+  def increment(counter), do: GenServer.call(counter, :inc)
+end
+
+defmodule Consumer.ReadThenWrite do
+  @behaviour Provider.Incrementer
+  @impl true
+  def increment(counter) do
+    n = GenServer.call(counter, :read)
+    GenServer.call(counter, {:write, n + 1})
+  end
+end

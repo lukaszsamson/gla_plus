@@ -1,0 +1,35 @@
+defmodule Provider.Incrementer do
+  @moduledoc "What a client of Provider.Counter implements."
+  @callback increment(counter :: pid()) :: :ok
+end
+
+defmodule Provider.GlaLaws do
+  @moduledoc """
+  The laws of Provider.Counter for an implementation of
+  Provider.Incrementer: scenarios for GLA+, as plain data. (This
+  application does not depend on GLA+.)
+  """
+
+  def scenarios(incrementer) do
+    [
+      %{
+        name: "provider_two_incrementers",
+        modules: [Provider.Counter, incrementer],
+        servers: [counter: {Provider.Counter, 0}],
+        clients: [
+          callerA: {incrementer, :increment, [{:pid, :counter}]},
+          callerB: {incrementer, :increment, [{:pid, :counter}]}
+        ],
+        bounds: %{max_int: 3},
+        finally: [{__MODULE__, :every_increment_counted}],
+        checks: [:one_outcome, :no_stray_messages]
+      }
+    ]
+  end
+
+  @doc "When a run has ended: every increment that returned :ok was counted."
+  def every_increment_counted(view) do
+    returned = Enum.count(view.result, fn {_name, r} -> r == {:ok, :ok} end)
+    view.state.counter == returned
+  end
+end

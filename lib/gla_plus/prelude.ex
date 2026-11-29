@@ -251,6 +251,113 @@ defmodule GlaPlus.Prelude do
     {:ok, :gla_re_pattern}
   end
 
+  @doc """
+  `gen_server:send_request/2`: a call in two halves, as `gen.erl` has
+  it. The request is `{'$gen_call', {self(), Ref}, Request}` with a
+  monitor's reference; the reply arrives as a message for
+  `wait_response/2`, `receive_response/2` or `check_response/2`.
+
+  In the model the reply is `{Ref, Reply}` where the BEAM has
+  `{[alias | Ref], Reply}`: code that looks at that message itself
+  instead of handing it to `check_response/2` sees the difference. A
+  server that is not a pid or a local name stops the check.
+  """
+  def gs_send_request(server, request) when is_pid(server), do: gs_request(server, request)
+
+  def gs_send_request(server, request) when is_atom(server) do
+    case :erlang.whereis(server) do
+      :undefined ->
+        # (gen.erl: "make send_request async and fake a down message")
+        ref = :erlang.make_ref()
+        send(self(), {:DOWN, ref, :process, server, :noproc})
+        ref
+
+      pid ->
+        gs_request(pid, request)
+    end
+  end
+
+  def gs_send_request(_server, _request), do: unsupported(:send_request_server)
+
+  defp gs_request(pid, request) do
+    ref = :erlang.monitor(:process, pid)
+    send(pid, {:"$gen_call", {self(), ref}, request})
+    ref
+  end
+
+  @doc "`gen_server:wait_response/2`: on a timeout the request stays open."
+  def gs_wait_response(ref, timeout) when is_reference(ref) do
+    receive do
+      {^ref, reply} ->
+        :erlang.demonitor(ref, [:flush])
+        {:reply, reply}
+
+      {:DOWN, ^ref, _, object, reason} ->
+        {:error, {reason, object}}
+    after
+      gs_timeout(timeout) -> :timeout
+    end
+  end
+
+  def gs_wait_response(_, _), do: unsupported(:request_id_collection)
+
+  @doc """
+  `gen_server:receive_response/2`. After a timeout the BEAM gives the
+  request up, and a reply that comes later is dropped; the model does
+  not have that and stops there.
+  """
+  def gs_receive_response(ref, timeout) when is_reference(ref) do
+    receive do
+      {^ref, reply} ->
+        :erlang.demonitor(ref, [:flush])
+        {:reply, reply}
+
+      {:DOWN, ^ref, _, object, reason} ->
+        {:error, {reason, object}}
+    after
+      gs_timeout(timeout) -> unsupported(:receive_response_timeout)
+    end
+  end
+
+  def gs_receive_response(_, _), do: unsupported(:request_id_collection)
+
+  @doc "`gen_server:check_response/2`: is this message the answer to that request?"
+  def gs_check_response(message, ref) when is_reference(ref) do
+    case message do
+      {^ref, reply} ->
+        :erlang.demonitor(ref, [:flush])
+        {:reply, reply}
+
+      {:DOWN, ^ref, _, object, reason} ->
+        {:error, {reason, object}}
+
+      _ ->
+        :no_reply
+    end
+  end
+
+  def gs_check_response(_, _), do: unsupported(:request_id_collection)
+
+  defp gs_timeout(:infinity), do: :infinity
+  defp gs_timeout(ms) when is_integer(ms) and ms >= 0, do: ms
+  defp gs_timeout(_), do: unsupported(:absolute_timeout)
+
+  @doc """
+  `erlang:iolist_to_iovec/1`. The BEAM gives the bytes as one binary as
+  long as no binary in the data is large (512 bytes are still joined,
+  1000 are a binary of their own; measured on OTP 28), and `[]` for no
+  bytes. Above 512 bytes in all the model stops.
+  """
+  def iolist_to_iovec(data) do
+    bin = :erlang.iolist_to_binary(data)
+
+    cond do
+      bin == "" -> []
+      byte_size(bin) > 512 -> unsupported(:iovec_of_large_binaries)
+      true -> [bin]
+    end
+  end
+
   @doc "`=~`"
   def match_op(left, "") when is_binary(left), do: true
 

@@ -148,6 +148,61 @@ result = GlaPlus.Check.run(scenario)
 assert result.kind == :pass and result.exhaustive, GlaPlus.Check.format(result)
 ```
 
+## Without a property file
+
+The property above is five lines of TLA+. The same check with none:
+
+```elixir
+%{..., checks: [:one_outcome]}
+```
+
+says that the finished runs end in two different ways and shows a run
+to the second. Or as an Elixir function, see "Scenarios and
+properties":
+
+```elixir
+%{..., finally: [{MyProps, :nothing_lost}]}
+```
+
+## In your own project
+
+```elixir
+{:gla_plus, "~> 0.1", only: [:dev, :test], runtime: false}
+```
+
+A scenario names the modules to check with `modules:`; they are read
+from what the project and its dependencies have compiled, so nothing
+is copied and nothing of the application is started:
+
+```elixir
+%{
+  name: "checkout",
+  modules: [MyApp.Pool, MyApp.Worker],
+  servers: [pool: {MyApp.Pool, []}],
+  clients: [callerA: {MyApp.Worker, :run, [{:pid, :pool}]}, ...],
+  checks: [:one_outcome]
+}
+```
+
+- A module has to be compiled to a file with debug information (the
+  default). One defined inside a test file or in IEx exists only in
+  memory and cannot be read: put it under `lib/`, or `test/support`
+  with `elixirc_paths`, or name its source file in `files:`.
+- Relative paths in a scenario file (`files:`, `props:`, `refines:`)
+  are looked for next to that file first, so `mix gla.check` works from
+  any directory.
+- In an umbrella, run `mix gla.check apps/my_app/gla/scenario.exs` from
+  the root or `mix gla.check gla/scenario.exs` in the application; only
+  the application that runs checks needs the dependency. A trace names
+  each file by its path from where you are
+  (`apps/other_app/lib/worker.ex:11`, or `../other_app/lib/worker.ex:11`).
+  Runs are written to `_gla/` of the directory you run from.
+- `replay.exs` puts the project's compiled code on the code path itself:
+  `elixir _gla/runs/NAME/replay.exs`.
+- A process name is lower case, at least two characters, and not a word
+  the model's own TLA+ uses (`first`, `to`, `self`, ...); the error
+  says so.
+
 ## Code that cannot run in a model
 
 The network, the clock, a database: replace the function with one

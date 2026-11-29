@@ -465,6 +465,9 @@ defmodule GlaPlus.Upstream do
   end
 
   defp run!(cmd, args, dir, env \\ []) do
+    # (the other project builds into its own directory, whatever this
+    # one was told about its build)
+    env = [{"MIX_BUILD_ROOT", nil}, {"MIX_BUILD_PATH", nil}, {"MIX_DEPS_PATH", nil} | env]
     {out, code} = System.cmd(cmd, args, cd: dir, stderr_to_stdout: true, env: env)
     if code != 0, do: raise("#{cmd} #{Enum.join(args, " ")} failed in #{dir}:\n#{out}")
   end

@@ -54,10 +54,13 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 
 | Key | Meaning |
 |---|---|
-| `props` | A TLA+ module that `EXTENDS GlaKernel` and defines the properties. |
-| `invariants` | Names of state predicates in it that must hold in every state. |
-| `properties` | Temporal formulas (refinement of an abstract specification). |
-| `observe` | `true`: the module defines `TerminalObs`, and the result lists its value in every finished run (`terminals`). |
+| `invariants` | What must hold in every state: `{Module, :function}` for an Elixir function of the view (below), or the name of a state predicate of the TLA+ module `props`. |
+| `finally` | `[{Module, :function}]`: Elixir functions of the view that must hold whenever a run has ended. |
+| `observe` | `{Module, :function}`: what a finished run is reported with (`terminals`), an Elixir function of the view. `true`: the TLA+ module defines `TerminalObs`. |
+| `checks` | Generic checks by name, see below. |
+| `refines` | Abstract specifications the model has to refine, see below. |
+| `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. |
+| `properties` | Temporal formulas of that module. |
 | `allow_crash` | Drops the generic `NoCrash`. |
 | `skip_generic` | Drops generic checks by name. |
 | `timeout`, `translate_timeout`, `workers` | Seconds for TLC, seconds for the translation, TLC worker threads. |
@@ -68,7 +71,106 @@ expected (`NoCrash`), no cycle of processes waiting for each other
 finished (reported as `Deadlock`), and that a finished run exists at
 all.
 
-## Writing a property
+## A property as an Elixir function
+
+A property is a function of one argument, the view of the model's
+state, in any module the project compiles (or one of the scenario's
+`files`). It is translated like the rest of the scenario's code, so it
+can use what that can: pattern matching, `Enum`, `Map`, your own
+structs and functions.
+
+```elixir
+defmodule MyProps do
+  # finally: when a run has ended, every increment that returned was counted
+  def nothing_lost(view) do
+    returned = Enum.count(view.result, fn {_name, r} -> match?({:ok, _}, r) end)
+    view.state.counter == returned
+  end
+end
+
+%{..., finally: [{MyProps, :nothing_lost}]}
+```
+
+The view:
+
+| Key | Value |
+|---|---|
+| `state` | `%{name => state}` for the scenario's servers and state machines: what the callback last returned (`{state, data}` for a gen_statem), `nil` before `init/1` has returned. |
+| `result` | `%{name => {:ok, value} \| {:exit, reason} \| :running}` for every process of the scenario. |
+| `alive` | `%{name => boolean}` |
+| `messages` | `%{name => [message]}`: the mailbox. A cast is `{:cast, request}`, a call `{:call, request}`. |
+| `finished` | `true` when the run has ended. |
+
+The function has to return `true` or `false` and nothing else. One that
+raises, sends, or returns another value stops the check as
+`unsupported`, with what it did: it is neither a counterexample nor a
+pass. A counterexample names the function (`MyProps.nothing_lost/1`).
+
+## Checks by name
+
+`checks: [...]` asks for properties that need no code:
+
+| Check | A counterexample when |
+|---|---|
+| `:one_outcome` | two finished runs end differently. What is compared is `observe:` if the scenario has one, else every process's result and every server's state. The result lists the outcomes; the trace is a run that ends with another than the first. |
+| `:no_stray_messages` | a run has ended and a process still has a message in its mailbox (a late reply, a `DOWN` nobody took). |
+| `:no_leftover_processes` | a run has ended and a process that was started during it is still alive. |
+| `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |
+| `:no_leftover_timers` | a run has ended and a timer for a living process is still pending. |
+
+They are not on by default: a server may keep a monitor for good
+reasons, and a tree keeps its workers. `:one_outcome` is the one to try
+first: for the counter of "Getting started" it finds the lost update
+with no property written at all.
+
+## Refinement of an abstract specification
+
+`refines:` says that every step of the model is a step of a small
+specification written apart from the code (or no step of it at all).
+The specification is a `.tla` file, or a module written with
+[TLX](https://hex.pm/packages/tlx), which GLA+ asks for its TLA+; each
+of its variables is given as an Elixir function of the view.
+
+```elixir
+import TLX
+
+defspec AbstractCounter do
+  variable :cnt, 0
+  constant :max
+
+  action :inc do
+    guard(e(cnt < max))
+    next :cnt, e(cnt + 1)
+  end
+
+  invariant :bounded, e(cnt >= 0 and cnt <= max)
+end
+
+%{...,
+  refines: [
+    {AbstractCounter,
+     variables: %{cnt: {MyProps, :count}},   # def count(view), do: view.state.counter || 0
+     constants: %{max: 2},
+     invariants: [:bounded]}
+  ]}
+```
+
+The specification has to define `Spec`. Values cross as plain TLA+
+values: integers, booleans, atoms as strings (TLX writes an atom as a
+constant; a constant the scenario does not give is its own name),
+lists and tuples as sequences. A violation is reported as
+`refines AbstractCounter` with the run in which a step of the model is
+not a step of the specification; an invariant as
+`AbstractCounter.bounded`. GLA+ does not depend on TLX: the project
+that writes its specification with it does.
+
+## Laws a library ships
+
+Since a scenario and its properties are data and Elixir functions, a
+library can ship them for its users' code without depending on GLA+:
+see `GlaPlus.Laws`.
+
+## Writing a property in TLA+
 
 A property module sees the kernel's state through a few operators:
 

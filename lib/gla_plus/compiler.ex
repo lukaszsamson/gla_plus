@@ -274,6 +274,8 @@ defmodule GlaPlus.Compiler do
     Range,
     URI,
     String.Chars.URI,
+    # (RFC 3986, for URI.new/1)
+    :uri_string,
     Regex,
     GlaPlus.Models.Regex,
     :queue,
@@ -408,6 +410,12 @@ defmodule GlaPlus.Compiler do
     {String, :split, 3} => {:string_split, []},
     # (Elixir's are two regular expressions and a table in ETS)
     {URI, :parse, 1} => {:uri_parse, []},
+    {:erlang, :iolist_to_iovec, 1} => {:iolist_to_iovec, []},
+    # a call in two halves (gen.erl's send_request and its receives)
+    {:gen_server, :send_request, 2} => {:gs_send_request, []},
+    {:gen_server, :wait_response, 2} => {:gs_wait_response, []},
+    {:gen_server, :receive_response, 2} => {:gs_receive_response, []},
+    {:gen_server, :check_response, 2} => {:gs_check_response, []},
     {URI, :default_port, 1} => {:uri_default_port, []},
     {Process, :sleep, 1} => {:sleep, []},
     {:erlang, :spawn_opt, 2} => {:spawn_opt, []},

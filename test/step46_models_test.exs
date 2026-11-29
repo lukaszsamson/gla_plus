@@ -61,7 +61,14 @@ defmodule GlaPlus.Step46ModelsTest do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), [])
       assert r.kind == :pass and r.exhaustive, Check.format(r)
-      assert results == [expected]
+
+      # (a lookup right after the DOWN of the key's owner: the registry
+      # hears of the end by a message of its own, so the entry is still
+      # there in some runs, on the BEAM about 1 in 130; step 40)
+      case unquote(fun == :registry_down) do
+        true -> assert expected in results and length(results) == 2
+        false -> assert results == [expected]
+      end
     end
   end
 

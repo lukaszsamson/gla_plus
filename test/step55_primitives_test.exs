@@ -118,7 +118,12 @@ defmodule GlaPlus.Step55PrimitivesTest do
           model(fun, exits, Fix.Prim2, "test/fixtures/primitives2.ex", %{shared_ets: true})
 
         assert r.kind == :pass and r.exhaustive, Check.format(r)
-        assert results == [expected]
+
+        # (see registry_down in step46_models_test.exs)
+        case unquote(fun == :unique_two_processes) do
+          true -> assert expected in results and length(results) == 2
+          false -> assert results == [expected]
+        end
       end
     end
   end

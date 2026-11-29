@@ -484,7 +484,8 @@ defmodule GlaPlus.Fuzz.Proc do
   def compare(statements, opts \\ []) do
     GlaPlus.Fuzz.compare(statements,
       race: opts[:race] == true,
-      helpers: @helpers,
+      # (`helpers:` more definitions for the generated module)
+      helpers: @helpers <> Keyword.get(opts, :helpers, ""),
       # (time passes only when nothing else can happen: the 5 s of
       # Task.await/1 and of a call are not a second outcome)
       scenario: %{shared_ets: true, allow_crash: true, clock: :quiet},

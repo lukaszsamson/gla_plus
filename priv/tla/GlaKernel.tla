@@ -225,7 +225,7 @@ Unburied(p) ==
      \/ \E a \in sys.als : a.ref[1] = p
      \/ \E e \in sys.reg : e[2] = p
      \/ sys.sm[p] # [q |-> <<>>, post |-> <<>>]
-     \/ \E e \in sys.rg : e.pid = p \/ e.owner = p
+     \/ \E e \in sys.rg : e.owner = p
      \/ \E e \in sys.rgk : e.owner = p
      \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
@@ -552,14 +552,19 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("Registry.start_link with keys other than :unique and :duplicate is not modelled")
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.rgk = {e \in @ : e.name # g2[1]} \cup
-                                         {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3])]}], mb)
+                                         {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3]),
+                                           by |-> p]}], mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
                 "rg_meta", "rg_put_meta"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
          IN  IF known = {} THEN SysBad      \* unknown registry: ArgumentError
              ELSE
              LET k    == CHOOSE e \in known : TRUE
-                 here == {e \in sys.rg : e.reg = g2[1] /\ Alive(e.pid)}
+                 \* (the entries of a process that has ended are there until
+                 \* the registry has heard of it, RgForget: lookup, keys and
+                 \* count still show them; a key of theirs can be taken)
+                 seen == {e \in sys.rg : e.reg = g2[1]}
+                 here == {e \in seen : Alive(e.pid)}
                  mine == {e \in here : e.pid = p /\ e.key = g2[2]}
              IN  CASE op = "rg_register" ->
                         LET taken == {e \in here : e.key = g2[2]}
@@ -570,18 +575,25 @@ SysCall(p, op, g2, mb, loc) ==
                             ELSE IF mine # {}
                             THEN SysUnsup("the same key registered twice by one process in a :duplicate registry")
                             ELSE SysOk(TTup(<<TAtom("ok"), TPid(k.owner)>>),
-                                       [sys EXCEPT !.rg = @ \cup {[reg |-> g2[1], key |-> g2[2], pid |-> p,
+                                       [sys EXCEPT !.rg = {e \in @ : ~(k.kind = TAtom("unique") /\ e \in seen
+                                                                        /\ e.key = g2[2])}
+                                                          \cup {[reg |-> g2[1], key |-> g2[2], pid |-> p,
                                                                    val |-> g2[3], owner |-> k.owner]},
                                                    !.links = @ \cup {{p, k.owner}}], mb)
                    [] op = "rg_unregister" ->
-                        SysOk(TAtom("ok"), [sys EXCEPT !.rg = @ \ mine], mb)
+                        \* (with its last key the link to the registry goes,
+                        \* unless the caller is who started the registry)
+                        SysOk(TAtom("ok"),
+                              [sys EXCEPT !.rg = @ \ mine,
+                                          !.links = IF (\E e \in here \ mine : e.pid = p) \/ k.by = p
+                                                    THEN @ ELSE @ \ {{p, k.owner}}], mb)
                    [] op = "rg_lookup" ->
-                        SysOk(TList(RgSeq({e \in here : e.key = g2[2]})), sys, mb)
+                        SysOk(TList(RgSeq({e \in seen : e.key = g2[2]})), sys, mb)
                    [] op = "rg_keys" ->
                         IF ~IsPid(g2[2]) THEN SysBad
-                        ELSE SysOk(TList(SortTermSet({e.key : e \in {e \in here : e.pid = PidOf(g2[2])}})),
+                        ELSE SysOk(TList(SortTermSet({e.key : e \in {e \in seen : e.pid = PidOf(g2[2])}})),
                                    sys, mb)
-                   [] op = "rg_count" -> SysOk(TInt(Cardinality(here)), sys, mb)
+                   [] op = "rg_count" -> SysOk(TInt(Cardinality(seen)), sys, mb)
                    [] op = "rg_meta" ->         \* meta(registry, key): {ok, value} or error
                         LET hit == {e \in sys.rgm : e.reg = g2[1] /\ e.key = g2[2] /\ e.owner = k.owner}
                         IN  IF hit = {} THEN SysOk(TAtom("error"), sys, mb)
@@ -628,7 +640,10 @@ SysCall(p, op, g2, mb, loc) ==
                   req  == Elem(g2[1], 2)
                   held == {e \in sys.gl : e.res = res /\ Alive(e.pid)}
               IN  IF op = "gl_del"
-                  THEN SysOk(True, [sys EXCEPT !.gl = {e \in @ : e.res # res \/ e.req # req}], mb)
+                  \* (the caller's own: another process that holds the lock
+                  \* under the same requester id keeps it)
+                  THEN SysOk(True, [sys EXCEPT !.gl = {e \in @ : e.res # res \/ e.req # req
+                                                                   \/ e.pid # p}], mb)
                   ELSE IF \E e \in held : e.req # req
                   THEN (IF g2[2] = TInt(0) THEN SysOk(False, sys, mb)
                         ELSE SysUnsup("waiting for a :global lock that is taken is not modelled"))
@@ -695,7 +710,7 @@ SmParse(v, init) ==
   ELSE SmBad
 
 ActReply(a) == /\ IsTagged(a, 3, "reply") /\ IsTup(Elem(a, 2), 2)
-               /\ IsPid(Elem(Elem(a, 2), 1)) /\ IsRef(Elem(Elem(a, 2), 2))
+               /\ IsPid(Elem(Elem(a, 2), 1)) /\ IsTag(Elem(Elem(a, 2), 2))
 ActPost(a)   == a = TAtom("postpone") \/ a = TTup(<<TAtom("postpone"), True>>)
 ActNext(a)   == IsTagged(a, 3, "next_event")
 ActStateT(a) == IsTagged(a, 3, "state_timeout")
@@ -729,8 +744,16 @@ SmTimer(p, a) ==
 (*     mailbox, and the state timeout is cancelled;                        *)
 (*   - any event cancels the event timeout;                                *)
 (*   - a timeout of 0 is an event at once, without a timer.                *)
+\* {Timeout, cancel} is that timeout with the time infinity
+SmCancel(a) ==
+  IF IsTup(a, 2) /\ Elem(a, 2) = TAtom("cancel")
+     /\ (Elem(a, 1) \in {TAtom("state_timeout"), TAtom("timeout")} \/ IsTagged(Elem(a, 1), 2, "timeout"))
+  THEN TTup(<<Elem(a, 1), TAtom("infinity"), TAtom("undefined")>>)
+  ELSE a
 SmResult(p, v, ctx) ==
-  LET f == SmParse(v, ctx.k = "sminit")
+  LET f0 == SmParse(v, ctx.k = "sminit")
+      f  == IF f0.kind \in {"bad", "unsup"} THEN f0
+            ELSE [f0 EXCEPT !.acts = [i \in 1..Len(@) |-> SmCancel(@[i])]]
   IN  IF f.kind \in {"bad", "unsup"} THEN f
       ELSE IF \E i \in 1..Len(f.acts) : ~ActKnown(f.acts[i])
       THEN SmUnsup("a gen_statem action that is not modelled")
@@ -1037,9 +1060,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          THEN Halt(<<"overflow", "integer", p>>, lst)
          ELSE IF IsUnsupported(o.reason)   \* raised inside a function or closure
          THEN Halt(<<"unsupported", IntOf(Elem(o.reason, 2))>>, lst)
-         \* gen_server takes a value thrown by a callback as its return value
+         \* gen_server and gen_statem take a value thrown by a callback as
+         \* its return value
          ELSE IF "class" \in DOMAIN o /\ o.class = TAtom("throw")
-                 /\ ctx.k \in ServerKinds \cup {"init", "term"}
+                 /\ ctx.k \in ServerKinds \cup {"init", "term", "statem", "sminit"}
          THEN Return(p, o.raw, mb, ctx, lst)
          ELSE IF "class" \in DOMAIN o THEN Die(p, o.reason, mb, ctx, lst)
          ELSE DoExit(p, o.reason, mb, lst)
@@ -1600,7 +1624,8 @@ Bury(p) ==
                             !.trap   = @ \ {p},
                             !.reg    = {e \in @ : e[2] # p},
                             \* (a registry or a pg scope that ends takes its entries along)
-                            !.rg     = {e \in @ : e.pid # p /\ e.owner # p},
+                            \* (its own entries stay until RgForget)
+                            !.rg     = {e \in @ : e.owner # p},
                             !.rgk    = {e \in @ : e.owner # p},
                             !.rgm    = {e \in @ : e.owner # p},
                             \* (a member that ends stays listed until PgForget)
@@ -1713,6 +1738,15 @@ PgForget(e) ==
   /\ halt = <<>> /\ Settled /\ ~Alive(e[3])
   /\ sys' = [sys EXCEPT !.pg = @ \ {e}]
   /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
+(* A registry hears of the end of a process that had keys in it some time  *)
+(* after the death (an EXIT message to the registry's process): until then *)
+(* lookup/2, keys/2 and count/1 still show the entries.                    *)
+RgForget(e) ==
+  /\ halt = <<>> /\ Settled /\ ~Alive(e.pid)
+  /\ sys' = [sys EXCEPT !.rg = @ \ {e}]
+  /\ last' = [act |-> "bury", p |-> e.pid, in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
 (* A timer cancelled asynchronously: it did not fire after all, or it did   *)
@@ -1833,6 +1867,7 @@ Next ==
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
   \/ \E e \in sys.pg : PgForget(e)
+  \/ \E e \in sys.rg : RgForget(e)
   \/ Tick
   \/ TimerStall
   \/ CallStall

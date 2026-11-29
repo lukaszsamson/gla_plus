@@ -69,7 +69,38 @@ defmodule GlaPlus.Step66RequestsTest do
     assert bad == []
   end
 
-  test "receive_response/2 that times out stops the check: the BEAM drops the late reply" do
+  # After its timeout receive_response/2 gives the request up: a reply
+  # that is sent later is dropped (the alias has ended). wait_response/2
+  # keeps it open, and the late reply is taken by the next call.
+  @late """
+  isolated(fn ->
+    me = self()
+    s = spawn(fn ->
+      receive do
+        {:"$gen_call", from, :q} ->
+          send(me, :got)
+          receive do :go -> GenServer.reply(from, :late) end
+          send(me, :replied)
+      end
+    end)
+    r = :gen_server.send_request(s, :q)
+    receive do :got -> :ok end
+    a = :gen_server.WAIT(r, 10)
+    send(s, :go)
+    receive do :replied -> :ok end
+    b = :gen_server.wait_response(r, 0)
+    c = receive do m -> m after 0 -> :nothing end
+    {a, b, c}
+  end)
+  """
+
+  test "a reply after the timeout: dropped after receive_response/2, taken after wait_response/2" do
+    given_up = String.replace(@late, "WAIT", "receive_response")
+    kept = String.replace(@late, "WAIT", "wait_response")
+    assert Fuzz.Proc.compare([given_up, kept]) == [:same, :same]
+  end
+
+  test "receive_response/2 of a request nobody answers is :timeout" do
     source = """
     isolated(fn ->
       s = spawn(fn -> receive do :stop -> :ok end end)
@@ -78,7 +109,7 @@ defmodule GlaPlus.Step66RequestsTest do
     end)
     """
 
-    assert [{:unsupported, _}] = Fuzz.Proc.compare([source])
+    assert Fuzz.Proc.compare([source]) == [:same]
   end
 
   test "URI.new/1, URI.new!/1 and iolist_to_iovec/1: the BEAM's results" do

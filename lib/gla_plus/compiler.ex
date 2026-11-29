@@ -3507,6 +3507,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
     {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
     {GlaPlus.Prelude, :gl_del, 1} => {"gl_del", [0]},
+    {GlaPlus.Prelude, :late_reply, 1} => {"late_reply", [0]},
     {GlaPlus.Prelude, :stop_timeout, 0} => {"stop_timeout", []},
     {:erlang, :unregister, 1} => {"unregister", [0]},
     {Process, :unregister, 1} => {"unregister", [0]}

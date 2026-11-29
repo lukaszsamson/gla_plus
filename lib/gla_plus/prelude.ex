@@ -139,7 +139,8 @@ defmodule GlaPlus.Prelude do
         pg_members: 2,
         pg_groups: 1,
         gl_set: 2,
-        gl_del: 1
+        gl_del: 1,
+        late_reply: 1
       ] do
     args = Macro.generate_arguments(arity, __MODULE__)
     def unquote(name)(unquote_splicing(args)), do: :erlang.nif_error({:model_only, unquote(args)})
@@ -302,9 +303,10 @@ defmodule GlaPlus.Prelude do
   def gs_wait_response(_, _), do: unsupported(:request_id_collection)
 
   @doc """
-  `gen_server:receive_response/2`. After a timeout the BEAM gives the
-  request up, and a reply that comes later is dropped; the model does
-  not have that and stops there.
+  `gen_server:receive_response/2`. After a timeout the request is given
+  up: the monitor is taken away, a reply that has arrived in the
+  meantime is still taken, and one that is sent later is dropped (on
+  the BEAM the alias has ended with the monitor).
   """
   def gs_receive_response(ref, timeout) when is_reference(ref) do
     receive do
@@ -315,7 +317,15 @@ defmodule GlaPlus.Prelude do
       {:DOWN, ^ref, _, object, reason} ->
         {:error, {reason, object}}
     after
-      gs_timeout(timeout) -> unsupported(:receive_response_timeout)
+      gs_timeout(timeout) ->
+        :erlang.demonitor(ref, [:flush])
+        __MODULE__.late_reply(ref)
+
+        receive do
+          {^ref, reply} -> {:reply, reply}
+        after
+          0 -> :timeout
+        end
     end
   end
 
@@ -461,7 +471,10 @@ defmodule GlaPlus.Prelude do
 
   # (from Elixir 1.20.5 on a port above 65535 is nil; before, it is the
   # number that was written)
-  defp uri_port(n) when n > 65535 and @uri_port_range, do: nil
+  if @uri_port_range do
+    defp uri_port(n) when n > 65535, do: nil
+  end
+
   defp uri_port(n), do: n
 
   @doc "`URI.default_port/1`, for the schemes Elixir starts with."

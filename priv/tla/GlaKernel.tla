@@ -345,6 +345,12 @@ SysCall(p, op, g2, mb, loc) ==
                     IF Len(g2) = 2 /\ g2[2] # Nil
                     THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
                     ELSE mb)
+    \* a request that was given up (gen:receive_response after its
+    \* timeout): a reply that is sent from now on is dropped, as one sent
+    \* through an alias that has ended is
+    [] op = "late_reply" ->
+         IF ~IsRef(g2[1]) THEN SysBad
+         ELSE SysOk(TAtom("ok"), [sys EXCEPT !.late = @ \cup {RefOf(g2[1])}], mb)
     [] op = "make_ref" -> OneRef(SysOk(TRef(p, refc[p]), sys, mb))
     [] op \in {"send_after", "start_timer"} ->    \* (time, dest, msg) or (time, dest, msg, opts)
          IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad

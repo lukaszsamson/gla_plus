@@ -252,6 +252,39 @@ defmodule GlaPlus.Step63RegexTest do
     assert results == [:accepted]
   end
 
+  # The census counted every regular expression as translated (review
+  # round 9, GPT). It asks the matcher now.
+  test "the census: an expression the matcher does not have is a blocker of its function" do
+    {:ok, core} = Loader.core(F)
+    scope = {MapSet.new(), MapSet.new()}
+
+    issues = fn name ->
+      {_, def} = Enum.find(:cerl.module_defs(core), fn {n, _} -> :cerl.fname_id(n) == name end)
+
+      :cerl_trees.fold(
+        fn node, acc ->
+          case GlaPlus.Survey.classify(node, F, scope) do
+            {:issue, issue} -> [issue | acc]
+            _ -> acc
+          end
+        end,
+        [],
+        def
+      )
+    end
+
+    assert issues.(:match) == []
+    assert issues.(:named) == []
+
+    assert {:pure, "a regular expression the model's matcher does not have"} in issues.(
+             :lookbehind
+           )
+
+    assert {:pure, "a regular expression the model's matcher does not have"} in issues.(
+             :non_ascii
+           )
+  end
+
   @tag :tlc
   test "source, opts and names" do
     {r, results} = in_model(:source, [])

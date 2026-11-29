@@ -319,8 +319,38 @@ defmodule GlaPlus.Survey do
       :literal ->
         literal(:cerl.concrete(node))
 
+      # A regular expression written in the code (from OTP 28 on the
+      # struct is built around a call of re:import/1; before, it is a
+      # literal): translated if the model's matcher has what it uses.
+      :map ->
+        fields =
+          for pair <- :cerl.map_es(node),
+              key = :cerl.map_pair_key(pair),
+              val = :cerl.map_pair_val(pair),
+              :cerl.is_literal(key) and :cerl.is_literal(val),
+              into: %{},
+              do: {:cerl.concrete(key), :cerl.concrete(val)}
+
+        case fields do
+          %{__struct__: Regex, source: source} when is_binary(source) ->
+            regex(source, Map.get(fields, :opts, []))
+
+          _ ->
+            :ok
+        end
+
       _ ->
         :ok
+    end
+  end
+
+  defp regex(source, opts) do
+    opts = if is_list(opts), do: opts, else: []
+
+    try do
+      GlaPlus.Models.Regex.check(source, opts)
+    catch
+      _, _ -> {:issue, {:pure, "a regular expression the model's matcher does not have"}}
     end
   end
 
@@ -521,6 +551,8 @@ defmodule GlaPlus.Survey do
       do: :ok,
       else: {:issue, {:language, "binaries and strings"}}
   end
+
+  defp literal(%Regex{source: source, opts: opts}) when is_binary(source), do: regex(source, opts)
 
   defp literal(_), do: :ok
 

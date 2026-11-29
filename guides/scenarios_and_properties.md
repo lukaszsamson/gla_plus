@@ -119,6 +119,7 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 | `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |
 | `:no_leftover_timers` | a run has ended and a timer for a living process is still pending. |
 | `:no_dead_pids_in_state` | a run has ended and the state of a living server still holds the pid of a process that is dead (a client that was never monitored, a worker that was not cleaned up). |
+| `:no_unexpected_messages` | a GenServer is sent a message that only the `handle_info/2` of `use GenServer` takes, the one that logs "received unexpected message". |
 
 They are not on by default: a server may keep a monitor for good
 reasons, and a tree keeps its workers. `:one_outcome` is the one to try

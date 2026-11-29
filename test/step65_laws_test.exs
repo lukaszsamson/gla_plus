@@ -165,6 +165,25 @@ defmodule GlaPlus.Step65LawsTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 
+  test ":no_unexpected_messages: a message that only the injected handle_info/2 takes" do
+    quiet = fn name, how ->
+      Check.run(%{
+        name: "laws_quiet_#{name}",
+        files: ["test/fixtures/laws.ex"],
+        servers: [srv: {Fix.Laws.Quiet, 0}],
+        clients: [alice: {Fix.Laws.Quiet, :talk, [{:pid, :srv}, how]}],
+        checks: [:no_unexpected_messages]
+      })
+    end
+
+    r = quiet.("sent", :send)
+    assert r.kind == :counterexample and r.property == "no_unexpected_messages", Check.format(r)
+    assert r.reason =~ "logs it as unexpected"
+
+    r = quiet.("called", :call)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+  end
+
   # Review round 10 (GPT): a pid in the tail of an improper list was not
   # seen, and the check passed. Also: one that a stored closure captured.
   for how <- [:tail, :head, :closure] do

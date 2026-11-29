@@ -106,3 +106,15 @@ defmodule Fix.Laws.Room do
   def join(room), do: GenServer.call(room, :join)
   def keep(room, how), do: GenServer.call(room, {:keep, how})
 end
+
+# A server with no handle_info/2 of its own, and who writes to it.
+defmodule Fix.Laws.Quiet do
+  use GenServer
+  def init(n), do: {:ok, n}
+  def handle_call(:get, _from, n), do: {:reply, n, n}
+
+  def talk(server, how) do
+    if how == :send, do: send(server, :hello)
+    GenServer.call(server, :get)
+  end
+end

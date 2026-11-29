@@ -680,6 +680,7 @@ defmodule GlaPlus.Check do
       GlaCheck_no_leftover_processes == #{ended} \\A p \\in SpareSet : ~Alive(p)
       GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)
       GlaCheck_no_leftover_timers == #{ended} \\A t \\in sys.timers : ~LiveTimer(t)
+      GlaCheck_no_unexpected_messages == ~(halt = <<>> /\\ last.act = "recv" /\\ last.loc = "use GenServer default" /\\ last.out[1] = "ret")
       RECURSIVE GlaDeadPid(_)
       GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsImp(v) /\\ (GlaDeadPid(v.it) \\/ \\E i \\in 1..Len(v.il) : GlaDeadPid(v.il[i]))) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k])) \\/ (IsFun(v) /\\ \\E i \\in 1..Len(v.f[3]) : GlaDeadPid(v.f[3][i]))
       GlaCheck_no_dead_pids_in_state == #{ended} \\A p \\in Procs : (Alive(p) /\\ st[p] # NoneT) => ~GlaDeadPid(st[p])
@@ -798,6 +799,10 @@ defmodule GlaPlus.Check do
   defp check_text("no_dead_pids_in_state"),
     do:
       "a run has ended and the state of a living server still holds the pid of a process that is dead"
+
+  defp check_text("no_unexpected_messages"),
+    do:
+      "a GenServer was sent a message that only the handle_info/2 that `use GenServer` adds takes (the one that logs it as unexpected)"
 
   defp check_text(_), do: nil
 

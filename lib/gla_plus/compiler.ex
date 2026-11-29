@@ -1435,6 +1435,11 @@ defmodule GlaPlus.Compiler do
               on_err(ctx, reason, class)
             end)
 
+          # the binary a comprehension collects into (`for <<c <- s>>,
+          # into: ""`): empty; the size is a hint for the allocator
+          primop?(node, :bs_init_writable) ->
+            kf.({"TBin(<<>>)", no_fv()})
+
           true ->
             comp_primop(node, env, ctx)
         end

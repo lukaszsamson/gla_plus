@@ -20,7 +20,10 @@ terminal observations: 1, 2
 ```
 
 A scenario says which processes exist, what the clients run, the
-bounds, and which property (a few lines of TLA+) to check. The result
+bounds, and what to check: a property written as an Elixir function,
+a generic check by name (`checks: [:one_outcome]` finds the lost update
+above with no property at all), a small specification the code has to
+refine (written with TLX or in TLA+), or a predicate in TLA+. The result
 is a counterexample with its trace, a pass, `unsupported` (a run
 reached something the model does not have) or `inconclusive` (a bound
 or a time limit was exceeded). A counterexample can be written out as a
@@ -32,16 +35,18 @@ assumptions, not a proof.
 ## Guides
 
 - `guides/getting_started.md`: the counter example from scenario to
-  replay to repair.
+  replay to repair; GLA+ as a dependency of your project, in an
+  umbrella.
 - `guides/scenarios_and_properties.md`: every scenario option, the
-  bounds, and how to write a property.
+  bounds, properties as Elixir functions, the checks by name,
+  refinement, and properties in TLA+.
 - `guides/what_a_result_means.md`: what a pass covers and what it does
   not, the assumptions, and the libraries that have actually been
   checked.
 
 Design and roadmap: `HLD_DRAFT_MERGED.txt` (the plan is its last
 section). Development notes, one per step, with measurements:
-`docs/STEP0.md` to `docs/STEP37.md`. Census of
+`docs/STEP0.md` to `docs/STEP38.md`. Census of
 process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works
@@ -126,7 +131,10 @@ added and removed while it runs), `DynamicSupervisor`, `Task`,
 `Keyword`, `URI`, `Regex` and friends. `Regex` is Elixir's module with
 a matcher of the model's underneath, compared with `:re.run/3` on
 450,000 generated cases; what the matcher does not have (lookbehind,
-`\p{..}`, text that is not ASCII with `u`) stops the check. As models written for the checker: `Registry`
+`\p{..}`, text that is not ASCII with `u`) stops the check, and so
+does a pattern that it is not sure PCRE accepts. `gen_server`'s call in
+two halves (`send_request/2`, `wait_response/2`, `check_response/2`).
+As models written for the checker: `Registry`
 (also as `{:via, Registry, _}` names), `:pg`, the locks of `:global`.
 
 ## What is not
@@ -138,8 +146,11 @@ a matcher of the model's underneath, compared with `:re.run/3` on
 - Bitstrings that do not end at a whole byte.
 - A start or a stop with a finite timeout; `sys` requests other than
   `get_state` and `terminate`.
-- `URI.new/1`, `erlang:md5/1`, I/O (a message to the group leader); the functions of `String` that count graphemes, for text that
-  is not plain ASCII.
+- `erlang:md5/1` and the other hashes, I/O (a message to the group
+  leader), a URI with an IPv6 address in `URI.new/1`; the functions of
+  `String` that count graphemes, for text that is not plain ASCII.
+- A `gen_server:receive_response/2` that times out (the BEAM drops the
+  late reply); collections of requests.
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code.
 

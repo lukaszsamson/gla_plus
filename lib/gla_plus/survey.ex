@@ -276,7 +276,8 @@ defmodule GlaPlus.Survey do
                  :remove_message,
                  :recv_next,
                  :recv_wait_timeout,
-                 :timeout
+                 :timeout,
+                 :bs_init_writable
                ] ->
             :ok
 

@@ -4,7 +4,7 @@ defmodule GlaPlus.Models.Regex do
   the compiler translates like any other library code.
 
   Elixir's `Regex` is translated from its own source; the one function of
-  it that calls `:re.run/3` (`Regex.do_run/3`) comes here instead. So
+  it that calls `:re.run/3` (its private `do_run/3`, in Elixir 1.19 `safe_run/3`) comes here instead. So
   `Regex.run/3`, `scan/3`, `replace/4`, `split/3`, `named_captures/3` and
   `match?/2` are Elixir's, and only the matching is this module's.
 

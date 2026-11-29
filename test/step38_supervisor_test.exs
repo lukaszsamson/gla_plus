@@ -33,7 +33,7 @@ defmodule GlaPlus.Step38SupervisorTest do
         # a timer to hibernate when it is idle (held: it never fires)
         clock: :quiet,
         timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
+        bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
       })
 
     results =

@@ -237,7 +237,7 @@ defmodule GlaPlus.Prelude do
   end
 
   @doc """
-  `Regex.do_run/3`, the one place where `Regex` calls `:re.run/3`: the
+  `do_run/3` of `Regex` (a private function), the one place where `Regex` calls `:re.run/3`: the
   model's matcher, by the source of the expression.
   """
   def regex_do_run(%Regex{source: source, opts: opts}, string, options),
@@ -390,6 +390,8 @@ defmodule GlaPlus.Prelude do
   def string_split(string, %Regex{} = regex, options), do: Regex.split(regex, string, options)
   def string_split(string, pattern, options), do: String.split(string, pattern, options)
 
+  @uri_port_range Version.compare(System.version(), "1.20.5") != :lt
+
   @doc """
   `URI.parse/1`, which Elixir writes with two regular expressions, without
   them: the same parts, taken byte by byte.
@@ -432,10 +434,17 @@ defmodule GlaPlus.Prelude do
 
     port =
       case port && uri_drop(port, ?0) do
-        nil -> scheme && uri_default_port(scheme)
-        "" -> 0
-        port when byte_size(port) <= 6 -> uri_port(:erlang.binary_to_integer(port))
-        _ -> nil
+        nil ->
+          scheme && uri_default_port(scheme)
+
+        "" ->
+          0
+
+        port when byte_size(port) <= 6 or not @uri_port_range ->
+          uri_port(:erlang.binary_to_integer(port))
+
+        _ ->
+          nil
       end
 
     %URI{
@@ -450,8 +459,10 @@ defmodule GlaPlus.Prelude do
     }
   end
 
-  defp uri_port(n) when n >= 0 and n <= 65535, do: n
-  defp uri_port(_), do: nil
+  # (from Elixir 1.20.5 on a port above 65535 is nil; before, it is the
+  # number that was written)
+  defp uri_port(n) when n > 65535 and @uri_port_range, do: nil
+  defp uri_port(n), do: n
 
   @doc "`URI.default_port/1`, for the schemes Elixir starts with."
   def uri_default_port("ftp"), do: 21

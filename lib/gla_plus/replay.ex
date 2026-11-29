@@ -50,7 +50,13 @@ defmodule GlaPlus.Replay do
   # scenario's `ebin` directories and the code path of the project the
   # check ran in.
   defp code_paths(scenario) do
+    cwd = File.cwd!()
     own = [to_string(:code.lib_dir()), Path.dirname(to_string(:code.lib_dir(:elixir)))]
+
+    named =
+      scenario.modules ++
+        for({_, {mod, _}} <- scenario.servers ++ scenario.statems, do: mod) ++
+        for {_, {mod, _, _}} <- scenario.clients, do: mod
 
     project =
       for dir <- :code.get_path(),
@@ -59,9 +65,14 @@ defmodule GlaPlus.Replay do
           not Enum.any?(own, &String.starts_with?(dir, &1 <> "/")),
           # (the checker itself is not part of the program)
           Path.basename(Path.dirname(dir)) != "gla_plus",
-          do: dir
+          # below the directory the script is run from: all of it, by
+          # its relative path. Elsewhere (the build of an umbrella, a
+          # build root of its own): what holds a module of the scenario.
+          String.starts_with?(dir, cwd <> "/") or
+            Enum.any?(named, &File.exists?(Path.join(dir, "#{&1}.beam"))),
+          do: Path.relative_to(dir, cwd)
 
-    Enum.uniq(Enum.map(scenario.ebin, &Path.expand/1) ++ project)
+    Enum.uniq(Enum.map(scenario.ebin, &Path.relative_to(Path.expand(&1), cwd)) ++ project)
   end
 
   @doc """

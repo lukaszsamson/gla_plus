@@ -95,9 +95,13 @@ defmodule GlaPlus.Step66RequestsTest do
       ~S|:erlang.iolist_to_iovec(["ab", [?c, "d"]])|,
       ~S|:erlang.iolist_to_iovec("")|,
       ~S|:erlang.iolist_to_iovec([[], ""])|,
-      ~S|:erlang.iolist_to_iovec(["a" \| "b"])|,
+      ~S{:erlang.iolist_to_iovec(["a" | "b"])},
       ~S|:erlang.iolist_to_iovec(:a)|,
-      ~S|:erlang.iolist_to_iovec([300])|
+      ~S|:erlang.iolist_to_iovec([300])|,
+      # (a comprehension into a binary: the primop bs_init_writable,
+      # which Elixir 1.19's URI.encode/2 needs)
+      ~S|for <<c <- "abc">>, into: "", do: <<c + 1>>|,
+      ~S|URI.encode("a b&c/d?é")|
     ]
 
     results = Fuzz.compare(statements, bounds: %{max_int: 100_000})

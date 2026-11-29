@@ -41,7 +41,9 @@ defmodule GlaPlus.Check do
     * `property` - for a counterexample, the invariant or property
     * `reason` - for the other two, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
-    * `terminals` - with `observe: true`, what the finished runs ended with
+    * `terminals` - with `observe:` (or `checks: [:one_outcome]`), what
+      the finished runs ended with; `elixir_terminals` says that they are
+      Elixir terms (an Elixir function observed them), not TLA+ values
     * `exhaustive` - `false` when the run was cut short somewhere without
       that being an error: what lies beyond was not explored
     * `assumptions` - what the model assumed about the code it ran
@@ -54,6 +56,7 @@ defmodule GlaPlus.Check do
           reason: String.t() | nil,
           trace: [map()] | nil,
           terminals: [term()] | nil,
+          elixir_terminals: boolean(),
           exhaustive: boolean(),
           limits: [term()],
           stats: map(),

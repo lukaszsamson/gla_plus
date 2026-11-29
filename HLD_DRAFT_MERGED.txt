@@ -1492,3 +1492,98 @@ Order of the open work (replaces section 18's)
  10. Properties in Elixir; several checks in one JVM; the compiler in
      more than one module.
  11. After the beta: behaviour adapters, more than one node.
+
+20. REVIEW DISPOSITION (revision 9, 2026-11-29) AND THE PLAN FROM HERE
+
+Two reviews of 07d1617 (GPT, GEMINI) and the owner's questions: what it
+finds, what it could check without being asked, laws that a library
+writes for its users, use as a dependency and in an umbrella, the
+versions. Every finding was run first. docs/STEP38.md has the numbers.
+
+Held, and fixed
+  - Regex.compile/2 took the success branch for patterns PCRE refuses,
+    in a run marked exhaustive (GPT). The one false pass of the round.
+  - _gla/tools/tla2tools.jar was used whatever it was (GEMINI). On the
+    development machine it was the nightly build of 1.8.0, so the runs
+    of steps 35 to 37 that are recorded as "TLC 1.7.4" were not made
+    with 1.7.4. Their manifests say so (tla2tools_pinned: false).
+  - Unburied(p) did not look at group leaders (GEMINI).
+  - The late DOWN was an empty "timer:" line in a trace (GEMINI).
+  - Elixir 1.19 has no Regex.do_run/3; a %Regex{} literal of OTP 27
+    carries what PCRE compiled (GEMINI).
+  - A location in a trace was relative to the application the module
+    was compiled in, so in an umbrella it could name a file of another
+    application (GPT).
+  - The census counted every regular expression as translated (GPT).
+
+Did not hold
+  - "The 29% of step 36's slow suite is LateDown" (GEMINI). Measured on
+    the two scenarios named, one after the other, pinned jar: the kill
+    scenario has the same 80,106 distinct states before step 36 and
+    after; the pool-dies scenario 42,178 and 43,378 (2.8% more); TLC's
+    time is the same within noise. LateDown is left as it is: gating it
+    by what the code can observe would take away orders that exist.
+    What made that one run of the slow suite slower is not known; the
+    suite's time is measured again in step 38.
+  - "URI.new/1 is a tiny wrapper over URI.parse/1" (GEMINI): it is
+    uri_string:parse/1, which validates. Translated from OTP's source.
+  - iolist_to_iovec/1 as [iodata_to_binary(x)] (GEMINI): nearly; no
+    bytes give [], and a large binary stays one of its own.
+
+Done in this round, beyond the findings
+  - As a dependency: the package from mix hex.build in an umbrella, the
+    server in a sibling application; mix gla.check from the root and
+    from the application, the replay, mix test. In the suite.
+  - Properties as Elixir functions of a view (invariants:, finally:,
+    observe:). Both reviews asked for it; GEMINI's design (the compiler
+    already translates pure Elixir) is the one that was built.
+  - checks: by name. :one_outcome (GPT and GEMINI both), stray messages
+    and what is left over (GEMINI). Opt-in, as GPT argued: a healthy
+    server may keep a monitor. GPT's "exclusive ownership" and
+    "accounting agrees" need the author's own terms and are Elixir
+    functions now, not checks.
+  - refines: with a specification written in TLX or as a .tla file,
+    its variables Elixir functions of the view. The reviews disagreed
+    about TLX (GEMINI: skip; GPT: a small experiment). The experiment
+    says: TLX is of no use for predicates over GLA+'s state (it has no
+    way to name another module's operators, and Elixir functions do
+    that better), and of real use for the other half, the abstract
+    machine that the code has to refine. GLA+ does not depend on it.
+  - GlaPlus.Laws: laws a library ships as data, run on the user's code.
+  - gen_server:send_request/2 and its receives (GPT's first choice of
+    the gaps), URI.new/1, iolist_to_iovec/1.
+  - A CI workflow for the matrix (not run: no repository address yet).
+
+Not done, with the reason
+  - md5, phash2, crypto:hash as translated code: 32-bit arithmetic in
+    TLC is a second or so per digest and state. They stay stubs; a
+    Java override for TLC is the way if a protocol needs the bytes.
+  - A start or stop with a finite timeout.
+  - no_max_restarts as a check: a supervisor that gives up exits with
+    :shutdown, as one that was told to; telling them apart needs the
+    supervisor's state.
+  - _gla/ per application of an umbrella: runs go to the directory the
+    check is called from. Documented.
+  - Partial-order reduction, SYMMETRY: item 6 below.
+
+The plan
+  1. The owner's: a repository address (the workflow is waiting), and
+     filing the Tracker report and the db_connection questions.
+  2. Two outside users with a protocol of their own, now that nothing
+     of TLA+ has to be written for a first result (checks:
+     [:one_outcome]). What stops them decides the order of the rest.
+  3. One library law for real: a pool contract (checkout is exclusive,
+     a dead client's worker comes back) written once as
+     Provider.GlaLaws and run against NimblePool and Finch.Pool
+     callbacks. The mechanism is there; the fixture's law is a counter.
+  4. A second specification in TLX: the ownership protocol of
+     db_connection as an abstract machine, refined by the unmodified
+     code. Tells whether refinement mappings as Elixir functions carry
+     further than a counter.
+  5. More of the view if 2 to 4 ask for it: ETS tables, registered
+     names, monitors and links, the processes started during the run.
+  6. Scale: the db_connection tree with time passing at any moment.
+     First the measurement (which actions multiply), then steps of one
+     process that touch nothing shared taken together.
+  7. Floats beyond exact fractions, more than one node, behaviour
+     adapters (Phoenix.Channel, GenStage, Oban.Worker): after a beta.

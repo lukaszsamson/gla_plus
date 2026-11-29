@@ -37,8 +37,10 @@ defmodule GlaPlus.Step1DifferentialTest do
     # the model's stacktrace is the empty list)
     _ in [ArithmeticError] -> {:exit, {:badarith, []}}
     _ in [FunctionClauseError] -> {:exit, {:function_clause, []}}
-    _ in [CaseClauseError] -> {:exit, {:case_clause, []}}
-    _ in [MatchError] -> {:exit, {:badmatch, []}}
+    # (with the value that did not match, since the generator of programs
+    # found the model raising these without it)
+    e in [CaseClauseError] -> {:exit, {{:case_clause, e.term}, []}}
+    e in [MatchError] -> {:exit, {{:badmatch, e.term}, []}}
     e in [BadMapError] -> {:exit, {{:badmap, e.term}, []}}
     e in [KeyError] -> {:exit, {{:badkey, e.key}, []}}
   end

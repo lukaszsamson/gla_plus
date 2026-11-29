@@ -425,6 +425,12 @@ defmodule GlaPlus.Fuzz do
     {"String.trim(%1)", [:str]},
     {"String.split(%1, %2)", [:str, :str]},
     {"String.split(%1)", [:str]},
+    {"String.split(%1, %2, trim: true)", [:str, :str]},
+    {"String.split(%1, %2, parts: %3)", [:str, :str, :pos]},
+    {"String.replace_prefix(%1, %2, %3)", [:str, :str, :str]},
+    {"String.replace_suffix(%1, %2, %3)", [:str, :str, :str]},
+    {"String.slice(%1, %2, %3)", [:str, :int, :nat]},
+    {"String.pad_leading(%1, %2)", [:str, :nat]},
     {"String.replace(%1, %2, %3)", [:str, :str, :str]},
     {"String.contains?(%1, %2)", [:str, :str]},
     {"String.starts_with?(%1, %2)", [:str, :str]},
@@ -481,7 +487,7 @@ defmodule GlaPlus.Fuzz do
   end
 
   @doc "The source of a module `name` whose `run/0` gives the list of what each statement gave."
-  def module(name, statements) do
+  def module(name, statements, helpers \\ "") do
     funs =
       statements
       |> Enum.with_index()
@@ -502,6 +508,7 @@ defmodule GlaPlus.Fuzz do
     """
     defmodule #{inspect(name)} do
       require Integer
+    #{helpers}
     #{funs}
       def run, do: [#{calls}]
     end
@@ -519,7 +526,7 @@ defmodule GlaPlus.Fuzz do
     dir = Path.join([GlaPlus.TLC.work_dir(), "fuzz"])
     File.mkdir_p!(dir)
     path = Path.join(dir, "m#{id}.ex")
-    File.write!(path, module(name, statements))
+    File.write!(path, module(name, statements, Keyword.get(opts, :helpers, "")))
 
     Code.put_compiler_option(:ignore_module_conflict, true)
 
@@ -562,25 +569,36 @@ defmodule GlaPlus.Fuzz do
 
   defp in_model(name, path, opts) do
     r =
-      GlaPlus.Check.run(%{
-        name: "fuzz_#{name |> Module.split() |> List.last()}",
-        files: [path],
-        clients: [c1: {name, :run, []}],
-        bounds:
-          Map.merge(
-            %{
-              max_mailbox: 4,
-              min_int: -100_000,
-              max_int: 100_000,
-              max_timer_fires: 0,
-              max_stack: 32
-            },
-            Keyword.get(opts, :bounds, %{})
-          ),
-        props: "scenarios/results_props.tla",
-        observe: true,
-        timeout: 120
-      })
+      GlaPlus.Check.run(
+        Map.merge(Keyword.get(opts, :scenario, %{}), %{
+          name: "fuzz_#{name |> Module.split() |> List.last()}",
+          files: [path],
+          clients: [c1: {name, :run, []}],
+          bounds:
+            Map.merge(
+              %{
+                max_mailbox: 4,
+                min_int: -100_000,
+                max_int: 100_000,
+                max_timer_fires: 0,
+                max_stack: 32
+              },
+              Keyword.get(opts, :bounds, %{})
+            ),
+          props: "scenarios/results_props.tla",
+          observe: true,
+          timeout: 120
+        })
+      )
+
+    # A program in which a process ends with an exit on purpose has no run
+    # without one: the check calls that vacuous. Its outcomes are still
+    # all of them.
+    r =
+      case r do
+        %{kind: :inconclusive, reason: "vacuous" <> _, terminals: [_ | _]} -> %{r | kind: :pass}
+        r -> r
+      end
 
     case r do
       %{kind: :pass, terminals: [obs]} ->
@@ -588,6 +606,18 @@ defmodule GlaPlus.Fuzz do
           ["ok", v] -> {:ok, GlaPlus.TLC.Value.to_elixir(v)}
           other -> {:failed, inspect(other)}
         end
+
+      # more than one outcome where the BEAM has one
+      %{kind: :pass, terminals: several} when is_list(several) ->
+        outcomes =
+          for obs <- several do
+            case GlaPlus.TLC.Value.get(obs, {:mv, "c1"}) do
+              ["ok", v] -> GlaPlus.TLC.Value.to_elixir(v)
+              other -> other
+            end
+          end
+
+        {:failed, "#{length(several)} outcomes: " <> inspect(outcomes, limit: 60)}
 
       %{kind: :unsupported, reason: reason} ->
         {:unsupported, reason}

@@ -98,7 +98,10 @@ defmodule GlaPlus.TLC.Value do
 
   def term(other), do: plain(other)
 
-  @doc "Converts an encoded term back to an Elixir term (pids and refs excepted)."
+  @doc """
+  Converts an encoded term back to an Elixir term. A pid is `{:pid,
+  name}`, a reference `{:ref, name, n}`, a function `:function`.
+  """
   def to_elixir({:rec, %{"i" => n}}), do: n
   def to_elixir({:rec, %{"a" => a}}), do: String.to_atom(a)
   def to_elixir({:rec, %{"t" => es}}), do: es |> Enum.map(&to_elixir/1) |> List.to_tuple()
@@ -114,6 +117,12 @@ defmodule GlaPlus.TLC.Value do
     do: Map.new(pairs, fn {k, v} -> {to_elixir(k), to_elixir(v)} end)
 
   def to_elixir({:rec, %{"m" => []}}), do: %{}
+
+  # What has no Elixir term outside the run: a pid, a reference and a
+  # function come back as tagged tuples naming the model's process.
+  def to_elixir({:rec, %{"p" => p}}), do: {:pid, pid(p)}
+  def to_elixir({:rec, %{"r" => [p, n]}}), do: {:ref, pid(p), n}
+  def to_elixir({:rec, %{"f" => _}}), do: :function
 
   def pid({:mv, name}), do: name
   def pid(other), do: plain(other)

@@ -327,6 +327,78 @@ StrUpcase(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
                 ELSE Ok(TBin([i \in 1..Len(x.b) |->
                                IF x.b[i] >= 97 /\ x.b[i] <= 122 THEN x.b[i] - 32 ELSE x.b[i]]))
 StrSplit(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(BinList(SplitAll(x.b, p.b))) ELSE StrUnsup
+\* String.split/3: trim: and parts: (one of them, or none)
+RECURSIVE SplitN(_, _, _)
+SplitN(s, p, n) == IF n <= 1 THEN <<s>>
+                   ELSE LET i == FindSub(s, p)
+                        IN  IF i = 0 THEN <<s>>
+                            ELSE <<SubSeq(s, 1, i - 1)>> \o SplitN(SubSeq(s, i + Len(p), Len(s)), p, n - 1)
+StrSplit3(x, p, opts) ==
+  IF ~(Is(x, "b") /\ Pat(p)) THEN StrUnsup
+  ELSE IF opts = Nil \/ opts = TList(<<TTup(<<TAtom("trim"), False>>)>>)
+          \/ opts = TList(<<TTup(<<TAtom("parts"), TAtom("infinity")>>)>>)
+  THEN StrSplit(x, p)
+  ELSE IF opts = TList(<<TTup(<<TAtom("trim"), True>>)>>)
+  THEN Ok(BinList(SelectSeq(SplitAll(x.b, p.b), LAMBDA q : q # <<>>)))
+  ELSE IF Is(opts, "l") /\ Len(opts.l) = 1 /\ Is(opts.l[1], "t") /\ Len(opts.l[1].t) = 2
+          /\ opts.l[1].t[1] = TAtom("parts") /\ Is(opts.l[1].t[2], "i") /\ opts.l[1].t[2].i >= 1
+  THEN Ok(BinList(SplitN(x.b, p.b, opts.l[1].t[2].i)))
+  ELSE StrUnsup
+\* Functions that count graphemes, for text in which a grapheme is a byte:
+\* ASCII without a carriage return (which makes one grapheme with a line
+\* feed). Other text would need the Unicode tables.
+Plain(s) == \A i \in 1..Len(s) : s[i] < 128 /\ s[i] # 13
+StrIdx(n, i) == IF i >= 0 THEN i ELSE n + i     \* a position from the end
+StrAt(x, i) == IF ~Is(x, "b") \/ ~Is(i, "i") THEN Err(TAtom("function_clause"))
+               ELSE IF ~Plain(x.b) THEN StrUnsup
+               ELSE LET j == StrIdx(Len(x.b), i.i)
+                    IN  Ok(IF j >= 0 /\ j < Len(x.b) THEN TBin(<<x.b[j + 1]>>) ELSE TAtom("nil"))
+StrFirst(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+               ELSE IF ~Plain(x.b) THEN StrUnsup
+               ELSE Ok(IF x.b = <<>> THEN TAtom("nil") ELSE TBin(<<x.b[1]>>))
+StrLast(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+              ELSE IF ~Plain(x.b) THEN StrUnsup
+              ELSE Ok(IF x.b = <<>> THEN TAtom("nil") ELSE TBin(<<x.b[Len(x.b)]>>))
+StrSlice3(x, st, ln) ==
+  IF ~Is(x, "b") \/ ~Is(st, "i") \/ ~Is(ln, "i") \/ ln.i < 0 THEN Err(TAtom("function_clause"))
+  ELSE IF ~Plain(x.b) THEN StrUnsup
+  ELSE LET n == Len(x.b)
+           a == IF st.i >= 0 THEN st.i ELSE (IF n + st.i < 0 THEN 0 ELSE n + st.i)
+           e == IF a + ln.i > n THEN n ELSE a + ln.i
+       IN  Ok(TBin(IF a >= n THEN <<>> ELSE SubSeq(x.b, a + 1, e)))
+StrReverse(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                 ELSE IF ~Plain(x.b) THEN StrUnsup
+                 ELSE Ok(TBin([i \in 1..Len(x.b) |-> x.b[Len(x.b) + 1 - i]]))
+StrSplitAt(x, i) ==
+  IF ~Is(x, "b") \/ ~Is(i, "i") THEN Err(TAtom("function_clause"))
+  ELSE IF ~Plain(x.b) THEN StrUnsup
+  ELSE LET n == Len(x.b)
+           j == IF i.i >= 0 THEN (IF i.i > n THEN n ELSE i.i) ELSE (IF n + i.i < 0 THEN 0 ELSE n + i.i)
+       IN  Ok(TTup(<<TBin(SubSeq(x.b, 1, j)), TBin(SubSeq(x.b, j + 1, n))>>))
+StrCapitalize(x) ==
+  IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+  ELSE IF ~Plain(x.b) THEN StrUnsup
+  ELSE Ok(TBin([i \in 1..Len(x.b) |->
+                 IF i = 1 /\ x.b[i] >= 97 /\ x.b[i] <= 122 THEN x.b[i] - 32
+                 ELSE IF i > 1 /\ x.b[i] >= 65 /\ x.b[i] <= 90 THEN x.b[i] + 32 ELSE x.b[i]]))
+\* padding: the graphemes of the padding, one after the other, as often as needed
+StrPadding(pad, k) == [i \in 1..k |-> pad[((i - 1) % Len(pad)) + 1]]
+StrPad(x, n, pad, leading) ==
+  IF ~Is(x, "b") \/ ~Is(n, "i") \/ n.i < 0 \/ ~Is(pad, "b") \/ pad.b = <<>> THEN Err(TAtom("function_clause"))
+  ELSE IF ~Plain(x.b) \/ ~Plain(pad.b) THEN StrUnsup
+  ELSE IF n.i <= Len(x.b) THEN Ok(x)
+  ELSE LET fill == StrPadding(pad.b, n.i - Len(x.b))
+       IN  Ok(TBin(IF leading THEN fill \o x.b ELSE x.b \o fill))
+StrPadLeading(x, n, pad)  == StrPad(x, n, pad, TRUE)
+StrPadTrailing(x, n, pad) == StrPad(x, n, pad, FALSE)
+StrPadLeading2(x, n)  == StrPad(x, n, TBin(<<32>>), TRUE)
+StrPadTrailing2(x, n) == StrPad(x, n, TBin(<<32>>), FALSE)
+StrReplacePrefix(x, p, r) ==
+  IF ~Is(x, "b") \/ ~Is(p, "b") \/ ~Is(r, "b") THEN Err(TAtom("function_clause"))
+  ELSE Ok(IF IsPrefix(p.b, x.b) THEN TBin(r.b \o SubSeq(x.b, Len(p.b) + 1, Len(x.b))) ELSE x)
+StrReplaceSuffix(x, p, r) ==
+  IF ~Is(x, "b") \/ ~Is(p, "b") \/ ~Is(r, "b") THEN Err(TAtom("function_clause"))
+  ELSE Ok(IF IsSuffix(p.b, x.b) THEN TBin(SubSeq(x.b, 1, Len(x.b) - Len(p.b)) \o r.b) ELSE x)
 BinSplit(x, p) == IF Is(x, "b") /\ Pat(p)
                   THEN LET i == FindSub(x.b, p.b)
                        IN  Ok(IF i = 0 THEN BinList(<<x.b>>)
@@ -522,6 +594,7 @@ BifDeleteElement(i, x) ==
   IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
   THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o SubSeq(x.t, i.i + 1, Len(x.t))))
   ELSE Err(TAtom("badarg"))
+BifAppendElement(x, v) == IF IsTuple(x) THEN Ok(TTup(Append(x.t, v))) ELSE Err(TAtom("badarg"))
 BifInsertElement(i, x, v) ==
   IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t) + 1
   THEN Ok(TTup(SubSeq(x.t, 1, i.i - 1) \o <<v>> \o SubSeq(x.t, i.i, Len(x.t))))

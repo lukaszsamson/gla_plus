@@ -72,6 +72,25 @@ defmodule GlaPlus.Step60FuzzTest do
            Enum.map_join(bad, "\n", fn {s, r} -> "#{s}\n   #{inspect(r, limit: 80)}" end)
   end
 
+  # async_signals: true gives a program more outcomes (a death and its
+  # messages are no longer one moment). The BEAM's has to be one of them.
+  test "generated protocols with async_signals: the BEAM's outcome is one of the model's" do
+    statements = env("GLA_FUZZ_PROTOCOLS", "8")
+    seed = env("GLA_FUZZ_SEED", "20261130")
+    :rand.seed(:exsss, {seed, seed, seed})
+
+    results =
+      Fuzz.Proc.statement()
+      |> Enum.take(statements)
+      |> Enum.uniq()
+      |> Enum.map(fn s -> {s, hd(Fuzz.Proc.compare([s], race: true, async_signals: true))} end)
+
+    bad = for {s, r} <- results, r != :same, do: {s, r}
+
+    assert bad == [],
+           Enum.map_join(bad, "\n", fn {s, r} -> "#{s}\n   #{inspect(r, limit: 80)}" end)
+  end
+
   test "found by the generator of protocols: Process.register/2 fails with an ArgumentError" do
     source = """
     isolated(fn ->

@@ -46,7 +46,7 @@ assumptions, not a proof.
 
 Design and roadmap: `HLD_DRAFT_MERGED.txt` (the plan is its last
 section). Development notes, one per step, with measurements:
-`docs/STEP0.md` to `docs/STEP39.md`. Census of
+`docs/STEP0.md` to `docs/STEP40.md`. Census of
 process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works

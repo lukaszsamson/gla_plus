@@ -488,7 +488,14 @@ defmodule GlaPlus.Fuzz.Proc do
       helpers: @helpers <> Keyword.get(opts, :helpers, ""),
       # (time passes only when nothing else can happen: the 5 s of
       # Task.await/1 and of a call are not a second outcome)
-      scenario: %{shared_ets: true, allow_crash: true, clock: :quiet},
+      # (`async_signals: true`: the model then has more outcomes than the
+      # one the BEAM shows, so ask with `race: true`)
+      scenario: %{
+        shared_ets: true,
+        allow_crash: true,
+        clock: :quiet,
+        async_signals: opts[:async_signals] == true
+      },
       bounds: %{max_spawns: 4 * length(statements) + 1, max_mailbox: 6, max_timer_fires: 0}
     )
   end

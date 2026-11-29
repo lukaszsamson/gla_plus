@@ -80,6 +80,15 @@ defmodule GlaPlus.Scenario do
             bounds: %{},
             props: nil,
             invariants: [],
+            # properties as Elixir functions that must hold when a run has
+            # ended: [{Mod, :fun}]
+            finally: [],
+            # generic checks that are asked for by name, see @checks
+            checks: [],
+            # abstract specifications the model has to refine:
+            # [{spec, variables: %{name => {Mod, :fun}}, constants: %{},
+            #   invariants: []}], spec a TLX module or the path of a .tla file
+            refines: [],
             properties: [],
             allow_crash: false,
             skip_generic: [],
@@ -118,11 +127,14 @@ defmodule GlaPlus.Scenario do
           replay: keyword(),
           bounds: %{optional(atom()) => integer()},
           props: Path.t() | nil,
-          invariants: [String.t()],
+          invariants: [String.t() | {module(), atom()}],
+          finally: [{module(), atom()}],
+          checks: [atom()],
+          refines: [{module() | Path.t(), keyword()}],
           properties: [String.t()],
           allow_crash: boolean(),
           skip_generic: [String.t()],
-          observe: boolean(),
+          observe: boolean() | {module(), atom()},
           timeout: pos_integer(),
           translate_timeout: pos_integer(),
           workers: pos_integer() | String.t()
@@ -147,6 +159,39 @@ defmodule GlaPlus.Scenario do
             |> List.flatten()
             |> Kernel.++(~w(self to))
             |> Enum.uniq()
+  # Generic checks a scenario asks for by name (`checks:`).
+  @checks [
+    :one_outcome,
+    :no_stray_messages,
+    :no_leftover_processes,
+    :no_leftover_monitors,
+    :no_leftover_timers
+  ]
+
+  @doc "The names `checks:` takes."
+  @spec checks() :: [atom()]
+  def checks, do: @checks
+
+  @doc """
+  The scenario's properties that are Elixir functions, in the order in
+  which they are compiled: `{:always | :finally | :map | :observe, Mod, fun}` (`:map`: the value of
+  a variable of an abstract specification, see `refines:`).
+  """
+  @spec elixir_props(t()) :: [{:always | :finally | :map | :observe, module(), atom()}]
+  def elixir_props(%__MODULE__{} = s) do
+    for({m, f} <- s.invariants, do: {:always, m, f}) ++
+      for({m, f} <- s.finally, do: {:finally, m, f}) ++
+      for(
+        {_spec, opts} <- s.refines,
+        {_var, {m, f}} <- Enum.sort(opts[:variables]),
+        do: {:map, m, f}
+      ) ++
+      case s.observe do
+        {m, f} -> [{:observe, m, f}]
+        _ -> []
+      end
+  end
+
   @default_bounds %{
     max_mailbox: 4,
     min_int: -8,
@@ -160,7 +205,7 @@ defmodule GlaPlus.Scenario do
   @doc """
   The scenario written in a file: a map, as `new/1` takes it.
 
-  A relative path in `files`, `ebin` or `props` is looked for next to
+  A relative path in `files`, `ebin`, `props` or `refines` is looked for next to
   the scenario file first, then from the current directory. So a
   scenario works from wherever `mix gla.check` is called (the root of
   an umbrella, the application's own directory).
@@ -181,9 +226,21 @@ defmodule GlaPlus.Scenario do
 
     map
     |> Map.new(fn
-      {key, list} when key in [:files, :ebin] and is_list(list) -> {key, Enum.map(list, here)}
-      {:props, p} -> {:props, here.(p)}
-      other -> other
+      {key, list} when key in [:files, :ebin] and is_list(list) ->
+        {key, Enum.map(list, here)}
+
+      {:props, p} ->
+        {:props, here.(p)}
+
+      {:refines, list} when is_list(list) ->
+        {:refines,
+         Enum.map(list, fn
+           {spec, opts} -> {here.(spec), opts}
+           other -> other
+         end)}
+
+      other ->
+        other
     end)
     |> new()
   end
@@ -234,6 +291,47 @@ defmodule GlaPlus.Scenario do
       unknown ->
         raise ArgumentError,
               "unknown bounds #{inspect(unknown)}; the bounds are #{inspect(Map.keys(@default_bounds))}"
+    end
+
+    for inv <- s.invariants,
+        not (is_binary(inv) or match?({m, f} when is_atom(m) and is_atom(f), inv)) do
+      raise ArgumentError,
+            "invariants: takes names of TLA+ predicates (strings) and Elixir functions ({Module, :function}), got #{inspect(inv)}"
+    end
+
+    for f <- s.finally, not match?({m, f} when is_atom(m) and is_atom(f), f) do
+      raise ArgumentError,
+            "finally: takes Elixir functions ({Module, :function}), got #{inspect(f)}"
+    end
+
+    unless is_boolean(s.observe) or match?({m, f} when is_atom(m) and is_atom(f), s.observe) do
+      raise ArgumentError,
+            "observe: is true, false or an Elixir function ({Module, :function}), got #{inspect(s.observe)}"
+    end
+
+    for entry <- s.refines do
+      ok? =
+        match?({spec, opts} when (is_atom(spec) or is_binary(spec)) and is_list(opts), entry) and
+          is_map(elem(entry, 1)[:variables]) and
+          Enum.all?(
+            elem(entry, 1)[:variables],
+            &match?({v, {m, f}} when is_atom(v) and is_atom(m) and is_atom(f), &1)
+          ) and
+          Keyword.keys(elem(entry, 1)) -- [:variables, :constants, :invariants] == []
+
+      unless ok? do
+        raise ArgumentError,
+              "refines: takes {spec, variables: %{name: {Module, :function}}, constants: %{}, invariants: []} with spec a TLX module or the path of a .tla file, got #{inspect(entry)}"
+      end
+    end
+
+    case s.checks -- @checks do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "unknown checks #{inspect(unknown)}; the checks are #{inspect(@checks)}"
     end
 
     unless s.floats in [nil, :fractions],

@@ -12,7 +12,7 @@ defmodule GlaPlus.Check do
                         the pass would have been vacuous
   """
 
-  alias GlaPlus.{Emit, Loader, RunDir, Scenario, TLC}
+  alias GlaPlus.{Compiler, Emit, Loader, RunDir, Scenario, TLC}
   alias GlaPlus.TLC.{Output, Value}
 
   defstruct kind: nil,
@@ -20,6 +20,9 @@ defmodule GlaPlus.Check do
             reason: nil,
             trace: [],
             terminals: nil,
+            # the observations are Elixir terms (an Elixir function made
+            # them), not values of TLA+
+            elixir_terminals: false,
             # false when the run was cut short somewhere without that being
             # an error: what lies beyond was not explored
             exhaustive: true,
@@ -110,10 +113,11 @@ defmodule GlaPlus.Check do
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 
     stub_mods = for {_original, {mod, _fun}} <- scenario.stubs, do: mod
+    prop_mods = for {_kind, mod, _fun} <- Scenario.elixir_props(scenario), do: mod
 
     scenario = %{
       scenario
-      | modules: Enum.uniq(scenario.modules ++ compiled_mods ++ stub_mods)
+      | modules: Enum.uniq(scenario.modules ++ compiled_mods ++ stub_mods ++ prop_mods)
     }
 
     t0 = System.monotonic_time(:millisecond)
@@ -219,14 +223,20 @@ defmodule GlaPlus.Check do
       RunDir.prepare(
         scenario.name,
         tla_files(scenario),
-        %{
+        Map.merge(Map.new(abstract_specs(scenario), fn a -> {a.module <> ".tla", a.text} end), %{
           "GlaCode.tla" => code,
-          "MC.tla" => RunDir.root(extends, scenario.observe, scenario.bounds),
+          "MC.tla" =>
+            RunDir.root(extends, observation(scenario), scenario.bounds, extra(scenario)),
           "MC.cfg" =>
-            RunDir.cfg(constants, generic(scenario) ++ scenario.invariants, scenario.properties),
+            RunDir.cfg(
+              constants,
+              generic(scenario) ++ invariants(scenario),
+              scenario.properties ++
+                for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}")
+            ),
           "outcomes.cfg" => RunDir.cfg(constants, generic(scenario)),
           "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
-        }
+        })
       )
 
     result = %__MODULE__{dir: dir, assumptions: assumptions(scenario, compiled)}
@@ -234,9 +244,22 @@ defmodule GlaPlus.Check do
     result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
 
     result =
-      if scenario.observe and result.kind == :counterexample,
+      if observation(scenario) && result.kind == :counterexample,
         do: add_terminals(result, dir, scenario),
         else: result
+
+    result = one_outcome(result, dir, scenario, constants, extends)
+
+    # (what an Elixir function observed is given as Elixir terms)
+    result =
+      if (is_tuple(scenario.observe) or observation(scenario) == "GlaDefaultObs") and
+           is_list(result.terminals),
+         do: %{
+           result
+           | terminals: Enum.map(result.terminals, &Value.to_elixir/1),
+             elixir_terminals: true
+         },
+         else: result
 
     # where the time went: translating, and every run of TLC (reading the
     # module and exploring; TLC's own "states" line tells the two apart)
@@ -378,6 +401,53 @@ defmodule GlaPlus.Check do
             }
         end
 
+      {:invariant, "GlaAbsInv" <> rest} ->
+        [i, name] = String.split(rest, "_", parts: 2)
+        spec = Enum.at(abstract_specs(scenario), String.to_integer(i) - 1)
+
+        %{
+          result
+          | kind: :counterexample,
+            property: "#{spec.module}.#{name}",
+            reason:
+              "an invariant of the abstract specification is false in a state that is reached",
+            trace: render(out.trace)
+        }
+
+      {:invariant, "GlaPropOk" <> i} ->
+        {_kind, mod, fun} = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
+
+        %{
+          result
+          | kind: :unsupported,
+            reason: prop_failure("#{inspect(mod)}.#{fun}/1", out.raw, compiled),
+            trace: render(out.trace)
+        }
+
+      {:invariant, "GlaElixir" <> i} ->
+        {kind, mod, fun} = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
+
+        %{
+          result
+          | kind: :counterexample,
+            property: "#{inspect(mod)}.#{fun}/1",
+            reason:
+              if(kind == :finally,
+                do: "the function is false for a run that has ended",
+                else: "the function is false in a state that is reached"
+              ),
+            trace: render(out.trace)
+        }
+
+      {:invariant, "GlaCheck_" <> name} ->
+        %{
+          result
+          | kind: :counterexample,
+            property: name,
+            reason: check_text(name),
+            trace: render(out.trace)
+        }
+
       {:invariant, name} ->
         %{result | kind: :counterexample, property: name, trace: render(out.trace)}
 
@@ -385,7 +455,12 @@ defmodule GlaPlus.Check do
         %{
           result
           | kind: :counterexample,
-            property: Enum.join(scenario.properties, ", "),
+            property:
+              Enum.join(
+                scenario.properties ++
+                  for(a <- abstract_specs(scenario), do: "refines #{a.module}"),
+                ", "
+              ),
             reason: "violated at #{where}",
             trace: render(out.trace)
         }
@@ -431,7 +506,7 @@ defmodule GlaPlus.Check do
           %{
             result
             | kind: :pass,
-              terminals: if(scenario.observe, do: out.terminals),
+              terminals: if(observation(scenario), do: out.terminals),
               exhaustive: not cut and not batch and not calls,
               limits:
                 if(cut,
@@ -456,7 +531,7 @@ defmodule GlaPlus.Check do
           %{
             result
             | kind: :inconclusive,
-              terminals: if(scenario.observe, do: out.terminals),
+              terminals: if(observation(scenario), do: out.terminals),
               reason:
                 "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"
           }
@@ -469,6 +544,325 @@ defmodule GlaPlus.Check do
 
   defp timer_text(_scenario, fired),
     do: "the timer budget (max_timer_fires: #{fired}) was used up with a timer still pending"
+
+  # ------------------------------------------------------------------
+  # Properties written in Elixir, and the checks asked for by name.
+
+  # What a finished run is reported with, as TLA+: the property module's
+  # TerminalObs, an Elixir function of the view, or (for :one_outcome
+  # alone) what every client ended with and every server's state.
+  defp observation(scenario) do
+    props = Scenario.elixir_props(scenario)
+
+    cond do
+      scenario.observe == true -> true
+      is_tuple(scenario.observe) -> "GlaPV#{length(props)}.val"
+      :one_outcome in scenario.checks -> "GlaDefaultObs"
+      true -> nil
+    end
+  end
+
+  @doc false
+  # The atoms the view is made of (the compiler has to have seen them).
+  def view_atoms(scenario) do
+    if Scenario.elixir_props(scenario) == [] and :one_outcome not in scenario.checks,
+      do: [],
+      else:
+        [:state, :result, :alive, :messages, :finished, :ok, :exit, :running, :cast, :call] ++
+          [:system, true, false, nil] ++ named(scenario)
+  end
+
+  defp named(scenario),
+    do:
+      Keyword.keys(scenario.servers) ++
+        Keyword.keys(scenario.statems) ++ Keyword.keys(scenario.clients)
+
+  defp atom(a), do: "TAtom(#{Compiler.str(Atom.to_string(a))})"
+
+  defp tla_map([], _value), do: "EmptyMap"
+
+  defp tla_map(names, value) do
+    "TMap([glaN \\in {#{Enum.map_join(names, ", ", &atom/1)}} |-> CASE " <>
+      Enum.map_join(names, " [] ", fn n -> "glaN = #{atom(n)} -> #{value.(n)}" end) <> "])"
+  end
+
+  # Definitions the root module adds: the view and the Elixir functions
+  # of it, the checks.
+  defp extra(scenario) do
+    props = Scenario.elixir_props(scenario)
+    all = named(scenario)
+    with_state = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.statems)
+
+    view =
+      if props == [] do
+        ""
+      else
+        fields = [
+          state: tla_map(with_state, &"GlaStateOf(#{&1})"),
+          result: tla_map(all, &"GlaResultOf(#{&1})"),
+          alive: tla_map(all, &"GlaBool(Alive(#{&1}))"),
+          messages:
+            tla_map(all, &"TList([i \\in 1..Len(mbox[#{&1}]) |-> GlaMessage(mbox[#{&1}][i])])"),
+          finished: "GlaBool(Terminal /\\ Settled)"
+        ]
+
+        """
+        GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
+        GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
+        GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] OTHER -> TAtom("system")
+        GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
+        """ <>
+          (props
+           |> Enum.with_index(1)
+           |> Enum.map_join("", fn {{kind, _mod, _fun}, i} ->
+             at =
+               if kind in [:always, :map],
+                 do: "halt # <<>>",
+                 else: "halt # <<>> \\/ ~(Terminal /\\ Settled)"
+
+             good =
+               if kind in [:observe, :map],
+                 do: "GlaPV#{i}.tag = \"ret\"",
+                 else:
+                   "(GlaPV#{i}.tag = \"ret\" /\\ GlaPV#{i}.val \\in {TAtom(\"true\"), TAtom(\"false\")})"
+
+             """
+             GlaPV#{i} == GlaProp#{i}(CHOOSE p \\in Procs : TRUE, GlaView)
+             GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
+             GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")
+             """
+           end))
+      end
+
+    ended = "(halt = <<>> /\\ Terminal /\\ Settled) =>"
+    first_map = Enum.find_index(props, &(elem(&1, 0) == :map))
+
+    refinements =
+      abstract_specs(scenario)
+      |> Enum.with_index(1)
+      |> Enum.map_join("", fn {a, i} ->
+        with_text =
+          Enum.map_join(a.substitutions, ", ", fn
+            {name, {:variable, k}} ->
+              pv = "GlaPV#{first_map + k + 1}"
+              "#{name} <- IF #{pv}.tag = \"ret\" THEN GlaPlain(#{pv}.val) ELSE \"gla_undefined\""
+
+            {name, {:constant, text}} ->
+              "#{name} <- #{text}"
+          end)
+
+        "GlaAbs#{i} == INSTANCE #{a.module} WITH #{with_text}\nGlaRefines#{i} == GlaAbs#{i}!Spec\n" <>
+          Enum.map_join(a.invariants, "", &"GlaAbsInv#{i}_#{&1} == GlaAbs#{i}!#{&1}\n")
+      end)
+
+    plain =
+      if scenario.refines == [] do
+        ""
+      else
+        """
+        RECURSIVE GlaPlain(_)
+        GlaPlain(x) == IF IsInt(x) THEN IntOf(x) ELSE IF x = TAtom("true") THEN TRUE ELSE IF x = TAtom("false") THEN FALSE ELSE IF IsAtom(x) THEN x.a ELSE IF IsList(x) THEN [i \\in 1..Len(x.l) |-> GlaPlain(x.l[i])] ELSE IF IsTuple(x) THEN [i \\in 1..Len(x.t) |-> GlaPlain(x.t[i])] ELSE x
+        """
+      end
+
+    """
+    GlaResultOf(p) == IF Done(p) THEN TTup(<<TAtom("ok"), Result(p)>>) ELSE IF Alive(p) THEN TAtom("running") ELSE TTup(<<TAtom("exit"), status[p].reason>>)
+    """ <>
+      view <>
+      plain <>
+      refinements <>
+      """
+      GlaDefaultObs == #{tla_map(all, fn n -> if n in with_state, do: "st[#{n}]", else: "GlaResultOf(#{n})" end)}
+      GlaCheck_no_stray_messages == #{ended} \\A p \\in Procs : mbox[p] = <<>>
+      GlaCheck_no_leftover_processes == #{ended} \\A p \\in SpareSet : ~Alive(p)
+      GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)
+      GlaCheck_no_leftover_timers == #{ended} \\A t \\in sys.timers : ~LiveTimer(t)
+      """
+  end
+
+  # The abstract specifications of `refines:`: the module's text (a TLX
+  # specification is emitted as TLA+ by TLX; a path is read), and what
+  # its constants and variables are given: a variable an Elixir function
+  # of the view, a constant the scenario's value, a constant that is not
+  # given its own name as a string (TLX writes an atom as a constant).
+  defp abstract_specs(scenario) do
+    {specs, _} =
+      Enum.map_reduce(scenario.refines, 0, fn {spec, opts}, k ->
+        text =
+          cond do
+            is_binary(spec) ->
+              File.read!(spec)
+
+            Code.ensure_loaded?(TLX.Emitter.TLA) and Code.ensure_loaded?(spec) ->
+              apply(TLX.Emitter.TLA, :emit, [spec])
+
+            true ->
+              raise ArgumentError,
+                    "refines: #{inspect(spec)} is not the path of a .tla file, and to read it as a TLX specification the project needs the tlx package"
+          end
+
+        [_, module] = Regex.run(~r/MODULE\s+(\w+)/, text)
+
+        declared = fn word ->
+          ~r/^\s*#{word}S?\s+([^\n]+(?:,\s*\n[^\n]+)*)/m
+          |> Regex.scan(text)
+          |> Enum.flat_map(fn [_, names] -> String.split(names, ~r/[\s,]+/, trim: true) end)
+        end
+
+        variables = Enum.sort(opts[:variables])
+        given = opts[:constants] || %{}
+        names = Enum.map(variables, &to_string(elem(&1, 0)))
+
+        case {declared.("VARIABLE") -- names, names -- declared.("VARIABLE")} do
+          {[], []} ->
+            :ok
+
+          {missing, unknown} ->
+            raise ArgumentError,
+                  "refines: #{module} has the variables #{inspect(declared.("VARIABLE"))}; not given: #{inspect(missing)}, not in it: #{inspect(unknown)}"
+        end
+
+        substitutions =
+          Enum.with_index(variables, fn {name, _}, i -> {name, {:variable, k + i}} end) ++
+            for c <- declared.("CONSTANT") do
+              case Enum.find(given, fn {name, _} -> to_string(name) == c end) do
+                {_, value} -> {c, {:constant, plain_value(value)}}
+                nil -> {c, {:constant, Compiler.str(c)}}
+              end
+            end
+
+        {%{
+           module: module,
+           text: text,
+           substitutions: substitutions,
+           invariants: Enum.map(opts[:invariants] || [], &to_string/1)
+         }, k + length(variables)}
+      end)
+
+    specs
+  end
+
+  # A constant of an abstract specification, as TLA+: what GlaPlain
+  # makes of the same Elixir value.
+  defp plain_value(n) when is_integer(n), do: Integer.to_string(n)
+  defp plain_value(b) when is_boolean(b), do: if(b, do: "TRUE", else: "FALSE")
+  defp plain_value(a) when is_atom(a), do: Compiler.str(Atom.to_string(a))
+  defp plain_value(%MapSet{} = set), do: "{" <> Enum.map_join(set, ", ", &plain_value/1) <> "}"
+  defp plain_value(l) when is_list(l), do: "<<" <> Enum.map_join(l, ", ", &plain_value/1) <> ">>"
+
+  defp plain_value(other),
+    do:
+      raise(
+        ArgumentError,
+        "refines: a constant is an integer, an atom, a list or a MapSet of them, got #{inspect(other)}"
+      )
+
+  defp invariants(scenario) do
+    props = Scenario.elixir_props(scenario)
+
+    elixir =
+      props
+      |> Enum.with_index(1)
+      |> Enum.flat_map(fn
+        {{kind, _, _}, i} when kind in [:observe, :map] -> ["GlaPropOk#{i}"]
+        {_, i} -> ["GlaPropOk#{i}", "GlaElixir#{i}"]
+      end)
+
+    abstract =
+      for {a, i} <- Enum.with_index(abstract_specs(scenario), 1),
+          name <- a.invariants,
+          do: "GlaAbsInv#{i}_#{name}"
+
+    Enum.filter(scenario.invariants, &is_binary/1) ++
+      elixir ++ abstract ++ for(c <- scenario.checks, c != :one_outcome, do: "GlaCheck_#{c}")
+  end
+
+  defp check_text("no_stray_messages"),
+    do: "a run has ended and a process still has a message nobody took"
+
+  defp check_text("no_leftover_processes"),
+    do: "a run has ended and a process that was started during it is still alive"
+
+  defp check_text("no_leftover_monitors"),
+    do: "a run has ended and a living process still has a monitor"
+
+  defp check_text("no_leftover_timers"),
+    do: "a run has ended and a timer for a living process is still pending"
+
+  defp check_text(_), do: nil
+
+  # What the function gave instead of true or false, from what the
+  # model printed about it.
+  defp prop_failure(name, raw, compiled) do
+    case Output.printed(raw, "GLA_PROP") do
+      [{{:rec, %{"tag" => "ret", "val" => v}}, _} | _] ->
+        "the property function #{name} returned #{Value.term(v)}, which is not true or false"
+
+      [{{:rec, %{"tag" => "exit", "reason" => r}}, _} | _] ->
+        "the property function #{name} raised: #{Value.term(r)}"
+
+      [{{:rec, %{"tag" => "unsupported", "id" => id}}, _} | _] ->
+        diag = Enum.find(compiled.diagnostics, &(&1.id == id))
+
+        "the property function #{name} reaches code that is not translated: #{unsupported_text(diag)}"
+
+      [{{:rec, %{"tag" => tag}}, _} | _] ->
+        "the property function #{name} has an effect (#{tag}): a property is a function of the view and nothing else"
+
+      _ ->
+        "the property function #{name} did not return true or false"
+    end
+  end
+
+  # :one_outcome: every finished run ends with the same observation. A
+  # pass with more than one is a counterexample; its trace is a run that
+  # ends with another observation than the first that was printed.
+  defp one_outcome(
+         %{kind: :pass, terminals: [_, _ | _]} = result,
+         dir,
+         scenario,
+         constants,
+         extends
+       ) do
+    if :one_outcome in scenario.checks do
+      main = File.read!(Path.join(dir, "MC.out"))
+      [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
+
+      File.write!(
+        Path.join(dir, "MC.tla"),
+        RunDir.root(
+          extends,
+          observation(scenario),
+          scenario.bounds,
+          extra(scenario),
+          "GlaCheck_one_outcome == (halt = <<>> /\\ Terminal /\\ Settled) => GlaObs = #{first}\n"
+        )
+      )
+
+      File.write!(
+        Path.join(dir, "witness.cfg"),
+        RunDir.cfg(
+          constants,
+          (generic(scenario) -- ["GlaTerminalProbe"]) ++ ["GlaCheck_one_outcome"]
+        )
+      )
+
+      witness = tlc(dir, "witness.cfg", scenario)
+
+      %{
+        result
+        | kind: :counterexample,
+          property: "one_outcome",
+          reason:
+            "the finished runs end with #{length(result.terminals)} different observations; the trace is a run that ends with another than the first",
+          trace: if(match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: [])
+      }
+    else
+      result
+    end
+  end
+
+  defp one_outcome(result, _dir, _scenario, _constants, _extends), do: result
 
   defp add_terminals(result, dir, scenario) do
     out = tlc(dir, "outcomes.cfg", scenario)
@@ -687,7 +1081,12 @@ defmodule GlaPlus.Check do
     tail =
       [
         r.terminals &&
-          "terminal observations: " <> Enum.map_join(Enum.sort(r.terminals), ", ", &Value.plain/1),
+          "terminal observations: " <>
+            Enum.map_join(
+              Enum.sort(r.terminals),
+              ", ",
+              if(r.elixir_terminals, do: &inspect/1, else: &Value.plain/1)
+            ),
         r.stats[:distinct] &&
           "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <>
             if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),

@@ -56,6 +56,9 @@ defmodule GlaPlus.MixProject do
       {:ex_doc, "~> 0.34", only: :dev, runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:stream_data, "~> 1.1", only: :test},
+      # (an abstract specification written with TLX, for `refines:`;
+      # test/step65_laws_test.exs)
+      {:tlx, "~> 0.5", only: :test, runtime: false},
       # (the pool that test/step56_finch_pool_test.exs checks, unmodified;
       # the exact version: the test also builds a mutant from its source)
       {:finch, "0.21.0", only: :test, runtime: false}

@@ -77,17 +77,28 @@ defmodule GlaPlus.TLC.Output do
   end
 
   # Lines printed by GlaTerminalProbe: <<"GLA_TERMINAL", obs>>, maybe wrapped.
-  defp terminals(raw) do
-    ~r/<<\s*"GLA_TERMINAL",/
+  defp terminals(raw), do: raw |> printed("GLA_TERMINAL") |> Enum.map(&elem(&1, 0))
+
+  @doc """
+  What the model printed with `PrintT(<<tag, value>>)`: the values, each
+  once, as `{parsed, text}` (the text is TLA+ that TLC reads again).
+  """
+  def printed(raw, tag) do
+    ~r/<<\s*"#{tag}",/
     |> Regex.split(raw)
     |> tl()
     |> Enum.map(fn chunk ->
-      case Value.parse("<<" <> balanced(chunk, 1, "")) do
-        [obs] -> obs
-        other -> other
-      end
+      text = balanced(chunk, 1, "")
+
+      value =
+        case Value.parse("<<" <> text) do
+          [obs] -> obs
+          other -> other
+        end
+
+      {value, text |> String.trim() |> String.replace_suffix(">>", "") |> String.trim()}
     end)
-    |> Enum.uniq()
+    |> Enum.uniq_by(&elem(&1, 0))
   end
 
   # Text up to the ">>" that closes the opening "<<".

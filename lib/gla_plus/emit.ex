@@ -57,7 +57,16 @@ defmodule GlaPlus.Emit do
               }
             end
 
-          {server_parts, client_parts, statem_parts, started_parts(modules, [], [])}
+          # properties written in Elixir: a function of the view, compiled
+          # like a callback (GlaPlus.Check writes the view)
+          props =
+            for {_kind, mod, fun} <- GlaPlus.Scenario.elixir_props(scenario),
+                do: Compiler.entry_operator(mod, fun, 1)
+
+          # (the atoms of the view, so that they have a place in the order)
+          for a <- GlaPlus.Check.view_atoms(scenario), do: Compiler.literal!(a)
+
+          {server_parts, client_parts, statem_parts, started_parts(modules, [], []), props}
         end,
         scenario.ebin,
         scenario.stubs,
@@ -80,7 +89,7 @@ defmodule GlaPlus.Emit do
         first -> first
       end
 
-    {server_parts, client_parts, statem_parts, {started, started_sm}} = parts
+    {server_parts, client_parts, statem_parts, {started, started_sm}, props} = parts
     kinds = timer_kinds(scenario, compiled)
     spares = spares(scenario, compiled)
 
@@ -169,6 +178,9 @@ defmodule GlaPlus.Emit do
 
     InitFrame(p) ==
       CASE #{Enum.map_join(server_parts ++ statem_parts ++ client_parts, "\n    [] ", &"p = #{&1.name} -> #{&1.init}")}
+
+    \\* the scenario's properties that are Elixir functions, of the view
+    #{props |> Enum.with_index(1) |> Enum.map_join("\n", fn {op, i} -> "GlaProp#{i}(self, v) == #{op}(self, v, EmptyHeap)" end)}
 
     HandleCall(p, req, from, s, h) ==
       #{dispatch(server_parts ++ started, :call, "req, from, s, h")}

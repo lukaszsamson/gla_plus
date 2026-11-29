@@ -44,17 +44,22 @@ defmodule GlaPlus.RunDir do
   terminal probe, and defines the integer bounds (TLC config files cannot
   hold negative numbers, so the config substitutes these definitions).
   """
-  def root(extends, observe?, bounds) do
+  def root(extends, observe, bounds, extra \\ "", last \\ "") do
+    # `observe`: the TLA+ expression that a finished run is reported
+    # with (true: the property module's TerminalObs), or nothing
+    obs = if observe == true, do: "TerminalObs", else: observe
+
     probe =
-      if observe?,
+      if obs,
         # (settled: not the instant between a death and its consequences)
         do:
-          "GlaTerminalProbe == (Terminal /\\ Settled) => PrintT(<<\"GLA_TERMINAL\", TerminalObs>>)",
+          "GlaObs == #{obs}\nGlaTerminalProbe == (Terminal /\\ Settled) => PrintT(<<\"GLA_TERMINAL\", GlaObs>>)",
         else: "GlaTerminalProbe == TRUE"
 
     """
     --------------------------------- MODULE MC ---------------------------------
     EXTENDS #{extends}
+    #{extra}
     #{probe}
     GlaMinInt == #{bounds.min_int}
     GlaMaxInt == #{bounds.max_int}
@@ -62,6 +67,7 @@ defmodule GlaPlus.RunDir do
     GlaMaxTimerFires == #{Map.get(bounds, :max_timer_fires, 2)}
     GlaMaxStack == #{Map.get(bounds, :max_stack, 16)}
     GlaMaxCallTimeouts == #{Map.get(bounds, :max_call_timeouts, 0)}
+    #{last}
     =============================================================================
     """
   end

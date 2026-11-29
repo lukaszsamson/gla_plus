@@ -205,14 +205,14 @@ defmodule GlaPlus.TLC do
     File.rm_rf!(tmp)
     File.mkdir_p!(tmp)
 
+    # GLA_JAVA_OPTS: more options for the JVM, e.g. "-Xmx8g" where
+    # its default heap (a quarter of the machine's memory) is too
+    # small for a large model
     java_args =
       [
         "-Djava.io.tmpdir=#{tmp}",
         "-XX:+UseParallelGC"
       ] ++
-        # GLA_JAVA_OPTS: more options for the JVM, e.g. "-Xmx8g" where
-        # its default heap (a quarter of the machine's memory) is too
-        # small for a large model
         String.split(System.get_env("GLA_JAVA_OPTS") || "") ++
         [
           # a long stretch of pure code is one deeply nested expression

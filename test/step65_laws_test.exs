@@ -146,6 +146,25 @@ defmodule GlaPlus.Step65LawsTest do
     end
   end
 
+  test ":no_dead_pids_in_state: a server that remembers a client and does not watch it" do
+    room = fn name, monitor? ->
+      Check.run(%{
+        name: "laws_room_#{name}",
+        files: ["test/fixtures/laws.ex"],
+        servers: [room: {Fix.Laws.Room, monitor?}],
+        clients: [alice: {Fix.Laws.Room, :join, [{:pid, :room}]}],
+        checks: [:no_dead_pids_in_state]
+      })
+    end
+
+    r = room.("forgets", false)
+    assert r.kind == :counterexample and r.property == "no_dead_pids_in_state", Check.format(r)
+    assert r.reason =~ "still holds the pid"
+
+    r = room.("watches", true)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+  end
+
   describe "refines: an abstract specification, its variables Elixir functions of the view" do
     @abstract [
       {"written with TLX", GlaPlus.Test.AbstractCounter, "AbstractCounter"},

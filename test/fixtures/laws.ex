@@ -76,3 +76,20 @@ defmodule Fix.Laws.Props do
   def maybe(_view), do: :maybe
   def sends(_view), do: send(self(), :x) == :x
 end
+
+# A server that remembers who joined: with and without a monitor.
+defmodule Fix.Laws.Room do
+  use GenServer
+
+  def init(monitor?), do: {:ok, {monitor?, []}}
+
+  def handle_call(:join, {pid, _}, {monitor?, members}) do
+    if monitor?, do: Process.monitor(pid)
+    {:reply, :ok, {monitor?, [pid | members]}}
+  end
+
+  def handle_info({:DOWN, _, :process, pid, _}, {monitor?, members}),
+    do: {:noreply, {monitor?, List.delete(members, pid)}}
+
+  def join(room), do: GenServer.call(room, :join)
+end

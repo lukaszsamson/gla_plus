@@ -680,6 +680,9 @@ defmodule GlaPlus.Check do
       GlaCheck_no_leftover_processes == #{ended} \\A p \\in SpareSet : ~Alive(p)
       GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)
       GlaCheck_no_leftover_timers == #{ended} \\A t \\in sys.timers : ~LiveTimer(t)
+      RECURSIVE GlaDeadPid(_)
+      GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k]))
+      GlaCheck_no_dead_pids_in_state == #{ended} \\A p \\in Procs : (Alive(p) /\\ st[p] # NoneT) => ~GlaDeadPid(st[p])
       """
   end
 
@@ -791,6 +794,10 @@ defmodule GlaPlus.Check do
 
   defp check_text("no_leftover_timers"),
     do: "a run has ended and a timer for a living process is still pending"
+
+  defp check_text("no_dead_pids_in_state"),
+    do:
+      "a run has ended and the state of a living server still holds the pid of a process that is dead"
 
   defp check_text(_), do: nil
 

@@ -69,6 +69,27 @@ defmodule GlaPlus.Step66RequestsTest do
     assert bad == []
   end
 
+  # Review round 10 (GPT): the reply was {Ref, Reply} in the model, so a
+  # message of the program's own with that shape was taken for it. It is
+  # {[alias | Ref], Reply}, as gen.erl has it.
+  test "a message that only looks like a reply is not one" do
+    source = """
+    isolated(fn ->
+      {:ok, s} = GenServer.start_link(Srv, 7)
+      r = :gen_server.send_request(s, :get)
+      a = :gen_server.check_response({r, :unrelated}, r)
+      send(self(), {r, :mine})
+      b = :gen_server.wait_response(r, :infinity)
+      c = receive do m -> m == {r, :mine} end
+      r2 = :gen_server.send_request(s, :noreply)
+      d = receive do {[:alias | ^r2], v} = m -> {v, :gen_server.check_response(m, r2)} end
+      {a, b, c, d}
+    end)
+    """
+
+    assert Fuzz.Proc.compare([source]) == [:same]
+  end
+
   # After its timeout receive_response/2 gives the request up: a reply
   # that is sent later is dropped (the alias has ended). wait_response/2
   # keeps it open, and the late reply is taken by the next call.

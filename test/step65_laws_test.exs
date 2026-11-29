@@ -165,6 +165,23 @@ defmodule GlaPlus.Step65LawsTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 
+  # Review round 10 (GPT): a pid in the tail of an improper list was not
+  # seen, and the check passed. Also: one that a stored closure captured.
+  for how <- [:tail, :head, :closure] do
+    test ":no_dead_pids_in_state: the pid is in #{(how == :closure && "a closure") || "an improper list (#{how})"}" do
+      r =
+        Check.run(%{
+          name: "laws_room_#{unquote(how)}",
+          files: ["test/fixtures/laws.ex"],
+          servers: [room: {Fix.Laws.Room, false}],
+          clients: [alice: {Fix.Laws.Room, :keep, [{:pid, :room}, unquote(how)]}],
+          checks: [:no_dead_pids_in_state]
+        })
+
+      assert r.kind == :counterexample and r.property == "no_dead_pids_in_state", Check.format(r)
+    end
+  end
+
   describe "refines: an abstract specification, its variables Elixir functions of the view" do
     @abstract [
       {"written with TLX", GlaPlus.Test.AbstractCounter, "AbstractCounter"},

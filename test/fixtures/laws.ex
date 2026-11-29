@@ -83,6 +83,18 @@ defmodule Fix.Laws.Room do
 
   def init(monitor?), do: {:ok, {monitor?, []}}
 
+  # (kept in the tail of an improper list, in a closure)
+  def handle_call({:keep, how}, {pid, _}, {monitor?, _}) do
+    kept =
+      case how do
+        :tail -> [:saved | pid]
+        :head -> [pid | :saved]
+        :closure -> fn -> pid end
+      end
+
+    {:reply, :ok, {monitor?, kept}}
+  end
+
   def handle_call(:join, {pid, _}, {monitor?, members}) do
     if monitor?, do: Process.monitor(pid)
     {:reply, :ok, {monitor?, [pid | members]}}
@@ -92,4 +104,5 @@ defmodule Fix.Laws.Room do
     do: {:noreply, {monitor?, List.delete(members, pid)}}
 
   def join(room), do: GenServer.call(room, :join)
+  def keep(room, how), do: GenServer.call(room, {:keep, how})
 end

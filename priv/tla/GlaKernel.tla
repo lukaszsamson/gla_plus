@@ -119,6 +119,13 @@ ReplyLive(q, ref) == Alive(q) /\ ref \notin sys.late
 Receiving(p) == frame[p].wait.w /\ "after" \in DOMAIN frame[p].wait
 
 IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
+\* The tag of a request: its reference, or [alias | Reference] for one
+\* made with gen:send_request (sys.atag has those references), which is
+\* how the reply then reads: {[alias | Ref], Reply}.
+IsTag(t)     == IsRef(t) \/ (IsImp(t) /\ t.il = <<TAtom("alias")>> /\ IsRef(t.it))
+TagRef(t)    == IF IsRef(t) THEN RefOf(t) ELSE RefOf(t.it)
+TagTerm(ref) == IF ref \in sys.atag THEN TImp(<<TAtom("alias")>>, TRef(ref[1], ref[2]))
+                ELSE TRef(ref[1], ref[2])
 ReplyIdx(p) == LET ref == frame[p].wait.ref
                IN  FirstMatchIdx(mbox[p], LAMBDA m : IsReplyFor(m, ref))
 StartIdx(p) == LET ref == frame[p].wait.start
@@ -163,6 +170,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             pg  |-> {},     \* group members: <<scope, group, pid>>
             gl  |-> {},     \* global locks: [res, req, pid]
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
+            atag |-> {},    \* references of requests made with send_request
             cnt |-> {},     \* counters and atomics: [ref, v], v the values
             par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
@@ -223,6 +231,7 @@ Unburied(p) ==
      \/ \E e \in sys.pgs : e[2] = p
      \/ \E e \in sys.gl : e.pid = p
      \/ \E e \in sys.ldr : e[1] = p
+     \/ \E r \in sys.atag : r[1] = p
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 
@@ -345,12 +354,22 @@ SysCall(p, op, g2, mb, loc) ==
                     IF Len(g2) = 2 /\ g2[2] # Nil
                     THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
                     ELSE mb)
-    \* a request that was given up (gen:receive_response after its
-    \* timeout): a reply that is sent from now on is dropped, as one sent
-    \* through an alias that has ended is
-    [] op = "late_reply" ->
+    \* a request made with send_request: its replies carry [alias | Ref]
+    [] op = "alias_tag" ->
          IF ~IsRef(g2[1]) THEN SysBad
-         ELSE SysOk(TAtom("ok"), [sys EXCEPT !.late = @ \cup {RefOf(g2[1])}], mb)
+         ELSE SysOk(TAtom("ok"), [sys EXCEPT !.atag = @ \cup {RefOf(g2[1])}], mb)
+    \* a request that is given up (gen:receive_response after its timeout):
+    \* the monitor goes, with its DOWN if that has arrived, and with it the
+    \* alias: a reply that is sent from now on is dropped. One step, as
+    \* demonitor is on the BEAM. Only the process that made the request.
+    [] op = "give_up_request" ->
+         IF ~IsRef(g2[1]) THEN SysBad
+         ELSE IF RefOf(g2[1])[1] # p
+         THEN SysUnsup("receive_response/2 by a process that did not make the request")
+         ELSE SysOk(TAtom("ok"),
+                    [sys EXCEPT !.late = @ \cup {RefOf(g2[1])},
+                                !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p}],
+                    [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))])
     [] op = "make_ref" -> OneRef(SysOk(TRef(p, refc[p]), sys, mb))
     [] op \in {"send_after", "start_timer"} ->    \* (time, dest, msg) or (time, dest, msg, opts)
          IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad
@@ -636,13 +655,13 @@ EnqSet(mb, S) ==      \* S: set of <<receiver, message>>
 (* info, internal, state_timeout, {timeout, Name}, timeout.                *)
 SmEvent(m) ==
   CASE m.k = "call"  -> [type |-> TTup(<<TAtom("call"),
-                                         TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>)>>),
+                                         TTup(<<TPid(m.from), TagTerm(m.ref)>>)>>),
                          content |-> m.req]
     [] m.k = "cast"  -> [type |-> TAtom("cast"), content |-> m.req]
     [] m.k = "event" -> [type |-> m.type, content |-> m.content]
     [] m.k = "info"  -> [type |-> TAtom("info"), content |-> m.msg]
     [] OTHER         -> [type |-> TAtom("info"),
-                         content |-> TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>)]
+                         content |-> TTup(<<TagTerm(m.ref), m.val>>)]
 
 SmKeep == TAtom("$keep")
 SmActs(a) == IF IsList(a) THEN a.l ELSE <<a>>
@@ -739,7 +758,7 @@ SmResult(p, v, ctx) ==
             rp      == SelectSeq(acts, ActReply)
             replies == [i \in 1..Len(rp) |->
                           <<PidOf(Elem(Elem(rp[i], 2), 1)),
-                            [k |-> "reply", ref |-> RefOf(Elem(Elem(rp[i], 2), 2)),
+                            [k |-> "reply", ref |-> TagRef(Elem(Elem(rp[i], 2), 2)),
                              val |-> Elem(rp[i], 3)]>>]
             \* timeouts in the order given; a later one of the same kind (and
             \* name) replaces an earlier one before anything is started
@@ -1117,11 +1136,11 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                                    ELSE [k |-> "info", msg |-> o.msg],
                              mb, Continue(o, ctx), lst)
     [] o.tag = "reply" ->   \* GenServer.reply(from, value), from = {pid, ref}
-         IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsRef(Elem(o.from, 2))
+         IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
          THEN LET q == Res(Elem(o.from, 1))
-              IN  SendOrDrop(p, IF q # NoProc /\ ReplyLive(q, RefOf(Elem(o.from, 2)))
+              IN  SendOrDrop(p, IF q # NoProc /\ ReplyLive(q, TagRef(Elem(o.from, 2)))
                                 THEN q ELSE NoProc,
-                             [k |-> "reply", ref |-> RefOf(Elem(o.from, 2)), val |-> o.val],
+                             [k |-> "reply", ref |-> TagRef(Elem(o.from, 2)), val |-> o.val],
                              mb, Continue(o, ctx), lst)
          ELSE Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
 
@@ -1261,9 +1280,9 @@ Run(p) ==
 (* handles it as a call; the reply goes to Pid as {Ref, Reply}.            *)
 AsCall(m) ==
   IF /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
-     /\ IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)) /\ IsRef(Elem(Elem(m.msg, 2), 2))
+     /\ IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)) /\ IsTag(Elem(Elem(m.msg, 2), 2))
   THEN [k |-> "call", from |-> PidOf(Elem(Elem(m.msg, 2), 1)),
-        ref |-> RefOf(Elem(Elem(m.msg, 2), 2)), req |-> Elem(m.msg, 3)]
+        ref |-> TagRef(Elem(Elem(m.msg, 2), 2)), req |-> Elem(m.msg, 3)]
   ELSE m
 
 (* The exit signal of its parent ends a GenServer that traps exits: it    *)
@@ -1345,12 +1364,12 @@ Receive(p) ==
                   [] OTHER        -> [k |-> "info"]
      IN  \E o \in {CASE m.k = "call" ->
                          Via5(HandleCall, p, m.req,
-                              TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>),
+                              TTup(<<TPid(m.from), TagTerm(m.ref)>>),
                               st[p], HeapOf(p))
                     [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], HeapOf(p))
                     [] m.k = "info" -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))
                     [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
-                         Via4(HandleInfo, p, TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>),
+                         Via4(HandleInfo, p, TTup(<<TagTerm(m.ref), m.val>>),
                               st[p], HeapOf(p))} :
            Apply(p, o, mb, ctx,
                  [act |-> "recv", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
@@ -1446,13 +1465,13 @@ Terminate(p) ==
 AsTerm(m) ==
   CASE m.k = "info" -> m.msg
     [] m.k = "call" -> TTup(<<TAtom("$gen_call"),
-                              TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>), m.req>>)
+                              TTup(<<TPid(m.from), TagTerm(m.ref)>>), m.req>>)
     [] m.k = "cast" -> TTup(<<TAtom("$gen_cast"), m.req>>)
     [] m.k = "event" -> TTup(<<TAtom("$gen_event"), m.type, m.content>>)
     [] m.k = "stop" -> TTup(<<TAtom("system"),
-                              TTup(<<TPid(m.from), TRef(m.ref[1], m.ref[2])>>),
+                              TTup(<<TPid(m.from), TagTerm(m.ref)>>),
                               TTup(<<TAtom("terminate"), m.reason>>)>>)
-    [] OTHER        -> TTup(<<TRef(m.ref[1], m.ref[2]), m.val>>)
+    [] OTHER        -> TTup(<<TagTerm(m.ref), m.val>>)
 
 RecvIdx(p) ==
   FirstMatchIdx(mbox[p], LAMBDA m : Via5(RecvMatch, p, frame[p].pc, frame[p].env,
@@ -1589,6 +1608,7 @@ Bury(p) ==
                             !.pgs    = {e \in @ : e[2] # p},
                             !.gl     = {e \in @ : e.pid # p},
                             !.ldr    = {e \in @ : e[1] # p},
+                            !.atag   = {r \in @ : r[1] # p},
                             !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                             !.doomed = @ \cup
                               (IF reason = TAtom("normal") THEN {}

@@ -140,7 +140,8 @@ defmodule GlaPlus.Prelude do
         pg_groups: 1,
         gl_set: 2,
         gl_del: 1,
-        late_reply: 1
+        alias_tag: 1,
+        give_up_request: 1
       ] do
     args = Macro.generate_arguments(arity, __MODULE__)
     def unquote(name)(unquote_splicing(args)), do: :erlang.nif_error({:model_only, unquote(args)})
@@ -258,10 +259,7 @@ defmodule GlaPlus.Prelude do
   monitor's reference; the reply arrives as a message for
   `wait_response/2`, `receive_response/2` or `check_response/2`.
 
-  In the model the reply is `{Ref, Reply}` where the BEAM has
-  `{[alias | Ref], Reply}`: code that looks at that message itself
-  instead of handing it to `check_response/2` sees the difference. A
-  server that is not a pid or a local name stops the check.
+  A server that is not a pid or a local name stops the check.
   """
   def gs_send_request(server, request) when is_pid(server), do: gs_request(server, request)
 
@@ -282,14 +280,15 @@ defmodule GlaPlus.Prelude do
 
   defp gs_request(pid, request) do
     ref = :erlang.monitor(:process, pid)
-    send(pid, {:"$gen_call", {self(), ref}, request})
+    __MODULE__.alias_tag(ref)
+    send(pid, {:"$gen_call", {self(), [:alias | ref]}, request})
     ref
   end
 
   @doc "`gen_server:wait_response/2`: on a timeout the request stays open."
   def gs_wait_response(ref, timeout) when is_reference(ref) do
     receive do
-      {^ref, reply} ->
+      {[:alias | ^ref], reply} ->
         :erlang.demonitor(ref, [:flush])
         {:reply, reply}
 
@@ -310,7 +309,7 @@ defmodule GlaPlus.Prelude do
   """
   def gs_receive_response(ref, timeout) when is_reference(ref) do
     receive do
-      {^ref, reply} ->
+      {[:alias | ^ref], reply} ->
         :erlang.demonitor(ref, [:flush])
         {:reply, reply}
 
@@ -318,11 +317,10 @@ defmodule GlaPlus.Prelude do
         {:error, {reason, object}}
     after
       gs_timeout(timeout) ->
-        :erlang.demonitor(ref, [:flush])
-        __MODULE__.late_reply(ref)
+        __MODULE__.give_up_request(ref)
 
         receive do
-          {^ref, reply} -> {:reply, reply}
+          {[:alias | ^ref], reply} -> {:reply, reply}
         after
           0 -> :timeout
         end
@@ -334,7 +332,7 @@ defmodule GlaPlus.Prelude do
   @doc "`gen_server:check_response/2`: is this message the answer to that request?"
   def gs_check_response(message, ref) when is_reference(ref) do
     case message do
-      {^ref, reply} ->
+      {[:alias | ^ref], reply} ->
         :erlang.demonitor(ref, [:flush])
         {:reply, reply}
 

@@ -612,7 +612,7 @@ defmodule GlaPlus.Check do
         """
         GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
         GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
-        GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] OTHER -> TAtom("system")
+        GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
         GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
         """ <>
           (props
@@ -664,7 +664,7 @@ defmodule GlaPlus.Check do
       else
         """
         RECURSIVE GlaPlain(_)
-        GlaPlain(x) == IF IsInt(x) THEN IntOf(x) ELSE IF x = TAtom("true") THEN TRUE ELSE IF x = TAtom("false") THEN FALSE ELSE IF IsAtom(x) THEN x.a ELSE IF IsList(x) THEN [i \\in 1..Len(x.l) |-> GlaPlain(x.l[i])] ELSE IF IsTuple(x) THEN [i \\in 1..Len(x.t) |-> GlaPlain(x.t[i])] ELSE x
+        GlaPlain(x) == IF IsInt(x) THEN IntOf(x) ELSE IF x = TAtom("true") THEN TRUE ELSE IF x = TAtom("false") THEN FALSE ELSE IF IsAtom(x) THEN x.a ELSE IF IsList(x) THEN [i \\in 1..Len(x.l) |-> GlaPlain(x.l[i])] ELSE IF IsTuple(x) THEN [i \\in 1..Len(x.t) |-> GlaPlain(x.t[i])] ELSE IF IsMap(x) THEN [k \\in {GlaPlain(key) : key \\in DOMAIN x.m} |-> GlaPlain(x.m[CHOOSE key \\in DOMAIN x.m : GlaPlain(key) = k])] ELSE x
         """
       end
 
@@ -681,7 +681,7 @@ defmodule GlaPlus.Check do
       GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)
       GlaCheck_no_leftover_timers == #{ended} \\A t \\in sys.timers : ~LiveTimer(t)
       RECURSIVE GlaDeadPid(_)
-      GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k]))
+      GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsImp(v) /\\ (GlaDeadPid(v.it) \\/ \\E i \\in 1..Len(v.il) : GlaDeadPid(v.il[i]))) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k])) \\/ (IsFun(v) /\\ \\E i \\in 1..Len(v.f[3]) : GlaDeadPid(v.f[3][i]))
       GlaCheck_no_dead_pids_in_state == #{ended} \\A p \\in Procs : (Alive(p) /\\ st[p] # NoneT) => ~GlaDeadPid(st[p])
       """
   end

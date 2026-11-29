@@ -56,8 +56,8 @@ end, and two runs at the same time took each other's files away
 
 | | Tests | Result |
 |---|---|---|
-| Elixir 1.21-dev, OTP 28, TLC 1.7.4 | default suite | see Verification |
-| Elixir 1.20.5, OTP 28.5 | default suite | see Verification |
+| Elixir 1.21-dev, OTP 28, TLC 1.7.4 | default suite; slow suite | 696 of 696; 15 of 15 (commit b6e326f) |
+| Elixir 1.20.5, OTP 28.5 | default suite | 694 of 694 (commit 8548779, before the two tests of the protocol generator were added) |
 | Elixir 1.20.4, OTP 29.1 | 8 files, 127 tests | 126; the one was two TLC runs sharing a temporary directory (fixed above) |
 
 What 1.20.5 found (93 of 95 on its first run):
@@ -186,3 +186,31 @@ the third, with the calls behind each, is in section 19 of the design
 document: String, Regex and URI (25 modules, 19 of them blocked by
 nothing else), an effect in a closure handed to a library function
 (20, 11), floats (14, 9), `group_leader` (9, 4).
+
+
+## Verification
+
+- Default suite, Elixir 1.21-dev, OTP 28, TLC 1.7.4, commit b6e326f:
+  696 passed, 15 excluded, 1,753 s. Slow suite on the same commit: 15
+  passed, 1,879 s.
+- Default suite, Elixir 1.20.5, OTP 28.5, commit 8548779: 694 passed.
+  The later commit was not run again under 1.20.5.
+- Elixir 1.20.4, OTP 29.1: 8 test files only, 126 of 127; the cause of
+  the one failure is fixed, the files were not run again on OTP 29.
+- Generated statements against the BEAM, one long run: 1,500
+  statements, 1,402 the same, 97 unsupported, 1 different (`inspect`,
+  fixed). Generated protocols, seed 3: 70 distinct, all the same.
+- `mix dialyzer` passes with 33 reports ignored, each with its reason
+  in `.dialyzer_ignore.exs`. `mix compile` and `mix docs` give no
+  warnings.
+- `mix hex.build` builds. A new project with the unpacked package as
+  its only dependency ran the counter example: the repaired scenario
+  passes with `--exhaustive`, `lost_update.exs` gives the
+  counterexample, and its replay on the BEAM prints `counter: state 1`
+  and `REPRODUCED`.
+
+Known and not fixed: the order in which a map with atom keys is
+enumerated; `Process.demonitor(ref, [:flush, :info])` for a monitor of
+a process that is already dead (the BEAM answers true, the model
+false); `String.to_existing_atom/1` for an atom the scenario's code
+does not contain.

@@ -1,0 +1,8 @@
+defmodule Provider.MixProject do
+  use Mix.Project
+  def project do
+    [app: :provider, version: "0.1.0", build_path: "../../_build", deps_path: "../../deps",
+     lockfile: "../../mix.lock", elixir: "~> 1.19", deps: []]
+  end
+  def application, do: [extra_applications: [:logger]]
+end

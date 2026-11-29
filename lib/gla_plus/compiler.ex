@@ -394,6 +394,8 @@ defmodule GlaPlus.Compiler do
     {Process, :register, 2} => {:register, []},
     # Regular expressions: Regex from its own source, and what it asks
     # :re for from GlaPlus.Models.Regex
+    # (Elixir 1.19 has only safe_run/3; from 1.20 on it calls do_run/3)
+    {Regex, :safe_run, 3} => {:regex_do_run, []},
     {Regex, :do_run, 3} => {:regex_do_run, []},
     {Regex, :names, 1} => {:regex_names, []},
     {:re, :compile, 2} => {:re_compile, []},
@@ -1066,7 +1068,18 @@ defmodule GlaPlus.Compiler do
 
     cond do
       line && file ->
-        Process.put(:gla_loc, "#{Path.relative_to_cwd(file)}:#{line}")
+        # (the module is known where a function begins; inside it, a
+        # node of the same file keeps what that gave)
+        here = String.replace(Process.get(:gla_loc), ~r/:\d+$/, "")
+
+        shown =
+          cond do
+            mod -> Loader.shown_file(mod, file)
+            here == file or String.ends_with?(here, "/" <> file) -> here
+            true -> Path.relative_to_cwd(file)
+          end
+
+        Process.put(:gla_loc, "#{shown}:#{line}")
 
       line ->
         Process.put(:gla_loc, String.replace(Process.get(:gla_loc), ~r/:\d+$/, "") <> ":#{line}")
@@ -5176,6 +5189,12 @@ defmodule GlaPlus.Compiler do
   end
 
   defp lit(t) when is_tuple(t), do: lit_all(Tuple.to_list(t), &"TTup(<<#{&1}>>)")
+
+  # A regular expression as a value (a literal compiled on OTP 27, an
+  # argument of a scenario): what PCRE compiled it to is not a term of
+  # the model, and nothing of the model reads it.
+  defp lit(%Regex{re_pattern: pattern} = r) when pattern != :gla_re_pattern,
+    do: lit(%{r | re_pattern: :gla_re_pattern})
 
   defp lit(m) when is_map(m) do
     # a struct literal is the map it is, with its :__struct__ key

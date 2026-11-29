@@ -47,7 +47,8 @@ defmodule GlaPlus.TLC do
   @doc """
   Path of the TLC jar: `GLA_TLA2TOOLS` if set (a jar of your own, which
   is not checked), else `_gla/tools/tla2tools.jar` of the project if
-  there is one, else the pinned release in the user's cache directory.
+  there is one and it is the pinned release (its SHA-256 is compared;
+  another jar there is passed over), else the pinned release in the user's cache directory.
   That one is downloaded on first use: to a temporary file, which
   becomes the jar only when its SHA-256 is the pinned one (a download
   that was cut short, or a page of a captive portal, is never run).
@@ -57,10 +58,16 @@ defmodule GlaPlus.TLC do
     local = Path.join([work_dir(), "tools", "tla2tools.jar"])
 
     cond do
-      path = System.get_env("GLA_TLA2TOOLS") -> path
-      # (a project that already has one keeps it)
-      File.exists?(local) -> local
-      true -> once(:jar_path, &cached_jar!/0)
+      path = System.get_env("GLA_TLA2TOOLS") ->
+        path
+
+      # (a project's own copy, if it is the pinned release: any other
+      # jar has to be asked for by name)
+      File.exists?(local) and once(:local_jar_pinned, fn -> sha256(local) == @jar_sha256 end) ->
+        local
+
+      true ->
+        once(:jar_path, &cached_jar!/0)
     end
   end
 

@@ -1,0 +1,36 @@
+defmodule ConsumerTest do
+  use ExUnit.Case
+  @moduletag timeout: 300_000
+
+  test "the repaired client passes, from ExUnit" do
+    result = GlaPlus.Check.run(GlaPlus.Scenario.load("gla/repaired.exs"))
+    assert result.kind == :pass and result.exhaustive, GlaPlus.Check.format(result)
+    assert result.terminals == [2]
+  end
+
+  test "the lost update is found, from ExUnit; the server's lines are the provider's" do
+    result = GlaPlus.Check.run(GlaPlus.Scenario.load("gla/lost_update.exs"))
+    assert result.kind == :counterexample and result.property == "NoLostIncrement"
+    locs = Enum.map(result.trace, & &1.loc)
+    assert "../provider/lib/worker.ex:11" in locs, inspect(locs)
+    assert "lib/worker.ex:3" in locs, inspect(locs)
+  end
+
+  defmodule Inline do
+    def run(counter), do: GenServer.call(counter, :inc)
+  end
+
+  test "a module defined in a test file: said, not a wrong location" do
+    result =
+      GlaPlus.Check.run(%{
+        name: "umb_inline",
+        modules: [Provider.Counter, Inline],
+        servers: [counter: {Provider.Counter, 0}],
+        clients: [alice: {Inline, :run, [{:pid, :counter}]}]
+      })
+
+    assert result.kind == :unsupported
+    assert result.reason =~ "ConsumerTest.Inline is loaded, but there is no compiled file"
+    assert GlaPlus.Check.format(result) =~ "UNSUPPORTED"
+  end
+end

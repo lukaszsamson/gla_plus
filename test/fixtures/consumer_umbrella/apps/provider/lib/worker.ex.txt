@@ -1,0 +1,14 @@
+# (line 1 of a file named like the consumer's)
+
+
+
+
+
+defmodule Provider.Counter do
+  use GenServer
+
+  def init(n), do: {:ok, n}
+  def handle_call(:read, _from, n), do: {:reply, n, n}
+  def handle_call({:write, value}, _from, _n), do: {:reply, :ok, value}
+  def handle_call(:inc, _from, n), do: {:reply, :ok, n + 1}
+end

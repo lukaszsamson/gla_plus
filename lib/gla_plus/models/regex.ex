@@ -416,6 +416,9 @@ defmodule GlaPlus.Models.Regex do
   defp p_seq(bin, acc, st) do
     {atom, rest, st} = p_atom(bin, st)
     {node, rest} = p_quant(atom, rest)
+    # (what a quantifier after an assertion means differs between the
+    # versions of PCRE, and one of them refuses it)
+    if node != atom and assertion?(atom), do: Prelude.unsupported(:regex_syntax)
     p_seq(rest, [node | acc], st)
   end
 
@@ -445,6 +448,10 @@ defmodule GlaPlus.Models.Regex do
     {{:group, n + 1, inner}, closed(rest), st}
   end
 
+  # ([:alpha:] outside a class is an error in PCRE; [.x.] and [=x=] too)
+  defp p_atom(<<?[, c, _::binary>>, _st) when c == ?: or c == ?. or c == ?=,
+    do: Prelude.unsupported(:regex_class)
+
   defp p_atom("[" <> rest, st) do
     {neg, rest} =
       case rest do
@@ -454,6 +461,8 @@ defmodule GlaPlus.Models.Regex do
 
     {items, rest} =
       case rest do
+        # (a range that begins with the ] is left to PCRE)
+        "]-" <> _ -> Prelude.unsupported(:regex_class)
         "]" <> more -> p_items(more, [{?], ?]}])
         _ -> p_items(rest, [])
       end
@@ -486,14 +495,38 @@ defmodule GlaPlus.Models.Regex do
   defp p_atom(<<c, _::binary>>, _st) when c == ?* or c == ?+ or c == ??,
     do: Prelude.unsupported(:regex_syntax)
 
+  # (a count with nothing before it to repeat)
+  defp p_atom("{" <> rest, st) do
+    if count_like?(rest),
+      do: Prelude.unsupported(:regex_syntax),
+      else: {{:char, ?{}, rest, st}
+  end
+
+  # (a backslash at the end is an error)
+  defp p_atom(<<?\\>>, _st), do: Prelude.unsupported(:regex_syntax)
+
   defp p_atom(<<c, rest::binary>>, st), do: {{:char, c}, rest, st}
+
+  defp assertion?(node) do
+    node == :bol or node == :eol or node == :bos or node == :eos or node == :eosn or
+      (is_tuple(node) and (elem(node, 0) == :wordb or elem(node, 0) == :look))
+  end
 
   defp closed(")" <> rest), do: rest
   defp closed(_), do: Prelude.unsupported(:regex_syntax)
 
   defp p_named(rest, {n, names}) do
     {name, rest} = p_name(rest, "")
+    # (a name that begins with a digit, is longer than 32 or is used
+    # twice is an error)
+    c = :binary.at(name, 0)
+
+    if (c >= ?0 and c <= ?9) or byte_size(name) > 32 or named(name, names) != -1,
+      do: Prelude.unsupported(:regex_syntax)
+
     {inner, rest, {n2, names2}} = p_alt(rest, {n + 1, names})
+
+    if named(name, names2) != -1, do: Prelude.unsupported(:regex_syntax)
     {{:group, n + 1, inner}, closed(rest), {n2, names2 ++ [{name, n + 1}]}}
   end
 
@@ -648,19 +681,24 @@ defmodule GlaPlus.Models.Regex do
   defp p_quant(atom, "{" <> rest = all) do
     # ({ is a character when what follows is not a count)
     case p_count(rest) do
-      nil -> {atom, all}
+      nil -> if count_like?(rest), do: Prelude.unsupported(:regex_syntax), else: {atom, all}
       {min, max, rest} -> p_lazy(atom, min, max, rest)
     end
   end
 
   defp p_quant(atom, rest), do: {atom, rest}
 
+  # After a {: what is a count in one version of PCRE and text in
+  # another ({,3}, { 2 }), or a count that is refused ({3,2}, {70000}).
+  defp count_like?(<<c, _::binary>>), do: (c >= ?0 and c <= ?9) or c == ?, or c == 32
+  defp count_like?(_), do: false
+
   defp p_lazy(atom, min, max, "?" <> rest), do: {{:rep, atom, min, max, false}, not_again(rest)}
   defp p_lazy(_atom, _min, _max, "+" <> _), do: Prelude.unsupported(:regex_possessive)
   defp p_lazy(atom, min, max, rest), do: {{:rep, atom, min, max, true}, not_again(rest)}
 
   # (a quantifier of a quantifier is a syntax error in PCRE)
-  defp not_again(<<c, _::binary>>) when c == ?* or c == ?+ or c == ??,
+  defp not_again(<<c, _::binary>>) when c == ?* or c == ?+ or c == ?? or c == ?{,
     do: Prelude.unsupported(:regex_syntax)
 
   defp not_again(rest), do: rest
@@ -670,13 +708,16 @@ defmodule GlaPlus.Models.Regex do
       {nil, _} ->
         nil
 
+      {min, _} when min > 65535 ->
+        nil
+
       {min, "}" <> rest} ->
         {min, min, rest}
 
       {min, "," <> rest} ->
         case p_int(rest, nil) do
           {nil, "}" <> rest} -> {min, :inf, rest}
-          {max, "}" <> rest} when max >= min -> {min, max, rest}
+          {max, "}" <> rest} when max >= min and max <= 65535 -> {min, max, rest}
           _ -> nil
         end
 

@@ -1,0 +1,13 @@
+%{
+  name: "umb_repaired",
+  modules: [Provider.Counter, Consumer.Worker],
+  servers: [counter: {Provider.Counter, 0}],
+  clients: [
+    alice: {Consumer.Worker, :increment_atomically, [{:pid, :counter}]},
+    bob: {Consumer.Worker, :increment_atomically, [{:pid, :counter}]}
+  ],
+  bounds: %{max_int: 2},
+  props: "counter_props.tla",
+  invariants: ["NoLostIncrement"],
+  observe: true,
+}

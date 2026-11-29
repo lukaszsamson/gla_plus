@@ -1,0 +1,10 @@
+defmodule Consumer.MixProject do
+  use Mix.Project
+  def project do
+    [app: :consumer, version: "0.1.0", build_path: "../../_build", deps_path: "../../deps",
+     lockfile: "../../mix.lock", elixir: "~> 1.19",
+     deps: [{:provider, in_umbrella: true},
+            {:gla_plus, path: "GLA_PLUS_PATH", only: [:dev, :test], runtime: false}]]
+  end
+  def application, do: [extra_applications: [:logger]]
+end

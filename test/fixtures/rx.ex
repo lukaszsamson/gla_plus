@@ -24,6 +24,14 @@ defmodule Fix.Rx do
   def compile_opts(s), do: Regex.run(Regex.compile!("A(.)", "is"), s)
   def source, do: {Regex.source(~r/a.c/), Regex.opts(~r/a.c/m), Regex.names(~r/(?<b>.)(?<a>.)/)}
   def escape(s), do: Regex.match?(Regex.compile!(Regex.escape(s)), "a.b")
+
+  def compile_branch(s) do
+    case Regex.compile(s) do
+      {:ok, _} -> :accepted
+      {:error, _} -> :rejected
+    end
+  end
+
   def lookbehind(s), do: Regex.match?(~r/(?<=a)b/, s)
   def non_ascii(s), do: Regex.match?(~r/é+/u, s)
 end

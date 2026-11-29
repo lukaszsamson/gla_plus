@@ -157,11 +157,35 @@ defmodule GlaPlus.Scenario do
     max_call_timeouts: 0
   }
 
-  @doc "The scenario written in a file: a map, as `new/1` takes it."
+  @doc """
+  The scenario written in a file: a map, as `new/1` takes it.
+
+  A relative path in `files`, `ebin` or `props` is looked for next to
+  the scenario file first, then from the current directory. So a
+  scenario works from wherever `mix gla.check` is called (the root of
+  an umbrella, the application's own directory).
+  """
   @spec load(Path.t()) :: t()
   def load(path) do
     {map, _} = Code.eval_file(path)
-    new(map)
+    dir = Path.dirname(path)
+
+    here = fn
+      p when is_binary(p) ->
+        beside = Path.join(dir, p)
+        if Path.type(p) == :relative and dir != "." and File.exists?(beside), do: beside, else: p
+
+      other ->
+        other
+    end
+
+    map
+    |> Map.new(fn
+      {key, list} when key in [:files, :ebin] and is_list(list) -> {key, Enum.map(list, here)}
+      {:props, p} -> {:props, here.(p)}
+      other -> other
+    end)
+    |> new()
   end
 
   @doc """

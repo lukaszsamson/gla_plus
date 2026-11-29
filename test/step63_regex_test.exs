@@ -193,6 +193,65 @@ defmodule GlaPlus.Step63RegexTest do
     end
   end
 
+  # Review round 9 (GPT): `Regex.compile/2` took the success branch for
+  # patterns PCRE refuses, in a run marked exhaustive. The model's check
+  # may refuse more than PCRE does (that stops the run), never less.
+  test "a pattern the model accepts is one :re.compile/1 accepts, on generated text" do
+    n = String.to_integer(System.get_env("GLA_FUZZ_REGEX") || "20000") * 5
+    seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
+    :rand.seed(:exsss, {seed, seed, seed})
+    alphabet = ~c"aab()[]{},0123?*+|\\^$.<>:-P=!nx_ d"
+
+    {accepted, wrong} =
+      Enum.reduce(1..n, {0, []}, fn _, {ok, wrong} ->
+        p = for(_ <- 1..:rand.uniform(9), do: Enum.random(alphabet)) |> List.to_string()
+
+        model =
+          try do
+            Rx.check(p, [])
+          catch
+            _, _ -> :refused
+          end
+
+        cond do
+          model != :ok -> {ok, wrong}
+          match?({:ok, _}, :re.compile(p)) -> {ok + 1, wrong}
+          true -> {ok, [p | wrong]}
+        end
+      end)
+
+    assert wrong == []
+    # (the comparison is not empty: most of what is valid is accepted)
+    assert accepted > div(n, 4)
+  end
+
+  test "patterns PCRE refuses are refused: by name" do
+    for p <-
+          ["(?<1>a)", "(?<x>a)(?<x>b)", "a{3,2}", "\\", "x{2}{3}", "a{65536}", "{2}", "[]-a]"] ++
+            ["[:alpha:]", "^*", "(?<" <> String.duplicate("n", 33) <> ">a)"] do
+      assert refused?(p), p
+    end
+  end
+
+  defp refused?(p) do
+    Rx.check(p, []) != :ok
+  catch
+    _, _ -> true
+  end
+
+  @tag :tlc
+  test "Regex.compile/1 of a pattern PCRE refuses never takes the success branch" do
+    for p <- ["(?<1>a)", "(?<x>a)(?<x>b)", "a{3,2}"] do
+      assert F.compile_branch(p) == :rejected
+      {r, _} = in_model(:compile_branch, [p])
+      assert r.kind == :unsupported, Check.format(r)
+    end
+
+    {r, results} = in_model(:compile_branch, ["a{2,3}"])
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [:accepted]
+  end
+
   @tag :tlc
   test "source, opts and names" do
     {r, results} = in_model(:source, [])

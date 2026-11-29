@@ -1,0 +1,14 @@
+%{
+  name: "umb_lost_update",
+  modules: [Provider.Counter, Consumer.Worker],
+  servers: [counter: {Provider.Counter, 0}],
+  clients: [
+    alice: {Consumer.Worker, :increment, [{:pid, :counter}]},
+    bob: {Consumer.Worker, :increment, [{:pid, :counter}]}
+  ],
+  bounds: %{max_int: 2},
+  props: "counter_props.tla",
+  invariants: ["NoLostIncrement"],
+  observe: true,
+  replay: [counter: {:state, 1}]
+}

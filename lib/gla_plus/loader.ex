@@ -100,14 +100,70 @@ defmodule GlaPlus.Loader do
   @doc "Source file recorded in the module's compile info."
   @spec source(module()) :: String.t()
   def source(module) do
+    case absolute_source(module) do
+      nil -> to_string(module)
+      source -> Path.relative_to_cwd(source)
+    end
+  end
+
+  defp absolute_source(module) do
     with {:ok, bin} <- beam(module),
          {:ok, {^module, [compile_info: info]}} <- :beam_lib.chunks(bin, [:compile_info]),
          source when source != nil <- info[:source] do
-      Path.relative_to_cwd(to_string(source))
+      to_string(source)
     else
-      _ -> to_string(module)
+      _ -> nil
     end
   end
+
+  @doc """
+  The file a location in `module` is shown with. The compiler records
+  `file` as it was written when the module was compiled, which is
+  relative to that application's directory: in an umbrella, or for a
+  dependency, `lib/worker.ex` is then not the file of that name in the
+  directory the check runs from. Where the module's own source is known
+  and is inside this project (below the current directory, or below a
+  directory up to three levels up that has a `mix.exs`), the path from
+  here to it is given instead.
+  """
+  @spec shown_file(module() | nil, String.t()) :: String.t()
+  def shown_file(nil, file), do: Path.relative_to_cwd(file)
+
+  def shown_file(module, file) do
+    key = {__MODULE__, :shown, module, file, File.cwd!()}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        shown = resolve(absolute_source(module), file)
+        :persistent_term.put(key, shown)
+        shown
+
+      shown ->
+        shown
+    end
+  end
+
+  defp resolve(nil, file), do: Path.relative_to_cwd(file)
+
+  defp resolve(source, file) do
+    cwd = File.cwd!()
+    under? = fn dir -> source == dir or String.starts_with?(source, dir <> "/") end
+
+    root =
+      Enum.find([cwd | Enum.take(ancestors(cwd), 3)], fn dir ->
+        under?.(dir) and (dir == cwd or File.exists?(Path.join(dir, "mix.exs")))
+      end)
+
+    cond do
+      # (a file included by the module, a macro of another file)
+      not (source == file or String.ends_with?(source, "/" <> file)) -> Path.relative_to_cwd(file)
+      root == nil or Path.expand(file) == source -> Path.relative_to_cwd(file)
+      true -> Path.relative_to(source, cwd, force: true)
+    end
+  end
+
+  defp ancestors("/"), do: []
+  defp ancestors(dir), do: [Path.dirname(dir) | ancestors(Path.dirname(dir))]
 
   @doc "Pretty-printed Core Erlang, for inspection."
   @spec core_text(module()) :: String.t()

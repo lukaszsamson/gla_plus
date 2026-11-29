@@ -118,6 +118,36 @@ defmodule GlaPlus.Check do
 
     t0 = System.monotonic_time(:millisecond)
 
+    case unreadable(scenario) do
+      nil -> translated(scenario, t0)
+      reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
+    end
+  end
+
+  # A module the scenario names whose compiled code cannot be read. Said
+  # before anything is translated: otherwise the first call into it is
+  # reported, as a function that "is not defined".
+  defp unreadable(scenario) do
+    named =
+      scenario.modules ++
+        for({_, {mod, _}} <- scenario.servers ++ scenario.statems, do: mod) ++
+        for {_, {mod, _, _}} <- scenario.clients, do: mod
+
+    Enum.find_value(Enum.uniq(named), fn mod ->
+      cond do
+        not is_atom(mod) or Loader.beam(mod, scenario.ebin) != :error ->
+          nil
+
+        Code.ensure_loaded?(mod) ->
+          "#{inspect(mod)} is loaded, but there is no compiled file of it to read (a module defined in a test file, in a script or in IEx is compiled in memory). Put it into a file that the project compiles (lib/, or test/support with elixirc_paths), or name its source file in the scenario's files:"
+
+        true ->
+          "#{inspect(mod)} is not available: no such module on the code path or in the scenario's ebin: directories"
+      end
+    end)
+  end
+
+  defp translated(scenario, t0) do
     case translate(scenario) do
       {:ok, {code, compiled}} ->
         check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0)
@@ -553,6 +583,7 @@ defmodule GlaPlus.Check do
   defp describe_in("killed", _), do: "killed by an exit signal"
   defp describe_in("bury", _), do: "is dead:"
   defp describe_in("fire", _), do: "timer:"
+  defp describe_in("late", _), do: ""
   defp describe_in("reply", _), do: "next reply of the callback:"
   defp describe_in("stall", _), do: "nothing can run:"
   defp describe_in("tick", _), do: "time passes:"
@@ -599,6 +630,10 @@ defmodule GlaPlus.Check do
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
   defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
   defp describe_out(["timer_late", msg]), do: "the cancel of #{short(msg)} came too late"
+
+  defp describe_out(["down", reason]),
+    do:
+      "the DOWN message (#{short(reason)}) of a monitor of a process that was already gone arrives"
 
   defp describe_out(["alias_dropped"]),
     do: "a message sent through an alias that has ended is lost, it had not been received"

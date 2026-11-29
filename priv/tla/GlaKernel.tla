@@ -222,6 +222,7 @@ Unburied(p) ==
      \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
      \/ \E e \in sys.gl : e.pid = p
+     \/ \E e \in sys.ldr : e[1] = p
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 
@@ -1661,7 +1662,7 @@ Fire(t) ==
 (* call is true. It arrives before time passes.                            *)
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by) /\ sys.doomed = {}
-  /\ LET lst == [act |-> "fire", p |-> m.by, in |-> <<>>,
+  /\ LET lst == [act |-> "late", p |-> m.by, in |-> <<>>,
                  out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
      IN  IF Len(mbox[m.by]) >= MaxMailbox
          THEN Halt(<<"overflow", "mailbox", m.by>>, lst) /\ UNCHANGED <<heap, sys>>
@@ -1677,7 +1678,7 @@ AliasDrop(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Settled
   /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
   /\ mbox' = [mbox EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~Unseen(m))]
-  /\ last' = [act |-> "fire", p |-> p, in |-> <<>>, out |-> <<"alias_dropped">>, loc |-> ""]
+  /\ last' = [act |-> "late", p |-> p, in |-> <<>>, out |-> <<"alias_dropped">>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, result, refc, heap, sys, halt>>
 
 (* A pg scope learns that a member has ended by a monitor of its own, some *)

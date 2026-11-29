@@ -38,12 +38,31 @@ defmodule GlaPlus.Replay do
   turn. That is an observation, not a proof that the client waits for
   ever.
 
-  Run it with the library under test on the code path:
+  The script puts the compiled code of the project it was written in
+  (and the scenario's `ebin` directories) on the code path itself:
 
-      elixir -pa path/to/ebin replay.exs
+      elixir replay.exs
   """
 
   alias GlaPlus.Scenario
+
+  # Where compiled code other than Erlang's and Elixir's own is: the
+  # scenario's `ebin` directories and the code path of the project the
+  # check ran in.
+  defp code_paths(scenario) do
+    own = [to_string(:code.lib_dir()), Path.dirname(to_string(:code.lib_dir(:elixir)))]
+
+    project =
+      for dir <- :code.get_path(),
+          dir = to_string(dir),
+          Path.type(dir) == :absolute,
+          not Enum.any?(own, &String.starts_with?(dir, &1 <> "/")),
+          # (the checker itself is not part of the program)
+          Path.basename(Path.dirname(dir)) != "gla_plus",
+          do: dir
+
+    Enum.uniq(Enum.map(scenario.ebin, &Path.expand/1) ++ project)
+  end
 
   @doc """
   The text of the script. `result` is a `%GlaPlus.Check{}` with a trace,
@@ -113,9 +132,13 @@ defmodule GlaPlus.Replay do
     # The processes run one at a time, in the order of the trace:
     #   #{turns |> Enum.map_join(" ", &to_string/1) |> wrap()}
     #
-    # Run from the directory the scenario's files are relative to, with the
-    # library under test on the code path:
-    #   elixir -pa path/to/ebin THIS_FILE
+    # Run from the directory the scenario's files are relative to:
+    #   elixir THIS_FILE
+    # The compiled code the scenario's modules were read from (this
+    # project's applications and its dependencies, as they were when the
+    # script was written) is put on the code path here. The applications
+    # are not started.
+    for dir <- #{inspect(code_paths(scenario), limit: :infinity)}, File.dir?(dir), do: Code.prepend_path(dir)
     #{Enum.map_join(scenario.files, "\n", &"Code.require_file(#{inspect(Path.relative_to_cwd(Path.expand(&1)))})")}
 
     defmodule GlaReplay do

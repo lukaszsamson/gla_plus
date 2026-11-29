@@ -233,6 +233,16 @@ Unburied(p) ==
      \/ \E e \in sys.ldr : e[1] = p
      \/ \E r \in sys.atag : r[1] = p
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
+\* When may a process take a step? By default only when every death has
+\* had its consequences (the EXIT and DOWN messages are in the mailboxes,
+\* the exit signals have killed): a death and what follows from it are
+\* one moment, which keeps the number of states down. With the
+\* scenario's async_signals: at any time, so that a process can find
+\* another one dead (monitor gives noproc, a send goes nowhere) while
+\* the DOWN of a monitor it already had is still on its way. That is
+\* how the BEAM is; the bugs of Task.shutdown/2 (Elixir #16115) live in
+\* that window.
+Calm == GlaAsyncSignals \/ Settled
 LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 
 (* Group leaders. Every process of a run starts with the same one, which  *)
@@ -1290,12 +1300,15 @@ Init ==
 
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "term", "smenter"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
   \* LET, so that TLC holds it as a value (see bind_result in the compiler).
-  /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, TAtom("ok"), HeapOf(p))} :
+  \* (after a receive that timed out: its continuation, told so)
+  /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
+                     IF "timedout" \in DOMAIN frame[p].wait THEN TAtom("$timeout") ELSE TAtom("ok"),
+                     HeapOf(p))} :
        Apply(p, o, mbox, frame[p].ctx,
              [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
@@ -1318,7 +1331,7 @@ FromParent(p, m) ==
 Behaviour(p) == \/ IsServer(p)
                 \/ IsStatem(p) /\ sys.sm[p].q = <<>>
 ParentExit(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ FromParent(p, Head(mbox[p]))
   /\ LET m == Head(mbox[p])
@@ -1336,7 +1349,7 @@ ParentExit(p) ==
 (* because it was asked to.                                                *)
 StopReq(m) == m.k = "stop"
 StopAsked(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ StopReq(Head(mbox[p]))
   /\ LET m   == Head(mbox[p])
@@ -1357,7 +1370,7 @@ SysReq(m) == m.k = "info" /\ IsTagged(m.msg, 3, "system") /\ IsTup(Elem(m.msg, 2
 \* (get_state is answered: {ok, State}, to the caller or, when the tag of
 \* the request is gen:call's [alias | Ref], to that alias while it is one.)
 SysAsked(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ SysReq(Head(mbox[p]))
   /\ LET m    == Head(mbox[p])
@@ -1377,7 +1390,7 @@ SysAsked(p) ==
 
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ ~FromParent(p, Head(mbox[p]))
   /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
@@ -1400,7 +1413,7 @@ Receive(p) ==
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Calling(p)
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
@@ -1412,7 +1425,7 @@ Resume(p) ==
 (* The callee died before replying: the caller exits with its reason, or  *)
 (* a try around the call catches that exit.                                *)
 CallerDown(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Calling(p)
   /\ ~Alive(frame[p].wait.to)
   /\ ReplyIdx(p) = 0
@@ -1426,7 +1439,7 @@ CallerDown(p) ==
 (* answered when its init/1 returned ({ok, Pid}, ignore), or, when it     *)
 (* died in init/1, with {error, Reason}.                                   *)
 StartDone(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Starting(p)
   /\ LET i == StartIdx(p)
          q == frame[p].wait.to
@@ -1458,7 +1471,7 @@ StartDone(p) ==
 (* answer will be dropped. Time is not modelled: this may happen at any    *)
 (* moment while the call waits, MaxCallTimeouts times in a behaviour.      *)
 CallTimeout(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Calling(p) /\ frame[p].wait.tmo /\ ReplyIdx(p) = 0
   /\ sys.ctmo < MaxCallTimeouts
   /\ GlaClock => frame[p].wait.at <= sys.now
@@ -1471,7 +1484,7 @@ CallTimeout(p) ==
 
 (* handle_continue: the next thing the server does, before its mailbox. *)
 Cont(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ frame[p].pc = "cont"
   /\ \E o \in {Via4(HandleContinue, p, frame[p].env.arg, st[p], HeapOf(p))} :
        Apply(p, o, mbox, [k |-> "cont"],
@@ -1479,7 +1492,7 @@ Cont(p) ==
 
 (* terminate/2, with the reason the server is stopping for. *)
 Terminate(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ frame[p].pc = "term"
   /\ \E o \in {Via4(HandleTerminate, p, frame[p].env.reason, st[p], HeapOf(p))} :
        Apply(p, o, mbox, [k |-> "term", reason |-> frame[p].env.reason],
@@ -1505,7 +1518,7 @@ RecvIdx(p) ==
 (* others stay queued. With an `after` clause, the timeout may happen      *)
 (* whenever no queued message is accepted (time is not modelled).          *)
 Recv(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ Receiving(p)
   /\ LET i == RecvIdx(p)
      IN  \/ /\ i > 0
@@ -1518,16 +1531,21 @@ Recv(p) ==
          \/ /\ i = 0
             /\ frame[p].wait.after # TAtom("infinity")
             /\ GlaClock => frame[p].wait.at <= sys.now
-            /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
-                               TAtom("$timeout"), HeapOf(p))} :
-                  Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx,
-                        [act |-> "timeout", p |-> p, in |-> <<>>, out |-> Brief(o),
-                         loc |-> o.loc])
+            \* The timeout is a step of its own: the code after it runs in
+            \* the next one. Taken together with that code's first effect, a
+            \* message that arrives after the receive has given up and before
+            \* (say) the demonitor that follows had no state to arrive in:
+            \* it could only come earlier, where the receive takes it. That
+            \* window is where Task.await/2 left its reply (Elixir #16114).
+            /\ Local(p, [mbox EXCEPT ![p] = AliasSeen(@)],
+                     [frame[p] EXCEPT !.wait = [w |-> FALSE, timedout |-> TRUE]], st[p],
+                     [act |-> "timeout", p |-> p, in |-> <<>>, out |-> <<"timed_out">>, loc |-> ""])
+            /\ UNCHANGED <<heap, sys>>
 
 (* gen_statem loop: the next event is the head of the process's own queue *)
 (* if there is one, else the oldest message.                               *)
 SmStep(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ IsStatem(p) /\ frame[p].pc = "idle"
   /\ sys.sm[p].q # <<>> \/ mbox[p] # <<>>
   /\ sys.sm[p].q = <<>> => /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
@@ -1543,7 +1561,7 @@ SmStep(p) ==
 
 (* The remaining replies of a gen_statem callback, one per step. *)
 SmFlush(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ frame[p].pc = "smflush"
   /\ LET e    == frame[p].env
          e1   == EnqSeq(mbox, <<Head(e.rest)>>)
@@ -1559,7 +1577,7 @@ SmFlush(p) ==
 
 (* A state enter call: the callback with enter and the state it comes from. *)
 SmEnter(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ frame[p].pc = "smenter"
   /\ LET ev  == [type |-> TAtom("enter"), content |-> frame[p].env.old]
          ctx == [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE]
@@ -1726,7 +1744,7 @@ LateDown(m) ==
 
 Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
 AliasDrop(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Settled
+  /\ halt = <<>> /\ Alive(p) /\ Calm
   /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
   /\ mbox' = [mbox EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~Unseen(m))]
   /\ last' = [act |-> "late", p |-> p, in |-> <<>>, out |-> <<"alias_dropped">>, loc |-> ""]

@@ -113,6 +113,7 @@ defmodule GlaPlus.Emit do
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
     GlaClock == #{if scenario.clock, do: "TRUE", else: "FALSE"}
     GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
+    GlaAsyncSignals == #{if scenario.async_signals, do: "TRUE", else: "FALSE"}
     ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
     CatchSegs == {#{Enum.map_join(compiled.catch_segs, ", ", &Compiler.str/1)}}
 

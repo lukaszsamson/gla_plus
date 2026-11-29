@@ -1,5 +1,3 @@
-# Written before the repository had an address: it has not run yet.
-#
 # The default suite on the pairs of Elixir and OTP that are supported
 # (docs/STEP38.md says what was run on which by hand), in four partitions
 # each; formatting, warnings and dialyzer once; generated programs with a

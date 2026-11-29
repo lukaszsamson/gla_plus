@@ -10,6 +10,7 @@ defmodule GlaPlus.MixProject do
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       test_ignore_filters: [~r"^test/fixtures/", ~r"^test/support/"],
       deps: deps(),
+      source_url: "https://github.com/lukaszsamson/gla_plus",
       description:
         "Model checks how Elixir/OTP processes interact: compiles the modules' Core Erlang to TLA+ and explores every schedule with TLC.",
       package: package(),
@@ -32,12 +33,10 @@ defmodule GlaPlus.MixProject do
     ]
   end
 
-  # (`links:` wants the repository's address before the package is
-  # published.)
   defp package do
     [
       licenses: ["Apache-2.0"],
-      links: %{},
+      links: %{"GitHub" => "https://github.com/lukaszsamson/gla_plus"},
       files:
         ~w(lib priv guides examples scenarios/results_props.tla mix.exs README.md LICENSE .formatter.exs)
     ]

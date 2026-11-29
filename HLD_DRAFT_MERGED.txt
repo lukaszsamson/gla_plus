@@ -1587,3 +1587,82 @@ The plan
      process that touch nothing shared taken together.
   7. Floats beyond exact fractions, more than one node, behaviour
      adapters (Phoenix.Channel, GenStage, Oban.Worker): after a beta.
+
+21. REVIEW DISPOSITION (revision 10, 2026-11-30) AND THE PLAN
+
+Two reviews of 2884eb4 (GPT, GEMINI). docs/STEP40.md has what was run.
+
+Held, and fixed
+  - check_response/2 took a message of the program's own for the reply
+    (GPT): a false result. Requests carry gen.erl's [alias | Ref].
+  - :no_dead_pids_in_state passed with the pid in an improper list
+    (GPT): a false pass.
+  - :global.del_lock/2, Registry.unregister/2's link, a registry's late
+    news of a death, a thrown result of a gen_statem (GEMINI): the
+    hand-written models, each wrong against the BEAM.
+  - A reply in a property's view was :system; refines: did not take a
+    map (GEMINI).
+  - "The other fixes of November were missed because the kernel fuses a
+    receive's timeout with the next effect, and a death with its
+    messages" (GEMINI; GPT: "investigate signal ordering"). Right, and
+    the first of the two was not a missing feature but a reduction
+    that hid behaviour. It is gone for every scenario. The second is an
+    option (async_signals).
+  - "async_stream is not translated from source" (both). Right; step 39
+    said otherwise.
+
+Did not hold
+  - :pg.join/3 of a dead process (GEMINI): the BEAM does the same.
+  - "A registry refuses a key whose dead owner is still listed"
+    (GEMINI): register/3 asks whether the owner is alive. What is true
+    is that lookup/2 shows the entry for a while.
+
+Adopted
+  - GPT's supervision law (rest_for_one, with the two wrong strategies
+    as its counterexamples), with the observer in the fixture, as GPT
+    said to start. It needed no change to the checker.
+  - GPT's beta gate, as the measure: the two verdict fixes (done),
+    green public CI (done before this round's changes; to be seen
+    again), one Task regression told apart on affected and repaired
+    code (three), one downstream supervision law that rejects a
+    realistic misconfiguration (done).
+
+Not done
+  - Agent.update(agent, Map, :put, args) (GEMINI): apply/3 on a
+    library's module. Small; no user has asked.
+  - :reply_discipline, :no_stale_monitors_in_state (GEMINI): see
+    STEP40.md for why not.
+  - An expired timer whose message is on its way (for #16020).
+
+The plan (one list, from the two reviews and the author)
+  1. The owner's: file the Tracker report and the db_connection
+     questions. They are public now.
+  2. Differential generators for what is written by hand: gen_statem
+     (callback modes, actions, timeouts, postpone) and Registry, like
+     the one for GenServer. This round found five mistakes there by
+     reading; a generator finds the sixth. (GEMINI 3, GPT's "compare
+     the source, the model and the BEAM".)
+  3. Registry from Elixir's source, one partition, behind an option,
+     next to the model: a real library scenario and a test of the model
+     every user of Registry relies on. (GPT, GEMINI 5.)
+  4. Task.Supervised.stream from Elixir's source in place of the copy,
+     then the two stream fixes of November; a timer whose message is
+     on its way, then #16020. With the three that are told apart now
+     that is the whole series, each on affected and repaired code.
+     (GEMINI 2.)
+  5. A start and a stop with a finite timeout, against lifecycle
+     observations as GPT describes them: init/1 blocks after it has
+     registered, the deadline passes; what the caller gets, whether the
+     child is gone, whether the name is free. And terminate/2 that
+     blocks: the caller's timeout and the server's end are two events.
+  6. The view: processes started during the run with who started them,
+     and a history of starts and exits, when a law needs more than an
+     observer in the fixture gives. Then supervisor laws as checks by
+     name (permanent children alive or the supervisor gone; restarts
+     within the intensity). (GEMINI 4.)
+  7. async_signals per receiver (today: all messages of a death at
+     once, later), and its cost measured on the db_connection tree.
+  8. More than one node, in GPT's order: one remote monitor between
+     two nodes, node-local names and tables, one disconnect with a
+     request on its way, the outcomes against two real nodes; then
+     reconnection; then :pg, and :global last.

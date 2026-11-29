@@ -67,6 +67,7 @@ ExpectExit == {}
 CatchSegs == {}
 GlaClock == FALSE
 GlaClockQuiet == FALSE
+GlaAsyncSignals == FALSE
 HasTerminate == {}
 TimerKinds == {}
 KindBudget(k) == 0

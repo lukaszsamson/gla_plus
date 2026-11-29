@@ -68,3 +68,20 @@ only).
 `:no_dead_pids_in_state`: when a run has ended, no living server's
 state holds the pid of a process that is dead. The leak of a server
 that remembers its clients and does not monitor them.
+
+## The first run of the workflow
+
+The default suite in four partitions on six pairs, the generated
+programs and dialyzer: of 27 jobs 17 passed the first time. What the
+others found:
+
+- **Memory.** The JVM's default heap is a quarter of the machine's
+  memory, 4 GB on the runner; the models of `Phoenix.Tracker` and one
+  of the stream tests need more, and TLC said so (`inconclusive`).
+  `GLA_JAVA_OPTS` hands options to the JVM; the workflow sets
+  `-Xmx10g`.
+- **Elixir 1.19.5.** The port rule of `URI.parse/1` that step 38 tied
+  to "1.20.5 or later" is in 1.19.5 too. The prelude asks the Elixir
+  it is compiled with instead of comparing versions.
+- **Dialyzer** ran in the test environment and read the tests' support
+  code. It runs in `dev`.

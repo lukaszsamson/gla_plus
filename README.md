@@ -46,7 +46,7 @@ assumptions, not a proof.
 
 Design and roadmap: `HLD_DRAFT_MERGED.txt` (the plan is its last
 section). Development notes, one per step, with measurements:
-`docs/STEP0.md` to `docs/STEP38.md`. Census of
+`docs/STEP0.md` to `docs/STEP39.md`. Census of
 process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 
 ## How it works
@@ -94,6 +94,8 @@ what was run on which pair). A JDK 11 or newer: `GLA_JAVA`, or Homebrew's OpenJD
 `java` on the path. Nothing else: `tla2tools.jar` (TLC 1.7.4) is fetched
 on first use into the user's cache directory and installed only when
 its SHA-256 is the pinned one; `GLA_TLA2TOOLS` names a jar of your own.
+`GLA_JAVA_OPTS` gives the JVM more options (`-Xmx8g` where a large
+model runs out of the default heap).
 
     mix test                  # includes TLC runs; about 30 min
     mix test --only slow      # the large explorations; about 40 min

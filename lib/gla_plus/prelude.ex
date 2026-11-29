@@ -409,7 +409,9 @@ defmodule GlaPlus.Prelude do
   def string_split(string, %Regex{} = regex, options), do: Regex.split(regex, string, options)
   def string_split(string, pattern, options), do: String.split(string, pattern, options)
 
-  @uri_port_range Version.compare(System.version(), "1.20.5") != :lt
+  # (asked of the Elixir this is compiled with: the change came with
+  # 1.20.5 and with 1.19.5)
+  @uri_port_range URI.parse("x://h:65536").port == nil
 
   @doc """
   `URI.parse/1`, which Elixir writes with two regular expressions, without
@@ -478,7 +480,7 @@ defmodule GlaPlus.Prelude do
     }
   end
 
-  # (from Elixir 1.20.5 on a port above 65535 is nil; before, it is the
+  # (in newer Elixirs a port above 65535 is nil; before, it is the
   # number that was written)
   if @uri_port_range do
     defp uri_port(n) when n > 65535, do: nil

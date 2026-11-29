@@ -13,6 +13,9 @@ on:
 
 env:
   MIX_ENV: test
+  # (the runner's default heap, a quarter of its memory, is too small for
+  # the Tracker's and the streams' models)
+  GLA_JAVA_OPTS: "-Xmx10g"
 
 jobs:
   test:
@@ -56,6 +59,8 @@ jobs:
   static:
     name: format, dialyzer
     runs-on: ubuntu-latest
+    env:
+      MIX_ENV: dev
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1

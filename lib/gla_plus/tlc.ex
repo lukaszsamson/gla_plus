@@ -208,13 +208,19 @@ defmodule GlaPlus.TLC do
     java_args =
       [
         "-Djava.io.tmpdir=#{tmp}",
-        "-XX:+UseParallelGC",
-        # a long stretch of pure code is one deeply nested expression
-        "-Xss1g",
-        "-cp",
-        jar!(),
-        "tlc2.TLC"
+        "-XX:+UseParallelGC"
       ] ++
+        # GLA_JAVA_OPTS: more options for the JVM, e.g. "-Xmx8g" where
+        # its default heap (a quarter of the machine's memory) is too
+        # small for a large model
+        String.split(System.get_env("GLA_JAVA_OPTS") || "") ++
+        [
+          # a long stretch of pure code is one deeply nested expression
+          "-Xss1g",
+          "-cp",
+          jar!(),
+          "tlc2.TLC"
+        ] ++
         no_spec_te() ++
         [
           "-workers",

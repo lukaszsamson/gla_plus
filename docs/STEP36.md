@@ -156,5 +156,7 @@ that waits for messages and sends.
   which uses them). The comparison is now made only for the calls that
   take a pid.
 - `mix dialyzer` passes; `mix compile --force` gives no warnings.
-- The slow suite was not run again for this step when this was
-  written; see the commit that follows.
+- Slow suite on commit 98e14b3: 15 passed, 2,426 s. It took 1,879 s
+  in step 35 with nothing else running either time: 29% more. Which of
+  the changes costs it (the later `DOWN`, the leaders in the state, the
+  second version of more closures) has not been measured.

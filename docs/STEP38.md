@@ -228,3 +228,22 @@ but 1.21-dev.
 `mix.exs` asks for `~> 1.19`. `.github/workflows/ci.yml` has the five
 pairs and the development branch; it has not run, the repository has
 no address yet.
+
+## Verification
+
+- Default suite: the table above (811 tests on each of five pairs).
+- Slow suite, Elixir 1.21-dev, OTP 28, TLC 1.7.4, nothing else
+  running, commit 668f593: 15 passed, 1,967 s. Step 35 had
+  1,879 s and step 36 2,426 s (both with the 1.8.0 nightly jar). The
+  29% of step 36 are not there; what they were in that one run is not
+  known.
+- `mix dialyzer` passes (33 reports ignored, each with its reason);
+  `mix compile --force`, `mix docs` and `mix format --check-formatted`
+  are clean.
+- `mix hex.build` is part of the suite now (the consumer test unpacks
+  what it builds).
+
+Known and not fixed: the order in which a map with atom keys is
+enumerated; `String.to_existing_atom/1` for an atom the scenario's
+code does not contain; hashes (md5, phash2); the view of a property
+function has no ETS tables, names or monitors yet.

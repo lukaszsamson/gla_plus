@@ -10,7 +10,8 @@ schedule that produces it, the same schedule on the BEAM, and the repair.
 
 ## What you need
 
-- Elixir and Erlang/OTP (developed on Elixir 1.21-dev and OTP 28).
+- Elixir 1.19 or newer on Erlang/OTP 27 or newer (developed on Elixir
+  1.21-dev and OTP 28).
 - A JDK, version 11 or newer. `GLA_JAVA` names the `java` to use;
   otherwise Homebrew's OpenJDK and the `java` on the path are tried.
 - Nothing else. On first use `tla2tools.jar` (TLC 1.7.4) is downloaded

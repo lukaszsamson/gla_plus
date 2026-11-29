@@ -89,8 +89,8 @@ every option.
 
 ## Requirements
 
-Elixir 1.20 or 1.21 on OTP 28 or 29 (see `docs/STEP35.md` for what was
-run on which). A JDK 11 or newer: `GLA_JAVA`, or Homebrew's OpenJDK, or
+Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29 (`docs/STEP38.md` has
+what was run on which pair). A JDK 11 or newer: `GLA_JAVA`, or Homebrew's OpenJDK, or
 `java` on the path. Nothing else: `tla2tools.jar` (TLC 1.7.4) is fetched
 on first use into the user's cache directory and installed only when
 its SHA-256 is the pinned one; `GLA_TLA2TOOLS` names a jar of your own.

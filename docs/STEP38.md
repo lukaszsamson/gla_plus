@@ -185,3 +185,46 @@ modules of the corpus (the same module in several builds counted each
 time) 8,160 expressions are ones the matcher takes and 503 are not,
 and the 503 are in 16 modules (Earmark's parser, Credo's checks,
 Dialyxir), none of which is on a path from a process's entry point.
+
+## The versions
+
+The owner's range: Elixir 1.19 to 1.21 on OTP 27 to 29. Elixir 1.19
+does not run on OTP 29, so there are five pairs of released versions,
+and the development branch. The default suite on each, in a worktree of
+its own with its own build and its own checkouts of the upstream
+projects, TLC 1.7.4.
+
+The first round (commit 1a559d1) found, besides two tests that this
+step's own change to the replay had broken on every version:
+
+- Elixir 1.19 and 1.20.4: `URI.encode/2` is a comprehension into a
+  binary there, which is the primop `bs_init_writable`; it was not
+  translated. It is now (an empty binary; the size is a hint).
+- `URI.parse/1` gives a port above 65,535 as the number up to Elixir
+  1.20.4 and as `nil` from 1.20.5 on. The prelude's `uri_parse/1`,
+  written against 1.21, follows the version it is compiled with.
+- OTP 27: `supervisor` computes `Now - Period` when a child is
+  restarted. Five tests gave their scenario `min_int: 0` and were
+  `inconclusive` there, which is the right answer to that bound.
+- Run with `MIX_BUILD_ROOT` set, the tests built the upstream projects
+  into that directory and did not find them.
+
+The second round, commit 8966112, every test of the default suite:
+
+| Elixir | OTP | result | time |
+|---|---|---|---|
+| 1.19.4 | 27.3.4.6 | 811 passed, 15 excluded | 2,556 s |
+| 1.19.4 | 28.5.0.8 | 811 passed, 15 excluded | 2,224 s |
+| 1.20.4 | 27.3.4.6 | 811 passed, 15 excluded | 2,695 s |
+| 1.20.4 | 29.1.1 | 811 passed, 15 excluded | 2,588 s |
+| 1.21-dev (25b22f7) | 28.5.0.1 | 811 passed, 15 excluded | 2,231 s |
+
+(Two or three of them ran at the same time on twelve cores; the times
+say nothing about a suite alone.) Not run: 1.20 on OTP 28 as a pair of
+its own (1.20.5 on OTP 28 ran the suite of step 35; 1.19 and 1.21 ran
+this one on OTP 28), 1.21-dev on OTP 29, the slow suite on anything
+but 1.21-dev.
+
+`mix.exs` asks for `~> 1.19`. `.github/workflows/ci.yml` has the five
+pairs and the development branch; it has not run, the repository has
+no address yet.

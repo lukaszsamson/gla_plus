@@ -1706,11 +1706,12 @@ The plan
      a gen_statem: gen_statem with state functions, timeouts that fire,
      state enter, terminate/3; Registry (register / unregister / a
      process ending / lookup, keys, dispatch, update_value, via names);
-     :pg; timers and cancel. The probes of the two reviews are the
+     :pg; timers and cancel. (Begun: step 75 has the actions of a
+     gen_statem, Registry without processes ending, and :pg.) The probes of the two reviews are the
      seeds of the generators.
   3. Registry from Elixir's source, next to the model.
   4. A timer whose message is on its way (#16020).
-  5. A start and a stop with a finite timeout.
+  5. A start and a stop with a finite timeout. (Done: STEP41.md.)
   6. The view: who started a process, a history of starts and exits;
      then supervisor laws as checks by name.
   7. async_signals per receiver; the sender of an exit signal waits

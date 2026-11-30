@@ -161,6 +161,54 @@ The law of the supervision tree (step 40) passed with a replacement
 child that had only tried to start. It asks now that the two new
 processes are alive, with `view.started`.
 
+## What followed from it
+
+**`terminate/3` found something at once.** db_connection's connection
+is a gen_statem with a `terminate/3` that calls the adapter's
+`disconnect/2`. Until now the model ended the connection without it.
+The large exploration of the pool's tree stopped on the first line of
+that callback (`Exception.format_exit/1`, a text for people). That
+function has a text of its own now, declared as an assumption, and the
+callback runs.
+
+**Generators for what is written by hand** (`test/step75_hand_models_fuzz_test.exs`,
+in CI with the seed of the day): lists of gen_statem actions (timeouts
+of 0 and their cancels, changes of state, `next_event`, `postpone`), a
+Registry used by three processes, a `:pg` scope. They are the probes of
+the two reviews made into programs that write programs. 60 gen_statem
+programs on a second seed, and the first sizes of the other two, agree
+with the BEAM; the generator itself wrote one program that never ends
+on the BEAM (a postponed event that inserts a change of state), which
+it no longer writes.
+
+**A start and a stop with a finite timeout** (item 5 of the plan;
+`test/step76_timeouts_test.exs`, five programs against the BEAM). Both
+stopped the check before.
+
+  * `GenServer.start_link(m, a, timeout: t)` (gen_statem too): while
+    `init/1` has not returned the start may give up. It unlinks the
+    process, kills it and returns `{:error, :timeout}`; the starter gets
+    no `EXIT`; an answer the process still sends is dropped. Within the
+    bound `max_call_timeouts`, like the timeout of a call; with the
+    clock, when the time has come.
+  * `GenServer.stop(s, reason, t)`: the time is for the answer to the
+    request and then for the end of the server. When either does not
+    come the caller exits with `:timeout`; the server keeps the request,
+    ends when it gets to it, and its answer is dropped. (OTP takes what
+    the answer took off the second wait; here the second wait has the
+    whole time again.)
+
+**What depends on the OTP in use.** CI on OTP 27 showed three of this
+round's fixes to be OTP 28's behaviour: `:pg.get_members/2` of a scope
+that is not there (`badarg` before 28), `spawn/1` of a function that
+takes arguments (`badarg` in the caller before 28), and POSIX classes
+with caseless and ucp (PCRE2). Each asks the OTP it is compiled with.
+And on Elixir before 1.21 the `exception/1` of `defexception` calls
+`Kernel.struct!/2`; it was not recognised, and every `raise` of a
+built-in exception stopped the check there. That was pushed without a
+run on a released Elixir; the suite is run on two more pairs locally
+before a push now.
+
 ## Not done
 
   * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
@@ -173,5 +221,8 @@ processes are alive, with `view.started`.
   * `whereis` inside a closure or a recursive function.
   * The order in which a map with more than 32 integer keys is
     enumerated.
+  * On OTP 27 (the PCRE before PCRE2) `:re`'s `global` stops earlier
+    after an empty match in one generated case (`\b|\s`): the model
+    follows OTP 28 there.
   * `Task.Supervised.stream/7` from source, and with it the two stream
     fixes of November.

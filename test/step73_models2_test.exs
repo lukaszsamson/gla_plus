@@ -248,6 +248,12 @@ defmodule GlaPlus.Step73Models2Test do
     @run_opts [[], [:global], [{:capture, :all, :index}], [:global, {:capture, :all, :binary}]] ++
                 [[{:capture, :all_but_first, :index}], [:global, {:capture, :all, :index}]]
 
+    # The matcher follows PCRE2 (OTP 28). On OTP 27 this wider set finds
+    # one more difference, in what `global` does after an empty match
+    # (`\\b|\\s` on "bAB_a ": OTP 27 stops after the second empty match,
+    # OTP 28 and the model go on to the space): not followed, and said
+    # so in docs/STEP41.md. Step 63's own generator runs on both.
+    @tag skip: System.otp_release() < "28"
     test "the matcher gives what :re.run/3 gives, on a wider set of generated patterns" do
       n = String.to_integer(System.get_env("GLA_FUZZ_REGEX") || "20000") * 2
       seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")

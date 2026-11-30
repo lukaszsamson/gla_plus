@@ -74,7 +74,7 @@ defmodule GlaPlus.Models.Regex do
 
   # --- options --------------------------------------------------------
 
-  # {caseless, multiline, dotall}
+  # {caseless, multiline, dotall, ucp}
   defp flags(copts, source, subject) do
     :lists.foreach(
       fn opt ->
@@ -99,7 +99,7 @@ defmodule GlaPlus.Models.Regex do
     )
 
     {:lists.member(:caseless, copts), :lists.member(:multiline, copts),
-     :lists.member(:dotall, copts)}
+     :lists.member(:dotall, copts), :lists.member(:ucp, copts)}
   end
 
   defp ascii?(bin, i) do
@@ -268,6 +268,11 @@ defmodule GlaPlus.Models.Regex do
       {:close, i, start} ->
         m(rest, s, pos, :maps.put(i, {start, pos - start}, caps), fl)
 
+      # (x+ and the last of x{n,} is the loop itself: an iteration that
+      # matched nothing ends it, the first one too)
+      {:rep, inner, 1, :inf, greedy} ->
+        m([inner, {:again, inner, :inf, greedy, pos} | rest], s, pos, caps, fl)
+
       {:rep, inner, min, max, greedy} when min > 0 ->
         m([inner, {:rep, inner, min - 1, less(max), greedy} | rest], s, pos, caps, fl)
 
@@ -275,18 +280,20 @@ defmodule GlaPlus.Models.Regex do
         m(rest, s, pos, caps, fl)
 
       {:rep, inner, 0, max, true} ->
-        case m([inner, {:again, inner, less(max), true, pos} | rest], s, pos, caps, fl) do
+        case m([inner, more(inner, max, true, pos) | rest], s, pos, caps, fl) do
           nil -> m(rest, s, pos, caps, fl)
           found -> found
         end
 
       {:rep, inner, 0, max, false} ->
         case m(rest, s, pos, caps, fl) do
-          nil -> m([inner, {:again, inner, less(max), false, pos} | rest], s, pos, caps, fl)
+          nil -> m([inner, more(inner, max, false, pos) | rest], s, pos, caps, fl)
           found -> found
         end
 
-      # (a repetition that matched nothing is not repeated)
+      # (a repetition without an upper bound that matched nothing is not
+      # repeated; one with a bound is that many optional copies, and each
+      # is tried whatever the one before it matched)
       {:again, inner, max, greedy, start} ->
         if pos == start,
           do: m(rest, s, pos, caps, fl),
@@ -348,6 +355,9 @@ defmodule GlaPlus.Models.Regex do
     end
   end
 
+  defp more(inner, :inf, greedy, pos), do: {:again, inner, :inf, greedy, pos}
+  defp more(inner, max, greedy, _pos), do: {:rep, inner, 0, max - 1, greedy}
+
   defp less(:inf), do: :inf
   defp less(n), do: n - 1
 
@@ -360,12 +370,24 @@ defmodule GlaPlus.Models.Regex do
   defp other_case(c) when c >= ?a and c <= ?z, do: c - 32
   defp other_case(c), do: c
 
+  # Caseless: the letter in its other case is asked for too. With `ucp`
+  # [:upper:] and [:lower:] are properties of the character (Lu, Ll),
+  # which caseless does not widen; without it they are ranges like any.
   defp member?(c, items, fl),
-    do: in_items?(c, items) or (elem(fl, 0) and in_items?(other_case(c), items))
+    do:
+      in_items?(c, items, true) or
+        (elem(fl, 0) and in_items?(other_case(c), items, not elem(fl, 3)))
 
-  defp in_items?(_c, []), do: false
-  defp in_items?(c, [{:not, ranges} | rest]), do: not in_items?(c, ranges) or in_items?(c, rest)
-  defp in_items?(c, [{lo, hi} | rest]), do: (c >= lo and c <= hi) or in_items?(c, rest)
+  defp in_items?(_c, [], _cased), do: false
+
+  defp in_items?(c, [{:not, ranges} | rest], cased),
+    do: not in_items?(c, ranges, cased) or in_items?(c, rest, cased)
+
+  defp in_items?(c, [{:cased, lo, hi} | rest], cased),
+    do: (cased and c >= lo and c <= hi) or in_items?(c, rest, cased)
+
+  defp in_items?(c, [{lo, hi} | rest], cased),
+    do: (c >= lo and c <= hi) or in_items?(c, rest, cased)
 
   defp word_at?(s, i) do
     i >= 0 and i < byte_size(s) and word?(:binary.at(s, i))
@@ -445,6 +467,7 @@ defmodule GlaPlus.Models.Regex do
 
   defp p_atom("(" <> rest, {n, names}) do
     {inner, rest, st} = p_alt(rest, {n + 1, names})
+    not_inside(inner, n + 1)
     {{:group, n + 1, inner}, closed(rest), st}
   end
 
@@ -512,6 +535,42 @@ defmodule GlaPlus.Models.Regex do
       (is_tuple(node) and (elem(node, 0) == :wordb or elem(node, 0) == :look))
   end
 
+  # A reference to the group it stands in. Where the group is entered
+  # once, the group is not set yet and the reference fails, there as
+  # here. Under a repetition (of the reference inside the group, or of
+  # anything the group stands in: `(\\1a|)+`) it means what the group
+  # held the time before, by rules that are left to PCRE.
+  defp not_inside(inner, i),
+    do: if(refers?(inner, i, false), do: Prelude.unsupported(:regex_backreference), else: :ok)
+
+  # (rep: under a repetition inside the group)
+  defp refers?({:backref, j}, i, rep), do: rep and j == i
+  defp refers?({:seq, nodes}, i, rep), do: any_refers?(nodes, i, rep)
+  defp refers?({:alt, nodes}, i, rep), do: any_refers?(nodes, i, rep)
+  defp refers?({:group, _, inner}, i, rep), do: refers?(inner, i, rep)
+  defp refers?({:look, inner, _}, i, rep), do: refers?(inner, i, rep)
+  defp refers?({:rep, inner, _, _, _}, i, _rep), do: refers?(inner, i, true)
+  defp refers?(_, _i, _rep), do: false
+
+  defp any_refers?([], _i, _rep), do: false
+
+  defp any_refers?([node | rest], i, rep),
+    do: refers?(node, i, rep) or any_refers?(rest, i, rep)
+
+  # Is there a group in what is repeated that holds a reference to itself?
+  defp self_ref?({:group, i, inner}) when i != nil,
+    do: refers?(inner, i, true) or self_ref?(inner)
+
+  defp self_ref?({:group, nil, inner}), do: self_ref?(inner)
+  defp self_ref?({:seq, nodes}), do: any_self_ref?(nodes)
+  defp self_ref?({:alt, nodes}), do: any_self_ref?(nodes)
+  defp self_ref?({:look, inner, _}), do: self_ref?(inner)
+  defp self_ref?({:rep, inner, _, _, _}), do: self_ref?(inner)
+  defp self_ref?(_), do: false
+
+  defp any_self_ref?([]), do: false
+  defp any_self_ref?([node | rest]), do: self_ref?(node) or any_self_ref?(rest)
+
   defp closed(")" <> rest), do: rest
   defp closed(_), do: Prelude.unsupported(:regex_syntax)
 
@@ -527,6 +586,7 @@ defmodule GlaPlus.Models.Regex do
     {inner, rest, {n2, names2}} = p_alt(rest, {n + 1, names})
 
     if named(name, names2) != -1, do: Prelude.unsupported(:regex_syntax)
+    not_inside(inner, n + 1)
     {{:group, n + 1, inner}, closed(rest), {n2, names2 ++ [{name, n + 1}]}}
   end
 
@@ -616,7 +676,7 @@ defmodule GlaPlus.Models.Regex do
 
   defp p_items("[:" <> rest, acc) do
     {name, rest} = p_posix(rest, "")
-    p_items(rest, posix(name) ++ acc)
+    p_items(no_range(rest), posix(name) ++ acc)
   end
 
   defp p_items(bin, acc) do
@@ -636,9 +696,14 @@ defmodule GlaPlus.Models.Regex do
         p_items(rest, [{c, c} | acc])
 
       {{:ranges, ranges}, _} ->
-        p_items(rest, ranges ++ acc)
+        p_items(no_range(rest), ranges ++ acc)
     end
   end
+
+  # (\d-z, [:alpha:]-z: "invalid range in character class"; a - before
+  # the ] is a character)
+  defp no_range(<<?-, c, _::binary>>) when c != ?], do: Prelude.unsupported(:regex_class)
+  defp no_range(rest), do: rest
 
   defp p_item(<<?\\, c, rest::binary>>) do
     cond do
@@ -665,8 +730,8 @@ defmodule GlaPlus.Models.Regex do
   defp posix("alpha"), do: [{?a, ?z}, {?A, ?Z}]
   defp posix("digit"), do: digits()
   defp posix("alnum"), do: [{?a, ?z}, {?A, ?Z}, {?0, ?9}]
-  defp posix("upper"), do: [{?A, ?Z}]
-  defp posix("lower"), do: [{?a, ?z}]
+  defp posix("upper"), do: [{:cased, ?A, ?Z}]
+  defp posix("lower"), do: [{:cased, ?a, ?z}]
   defp posix("space"), do: spaces()
   defp posix("word"), do: words()
   defp posix("xdigit"), do: [{?0, ?9}, {?a, ?f}, {?A, ?F}]
@@ -693,9 +758,16 @@ defmodule GlaPlus.Models.Regex do
   defp count_like?(<<c, _::binary>>), do: (c >= ?0 and c <= ?9) or c == ?, or c == 32
   defp count_like?(_), do: false
 
-  defp p_lazy(atom, min, max, "?" <> rest), do: {{:rep, atom, min, max, false}, not_again(rest)}
   defp p_lazy(_atom, _min, _max, "+" <> _), do: Prelude.unsupported(:regex_possessive)
-  defp p_lazy(atom, min, max, rest), do: {{:rep, atom, min, max, true}, not_again(rest)}
+
+  defp p_lazy(atom, min, max, rest) do
+    if self_ref?(atom), do: Prelude.unsupported(:regex_backreference)
+
+    case rest do
+      "?" <> rest -> {{:rep, atom, min, max, false}, not_again(rest)}
+      _ -> {{:rep, atom, min, max, true}, not_again(rest)}
+    end
+  end
 
   # (a quantifier of a quantifier is a syntax error in PCRE)
   defp not_again(<<c, _::binary>>) when c == ?* or c == ?+ or c == ?? or c == ?{,

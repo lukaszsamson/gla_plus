@@ -128,7 +128,9 @@ defmodule GlaPlus.Step63RegexTest do
     different = Enum.filter(results, &is_tuple/1)
     assert different == []
     # (the generator keeps to what the matcher has: nearly all are compared)
-    assert Enum.count(results, &(&1 == :same)) > n * 0.99
+    # (about one in a hundred is a reference to its own group under a
+    # repetition, which the matcher leaves to PCRE)
+    assert Enum.count(results, &(&1 == :same)) > n * 0.985
   end
 
   defp in_model(fun, args) do

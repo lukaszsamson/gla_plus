@@ -149,3 +149,10 @@ of 29 have the BEAM's outcome among the model's.
   constant; with it they pass.
 - The other pairs of versions and the tests added since: the
   workflow's run on the pushed commit.
+- Slow suite, Elixir 1.21-dev, OTP 28, nothing else running: 15
+  passed, 2,056 s (1,967 s in step 38: the timeout that is a step of
+  its own costs about 5% there).
+- The workflow on the pushed commit: every test job on the five pairs
+  and on Elixir main with OTP 29 passed; dialyzer reported the improper
+  list `[:alias | ref]` of the request's tag, which is one on purpose
+  and is in the list of ignored reports with that reason now.

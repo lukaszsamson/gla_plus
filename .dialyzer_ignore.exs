@@ -13,5 +13,8 @@
   {"lib/gla_plus/compiler.ex", :call},
   # @task_announces is a constant of the Elixir the library is compiled
   # with: one branch of the `if` is dead in every build, by design
-  {"lib/gla_plus/models/task_stream.ex", :pattern_match}
+  {"lib/gla_plus/models/task_stream.ex", :pattern_match},
+  # [:alias | ref] is the tag gen.erl gives a request: an improper list
+  # on purpose
+  {"lib/gla_plus/prelude.ex", :improper_list_constr}
 ]

@@ -571,7 +571,19 @@ defmodule GlaPlus.Check do
     if Scenario.elixir_props(scenario) == [] and :one_outcome not in scenario.checks,
       do: [],
       else:
-        [:state, :result, :alive, :messages, :finished, :ok, :exit, :running, :cast, :call] ++
+        [
+          :state,
+          :result,
+          :alive,
+          :messages,
+          :finished,
+          :started,
+          :ok,
+          :exit,
+          :running,
+          :cast,
+          :call
+        ] ++
           [:system, true, false, nil] ++ named(scenario)
   end
 
@@ -606,12 +618,16 @@ defmodule GlaPlus.Check do
           alive: tla_map(all, &"GlaBool(Alive(#{&1}))"),
           messages:
             tla_map(all, &"TList([i \\in 1..Len(mbox[#{&1}]) |-> GlaMessage(mbox[#{&1}][i])])"),
-          finished: "GlaBool(Terminal /\\ Settled)"
+          finished: "GlaBool(Ended)",
+          # the processes started during the run, in the order they were
+          # started: {pid, alive?}
+          started: "GlaStarted"
         ]
 
         """
         GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
         GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
+        GlaStarted == LET ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(ix) |-> TTup(<<TPid(Spares[ix[j]]), GlaBool(Alive(Spares[ix[j]]))>>)])
         GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
         GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
         """ <>
@@ -621,7 +637,7 @@ defmodule GlaPlus.Check do
              at =
                if kind in [:always, :map],
                  do: "halt # <<>>",
-                 else: "halt # <<>> \\/ ~(Terminal /\\ Settled)"
+                 else: "halt # <<>> \\/ ~Ended"
 
              good =
                if kind in [:observe, :map],
@@ -637,7 +653,10 @@ defmodule GlaPlus.Check do
            end))
       end
 
-    ended = "(halt = <<>> /\\ Terminal /\\ Settled) =>"
+    # (a run has ended: nothing is left to do and no timer can still fire;
+    # for the timers that are left, the moment before they would)
+    ended = "(halt = <<>> /\\ Ended) =>"
+    quiet = "(halt = <<>> /\\ Terminal /\\ Settled) =>"
     first_map = Enum.find_index(props, &(elem(&1, 0) == :map))
 
     refinements =
@@ -675,11 +694,11 @@ defmodule GlaPlus.Check do
       plain <>
       refinements <>
       """
-      GlaDefaultObs == #{tla_map(all, fn n -> if n in with_state, do: "st[#{n}]", else: "GlaResultOf(#{n})" end)}
+      GlaDefaultObs == #{tla_map(all, fn n -> if n in with_state, do: "(IF Alive(#{n}) THEN st[#{n}] ELSE GlaResultOf(#{n}))", else: "GlaResultOf(#{n})" end)}
       GlaCheck_no_stray_messages == #{ended} \\A p \\in Procs : mbox[p] = <<>>
       GlaCheck_no_leftover_processes == #{ended} \\A p \\in SpareSet : ~Alive(p)
       GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)
-      GlaCheck_no_leftover_timers == #{ended} \\A t \\in sys.timers : ~LiveTimer(t)
+      GlaCheck_no_leftover_timers == #{quiet} \\A t \\in sys.timers : ~LiveTimer(t)
       GlaCheck_no_unexpected_messages == ~(halt = <<>> /\\ last.act = "recv" /\\ last.loc = "use GenServer default" /\\ last.out[1] = "ret")
       RECURSIVE GlaDeadPid(_)
       GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsImp(v) /\\ (GlaDeadPid(v.it) \\/ \\E i \\in 1..Len(v.il) : GlaDeadPid(v.il[i]))) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k])) \\/ (IsFun(v) /\\ \\E i \\in 1..Len(v.f[3]) : GlaDeadPid(v.f[3][i]))
@@ -850,7 +869,7 @@ defmodule GlaPlus.Check do
           observation(scenario),
           scenario.bounds,
           extra(scenario),
-          "GlaCheck_one_outcome == (halt = <<>> /\\ Terminal /\\ Settled) => GlaObs = #{first}\n"
+          "GlaCheck_one_outcome == (halt = <<>> /\\ Ended) => GlaObs = #{first}\n"
         )
       )
 

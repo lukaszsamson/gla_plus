@@ -496,7 +496,11 @@ defmodule GlaPlus.Fuzz.Proc do
         clock: :quiet,
         async_signals: opts[:async_signals] == true
       },
-      bounds: %{max_spawns: 4 * length(statements) + 1, max_mailbox: 6, max_timer_fires: 0}
+      bounds: %{
+        max_spawns: Keyword.get(opts, :spawns, 4 * length(statements) + 1),
+        max_mailbox: 6,
+        max_timer_fires: 0
+      }
     )
   end
 end

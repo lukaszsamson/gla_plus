@@ -113,7 +113,7 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 
 | Check | A counterexample when |
 |---|---|
-| `:one_outcome` | two finished runs end differently. What is compared is `observe:` if the scenario has one, else every process's result and every server's state. The result lists the outcomes; the trace is a run that ends with another than the first. |
+| `:one_outcome` | two finished runs end differently. What is compared is `observe:` if the scenario has one, else every process's result and every server's state (for a server that has ended: how it ended). The result lists the outcomes; the trace is a run that ends with another than the first. |
 | `:no_stray_messages` | a run has ended and a process still has a message in its mailbox (a late reply, a `DOWN` nobody took). |
 | `:no_leftover_processes` | a run has ended and a process that was started during it is still alive. |
 | `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |

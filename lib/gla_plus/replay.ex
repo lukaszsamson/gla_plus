@@ -416,6 +416,16 @@ defmodule GlaPlus.Replay do
     do: "{" <> (t |> Tuple.to_list() |> Enum.map_join(", ", &code/1)) <> "}"
 
   defp code(l) when is_list(l), do: "[" <> Enum.map_join(l, ", ", &code/1) <> "]"
+
+  defp code(%{__struct__: mod} = s) do
+    "struct!(#{inspect(mod)}, " <> code(Map.to_list(Map.from_struct(s))) <> ")"
+  end
+
+  defp code(m) when is_map(m) and map_size(m) > 0 do
+    "%{" <>
+      Enum.map_join(Map.to_list(m), ", ", fn {k, v} -> "#{code(k)} => #{code(v)}" end) <> "}"
+  end
+
   defp code(t), do: inspect(t, limit: :infinity)
 
   defp wrap(text) do

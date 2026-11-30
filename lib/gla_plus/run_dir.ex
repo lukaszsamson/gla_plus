@@ -51,9 +51,9 @@ defmodule GlaPlus.RunDir do
 
     probe =
       if obs,
-        # (settled: not the instant between a death and its consequences)
-        do:
-          "GlaObs == #{obs}\nGlaTerminalProbe == (Terminal /\\ Settled) => PrintT(<<\"GLA_TERMINAL\", GlaObs>>)",
+        # (ended: not the instant between a death and its consequences,
+        # nor a moment at which a timer can still fire)
+        do: "GlaObs == #{obs}\nGlaTerminalProbe == Ended => PrintT(<<\"GLA_TERMINAL\", GlaObs>>)",
         else: "GlaTerminalProbe == TRUE"
 
     """

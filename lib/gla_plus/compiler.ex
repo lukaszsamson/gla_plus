@@ -984,13 +984,20 @@ defmodule GlaPlus.Compiler do
     end)
   end
 
-  defp default_body(:handle_call, [msg, _from, _s]),
-    do:
-      "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_call\"), #{msg}>>), h, \"use GenServer default\")"
+  # (Elixir raises for a process that proc_lib started, which a GenServer
+  # is: a RuntimeError that names the process. Here the message says
+  # "this process" where Elixir prints the pid or the name.)
+  defp default_body(:handle_call, [_msg, _from, _s]), do: default_raise("call", "handle_call/3")
+  defp default_body(:handle_cast, [_msg, _s]), do: default_raise("cast", "handle_cast/2")
 
-  defp default_body(:handle_cast, [msg, _s]),
-    do:
-      "ORaise(TAtom(\"error\"), TTup(<<TAtom(\"bad_cast\"), #{msg}>>), h, \"use GenServer default\")"
+  defp default_raise(verb, callback) do
+    error = %RuntimeError{
+      message:
+        "attempted to #{verb} GenServer (this process) but no #{callback} clause was provided"
+    }
+
+    "ORaise(TAtom(\"error\"), #{literal!(error)}, h, \"use GenServer default\")"
+  end
 
   defp default_body(:handle_info, [_msg, s]),
     do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), h, \"use GenServer default\")"
@@ -3472,7 +3479,7 @@ defmodule GlaPlus.Compiler do
     {:erlang, :cancel_timer, 1} => {"cancel_timer", [0]},
     {:erlang, :cancel_timer, 2} => {"cancel_timer", [0, 1]},
     {:erlang, :exit, 2} => {"exit", [0, 1]},
-    {:erlang, :exit_signal, 2} => {"exit", [0, 1]},
+    {:erlang, :exit_signal, 2} => {"exit_signal", [0, 1]},
     {:erlang, :is_process_alive, 1} => {"alive", [0]},
     {Process, :flag, 2} => {"flag", [0, 1]},
     {Process, :link, 1} => {"link", [0]},
@@ -3482,7 +3489,13 @@ defmodule GlaPlus.Compiler do
     {Process, :demonitor, 2} => {"demonitor", [0, 1]},
     {Process, :send_after, 3} => {"send_after", [2, 0, 1]},
     {Process, :cancel_timer, 1} => {"cancel_timer", [0]},
-    {Process, :exit, 2} => {"exit", [0, 1]},
+    # (Elixir 1.21: erlang:exit_signal/2; before: erlang:exit/2 -- what the
+    # running Elixir rewrites the call to)
+    {Process, :exit, 2} =>
+      {if(match?({:erlang, :exit_signal}, :elixir_rewrite.inline(Process, :exit, 2)),
+         do: "exit_signal",
+         else: "exit"
+       ), [0, 1]},
     {Process, :alive?, 1} => {"alive", [0]},
     # a process started during the run takes one of the scenario's spare
     # processes (bounds: max_spawns)
@@ -3505,6 +3518,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :rg_set, 3} => {"rg_set", [0, 1, 2]},
     {GlaPlus.Prelude, :rg_meta, 2} => {"rg_meta", [0, 1]},
     {GlaPlus.Prelude, :rg_put_meta, 3} => {"rg_put_meta", [0, 1, 2]},
+    {GlaPlus.Prelude, :rg_whereis, 2} => {"rg_whereis", [0, 1]},
     {GlaPlus.Prelude, :pg_new, 2} => {"pg_new", [0, 1]},
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},
@@ -4089,6 +4103,19 @@ defmodule GlaPlus.Compiler do
         assume("one node: node/0 and node/1 are :nonode@nohost")
         kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
 
+      # A lookup of a name is a step of its own where the code can be cut
+      # into steps: the process behind the name can end, or give the
+      # name up, before what the caller does next with the pid. (Inside a
+      # closure or a recursive function it is read with the rest.)
+      {mod, fun, arity} == {GenServer, :whereis, 1} and ctx.mode not in [:fun, :guard] ->
+        effect(
+          "OSys",
+          [{"\"whereis_g\"", no_fv()}, {"<<" <> codes(vs) <> ">>", fvs(vs)}],
+          ctx,
+          k,
+          :choice
+        )
+
       {mod, fun, arity} == {GenServer, :whereis, 1} ->
         bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
 
@@ -4124,6 +4151,19 @@ defmodule GlaPlus.Compiler do
 
       {mod, fun, arity} == {:erlang, :fun_info_mfa, 1} ->
         kf.({"TTup(<<TAtom(\"erlang\"), TAtom(\"apply\"), TInt(2)>>)", fvs(vs)})
+
+      {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] and
+          ctx.mode not in [:fun, :guard] ->
+        none = {"TAtom(\"#{if mod == Process, do: "nil", else: "undefined"}\")", no_fv()}
+        args = vs ++ [none]
+
+        effect(
+          "OSys",
+          [{"\"whereis_a\"", no_fv()}, {"<<" <> codes(args) <> ">>", fvs(args)}],
+          ctx,
+          k,
+          :choice
+        )
 
       {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] ->
         none = if mod == Process, do: "nil", else: "undefined"
@@ -4273,9 +4313,12 @@ defmodule GlaPlus.Compiler do
         )
 
         [to, req | rest] = vs
-        tmo = List.first(rest) || {"TInt(5000)", no_fv()}
+
+        # (gen_statem:call/2 waits for ever, and says so in its exit reason)
+        default = if mod == :gen_statem, do: "TAtom(\"infinity\")", else: "TInt(5000)"
+        tmo = List.first(rest) || {default, no_fv()}
         # what the exit reason of a failed call names: {Reason, {Module, call, Args}}
-        shown = if mod == GenServer or rest != [], do: [to, req, tmo], else: [to, req]
+        shown = if mod != :gen_server or rest != [], do: [to, req, tmo], else: [to, req]
 
         mfa =
           {"TTup(<<#{str_atom(mod)}, TAtom(\"call\"), TList(<<#{codes(shown)}>>)>>)", fvs(shown)}

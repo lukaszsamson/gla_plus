@@ -5,11 +5,19 @@ defmodule GlaPlus.Models.Registry do
   Elixir's own, which is built on ETS tables, partitions and a
   supervisor of its own).
 
-  A registry is a process that does nothing, registered under the
-  registry's name, and a set of entries `{key, pid, value}` kept by the
-  kernel. As on the BEAM: `register/3` links the caller to the registry,
-  a key of a `:unique` registry has one process, and an entry is gone
-  when its process is.
+  A registry is two processes and a set of entries `{key, pid, value}`
+  kept by the kernel: the supervisor, registered under the registry's
+  name, and one partition. Both trap exits. As on the BEAM:
+  `register/3` links the caller to the partition and returns its pid; a
+  process with keys that ends, with whatever reason, is a message to the
+  partition and nothing more; an exit signal to the supervisor from
+  anybody but the process that started it is ignored; when the
+  supervisor ends (its starter ended, or it was stopped) the partition
+  ends with `:shutdown`, and that is what the processes with keys get.
+  A key of a `:unique` registry has one process; `lookup/2` and
+  `dispatch/3` list the entries in the order they were registered,
+  `keys/2` the newest first; an entry is gone some time after its
+  process is.
 
   Modelled: `start_link/1` and `child_spec/1` with `keys: :unique` or
   `:duplicate` and a name, `register/3`, `unregister/2`, `lookup/2`,
@@ -40,7 +48,8 @@ defmodule GlaPlus.Models.Registry do
 
     case Process.whereis(name) do
       nil ->
-        pid = spawn_link(fn -> K.idle() end)
+        parent = self()
+        pid = spawn_link(fn -> K.registry_sup(parent) end)
 
         # two processes can start the same registry at once: the name
         # goes to one of them
@@ -52,7 +61,15 @@ defmodule GlaPlus.Models.Registry do
             {:error, {:already_started, Process.whereis(name)}}
         else
           true ->
-            K.rg_new(name, keys, pid)
+            ref = make_ref()
+            send(pid, {:gla_go, ref})
+
+            partition =
+              receive do
+                {^ref, partition} -> partition
+              end
+
+            K.rg_new(name, keys, partition)
             for {key, value} <- Keyword.get(opts, :meta, []), do: K.rg_put_meta(name, key, value)
             {:ok, pid}
         end
@@ -101,10 +118,7 @@ defmodule GlaPlus.Models.Registry do
     :ok
   end
 
-  def whereis_name({registry, key}) do
-    case K.rg_lookup(registry, key) do
-      [{pid, _} | _] -> pid
-      [] -> :undefined
-    end
-  end
+  # (of a unique registry; a process that has ended is not there)
+  def whereis_name({registry, key}), do: K.rg_whereis(registry, key)
+  def whereis_name({registry, key, _value}), do: K.rg_whereis(registry, key)
 end

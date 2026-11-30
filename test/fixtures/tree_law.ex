@@ -33,14 +33,24 @@ defmodule Fix.TreeLaw do
   @doc """
   The law of this tree: wc depends on wb, wa on neither. So after wb
   has crashed and the tree has recovered, wa is the process it was, wb
-  and wc are new ones, and wb was initialised before wc.
+  and wc are new ones, all three are there, and wb was initialised
+  before wc.
   """
   def recovers_in_order(view) do
     ups = for {:up, id, pid} <- view.messages.obs, do: {id, pid}
 
+    # (the messages are attempts to start: a child whose init/1 then
+    # returned :ignore has sent one too. So the new wb and the new wc
+    # have to be alive: view.started lists the processes of the run.)
+    started = view.started
+
     case ups do
-      [wa: _, wb: b1, wc: c1, wb: b2, wc: c2] -> b1 != b2 and c1 != c2
-      _ -> false
+      [wa: _, wb: b1, wc: c1, wb: b2, wc: c2] ->
+        b1 != b2 and c1 != c2 and :lists.member({b2, true}, started) and
+          :lists.member({c2, true}, started)
+
+      _ ->
+        false
     end
   end
 end

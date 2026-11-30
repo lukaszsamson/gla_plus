@@ -116,6 +116,76 @@ defmodule GlaPlus.Prelude do
     end
   end
 
+  @doc """
+  The process a registry has its name on: the supervisor of Elixir's
+  `Registry`. It traps exits and ends when the process that started it
+  does, or when it is stopped; its partition goes first, with `:shutdown`.
+  """
+  def registry_sup(parent) do
+    Process.flag(:trap_exit, true)
+
+    receive do
+      {:gla_go, ref} ->
+        sup = self()
+        part = spawn_link(fn -> registry_partition(sup, parent, ref) end)
+        __MODULE__.registry_sup_loop(parent, part)
+
+      # (started by the loser of a race for the name: not needed)
+      :gla_idle_not_needed ->
+        :ok
+    end
+  end
+
+  @doc false
+  def registry_sup_loop(parent, part) do
+    receive do
+      {:EXIT, ^parent, reason} ->
+        __MODULE__.registry_stop_partition(part)
+        exit(reason)
+
+      # (Elixir's supervisor would start a new partition, with no entries)
+      {:EXIT, ^part, _reason} ->
+        unsupported(:registry_partition_ended)
+
+      {:EXIT, _other, _reason} ->
+        __MODULE__.registry_sup_loop(parent, part)
+
+      {:system, {from, tag}, {:terminate, reason}} ->
+        __MODULE__.registry_stop_partition(part)
+        send(from, {tag, :ok})
+        exit(reason)
+    end
+  end
+
+  @doc false
+  def registry_stop_partition(part) do
+    Process.exit(part, :shutdown)
+
+    receive do
+      {:EXIT, ^part, _} -> :ok
+    end
+  end
+
+  @doc """
+  The partition of a registry: the process that `register/3` links the
+  caller to and returns. It traps exits (the end of a process that has
+  keys is a message to it, and nothing more) and ends when the
+  supervisor tells it to, or ends itself.
+  """
+  def registry_partition(sup, starter, ref) do
+    Process.flag(:trap_exit, true)
+    send(starter, {ref, self()})
+    __MODULE__.registry_partition_loop(sup)
+  end
+
+  @doc false
+  def registry_partition_loop(sup) do
+    receive do
+      {:EXIT, ^sup, reason} -> exit(reason)
+      {:EXIT, _other, _reason} -> __MODULE__.registry_partition_loop(sup)
+    end
+  end
+
   @doc false
   # (a library feature the model does not have: stops the check)
   def unsupported(_what), do: :erlang.nif_error(:model_only)
@@ -133,6 +203,7 @@ defmodule GlaPlus.Prelude do
         rg_set: 3,
         rg_meta: 2,
         rg_put_meta: 3,
+        rg_whereis: 2,
         pg_new: 2,
         pg_join: 3,
         pg_leave: 3,

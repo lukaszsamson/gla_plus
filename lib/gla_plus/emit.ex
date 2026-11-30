@@ -53,7 +53,8 @@ defmodule GlaPlus.Emit do
                 name: name,
                 init: frame(seg, env, "sminit"),
                 event: statem_dispatch(mod),
-                enter: state_enter?(mod)
+                enter: state_enter?(mod),
+                term3: statem_terminate(mod)
               }
             end
 
@@ -195,10 +196,11 @@ defmodule GlaPlus.Emit do
     HandleContinue(p, arg, s, h) ==
       #{optional(server_parts ++ started, :cont, "arg, s, h", "ORaise(TAtom(\"error\"), TAtom(\"undef\"), h, \"handle_continue/2 is not defined\")")}
     \\* terminate/2 of the servers that define one
-    HasTerminate == {#{server_parts |> Enum.filter(& &1.term) |> Enum.map_join(", ", & &1.name)}}
-    TermMods == {#{started |> Enum.filter(& &1.term) |> Enum.map_join(", ", & &1.name)}}
+    \\* ... and terminate/3 of the state machines
+    HasTerminate == {#{(Enum.filter(server_parts, & &1.term) ++ Enum.filter(statem_parts, & &1.term3)) |> Enum.map_join(", ", & &1.name)}}
+    TermMods == {#{(Enum.filter(started, & &1.term) ++ Enum.filter(started_sm, & &1.term3)) |> Enum.map_join(", ", & &1.name)}}
     HandleTerminate(p, reason, s, h) ==
-      #{optional(server_parts ++ started, :term, "reason, s, h", "ORet(TAtom(\"ok\"), h, \"\")")}
+      #{terminates(server_parts ++ started, statem_parts ++ started_sm)}
     \\* Timers with a budget of their own, by where they are started
     \\* ("idle": the timeout a callback returns).
     TimerKinds == {#{Enum.map_join(kinds, ", ", fn {k, _} -> Compiler.str(k) end)}}
@@ -385,7 +387,33 @@ defmodule GlaPlus.Emit do
         end
 
       "(CASE " <>
-        Enum.join(arms ++ ["OTHER -> OExit(TAtom(\"undef\"), \"\")"], "\n       [] ") <> ")"
+        Enum.join(
+          arms ++ ["OTHER -> ORaise(TAtom(\"error\"), TAtom(\"undef\"), h, \"\")"],
+          "\n       [] "
+        ) <> ")"
+    end
+  end
+
+  defp statem_terminate(mod),
+    do:
+      if(Compiler.callback_kind(mod, :terminate, 3) == :user,
+        do: Compiler.entry_operator(mod, :terminate, 3)
+      )
+
+  # terminate/2 of a GenServer takes the state, terminate/3 of a gen_statem
+  # the state and the data
+  defp terminates(servers, statems) do
+    arms =
+      for(
+        %{term: op} = part when op != nil <- servers,
+        do: "#{who(part)} -> #{op}(p, reason, s, h)"
+      ) ++
+        for %{term3: op} = part when op != nil <- statems,
+            do: "#{who(part)} -> #{op}(p, reason, Elem(s, 1), Elem(s, 2), h)"
+
+    case arms do
+      [] -> "ORet(TAtom(\"ok\"), h, \"\")"
+      _ -> "CASE " <> Enum.join(arms, " [] ") <> " [] OTHER -> ORet(TAtom(\"ok\"), h, \"\")"
     end
   end
 
@@ -447,7 +475,8 @@ defmodule GlaPlus.Emit do
           name: "TAtom(#{Compiler.str(Atom.to_string(mod))})",
           init: Compiler.entry_operator(mod, :init, 1),
           event: statem_dispatch(mod),
-          enter: state_enter?(mod)
+          enter: state_enter?(mod),
+          term3: statem_terminate(mod)
         }
 
         started_parts(modules, done, [part | done_sm])
@@ -490,6 +519,17 @@ defmodule GlaPlus.Emit do
     do: "[pc |-> \"#{seg}\", env |-> #{env}, wait |-> [w |-> FALSE], ctx |-> [k |-> \"#{kind}\"]]"
 
   # Scenario arguments are Elixir terms; `{:pid, name}` stands for a process.
+  # (a map, a struct: its keys and values, a pid wherever one is named)
+  defp term(m) when is_map(m) and map_size(m) > 0 do
+    if names_pid?(m) do
+      "MapFromPairs(<<" <>
+        Enum.map_join(:maps.to_list(m), ", ", fn {k, v} -> "<<#{term(k)}, #{term(v)}>>" end) <>
+        ">>)"
+    else
+      Compiler.literal!(m)
+    end
+  end
+
   defp term({:pid, name}) when is_atom(name), do: "TPid(#{name})"
 
   defp term(t) when is_tuple(t) and tuple_size(t) > 0 and elem(t, 0) != :pid,
@@ -499,4 +539,10 @@ defmodule GlaPlus.Emit do
     do: "TList(<<" <> Enum.map_join(l, ", ", &term/1) <> ">>)"
 
   defp term(t), do: Compiler.literal!(t)
+
+  defp names_pid?({:pid, name}) when is_atom(name), do: true
+  defp names_pid?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&names_pid?/1)
+  defp names_pid?([h | t]), do: names_pid?(h) or names_pid?(t)
+  defp names_pid?(m) when is_map(m), do: m |> :maps.to_list() |> Enum.any?(&names_pid?/1)
+  defp names_pid?(_), do: false
 end

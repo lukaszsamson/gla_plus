@@ -2611,6 +2611,8 @@ defmodule GlaPlus.Compiler do
                 "a Task.async_stream that is suspended (zipped with another stream)",
               task_stream_foreign_down:
                 "a DOWN message of another monitor arriving while a Task.async_stream is enumerated",
+              global_nodes:
+                "a lock of :global on nodes other than this one (the model has one node)",
               enumerable_struct:
                 "enumeration of a struct other than a Range, a MapSet or a Stream (its own Enumerable implementation is not looked up)",
               enumerable_other:

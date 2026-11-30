@@ -106,10 +106,25 @@ defmodule GlaPlus.TLC.Output do
   defp balanced(">>" <> _rest, 1, acc), do: acc <> ">>"
   defp balanced(">>" <> rest, depth, acc), do: balanced(rest, depth - 1, acc <> ">>")
 
+  # (a string is passed over whole: an atom may be named ">>")
+  defp balanced("\"" <> rest, depth, acc) do
+    {string, rest} = quoted(rest, "\"")
+    balanced(rest, depth, acc <> string)
+  end
+
   defp balanced(<<c::utf8, rest::binary>>, depth, acc),
     do: balanced(rest, depth, acc <> <<c::utf8>>)
 
   defp balanced("", _depth, acc), do: acc <> ">>"
+
+  # The rest of a string whose opening quote has been read, and what
+  # follows it.
+  defp quoted("\\" <> <<c::utf8, rest::binary>>, acc),
+    do: quoted(rest, acc <> "\\" <> <<c::utf8>>)
+
+  defp quoted("\"" <> rest, acc), do: {acc <> "\"", rest}
+  defp quoted(<<c::utf8, rest::binary>>, acc), do: quoted(rest, acc <> <<c::utf8>>)
+  defp quoted("", acc), do: {acc, ""}
 
   defp stats(raw) do
     counts =

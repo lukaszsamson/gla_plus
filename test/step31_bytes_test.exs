@@ -103,7 +103,6 @@ defmodule GlaPlus.Step31BytesTest do
       {"r5_part_bad", :part_bad, ["abc"]},
       {"r5_lengths", :lengths, []},
       {"r5_existing", :existing, ["not_utf8"]},
-      {"r5_not_existing", :existing, ["no atom of this program 123"]},
       {"r5_units", :units, []}
     ]
 
@@ -115,6 +114,16 @@ defmodule GlaPlus.Step31BytesTest do
         assert r.kind == :pass and r.exhaustive, Check.format(r)
         assert results == [[apply(Fix.Review5, fun, args)]]
       end
+    end
+
+    # (round 11: the BEAM has atoms the model does not know of, so for a
+    # name that no code of the scenario contains the model cannot say)
+    test "r5_not_existing" do
+      {r, _} =
+        run("r5_not_existing", c1: {Fix.Review5, :existing, ["no atom of this program 123"]})
+
+      assert r.kind == :unsupported, Check.format(r)
+      assert r.reason =~ "to_existing_atom"
     end
 
     test "String.length of text that is not ASCII stops the run (graphemes are not modelled)" do

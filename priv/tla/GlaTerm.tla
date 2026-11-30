@@ -102,13 +102,28 @@ TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 2 /\ t.t[1] = TAtom("$gla_trace")
                   THEN t.t[2] ELSE TAtom("error")
 (* The model's own stops are not Erlang errors: no try catches them. *)
 Uncatchable(r) == r = IntOverflow \/ IsUnsupported(r)
-(* The struct of a built-in exception made from a message (or, for other   *)
-(* arguments, from the argument as given).                                 *)
-ExceptionOf(mod, arg) ==
-  Ok(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
-             IF k = TAtom("__struct__") THEN mod
-             ELSE IF k = TAtom("__exception__") THEN True
-             ELSE arg]))
+(* The exception/1 that `defexception` writes: `dflt` is the struct with   *)
+(* its default fields. A binary is the message (if the struct has one), a  *)
+(* list of {field, value} is put into the struct, a field the struct does  *)
+(* not have is a KeyError (what __struct__/1 raises).                      *)
+RECURSIVE ExcFields(_, _)
+ExcFields(m, kv) ==
+  IF kv = <<>> THEN Ok(TMap(m))
+  ELSE IF ~(Is(Head(kv), "t") /\ Len(Head(kv).t) = 2) THEN Err(TAtom("function_clause"))
+  ELSE IF Head(kv).t[1] \notin DOMAIN m
+  THEN Err(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("key"),
+                        TAtom("term"), TAtom("message")} |->
+                  IF k = TAtom("__struct__") THEN TAtom("Elixir.KeyError")
+                  ELSE IF k = TAtom("__exception__") THEN True
+                  ELSE IF k = TAtom("key") THEN Head(kv).t[1]
+                  ELSE TAtom("nil")]))
+  ELSE ExcFields([m EXCEPT ![Head(kv).t[1]] = Head(kv).t[2]], Tail(kv))
+ExceptionOf(dflt, hasmsg, arg) ==
+  IF Is(arg, "b")
+  THEN (IF hasmsg THEN Ok(TMap([dflt.m EXCEPT ![TAtom("message")] = arg]))
+        ELSE Err(TAtom("function_clause")))
+  ELSE IF Is(arg, "l") THEN ExcFields(dflt.m, arg.l)
+  ELSE Err(TAtom("function_clause"))
 Exc(mod, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
                         IF k = TAtom("__struct__") THEN TAtom(mod)
                         ELSE IF k = TAtom("__exception__") THEN True ELSE TBin(msg)])
@@ -126,7 +141,11 @@ ExcTagged(x, tag, n) == Is(x, "t") /\ Len(x.t) = n /\ x.t[1] = TAtom(tag)
 ExcNormalize(kind, x) ==
   IF kind # TAtom("error") THEN Ok(x)
   ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m THEN Ok(x)
-  ELSE IF x = TAtom("badarg") \/ ExcTagged(x, "badarg", 2)
+  \* ({:badarg, term}, and {:badkey, key, term} with a term that is no map:
+  \* the message is made with inspect)
+  ELSE IF ExcTagged(x, "badarg", 2) \/ (ExcTagged(x, "badkey", 3) /\ ~Is(x.t[3], "m"))
+  THEN Err(Unsupported(-12))
+  ELSE IF x = TAtom("badarg")
   THEN Ok(Exc("Elixir.ArgumentError", <<97, 114, 103, 117, 109, 101, 110, 116, 32, 101, 114, 114, 111, 114>>))   \* "argument error"
   ELSE IF x = TAtom("badarith")
   THEN Ok(Exc("Elixir.ArithmeticError",   \* "bad argument in arithmetic expression"
@@ -441,9 +460,14 @@ BinSplit3(x, p, opts) == IF opts = Nil THEN BinSplit(x, p)
                          ELSE StrUnsup
 StrReplace(x, p, r) == IF Is(x, "b") /\ Pat(p) /\ Is(r, "b") THEN Ok(TBin(ReplaceAll(x.b, p.b, r.b)))
                        ELSE StrUnsup
-StrTrim(x)      == IF Is(x, "b") THEN Ok(TBin(TrimR(TrimL(x.b)))) ELSE Err(TAtom("function_clause"))
-StrTrimL(x)     == IF Is(x, "b") THEN Ok(TBin(TrimL(x.b))) ELSE Err(TAtom("function_clause"))
-StrTrimR(x)     == IF Is(x, "b") THEN Ok(TBin(TrimR(x.b))) ELSE Err(TAtom("function_clause"))
+\* (white space that is not ASCII is trimmed too on the BEAM: text with
+\* such bytes stops the check)
+StrTrim(x)      == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                   ELSE IF ~Ascii(x.b) THEN StrUnsup ELSE Ok(TBin(TrimR(TrimL(x.b))))
+StrTrimL(x)     == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                   ELSE IF ~Ascii(x.b) THEN StrUnsup ELSE Ok(TBin(TrimL(x.b)))
+StrTrimR(x)     == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
+                   ELSE IF ~Ascii(x.b) THEN StrUnsup ELSE Ok(TBin(TrimR(x.b)))
 StrTrim2(x, p)  == IF Is(x, "b") /\ Pat(p) THEN Ok(TBin(StripR(StripL(x.b, p.b), p.b))) ELSE StrUnsup
 StrTrimL2(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(TBin(StripL(x.b, p.b))) ELSE StrUnsup
 StrTrimR2(x, p) == IF Is(x, "b") /\ Pat(p) THEN Ok(TBin(StripR(x.b, p.b))) ELSE StrUnsup
@@ -534,7 +558,20 @@ RECURSIVE Digits(_)
 Digits(n) == IF n < 10 THEN <<48 + n>> ELSE Digits(n \div 10) \o <<48 + (n % 10)>>
 IntBytes(n) == IF n < 0 THEN <<45>> \o Digits(0 - n) ELSE Digits(n)
 IntToBin(x)  == IF Is(x, "i") THEN Ok(TBin(IntBytes(x.i))) ELSE Err(TAtom("badarg"))
-UtilsRaise(x) == IF Is(x, "b") THEN Ok(Exc("Elixir.RuntimeError", x.b)) ELSE Ok(x)
+\* Kernel.Utils.raise/1: a binary is a RuntimeError, an exception is itself.
+\* (A module held in a variable is its exception([]), anything else an
+\* ArgumentError whose message is made with inspect: not in the model.)
+UtilsRaise(x) == IF Is(x, "b") THEN Ok(Exc("Elixir.RuntimeError", x.b))
+                 ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m
+                         /\ TAtom("__struct__") \in DOMAIN x.m THEN Ok(x)
+                 ELSE Err(Unsupported(-11))
+\* erlang:raise/3 with a class that is none of the three returns badarg
+RaiseClass(c) == IF c \in {TAtom("error"), TAtom("exit"), TAtom("throw")} THEN Ok(c)
+                 ELSE Err(Unsupported(-16))
+\* what `after` takes; anything else is the error timeout_value
+TimeoutOk(t) == t = TAtom("infinity") \/ (Is(t, "i") /\ t.i >= 0)
+\* node/1: of a pid or a reference (one node)
+NodeOf(x) == IF Is(x, "p") \/ Is(x, "r") THEN Ok(TAtom("nonode@nohost")) ELSE Err(TAtom("badarg"))
 GuardErr(r) == IF r = IntOverflow
                THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a guard")
                ELSE IF IsUnsupported(r)
@@ -601,13 +638,28 @@ BifNeg(a)    == IF IsInt(a) THEN InRange(-a.i)
                 ELSE IF IsFlt(a) THEN Ok(TFlt(0 - a.fn, a.fd)) ELSE Err(TAtom("badarith"))
 
 (* =:= is the same term. == also holds for an integer and a float of the   *)
-(* same value (not looked for inside tuples, lists and maps).              *)
+(* same value, wherever they are in a tuple, a list or the values of a map *)
+(* (the keys of a map are compared as =:= does).                           *)
 BifEqExact(a, b) == Ok(Bool(a = b))
 BifNeExact(a, b) == Ok(Bool(a # b))
 NumEq(a, b)  == IF IsNum(a) /\ IsNum(b) /\ (IsFlt(a) \/ IsFlt(b))
                 THEN NumN(a) * NumD(b) = NumN(b) * NumD(a) ELSE a = b
-BifEq(a, b)  == Ok(Bool(NumEq(a, b)))
-BifNe(a, b)  == Ok(Bool(~NumEq(a, b)))
+RECURSIVE TermEqv(_, _)
+TermEqv(a, b) ==
+  IF a = b THEN TRUE
+  ELSE IF IsNum(a) /\ IsNum(b) THEN NumEq(a, b)
+  ELSE IF IsTuple(a) /\ IsTuple(b)
+  THEN Len(a.t) = Len(b.t) /\ \A i \in 1..Len(a.t) : TermEqv(a.t[i], b.t[i])
+  ELSE IF IsList(a) /\ IsList(b)
+  THEN Len(a.l) = Len(b.l) /\ \A i \in 1..Len(a.l) : TermEqv(a.l[i], b.l[i])
+  ELSE IF IsImp(a) /\ IsImp(b)
+  THEN /\ Len(a.il) = Len(b.il) /\ TermEqv(a.it, b.it)
+       /\ \A i \in 1..Len(a.il) : TermEqv(a.il[i], b.il[i])
+  ELSE IF IsMap(a) /\ IsMap(b)
+  THEN DOMAIN a.m = DOMAIN b.m /\ \A k \in DOMAIN a.m : TermEqv(a.m[k], b.m[k])
+  ELSE FALSE
+BifEq(a, b)  == Ok(Bool(TermEqv(a, b)))
+BifNe(a, b)  == Ok(Bool(~TermEqv(a, b)))
 
 BifNot(a)    == IF IsBool(a) THEN Ok(Bool(a = False)) ELSE Err(TAtom("badarg"))
 BifAnd(a, b) == IF IsBool(a) /\ IsBool(b) THEN Ok(Bool(a = True /\ b = True)) ELSE Err(TAtom("badarg"))
@@ -624,7 +676,8 @@ BifIsBinary(a)  == Ok(Bool(Is(a, "b")))
 \* (the identifier of an unnamed ETS table is a reference too)
 BifIsReference(a) == Ok(Bool(IsRef(a) \/ Is(a, "e")))
 BifIsFunction(a) == Ok(Bool(IsFun(a)))
-BifIsFunction2(a, n) == Ok(Bool(IsFun(a) /\ IsInt(n) /\ a.f[2] = n.i))
+BifIsFunction2(a, n) == IF ~(IsInt(n) /\ n.i >= 0) THEN Err(TAtom("badarg"))
+                        ELSE Ok(Bool(IsFun(a) /\ a.f[2] = n.i))
 \* fun_info(Fun, arity); the other items are not in the model
 BifFunInfo(f, item) == IF ~IsFun(f) THEN Err(TAtom("badarg"))
                        ELSE IF item = TAtom("arity") THEN Ok(TTup(<<item, TInt(f.f[2])>>))

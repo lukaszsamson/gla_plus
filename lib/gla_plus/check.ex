@@ -350,6 +350,33 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
+          ["unsupported", id] when id in -17..-11//1 ->
+            text =
+              case id do
+                -11 ->
+                  "raise/1 or reraise/2 with a module held in a variable, or with a value that is no exception (its message is made with inspect)"
+
+                -12 ->
+                  "rescue of an error {:badarg, term}, or of {:badkey, key, term} with a term that is no map: the message of the exception is made with inspect"
+
+                -13 ->
+                  "inspect of a float, of an improper list or of text that is not ASCII"
+
+                -14 ->
+                  "to_existing_atom (binary_to_existing_atom, list_to_existing_atom) of a name that no code of the scenario contains: the BEAM may have that atom (OTP, Elixir and the dependencies make many), the model cannot know"
+
+                -15 ->
+                  "a function of lists (map, foldl, filter) given something that is no list: the reason it ends with differs between releases of OTP"
+
+                -16 ->
+                  "erlang:raise/3 with a class that is not error, exit or throw"
+
+                -17 ->
+                  "inspect/2 with options other than limit: :infinity and printable_limit: :infinity"
+              end
+
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", 0] ->
             text = "enumeration of a value that is not a list, a map, a MapSet or a range"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

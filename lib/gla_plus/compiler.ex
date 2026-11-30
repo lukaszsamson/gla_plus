@@ -1638,6 +1638,18 @@ defmodule GlaPlus.Compiler do
              Process.put(:gla_loc, here)
              {ac, afv} = comp(shape.after_body, env, ctx, k)
 
+             # A time that is no timeout (a negative number, an atom) is
+             # the error timeout_value, when no message is there to take.
+             {ac, afv} =
+               if tc == "TAtom(\"infinity\")" or tc =~ ~r/^TInt\(\d+\)$/ do
+                 {ac, afv}
+               else
+                 {ec, efv} = on_err(ctx, {"TAtom(\"timeout_value\")", no_fv()})
+
+                 {"(IF TimeoutOk(#{tc}) THEN #{ac} ELSE #{ec})",
+                  afv |> MapSet.union(efv) |> MapSet.union(tfv)}
+               end
+
              {"IF #{r} = TAtom(\"$timeout\")\nTHEN #{ac}\nELSE #{mc}", MapSet.union(mfv, afv)}
            end)
 
@@ -2485,7 +2497,24 @@ defmodule GlaPlus.Compiler do
            call.(:maps, :from_list, [call.(:lists, :map, [each, call.(:maps, :to_list, [map])])])}
 
         {:filter, [f, map]} ->
-          each = :cerl.c_fun([pv], :cerl.c_apply(fv, [part.(1), part.(2)]))
+          # (maps:filter/2 has a case on what the function gives: anything
+          # but true and false is a case_clause)
+          other = :cerl.c_var(:"gla$o")
+
+          fail =
+            :cerl.c_primop(:cerl.c_atom(:match_fail), [
+              :cerl.c_tuple([:cerl.c_atom(:case_clause), other])
+            ])
+
+          each =
+            :cerl.c_fun(
+              [pv],
+              :cerl.c_case(:cerl.c_apply(fv, [part.(1), part.(2)]), [
+                :cerl.c_clause([:cerl.c_atom(true)], :cerl.c_atom(true)),
+                :cerl.c_clause([:cerl.c_atom(false)], :cerl.c_atom(false)),
+                :cerl.c_clause([other], fail)
+              ])
+            )
 
           {f,
            call.(:maps, :from_list, [
@@ -3545,6 +3574,59 @@ defmodule GlaPlus.Compiler do
   defp exception_module?(mod),
     do: builtin_exception?(mod) and not MapSet.member?(Process.get(:gla_mods), mod)
 
+  # The struct of an exception with its default fields, as code, and
+  # whether it has a message: for a module whose exception/1 is the one
+  # `defexception` writes (it calls nothing but __struct__/1 and itself).
+  defp default_exception(mod) do
+    allowed = [
+      {:local, :exception, 1},
+      {:local, :__struct__, 1},
+      {:erlang, :is_binary, 1},
+      {:erlang, :is_list, 1},
+      {:erlang, :error, 1},
+      {:erlang, :error, 2}
+    ]
+
+    with {:module, _} <- Code.ensure_loaded(mod),
+         true <- function_exported?(mod, :__struct__, 0),
+         {:ok, def} <- fun_def(mod, :exception, 1),
+         true <- Enum.all?(calls_of(def), &(&1 in allowed)),
+         struct = mod.__struct__(),
+         {:ok, code} <- lit(struct) do
+      {code, is_map_key(struct, :message)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp calls_of(tree) do
+    :cerl_trees.fold(
+      fn node, acc ->
+        case :cerl.type(node) do
+          :apply ->
+            op = :cerl.apply_op(node)
+
+            if :cerl.is_c_fname(op),
+              do: [{:local, :cerl.fname_id(op), :cerl.fname_arity(op)} | acc],
+              else: [:unknown | acc]
+
+          :call ->
+            m = :cerl.call_module(node)
+            f = :cerl.call_name(node)
+
+            if :cerl.is_literal(m) and :cerl.is_literal(f),
+              do: [{:cerl.concrete(m), :cerl.concrete(f), :cerl.call_arity(node)} | acc],
+              else: [:unknown | acc]
+
+          _ ->
+            acc
+        end
+      end,
+      [],
+      tree
+    )
+  end
+
   @effects Map.keys(@sys) ++
              @spawn3 ++
              Map.keys(@prelude) ++
@@ -4020,7 +4102,22 @@ defmodule GlaPlus.Compiler do
       is_map_key(@intrinsics, {mod, fun, arity}) ->
         {op, self?, take} = @intrinsics[{mod, fun, arity}]
 
-        if mod == Enum do
+        # (not only Enum: whatever lists a map lists it in this order)
+        if mod == Enum or
+             {mod, fun} in [
+               {:maps, :keys},
+               {:maps, :values},
+               {:maps, :to_list},
+               {:maps, :fold},
+               {:maps, :map},
+               {:maps, :filter},
+               {:maps, :foreach},
+               {Map, :keys},
+               {Map, :values},
+               {Map, :to_list},
+               {MapSet, :to_list},
+               {:sets, :to_list}
+             ] do
           assume(
             "maps and MapSets are enumerated in key order (what the BEAM does for up to 32 non-atom keys; not a language guarantee)"
           )
@@ -4088,6 +4185,13 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:binary, :part, 3} ->
         bif("BifBinaryPart", vs, ctx, k)
 
+      # with an encoding that is not known to be UTF-8, the name has to
+      # be ASCII: there the encodings agree
+      mod == :erlang and fun in [:atom_to_binary, :binary_to_atom, :binary_to_existing_atom] and
+        arity == 2 and
+          elem(Enum.at(vs, 1), 0) not in ["TAtom(\"utf8\")", "TAtom(\"unicode\")"] ->
+        bif(@text_bifs[{fun, arity}] <> "Enc", vs, ctx, k)
+
       mod == :erlang and is_map_key(@text_bifs, {fun, arity}) ->
         bif(@text_bifs[{fun, arity}], Enum.take(vs, 1), ctx, k)
 
@@ -4101,9 +4205,15 @@ defmodule GlaPlus.Compiler do
         kf.({"TTup(<<TAtom(\"$fun\"), #{Enum.map_join(vs, ", ", &elem(&1, 0))}>>)", fvs(vs)})
 
       # one node
-      mod == :erlang and fun == :node and arity in [0, 1] ->
+      mod == :erlang and fun == :node and arity == 0 ->
         assume("one node: node/0 and node/1 are :nonode@nohost")
         kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
+
+      # (of a pid or a reference; of anything else it is badarg, which
+      # makes a guard false)
+      mod == :erlang and fun == :node and arity == 1 ->
+        assume("one node: node/0 and node/1 are :nonode@nohost")
+        bif("NodeOf", vs, ctx, k)
 
       # A lookup of a name is a step of its own where the code can be cut
       # into steps: the process behind the name can end, or give the
@@ -4182,7 +4292,11 @@ defmodule GlaPlus.Compiler do
           "inspect/1 prints integers, atoms, strings, tuples, lists and maps as Elixir does (no escapes, map keys in term order, structs as maps); pids, references and functions by their names in the model"
         )
 
-        bif("Inspect", [hd(vs)], ctx, k)
+        # (options change what is printed: only the two that cannot, for
+        # what the model prints, are taken)
+        if arity == 1,
+          do: bif("Inspect", vs, ctx, k),
+          else: bif("InspectOpts", vs, ctx, k)
 
       # what `rescue e ->` does to a caught reason
       {mod, fun, arity} == {Exception, :normalize, 3} ->
@@ -4250,7 +4364,7 @@ defmodule GlaPlus.Compiler do
             else:
               "ETS: tables are used by their owner only (use by another process stops the check; set shared_ets: true for it)"
           ) <>
-            "; set tables are traversed in key order; select/3 returns everything in one batch"
+            "; set tables are traversed in key order; select/3 hands out, in batches of the limit, what was in the table at the first call"
         )
 
         hbif(@ets[{fun, arity}], [{"self", no_fv()} | vs], ctx, k)
@@ -4264,12 +4378,27 @@ defmodule GlaPlus.Compiler do
       # raise with an explicit class (reraise, the end of an `after`)
       {mod, fun, arity} == {:erlang, :raise, 3} ->
         [class, reason, _trace] = vs
-        on_err(ctx, reason, class)
+
+        # (with a class that is none of the three, raise/3 returns badarg)
+        if elem(class, 0) in ["TAtom(\"error\")", "TAtom(\"exit\")", "TAtom(\"throw\")"],
+          do: on_err(ctx, reason, class),
+          else: bif("RaiseClass", [class], ctx, {:small, fn c -> on_err(ctx, reason, c) end})
 
       # MyError.exception(message): the struct of a built-in exception.
       # Exception modules of the scenario are translated like other code.
-      fun == :exception and arity == 1 and exception_module?(mod) ->
-        bif("ExceptionOf", [{"TAtom(#{str(Atom.to_string(mod))})", no_fv()} | vs], ctx, k)
+      # What the exception/1 of `defexception` does: a message, or a
+      # keyword list of fields, put into the struct with its defaults.
+      # (An exception/1 written by hand is translated or stops the check.)
+      fun == :exception and arity == 1 and exception_module?(mod) and
+          default_exception(mod) != nil ->
+        {defaults, message?} = default_exception(mod)
+
+        bif(
+          "ExceptionOf",
+          [{defaults, no_fv()}, {if(message?, do: "TRUE", else: "FALSE"), no_fv()} | vs],
+          ctx,
+          k
+        )
 
       {mod, fun, arity} in @starts and stub(mod, fun, arity) == nil ->
         Process.put(:gla_spawns, true)
@@ -4466,15 +4595,31 @@ defmodule GlaPlus.Compiler do
         end
       end
 
+    # The same `fn` is the same function wherever the code around it was
+    # inlined: two closures it makes are equal when they captured equal
+    # values, as on the BEAM. (The node carries the name the Erlang
+    # compiler gave the fun, so two that read alike are still two.)
+    key = {:fn, ctx.mod, node, free, Map.get(ctx, :rec)}
+
     id =
-      register_fun(
-        length(vars),
-        cap_params ++ arg_params,
-        body,
-        "fn at #{here}",
-        proc,
-        stepful?(:cerl.fun_body(node), ctx.mod)
-      )
+      case Process.get(:gla_remote_funs)[key] do
+        nil ->
+          id =
+            register_fun(
+              length(vars),
+              cap_params ++ arg_params,
+              body,
+              "fn at #{here}",
+              proc,
+              stepful?(:cerl.fun_body(node), ctx.mod)
+            )
+
+          Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, id))
+          id
+
+        id ->
+          id
+      end
 
     {"TFun(#{id}, #{length(vars)}, <<#{codes(caps)}>>)", fvs(caps)}
   end
@@ -4500,7 +4645,20 @@ defmodule GlaPlus.Compiler do
         end
       end
 
-    id = register_fun(a, params, body, "&#{f}/#{a}", proc, proc != nil)
+    # (&name/arity is one function of the module, wherever it is written)
+    key = {:local, mod, f, a}
+
+    id =
+      case Process.get(:gla_remote_funs)[key] do
+        nil ->
+          id = register_fun(a, params, body, "&#{f}/#{a}", proc, proc != nil)
+          Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, id))
+          id
+
+        id ->
+          id
+      end
+
     {"TFun(#{id}, #{a}, <<>>)", no_fv()}
   end
 
@@ -5223,7 +5381,8 @@ defmodule GlaPlus.Compiler do
 
   # a float: the fraction with the smallest denominator that is this float
   defp lit(f) when is_float(f) do
-    case Process.get(:gla_floats) == :fractions &&
+    # (-0.0 is not 0.0 for =:=, and a fraction has one zero: not modelled)
+    case Process.get(:gla_floats) == :fractions && <<f::float>> != <<-0.0::float>> &&
            Enum.find(1..10_000, fn d -> round(f * d) / d == f end) do
       no when no in [nil, false] ->
         :error
@@ -5303,7 +5462,12 @@ defmodule GlaPlus.Compiler do
       (s
        |> String.replace("\\", "\\\\")
        |> String.replace("\"", "\\\"")
-       |> String.replace("\n", " ")) <> "\""
+       # (written as TLA+ escapes: two atoms whose names differ by a
+       # newline and a space are two atoms)
+       |> String.replace("\n", "\\n")
+       |> String.replace("\t", "\\t")
+       |> String.replace("\r", "\\r")
+       |> String.replace("\f", "\\f")) <> "\""
   end
 
   defp indent(text), do: text |> String.split("\n") |> Enum.map_join("\n", &("  " <> &1))

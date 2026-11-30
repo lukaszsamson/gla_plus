@@ -3576,11 +3576,14 @@ defmodule GlaPlus.Compiler do
 
   # The struct of an exception with its default fields, as code, and
   # whether it has a message: for a module whose exception/1 is the one
-  # `defexception` writes (it calls nothing but __struct__/1 and itself).
+  # `defexception` writes (it calls nothing but __struct__/1, or struct!/2
+  # before Elixir 1.21, and itself).
   defp default_exception(mod) do
     allowed = [
       {:local, :exception, 1},
       {:local, :__struct__, 1},
+      # (Elixir before 1.21)
+      {Kernel, :struct!, 2},
       {:erlang, :is_binary, 1},
       {:erlang, :is_list, 1},
       {:erlang, :error, 1},

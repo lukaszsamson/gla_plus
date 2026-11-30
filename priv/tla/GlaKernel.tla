@@ -542,6 +542,7 @@ SysCall(p, op, g2, mb, loc) ==
                       ELSE Elem(opts[CHOOSE i \in names : TRUE], 2)
              tmos  == {i \in 1..Len(opts) : IsTagged(opts[i], 2, "timeout")
                                              /\ Elem(opts[i], 2) # TAtom("infinity")}
+             tmo   == IF tmos = {} THEN NoneT ELSE Elem(opts[CHOOSE i \in tmos : TRUE], 2)
          IN
          IF ~IsAtom(g2[1]) THEN SysBad
          ELSE IF g2[1] \notin StartMods \cup StartSmMods
@@ -549,10 +550,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF ~IsList(g2[3]) \/ \E i \in 1..Len(opts) :
                    ~IsTagged(opts[i], 2, "name") /\ ~IsTagged(opts[i], 2, "timeout")
          THEN SysUnsup("GenServer.start with options other than name and timeout is not modelled")
-         \* (the start would give up and kill the process that is still in
-         \* init/1; here it would wait for ever, which is another program)
-         ELSE IF tmos # {}
-         THEN SysUnsup("GenServer.start with a finite timeout is not modelled")
+         ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
+         THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
          ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local")
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} is not modelled")
          ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm)
@@ -580,7 +579,8 @@ SysCall(p, op, g2, mb, loc) ==
                                                       owner |-> k.owner, n |-> RgNext(Elem(via, 1))]},
                                       !.links = @ \cup {{q, k.owner}}]
                           ELSE Named(sysA, nm, q)
-              IN  [OneRef(SysOk(TAtom("$none"), sysB, mb)) EXCEPT
+              \* (val: the time the start waits for init/1, or none)
+              IN  [OneRef(SysOk(tmo, sysB, mb)) EXCEPT
                      !.born = q, !.hold = TRUE,
                      !.bfr = [pc |-> "gla_started", env |-> [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
@@ -777,7 +777,7 @@ SysCall(p, op, g2, mb, loc) ==
              ELSE SysEnq(TAtom("ok"), sys, mb, q,
                          [k |-> "stop", from |-> p, ref |-> RefOf(g2[3]), reason |-> g2[2]])
     [] op = "stop_timeout" ->
-         SysUnsup("GenServer.stop with a finite timeout is not modelled")
+         SysUnsup("GenServer.stop with a timeout that is neither a time nor infinity")
     [] OTHER -> SysUnsup("a system call that is not modelled")
 
 RECURSIVE EnqSet(_, _)
@@ -1129,6 +1129,7 @@ Return(p, v, mb, ctx, lst) ==
                       \* a gen_statem started during the run tells the process
                       \* that waits in start_link, as a GenServer does
                       told == ctx.k = "sminit" /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
+                              /\ ctx.sref \notin sys.late
                       ack(val) == <<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> val]>>
                       reps == IF told /\ r.kind = "go"
                               THEN <<ack(TTup(<<TAtom("ok"), TPid(p)>>))>> \o r.replies
@@ -1158,7 +1159,7 @@ Return(p, v, mb, ctx, lst) ==
          \* A GenServer started during the run tells the process that waits
          \* in start / start_link. When init/1 fails that process learns it
          \* from the death (StartDone).
-         LET told == "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
+         LET told == "starter" \in DOMAIN ctx /\ Alive(ctx.starter) /\ ctx.sref \notin sys.late
              ack(val) == [k |-> "reply", ref |-> ctx.sref, val |-> val]
              up(fr, s) == IF told
                           THEN EnqThen(p, ctx.starter, ack(TTup(<<TAtom("ok"), TPid(p)>>)),
@@ -1281,7 +1282,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
              ELSE LET mine == IF r.hold     \* waits for the started process (StartDone)
                               THEN [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                                     wait |-> [w |-> TRUE, start |-> <<p, refc[p]>>, to |-> r.born,
-                                              at |-> 0]]
+                                              stmo |-> IsInt(r.val),
+                                              at |-> IF IsInt(r.val) THEN sys.now + r.val.i ELSE 0]]
                               ELSE [pc |-> o.k, wait |-> NoWait, ctx |-> ctx,
                                     env |-> [x \in DOMAIN o.env \cup {"gla_choice"} |->
                                                IF x = "gla_choice" THEN r.val ELSE o.env[x]]]
@@ -1564,7 +1566,7 @@ StopAsked(p) ==
          lst == [act |-> "recv", p |-> p, in |-> Info(TTup(<<TAtom("stop"), m.reason>>)),
                  out |-> <<"exit", m.reason>>, loc |-> ""]
          mb  == [mbox EXCEPT ![p] = Tail(@)]
-     IN  IF ~Alive(m.from) THEN DoStop(p, m.reason, st[p], mb, lst)
+     IN  IF ~Alive(m.from) \/ m.ref \in sys.late THEN DoStop(p, m.reason, st[p], mb, lst)
          ELSE IF Len(mbox[m.from]) >= MaxMailbox
          THEN Halt(<<"overflow", "mailbox", m.from>>, lst)
          ELSE DoStop(p, m.reason, st[p], [mb EXCEPT ![m.from] = Append(@, ack)], lst)
@@ -1671,6 +1673,32 @@ StartDone(p) ==
          ELSE /\ ~Alive(q)
               /\ go(TTup(<<TAtom("error"), status[q].reason>>),
                     noExit([mbox EXCEPT ![p] = AliasSeen(@)]))
+
+(* A start with a finite timeout gives up while init/1 has not returned:   *)
+(* proc_lib unlinks the process, kills it, and the start returns           *)
+(* {error, timeout}. An answer the process may still send is dropped.      *)
+(* Like a call's timeout this may happen at any moment while the start     *)
+(* waits (with the clock: when the time has come), within the budget       *)
+(* MaxCallTimeouts.                                                        *)
+StartTimeout(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
+  /\ Starting(p) /\ frame[p].wait.stmo /\ StartIdx(p) = 0
+  /\ Alive(frame[p].wait.to)
+  /\ sys.ctmo < MaxCallTimeouts
+  /\ GlaClock => frame[p].wait.at <= sys.now
+  /\ LET q   == frame[p].wait.to
+         val == TTup(<<TAtom("error"), TAtom("timeout")>>)
+     IN  /\ frame' = [frame EXCEPT ![p] =
+                        [@ EXCEPT !.wait = NoWait,
+                                  !.env = [x \in DOMAIN frame[p].env \cup {"gla_choice"} |->
+                                             IF x = "gla_choice" THEN val ELSE frame[p].env[x]]]]
+         /\ sys' = [sys EXCEPT !.ctmo = @ + 1,
+                               !.late = @ \cup {frame[p].wait.start},
+                               !.links = @ \ {{p, q}},
+                               !.doomed = @ \cup {<<q, TAtom("killed"), p>>}]
+         /\ last' = [act |-> "down", p |-> p, in |-> <<>>,
+                     out |-> <<"start_timeout", q>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, mbox, result, refc, heap, halt>>
 
 (* A call with a finite timeout gives up: the caller exits with            *)
 (* {timeout, {Module, call, Args}} or a try around the call catches that.  *)
@@ -2002,7 +2030,8 @@ WaitDue ==
   {frame[p].wait.at : p \in {p \in Procs :
      /\ Alive(p) /\ frame[p].wait.w /\ frame[p].wait.at > sys.now
      /\ \/ Receiving(p) /\ IsInt(frame[p].wait.after)
-        \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts}}
+        \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
+        \/ Starting(p) /\ frame[p].wait.stmo /\ sys.ctmo < MaxCallTimeouts}}
 Moments == {t.at : t \in Due} \cup WaitDue
 (* Legitimate quiescence: nobody has anything left to do. *)
 Quiet(p) ==
@@ -2038,7 +2067,8 @@ BudgetOut == \E t \in sys.timers : LiveTimer(t) /\ Spent(t) /\ ~Held(t)
 (* The same for calls: the budget of timeouts is used up while a call with *)
 (* a timeout waits. (With a budget of zero calls are assumed to wait.)     *)
 CallOut == /\ MaxCallTimeouts > 0 /\ sys.ctmo >= MaxCallTimeouts
-           /\ \E p \in Procs : Alive(p) /\ Calling(p) /\ frame[p].wait.tmo
+           /\ \E p \in Procs : Alive(p) /\ ((Calling(p) /\ frame[p].wait.tmo)
+                                          \/ (Starting(p) /\ frame[p].wait.stmo))
 
 (* No action of a process, signal or timer is enabled. (The guards of the  *)
 (* actions above, repeated: ENABLED would evaluate every step twice.)      *)
@@ -2050,6 +2080,8 @@ CanStep(p) ==
      \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
      \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
         /\ (GlaClock => frame[p].wait.at <= sys.now)
+     \/ Starting(p) /\ frame[p].wait.stmo /\ StartIdx(p) = 0 /\ Alive(frame[p].wait.to)
+        /\ sys.ctmo < MaxCallTimeouts /\ (GlaClock => frame[p].wait.at <= sys.now)
      \/ Receiving(p) /\ (RecvIdx(p) > 0 \/
                           (frame[p].wait.after # TAtom("infinity")
                            /\ (GlaClock => frame[p].wait.at <= sys.now)))
@@ -2100,7 +2132,7 @@ CallStall ==
 Next ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
-                         \/ CallTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
+                         \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ AliasDrop(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E m \in sys.mons : LateDown(m)

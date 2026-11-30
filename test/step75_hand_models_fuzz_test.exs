@@ -137,14 +137,21 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   end
 
   # (an event that is postponed comes back when the state changes: one
-  # that changes the state itself would come back for ever)
+  # that changes the state itself, or inserts an event that does, would
+  # come back for ever)
   defp result(depth, cast?) do
     actions = for _ <- 1..:rand.uniform(3), do: action(depth)
 
     case :rand.uniform(3) do
-      1 -> "{:goto, :#{Enum.random(~w(a b c))}, [#{Enum.join(actions, ", ")}]}"
-      2 when cast? -> "{:stay, [#{Enum.join(Enum.shuffle([":postpone" | actions]), ", ")}]}"
-      _ -> "{:stay, [#{Enum.join(actions, ", ")}]}"
+      1 ->
+        "{:goto, :#{Enum.random(~w(a b c))}, [#{Enum.join(actions, ", ")}]}"
+
+      2 when cast? ->
+        flat = for _ <- 1..:rand.uniform(3), do: action(0)
+        "{:stay, [#{Enum.join(Enum.shuffle([":postpone" | flat]), ", ")}]}"
+
+      _ ->
+        "{:stay, [#{Enum.join(actions, ", ")}]}"
     end
   end
 

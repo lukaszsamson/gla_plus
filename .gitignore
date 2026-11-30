@@ -24,3 +24,5 @@ gla_plus-*.tar
 
 # GLA+ generated models and cached tools
 /_gla/
+# (also as a link, in a worktree)
+/deps

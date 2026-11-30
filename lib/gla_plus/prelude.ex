@@ -17,8 +17,10 @@ defmodule GlaPlus.Prelude do
 
   As on the BEAM the result is `:ok` only when the server answered and
   then ended with `reason`. A server that was gone already, or that
-  ended before it took the request, is an exit, whatever its reason. A
-  finite timeout stops the check as unsupported.
+  ended before it took the request, is an exit, whatever its reason.
+  With a finite timeout the caller exits with `:timeout` when the answer
+  or the end of the server does not come in time; the request stays
+  with the server.
   """
   def stop(server, reason, timeout) do
     mfa = {GenServer, :stop, [server, reason, timeout]}
@@ -52,8 +54,14 @@ defmodule GlaPlus.Prelude do
   end
 
   # proc_lib:stop/3
+  # (with a finite timeout: the time is for the answer to the request,
+  # and then again for the end of the process; proc_lib takes what the
+  # answer took off the second. The caller exits with :timeout and the
+  # request stays with the process, which ends when it gets to it.)
   defp proc_stop(pid, reason, timeout) do
-    if timeout != :infinity, do: GlaPlus.Prelude.stop_timeout()
+    if not (timeout == :infinity or (is_integer(timeout) and timeout >= 0)),
+      do: GlaPlus.Prelude.stop_timeout()
+
     ref = Process.monitor(pid)
     GlaPlus.Prelude.stop_request(pid, reason, ref)
 
@@ -62,6 +70,10 @@ defmodule GlaPlus.Prelude do
         receive do
           {:DOWN, ^ref, _, _, ^reason} -> :ok
           {:DOWN, ^ref, _, _, other} -> exit(other)
+        after
+          timeout ->
+            Process.demonitor(ref, [:flush])
+            exit(:timeout)
         end
 
       {:DOWN, ^ref, _, _, :noproc} ->
@@ -69,6 +81,11 @@ defmodule GlaPlus.Prelude do
 
       {:DOWN, ^ref, _, _, other} ->
         exit({other, {:sys, :terminate, [pid, reason, timeout]}})
+    after
+      timeout ->
+        # (the monitor goes, and an answer that comes later is dropped)
+        GlaPlus.Prelude.give_up_request(ref)
+        exit(:timeout)
     end
   end
 

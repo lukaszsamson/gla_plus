@@ -501,7 +501,9 @@ SysCall(p, op, g2, mb, loc) ==
              \* (spawn_monitor/1 wants a function of no arguments; spawn/1 and
              \* spawn_link/1 take any function, and the new process ends
              \* with badarity)
-             ELSE IF g2[1].f[2] # 0 /\ g2[2] = TAtom("monitor") THEN SysBad
+             \* (before OTP 28 spawn/1 and spawn_link/1 want one too: "strict")
+             ELSE IF g2[1].f[2] # 0 /\ (g2[2] = TAtom("monitor") \/ (Len(g2) = 3 /\ g2[3] = TAtom("strict")))
+             THEN SysBad
              ELSE IF free = {} THEN [kind |-> "full"]
              ELSE LET q == FirstSpare
                       born(r) == [r EXCEPT !.born = q, !.bfr = SpawnFrame(g2[1])]
@@ -717,7 +719,9 @@ SysCall(p, op, g2, mb, loc) ==
     \* ---- pg (GlaPlus.Models.Pg) -------------------------------------------
     [] op = "pg_new" ->          \* (scope, owner)
          SysOk(TAtom("ok"), [sys EXCEPT !.pgs = @ \cup {<<g2[1], PidOf(g2[2])>>}], mb)
-    [] op \in {"pg_join", "pg_leave", "pg_members", "pg_groups"} ->
+    \* (pg_members_strict: get_members before OTP 28, where a scope that is
+    \* not there is badarg)
+    [] op \in {"pg_join", "pg_leave", "pg_members", "pg_members_strict", "pg_groups"} ->
          \* no such scope: the members of a group are nobody; join and leave
          \* are calls to a server that is not there
          IF ~(\E e \in sys.pgs : e[1] = g2[1] /\ Alive(e[2])) /\ op = "pg_members"
@@ -731,7 +735,7 @@ SysCall(p, op, g2, mb, loc) ==
                                                     g2[2], g2[3]>>),
                                              TAtom("infinity")>>)>>)>>))
          ELSE IF ~\E e \in sys.pgs : e[1] = g2[1] /\ Alive(e[2]) THEN SysBad
-         ELSE IF op = "pg_members"
+         ELSE IF op \in {"pg_members", "pg_members_strict"}
          THEN SysOk(TList(PgSeq({e \in sys.pg : e[1] = g2[1] /\ e[2] = g2[2]})), sys, mb)
          ELSE IF op = "pg_groups"
          THEN SysOk(TList(SortTermSet({e[2] : e \in {e \in sys.pg : e[1] = g2[1]}})),

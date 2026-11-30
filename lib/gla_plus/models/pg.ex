@@ -44,10 +44,25 @@ defmodule GlaPlus.Models.Pg do
   def join(scope, group, pids), do: K.pg_join(scope, group, pids)
   def leave(group, pids), do: K.pg_leave(:pg, group, pids)
   def leave(scope, group, pids), do: K.pg_leave(scope, group, pids)
-  def get_members(group), do: K.pg_members(:pg, group)
-  def get_members(scope, group), do: K.pg_members(scope, group)
-  def get_local_members(group), do: K.pg_members(:pg, group)
-  def get_local_members(scope, group), do: K.pg_members(scope, group)
+  # The members of a group of a scope that is not there: nobody from
+  # OTP 28 on, badarg before. As the OTP this is compiled with has it.
+  @absent (try do
+             :pg.get_members(:gla_plus_no_such_scope, :group)
+           rescue
+             ArgumentError -> :badarg
+           end)
+
+  def get_members(group), do: members(:pg, group)
+  def get_members(scope, group), do: members(scope, group)
+  def get_local_members(group), do: members(:pg, group)
+  def get_local_members(scope, group), do: members(scope, group)
+
+  if @absent == :badarg do
+    defp members(scope, group), do: K.pg_members_strict(scope, group)
+  else
+    defp members(scope, group), do: K.pg_members(scope, group)
+  end
+
   def which_groups, do: K.pg_groups(:pg)
   def which_groups(scope), do: K.pg_groups(scope)
 end

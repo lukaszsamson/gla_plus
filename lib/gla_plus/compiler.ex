@@ -561,6 +561,7 @@ defmodule GlaPlus.Compiler do
       (mod in @library and core_of(mod) != :error) or
       (mod == :erlang and fun == :error and arity in [2, 3]) or
       {mod, fun, arity} == {Exception, :normalize, 3} or
+      {mod, fun, arity} == {Exception, :format_exit, 1} or
       {mod, fun, arity} == {String.Chars, :to_string, 1} or
       (mod == :erlang and fun == :node and arity in [0, 1]) or
       (mod == :erlang and is_map_key(@text_bifs, {fun, arity})) or
@@ -3461,6 +3462,10 @@ defmodule GlaPlus.Compiler do
 
   # Calls into the runtime (kernel operator SysCall): which operation, and
   # which of the call's arguments (by position, or a literal) it takes.
+  @spawn_arity if(List.to_integer(:erlang.system_info(:otp_release)) >= 28,
+                 do: "TAtom(\"lax\")",
+                 else: "TAtom(\"strict\")"
+               )
   @sys %{
     {:erlang, :process_flag, 2} => {"flag", [0, 1]},
     {:erlang, :link, 1} => {"link", [0]},
@@ -3530,8 +3535,10 @@ defmodule GlaPlus.Compiler do
     {Process, :alive?, 1} => {"alive", [0]},
     # a process started during the run takes one of the scenario's spare
     # processes (bounds: max_spawns)
-    {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
-    {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
+    # (a function that takes arguments: badarg before OTP 28; from then on
+    # a process that ends with badarity)
+    {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")", @spawn_arity]},
+    {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")", @spawn_arity]},
     {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},
     {GlaPlus.Prelude, :spawn_link_monitor, 1} => {"spawn", [0, "TAtom(\"link_monitor\")"]},
     {:proc_lib, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
@@ -3554,6 +3561,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_members, 2} => {"pg_members", [0, 1]},
+    {GlaPlus.Prelude, :pg_members_strict, 2} => {"pg_members_strict", [0, 1]},
     {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
     {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
     {GlaPlus.Prelude, :gl_del, 1} => {"gl_del", [0]},
@@ -4304,6 +4312,15 @@ defmodule GlaPlus.Compiler do
       # what `rescue e ->` does to a caught reason
       {mod, fun, arity} == {Exception, :normalize, 3} ->
         bif("ExcNormalize", Enum.take(vs, 2), ctx, k)
+
+      # a text for people (a log line, the message of an error that is
+      # passed on): what it says about the reason is not modelled
+      {mod, fun, arity} == {Exception, :format_exit, 1} ->
+        assume(
+          "Exception.format_exit/1 gives the text \"an exit\" whatever the reason is: a program that compares or parses that text behaves differently"
+        )
+
+        kf.({literal!("an exit"), fvs(vs)})
 
       # raise/1 and reraise/2 with a message or an exception
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} ->

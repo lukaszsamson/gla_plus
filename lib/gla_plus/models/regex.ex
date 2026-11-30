@@ -74,6 +74,10 @@ defmodule GlaPlus.Models.Regex do
 
   # --- options --------------------------------------------------------
 
+  # (PCRE2, from OTP 28: with ucp, [:upper:] and [:lower:] are properties
+  # that caseless does not widen. PCRE before it widens them.)
+  @pcre2 List.to_integer(:erlang.system_info(:otp_release)) >= 28
+
   # {caseless, multiline, dotall, ucp}
   defp flags(copts, source, subject) do
     :lists.foreach(
@@ -99,7 +103,7 @@ defmodule GlaPlus.Models.Regex do
     )
 
     {:lists.member(:caseless, copts), :lists.member(:multiline, copts),
-     :lists.member(:dotall, copts), :lists.member(:ucp, copts)}
+     :lists.member(:dotall, copts), @pcre2 and :lists.member(:ucp, copts)}
   end
 
   defp ascii?(bin, i) do

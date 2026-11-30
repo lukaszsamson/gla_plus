@@ -183,7 +183,9 @@ defmodule GlaPlus.Step73Models2Test do
 
     test "refused: a range that begins with a class, a reference into its own group" do
       for p <- ["[\\d-z]", "[[:alpha:]-z]", "[\\w-a]", "[\\s-\\d]"] do
-        assert {:error, _} = :re.compile(p)
+        # (PCRE2, from OTP 28, refuses these; the PCRE before it takes
+        # the - as a character. The model refuses them on both.)
+        if System.otp_release() >= "28", do: assert({:error, _} = :re.compile(p))
         assert refused?(p), p
       end
 

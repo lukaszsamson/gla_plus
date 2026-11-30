@@ -14,7 +14,8 @@ defmodule GlaPlus.Models.TaskStream do
     * the options are checked when the stream is made;
     * a process between the caller and the tasks starts the tasks, is
       linked to them, monitors the caller and holds the timers;
-    * the input is taken one element at a time, as a task becomes free;
+    * the input is taken one element at a time, as a task becomes free,
+      from one enumeration of it that is suspended in between;
     * the tasks are Elixir's own (`reply/3` of the same module), under the
       task supervisor where there is one;
     * `timeout`, `on_timeout`, `ordered`, `zip_input_on_exit`.
@@ -72,11 +73,9 @@ defmodule GlaPlus.Models.TaskStream do
   def slice(_stream), do: {:error, __MODULE__}
 
   def reduce(%__MODULE__{enum: enumerable, fun: fun, options: options, kind: kind}, acc, reducer) do
-    # The input, one element at a time. Elixir suspends the enumeration;
-    # here the element at an index is asked for, which for an input
-    # without effects (the model has no other) comes to the same: what
-    # an element raises, it raises when it is its turn.
-    next = {enumerable, 0}
+    # The input, one element at a time: one enumeration of it, suspended
+    # after every element (so an input with effects has them once).
+    next = &Enumerable.reduce(enumerable, &1, fn x, acc -> {:suspend, [x | acc]} end)
     parent = self()
     owner = {node(), parent, parent}
     callers = [parent | Process.get(:"$callers", [])]
@@ -131,8 +130,9 @@ defmodule GlaPlus.Models.TaskStream do
     end
   end
 
-  defp stream_reduce({:halt, acc}, _max, _spawned, _delivered, _waiting, _next, config) do
+  defp stream_reduce({:halt, acc}, _max, _spawned, _delivered, _waiting, next, config) do
     stream_close(config)
+    is_function(next) && next.({:halt, []})
     {:halted, acc}
   end
 
@@ -197,14 +197,12 @@ defmodule GlaPlus.Models.TaskStream do
   end
 
   defp stream_reduce({:cont, acc}, max, spawned, delivered, waiting, next, config) do
-    {enumerable, index} = next
-
     # (The result is taken out of the try before it is used: in the model
     # a call in the else part of a try is not the last call, and the
     # stack would grow with the input.)
     fetched =
       try do
-        Enum.fetch(enumerable, index)
+        {:next, next.({:cont, []})}
       catch
         kind, reason -> {:caught, kind, reason, __STACKTRACE__}
       end
@@ -214,12 +212,15 @@ defmodule GlaPlus.Models.TaskStream do
         stream_close(config)
         :erlang.raise(kind, reason, stacktrace)
 
-      {:ok, value} ->
+      {:next, {:suspended, [value], next}} ->
         waiting = stream_spawn(value, spawned, waiting, config)
-        next = {enumerable, index + 1}
         stream_reduce({:cont, acc}, max - 1, spawned + 1, delivered, waiting, next, config)
 
-      :error ->
+      {:next, {_, [value]}} ->
+        waiting = stream_spawn(value, spawned, waiting, config)
+        stream_reduce({:cont, acc}, max - 1, spawned + 1, delivered, waiting, :done, config)
+
+      {:next, {_, []}} ->
         stream_reduce({:cont, acc}, max, spawned, delivered, waiting, :done, config)
     end
   end
@@ -231,7 +232,7 @@ defmodule GlaPlus.Models.TaskStream do
       reducer.(reply, acc)
     catch
       kind, reason ->
-        _ = next
+        is_function(next) && next.({:halt, []})
         stream_close(config)
         :erlang.raise(kind, reason, __STACKTRACE__)
     end
@@ -258,6 +259,7 @@ defmodule GlaPlus.Models.TaskStream do
 
         case reduced do
           {:caught, kind, reason, stacktrace} ->
+            is_function(next) && next.({:halt, []})
             stream_close(config)
             :erlang.raise(kind, reason, stacktrace)
 
@@ -333,7 +335,14 @@ defmodule GlaPlus.Models.TaskStream do
       {:max_children, ^monitor_ref} ->
         stream_close(config)
 
-        raise "reached the maximum number of tasks for this task supervisor"
+        raise """
+        reached the maximum number of tasks for this task supervisor. The maximum number \
+        of tasks that are allowed to run at the same time under this supervisor can be \
+        configured with the :max_children option passed to Task.Supervisor.start_link/1. When \
+        using async_stream or async_stream_nolink, make sure to configure :max_concurrency to \
+        be lower or equal to :max_children and pay attention to whether other tasks are also \
+        spawned under the same task supervisor.\
+        """
 
       {:DOWN, ^monitor_ref, _, ^monitor_pid, reason} ->
         stream_cleanup_inbox(monitor_pid, monitor_ref)

@@ -138,3 +138,14 @@ workflow. A machine with state functions, timeouts that fire, and
 
 Generated protocols between processes with `async_signals: true`: 29
 of 29 have the BEAM's outcome among the model's.
+
+## Verification
+
+- Default suite, Elixir 1.21-dev, OTP 28, TLC 1.7.4, on the commit
+  with the kernel's changes (a receive's timeout as a step, a
+  registry's late news, the tag of a request): 822 of 827, 2,274 s
+  with other work on the machine (2,231 s in step 38). The five were
+  the two hand-written models of step 0, which lacked the new
+  constant; with it they pass.
+- The other pairs of versions and the tests added since: the
+  workflow's run on the pushed commit.

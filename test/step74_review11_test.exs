@@ -45,6 +45,7 @@ defmodule GlaPlus.Step74Review11Test do
       @behaviour :gen_statem
       def callback_mode, do: :handle_event_function
       def init({:ret, v}), do: v
+      def init({:raise, r}), do: :erlang.error(r)
       def init(d), do: {:ok, :a, d}
       def handle_event({:call, from}, :get, s, d), do: {:keep_state_and_data, [{:reply, from, {s, d}}]}
       def handle_event({:call, from}, {:ret, v}, _s, _d), do: v.(from)
@@ -267,13 +268,16 @@ defmodule GlaPlus.Step74Review11Test do
         """)
       end
 
-      same("""
-      isolated(fn ->
-        Process.flag(:trap_exit, true)
-        r = :gen_statem.start_link(Sm, {:ret, :junk}, [])
-        {r, receive do {:EXIT, _, why} -> why after 0 -> :no_exit end}
-      end)
-      """)
+      # (an error in init/1: start_link gives the reason as it was raised)
+      for arg <- ["{:ret, :junk}", "{:raise, :why}"] do
+        same("""
+        isolated(fn ->
+          Process.flag(:trap_exit, true)
+          r = :gen_statem.start_link(Sm, #{arg}, [])
+          {r, receive do {:EXIT, _, why} -> why after 0 -> :no_exit end}
+        end)
+        """)
+      end
     end
 
     test ":gen_statem.call/2 names its timeout in the exit reason" do

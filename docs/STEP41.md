@@ -213,8 +213,6 @@ before a push now.
 
   * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
     from the stack trace).
-  * A gen_statem whose `init/1` raises: `start_link` gives `{:error,
-    {reason, []}}`, the BEAM `{:error, reason}`.
   * The message of the `ArgumentError` for a registry that does not
     exist.
   * `{:state_timeout, :update, _}`: stops the check.

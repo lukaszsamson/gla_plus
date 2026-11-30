@@ -1076,6 +1076,16 @@ Die(p, reason, mb, ctx, lst) ==
 DieA(p, reason, arg, mb, ctx, lst) ==
   IF HasTerm(p) /\ ctx.k = "statem"
   THEN Local(p, mb, TermFrameA(reason, arg), st[p], lst)
+  \* an error in the init/1 of a gen_statem: start gives {error, Reason}
+  \* with the reason as it was raised (a gen_server's has the stack
+  \* trace, which is what the death of the process says)
+  ELSE IF ctx.k = "sminit" /\ arg # reason /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
+          /\ ctx.sref \notin sys.late
+  THEN IF Len(mb[ctx.starter]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", ctx.starter>>, lst)
+       ELSE DoExit(p, reason,
+                   [mb EXCEPT ![ctx.starter] =
+                      Append(@, [k |-> "reply", ref |-> ctx.sref,
+                                 val |-> TTup(<<TAtom("error"), arg>>)])], lst)
   ELSE Die(p, reason, mb, ctx, lst)
 
 (* What follows the state in a return: a timeout, :hibernate, or           *)

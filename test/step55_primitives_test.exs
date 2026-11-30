@@ -112,7 +112,7 @@ defmodule GlaPlus.Step55PrimitivesTest do
       test "#{fun}" do
         fun = unquote(fun)
         expected = beam(fun, Fix.Prim2)
-        exits = apply(Keyword, :get, [[registry_dies: [spawned1: :killed]], fun, []])
+        exits = apply(Keyword, :get, [[registry_dies: [spawned1: :killed, spawned2: :killed]], fun, []])
 
         {r, results} =
           model(fun, exits, Fix.Prim2, "test/fixtures/primitives2.ex", %{shared_ets: true})

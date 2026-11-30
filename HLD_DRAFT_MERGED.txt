@@ -1666,3 +1666,54 @@ The plan (one list, from the two reviews and the author)
      two nodes, node-local names and tables, one disconnect with a
      request on its way, the outcomes against two real nodes; then
      reconnection; then :pg, and :global last.
+
+22. REVIEW DISPOSITION (revision 11, 2026-11-30) AND THE PLAN
+
+Two reviews that are lists of programs (BUGS_FABLE.txt, BUGS_ASTRA.txt):
+each entry a program, its result on the BEAM and in the model. About
+75 entries; all that were looked at reproduced. STEP41.md has them one
+by one. Where they were:
+  - the loops written by hand in the kernel (GenServer, gen_statem):
+    17 entries;
+  - the models written for the checker (Registry, :pg, :global, the
+    stream of tasks, Regex): 14;
+  - the process primitives: 10;
+  - terms and sequential code: about 30, most of them a PASS with a
+    value the BEAM does not give;
+  - what a finished run is, and the checks: 6.
+Where nothing was found (several hundred probes each): evaluation
+order, selective receive, try/catch/after around effects, guards, bit
+syntax, links / monitors / aliases without async_signals, names, ETS
+with several processes, what is translated from source (Task, Agent,
+Task.Supervisor, the supervisor, Erlang modules).
+
+What that says: the parts translated from source held; the parts
+written by hand did not, and reading them (round 10) had found five of
+what a second reader with probes found fifty of. Item 2 of the plan
+below is the answer to that and moves to the top.
+
+Done of section 21's plan
+  - item 4 in part: the stream reduces its input once. From source:
+    tried, the translation does not finish (STEP41.md).
+  - item 6 in part: view.started (the processes of the run, in order,
+    with whether they are alive).
+
+The plan
+  1. The owner's: file the Tracker report and the db_connection
+     questions.
+  2. Differential generators for every part written by hand, run in
+     CI with the seed of the day, as for GenServer and the requests of
+     a gen_statem: gen_statem with state functions, timeouts that fire,
+     state enter, terminate/3; Registry (register / unregister / a
+     process ending / lookup, keys, dispatch, update_value, via names);
+     :pg; timers and cancel. The probes of the two reviews are the
+     seeds of the generators.
+  3. Registry from Elixir's source, next to the model.
+  4. A timer whose message is on its way (#16020).
+  5. A start and a stop with a finite timeout.
+  6. The view: who started a process, a history of starts and exits;
+     then supervisor laws as checks by name.
+  7. async_signals per receiver; the sender of an exit signal waits
+     for it today (STEP41.md), which gives up some runs.
+  8. More than one node.
+  9. Small ones left by this round: STEP41.md, "Not done".

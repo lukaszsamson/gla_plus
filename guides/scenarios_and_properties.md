@@ -49,7 +49,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `max_timer_fires` | 2 | How often timers without a budget of their own may fire in a run. |
 | `max_call_timeouts` | 0 | How many calls with a finite timeout may time out. With 0 such calls wait. |
 | `max_stack` | 16 | Return frames of one process. |
-| `max_spawns` | 3 | Processes started during the run. |
+| `max_spawns` | 3 | Processes started during the run. A `Registry` is two of them (its supervisor and its partition), a `:pg` scope one. |
 
 ## What is checked
 
@@ -100,7 +100,12 @@ The view:
 | `result` | `%{name => {:ok, value} \| {:exit, reason} \| :running}` for every process of the scenario. |
 | `alive` | `%{name => boolean}` |
 | `messages` | `%{name => [message]}`: the mailbox. A cast is `{:cast, request}`, a call `{:call, request}`. |
-| `finished` | `true` when the run has ended. |
+| `finished` | `true` when the run has ended: nothing is left to do and no timer can still fire (one whose budget is used up cannot). |
+| `started` | `[{pid, alive?}]`: the processes started during the run, in the order they were started. A pid here is the pid a message or a state holds. |
+
+Keep the function small: `x in list` on a list that is not a literal
+goes through `Enum.member?/2` and its protocol, which doubles the size
+of the generated module; `:lists.member/2` does not.
 
 The function has to return `true` or `false` and nothing else. One that
 raises, sends, or returns another value stops the check as

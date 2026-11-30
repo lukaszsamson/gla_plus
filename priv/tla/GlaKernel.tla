@@ -247,7 +247,8 @@ Unburied(p) ==
      \/ \E e \in sys.pgs : e[2] = p
      \/ \E e \in sys.gl : e.pid = p
      \/ \E e \in sys.ldr : e[1] = p
-     \/ \E r \in sys.atag : r[1] = p
+     \* (sys.atag is not a reason: every call adds to it, and what a dead
+     \* process's references were is kept anyway, in refc)
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 \* (doomed: <<process, reason, sender>>. A signal a process sent to itself
 \* with erlang:exit_signal/2 -- Process.exit/2 of Elixir 1.21 -- is on its

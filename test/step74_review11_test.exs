@@ -536,7 +536,7 @@ defmodule GlaPlus.Step74Review11Test do
           files: @files,
           servers: [srv: {Fix.R11.Ticker, 0}],
           clients: [alice: {Fix.R11.Client, :maybe_stop, [{:pid, :srv}]}],
-          timer_budgets: %{"review11.ex:4" => 0},
+          timer_budgets: %{"review11.ex:8" => 0},
           checks: [:one_outcome]
         })
 

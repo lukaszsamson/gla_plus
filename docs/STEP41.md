@@ -1,0 +1,177 @@
+# Step 41: review round 11; the loops written by hand, against the BEAM
+
+Two reviews of 164644b (`BUGS_FABLE.txt`, about 60 entries with
+probes; `BUGS_ASTRA.txt`, 17). Each entry is a program whose result in
+the model differs from the BEAM's. Every one that was looked at
+reproduced; none was refuted. What follows is what was done about each,
+and what was not.
+
+The regression tests compare with the BEAM: `test/step74_review11_test.exs`
+(the kernel), `test/step72_terms_test.exs` (terms and sequential code),
+`test/step73_models2_test.exs` (Regex, `Task.async_stream`, `:global`).
+
+## GenServer
+
+| | on the BEAM | the model had |
+|---|---|---|
+| a callback returns something that is no result | `terminate/2` runs with `{:bad_return_value, v}` and the state as it was | no `terminate/2` |
+| `{:stop, reason, reply, state}` | `terminate/2` first, then the reply | the reply first: a caller could go on before the cleanup |
+| `init/1` returns `{:error, reason}` | `start_link` gives that; the process ends with `:normal` | a bad return value (gen_statem too) |
+| `{:"$gen_cast", m}` sent as a message | a cast | a message for `handle_info/2` |
+| the tag of a call | `[:alias \| ref]` | the reference |
+| `GenServer.reply({pid, :my_tag}, v)` | the message `{:my_tag, v}` | `badarg` |
+| `{name, node()}` as a server, a destination, in `monitor` and `whereis` | the process with that name | nobody |
+| `handle_call/3`, `handle_cast/2` of `use GenServer` | raise a `RuntimeError` | `{:bad_call, _}`, `{:bad_cast, _}` |
+| `GenServer.call(p, m, :soon)`, `GenServer.call(123, m)` | `function_clause` | a call |
+
+The message of that `RuntimeError` says "(this process)" where Elixir
+prints the pid or the name.
+
+## gen_statem
+
+`terminate/3` is called now: after a stop, a stop request, the parent's
+exit, an exception (with the reason as it was raised; the process ends
+with the reason that has the stack trace) and a bad result. The earlier
+notes said it was not modelled and that such a thing stops the check;
+it did not stop it, the callback silently did not run.
+
+A timeout of 0 waits in the process's own queue and is a timeout still:
+a new time for it, a cancel, a change of state (the state timeout) or
+any event (the event timeout) takes it out. It was an ordinary event
+before, which nothing could cancel.
+
+Also: the actions of a result that was thrown (`next_event`, timeouts)
+are applied; the last of `:postpone` and `{:postpone, false}` counts;
+`:"$keep"` is a state and data like any other; the reasons are
+gen_statem's (`bad_return_from_state_function`, `bad_return_from_init`,
+`bad_reply_action_from_state_function` after the replies before it have
+been sent, `bad_state_enter_action_from_state_function`,
+`bad_action_from_state_function` for a time below zero); a state with
+no function is an error `undef`; `:gen_statem.call/2` waits for ever
+and says `:infinity` in its exit reason; `{:clean_timeout, t}` and
+`{:dirty_timeout, t}` are timeouts.
+
+A timeout with the time `:update` stops the check.
+
+## Process primitives
+
+| | on the BEAM | the model had |
+|---|---|---|
+| `Process.monitor(self())` | a reference; no monitor, no alias | a monitor (and `:no_leftover_monitors` reported it) |
+| `Process.exit(self(), r)` on Elixir 1.21 | `erlang:exit_signal/2`: a signal like any other, the caller goes on | the caller exits at once |
+| `Process.whereis/1`, `GenServer.whereis/1`, then a use of the pid | the process can end in between | one step: the race was not explored |
+| the table of a dead process with an heir | `ETS-TRANSFER` before the `EXIT` and the `DOWN` | after them |
+| `send_after` to a pid that is gone; a timer whose process ended | no timer: `cancel_timer` is `false` | a timer |
+| with `async_signals`: `exit(p, :kill)`, then `alive?(p)`; two signals | `false`; the first one | both orders |
+
+`whereis` is a step where the code can be cut into steps. Inside a
+closure or a recursive function it is still read together with what
+follows.
+
+With `async_signals`, a process whose exit signal to another process
+has not arrived yet waits for it. That keeps the order between the two
+and gives up runs in which the sender does something to a third process
+in between.
+
+Which of `exit/2` and `exit_signal/2` `Process.exit/2` is, is asked of
+the running Elixir (`:elixir_rewrite.inline/3`).
+
+## Registry, :pg, :global
+
+A registry was one process that did nothing and did not trap exits: a
+process with a key that ended with any reason but `:normal` took the
+registry with it, and then whoever had started the registry. It is two
+processes now, the supervisor with the name and one partition, both
+trapping exits:
+
+  * `register/3` links to the partition and returns its pid;
+  * an exit signal to the supervisor from anybody but its starter is
+    ignored; when the starter ends, or the supervisor is stopped, the
+    partition ends with `:shutdown` and that is what the processes with
+    keys get;
+  * `lookup/2` and `dispatch/3` list in the order of registration,
+    `keys/2` the newest first;
+  * `whereis_name/1` is for unique registries and is `:undefined` for a
+    process that has ended;
+  * `update_value/3` writes the entry even if its function unregistered
+    the key.
+
+**A registry takes two of the scenario's `max_spawns` now.** A scenario
+that was at its bound stops as inconclusive and names the bound.
+
+`:pg`: the newest member first, a list in its own order; with no scope,
+`get_members` is `[]` and `join` / `leave` exit with `noproc`;
+`leave(scope, group, [])` is `:not_joined`. `join(scope, group, [])`
+makes an empty group on the BEAM; it stops the check.
+
+`:global.set_lock(id, [])` and `del_lock(id, [])` do nothing.
+
+## Task.async_stream, Regex
+
+The stream's input was read again from the start for every element
+(`Enum.fetch/2`): an input that counts, receives or reads a table ran
+that many times. The model holds one suspended reduction now, as
+`Task.Supervised.stream/7` does.
+
+Translating that function from Elixir's source was tried, with the
+redirect to the model removed: the translation of a three-line client
+did not finish in 300 s. The stream is then a function value, and every
+closure of the scenario has to be tried at each call. So the stream
+stays a copy, and the two fixes of November to it cannot show.
+
+Regex: POSIX classes with caseless and ucp; `[\d-z]` refused as PCRE
+refuses it; `{n,m}` around something that can match nothing is that
+many copies; a reference to a group that is still open, under a
+repetition, is refused. A wider generator found one more (an empty
+first iteration of a lazy `+`). 300,000 generated cases agree with
+`:re.run/3`.
+
+## Terms and sequential code
+
+The exceptions of Elixir that are made from a keyword list or from
+nothing have their fields (`e.key` of a `KeyError`, the message of an
+`ArgumentError`): a `rescue e in KeyError -> e.key` was a crash. Two
+closures made by the same code are equal. Atoms whose names differ by a
+newline and a space are two atoms. `1 == 1.0` inside a tuple, a list or
+a map. `node/1` of an atom is `badarg`. The ETS rows (`last/1` of a set,
+map and `[a | rest]` patterns, `'$0'`, `select/3` in batches). And the
+smaller ones of section F.
+
+Where being exact costs more than it is worth the check stops instead
+of passing with another value: `to_existing_atom` of a name the
+scenario does not contain, `String.trim/1` and `inspect/1` of text that
+is not ASCII, `inspect/2` with options, `raise` of a module in a
+variable, a `-0.0` literal.
+
+## What a finished run is
+
+A state in which every process was quiet counted as the end of a run
+while a timer that would still fire was pending. `finally`, the
+observation of a finished run and `:one_outcome` saw it: a server with
+one timer had two "outcomes". A run has ended when no timer can still
+fire (one whose budget is used up cannot). `:no_leftover_timers` still
+looks at the moment before.
+
+Also: the default observation of `:one_outcome` tells a server that has
+ended from one that has not; `{:pid, name}` inside a map argument is
+the pid; a call that can still time out (the bound allows it) is not a
+wait cycle; `view.started`.
+
+The law of the supervision tree (step 40) passed with a replacement
+child that had only tried to start. It asks now that the two new
+processes are alive, with `view.started`.
+
+## Not done
+
+  * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
+    from the stack trace).
+  * A gen_statem whose `init/1` raises: `start_link` gives `{:error,
+    {reason, []}}`, the BEAM `{:error, reason}`.
+  * The message of the `ArgumentError` for a registry that does not
+    exist.
+  * `{:state_timeout, :update, _}`: stops the check.
+  * `whereis` inside a closure or a recursive function.
+  * The order in which a map with more than 32 integer keys is
+    enumerated.
+  * `Task.Supervised.stream/7` from source, and with it the two stream
+    fixes of November.

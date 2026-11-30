@@ -60,7 +60,8 @@ defmodule GlaPlus.Step48StateEnterTest do
   for {fun, exits} <- [
         light: [],
         one: [],
-        bad: [spawned1: {:bad_state_enter_return_from_state_function, {:next_state, :c, 0}}]
+        # (an error of gen_statem's: the reason has a stack trace)
+        bad: [spawned1: {{:bad_state_enter_return_from_state_function, {:next_state, :c, 0}}, []}]
       ] do
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))

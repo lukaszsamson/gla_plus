@@ -204,7 +204,7 @@ IdleTimer(p, idle) ==
   [ref |-> IdleRef(p), to |-> TPid(p),
    msg |-> IF IsInt(idle) THEN TAtom("timeout") ELSE Elem(idle, 3), at |-> sys.now + time.i,
    time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle",
-   done |-> FALSE]
+   done |-> FALSE, fly |-> FALSE]
 
 \* A timer for a pid goes with that process (ERTS cancels the timers of a
 \* process first thing when it exits): one that is still listed for a
@@ -435,15 +435,16 @@ SysCall(p, op, g2, mb, loc) ==
                                   {[ref |-> <<p, refc[p]>>, to |-> g2[2], msg |-> msg,
                                     time |-> g2[1], ev |-> NoneT, nm |-> NoneT, gone |-> FALSE,
                                     at |-> IF TimerAbs(g2) THEN g2[1].i ELSE sys.now + g2[1].i,
-                                    ack |-> NoProc, kind |-> loc, done |-> FALSE]}], mb))
+                                    ack |-> NoProc, kind |-> loc, done |-> FALSE,
+                                    fly |-> FALSE]}], mb))
     [] op = "read_timer" ->      \* the time left, or false
          IF ~IsRef(g2[1]) THEN SysBad
-         ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.gone /\ ~t.done /\ TimerHas(t)}
+         ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.gone /\ ~t.done /\ ~t.fly /\ TimerHas(t)}
               IN  IF hit = {} THEN SysOk(False, sys, mb)
                   ELSE SysOk(TimeLeft(CHOOSE t \in hit : TRUE), sys, mb)
     [] op = "cancel_timer" ->    \* the time left is reported as the full time
          IF ~IsRef(g2[1]) THEN SysBad
-         ELSE LET all == {t \in sys.timers : t.ref = RefOf(g2[1])}
+         ELSE LET all == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.fly}
                   hit == {t \in all : TimerHas(t)}
                   sys0 == [sys EXCEPT !.timers = @ \ (all \ hit)]
                   \* cancel_timer(ref, info: false) answers ok
@@ -865,6 +866,7 @@ SmTimer(p, a) ==
    ack  |-> NoProc,
    kind |-> "sm",
    done |-> FALSE,
+   fly  |-> FALSE,
    at   |-> sys.now + (IF SmBare(a) THEN (IF IsInt(a) THEN a.i ELSE 0)
                        ELSE IF IsInt(Elem(a, 2)) THEN Elem(a, 2).i ELSE 0),
    time |-> IF SmBare(a) THEN a ELSE Elem(a, 2),
@@ -1933,7 +1935,7 @@ AckFull(t) == t.ack # NoProc /\ Alive(t.ack) /\ Len(mbox[t.ack]) >= MaxMailbox
 \* its time, at which the name may have a process.
 NamedWait(t) == GlaClock /\ IsAtom(t.to) /\ ~t.gone /\ t.at > sys.now
 Fire(t) ==
-  /\ halt = <<>> /\ Settled /\ ~t.done
+  /\ halt = <<>> /\ Settled /\ ~t.done /\ ~t.fly
   /\ LET q == Res(t.to)
      IN  IF q = NoProc \/ ~Alive(q)
          THEN /\ ~NamedWait(t)
@@ -1955,7 +1957,17 @@ Fire(t) ==
                               /\ \A u \in sys.timers :
                                     (Res(u.to) = q /\ ~u.gone /\ ~Spent(u)
                                      /\ ~(u.ref = IdleRef(q) /\ mbox[q] # <<>>)) => u.at >= t.at
-              /\ IF Len(mbox[q]) >= MaxMailbox
+              \* With async_signals a timer of the program's own (send_after,
+              \* start_timer) has fired before its message is there: until
+              \* Land, cancel_timer says false and the mailbox does not have
+              \* it. (Elixir #16020: Task.await_many/2 left that message.)
+              /\ IF GlaAsyncSignals /\ t.kind \notin {"sm", "idle"} /\ t.ack = NoProc
+                 THEN /\ sys' = [sys EXCEPT !.timers = (@ \ {t}) \cup {[t EXCEPT !.fly = TRUE]},
+                                            !.fired[Counter(t)] = @ + 1]
+                      /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
+                                  out |-> <<"timer_sent", t.msg>>, loc |-> ""]
+                      /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+                 ELSE IF Len(mbox[q]) >= MaxMailbox
                  THEN Halt(<<"overflow", "mailbox", q>>,
                            [act |-> "fire", p |-> q, in |-> <<>>,
                             out |-> <<"timer", t.msg>>, loc |-> ""])
@@ -1973,6 +1985,21 @@ Fire(t) ==
                       /\ last' = [act |-> "fire", p |-> q, in |-> <<>>,
                                   out |-> <<"timer", t.msg>>, loc |-> ""]
                       /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
+
+(* The message of a timer that has fired arrives (see Fire). *)
+Land(t) ==
+  /\ halt = <<>> /\ t.fly
+  /\ LET q   == Res(t.to)
+         lst == [act |-> "fire", p |-> t.ref[1], in |-> <<>>,
+                 out |-> <<IF q = NoProc \/ ~Alive(q) THEN "timer_dropped" ELSE "timer", t.msg>>,
+                 loc |-> ""]
+     IN  IF q # NoProc /\ Alive(q) /\ Len(mbox[q]) >= MaxMailbox
+         THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
+         ELSE /\ mbox' = IF q = NoProc \/ ~Alive(q) THEN mbox
+                         ELSE [mbox EXCEPT ![q] = Append(@, Info(t.msg))]
+              /\ sys' = [sys EXCEPT !.timers = @ \ {t}]
+              /\ last' = lst
+              /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
 (* The alias of a message that has not been seen has ended: the message   *)
 (* is lost. (Or the receiver gets to a receive first, and keeps it.)       *)
@@ -2038,7 +2065,7 @@ Forget(t) ==
 (* due. Only timers that can still fire draw it on, so time stops when     *)
 (* the budgets are used up; other moments do not exist in a run.           *)
 Due == {t \in sys.timers : /\ ((LET q == Res(t.to) IN q # NoProc /\ Alive(q)) \/ NamedWait(t))
-                            /\ ~t.gone /\ ~Spent(t) /\ t.at > sys.now}
+                            /\ ~t.gone /\ ~t.fly /\ ~Spent(t) /\ t.at > sys.now}
 \* ... and the moments at which a receive's `after` or a call's timeout is due
 WaitDue ==
   {frame[p].wait.at : p \in {p \in Procs :
@@ -2066,7 +2093,7 @@ Terminal == /\ \A p \in Procs : Quiet(p)
 (* whose budget is used up, or is held at zero, cannot). What `finally`,   *)
 (* the observation of a finished run and the checks by name look at.      *)
 TimerDue == \E t \in sys.timers :
-              /\ ~t.done /\ ~Spent(t) /\ ~Held(t)
+              /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
               /\ LET q == Res(t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
 Ended == Terminal /\ Settled /\ ~TimerDue
 
@@ -2077,7 +2104,7 @@ Stutter == ((Terminal /\ Settled) \/ halt # <<>>) /\ UNCHANGED vars
 (* The timer budget is used up while a timer for a live process is still   *)
 (* pending: behaviours in which it fires are not explored.                 *)
 LiveTimer(t) == LET q == Res(t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-BudgetOut == \E t \in sys.timers : LiveTimer(t) /\ Spent(t) /\ ~Held(t)
+BudgetOut == \E t \in sys.timers : LiveTimer(t) /\ Spent(t) /\ ~Held(t) /\ ~t.fly
 (* The same for calls: the budget of timeouts is used up while a call with *)
 (* a timeout waits. (With a budget of zero calls are assumed to wait.)     *)
 CallOut == /\ MaxCallTimeouts > 0 /\ sys.ctmo >= MaxCallTimeouts
@@ -2110,7 +2137,7 @@ Tick ==
   \* the number of processes to evaluate it.)
   /\ (IF GlaClockQuiet
       THEN (\A p \in Procs : ~CanStep(p))
-           /\ (\A t \in sys.timers : NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now)))
+           /\ (\A t \in sys.timers : ~t.fly /\ (NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))))
       ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
          who  == CHOOSE p \in Procs : TRUE
@@ -2124,7 +2151,7 @@ Tick ==
 Stuck ==
   /\ Settled
   /\ \A p \in Procs : ~CanStep(p)
-  /\ \A t \in sys.timers : NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ (t.ref[2] = -9 /\ mbox[t.ref[1]] # <<>>)))
+  /\ \A t \in sys.timers : ~t.fly /\ (NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ (t.ref[2] = -9 /\ mbox[t.ref[1]] # <<>>))))
   /\ ~(GlaClock /\ Moments # {})
                            \* (a timer that is dead or cancelled can still be dropped)
 
@@ -2150,7 +2177,7 @@ Next ==
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ AliasDrop(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E m \in sys.mons : LateDown(m)
-  \/ \E t \in sys.timers : Fire(t) \/ Forget(t)
+  \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
   \/ \E e \in sys.pg : PgForget(e)
   \/ \E e \in sys.rg : RgForget(e)
   \/ Tick
@@ -2163,7 +2190,7 @@ Next ==
 (* which it fires are not explored, whatever happens to the timer later,   *)
 (* so a pass is a pass within that budget. Said once per TLC worker.       *)
 TimerCut == /\ halt = <<>>
-            /\ \E t \in sys.timers : /\ Spent(t) /\ ~Held(t) /\ ~t.done
+            /\ \E t \in sys.timers : /\ Spent(t) /\ ~Held(t) /\ ~t.done /\ ~t.fly
                                       /\ LET q == Res(t.to) IN q # NoProc /\ Alive(q)
 GlaTimerProbe ==
   /\ TimerCut => (TLCGet(1) \/ (PrintT("GLA_TIMER_CUT") /\ TLCSet(1, TRUE)))

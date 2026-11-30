@@ -123,6 +123,36 @@ defmodule GlaPlus.Step67TaskFixesTest do
     end
   end
 
+  # (the fix: cancel_timer/1 says whether the timer has fired, and then
+  # its message is waited for; await_many has the timer as an argument)
+  defp awaits_timer? do
+    {:ok, core} = GlaPlus.Loader.core(Task)
+
+    Enum.any?(:cerl.module_defs(core), fn {name, _} ->
+      {:cerl.fname_id(name), :cerl.fname_arity(name)} == {:await_many, 6}
+    end)
+  end
+
+  test "Task.await_many/2 and a timer that has fired (#16020): its message is left where this Elixir leaves it" do
+    # (no clock: the timer may fire at any moment; async_signals: it has
+    # fired before its message is there)
+    outcomes = outcomes(:await_many, async_signals: true, clock: false)
+    assert {[:done], :clean} in outcomes
+    assert {:timeout, :clean} in outcomes
+    stray = for {[:done], {:stray, {:ref, _, _}}} = o <- outcomes, do: o
+
+    if awaits_timer?() do
+      assert stray == [], inspect(outcomes)
+    else
+      assert length(stray) == 1, inspect(outcomes)
+    end
+
+    # without async_signals a timer that has fired has delivered: the
+    # window is not there on either Elixir
+    quiet = outcomes(:await_many, clock: false)
+    assert [] == for({[:done], {:stray, _}} = o <- quiet, do: o)
+  end
+
   test "Task.shutdown/1 while the DOWN is on its way (#16115): :noproc where this Elixir says it" do
     outcomes = outcomes(:shutdown, async_signals: true, allow_crash: true)
     assert {:exit, :boom} in outcomes

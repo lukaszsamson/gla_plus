@@ -1710,7 +1710,8 @@ The plan
      gen_statem, Registry without processes ending, and :pg.) The probes of the two reviews are the
      seeds of the generators.
   3. Registry from Elixir's source, next to the model.
-  4. A timer whose message is on its way (#16020).
+  4. A timer whose message is on its way (#16020). (Done, with
+     async_signals: STEP41.md.)
   5. A start and a stop with a finite timeout. (Done: STEP41.md.)
   6. The view: who started a process, a history of starts and exits;
      then supervisor laws as checks by name.

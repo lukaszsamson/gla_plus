@@ -1084,6 +1084,7 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["timer", msg]), do: "receives #{short(msg)}"
   defp describe_out(["timer_cancelled", msg]), do: "#{short(msg)} cancelled in time"
+  defp describe_out(["timer_sent", msg]), do: "has fired: #{short(msg)} is on its way"
   defp describe_out(["timer_late", msg]), do: "the cancel of #{short(msg)} came too late"
 
   defp describe_out(["down", reason]),

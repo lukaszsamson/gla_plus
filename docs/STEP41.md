@@ -198,6 +198,24 @@ stopped the check before.
     the answer took off the second wait; here the second wait has the
     whole time again.)
 
+**A timer that has fired and whose message is not there yet** (item 4
+of the plan). With `async_signals`, a timer of the program's own
+(`send_after`, `start_timer`) fires in two steps: from the first,
+`cancel_timer/1` says `false`; with the second the message is in the
+mailbox. `Task.await_many/2` and `yield_many/2` before the fix of
+#16020 (6b027706b) cancelled their timer and looked for its message
+with `after 0`, which misses it in between:
+
+| | Elixir 1.20.4 | main |
+|---|---|---|
+| `Task.await_many([task], 10)`, then the mailbox | `{[:done], :clean}`, `{:timeout, :clean}`, **`{[:done], {:stray, ref}}`** | the first two |
+
+That is the fourth of November's fixes that a scenario with no
+property tells apart (`test/step67_task_fixes_test.exs`). Without
+`async_signals` a timer that fires has delivered, and neither Elixir
+shows it. The two fixes of `DynamicSupervisor` in the same issue change
+what its error reports say, which the model does not have.
+
 **What depends on the OTP in use.** CI on OTP 27 showed three of this
 round's fixes to be OTP 28's behaviour: `:pg.get_members/2` of a scope
 that is not there (`badarg` before 28), `spawn/1` of a function that

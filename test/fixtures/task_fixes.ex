@@ -32,6 +32,21 @@ defmodule Fix.TaskFixes do
     {result, leftover()}
   end
 
+  # #16020, 6b027706b: Task.await_many/2 whose timer has fired while the
+  # last reply was taken leaves the timer's message
+  def await_many do
+    task = Task.async(fn -> :done end)
+
+    result =
+      try do
+        Task.await_many([task], 10)
+      catch
+        :exit, {:timeout, _} -> :timeout
+      end
+
+    {result, leftover()}
+  end
+
   # #16115, 25db16c0a: Task.shutdown/1 of a task that has ended, while
   # the DOWN of its monitor is on its way, says :noproc
   def shutdown do

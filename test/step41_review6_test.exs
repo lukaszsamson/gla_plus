@@ -79,11 +79,19 @@ defmodule GlaPlus.Step41Review6Test do
     end
   end
 
-  test "a start with a finite timeout is not modelled, and says so" do
+  # (since step 41 of the notes: the start gives up, within the bound
+  # max_call_timeouts; the process it killed is the one the run started)
+  test "a start with a finite timeout gives up as on the BEAM" do
     assert beam(:start_timeout) == {:error, :timeout}
-    {r, _} = model(:start_timeout)
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "finite timeout"
+
+    {r, results} =
+      model(:start_timeout,
+        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 3, max_call_timeouts: 1},
+        expect_exit: [spawned1: :killed]
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [{:error, :timeout}]
   end
 
   # (since step 33: the request goes through OTP's own gen:call, whose tag

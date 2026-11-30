@@ -4424,7 +4424,7 @@ defmodule GlaPlus.Compiler do
         Process.put(:gla_spawns, true)
 
         assume(
-          "a GenServer started during the run takes a spare process (max_spawns); start and start_link return when its init/1 has returned, without a timeout; an init/1 that fails gives {:error, reason} with the bare reason, without a stacktrace"
+          "a GenServer started during the run takes a spare process (max_spawns); start and start_link return when its init/1 has returned; with timeout: t the start may give up before that (the process is killed, {:error, :timeout}), as often as the bound max_call_timeouts allows and never when it is 0; an init/1 that fails gives {:error, reason} with the bare reason, without a stacktrace"
         )
 
         # gen_server:start_link(Name, Module, Arg, Opts)

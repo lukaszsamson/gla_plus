@@ -39,7 +39,15 @@ defmodule GlaPlus.TLC.Value do
     end
   end
 
-  defp unescape(s), do: s |> String.replace("\\\"", "\"") |> String.replace("\\\\", "\\")
+  # TLC writes a string as TLA+ reads it: \" \\ \n \t \r \f
+  defp unescape(s), do: unescape(s, "")
+  defp unescape("\\n" <> rest, acc), do: unescape(rest, acc <> "\n")
+  defp unescape("\\t" <> rest, acc), do: unescape(rest, acc <> "\t")
+  defp unescape("\\r" <> rest, acc), do: unescape(rest, acc <> "\r")
+  defp unescape("\\f" <> rest, acc), do: unescape(rest, acc <> "\f")
+  defp unescape("\\" <> <<c::utf8, rest::binary>>, acc), do: unescape(rest, acc <> <<c::utf8>>)
+  defp unescape(<<c::utf8, rest::binary>>, acc), do: unescape(rest, acc <> <<c::utf8>>)
+  defp unescape("", acc), do: acc
 
   defp items([close | rest], close, acc), do: {Enum.reverse(acc), rest}
   defp items(["," | rest], close, acc), do: items(rest, close, acc)

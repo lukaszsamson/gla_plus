@@ -433,7 +433,10 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "spawn" ->           \* spawn(fun), spawn_link(fun), spawn_monitor(fun)
          LET free == FreeSpares
          IN  IF ~IsFun(g2[1]) THEN SysBad
-             ELSE IF g2[1].f[2] # 0 THEN SysBad
+             \* (spawn_monitor/1 wants a function of no arguments; spawn/1 and
+             \* spawn_link/1 take any function, and the new process ends
+             \* with badarity)
+             ELSE IF g2[1].f[2] # 0 /\ g2[2] = TAtom("monitor") THEN SysBad
              ELSE IF free = {} THEN [kind |-> "full"]
              ELSE LET q == FirstSpare
                       born(r) == [r EXCEPT !.born = q, !.bfr = SpawnFrame(g2[1])]
@@ -530,6 +533,19 @@ SysCall(p, op, g2, mb, loc) ==
                [sys EXCEPT !.pt = {e \in @ : e[1] # g2[1]}], mb)
     [] op = "cnt_new" ->         \* counters:new(Size, Opts), atomics:new(Size, Opts)
          IF ~IsInt(g2[1]) \/ g2[1].i < 1 THEN SysBad
+         \* (the options: a list of write_concurrency / atomics for counters,
+         \* of {signed, boolean} for atomics; unsigned ones wrap around)
+         ELSE IF ~IsList(g2[2]) THEN SysBad
+         ELSE IF g2[3] = TAtom("counters")
+                 /\ \E i \in 1..Len(g2[2].l) :
+                      g2[2].l[i] \notin {TAtom("write_concurrency"), TAtom("atomics")} THEN SysBad
+         ELSE IF g2[3] = TAtom("atomics")
+                 /\ \E i \in 1..Len(g2[2].l) :
+                      ~(IsTup(g2[2].l[i], 2) /\ Elem(g2[2].l[i], 1) = TAtom("signed")
+                        /\ IsBool(Elem(g2[2].l[i], 2))) THEN SysBad
+         ELSE IF g2[3] = TAtom("atomics")
+                 /\ \E i \in 1..Len(g2[2].l) : Elem(g2[2].l[i], 2) = False
+         THEN SysUnsup("atomics:new/2 with signed: false (unsigned 64-bit integers that wrap around) is not modelled")
          ELSE OneRef(SysOk(IF g2[3] = TAtom("counters")
                            THEN TTup(<<TAtom("atomics"), TRef(p, refc[p])>>)
                            ELSE TRef(p, refc[p]),

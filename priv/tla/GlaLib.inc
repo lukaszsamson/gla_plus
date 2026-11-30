@@ -31,7 +31,10 @@ SeqLess(s, u) ==
   IF s = <<>> THEN u # <<>>
   ELSE IF u = <<>> THEN FALSE
   ELSE IF Head(s) = Head(u) THEN SeqLess(Tail(s), Tail(u))
-  ELSE TermLess(Head(s), Head(u))
+  ELSE IF TermLess(Head(s), Head(u)) THEN TRUE
+  \* (1 and 1.0: neither is less, the next elements decide)
+  ELSE IF TermLess(Head(u), Head(s)) THEN FALSE
+  ELSE SeqLess(Tail(s), Tail(u))
 
 SortTermSet(S) ==
   IF S = {} THEN <<>>
@@ -106,25 +109,44 @@ RemoveFirst(s, x) == IF s = <<>> THEN <<>>
 Subtract(s, u) == IF u = <<>> THEN s ELSE Subtract(RemoveFirst(s, Head(u)), Tail(u))
 BifSubtract(a, b) == IF IsList(a) /\ IsList(b) THEN Ok(TList(Subtract(a.l, b.l))) ELSE BadArg
 
-ListsReverse(a)     == IF IsList(a) THEN Ok(TList(Rev(a.l))) ELSE Err(TAtom("function_clause"))
-ListsReverse2(a, b) == IF IsList(a) /\ IsList(b) THEN Ok(TList(Rev(a.l) \o b.l)) ELSE BadArg
-ListsMember(x, a)   == IF IsList(a) THEN Ok(Bool(\E i \in 1..Len(a.l) : a.l[i] = x)) ELSE BadArg
-\* keyfind / keymember / keydelete: tuples whose n-th element equals the key
-KeyHits(k, n, l) == {i \in 1..Len(l) : IsTuple(l[i]) /\ Len(l[i].t) >= n /\ l[i].t[n] = k}
+\* (reverse/1 is Erlang code that hands a longer list to the BIF reverse/2)
+ListsReverse(a)     == IF IsList(a) THEN Ok(TList(Rev(a.l)))
+                       ELSE IF IsImp(a) /\ Len(a.il) >= 2 THEN BadArg
+                       ELSE Err(TAtom("function_clause"))
+\* reverse/2: the tail is any term
+ListsReverse2(a, b) == IF ~IsList(a) THEN BadArg
+                       ELSE IF IsList(b) THEN Ok(TList(Rev(a.l) \o b.l))
+                       ELSE IF a.l = <<>> THEN Ok(b)
+                       ELSE IF IsImp(b) THEN Ok(TImp(Rev(a.l) \o b.il, b.it))
+                       ELSE Ok(TImp(Rev(a.l), b))
+\* member/2, keyfind/3, keymember/3 are BIFs that stop where they find
+\* it: an improper list is badarg only when they reach its end
+ListsMember(x, a)   == IF IsList(a) THEN Ok(Bool(\E i \in 1..Len(a.l) : a.l[i] = x))
+                       ELSE IF IsImp(a) /\ (\E i \in 1..Len(a.il) : a.il[i] = x) THEN Ok(True)
+                       ELSE BadArg
+\* keyfind / keymember / keydelete: tuples whose n-th element equals the
+\* key (as == does: 1 and 1.0 are equal)
+KeyHits(k, n, l) == {i \in 1..Len(l) : IsTuple(l[i]) /\ Len(l[i].t) >= n /\ TermEqv(l[i].t[n], k)}
 KeyArgs(n, a) == IsInt(n) /\ n.i >= 1 /\ IsList(a)
 ListsKeyfind(k, n, a) ==
-  IF ~KeyArgs(n, a) THEN BadArg
+  IF IsInt(n) /\ n.i >= 1 /\ IsImp(a) /\ KeyHits(k, n.i, a.il) # {}
+  THEN LET hits == KeyHits(k, n.i, a.il)
+       IN  Ok(a.il[CHOOSE i \in hits : \A j \in hits : i <= j])
+  ELSE IF ~KeyArgs(n, a) THEN BadArg
   ELSE LET hits == KeyHits(k, n.i, a.l)
        IN  Ok(IF hits = {} THEN False ELSE a.l[CHOOSE i \in hits : \A j \in hits : i <= j])
 ListsKeymember(k, n, a) ==
-  IF ~KeyArgs(n, a) THEN BadArg ELSE Ok(Bool(KeyHits(k, n.i, a.l) # {}))
+  IF IsInt(n) /\ n.i >= 1 /\ IsImp(a) /\ KeyHits(k, n.i, a.il) # {} THEN Ok(True)
+  ELSE IF ~KeyArgs(n, a) THEN BadArg ELSE Ok(Bool(KeyHits(k, n.i, a.l) # {}))
+\* (keydelete/3, sort/1, duplicate/2 and the functions of sets are Erlang
+\* code: what they do not take is a function_clause)
 ListsKeydelete(k, n, a) ==
-  IF ~KeyArgs(n, a) THEN BadArg
+  IF ~KeyArgs(n, a) THEN Err(TAtom("function_clause"))
   ELSE LET hits == KeyHits(k, n.i, a.l)
        IN  IF hits = {} THEN Ok(a)
            ELSE LET first == CHOOSE i \in hits : \A j \in hits : i <= j
                 IN  Ok(TList(SubSeq(a.l, 1, first - 1) \o SubSeq(a.l, first + 1, Len(a.l))))
-ListsSort(a)        == IF IsList(a) THEN Ok(TList(SortTerms(a.l))) ELSE BadArg
+ListsSort(a)        == IF IsList(a) THEN Ok(TList(SortTerms(a.l))) ELSE Err(TAtom("function_clause"))
 
 \* ---- maps ------------------------------------------------------------------
 BadMap(m) == Err(TTup(<<TAtom("badmap"), m>>))
@@ -148,28 +170,64 @@ ListToAtom(x) == IF ~IsChars(x) THEN Err(TAtom("badarg"))
 ListToExistingAtom(x) == IF ~IsChars(x) THEN Err(TAtom("badarg"))
                          ELSE IF ~Ascii(CharBytes(x)) THEN StrUnsup
                          ELSE IF IsAtomName(CharBytes(x)) THEN Ok(TAtom(BytesAtom(CharBytes(x))))
-                         ELSE Err(TAtom("badarg"))
+                         ELSE Err(Unsupported(-14))
 BinToAtom(x) == IF Is(x, "b") THEN Ok(TAtom(BytesAtom(x.b))) ELSE Err(TAtom("badarg"))
-\* to_existing_atom: the atoms that exist are the ones the program contains
-BinToExistingAtom(x) == IF Is(x, "b") /\ IsAtomName(x.b) THEN Ok(TAtom(BytesAtom(x.b)))
-                        ELSE Err(TAtom("badarg"))
+\* to_existing_atom: the atoms the model knows of are the ones the program
+\* contains. The BEAM has many more (OTP's, Elixir's, the dependencies'),
+\* so for another name the model cannot say whether the atom exists.
+BinToExistingAtom(x) == IF ~Is(x, "b") THEN Err(TAtom("badarg"))
+                        ELSE IF IsAtomName(x.b) THEN Ok(TAtom(BytesAtom(x.b)))
+                        ELSE Err(Unsupported(-14))
+\* with an encoding given: utf8 as above, latin1 the same for ASCII names
+EncOk(enc) == enc \in {TAtom("utf8"), TAtom("unicode"), TAtom("latin1")}
+AtomToBinEnc(x, enc) == IF ~Is(x, "a") \/ ~EncOk(enc) THEN Err(TAtom("badarg"))
+                        ELSE IF enc = TAtom("latin1") /\ ~Ascii(AtomBytes(x.a)) THEN StrUnsup
+                        ELSE AtomToBin(x)
+BinToAtomEnc(x, enc) == IF ~Is(x, "b") \/ ~EncOk(enc) THEN Err(TAtom("badarg"))
+                        ELSE IF enc = TAtom("latin1") /\ ~Ascii(x.b) THEN StrUnsup
+                        ELSE BinToAtom(x)
+BinToExistingAtomEnc(x, enc) == IF ~Is(x, "b") \/ ~EncOk(enc) THEN Err(TAtom("badarg"))
+                                ELSE IF enc = TAtom("latin1") /\ ~Ascii(x.b) THEN StrUnsup
+                                ELSE BinToExistingAtom(x)
 \* inspect: as Elixir prints integers, atoms, strings, tuples, lists and
 \* maps (keys in term order); pids, references and functions by their
 \* names in the model
-RECURSIVE InspBytes(_), InspSeq(_), InspPairs(_, _), InspKw(_), InspKwMap(_, _), EscBytes(_)
+RECURSIVE InspBytes(_), InspSeq(_), InspPairs(_, _), InspKw(_), InspKwMap(_, _), EscBytes(_),
+          InspOk(_), InspInts(_)
 \* a byte inside "..." or ~c"...": the escapes Elixir writes
 EscByte(c) == CASE c = 34 -> <<92, 34>> [] c = 92 -> <<92, 92>> [] c = 10 -> <<92, 110>>
                 [] c = 9 -> <<92, 116>> [] c = 13 -> <<92, 114>> [] c = 7 -> <<92, 97>>
                 [] c = 8 -> <<92, 98>> [] c = 11 -> <<92, 118>> [] c = 12 -> <<92, 102>>
                 [] c = 27 -> <<92, 101>> [] c = 127 -> <<92, 100>> [] OTHER -> <<c>>
-EscBytes(s) == IF s = <<>> THEN <<>> ELSE EscByte(Head(s)) \o EscBytes(Tail(s))
-\* a list of printable characters is written ~c"..."
-InspChar(c) == Is(c, "i") /\ (c.i \in 32..126 \/ c.i \in {7, 8, 9, 10, 11, 12, 13, 27, 127})
+\* (the two characters that would start an interpolation: \#{ )
+EscBytes(s) == IF s = <<>> THEN <<>>
+               ELSE IF Len(s) >= 2 /\ s[1] = 35 /\ s[2] = 123
+               THEN <<92, 35, 123>> \o EscBytes(Tail(Tail(s)))
+               ELSE EscByte(Head(s)) \o EscBytes(Tail(s))
+\* a list of printable characters is written ~c"..." (DEL is printable in
+\* a string and not in a charlist)
+InspChar(c) == Is(c, "i") /\ (c.i \in 32..126 \/ c.i \in {7, 8, 9, 10, 11, 12, 13, 27})
+\* a binary that is printable text is written "..."; another <<1, 2>>
+InspText(b) == \A i \in 1..Len(b) : b[i] \in 32..127 \/ b[i] \in {7, 8, 9, 10, 11, 12, 13, 27}
+InspInts(b) == IF b = <<>> THEN <<>>
+               ELSE IntBytes(Head(b)) \o (IF Len(b) = 1 THEN <<>> ELSE <<44, 32>> \o InspInts(Tail(b)))
+\* What inspect is modelled for: not a float (its shortest decimal form),
+\* not an improper list, not text outside ASCII (printable or not is a
+\* question of Unicode).
+InspOk(x) ==
+  CASE Is(x, "b") -> Ascii(x.b)
+    [] IsTuple(x) -> \A i \in 1..Len(x.t) : InspOk(x.t[i])
+    [] IsList(x)  -> \A i \in 1..Len(x.l) : InspOk(x.l[i])
+    [] IsMap(x)   -> \A k \in DOMAIN x.m : InspOk(k) /\ InspOk(x.m[k])
+    [] IsImp(x)   -> FALSE
+    [] IsFlt(x)   -> FALSE
+    [] OTHER      -> TRUE
 InspCharlist(l) == l # <<>> /\ \A i \in 1..Len(l) : InspChar(l[i])
 \* an atom that is written `name: value` as a key (not an alias, not quoted)
+\* (a name that needs quotes is written "the name": value)
 InspKey(a) == Is(a, "a") /\
               (a \in {TAtom("nil"), TAtom("true"), TAtom("false")} \/
-               LET s == AtomInsp(a.a) IN s[1] = 58 /\ ~(Len(s) >= 2 /\ s[2] = 34))
+               LET s == AtomInsp(a.a) IN s[1] = 58)
 InspKeyBytes(a) == LET s == AtomInsp(a.a) IN (IF s[1] = 58 THEN Tail(s) ELSE s) \o <<58, 32>>
 InspKwList(l) == l # <<>> /\ \A i \in 1..Len(l) : IsTuple(l[i]) /\ Len(l[i].t) = 2 /\ InspKey(l[i].t[1])
 InspSeq(s) == IF s = <<>> THEN <<>>
@@ -188,7 +246,8 @@ InspPairs(m, ks) ==
 InspBytes(x) ==
   CASE Is(x, "i") -> IntBytes(x.i)
     [] Is(x, "a") -> AtomInsp(x.a)
-    [] Is(x, "b") -> <<34>> \o EscBytes(x.b) \o <<34>>
+    [] Is(x, "b") -> IF InspText(x.b) THEN <<34>> \o EscBytes(x.b) \o <<34>>
+                     ELSE <<60, 60>> \o InspInts(x.b) \o <<62, 62>>
     [] IsTuple(x) -> <<123>> \o InspSeq(x.t) \o <<125>>
     [] IsList(x)  -> IF InspCharlist(x.l)
                      THEN <<126, 99, 34>> \o EscBytes([i \in 1..Len(x.l) |-> x.l[i].i]) \o <<34>>
@@ -201,7 +260,12 @@ InspBytes(x) ==
     [] IsRef(x)   -> <<35, 82, 101, 102, 60>> \o IntBytes(PidRank(RefOf(x)[1])) \o <<46>>
                      \o IntBytes(RefOf(x)[2]) \o <<62>>
     [] OTHER      -> <<35, 70, 117, 110, 99, 116, 105, 111, 110, 60, 62>>
-Inspect(x) == Ok(TBin(InspBytes(x)))
+Inspect(x) == IF InspOk(x) THEN Ok(TBin(InspBytes(x))) ELSE Err(Unsupported(-13))
+InspectOpts(x, o) ==
+  IF Is(o, "l") /\ \A i \in 1..Len(o.l) :
+       /\ IsTup(o.l[i], 2) /\ o.l[i].t[2] = TAtom("infinity")
+       /\ o.l[i].t[1] \in {TAtom("limit"), TAtom("printable_limit")}
+  THEN Inspect(x) ELSE Err(Unsupported(-17))
 MapPairsSeq(m) == LET ks == MapKeysSeq(m)
                   IN  [i \in 1..Len(ks) |-> TTup(<<ks[i], m.m[ks[i]]>>)]
 Restrict(m, S) == TMap([k \in S |-> m.m[k]])
@@ -244,16 +308,16 @@ MapsFromList(l) == IF IsList(l) THEN PairsToMap(l.l, EmptyMap) ELSE BadArg
 
 \* sets version 2: a map from each element to [].
 SetsNew               == Ok(EmptyMap)
-SetsIsElement(x, s)   == IF IsMap(s) THEN Ok(Bool(HasKey(s, x))) ELSE BadArg
-SetsAddElement(x, s)  == IF IsMap(s) THEN Ok(MapPutRaw(s, x, Nil)) ELSE BadArg
-SetsDelElement(x, s)  == IF IsMap(s) THEN Ok(Restrict(s, DOMAIN s.m \ {x})) ELSE BadArg
-SetsSize(s)           == IF IsMap(s) THEN Ok(TInt(Cardinality(DOMAIN s.m))) ELSE BadArg
-SetsToList(s)         == IF IsMap(s) THEN Ok(TList(MapKeysSeq(s))) ELSE BadArg
+SetsIsElement(x, s)   == IF IsMap(s) THEN Ok(Bool(HasKey(s, x))) ELSE Err(TAtom("function_clause"))
+SetsAddElement(x, s)  == IF IsMap(s) THEN Ok(MapPutRaw(s, x, Nil)) ELSE Err(TAtom("function_clause"))
+SetsDelElement(x, s)  == IF IsMap(s) THEN Ok(Restrict(s, DOMAIN s.m \ {x})) ELSE Err(TAtom("function_clause"))
+SetsSize(s)           == IF IsMap(s) THEN Ok(TInt(Cardinality(DOMAIN s.m))) ELSE Err(TAtom("function_clause"))
+SetsToList(s)         == IF IsMap(s) THEN Ok(TList(MapKeysSeq(s))) ELSE Err(TAtom("function_clause"))
 SetsFromList(l)       == IF IsList(l) THEN Ok(TMap([k \in SeqSet(l.l) |-> Nil])) ELSE BadArg
-SetsUnion(a, b)       == IF IsMap(a) /\ IsMap(b) THEN Ok(TMap([k \in DOMAIN a.m \cup DOMAIN b.m |-> Nil])) ELSE BadArg
-SetsSubtract(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m \ DOMAIN b.m)) ELSE BadArg
-SetsIntersection(a, b) == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m \cap DOMAIN b.m)) ELSE BadArg
-SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subseteq DOMAIN b.m)) ELSE BadArg
+SetsUnion(a, b)       == IF IsMap(a) /\ IsMap(b) THEN Ok(TMap([k \in DOMAIN a.m \cup DOMAIN b.m |-> Nil])) ELSE Err(TAtom("function_clause"))
+SetsSubtract(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m \ DOMAIN b.m)) ELSE Err(TAtom("function_clause"))
+SetsIntersection(a, b) == IF IsMap(a) /\ IsMap(b) THEN Ok(Restrict(a, DOMAIN a.m \cap DOMAIN b.m)) ELSE Err(TAtom("function_clause"))
+SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subseteq DOMAIN b.m)) ELSE Err(TAtom("function_clause"))
 
 \* whereis: a name is registered while its process is alive.
 \* (h.reg: the names given during the run, which come first)
@@ -338,7 +402,9 @@ Truthy(v) == v # False /\ v # TAtom("nil")
 
 RECURSIVE FoldSeq(_, _, _, _, _), FoldWhile(_, _, _, _, _), MapSeq(_, _, _, _, _),
           FindSeq(_, _, _, _, _), FilterSeq(_, _, _, _, _), FoldMap(_, _, _, _, _, _),
-          MergeWith(_, _, _, _, _, _), AllSeq(_, _, _, _), AnySeq(_, _, _, _)
+          MergeWith(_, _, _, _, _, _), AllSeq(_, _, _, _), AnySeq(_, _, _, _),
+          FilterStrict(_, _, _, _, _)
+FunN(f, n) == IsFun(f) /\ f.f[2] = n
 
 \* Each of these calls a closure, which may change the heap h, so the heap is
 \* passed along and returned: OkH(value, heap) or Err(reason).
@@ -364,6 +430,13 @@ FilterSeq(self, s, f, done, h) ==
   ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
            ELSE FilterSeq(self, Tail(s), f,
                           IF Truthy(r.v) THEN Append(done, Head(s)) ELSE done, r.h)) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
+
+FilterStrict(self, s, f, done, h) ==
+  IF s = <<>> THEN OkH(TList(done), h)
+  ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
+           ELSE IF r.v = True THEN FilterStrict(self, Tail(s), f, Append(done, Head(s)), r.h)
+           ELSE IF r.v = False THEN FilterStrict(self, Tail(s), f, done, r.h)
+           ELSE Err(TTup(<<TAtom("bad_filter"), r.v>>))) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 FindSeq(self, s, default, f, h) ==
   IF s = <<>> THEN OkH(default, h)
@@ -398,14 +471,17 @@ MergeWith(self, ks, a, acc, f, h) ==
 \* note on bind_result in the compiler (TLC's level analysis of lazy values).
 WithSeq(x, Op(_)) == CHOOSE gla_c \in {(IF s.ok THEN Op(s.v) ELSE s) : s \in {ToSeq(x)}} : TRUE
 
-EnumReduce(self, en, acc, f, h)      == WithSeq(en, LAMBDA s : FoldSeq(self, s, acc, f, h))
+EnumReduce(self, en, acc, f, h)      == IF IsList(en) /\ ~FunN(f, 2) THEN Err(TAtom("function_clause"))
+                                        ELSE WithSeq(en, LAMBDA s : FoldSeq(self, s, acc, f, h))
 EnumReduceWhile(self, en, acc, f, h) == WithSeq(en, LAMBDA s : FoldWhile(self, s, acc, f, h))
-EnumMap(self, en, f, h)              == WithSeq(en, LAMBDA s : MapSeq(self, s, f, <<>>, h))
+EnumMap(self, en, f, h)              == IF IsList(en) /\ ~FunN(f, 1) THEN Err(TAtom("function_clause"))
+                                        ELSE WithSeq(en, LAMBDA s : MapSeq(self, s, f, <<>>, h))
 EnumFilter(self, en, f, h)           == WithSeq(en, LAMBDA s : FilterSeq(self, s, f, <<>>, h))
 EnumFind(self, en, f, h)             == WithSeq(en, LAMBDA s : FindSeq(self, s, TAtom("nil"), f, h))
 EnumAll(self, en, f, h)              == WithSeq(en, LAMBDA s : AllSeq(self, s, f, h))
 EnumAny(self, en, f, h)              == WithSeq(en, LAMBDA s : AnySeq(self, s, f, h))
 EnumEach(self, en, f, h) ==
+  IF IsList(en) /\ ~FunN(f, 1) THEN Err(TAtom("function_clause")) ELSE
   WithSeq(en, LAMBDA s :
     CHOOSE gla_c \in {(IF r.ok THEN OkH(TAtom("ok"), r.h) ELSE r) :
                        r \in {MapSeq(self, s, f, <<>>, h)}} : TRUE)
@@ -416,13 +492,26 @@ EnumSort(en)    == WithSeq(en, LAMBDA s : Ok(TList(SortTerms(s))))
 EnumMember(en, x) == WithSeq(en, LAMBDA s : Ok(Bool(\E i \in 1..Len(s) : s[i] = x)))
 EnumEmpty(en)   == WithSeq(en, LAMBDA s : Ok(Bool(s = <<>>)))
 
-ListsFoldl(self, f, acc, l, h) == IF IsList(l) THEN FoldSeq(self, l.l, acc, f, h) ELSE BadArg
-ListsMap(self, f, l, h)        == IF IsList(l) THEN MapSeq(self, l.l, f, <<>>, h) ELSE BadArg
-ListsFilter(self, f, l, h)     == IF IsList(l) THEN FilterSeq(self, l.l, f, <<>>, h) ELSE BadArg
-MapsFold(self, f, acc, m, h)   == IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), m, acc, f, h)
+\* The functions of lists have `when is_function(F, N)`: what is no such
+\* function is a function_clause, also with an empty list. With something
+\* that is no list they end with a reason that differs between releases
+\* of OTP (case_clause, bad_generator, function_clause): not modelled.
+ListsFoldl(self, f, acc, l, h) == IF ~FunN(f, 2) THEN Err(TAtom("function_clause"))
+                                  ELSE IF IsList(l) THEN FoldSeq(self, l.l, acc, f, h)
+                                  ELSE Err(Unsupported(-15))
+ListsMap(self, f, l, h)        == IF ~FunN(f, 1) THEN Err(TAtom("function_clause"))
+                                  ELSE IF IsList(l) THEN MapSeq(self, l.l, f, <<>>, h)
+                                  ELSE Err(Unsupported(-15))
+\* (filter/2 is a comprehension: a result that is no boolean is bad_filter)
+ListsFilter(self, f, l, h)     == IF ~FunN(f, 1) THEN Err(TAtom("function_clause"))
+                                  ELSE IF IsList(l) THEN FilterStrict(self, l.l, f, <<>>, h)
+                                  ELSE Err(Unsupported(-15))
+MapsFold(self, f, acc, m, h)   == IF ~FunN(f, 3) THEN BadArg
+                                  ELSE IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), m, acc, f, h)
                                   ELSE BadMap(m)
 MapsMergeWith(self, f, a, b, h) ==
-  IF ~IsMap(a) THEN BadMap(a) ELSE IF ~IsMap(b) THEN BadMap(b)
+  IF ~FunN(f, 3) THEN BadArg
+  ELSE IF ~IsMap(a) THEN BadMap(a) ELSE IF ~IsMap(b) THEN BadMap(b)
   ELSE MergeWith(self, MapKeysSeq(b), a, MapsMerge(a, b).v, f, h)
 \* ===========================================================================
 
@@ -451,12 +540,27 @@ NoHeir == <<>>
 MsUnknown == Err(Unsupported(-2))   \* a match specification function that is not modelled
 
 EtsOpt(opts, s) == \E i \in 1..Len(opts) : opts[i] = TAtom(s)
-EtsType(opts) == IF EtsOpt(opts, "ordered_set") THEN "ordered_set"
-                 ELSE IF EtsOpt(opts, "duplicate_bag") THEN "duplicate_bag"
-                 ELSE IF EtsOpt(opts, "bag") THEN "bag" ELSE "set"
+\* Of options that exclude each other the last one counts; `set` and
+\* `protected`, the defaults, change nothing wherever they stand.
+EtsLastOf(opts, names, default) ==
+  LET S == {i \in 1..Len(opts) : IsAtom(opts[i]) /\ opts[i].a \in names}
+  IN  IF S = {} THEN default ELSE opts[CHOOSE i \in S : \A j \in S : j <= i].a
+EtsType(opts) == EtsLastOf(opts, {"ordered_set", "bag", "duplicate_bag"}, "set")
+EtsProt(opts) == EtsLastOf(opts, {"public", "private"}, "protected")
 EtsKeypos(opts) ==
   LET S == {i \in 1..Len(opts) : IsTup(opts[i], 2) /\ Elem(opts[i], 1) = TAtom("keypos")}
-  IN  IF S = {} THEN 1 ELSE IntOf(Elem(opts[CHOOSE i \in S : TRUE], 2))
+  IN  IF S = {} THEN 1 ELSE IntOf(Elem(opts[CHOOSE i \in S : \A j \in S : j <= i], 2))
+\* What ets:new/2 takes; anything else is badarg.
+EtsOptOk(o) ==
+  \/ IsAtom(o) /\ o.a \in {"set", "ordered_set", "bag", "duplicate_bag", "public", "protected",
+                           "private", "named_table", "compressed"}
+  \/ IsTup(o, 2) /\ Elem(o, 1) = TAtom("keypos") /\ IsInt(Elem(o, 2)) /\ Elem(o, 2).i >= 1
+  \/ IsTup(o, 2) /\ Elem(o, 1) = TAtom("heir") /\ Elem(o, 2) = TAtom("none")
+  \/ IsTup(o, 3) /\ Elem(o, 1) = TAtom("heir") /\ IsPid(Elem(o, 2))
+  \/ IsTup(o, 2) /\ Elem(o, 1) \in {TAtom("read_concurrency"), TAtom("decentralized_counters")}
+                 /\ IsBool(Elem(o, 2))
+  \/ IsTup(o, 2) /\ Elem(o, 1) = TAtom("write_concurrency")
+                 /\ (IsBool(Elem(o, 2)) \/ Elem(o, 2) = TAtom("auto"))
 
 \* {heir, Pid, Data} among the options (or as the argument of setopts)
 IsHeirOpt(o) == IsTup(o, 3) /\ Elem(o, 1) = TAtom("heir") /\ IsPid(Elem(o, 2))
@@ -492,11 +596,11 @@ SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]
 
 EtsNew(self, name, opts, h) ==
   IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
+  ELSE IF \E i \in 1..Len(opts.l) : ~EtsOptOk(opts.l[i]) THEN BadArg
   ELSE LET tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
            tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>,
                    owner |-> self,
-                   prot |-> IF EtsOpt(opts.l, "public") THEN "public"
-                            ELSE IF EtsOpt(opts.l, "private") THEN "private" ELSE "protected",
+                   prot |-> EtsProt(opts.l),
                    heir |-> EtsHeir(opts.l)]
        IN  IF HasTab(h, tid) THEN BadArg   \* the name is taken
            ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab)])
@@ -578,14 +682,17 @@ EtsDeleteObject(self, t, obj, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : o # obj)])))
 
-\* first/1 and last/1: the keys are in order for set and ordered_set here
+\* first/1 and last/1: the keys are in order for set and ordered_set here.
+\* (last/1 of a table that is not an ordered_set is first/1.)
 EndOfTable == TAtom("$end_of_table")
 EtsFirst(self, t, h) ==
   WithTab(self, t, h, LAMBDA tab :
     OkH(IF tab.objs = <<>> THEN EndOfTable ELSE KeyOf(tab, tab.objs[1]), h))
 EtsLast(self, t, h) ==
   WithTab(self, t, h, LAMBDA tab :
-    OkH(IF tab.objs = <<>> THEN EndOfTable ELSE KeyOf(tab, tab.objs[Len(tab.objs)]), h))
+    OkH(IF tab.objs = <<>> THEN EndOfTable
+        ELSE IF tab.type = "ordered_set" THEN KeyOf(tab, tab.objs[Len(tab.objs)])
+        ELSE KeyOf(tab, tab.objs[1]), h))
 
 EtsTab2List(self, t, h) == WithTab(self, t, h, LAMBDA tab : OkH(TList(tab.objs), h))
 
@@ -659,7 +766,31 @@ EtsInfo1(self, t, h) ==
 
 \* ---- match specifications --------------------------------------------------
 RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _), MsEvalSeq(_, _, _, _),
-          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _), MsShort(_, _, _, _)
+          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _), MsShort(_, _, _, _),
+          MsVars(_)
+
+\* The variables ('$n', as MsVar numbers them) in a pattern or an expression.
+MsVars(e) ==
+  IF IsAtom(e) THEN (IF MsVar(e.a) > 0 THEN {MsVar(e.a)} ELSE {})
+  ELSE IF IsTuple(e)
+  THEN (IF Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN {}
+        ELSE UNION {MsVars(e.t[i]) : i \in 1..Len(e.t)})
+  ELSE IF IsList(e) THEN UNION {MsVars(e.l[i]) : i \in 1..Len(e.l)}
+  ELSE IF IsImp(e) THEN MsVars(e.it) \cup UNION {MsVars(e.il[i]) : i \in 1..Len(e.il)}
+  ELSE IF IsMap(e) THEN UNION {MsVars(k) \cup MsVars(e.m[k]) : k \in DOMAIN e.m}
+  ELSE {}
+\* A specification the BEAM compiles: clauses {head, guards, body}, and no
+\* variable in a guard or a body that the head does not bind. (Another is
+\* badarg, whatever is in the table.)
+MsSpecOk(ms) ==
+  \A i \in 1..Len(ms) :
+    /\ IsTup(ms[i], 3) /\ IsList(Elem(ms[i], 2)) /\ IsList(Elem(ms[i], 3))
+    /\ Elem(ms[i], 3).l # <<>>
+    /\ (MsVars(Elem(ms[i], 2)) \cup MsVars(Elem(ms[i], 3))) \subseteq MsVars(Elem(ms[i], 1))
+\* What is left of a list after its first n elements.
+MsRest(t, n) == IF IsList(t) THEN TList(SubSeq(t.l, n + 1, Len(t.l)))
+                ELSE IF Len(t.il) = n THEN t.it
+                ELSE TImp(SubSeq(t.il, n + 1, Len(t.il)), t.it)
 
 MsNo == [ok |-> FALSE]
 MsBind(b, n, t) ==
@@ -674,9 +805,21 @@ MsMatch(pat, t, b) ==
   THEN (IF IsTuple(t) /\ Len(pat.t) = Len(t.t) THEN MsMatchSeq(pat.t, t.t, b) ELSE MsNo)
   ELSE IF IsList(pat)
   THEN (IF IsList(t) /\ Len(pat.l) = Len(t.l) THEN MsMatchSeq(pat.l, t.l, b) ELSE MsNo)
+  \* [a, b | rest]
+  ELSE IF IsImp(pat)
+  THEN (IF (IsList(t) /\ Len(t.l) >= Len(pat.il)) \/ (IsImp(t) /\ Len(t.il) >= Len(pat.il))
+        THEN LET r == MsMatchSeq(pat.il, IF IsList(t) THEN t.l ELSE t.il, b)
+             IN  IF r.ok THEN MsMatch(pat.it, MsRest(t, Len(pat.il)), r.b) ELSE MsNo
+        ELSE MsNo)
+  \* a map pattern matches a map that has its keys, with values that match
+  ELSE IF IsMap(pat)
+  THEN (IF IsMap(t) /\ DOMAIN pat.m \subseteq DOMAIN t.m
+        THEN LET ks == MapKeysSeq(pat)
+             IN  MsMatchSeq([i \in 1..Len(ks) |-> pat.m[ks[i]]], [i \in 1..Len(ks) |-> t.m[ks[i]]], b)
+        ELSE MsNo)
   ELSE IF pat = t THEN [ok |-> TRUE, b |-> b] ELSE MsNo
 
-MsMatchSeq(ps, ts, b) ==
+MsMatchSeq(ps, ts, b) ==   \* (ts may be longer: the rest is not looked at)
   IF ps = <<>> THEN [ok |-> TRUE, b |-> b]
   ELSE LET r == MsMatch(Head(ps), Head(ts), b)
        IN  IF r.ok THEN MsMatchSeq(Tail(ps), Tail(ts), r.b) ELSE MsNo
@@ -736,6 +879,13 @@ MsEval(e, b, obj) ==
        ELSE BadArg
   ELSE IF IsList(e)
   THEN LET r == MsEvalSeq(e.l, b, obj, <<>>) IN IF r.ok THEN Ok(TList(r.v)) ELSE r
+  \* a map: its keys and its values are expressions
+  ELSE IF IsMap(e)
+  THEN LET ks == MapKeysSeq(e)
+           rk == MsEvalSeq(ks, b, obj, <<>>)
+           rv == MsEvalSeq([i \in 1..Len(ks) |-> e.m[ks[i]]], b, obj, <<>>)
+       IN  IF ~rk.ok THEN rk ELSE IF ~rv.ok THEN rv
+           ELSE PairsToMap([i \in 1..Len(ks) |-> TTup(<<rk.v[i], rv.v[i]>>)], EmptyMap)
   ELSE Ok(e)
 
 MsEvalSeq(es, b, obj, done) ==
@@ -783,22 +933,33 @@ EtsMatchObject(self, t, pat, h) ==
 EtsSelect2(self, t, ms, h) ==
   WithTab(self, t, h, LAMBDA tab :
     IF ~IsList(ms) THEN BadArg
+    ELSE IF ~MsSpecOk(ms.l) THEN BadArg
     ELSE LET r == MsSelect(tab.objs, ms.l, <<>>) IN IF r.ok THEN OkH(TList(r.v), h) ELSE r)
 
-\* select/3 and select/1: everything comes back in the first batch, whatever
-\* the limit. Batch boundaries differ from the BEAM; the objects do not.
+\* select/3 and select/1: batches of `limit` results. The continuation holds
+\* what the first call found and has not handed out: a change of the table
+\* between two batches is not seen (on the BEAM that depends on the table).
 SelectEnd == TAtom("$gla_select_end")
+SelectBatch(l, n, h) ==
+  IF Len(l) <= n THEN OkH(TTup(<<TList(l), SelectEnd>>), h)
+  ELSE OkH(TTup(<<TList(SubSeq(l, 1, n)),
+                  TTup(<<SelectEnd, TList(SubSeq(l, n + 1, Len(l))), TInt(n)>>)>>), h)
 EtsSelect3(self, t, ms, limit, h) ==
-  LET r == EtsSelect2(self, t, ms, h)
-  IN  IF ~r.ok THEN r
-      ELSE IF r.v = Nil THEN OkH(TAtom("$end_of_table"), h)
-      ELSE OkH(TTup(<<r.v, SelectEnd>>), h)
+  IF ~IsInt(limit) \/ limit.i < 1 THEN BadArg
+  ELSE LET r == EtsSelect2(self, t, ms, h)
+       IN  IF ~r.ok THEN r
+           ELSE IF r.v = Nil THEN OkH(TAtom("$end_of_table"), h)
+           ELSE SelectBatch(r.v.l, limit.i, h)
 EtsSelect1(self, cont, h) ==
-  IF cont = SelectEnd THEN OkH(TAtom("$end_of_table"), h) ELSE BadArg
+  IF cont = SelectEnd \/ cont = TAtom("$end_of_table") THEN OkH(TAtom("$end_of_table"), h)
+  ELSE IF IsTup(cont, 3) /\ Elem(cont, 1) = SelectEnd
+  THEN SelectBatch(Elem(cont, 2).l, Elem(cont, 3).i, h)
+  ELSE BadArg
 
 EtsSelectDelete(self, t, ms, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     IF ~IsList(ms) THEN BadArg
+    ELSE IF ~MsSpecOk(ms.l) THEN BadArg
     ELSE LET r == MsKeep(tab.objs, ms.l, <<>>, 0)
          IN  IF r.ok THEN OkH(TInt(r.v[2]), SetTab(h, t, [tab EXCEPT !.objs = r.v[1]])) ELSE r)
 
@@ -806,7 +967,7 @@ EtsSelectDelete(self, t, ms, h) ==
 EnumWithIndex(en) ==
   WithSeq(en, LAMBDA s : Ok(TList([i \in 1..Len(s) |-> TTup(<<s[i], TInt(i - 1)>>)])))
 ListsDuplicate(n, x) ==
-  IF IsInt(n) /\ n.i >= 0 THEN Ok(TList([i \in 1..n.i |-> x])) ELSE BadArg
+  IF IsInt(n) /\ n.i >= 0 THEN Ok(TList([i \in 1..n.i |-> x])) ELSE Err(TAtom("function_clause"))
 
 RECURSIVE RejectSeq(_, _, _, _, _)
 RejectSeq(self, s, f, done, h) ==

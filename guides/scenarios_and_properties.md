@@ -33,7 +33,7 @@ order they are started.
 |---|---|
 | `stubs` | `%{{Mod, :fun, arity} => {StubMod, :fun}}`: replaces a function by one written for the model. Private functions too. |
 | `shared_ets` | `true`: ETS tables are used by processes other than their owner, and every use of a table that others can see is a step. Costs states. |
-| `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. By default a death and its messages are one moment, which is fewer states and misses that window. |
+| `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. Also: a timer of the program's own has fired before its message is in the mailbox (`cancel_timer/1` says `false` in between). By default a death and its messages are one moment, which is fewer states and misses that window. |
 | `clock` | `false`: time is not modelled, a timer may fire at any moment. `:quiet`: there is a clock, and it moves only when no process can take a step (code takes no time). `true`: time may pass at any moment. |
 | `timer_budgets` | `%{idle: n}` for the timeout a callback returns, `%{"file.ex:LINE" => n}` for timers started at a place: how often such a timer may fire. 0 holds it. |
 | `floats` | `nil`: a float stops the check. `:fractions`: floats are exact fractions; see "What a result means". |

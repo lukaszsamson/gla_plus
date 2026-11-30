@@ -100,7 +100,8 @@ trapping exits:
 that was at its bound stops as inconclusive and names the bound.
 
 `:pg`: the newest member first, a list in its own order; with no scope,
-`get_members` is `[]` (`badarg` on OTP 29) and `join` / `leave` exit with `noproc`;
+`get_members` is `[]` and `join` / `leave` exit with `noproc` (`leave`
+is `badarg` on OTP 29);
 `leave(scope, group, [])` is `:not_joined`. `join(scope, group, [])`
 makes an empty group on the BEAM; it stops the check.
 
@@ -217,11 +218,12 @@ shows it. The two fixes of `DynamicSupervisor` in the same issue change
 what its error reports say, which the model does not have.
 
 **What depends on the OTP in use.** CI showed three of this round's
-fixes to be one OTP's behaviour: `:pg.get_members/2` of a scope that is
-not there (`[]` on OTP 27 and 28, `badarg` on OTP 29), `spawn/1` of a
-function that takes arguments (a process that ends with `badarity`;
-`badarg` in the caller on OTP 29), and POSIX classes with caseless and
-ucp (PCRE2, from OTP 28). Each follows the OTP it is compiled with.
+fixes to be one OTP's behaviour: `:pg.leave/3` of a scope that is not
+there (an exit with `noproc` on OTP 27 and 28, `badarg` on OTP 29),
+`spawn_link/1` of a function that takes arguments (a process that ends
+with `badarity`; `badarg` in the caller on OTP 29), and POSIX classes
+with caseless and ucp (PCRE2, from OTP 28). Each follows the OTP it is
+compiled with.
 And on Elixir before 1.21 the `exception/1` of `defexception` calls
 `Kernel.struct!/2`; it was not recognised, and every `raise` of a
 built-in exception stopped the check there. That was pushed without a

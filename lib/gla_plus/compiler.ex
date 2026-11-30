@@ -3536,8 +3536,8 @@ defmodule GlaPlus.Compiler do
     # a process started during the run takes one of the scenario's spare
     # processes (bounds: max_spawns)
     # (a function that takes arguments: a process that ends with badarity;
-    # from OTP 29 on, badarg in the caller)
-    {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")", @spawn_arity]},
+    # spawn_link/1 of OTP 29 is badarg in the caller)
+    {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
     {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")", @spawn_arity]},
     {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},
     {GlaPlus.Prelude, :spawn_link_monitor, 1} => {"spawn", [0, "TAtom(\"link_monitor\")"]},
@@ -3561,7 +3561,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_members, 2} => {"pg_members", [0, 1]},
-    {GlaPlus.Prelude, :pg_members_strict, 2} => {"pg_members_strict", [0, 1]},
+    {GlaPlus.Prelude, :pg_leave_strict, 3} => {"pg_leave_strict", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
     {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
     {GlaPlus.Prelude, :gl_del, 1} => {"gl_del", [0]},

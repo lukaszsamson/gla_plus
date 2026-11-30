@@ -225,7 +225,7 @@ defmodule GlaPlus.Prelude do
         pg_join: 3,
         pg_leave: 3,
         pg_members: 2,
-        pg_members_strict: 2,
+        pg_leave_strict: 3,
         pg_groups: 1,
         gl_set: 2,
         gl_del: 1,

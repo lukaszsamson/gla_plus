@@ -990,6 +990,11 @@ defmodule GlaPlus.Compiler do
   defp default_body(:handle_call, [_msg, _from, _s]), do: default_raise("call", "handle_call/3")
   defp default_body(:handle_cast, [_msg, _s]), do: default_raise("cast", "handle_cast/2")
 
+  defp default_body(:handle_info, [_msg, s]),
+    do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), h, \"use GenServer default\")"
+
+  defp default_body(_other, _params), do: "OUnsup(0, \"use GenServer default\")"
+
   defp default_raise(verb, callback) do
     error = %RuntimeError{
       message:
@@ -998,11 +1003,6 @@ defmodule GlaPlus.Compiler do
 
     "ORaise(TAtom(\"error\"), #{literal!(error)}, h, \"use GenServer default\")"
   end
-
-  defp default_body(:handle_info, [_msg, s]),
-    do: "ORet(TTup(<<TAtom(\"noreply\"), #{s}>>), h, \"use GenServer default\")"
-
-  defp default_body(_other, _params), do: "OUnsup(0, \"use GenServer default\")"
 
   @doc "TLA+ code of a literal Elixir term, or raises."
   def literal!(term) do

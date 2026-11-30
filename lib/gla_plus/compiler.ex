@@ -3462,9 +3462,9 @@ defmodule GlaPlus.Compiler do
 
   # Calls into the runtime (kernel operator SysCall): which operation, and
   # which of the call's arguments (by position, or a literal) it takes.
-  @spawn_arity if(List.to_integer(:erlang.system_info(:otp_release)) >= 28,
-                 do: "TAtom(\"lax\")",
-                 else: "TAtom(\"strict\")"
+  @spawn_arity if(List.to_integer(:erlang.system_info(:otp_release)) >= 29,
+                 do: "TAtom(\"strict\")",
+                 else: "TAtom(\"lax\")"
                )
   @sys %{
     {:erlang, :process_flag, 2} => {"flag", [0, 1]},
@@ -3535,8 +3535,8 @@ defmodule GlaPlus.Compiler do
     {Process, :alive?, 1} => {"alive", [0]},
     # a process started during the run takes one of the scenario's spare
     # processes (bounds: max_spawns)
-    # (a function that takes arguments: badarg before OTP 28; from then on
-    # a process that ends with badarity)
+    # (a function that takes arguments: a process that ends with badarity;
+    # from OTP 29 on, badarg in the caller)
     {:erlang, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")", @spawn_arity]},
     {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")", @spawn_arity]},
     {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},

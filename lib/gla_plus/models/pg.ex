@@ -44,8 +44,9 @@ defmodule GlaPlus.Models.Pg do
   def join(scope, group, pids), do: K.pg_join(scope, group, pids)
   def leave(group, pids), do: K.pg_leave(:pg, group, pids)
   def leave(scope, group, pids), do: K.pg_leave(scope, group, pids)
-  # The members of a group of a scope that is not there: nobody from
-  # OTP 28 on, badarg before. As the OTP this is compiled with has it.
+  # The members of a group of a scope that is not there: nobody on
+  # OTP 27 and 28, badarg on OTP 29. As the OTP this is compiled with
+  # has it.
   @absent (try do
              :pg.get_members(:gla_plus_no_such_scope, :group)
            rescue

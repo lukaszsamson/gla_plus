@@ -502,7 +502,7 @@ SysCall(p, op, g2, mb, loc) ==
              \* (spawn_monitor/1 wants a function of no arguments; spawn/1 and
              \* spawn_link/1 take any function, and the new process ends
              \* with badarity)
-             \* (before OTP 28 spawn/1 and spawn_link/1 want one too: "strict")
+             \* (from OTP 29 on spawn/1 and spawn_link/1 want one too: "strict")
              ELSE IF g2[1].f[2] # 0 /\ (g2[2] = TAtom("monitor") \/ (Len(g2) = 3 /\ g2[3] = TAtom("strict")))
              THEN SysBad
              ELSE IF free = {} THEN [kind |-> "full"]
@@ -720,7 +720,7 @@ SysCall(p, op, g2, mb, loc) ==
     \* ---- pg (GlaPlus.Models.Pg) -------------------------------------------
     [] op = "pg_new" ->          \* (scope, owner)
          SysOk(TAtom("ok"), [sys EXCEPT !.pgs = @ \cup {<<g2[1], PidOf(g2[2])>>}], mb)
-    \* (pg_members_strict: get_members before OTP 28, where a scope that is
+    \* (pg_members_strict: get_members of OTP 29, where a scope that is
     \* not there is badarg)
     [] op \in {"pg_join", "pg_leave", "pg_members", "pg_members_strict", "pg_groups"} ->
          \* no such scope: the members of a group are nobody; join and leave

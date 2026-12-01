@@ -76,6 +76,11 @@ defmodule GlaPlus.Scenario do
             # are exact fractions, which is not what a double is (0.1 + 0.2
             # == 0.3 holds); a result then holds for that arithmetic only
             floats: nil,
+            # :model: Registry is the model written for the checker
+            # (GlaPlus.Models.Registry). :source: Elixir's own Registry is
+            # translated, with one partition: its supervisor, its
+            # partition process and its ETS tables are in the model
+            registry: :model,
             registered: [],
             # what a replay of a counterexample on the BEAM is expected to
             # end with (see GlaPlus.Replay): [client: {:ok, value} | {:exit,
@@ -128,6 +133,7 @@ defmodule GlaPlus.Scenario do
           shared_ets: boolean(),
           async_signals: boolean(),
           floats: nil | :fractions,
+          registry: :model | :source,
           registered: [name()],
           replay: keyword(),
           bounds: %{optional(atom()) => integer()},
@@ -347,6 +353,16 @@ defmodule GlaPlus.Scenario do
 
     unless s.floats in [nil, :fractions],
       do: raise(ArgumentError, "floats: is nil or :fractions, got #{inspect(s.floats)}")
+
+    unless s.registry in [:model, :source],
+      do: raise(ArgumentError, "registry: is :model or :source, got #{inspect(s.registry)}")
+
+    if s.registry == :source and not s.shared_ets,
+      do:
+        raise(
+          ArgumentError,
+          "registry: :source needs shared_ets: true (a registry is ETS tables that every process reads)"
+        )
 
     %{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)}
   end

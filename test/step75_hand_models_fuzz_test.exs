@@ -419,6 +419,13 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     check(for(_ <- 1..(2 * count()), do: registry_program()), spawns: 6)
   end
 
+  # (registry: :source -- Elixir's own Registry, translated, in place of
+  # the model: the same programs, and the same seed)
+  test "Registry from Elixir's source: generated sequences of operations by three processes" do
+    seed!()
+    check(for(_ <- 1..(2 * count()), do: registry_program()), spawns: 6, registry: :source)
+  end
+
   # (as above, and the processes end: asked to, with a reason, or killed)
   defp registry_ending_program do
     kind = Enum.random([:unique, :duplicate])
@@ -474,6 +481,11 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   test "Registry: processes with keys end, by themselves or killed" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7)
+  end
+
+  test "Registry from Elixir's source: processes with keys end, by themselves or killed" do
+    seed!()
+    check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7, registry: :source)
   end
 
   # ---- timers ---------------------------------------------------------

@@ -177,6 +177,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             pt  |-> {},     \* persistent_term: pairs <<key, value>>
             rgk |-> {},     \* registries: [name, kind, owner]
             rg  |-> {},     \* their entries: [reg, key, pid, val, owner]
+            uniq |-> 0,     \* how many unique integers have been made
             rgm |-> {},     \* their metadata: [reg, key, val, owner]
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* group members: <<scope, group, pid>>
@@ -550,9 +551,15 @@ SysCall(p, op, g2, mb, loc) ==
          IF ~IsAtom(g2[1]) THEN SysBad
          ELSE IF g2[1] \notin StartMods \cup StartSmMods
          THEN SysUnsup("GenServer.start of a module that is not a GenServer or gen_statem module of the scenario")
+         \* (spawn_opt with settings of the memory of the process, which
+         \* the model does not have: link and monitor are not among them)
          ELSE IF ~IsList(g2[3]) \/ \E i \in 1..Len(opts) :
-                   ~IsTagged(opts[i], 2, "name") /\ ~IsTagged(opts[i], 2, "timeout")
-         THEN SysUnsup("GenServer.start with options other than name and timeout is not modelled")
+                   /\ ~IsTagged(opts[i], 2, "name") /\ ~IsTagged(opts[i], 2, "timeout")
+                   /\ ~(IsTagged(opts[i], 2, "spawn_opt") /\ IsList(Elem(opts[i], 2))
+                        /\ \A j \in 1..Len(Elem(opts[i], 2).l) :
+                              LET so == Elem(opts[i], 2).l[j]
+                              IN  IsTuple(so) /\ Len(so.t) = 2 /\ Elem(so, 1) # TAtom("monitor"))
+         THEN SysUnsup("GenServer.start with options other than name, timeout and a spawn_opt without link and monitor is not modelled")
          ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
          ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local")
@@ -560,7 +567,9 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm)
          THEN SysUnsup("GenServer.start with a name that is not an atom or {:via, Registry, _} ({:global, _}, another :via module) is not modelled")
          ELSE IF ViaReg(nm) /\ ~\E e \in sys.rgk : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
-         THEN SysUnsup("a {:via, Registry, _} name for a registry that is not started, or is not unique")
+         THEN SysUnsup(IF GlaRegistrySource
+                       THEN "a {:via, Registry, _} name with registry: :source (names by :via are of the model of Registry only)"
+                       ELSE "a {:via, Registry, _} name for a registry that is not started, or is not unique")
          \* the name is taken: no process is left behind
          ELSE IF nm # TAtom("$none") /\ NameTaken(nm)
          THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(Res(nm))>>)>>),
@@ -648,6 +657,10 @@ SysCall(p, op, g2, mb, loc) ==
                     [sys EXCEPT !.rgk = {e \in @ : e.name # g2[1]} \cup
                                          {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3]),
                                            by |-> p]}], mb)
+    \* erlang:unique_integer/0,1: 1, 2, 3, ... in the order of the calls
+    \* (the BEAM's are unique and no more than that, unless monotonic)
+    [] op = "unique_int" ->
+         SysOk(TInt(sys.uniq + 1), [sys EXCEPT !.uniq = @ + 1], mb)
     [] op = "rg_known" ->        \* (name): is there such a registry?
          SysOk(Bool(\E e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)), sys, mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",

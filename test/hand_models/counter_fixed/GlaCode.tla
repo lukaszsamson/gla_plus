@@ -65,6 +65,7 @@ CatchSegs == {}
 GlaClock == FALSE
 GlaClockQuiet == FALSE
 GlaAsyncSignals == FALSE
+GlaRegistrySource == FALSE
 HasTerminate == {}
 TimerKinds == {}
 KindBudget(k) == 0

@@ -1710,7 +1710,8 @@ The plan
      three with time in them found the three things of step 77.
      Not generated: dispatch, via names, pg members that end.) The
      probes of the two reviews are the seeds of the generators.
-  3. Registry from Elixir's source, next to the model.
+  3. Registry from Elixir's source, next to the model. (Done but for
+     names by :via: registry: :source, step 78.)
   4. A timer whose message is on its way (#16020). (Done, with
      async_signals: STEP41.md.)
   5. A start and a stop with a finite timeout. (Done: STEP41.md.)

@@ -204,6 +204,20 @@ defmodule GlaPlus.Prelude do
   end
 
   @doc false
+  # (a hash into one bucket; into more it is not modelled)
+  def phash2(_term, 1), do: 0
+  def phash2(_term, _range), do: __MODULE__.unsupported(:phash2)
+
+  @doc false
+  # (Module.concat/2 of an atom and a string)
+  def module_concat(a, b) when is_atom(a) and is_binary(b) do
+    case Atom.to_string(a) do
+      "Elixir." <> _ = name -> :erlang.binary_to_atom(name <> "." <> b)
+      name -> :erlang.binary_to_atom("Elixir." <> name <> "." <> b)
+    end
+  end
+
+  @doc false
   # (a library feature the model does not have: stops the check)
   def unsupported(_what), do: :erlang.nif_error(:model_only)
 

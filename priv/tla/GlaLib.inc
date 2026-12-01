@@ -674,6 +674,12 @@ EtsDelete2(self, t, k, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     OkH(True, SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : KeyOf(tab, o) # k)])))
 
+\* take/2: the objects with the key, which are gone from the table then
+EtsTake(self, t, k, h) ==
+  WithTabW(self, t, h, LAMBDA tab :
+    OkH(TList(SelectSeq(tab.objs, LAMBDA o : KeyOf(tab, o) = k)),
+        SetTab(h, t, [tab EXCEPT !.objs = SelectSeq(@, LAMBDA o : KeyOf(tab, o) # k)])))
+
 EtsDelete1(self, t, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]]]))

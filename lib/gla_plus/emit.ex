@@ -73,6 +73,7 @@ defmodule GlaPlus.Emit do
         scenario.stubs,
         shared_ets: scenario.shared_ets,
         floats: scenario.floats,
+        registry: scenario.registry,
         clock: scenario.clock,
         hof_dynamic: hof_dynamic,
         # (atoms in the arguments the scenario gives its processes can be
@@ -115,6 +116,7 @@ defmodule GlaPlus.Emit do
     GlaClock == #{if scenario.clock, do: "TRUE", else: "FALSE"}
     GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
     GlaAsyncSignals == #{if scenario.async_signals, do: "TRUE", else: "FALSE"}
+    GlaRegistrySource == #{if scenario.registry == :source, do: "TRUE", else: "FALSE"}
     ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
     CatchSegs == {#{Enum.map_join(compiled.catch_segs, ", ", &Compiler.str/1)}}
 
@@ -251,6 +253,20 @@ defmodule GlaPlus.Emit do
       )
       |> Kernel.++(compiled.atoms)
       |> Kernel.++(module_atoms)
+      |> then(fn atoms ->
+        # (registry: :source -- the names Registry makes for its tables
+        # and its partition out of the registry's name, which can be any
+        # atom of the program)
+        if Process.get(:gla_registry) == :source do
+          atoms ++
+            for a <- Enum.uniq(compiled.atoms),
+                not String.contains?(Atom.to_string(a), [" ", "$", "Partition"]),
+                s <- ["KeyPartition0", "PIDPartition0"],
+                do: Module.concat(a, s)
+        else
+          atoms
+        end
+      end)
       |> Enum.uniq()
       |> Enum.sort()
 

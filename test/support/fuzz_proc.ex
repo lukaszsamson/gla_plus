@@ -494,7 +494,9 @@ defmodule GlaPlus.Fuzz.Proc do
         shared_ets: true,
         allow_crash: true,
         clock: :quiet,
-        async_signals: opts[:async_signals] == true
+        async_signals: opts[:async_signals] == true,
+        # (`registry: :source`: Elixir's own Registry in place of the model)
+        registry: Keyword.get(opts, :registry, :model)
       },
       bounds: %{
         max_spawns: Keyword.get(opts, :spawns, 4 * length(statements) + 1),

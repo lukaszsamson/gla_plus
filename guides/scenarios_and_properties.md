@@ -37,6 +37,7 @@ order they are started.
 | `clock` | `false`: time is not modelled, a timer may fire at any moment. `:quiet`: there is a clock, and it moves only when no process can take a step (code takes no time). `true`: time may pass at any moment. |
 | `timer_budgets` | `%{idle: n}` for the timeout a callback returns, `%{"file.ex:LINE" => n}` for timers started at a place: how often such a timer may fire. 0 holds it. |
 | `floats` | `nil`: a float stops the check. `:fractions`: floats are exact fractions; see "What a result means". |
+| `registry` | `:model`: `Registry` is the model written for the checker. `:source`: Elixir's own `Registry` is translated (one partition; needs `shared_ets: true`): its supervisor, its partition process and its tables are part of what is explored. |
 
 ## Bounds
 

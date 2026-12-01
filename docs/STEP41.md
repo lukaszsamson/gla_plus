@@ -262,6 +262,27 @@ BEAM, after these:
     `send_after` returns, on the BEAM. The model has both orders; the
     generator sets no such timer.
 
+**Registry from Elixir's source** (item 3 of the plan;
+`registry: :source` in a scenario, `test/step78_registry_source_test.exs`).
+Elixir's `Registry` is translated like the scenario's code: its
+supervisor, its partition (a GenServer that traps exits and owns the
+tables) and the ETS tables are explored. It took five small things:
+the atoms `Module.concat/2` makes for the partition and its tables
+(the compiler adds them for every atom of the program),
+`:erlang.phash2/2` into one bucket, `:erlang.unique_integer/0,1` (1, 2,
+3, ... in the order of the calls), `:ets.take/2`, and a `spawn_opt:` of
+`GenServer.start_link` that sets memory only.
+
+Both Registry generators run on the model and on the source with the
+same programs, and agree with the BEAM on both. From the source,
+`select/2` and `match/3` are there, which the model does not have. The
+model stays the default: it is two processes that do nothing, the source
+is a GenServer that takes a message for every death.
+
+Not with the source: more than one partition (the hash of a key
+decides), and a name by `{:via, Registry, _}`, which the kernel looks up
+in the model's entries. Both stop the check.
+
 ## Not done
 
   * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
@@ -272,5 +293,6 @@ BEAM, after these:
   * On OTP 27 (the PCRE before PCRE2) `:re`'s `global` stops earlier
     after an empty match in one generated case (`\b|\s`): the model
     follows OTP 28 there.
+  * A name by `{:via, Registry, _}` with `registry: :source`.
   * `Task.Supervised.stream/7` from source, and with it the two stream
     fixes of November.

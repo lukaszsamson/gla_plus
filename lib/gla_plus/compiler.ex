@@ -232,6 +232,7 @@ defmodule GlaPlus.Compiler do
     {:lookup, 2} => "EtsLookup",
     {:member, 2} => "EtsMember",
     {:delete, 2} => "EtsDelete2",
+    {:take, 2} => "EtsTake",
     {:delete, 1} => "EtsDelete1",
     {:delete_object, 2} => "EtsDeleteObject",
     {:tab2list, 1} => "EtsTab2List",
@@ -322,6 +323,8 @@ defmodule GlaPlus.Compiler do
     GlaPlus.Models.TaskStream,
     # (models: see @models)
     Registry,
+    Registry.Supervisor,
+    Registry.Partition,
     :pg,
     :global
   ]
@@ -334,7 +337,12 @@ defmodule GlaPlus.Compiler do
     :global => GlaPlus.Models.Global
   }
 
-  defp core_of(mod, dirs \\ []), do: Loader.core(Map.get(@models, mod, mod), dirs)
+  defp core_of(mod, dirs \\ []) do
+    # (registry: :source in the scenario: Elixir's own Registry)
+    if mod == Registry and Process.get(:gla_registry) == :source,
+      do: Loader.core(mod, dirs),
+      else: Loader.core(Map.get(@models, mod, mod), dirs)
+  end
 
   # Library modules that a behaviour reaches through a module held in a
   # value (a callback module, the M of an {M, F, A}), like the scenario's
@@ -346,7 +354,7 @@ defmodule GlaPlus.Compiler do
     DynamicSupervisor => [DynamicSupervisor],
     Task => [Task.Supervised],
     Task.Supervisor => [Task.Supervisor, Task.Supervised, DynamicSupervisor],
-    Registry => [Registry],
+    Registry => [Registry, Registry.Supervisor, Registry.Partition],
     :pg => [:pg]
   }
 
@@ -386,6 +394,8 @@ defmodule GlaPlus.Compiler do
   # Calls answered by a function of GlaPlus.Prelude (same arguments, the
   # defaults filled in).
   @prelude %{
+    {Module, :concat, 2} => {:module_concat, []},
+    {:erlang, :phash2, 2} => {:phash2, []},
     {GenServer, :stop, 1} => {:stop, [:normal, :infinity]},
     {GenServer, :stop, 2} => {:stop, [:infinity]},
     {GenServer, :stop, 3} => {:stop, []},
@@ -632,6 +642,7 @@ defmodule GlaPlus.Compiler do
     # of a table then ends the step
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
     Process.put(:gla_floats, Keyword.get(opts, :floats))
+    Process.put(:gla_registry, Keyword.get(opts, :registry, :model))
     Process.put(:gla_clock, Keyword.get(opts, :clock, false) != false)
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
@@ -3596,6 +3607,8 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :rg_put_meta, 3} => {"rg_put_meta", [0, 1, 2]},
     {GlaPlus.Prelude, :rg_whereis, 2} => {"rg_whereis", [0, 1]},
     {GlaPlus.Prelude, :rg_known, 1} => {"rg_known", [0]},
+    {:erlang, :unique_integer, 0} => {"unique_int", []},
+    {:erlang, :unique_integer, 1} => {"unique_int", []},
     {GlaPlus.Prelude, :pg_new, 2} => {"pg_new", [0, 1]},
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},

@@ -815,6 +815,10 @@ SmStop(r, d, a) == [kind |-> "stop", state |-> SmKeep, data |-> d, acts |-> SmAc
 SmBadR(why, x) == [kind |-> "bad", why |-> TTup(<<TAtom(why), x>>)]
 SmUnsup(text) == [kind |-> "unsup", text |-> text]
 
+SmRepeats(v) == \/ v = TAtom("repeat_state_and_data")
+                \/ IsTagged(v, 2, "repeat_state") \/ IsTagged(v, 3, "repeat_state")
+                \/ IsTagged(v, 2, "repeat_state_and_data")
+
 (* What a callback returned (init: what init/1 returned). *)
 SmParse(v, init) ==
   IF init
@@ -835,9 +839,11 @@ SmParse(v, init) ==
   ELSE IF IsTagged(v, 3, "stop") THEN SmStop(Elem(v, 2), Elem(v, 3), Nil)
   ELSE IF IsTagged(v, 3, "stop_and_reply") THEN SmStop(Elem(v, 2), SmKeep, Elem(v, 3))
   ELSE IF IsTagged(v, 4, "stop_and_reply") THEN SmStop(Elem(v, 2), Elem(v, 4), Elem(v, 3))
-  ELSE IF v = TAtom("repeat_state_and_data") \/ (IsTuple(v) /\ Len(v.t) >= 1 /\
-            Elem(v, 1) \in {TAtom("repeat_state"), TAtom("repeat_state_and_data")})
-  THEN SmUnsup("gen_statem repeat_state is not modelled")
+  \* repeat_state: keep_state, and the state enter call once more
+  ELSE IF IsTagged(v, 2, "repeat_state") THEN SmForm(SmKeep, Elem(v, 2), Nil)
+  ELSE IF IsTagged(v, 3, "repeat_state") THEN SmForm(SmKeep, Elem(v, 2), Elem(v, 3))
+  ELSE IF v = TAtom("repeat_state_and_data") THEN SmForm(SmKeep, SmKeep, Nil)
+  ELSE IF IsTagged(v, 2, "repeat_state_and_data") THEN SmForm(SmKeep, SmKeep, Elem(v, 2))
   ELSE SmBadR("bad_return_from_state_function", v)
 
 ActReply(a) == /\ IsTagged(a, 3, "reply") /\ IsTup(Elem(a, 2), 2)
@@ -895,6 +901,9 @@ SmResult(p, v, ctx) ==
       NotReply(a) == ~ActReply(a)
       Moves(a)    == ActPost(a) \/ ActNext(a)
   IN  IF f.kind \in {"bad", "unsup"} THEN f
+      \* (gen_statem makes the enter call again, and again)
+      ELSE IF "enter" \in DOMAIN ctx /\ SmRepeats(v)
+      THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
       ELSE IF \E i \in 1..Len(f.acts) : ~ActKnown(f.acts[i])
       THEN SmUnsup("a gen_statem action that is not modelled")
       ELSE IF \E i \in 1..Len(f.acts) : ActTimer(f.acts[i]) /\ ActTime(f.acts[i]) = TAtom("update")
@@ -1157,7 +1166,7 @@ Return(p, v, mb, ctx, lst) ==
                       \* change of state the callback is called with enter and
                       \* the state it comes from, before any other event.
                       enters == /\ SmEnters(p) /\ r.kind = "go" /\ "enter" \notin DOMAIN ctx
-                                /\ (ctx.k = "sminit" \/ r.state # Elem(st[p], 1))
+                                /\ (ctx.k = "sminit" \/ r.state # Elem(st[p], 1) \/ SmRepeats(v))
                       from  == IF ctx.k = "sminit" THEN r.state ELSE Elem(st[p], 1)
                       next  == IF enters THEN EnterFrame(from) ELSE IdleFrame
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
@@ -2138,6 +2147,8 @@ Tick ==
   /\ (IF GlaClockQuiet
       THEN (\A p \in Procs : ~CanStep(p))
            /\ (\A t \in sys.timers : ~t.fly /\ (NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))))
+           \* (a registry and a pg scope hear of a death in no time too)
+           /\ (\A e \in sys.rg : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
       ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
          who  == CHOOSE p \in Procs : TRUE

@@ -1554,6 +1554,44 @@ defmodule GlaPlus.Compiler do
          after_body: :cerl.clause_body(on_timeout)
        }}
     else
+      _ -> empty_receive_shape(node)
+    end
+  end
+
+  # `receive do after t -> body end`, with no clause: there is no look
+  # into the mailbox, only the wait.
+  #
+  #     letrec recv() = let <timed_out> = primop recv_wait_timeout(timeout)
+  #                     in case timed_out of true -> body; false -> recv() end
+  #
+  # It is given the shape above with one clause that takes no message.
+  defp empty_receive_shape(node) do
+    with [{name, fun}] <- :cerl.letrec_defs(node),
+         [] <- :cerl.fun_vars(fun),
+         true <- applies?(:cerl.letrec_body(node), name),
+         wait = :cerl.fun_body(fun),
+         :let <- :cerl.type(wait),
+         true <- primop?(:cerl.let_arg(wait), :recv_wait_timeout),
+         [timeout] <- :cerl.primop_args(:cerl.let_arg(wait)),
+         timed = :cerl.let_body(wait),
+         :case <- :cerl.type(timed),
+         [on_timeout | _] <- :cerl.case_clauses(timed) do
+      msg = :cerl.c_var(:gla_no_message)
+
+      skip =
+        :cerl.c_seq(
+          :cerl.c_primop(:cerl.c_atom(:recv_next), []),
+          :cerl.c_apply(name, [])
+        )
+
+      {:ok,
+       %{
+         msg: msg,
+         taken: :cerl.c_case(msg, [:cerl.c_clause([:cerl.c_var(:gla_any)], skip)]),
+         timeout: timeout,
+         after_body: :cerl.clause_body(on_timeout)
+       }}
+    else
       _ -> :error
     end
   end

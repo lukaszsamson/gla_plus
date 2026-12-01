@@ -498,8 +498,9 @@ defmodule GlaPlus.Fuzz.Proc do
       },
       bounds: %{
         max_spawns: Keyword.get(opts, :spawns, 4 * length(statements) + 1),
-        max_mailbox: 6,
-        max_timer_fires: 0,
+        max_mailbox: Keyword.get(opts, :mailbox, 6),
+        # (`timer_fires:` how many timers of the program's own may fire)
+        max_timer_fires: Keyword.get(opts, :timer_fires, 0),
         # (`call_timeouts:` how many calls and starts may time out)
         max_call_timeouts: Keyword.get(opts, :call_timeouts, 0)
       }

@@ -14,8 +14,18 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     * a `:pg` scope: join and leave with one process or a list,
       the members in their order, the groups.
 
+    * a gen_statem with a function per state, enter calls and
+      `terminate/3`, whose timeouts fire: the time of each kind is its
+      own, so that no two things happen at one moment;
+    * a Registry whose processes end, by themselves or killed, with
+      keys held;
+    * timers of a process: `send_after`, `start_timer`, cancel and read,
+      waits in between, what arrives and in which order.
+
   Every program has one outcome on the BEAM, and the model must have
-  that one and no other.
+  that one and no other. Where time is in the program, the model's
+  clock moves only when nothing else can happen (`clock: :quiet`), and
+  the program keeps 20 ms and more between any two moments.
 
       GLA_FUZZ_HAND=60 GLA_FUZZ_SEED=7 mix test test/step75_hand_models_fuzz_test.exs
   """
@@ -86,6 +96,81 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
       end
     end
 
+    def nap(n) do
+      receive do
+      after
+        n -> :ok
+      end
+    end
+
+    defmodule Sf do
+      @behaviour :gen_statem
+      def callback_mode, do: [:state_functions, :state_enter]
+      def init(plan), do: {:ok, :a, {plan, []}}
+      def a(t, c, d), do: ev(:a, t, c, d)
+      def b(t, c, d), do: ev(:b, t, c, d)
+      def c(t, c, d), do: ev(:c, t, c, d)
+
+      defp ev(s, :enter, old, {plan, log}),
+        do: {:keep_state, {plan, [{:enter, old, s} | log]}, Map.get(plan, s, [])}
+
+      defp ev(s, {:call, from}, :get, {_, log}),
+        do: {:keep_state_and_data, [{:reply, from, {s, Enum.reverse(log)}}]}
+
+      defp ev(_s, {:call, from}, {:stop, r}, d), do: {:stop_and_reply, r, [{:reply, from, :ok}], d}
+      defp ev(_s, _t, {:stay, actions}, _d), do: {:keep_state_and_data, actions}
+      defp ev(_s, _t, {:goto, s2, actions}, d), do: {:next_state, s2, d, actions}
+      defp ev(_s, _t, {:again, actions}, d), do: {:repeat_state, d, actions}
+      defp ev(s, t, c, {plan, log}), do: {:keep_state, {plan, [{s, t, c} | log]}}
+
+      def terminate(reason, s, {plan, log}), do: send(plan.owner, {:terminated, reason, s, length(log)})
+    end
+
+    def rend(pid, how) do
+      ref = Process.monitor(pid)
+
+      case how do
+        :kill -> Process.exit(pid, :kill)
+        r -> send(pid, {:end, r})
+      end
+
+      receive do
+        {:DOWN, ^ref, _, _, r} ->
+          nap(40)
+          r
+      end
+    end
+
+    def rhelper2(parent) do
+      receive do
+        {:run, cmd} ->
+          send(parent, {:ran, rop(cmd)})
+          rhelper2(parent)
+
+        {:end, r} ->
+          exit(r)
+      end
+    end
+
+    def tnum(x) when is_integer(x), do: :left
+    def tnum(x), do: x
+
+    def take do
+      receive do
+        {:timeout, r, m} when is_reference(r) -> {:timeout, m}
+        m -> m
+      after
+        0 -> :none
+      end
+    end
+
+    def drain do
+      case take() do
+        :none -> []
+        m -> [m | drain()]
+      end
+    end
+
     def members(group, all), do: Enum.map(:pg.get_members(:fz_pg, group), &index(&1, all, 0))
     defp index(x, [x | _], i), do: i
     defp index(x, [_ | t], i), do: index(x, t, i + 1)
@@ -108,7 +193,9 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
           do: {p, r}
 
     assert bad == [],
-           Enum.map_join(bad, "\n", fn {p, r} -> "#{p}   #{inspect(r, limit: 80)}" end)
+           Enum.map_join(bad, "\n", fn {p, r} ->
+             "#{p}   #{inspect(r, limit: 400, printable_limit: 4000)}"
+           end)
   end
 
   # ---- gen_statem: actions -------------------------------------------
@@ -164,6 +251,108 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   test "gen_statem: generated lists of actions (timeouts of 0, cancels, next_event, postpone)" do
     seed!()
     check(for(_ <- 1..(3 * count()), do: statem_program()), [])
+  end
+
+  # ---- gen_statem: a function per state, enter calls, timeouts that fire
+  #
+  # Casts are sent together, then the program waits 600 ms. A timeout a
+  # cast sets has the time of its kind (100, 150, 200, 250); one that
+  # the entry of a state sets has 130 or 135, counted from that entry.
+  # What a timeout carries is a mark or a change of state with actions
+  # that set no further time: so no two things are due within 20 ms.
+
+  defp mark, do: ":k#{:rand.uniform(3)}"
+
+  defp untimed do
+    Enum.random([
+      "{:next_event, :internal, #{mark()}}",
+      "{:state_timeout, :cancel}",
+      "{{:timeout, :n#{:rand.uniform(2)}}, :cancel}",
+      "{:timeout, :cancel}",
+      "{:postpone, false}"
+    ])
+  end
+
+  defp carried do
+    flat = for _ <- 1..(:rand.uniform(3) - 1)//1, do: untimed()
+
+    Enum.random([
+      mark(),
+      mark(),
+      "{:goto, :#{Enum.random(~w(a b c))}, [#{Enum.join(flat, ", ")}]}",
+      "{:again, [#{Enum.join(flat, ", ")}]}",
+      "{:stay, [#{Enum.join(flat, ", ")}]}"
+    ])
+  end
+
+  defp timed do
+    Enum.random([
+      "{:state_timeout, 100, #{carried()}}",
+      "{{:timeout, :n1}, 150, #{carried()}}",
+      "{{:timeout, :n2}, 200, #{carried()}}",
+      "{:timeout, 250, #{carried()}}",
+      "{:state_timeout, 0, #{mark()}}",
+      "{{:timeout, :n#{:rand.uniform(2)}}, 0, #{mark()}}"
+    ])
+  end
+
+  defp sf_cast(postpone?) do
+    actions =
+      for _ <- 1..:rand.uniform(3), do: if(:rand.uniform(2) == 1, do: timed(), else: untimed())
+
+    case :rand.uniform(6) do
+      1 when postpone? ->
+        "{:stay, [#{Enum.join([":postpone" | for(_ <- 1..2, do: untimed())], ", ")}]}"
+
+      x when x <= 3 ->
+        "{:goto, :#{Enum.random(~w(a b c))}, [#{Enum.join(actions, ", ")}]}"
+
+      4 ->
+        "{:again, [#{Enum.join(actions, ", ")}]}"
+
+      _ ->
+        "{:stay, [#{Enum.join(actions, ", ")}]}"
+    end
+  end
+
+  defp entry do
+    Enum.random([
+      "[]",
+      "[]",
+      "[{:state_timeout, 130, #{mark()}}]",
+      "[{:timeout, 135, #{mark()}}]",
+      "[{{:timeout, :n1}, :cancel}]",
+      "[{:state_timeout, 130, #{mark()}}, {{:timeout, :n2}, :cancel}]"
+    ])
+  end
+
+  defp sf_program do
+    rounds =
+      for _ <- 1..:rand.uniform(3) do
+        casts = for _ <- 1..:rand.uniform(2), do: "  :gen_statem.cast(s, #{sf_cast(true)})"
+        Enum.join(casts ++ ["  nap(600)"], "\n")
+      end
+
+    stop = Enum.random([":normal", ":shutdown", "{:shutdown, :x}"])
+
+    """
+    isolated(fn ->
+      Process.flag(:trap_exit, true)
+      plan = %{owner: self(), a: #{entry()}, b: #{entry()}, c: #{entry()}}
+      {:ok, s} = :gen_statem.start_link(Sf, plan, [])
+    #{Enum.join(rounds, "\n")}
+      got = :gen_statem.call(s, :get)
+      :ok = :gen_statem.call(s, {:stop, #{stop}})
+      t = receive do {:terminated, r, st, n} -> {r, st, n} after 1000 -> :none end
+      e = receive do {:EXIT, ^s, r} -> r after 1000 -> :none end
+      {got, t, e}
+    end)
+    """
+  end
+
+  test "gen_statem: a function per state, enter calls, timeouts that fire, terminate/3" do
+    seed!()
+    check(for(_ <- 1..(3 * count()), do: sf_program()), mailbox: 8, timer_fires: 12)
   end
 
   # ---- Registry -------------------------------------------------------
@@ -222,6 +411,125 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   test "Registry: generated sequences of operations by three processes" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_program()), spawns: 6)
+  end
+
+  # (as above, and the processes end: asked to, with a reason, or killed)
+  defp registry_ending_program do
+    kind = Enum.random([:unique, :duplicate])
+    keys = [:a, :b, :c]
+
+    {lines, _} =
+      Enum.map_reduce(1..(4 + :rand.uniform(6)), {%{}, [:h1, :h2, :h3]}, fn i, {held, alive} ->
+        actor = Enum.random([:me | alive])
+        mine = Map.get(held, actor, [])
+        free = if kind == :duplicate, do: keys -- mine, else: keys
+
+        cmd =
+          Enum.random(
+            for(k <- free, _ <- 1..3, do: {:reg, k, i}) ++
+              for(k <- keys, do: {:unreg, k}) ++
+              for(k <- keys, _ <- 1..2, do: {:lookup, k}) ++
+              for(k <- keys, do: {:whereis, k}) ++
+              [:keys, :count, :count] ++
+              if(actor == :me,
+                do: [],
+                else: for(r <- ~w(normal boom shutdown kill kill)a, do: {:die, r})
+              )
+          )
+
+        held =
+          case cmd do
+            {:reg, k, _} -> Map.put(held, actor, Enum.uniq([k | mine]))
+            {:unreg, k} -> Map.put(held, actor, mine -- [k])
+            _ -> held
+          end
+
+        case cmd do
+          {:die, r} -> {"  r#{i} = rend(#{actor}, #{inspect(r)})", {held, alive -- [actor]}}
+          _ when actor == :me -> {"  r#{i} = rop(#{inspect(cmd)})", {held, alive}}
+          _ -> {"  r#{i} = rask(#{actor}, #{inspect(cmd)})", {held, alive}}
+        end
+      end)
+
+    n = length(lines)
+
+    """
+    isolated(fn ->
+      {:ok, _} = Registry.start_link(keys: #{inspect(kind)}, name: :fz_r)
+      me = self()
+      [h1, h2, h3] = for _ <- 1..3, do: spawn(fn -> rhelper2(me) end)
+      _ = {h1, h2, h3}
+    #{Enum.join(lines, "\n")}
+      {#{Enum.map_join(1..n, ", ", &"r#{&1}")}, rop({:lookup, :a}), rop({:lookup, :b}), rop({:lookup, :c}), rop(:count), Process.alive?(Process.whereis(:fz_r))}
+    end)
+    """
+  end
+
+  test "Registry: processes with keys end, by themselves or killed" do
+    seed!()
+    check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7)
+  end
+
+  # ---- timers ---------------------------------------------------------
+  #
+  # The generator keeps the moments at which something is due and sets
+  # no time and no wait that ends within 30 ms of one.
+
+  defp clear?(moment, moments), do: Enum.all?(moments, &(abs(&1 - moment) >= 30))
+
+  defp timer_program do
+    {lines, _} =
+      Enum.map_reduce(1..(4 + :rand.uniform(7)), {0, [], []}, fn i, {now, due, timers} ->
+        times = Enum.filter([100, 150, 200, 300], &clear?(now + &1, due))
+        naps = Enum.filter([70, 120, 260], &clear?(now + &1, due))
+
+        options =
+          for(d <- times, _ <- 1..2, do: {:set, d}) ++
+            for(n <- naps, do: {:nap, n}) ++
+            for(t <- timers, k <- [:cancel, :cancel, :read], do: {k, t}) ++ [:take, :take]
+
+        case Enum.random(options) do
+          {:set, d} ->
+            line =
+              Enum.random([
+                "  t#{i} = Process.send_after(self(), :m#{i}, #{d})",
+                "  t#{i} = Process.send_after(self(), :m#{i}, #{d})",
+                "  t#{i} = :erlang.start_timer(#{d}, self(), :m#{i})",
+                "  t#{i} = Process.send_after(gone, :m#{i}, #{d})"
+              ])
+
+            {line <> "\n  r#{i} = :set", {now, [now + d | due], ["t#{i}" | timers]}}
+
+          {:nap, n} ->
+            {"  r#{i} = nap(#{n})", {now + n, [now + n | due], timers}}
+
+          {:cancel, t} ->
+            {"  r#{i} = tnum(Process.cancel_timer(#{t}))", {now, due, timers}}
+
+          {:read, t} ->
+            {"  r#{i} = tnum(Process.read_timer(#{t}))", {now, due, timers}}
+
+          :take ->
+            {"  r#{i} = take()", {now, due, timers}}
+        end
+      end)
+
+    n = length(lines)
+
+    """
+    isolated(fn ->
+      {gone, ref} = spawn_monitor(fn -> :ok end)
+      receive do {:DOWN, ^ref, _, _, _} -> :ok end
+    #{Enum.join(lines, "\n")}
+      nap(400)
+      {#{Enum.map_join(1..n, ", ", &"r#{&1}")}, drain()}
+    end)
+    """
+  end
+
+  test "timers: send_after and start_timer, cancel and read, waits, what arrives" do
+    seed!()
+    check(for(_ <- 1..(3 * count()), do: timer_program()), timer_fires: 12, mailbox: 12)
   end
 
   # ---- :pg ------------------------------------------------------------

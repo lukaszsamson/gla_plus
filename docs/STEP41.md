@@ -230,6 +230,29 @@ built-in exception stopped the check there. That was pushed without a
 run on a released Elixir; the suite is run on two more pairs locally
 before a push now.
 
+**Wider generators** (item 2 of the plan; `test/step75_hand_models_fuzz_test.exs`,
+with `test/step77_generators_found_test.exs` for what they found). Three
+more: a gen_statem with a function per state, enter calls, `terminate/3`
+and timeouts that fire; a Registry whose processes end with keys held;
+the timers of a process (`send_after`, `start_timer`, cancel, read,
+waits). Time is in these programs: the model's clock moves only when
+nothing else can happen, and the generators keep 20 ms and more between
+any two moments. About 150 programs on each of two seeds agree with the
+BEAM, after these:
+
+  * `receive do after t -> ... end` with no clause stopped the check.
+    It is a wait now.
+  * `repeat_state` stopped the check. It is `keep_state` with the state
+    enter call made once more. As the result of an enter call itself it
+    has no end on the BEAM, and stops the check.
+  * With `clock: :quiet` the clock could move before a registry or a
+    `:pg` scope had heard of a death: after a wait of 40 ms a lookup
+    could still show the key of the dead process, and in some runs
+    showed it to the end. The clock waits for that now.
+  * The generator's own: a timer of 0 ms is not in the mailbox when
+    `send_after` returns, on the BEAM. The model has both orders; the
+    generator sets no such timer.
+
 ## Not done
 
   * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it

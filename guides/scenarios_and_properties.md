@@ -51,9 +51,12 @@ Pending updates count against the scope's mailbox bound.
 For `:global.set_lock`, each requested node decides separately. A failed
 request rolls back the nodes that granted it. Two concurrent requests for
 both nodes can therefore both fail. A disconnected holder can remain
-visible until the lock server processes its monitor notification. A
-contended acquisition with retries, a lock request addressed to a
-disconnected peer, and global name registration are outside the lock model.
+visible until the lock server processes its monitor notification. A retry
+waits before trying all requested nodes again. With a clock,
+the first delay ranges from 1 to 250 ms. Its upper limit doubles on each
+retry up to 8000 ms. With unlimited retries, contention can continue until
+the clock exceeds the scenario’s integer bound. Requests addressed to a
+disconnected peer and global name registration are outside the lock model.
 
 ## Bounds
 

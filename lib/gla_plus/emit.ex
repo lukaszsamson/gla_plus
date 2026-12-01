@@ -118,6 +118,9 @@ defmodule GlaPlus.Emit do
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
     GlaClock == #{if scenario.clock, do: "TRUE", else: "FALSE"}
+    GlobalRetryDelays(attempt) ==
+      LET limit == IF GlaClock THEN <<250, 500, 1000, 2000, 4000, 8000>>[attempt.i] ELSE 1
+      IN Ok(TList([i \\in 1..limit |-> TInt(i)]))
     #{integer_key_order(scenario.bounds, compiled.integers)}
     #{node_definitions(scenario.nodes)}
     GlaLifecycle == #{if scenario.lifecycle, do: "TRUE", else: "FALSE"}

@@ -98,6 +98,23 @@ defmodule Fix.Plan do
     :global.set_lock({:resource, :local}, [node()], 0)
   end
 
+  def timed_lock_owner(client) do
+    true = :global.set_lock({:resource, :owner}, [node()], 0)
+    send(client, :locked)
+    Process.sleep(125)
+    :global.del_lock({:resource, :owner}, [node()])
+  end
+
+  def retry_lock(owner) do
+    receive do: (:locked -> :ok)
+    :global.set_lock({:resource, :other}, [node(owner)], 1)
+  end
+
+  def wait_for_lock(owner) do
+    receive do: (:locked -> :ok)
+    :global.set_lock({:resource, :other}, [node(owner)])
+  end
+
   def race_lock(peer), do: :global.set_lock({:resource, self()}, [node(), node(peer)], 0)
 
   def lock_owner(client) do

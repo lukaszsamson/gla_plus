@@ -594,6 +594,7 @@ defmodule GlaPlus.Compiler do
       ] or
       (mod == Kernel and fun == :inspect and arity in [1, 2]) or
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
+      {mod, fun, arity} == {GlaPlus.Prelude, :gl_retry_delays, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
       {mod, fun, arity} in @spawn3 or {mod, fun, arity} == {:erlang, :spawn_opt, 4} or
@@ -2736,7 +2737,6 @@ defmodule GlaPlus.Compiler do
                 "a Task.async_stream that is suspended (zipped with another stream)",
               task_stream_foreign_down:
                 "a DOWN message of another monitor arriving while a Task.async_stream is enumerated",
-              global_wait: "waiting for a :global lock that is taken is not modelled",
               global_nodes: "a lock of :global on nodes other than this one or its modelled peer",
               enumerable_struct:
                 "enumeration of a struct other than a Range, a MapSet or a Stream (its own Enumerable implementation is not looked up)",
@@ -4441,6 +4441,9 @@ defmodule GlaPlus.Compiler do
       # raise/1 and reraise/2 with a message or an exception
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} ->
         bif("UtilsRaise", vs, ctx, k)
+
+      {mod, fun, arity} == {GlaPlus.Prelude, :gl_retry_delays, 1} ->
+        bif("GlobalRetryDelays", vs, ctx, k)
 
       # A nondeterministic choice: the kernel makes one successor per option
       # and hands the chosen value to the continuation in its environment.

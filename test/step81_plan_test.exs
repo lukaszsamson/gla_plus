@@ -60,15 +60,17 @@ defmodule GlaPlus.Step81PlanTest do
            ]
   end
 
-  defp cluster(name, left, right) do
-    Check.run(%{
+  defp cluster(name, left, right, opts \\ []) do
+    scenario = %{
       name: name,
       files: ["test/fixtures/plan.ex"],
       nodes: [left: [:alice], right: [:bob]],
       clients: [alice: {Fix.Plan, left, [{:pid, :bob}]}, bob: {Fix.Plan, right, [{:pid, :alice}]}],
       keep_alive: [:alice, :bob],
       checks: [:one_outcome]
-    })
+    }
+
+    Check.run(Map.merge(scenario, Map.new(opts)))
   end
 
   test "a peer scope receives joins and leaves independently of the caller" do
@@ -84,6 +86,23 @@ defmodule GlaPlus.Step81PlanTest do
     r = cluster("pg_reconnect", :pg_anchor, :pg_reconnect)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+  end
+
+  test "a finite retry can expire before or after a remote holder releases the lock" do
+    r =
+      cluster("global_retry", :timed_lock_owner, :retry_lock,
+        clock: :quiet,
+        bounds: %{max_int: 250}
+      )
+
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+    assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
+  end
+
+  test "an unlimited retry can acquire the lock after its holder releases it" do
+    r = cluster("global_wait", :timed_lock_owner, :wait_for_lock)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, true}, bob: {:ok, true}}]
   end
 
   test "competing two-node locks may both roll back" do

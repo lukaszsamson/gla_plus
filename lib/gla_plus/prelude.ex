@@ -299,6 +299,7 @@ defmodule GlaPlus.Prelude do
         pg_local: 2,
         pg_leave_strict: 3,
         pg_groups: 1,
+        gl_retry_delays: 1,
         gl_set: 2,
         gl_del: 2,
         gl_available: 2,

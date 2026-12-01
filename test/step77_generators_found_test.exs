@@ -7,6 +7,8 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
       (Core Erlang has no look into the mailbox there, only the wait);
     * `repeat_state` of a gen_statem stopped the check: it is
       `keep_state` with the state enter call made once more;
+    * (with them: a timeout with the time `:update`, which stopped
+      the check)
     * with `clock: :quiet` the clock could move before a registry (or a
       `:pg` scope) had heard that a process ended: after a wait, a
       lookup could still show the key of a process long gone.
@@ -36,6 +38,15 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
       def a(:cast, :again_same, _log), do: :repeat_state_and_data
       def a(:cast, {:again, actions}, _log), do: {:repeat_state_and_data, actions}
       def a(type, content, log), do: {:keep_state, [{type, content} | log]}
+    end
+
+    defmodule Up do
+      @behaviour :gen_statem
+      def callback_mode, do: :handle_event_function
+      def init(_), do: {:ok, :a, []}
+      def handle_event({:call, from}, :get, _s, log), do: {:keep_state_and_data, [{:reply, from, Enum.reverse(log)}]}
+      def handle_event(:cast, actions, _s, _log), do: {:keep_state_and_data, actions}
+      def handle_event(type, content, _s, log), do: {:keep_state, [{type, content} | log]}
     end
 
     defmodule Rn do
@@ -89,6 +100,24 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
       :gen_statem.call(s, :get)
     end)
     """)
+  end
+
+  # (not found by a generator: the last thing of gen_statem's timeouts
+  # that stopped the check; the generators have it since)
+  test "a timeout with the time :update: the content of the one that runs, or a timeout of 0" do
+    same(
+      """
+      isolated(fn ->
+        {:ok, s} = :gen_statem.start_link(Up, [], [])
+        :gen_statem.cast(s, [{:state_timeout, 100, :first}, {{:timeout, :n}, 0, :zero}])
+        :gen_statem.cast(s, [{:state_timeout, :update, :second}, {{:timeout, :n}, :update, :zero2}])
+        :gen_statem.cast(s, [{{:timeout, :m}, :update, :nobody}, {:timeout, :update, :event}])
+        nap(300)
+        :gen_statem.call(s, :get)
+      end)
+      """,
+      timer_fires: 4
+    )
   end
 
   test "after a wait, a registry and a pg scope have heard of a process that ended" do

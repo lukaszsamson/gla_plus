@@ -212,6 +212,9 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
       "{{:timeout, :n#{:rand.uniform(2)}}, :cancel}",
       "{:timeout, :cancel}",
       "{:state_timeout, :infinity, :never}",
+      "{:state_timeout, :update, :u#{:rand.uniform(2)}}",
+      "{{:timeout, :n#{:rand.uniform(2)}}, :update, :u#{:rand.uniform(2)}}",
+      "{:timeout, :update, :u#{:rand.uniform(2)}}",
       "{:state_timeout, 5000, :late}",
       "{{:timeout, :n#{:rand.uniform(2)}}, 5000, :late}",
       "{:next_event, :internal, :mark#{:rand.uniform(2)}}",
@@ -269,6 +272,9 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
       "{:state_timeout, :cancel}",
       "{{:timeout, :n#{:rand.uniform(2)}}, :cancel}",
       "{:timeout, :cancel}",
+      "{:state_timeout, :update, #{mark()}}",
+      "{{:timeout, :n#{:rand.uniform(2)}}, :update, #{mark()}}",
+      "{:timeout, :update, #{mark()}}",
       "{:postpone, false}"
     ])
   end

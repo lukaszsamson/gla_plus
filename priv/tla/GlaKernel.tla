@@ -891,7 +891,7 @@ SmCancel(a) ==
      /\ (Elem(a, 1) \in {TAtom("state_timeout"), TAtom("timeout")} \/ IsTagged(Elem(a, 1), 2, "timeout"))
   THEN TTup(<<Elem(a, 1), TAtom("infinity"), TAtom("undefined")>>)
   ELSE a
-SmResult(p, v, ctx) ==
+SmResult(p, v, ctx, mb) ==
   LET f0 == SmParse(v, ctx.k = "sminit")
       f  == IF f0.kind \in {"bad", "unsup"} THEN f0
             ELSE [f0 EXCEPT !.acts = [i \in 1..Len(@) |-> SmCancel(@[i])]]
@@ -906,8 +906,6 @@ SmResult(p, v, ctx) ==
       THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
       ELSE IF \E i \in 1..Len(f.acts) : ~ActKnown(f.acts[i])
       THEN SmUnsup("a gen_statem action that is not modelled")
-      ELSE IF \E i \in 1..Len(f.acts) : ActTimer(f.acts[i]) /\ ActTime(f.acts[i]) = TAtom("update")
-      THEN SmUnsup("a gen_statem timeout with the time update is not modelled")
       ELSE IF \E i \in 1..Len(f.acts) : BadTime(f.acts[i])
       THEN SmBadR("bad_action_from_state_function", first(BadTime))
       \* with a stop only replies are actions
@@ -958,10 +956,27 @@ SmResult(p, v, ctx) ==
             lasts   == SelectSeq([i \in 1..Len(tm) |-> i],
                                  LAMBDA i : ~\E j \in (i + 1)..Len(tm) :
                                               tm[j].ref = tm[i].ref /\ tm[j].nm = tm[i].nm)
-            news    == {tm[lasts[i]] : i \in 1..Len(lasts)}
-            cancel  == (IF enter THEN <<>> ELSE <<[ref |-> <<p, -2>>, nm |-> NoneT]>>)
+            \* The time update: a timeout of that kind (and name) that is
+            \* running -- a timer, a timeout of 0 in the queue, one that has
+            \* fired and waits in the mailbox -- carries the new content
+            \* from now on. If none is running it is a timeout of 0 with
+            \* that content (gen_statem.erl, loop_timeouts_update).
+            isUp(i) == tm[i].time = TAtom("update")
+            lastsN  == SelectSeq(lasts, LAMBDA i : ~isUp(i))
+            ups     == SelectSeq(lasts, isUp)
+            news    == {tm[lastsN[i]] : i \in 1..Len(lastsN)}
+            base    == (IF enter THEN <<>> ELSE <<[ref |-> <<p, -2>>, nm |-> NoneT]>>)
                        \o (IF changed THEN <<[ref |-> <<p, -1>>, nm |-> NoneT]>> ELSE <<>>)
-                       \o [i \in 1..Len(lasts) |-> [ref |-> tm[lasts[i]].ref, nm |-> tm[lasts[i]].nm]]
+            cancel  == base \o [i \in 1..Len(lastsN) |-> [ref |-> tm[lastsN[i]].ref, nm |-> tm[lastsN[i]].nm]]
+            runs(u) == /\ ~\E i \in 1..Len(base) : base[i].ref = u.ref /\ base[i].nm = u.nm
+                       /\ \/ \E t \in sys.timers : t.ref = u.ref /\ t.nm = u.nm
+                          \/ \E i \in 1..Len(restq0) : /\ "zref" \in DOMAIN restq0[i]
+                                                        /\ restq0[i].zref = u.ref /\ restq0[i].znm = u.nm
+                          \/ \E i \in 1..Len(mb[p]) : /\ mb[p][i].k = "event"
+                                                       /\ mb[p][i].ref = u.ref /\ mb[p][i].nm = u.nm
+            upd     == {tm[ups[i]] : i \in {j \in 1..Len(ups) : runs(tm[ups[j]])}}
+            Upd(ref, nm, was) == IF \E u \in upd : u.ref = ref /\ u.nm = nm
+                                 THEN (CHOOSE u \in upd : u.ref = ref /\ u.nm = nm).msg ELSE was
             \* A timeout of 0 waits in the process's own queue, after the
             \* events that are there, and is a timeout still (zref, znm):
             \* what cancels or replaces a timer takes it out again -- a new
@@ -969,18 +984,23 @@ SmResult(p, v, ctx) ==
             \* event at all for the event timeout.
             gone(e) == "zref" \in DOMAIN e /\ \E i \in 1..Len(cancel) :
                           cancel[i].ref = e.zref /\ cancel[i].nm = e.znm
-            restq   == SelectSeq(restq0, LAMBDA e : ~gone(e))
+            restq1  == SelectSeq(restq0, LAMBDA e : ~gone(e))
+            restq   == [i \in 1..Len(restq1) |->
+                          IF "zref" \in DOMAIN restq1[i]
+                          THEN [restq1[i] EXCEPT !.content = Upd(restq1[i].zref, restq1[i].znm, @)]
+                          ELSE restq1[i]]
             front   == nexts \o (IF changed THEN post1 ELSE <<>>) \o restq
-            zs      == SelectSeq(lasts, LAMBDA i : tm[i].time = TInt(0))
+            zs      == SelectSeq(lasts, LAMBDA i : tm[i].time = TInt(0) \/ (isUp(i) /\ ~runs(tm[i])))
             zero    == [i \in 1..Len(zs) |-> [type |-> tm[zs[i]].ev, content |-> tm[zs[i]].msg,
                                                zref |-> tm[zs[i]].ref, znm |-> tm[zs[i]].nm]]
-            kept    == {t \in sys.timers :
+            kept0   == {t \in sys.timers :
                           ~ \/ ~enter /\ t.ref = <<p, -2>>
                             \/ changed /\ t.ref = <<p, -1>>
                             \/ \E u \in news : t.ref = u.ref /\ t.nm = u.nm}
+            kept    == {[t EXCEPT !.msg = Upd(t.ref, t.nm, @)] : t \in kept0}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
         IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
-             replies |-> replies, cancel |-> cancel,
+             replies |-> replies, cancel |-> cancel, upd |-> upd,
              sys |-> [sys EXCEPT
                         !.timers = kept \cup armed,
                         !.sm = [@ EXCEPT ![p] =
@@ -1134,7 +1154,7 @@ Return(p, v, mb, ctx, lst) ==
          /\ last'   = lst
          /\ UNCHANGED <<st, refc, halt>>
     [] ctx.k \in {"statem", "sminit"} ->
-         LET r == SmResult(p, v, ctx)
+         LET r == SmResult(p, v, ctx, mb)
          IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
              \* (gen_statem's own reasons: from init/1 as it is, from a
              \* callback as an error, after terminate/3)
@@ -1147,7 +1167,13 @@ Return(p, v, mb, ctx, lst) ==
                   \* dropped when it is cancelled or replaced
                   LET live(m) == ~(m.k = "event" /\ \E i \in 1..Len(r.cancel) :
                                      r.cancel[i].ref = m.ref /\ r.cancel[i].nm = m.nm)
-                      mb1 == [mb EXCEPT ![p] = SelectSeq(@, live)]
+                      mb0 == SelectSeq(mb[p], live)
+                      mb1 == [mb EXCEPT ![p] =
+                                [i \in 1..Len(mb0) |->
+                                   IF mb0[i].k = "event" /\ \E u \in r.upd : u.ref = mb0[i].ref /\ u.nm = mb0[i].nm
+                                   THEN [mb0[i] EXCEPT !.content =
+                                           (CHOOSE u \in r.upd : u.ref = mb0[i].ref /\ u.nm = mb0[i].nm).msg]
+                                   ELSE mb0[i]]]
                       s   == TTup(<<r.state, r.data>>)
                       \* the first reply is sent with the return; any further
                       \* ones in steps of their own (SmFlush)
@@ -1495,10 +1521,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
                THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
                \* (a result that was thrown is a result)
                ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "ret"
-               THEN SmSys(SmResult(p, o.val, ctx))
+               THEN SmSys(SmResult(p, o.val, ctx, mb))
                ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "exit" /\ "class" \in DOMAIN o
                        /\ o.class = TAtom("throw")
-               THEN SmSys(SmResult(p, o.raw, ctx))
+               THEN SmSys(SmResult(p, o.raw, ctx, mb))
                ELSE sys
          \* a GenServer taking a message stops its idle timeout; a return
          \* with a timeout starts one

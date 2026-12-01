@@ -51,7 +51,8 @@ no function is an error `undef`; `:gen_statem.call/2` waits for ever
 and says `:infinity` in its exit reason; `{:clean_timeout, t}` and
 `{:dirty_timeout, t}` are timeouts.
 
-A timeout with the time `:update` stops the check.
+A timeout with the time `:update` stopped the check in this round; it
+is modelled since (below, the wider generators).
 
 ## Process primitives
 
@@ -249,6 +250,11 @@ BEAM, after these:
     `:pg` scope had heard of a death: after a wait of 40 ms a lookup
     could still show the key of the dead process, and in some runs
     showed it to the end. The clock waits for that now.
+  * A timeout with the time `:update` (it stopped the check, and was
+    on the list below): the timeout of that kind that is running, as a
+    timer, as a timeout of 0 in the queue or fired and in the mailbox,
+    carries the new content; if none is running it is a timeout of 0
+    with that content. Both gen_statem generators write it now.
   * The generator's own: a timer of 0 ms is not in the mailbox when
     `send_after` returns, on the BEAM. The model has both orders; the
     generator sets no such timer.
@@ -259,7 +265,6 @@ BEAM, after these:
     from the stack trace).
   * The message of the `ArgumentError` for a registry that does not
     exist.
-  * `{:state_timeout, :update, _}`: stops the check.
   * `whereis` inside a closure or a recursive function.
   * The order in which a map with more than 32 integer keys is
     enumerated.

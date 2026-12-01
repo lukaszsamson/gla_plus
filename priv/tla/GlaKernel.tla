@@ -102,9 +102,32 @@ FirstSpare  == Spares[CHOOSE i \in FreeSpares : \A j \in FreeSpares : i <= j]
 \* process is dead.
 LocalName(t) == IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) = TAtom("nonode@nohost")
                 THEN Elem(t, 1) ELSE t
+\* registry: :source -- Elixir's own Registry runs in the model, and what
+\* the kernel has to know of a registry (for names by :via) it reads where
+\* Registry keeps it: the table named like the registry has the row
+\* {-1, {Kind, Partitions, KeyTable, {Partition, PidTable}, Listeners}}
+\* once its one partition has started; the key table of a unique registry
+\* has a row {Key, {Pid, Value}} for every key.
+TabIds == UNION {DOMAIN heap[q].tabs : q \in Procs}
+AllTabs == [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]]
+SrcRow(o) == /\ IsTup(o, 2) /\ Elem(o, 1) = TInt(-1) /\ IsTup(Elem(o, 2), 5)
+             /\ IsTup(Elem(Elem(o, 2), 4), 2) /\ Elem(Elem(o, 2), 3) \in TabIds
+SrcRegs == {t \in TabIds : IsAtom(t) /\ \E i \in 1..Len(AllTabs[t].objs) : SrcRow(AllTabs[t].objs[i])}
+SrcInfo(t) == Elem(AllTabs[t].objs[CHOOSE i \in 1..Len(AllTabs[t].objs) : SrcRow(AllTabs[t].objs[i])], 2)
+SrcRgk == {[name |-> t, kind |-> Elem(SrcInfo(t), 1), owner |-> PidOf(Elem(Elem(SrcInfo(t), 4), 1)),
+            keys |-> Elem(SrcInfo(t), 3), pids |-> Elem(Elem(SrcInfo(t), 4), 2)] : t \in SrcRegs}
+SrcRg == UNION {{[reg |-> k.name, key |-> Elem(AllTabs[k.keys].objs[i], 1),
+                  pid |-> PidOf(Elem(Elem(AllTabs[k.keys].objs[i], 2), 1))] :
+                   i \in {j \in 1..Len(AllTabs[k.keys].objs) :
+                            LET o == AllTabs[k.keys].objs[j]
+                            IN  IsTup(o, 2) /\ IsTup(Elem(o, 2), 2) /\ IsPid(Elem(Elem(o, 2), 1))}} :
+                k \in {x \in SrcRgk : x.kind = TAtom("unique")}}
+RgView  == IF GlaRegistrySource THEN SrcRg ELSE sys.rg
+RgkView == IF GlaRegistrySource THEN SrcRgk ELSE sys.rgk
+
 Res(t0) == LET t == LocalName(t0)
               live == {e \in sys.reg : e[1] = t /\ status[e[2]].alive}
-          IN  IF ViaReg(t) THEN ViaIn(t, sys.rg, {q \in Procs : status[q].alive})
+          IN  IF ViaReg(t) THEN ViaIn(t, RgView, {q \in Procs : status[q].alive})
               ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(t)
 NameTaken(n) == Res(n) # "noproc" /\ status[Res(n)].alive
 Named(s, n, q) == [s EXCEPT !.reg = {e \in @ : e[1] # n} \cup {<<n, q>>}]
@@ -289,7 +312,9 @@ WithLeader(s, q, l) == [s EXCEPT !.ldr = {e \in @ : e[1] # q} \cup
 \* (born, bfr: the process the call started and its first frame; hold: the
 \* caller waits until that process has finished its init/1)
 SysOk(v, s, mb) == [kind |-> "ok", val |-> v, sys |-> s, mb |-> mb, over |-> <<>>, refs |-> 0,
-                    born |-> NoProc, bfr |-> TAtom("$none"), hold |-> FALSE]
+                    born |-> NoProc, bfr |-> TAtom("$none"), hold |-> FALSE,
+                    \* (ins: rows the call puts into tables, <<table, row>>)
+                    ins |-> <<>>]
 SysEnq(v, s, mb, q, m) ==
   IF Len(mb[q]) >= MaxMailbox THEN [SysOk(v, s, mb) EXCEPT !.over = <<q>>]
   ELSE SysOk(v, s, [mb EXCEPT ![q] = Append(@, m)])
@@ -493,7 +518,7 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(IF NameTaken(g2[1]) THEN TPid(Res(g2[1])) ELSE g2[2], sys, mb)
     [] op = "whereis_g" ->
          IF IsPid(g2[1]) THEN SysOk(g2[1], sys, mb)
-         ELSE IF ViaBad(g2[1], sys.rgk, {x \in Procs : Alive(x)}) THEN SysBad
+         ELSE IF ViaBad(g2[1], RgkView, {x \in Procs : Alive(x)}) THEN SysBad
          ELSE SysOk(IF NameTaken(g2[1]) THEN TPid(Res(g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
          IF ~IsPid(g2[1]) THEN SysBad ELSE SysOk(Bool(Alive(PidOf(g2[1]))), sys, mb)
@@ -566,10 +591,8 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} is not modelled")
          ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm)
          THEN SysUnsup("GenServer.start with a name that is not an atom or {:via, Registry, _} ({:global, _}, another :via module) is not modelled")
-         ELSE IF ViaReg(nm) /\ ~\E e \in sys.rgk : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
-         THEN SysUnsup(IF GlaRegistrySource
-                       THEN "a {:via, Registry, _} name with registry: :source (names by :via are of the model of Registry only)"
-                       ELSE "a {:via, Registry, _} name for a registry that is not started, or is not unique")
+         ELSE IF ViaReg(nm) /\ ~\E e \in RgkView : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
+         THEN SysUnsup("a {:via, Registry, _} name for a registry that is not started, or is not unique")
          \* the name is taken: no process is left behind
          ELSE IF nm # TAtom("$none") /\ NameTaken(nm)
          THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(Res(nm))>>)>>),
@@ -581,7 +604,13 @@ SysCall(p, op, g2, mb, loc) ==
                                     !.links = IF g2[4] = TAtom("link") THEN @ \cup {{p, q}} ELSE @]
                   \* (registered before init/1 runs)
                   via  == Elem(nm, 3)
+                  \* (registry: :source -- what Registry.register_name/2 does in
+                  \* the new process: a link to the partition, a row in its
+                  \* table of pids, the row of the key)
+                  srck == CHOOSE e \in RgkView : e.name = Elem(via, 1)
                   sysB == IF nm = TAtom("$none") THEN sysA
+                          ELSE IF ViaReg(nm) /\ GlaRegistrySource
+                          THEN [sysA EXCEPT !.links = @ \cup {{q, srck.owner}}, !.uniq = @ + 1]
                           ELSE IF ViaReg(nm)
                           THEN LET k == CHOOSE e \in sys.rgk : e.name = Elem(via, 1)
                                IN  [sysA EXCEPT
@@ -593,6 +622,13 @@ SysCall(p, op, g2, mb, loc) ==
                           ELSE Named(sysA, nm, q)
               \* (val: the time the start waits for init/1, or none)
               IN  [OneRef(SysOk(tmo, sysB, mb)) EXCEPT
+                     !.ins = IF nm # TAtom("$none") /\ ViaReg(nm) /\ GlaRegistrySource
+                             THEN <<<<srck.pids, TTup(<<TPid(q), Elem(via, 2), srck.keys, TInt(sys.uniq + 1)>>)>>,
+                                    <<srck.keys,
+                                      TTup(<<Elem(via, 2),
+                                             TTup(<<TPid(q), IF Len(via.t) = 3 THEN Elem(via, 3)
+                                                             ELSE TAtom("nil")>>)>>)>>>>
+                             ELSE <<>>,
                      !.born = q, !.hold = TRUE,
                      !.bfr = [pc |-> "gla_started", env |-> [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
@@ -1388,7 +1424,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
              ELSE IF ~(tmo = TAtom("infinity") \/ (IsInt(tmo) /\ tmo.i >= 0))
              THEN Halt(<<"unsupported", "a call with a timeout that is neither a time nor infinity">>, lst)
              \* (a via name of a registry that is not there: ArgumentError)
-             ELSE IF ViaBad(o.to, sys.rgk, {x \in Procs : Alive(x)})
+             ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF q = NoProc THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
              ELSE IF q = p THEN Raise(p, o, TAtom("exit"), why(TAtom("calling_self")), mb, ctx, lst)
@@ -1408,7 +1444,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
     [] o.tag = "cast" ->
-         IF ViaBad(o.to, sys.rgk, {x \in Procs : Alive(x)})
+         IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
          THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
          ELSE SendOrDrop(p, Res(o.to), [k |-> "cast", req |-> o.req],
                          mb, Continue(o, ctx), lst)
@@ -1448,18 +1484,17 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
 (* A step sees every table; each records its owner and who may use it.    *)
 (* h.out collects messages the step sends besides its final effect (the    *)
 (* transfer message of ets:give_away), h.alive is who is alive.            *)
-TabIds == UNION {DOMAIN heap[q].tabs : q \in Procs}
 HeapOf(p) ==
   [next |-> heap[p].next,
    pd   |-> heap[p].pd,           \* the process dictionary
    now  |-> sys.now,              \* what monotonic_time reads
    mod  |-> DynMod(p),            \* of a GenServer started during the run
    reg  |-> sys.reg,              \* names registered during the run
-   rg   |-> sys.rg,               \* entries of registries
-   rgk  |-> sys.rgk,              \* the registries
+   rg   |-> RgView,               \* entries of registries
+   rgk  |-> RgkView,              \* the registries
    links |-> {q \in Procs : {p, q} \in sys.links},   \* what process_info(self(), links) reads
    trap  |-> p \in sys.trap,                         \* ... and process_info(self(), trap_exit)
-   tabs |-> [t \in TabIds |-> heap[CHOOSE q \in Procs : t \in DOMAIN heap[q].tabs].tabs[t]],
+   tabs |-> AllTabs,
    out |-> <<>>,
    uses |-> 0,          \* uses of tables other processes can see, in this step
    alive |-> {q \in Procs : Alive(q)}]
@@ -1469,6 +1504,14 @@ Filed(p, h) ==
      [next |-> IF q = p THEN h.next ELSE heap[q].next,
       pd   |-> IF q = p THEN h.pd ELSE heap[q].pd,
       tabs |-> [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |-> h.tabs[t]]]]
+
+\* rows a call of the kernel's own puts into tables (SysOk, ins)
+RECURSIVE HeapIns(_, _)
+HeapIns(hp, ins) ==
+  IF ins = <<>> THEN hp
+  ELSE LET t == Head(ins)[1]
+           q == CHOOSE x \in Procs : t \in DOMAIN hp[x].tabs
+       IN  HeapIns([hp EXCEPT ![q].tabs[t] = InsertOne(@, Head(ins)[2])], Tail(ins))
 
 (* The heap the step left behind becomes the process's heap. A process    *)
 (* that died loses its tables.                                             *)
@@ -1524,7 +1567,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
          ELSE ApplyOutcome(p, o, sent.mb, ctx, lst)
   \* A process that dies keeps its tables until it is buried (Bury hands
   \* them to their heirs).
-  /\ heap' = IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
+  /\ heap' = LET base == IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
+                  r    == SysCall(p, o.op, o.args, mb, o.loc)
+              IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
+                  THEN HeapIns(base, r.ins) ELSE base
   /\ LET sysA == IF halt' # <<>> \/ ~status'[p].alive THEN sys
                ELSE IF o.tag = "sys"
                THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)

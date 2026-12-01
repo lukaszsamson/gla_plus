@@ -279,9 +279,14 @@ same programs, and agree with the BEAM on both. From the source,
 model stays the default: it is two processes that do nothing, the source
 is a GenServer that takes a message for every death.
 
+A name by `{:via, Registry, _}` is the kernel's business (a start with
+a name, a call to one). With the source it reads the registry's own
+tables: the row Registry keeps about its one partition, and the rows of
+the keys; a start with such a name writes what `Registry.register_name/2`
+writes and links the new process to the partition.
+
 Not with the source: more than one partition (the hash of a key
-decides), and a name by `{:via, Registry, _}`, which the kernel looks up
-in the model's entries. Both stop the check.
+decides). That stops the check.
 
 ## Not done
 
@@ -293,6 +298,5 @@ in the model's entries. Both stop the check.
   * On OTP 27 (the PCRE before PCRE2) `:re`'s `global` stops earlier
     after an empty match in one generated case (`\b|\s`): the model
     follows OTP 28 there.
-  * A name by `{:via, Registry, _}` with `registry: :source`.
   * `Task.Supervised.stream/7` from source, and with it the two stream
     fixes of November.

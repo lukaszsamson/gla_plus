@@ -69,6 +69,7 @@ GlaClock == FALSE
 GlaClockQuiet == FALSE
 GlaAsyncSignals == FALSE
 GlaRegistrySource == FALSE
+InsertOne(tab, o) == tab
 HasTerminate == {}
 TimerKinds == {}
 KindBudget(k) == 0

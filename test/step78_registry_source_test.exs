@@ -14,8 +14,8 @@ defmodule GlaPlus.Step78RegistrySourceTest do
   with settings of memory only.
 
   One partition: with more, the hash of a key decides, and that stops
-  the check. A name by `{:via, Registry, _}` stops it too: the kernel
-  looks such a name up in the entries of the model. Each program here is compared with the BEAM. The
+  the check. For a name by `{:via, Registry, _}` the kernel reads the
+  registry's own tables. Each program here is compared with the BEAM. The
   generators of step 75 run on both, the model and the source.
   """
   use ExUnit.Case, async: false
@@ -62,20 +62,41 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     """)
   end
 
-  # (the kernel finds the process of a :via name in the entries of the
-  # model's registry; with the source they are rows of an ETS table)
-  test "a name by :via stops the check" do
+  # (the kernel finds the process of a name by :via where Registry keeps
+  # it, in the registry's tables, and a start with such a name writes
+  # what Registry.register_name/2 writes)
+  test "a name by :via: a start, a second start, a call, the end of the process" do
+    same("""
+    isolated(fn ->
+      Process.flag(:trap_exit, true)
+      {:ok, _} = Registry.start_link(keys: :unique, name: :fz_q2)
+      name = {:via, Registry, {:fz_q2, :server}}
+      {:ok, p} = GenServer.start_link(Named, 7, name: name)
+      again = match?({:error, {:already_started, ^p}}, GenServer.start_link(Named, 8, name: name))
+      seen = {GenServer.call(name, :get), again, Registry.whereis_name({:fz_q2, :server}) == p,
+              Registry.whereis_name({:fz_q2, :nobody}), Registry.keys(:fz_q2, p), GenServer.whereis(name) == p}
+      :ok = GenServer.stop(name)
+      nap(40)
+      {:ok, p2} = GenServer.start_link(Named, 9, name: {:via, Registry, {:fz_q2, :server, :with_value}})
+      {seen, Registry.lookup(:fz_q2, :server) == [{p2, :with_value}], GenServer.call(name, :get),
+       try do GenServer.call({:via, Registry, {:fz_q2, :nobody}}, :get) catch :exit, {r, _} -> r end,
+       Registry.count(:fz_q2)}
+    end)
+    """)
+  end
+
+  test "a name by :via in a registry with duplicate keys, or in none, stops the check" do
     source = """
     isolated(fn ->
-      {:ok, _} = Registry.start_link(keys: :unique, name: :fz_q2)
-      {:ok, _} = GenServer.start_link(Named, 7, name: {:via, Registry, {:fz_q2, :server}})
+      {:ok, _} = Registry.start_link(keys: :duplicate, name: :fz_q8)
+      GenServer.start_link(Named, 7, name: {:via, Registry, {:fz_q8, :server}})
     end)
     """
 
     assert [{:unsupported, reason}] =
              Fuzz.Proc.compare([source], helpers: @helpers, registry: :source, spawns: 7)
 
-    assert reason =~ "registry: :source"
+    assert reason =~ "not unique"
   end
 
   test "dispatch/3 and metadata" do

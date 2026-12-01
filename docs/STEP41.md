@@ -288,11 +288,19 @@ writes and links the new process to the partition.
 Not with the source: more than one partition (the hash of a key
 decides). That stops the check.
 
+## A lookup of a name is a step everywhere
+
+`Process.whereis/1`, `:erlang.whereis/1` and `GenServer.whereis/1` were
+a step of their own only in code that had another effect. A recursive
+function, a closure or the function of a loop whose only effect was the
+lookup was read in one step, so two lookups in it always agreed: of
+three outcomes of a process that gives its name up meanwhile, the model
+had two. The lookups now count as effects (step 79).
+
 ## Not done
 
   * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
     from the stack trace).
-  * `whereis` inside a closure or a recursive function.
   * The order in which a map with more than 32 integer keys is
     enumerated.
   * On OTP 27 (the PCRE before PCRE2) `:re`'s `global` stops earlier

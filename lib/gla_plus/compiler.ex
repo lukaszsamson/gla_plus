@@ -3711,7 +3711,11 @@ defmodule GlaPlus.Compiler do
                {:erlang, :send, 3},
                {Process, :send, 3},
                {:erlang, :!, 2},
-               {GlaPlus.Model, :choose, 1}
+               {GlaPlus.Model, :choose, 1},
+               # a lookup of a name: the name can be given up before the next step
+               {GenServer, :whereis, 1},
+               {Process, :whereis, 1},
+               {:erlang, :whereis, 1}
              ]
 
   @doc "Whether a call ends the current step (a send, a call, a runtime operation)."
@@ -4280,8 +4284,10 @@ defmodule GlaPlus.Compiler do
 
       # A lookup of a name is a step of its own where the code can be cut
       # into steps: the process behind the name can end, or give the
-      # name up, before what the caller does next with the pid. (Inside a
-      # closure or a recursive function it is read with the rest.)
+      # name up, before what the caller does next with the pid. (It counts
+      # as an effect, so a function with a lookup is cut into steps too;
+      # only where no step can be made, as in a guard, is it read with
+      # the rest.)
       {mod, fun, arity} == {GenServer, :whereis, 1} and ctx.mode not in [:fun, :guard] ->
         effect(
           "OSys",

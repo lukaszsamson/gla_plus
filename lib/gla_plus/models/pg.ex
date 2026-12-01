@@ -5,7 +5,7 @@ defmodule GlaPlus.Models.Pg do
   under the scope's name; the groups are kept by the kernel. A process
   that ends leaves its groups some time after it has ended, as on the
   BEAM, where the scope learns of the death by a monitor: until then it
-  is still listed. One node: local members are all members.
+  is still listed. On two nodes, each scope receives membership updates from its peer.
 
   Modelled: `start_link/0,1`, `join/2,3`, `leave/2,3`, `get_members/1,2`,
   `get_local_members/1,2`, `which_groups/0,1`. A process joins a group
@@ -40,8 +40,8 @@ defmodule GlaPlus.Models.Pg do
     end
   end
 
-  def join(group, pids), do: K.pg_join(:pg, group, pids)
-  def join(scope, group, pids), do: K.pg_join(scope, group, pids)
+  def join(group, pids), do: join(:pg, group, pids)
+  def join(scope, group, pids), do: K.pg_join(scope, group, local(pids))
   # leave/3 of a scope that is not there: an exit with noproc on OTP 27
   # and 28 (a call to a server that is not there), badarg on OTP 29. As
   # the OTP this is compiled with has it.
@@ -54,15 +54,24 @@ defmodule GlaPlus.Models.Pg do
   def leave(group, pids), do: leave(:pg, group, pids)
 
   if @absent == :error do
-    def leave(scope, group, pids), do: K.pg_leave_strict(scope, group, pids)
+    def leave(scope, group, pids), do: K.pg_leave_strict(scope, group, local(pids))
   else
-    def leave(scope, group, pids), do: K.pg_leave(scope, group, pids)
+    def leave(scope, group, pids), do: K.pg_leave(scope, group, local(pids))
   end
+
+  defp local(pids) when is_list(pids) do
+    Enum.each(pids, &local_pid/1)
+    pids
+  end
+
+  defp local(pid) when is_pid(pid), do: local_pid(pid)
+  defp local_pid(pid) when is_pid(pid) and node(pid) == node(), do: pid
+  defp local_pid(other), do: :erlang.error({:nolocal, other})
 
   def get_members(group), do: K.pg_members(:pg, group)
   def get_members(scope, group), do: K.pg_members(scope, group)
-  def get_local_members(group), do: K.pg_members(:pg, group)
-  def get_local_members(scope, group), do: K.pg_members(scope, group)
+  def get_local_members(group), do: K.pg_local(:pg, group)
+  def get_local_members(scope, group), do: K.pg_local(scope, group)
   def which_groups, do: K.pg_groups(:pg)
   def which_groups(scope), do: K.pg_groups(scope)
 end

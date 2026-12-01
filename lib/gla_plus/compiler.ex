@@ -2736,8 +2736,8 @@ defmodule GlaPlus.Compiler do
                 "a Task.async_stream that is suspended (zipped with another stream)",
               task_stream_foreign_down:
                 "a DOWN message of another monitor arriving while a Task.async_stream is enumerated",
-              global_nodes:
-                "a lock of :global on nodes other than this one (the model has one node)",
+              global_wait: "waiting for a :global lock that is taken is not modelled",
+              global_nodes: "a lock of :global on nodes other than this one or its modelled peer",
               enumerable_struct:
                 "enumeration of a struct other than a Range, a MapSet or a Stream (its own Enumerable implementation is not looked up)",
               enumerable_other:
@@ -3664,10 +3664,12 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_members, 2} => {"pg_members", [0, 1]},
+    {GlaPlus.Prelude, :pg_local, 2} => {"pg_local", [0, 1]},
     {GlaPlus.Prelude, :pg_leave_strict, 3} => {"pg_leave_strict", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
     {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
-    {GlaPlus.Prelude, :gl_del, 1} => {"gl_del", [0]},
+    {GlaPlus.Prelude, :gl_del, 2} => {"gl_del", [0, 1]},
+    {GlaPlus.Prelude, :gl_available, 2} => {"gl_available", [0, 1]},
     {GlaPlus.Prelude, :alias_tag, 1} => {"alias_tag", [0]},
     {GlaPlus.Prelude, :give_up_request, 1} => {"give_up_request", [0]},
     {GlaPlus.Prelude, :stop_timeout, 0} => {"stop_timeout", []},

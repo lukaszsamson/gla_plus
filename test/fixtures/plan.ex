@@ -38,6 +38,83 @@ defmodule Fix.Plan do
     {before == address, Node.list() == [site]}
   end
 
+  def pg_publisher(reader) do
+    {:ok, _} = :pg.start_link(:team)
+    receive do: (:ready -> :ok)
+    :ok = :pg.join(:team, :workers, self())
+    send(reader, :joined)
+    receive do: (:read -> :ok)
+    :ok = :pg.leave(:team, :workers, self())
+    send(reader, :left)
+    :pg.get_local_members(:team, :workers)
+  end
+
+  def pg_reader(publisher) do
+    {:ok, _} = :pg.start_link(:team)
+    send(publisher, :ready)
+    receive do: (:joined -> :ok)
+    seen = :pg.get_members(:team, :workers) == [publisher]
+    send(publisher, :read)
+    receive do: (:left -> :ok)
+
+    {seen, :pg.get_members(:team, :workers) == [publisher],
+     :pg.get_local_members(:team, :workers)}
+  end
+
+  def pg_anchor(reader) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    send(reader, :ready)
+    receive do: (:done -> :ok)
+  end
+
+  def pg_reconnect(publisher) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    receive do: (:ready -> :ok)
+    pg_wait(publisher, true)
+    true = Node.disconnect(node(publisher))
+    pg_wait(publisher, false)
+    local = :pg.get_local_members(:team, :workers)
+    true = Node.connect(node(publisher))
+    pg_wait(publisher, true)
+    send(publisher, :done)
+    local == [self()]
+  end
+
+  defp pg_wait(pid, expected) do
+    if pid in :pg.get_members(:team, :workers) != expected, do: pg_wait(pid, expected)
+  end
+
+  def lock_on_peer(peer) do
+    true = :global.set_lock({:resource, :owner}, [node(peer)], 0)
+    send(peer, :locked)
+    :ok
+  end
+
+  def lock_after_disconnect(owner) do
+    receive do: (:locked -> :ok)
+    true = Node.disconnect(node(owner))
+    :global.set_lock({:resource, :local}, [node()], 0)
+  end
+
+  def race_lock(peer), do: :global.set_lock({:resource, self()}, [node(), node(peer)], 0)
+
+  def lock_owner(client) do
+    true = :global.set_lock({:resource, :owner}, [node()], 0)
+    send(client, :locked)
+    receive do: (:done -> :ok)
+  end
+
+  def lock_client(owner) do
+    receive do: (:locked -> :ok)
+    refused = :global.set_lock({:resource, :other}, [node(), node(owner)], 0)
+    local = :global.set_lock({:resource, :local}, [node()], 0)
+    remote = :global.set_lock({:resource, :owner}, [node(owner)], 0)
+    send(owner, :done)
+    {refused, local, remote}
+  end
+
   def idle, do: :ok
 
   def start_worker, do: {self(), spawn(fn -> :ok end)}

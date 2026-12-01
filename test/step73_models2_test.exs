@@ -65,6 +65,15 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    test "a malformed node list raises badarg" do
+      sources =
+        for nodes <- ["%{}", "[:ok, 42]"] do
+          "isolated(fn -> try do :global.set_lock({:fz_g, :me}, #{nodes}, 0) catch :error, r -> r end end)"
+        end
+
+      assert Fuzz.Proc.compare(sources) == [:same, :same]
+    end
+
     test "a lock on another node stops the check" do
       source = """
       isolated(fn -> :global.set_lock({:fz_g, :me}, [:"other@host"], 0) end)

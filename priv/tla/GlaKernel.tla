@@ -41,11 +41,12 @@ VARIABLES
   heap,     \* private ETS tables of each process
   sys,      \* links, monitors, trap_exit flags, timers (see SysInit)
   halt,     \* <<>> or why exploration stopped (overflow / unsupported)
+  pgNet,     \* per-scope membership view and incoming updates on two nodes
   lifecycle, \* optional start and exit events
   last      \* what the last action did; for traces only, not in the VIEW
 
-vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle, last>>
-view == <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle>>
+vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
+view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle>>
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -221,8 +222,8 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             uniq |-> 0,     \* how many unique integers have been made
             rgm |-> {},     \* their metadata: [reg, key, val, owner]
             pgs |-> {},     \* pg scopes: <<scope, owner>>
-            pg  |-> {},     \* group members: <<scope, group, pid>>
-            gl  |-> {},     \* global locks: [res, req, pid]
+            pg  |-> {},     \* local entries: <<scope pid, group, member, position>>
+            gl  |-> {},     \* global locks: [site, res, req, pid]
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
             atag |-> {},    \* references of requests made with send_request
             cnt |-> {},     \* counters and atomics: [ref, v], v the values
@@ -360,6 +361,38 @@ PgSeq(S) == IF S = {} THEN <<>>
 PgPack(S) == {<<e[1], e[2], e[3],
                 Cardinality({f \in S : f[1] = e[1] /\ f[2] = e[2] /\ f[4] < e[4]})>> : e \in S}
 
+PgOwners(s) == {e[2] : e \in s.pgs}
+PgScope(p, name) == LET scopes == {e \in sys.pgs : e[1] = name /\ Alive(e[2]) /\ ~Remote(p, e[2])}
+                    IN IF scopes = {} THEN NoProc ELSE (CHOOSE e \in scopes : TRUE)[2]
+PgLocal(s, q) == {e \in s.pg : e[1] = q}
+PgPeer(s, q) ==
+  IF ~s.connected THEN {}
+  ELSE LET name == (CHOOSE e \in s.pgs : e[2] = q)[1]
+           others == {e[2] : e \in {e \in s.pgs : e[1] = name /\ s.place[e[2]] # s.place[q]}}
+       IN {e \in s.pg : e[1] \in others}
+
+\* A scope prepends joins in the order it processes them. Delivering
+\* an update from the peer keeps the local entries in their places.
+PgKey(e) == <<e[1], e[2], e[3]>>
+PgMerge(old, rows, q, local) ==
+  LET keys == {PgKey(e) : e \in rows}
+      kept == {e \in old : (e[1] = q) # local \/ PgKey(e) \in keys}
+      prior == {PgKey(e) : e \in kept}
+      new == {e \in rows : PgKey(e) \notin prior}
+      earlier(e, S) == Cardinality({f \in S : f[2] = e[2] /\ f[4] < e[4]})
+  IN {[e EXCEPT ![4] = earlier(e, kept)] : e \in kept} \cup
+     {[e EXCEPT ![4] = Cardinality({f \in kept : f[2] = e[2]}) + earlier(e, new)] : e \in new}
+
+PgEmpty == [seen |-> {}, pending |-> <<>>]
+PgNext(s, q) ==
+  LET old == IF q \in DOMAIN pgNet THEN pgNet[q] ELSE PgEmpty
+      before == IF q \in PgOwners(sys) THEN PgPeer(sys, q) ELSE {}
+      after == PgPeer(s, q)
+      drop == sys.connected /\ ~s.connected
+      pending == IF drop THEN IF \E e \in old.seen : e[1] # q THEN <<{}>> ELSE <<>>
+                 ELSE IF before = after THEN old.pending ELSE Append(old.pending, after)
+  IN [seen |-> PgMerge(old.seen, PgLocal(s, q), q, TRUE), pending |-> pending]
+
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
 TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
                   g2[4].l[i] = TTup(<<TAtom("abs"), True>>)
@@ -371,13 +404,12 @@ Disconnect(p, site, mb) ==
            links == {l \in sys.links : \E a, b \in l : Remote(a,b)}
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
            lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l} : l \in links}
-       IN SysOk(True, [sys EXCEPT !.connected = FALSE, !.mons = @ \ mons, !.links = @ \ links,
+       IN SysOk(True, [sys EXCEPT !.connected = FALSE, !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
                    !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Remote(d[3], d[1])} \cup lost \cup down], mb)
 
 SysCall(p, op, g2, mb, loc) ==
-  IF GlaNodes # {} /\ op \in {"pg_new", "pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_groups",
-                                "gl_set", "gl_del", "rg_new"} THEN
-    SysUnsup("distributed pg, global and Registry are not modelled")
+  IF GlaNodes # {} /\ op = "rg_new" THEN
+    SysUnsup("distributed Registry is not modelled")
   ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal", "stopreq", "link", "unlink"} /\
           Remote(p, ResAt(p, g2[1])) THEN SysUnsup("remote links, exit signals and stop requests are not modelled")
   ELSE CASE op = "disconnect" -> Disconnect(p, g2[1], mb)
@@ -810,12 +842,14 @@ SysCall(p, op, g2, mb, loc) ==
     \* ---- pg (GlaPlus.Models.Pg) -------------------------------------------
     \* (pg_leave_strict: leave of OTP 29, where a scope that is not there
     \* is badarg)
-    [] op \in {"pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_groups"} ->
+    [] op \in {"pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_local", "pg_groups"} ->
          \* no such scope: the members of a group are nobody; join and leave
          \* are calls to a server that is not there
-         IF ~(\E e \in sys.pgs : e[1] = g2[1] /\ Alive(e[2]) /\ NodeAt(e[2]) = NodeAt(p)) /\ op = "pg_members"
+         LET scope == PgScope(p, g2[1])
+             rows == IF scope = NoProc THEN {} ELSE IF GlaNodes = {} THEN PgLocal(sys, scope) ELSE pgNet[scope].seen
+         IN IF scope = NoProc /\ op \in {"pg_members", "pg_local"}
          THEN SysOk(Nil, sys, mb)
-         ELSE IF ~(\E e \in sys.pgs : e[1] = g2[1] /\ Alive(e[2]) /\ NodeAt(e[2]) = NodeAt(p)) /\ op \in {"pg_join", "pg_leave"}
+         ELSE IF scope = NoProc /\ op \in {"pg_join", "pg_leave"}
          THEN SysRaise(TAtom("exit"),
                        TTup(<<TAtom("noproc"),
                               TTup(<<TAtom("gen_server"), TAtom("call"),
@@ -823,20 +857,20 @@ SysCall(p, op, g2, mb, loc) ==
                                              TTup(<<TAtom(IF op = "pg_join" THEN "join_local" ELSE "leave_local"),
                                                     g2[2], g2[3]>>),
                                              TAtom("infinity")>>)>>)>>))
-         ELSE IF ~\E e \in sys.pgs : e[1] = g2[1] /\ Alive(e[2]) /\ NodeAt(e[2]) = NodeAt(p) THEN SysBad
-         ELSE IF op = "pg_members"
-         THEN SysOk(TList(PgSeq({e \in sys.pg : e[1] = g2[1] /\ e[2] = g2[2]})), sys, mb)
+         ELSE IF scope = NoProc THEN SysBad
+         ELSE IF op \in {"pg_members", "pg_local"}
+         THEN SysOk(TList(PgSeq({e \in rows : e[2] = g2[2] /\ (op = "pg_members" \/ e[1] = scope)})), sys, mb)
          ELSE IF op = "pg_groups"
-         THEN SysOk(TList(SortTermSet({e[2] : e \in {e \in sys.pg : e[1] = g2[1]}})),
+         THEN SysOk(TList(SortTermSet({e[2] : e \in rows})),
                     sys, mb)
          ELSE LET lst  == IF IsPid(g2[3]) THEN <<g2[3]>>
                           ELSE IF IsList(g2[3]) /\ \A i \in 1..Len(g2[3].l) : IsPid(g2[3].l[i])
                           THEN g2[3].l ELSE <<TAtom("$none")>>
                   ok   == \A i \in 1..Len(lst) : IsPid(lst[i])
                   who  == {PidOf(lst[i]) : i \in 1..Len(lst)}
-                  in   == {e \in sys.pg : e[1] = g2[1] /\ e[2] = g2[2]}
+                  in   == {e \in sys.pg : e[1] = scope /\ e[2] = g2[2]}
                   \* (a list goes in front of the members in its own order)
-                  ents == {<<g2[1], g2[2], PidOf(lst[i]), Cardinality(in) + Len(lst) - i>> :
+                  ents == {<<scope, g2[2], PidOf(lst[i]), Cardinality(in) + Len(lst) - i>> :
                              i \in 1..Len(lst)}
                   out  == {e \in in : e[3] \in who}
               IN  IF ~ok THEN SysBad
@@ -850,20 +884,20 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE (IF out = {} THEN SysOk(TAtom("not_joined"), sys, mb)
                         ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = PgPack(@ \ out)], mb))
     \* ---- global locks (GlaPlus.Models.Global) ------------------------------
-    [] op \in {"gl_set", "gl_del"} ->       \* ({ResourceId, LockRequesterId}, retries)
+    [] op \in {"gl_set", "gl_del", "gl_available"} ->
          IF ~IsTup(g2[1], 2) THEN SysBad
-         ELSE LET res  == Elem(g2[1], 1)
-                  req  == Elem(g2[1], 2)
-                  held == {e \in sys.gl : e.res = res /\ Alive(e.pid)}
-              IN  IF op = "gl_del"
-                  \* (the caller's own: another process that holds the lock
-                  \* under the same requester id keeps it)
-                  THEN SysOk(True, [sys EXCEPT !.gl = {e \in @ : e.res # res \/ e.req # req
-                                                                   \/ e.pid # p}], mb)
-                  ELSE IF \E e \in held : e.req # req
-                  THEN (IF g2[2] = TInt(0) THEN SysOk(False, sys, mb)
-                        ELSE SysUnsup("waiting for a :global lock that is taken is not modelled"))
-                  ELSE SysOk(True, [sys EXCEPT !.gl = @ \cup {[res |-> res, req |-> req, pid |-> p]}], mb)
+         ELSE IF g2[2] # NodeAt(p) /\ g2[2] \notin GlaNodes
+         THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
+         ELSE IF g2[2] # NodeAt(p) /\ ~sys.connected
+         THEN SysUnsup("a global lock request to a disconnected peer")
+         ELSE LET res == Elem(g2[1], 1)
+                  req == Elem(g2[1], 2)
+                  entry == [site |-> g2[2], res |-> res, req |-> req, pid |-> p, gone |-> FALSE]
+                  own == {e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req = req /\ e.pid = p}
+                  free == ~\E e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req # req /\ Alive(e.pid)
+              IN CASE op = "gl_del" -> SysOk(True, [sys EXCEPT !.gl = @ \ own], mb)
+                   [] op = "gl_available" -> SysOk(Bool(free), sys, mb)
+                   [] OTHER -> SysOk(Bool(free), [sys EXCEPT !.gl = IF free /\ own = {} THEN @ \cup {entry} ELSE @], mb)
     [] op = "stopreq" ->         \* GlaPlus.Prelude.stop/3: (pid, reason, ref)
          LET q == PidOf(g2[1])
          IN  IF ~Alive(q) THEN SysOk(TAtom("ok"), sys, mb)
@@ -1710,6 +1744,7 @@ Init ==
   /\ result = [p \in Procs |-> NoneT]
   /\ refc   = [p \in Procs |-> 0]
   /\ heap   = [p \in Procs |-> EmptyHeap]
+  /\ pgNet = [q \in {} |-> PgEmpty]
   /\ lifecycle = <<>>
   /\ sys    = SysInit
   /\ halt   = <<>>
@@ -2122,7 +2157,7 @@ Bury(p) ==
                                !.rgk    = {e \in @ : e.owner # p},
                                !.rgm    = {e \in @ : e.owner # p},
                                \* (a member that ends stays listed until PgForget)
-                               !.pg     = {e \in @ : <<e[1], p>> \notin sys.pgs},
+                               !.pg     = {e \in @ : e[1] # p},
                                !.pgs    = {e \in @ : e[2] # p},
                                !.gl     = {e \in @ : e.pid # p},
                                !.ldr    = {e \in @ : e[1] # p},
@@ -2261,6 +2296,14 @@ PgForget(e) ==
   /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
+\* A node's global_name_server releases a remote holder's lock when it
+\* processes the monitor notification from the lost connection.
+GlForget(e) ==
+  /\ halt = <<>> /\ e.gone
+  /\ sys' = [sys EXCEPT !.gl = @ \ {e}]
+  /\ last' = [act |-> "gl_down", p |-> e.pid, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
 (* A registry hears of the end of a process that had keys in it some time  *)
 (* after the death (an EXIT message to the registry's process): until then *)
 (* lookup/2, keys/2 and count/1 still show the entries.                    *)
@@ -2318,7 +2361,7 @@ TimerDue == \E t \in sys.timers :
               \/ t.ack # NoProc /\ Alive(t.ack)
               \/ /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
                  /\ LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-Ended == Terminal /\ Settled /\ ~TimerDue
+Ended == Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
@@ -2362,6 +2405,8 @@ Tick ==
       THEN (\A p \in Procs : ~CanStep(p))
            /\ (\A t \in sys.timers : ~t.fly /\ (NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))))
            \* (a registry and a pg scope hear of a death in no time too)
+           /\ (\A e \in sys.gl : ~e.gone)
+           /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
            /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
       ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
@@ -2410,6 +2455,7 @@ KernelStep ==
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
   \/ \E e \in sys.pg : PgForget(e)
+  \/ \E e \in sys.gl : GlForget(e)
   \/ \E e \in sys.rgp : RgForget(e)
   \/ ConnectPending
   \/ Tick
@@ -2418,8 +2464,17 @@ KernelStep ==
   \/ Stutter
 
 
-Next ==
+PgDeliver(q) ==
+  /\ halt = <<>> /\ pgNet[q].pending # <<>>
+  /\ pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, Head(pgNet[q].pending), q, FALSE),
+                             ![q].pending = Tail(@)]
+  /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle>>
+
+LocalStep ==
   /\ KernelStep
+  /\ pgNet' = IF GlaNodes = {} \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.connected = sys'.connected)
+              THEN pgNet ELSE [q \in PgOwners(sys') |-> PgNext(sys', q)]
   /\ lifecycle' =
        IF ~GlaLifecycle THEN lifecycle
        ELSE LET born == {q \in SpareSet : ~Alive(q) /\ status'[q].alive}
@@ -2429,6 +2484,15 @@ Next ==
                ELSE IF died # {} THEN LET q == CHOOSE x \in died : TRUE
                                       IN Append(lifecycle, TTup(<<TAtom("exit"), TPid(q), status'[q].reason>>))
                ELSE lifecycle
+
+Next ==
+  LET full == {q \in DOMAIN pgNet : Len(pgNet[q].pending) > MaxMailbox}
+  IN IF halt = <<>> /\ full # {}
+     THEN LET q == CHOOSE q \in full : TRUE
+          IN /\ Halt(<<"overflow", "mailbox", q>>,
+                     [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
+             /\ UNCHANGED <<pgNet, lifecycle, heap, sys>>
+     ELSE LocalStep \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
 (* For the runner: the budget is used up and a timer could still reach a   *)
 (* live process (one cancelled asynchronously included). The behaviours in *)

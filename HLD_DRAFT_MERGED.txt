@@ -1722,7 +1722,8 @@ The plan
   7. async_signals orders signals per sender and receiver and explores
      monitor installation separately from the request.
   8. Two connected nodes, node-local names and ETS, remote messages
-     and monitors, disconnect and reconnect. Distributed :pg and
-     :global remain open.
+     and monitors, disconnect and reconnect. The two-node model now
+     propagates :pg membership and models :global lock acquisition
+     and rollback per node.
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.

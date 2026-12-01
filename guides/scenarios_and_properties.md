@@ -33,7 +33,7 @@ order they are started.
 |---|---|
 | `stubs` | `%{{Mod, :fun, arity} => {StubMod, :fun}}`: replaces a function by one written for the model. Private functions too. |
 | `shared_ets` | `true`: ETS tables are used by processes other than their owner, and every use of a table that others can see is a step. Costs states. |
-| `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. A send to the peer can return while its implicit connection is still pending. Remote synchronous calls, distributed `:pg` and `:global`, and multi-node replay are outside this model. |
+| `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. A send to the peer can return while its implicit connection is still pending. Scopes of `:pg` on the two nodes exchange membership updates. `:global` locks can cover one or both nodes. Remote synchronous calls and multi-node replay remain outside this model. |
 | `lifecycle` | Set to `true` to retain ordered process start and exit events in the property view. Different event orders can increase the number of distinct states. |
 | `task_stream` | `:source` translates the installed Elixir's `Task.async_stream` and `Task.Supervisor.async_stream` implementations, including `Task.Supervised.stream/7`. The default is `:model`. |
 | `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. A sender can signal another receiver while delivery is pending. A monitor installed after the target exits can report `:noproc`. Also: a timer of the program's own has fired before its message is in the mailbox (`cancel_timer/1` says `false` in between). By default a death and its messages are one moment, which is fewer states and misses that window. |
@@ -41,6 +41,19 @@ order they are started.
 | `timer_budgets` | `%{idle: n}` for the timeout a callback returns, `%{"file.ex:LINE" => n}` for timers started at a place: how often such a timer may fire. 0 holds it. |
 | `floats` | `nil`: a float stops the check. `:fractions`: floats are exact fractions; see "What a result means". |
 | `registry` | `:model`: `Registry` is the model written for the checker. `:source`: Elixir's own `Registry` is translated (one partition; needs `shared_ets: true`): its supervisor, its partition process and its tables are part of what is explored. |
+
+A named `:pg` scope has to be started on each participating node.
+`get_local_members` reads the local group. `get_members` and
+`which_groups` can lag behind a join, leave, member exit or disconnect
+on the peer. On reconnection the scopes exchange their current members.
+Pending updates count against the scope's mailbox bound.
+
+For `:global.set_lock`, each requested node decides separately. A failed
+request rolls back the nodes that granted it. Two concurrent requests for
+both nodes can therefore both fail. A disconnected holder can remain
+visible until the lock server processes its monitor notification. A
+contended acquisition with retries, a lock request addressed to a
+disconnected peer, and global name registration are outside the lock model.
 
 ## Bounds
 

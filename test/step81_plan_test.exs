@@ -60,6 +60,55 @@ defmodule GlaPlus.Step81PlanTest do
            ]
   end
 
+  defp cluster(name, left, right) do
+    Check.run(%{
+      name: name,
+      files: ["test/fixtures/plan.ex"],
+      nodes: [left: [:alice], right: [:bob]],
+      clients: [alice: {Fix.Plan, left, [{:pid, :bob}]}, bob: {Fix.Plan, right, [{:pid, :alice}]}],
+      keep_alive: [:alice, :bob],
+      checks: [:one_outcome]
+    })
+  end
+
+  test "a peer scope receives joins and leaves independently of the caller" do
+    r = cluster("pg_cluster", :pg_publisher, :pg_reader)
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+    assert Enum.all?(r.terminals, &(&1.alice == {:ok, []}))
+
+    assert Enum.sort(for obs <- r.terminals, do: obs.bob) ==
+             for(a <- [false, true], b <- [false, true], do: {:ok, {a, b, []}})
+  end
+
+  test "a reconnected scope rediscovers the group without losing its local member" do
+    r = cluster("pg_reconnect", :pg_anchor, :pg_reconnect)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+  end
+
+  test "competing two-node locks may both roll back" do
+    r = cluster("global_compete", :race_lock, :race_lock)
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+    assert Enum.sort(for obs <- r.terminals, do: {obs.alice, obs.bob}) == [
+             {{:ok, false}, {:ok, false}},
+             {{:ok, false}, {:ok, true}},
+             {{:ok, true}, {:ok, false}}
+           ]
+  end
+
+  test "a partition releases the remote holder when the lock server sees its DOWN" do
+    r = cluster("global_disconnect", :lock_on_peer, :lock_after_disconnect)
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+    assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
+  end
+
+  test "a refused two-node lock releases its partial acquisition" do
+    r = cluster("global_cluster", :lock_owner, :lock_client)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {false, true, true}}}]
+  end
+
   test "Task.Supervised.stream/7 from the installed Elixir" do
     r =
       Check.run(%{

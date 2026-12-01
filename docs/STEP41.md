@@ -322,4 +322,6 @@ handshake on Elixir main both preserve the exit reason.
 The process view can record start and exit events. The named checks
 cover permanent children and restart intensity. Two-node scenarios
 cover local names and ETS, remote sends and monitors, disconnection
-and reconnection. Distributed group membership and locking remain open.
+and reconnection. Two-node :pg scopes propagate membership changes and
+resynchronise after reconnect. The :global lock model handles partial
+acquisition, rollback and cleanup after a disconnect.

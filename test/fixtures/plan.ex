@@ -29,6 +29,17 @@ defmodule Fix.Plan do
   defp local_worker?,
     do: Process.whereis(:worker) == self() and :persistent_term.get(:worker_site) == node()
 
+  def reconnect_by_name(peer) do
+    site = node(peer)
+    address = {:missing, site}
+    true = Node.disconnect(site)
+    before = GenServer.whereis(address)
+    send(address, :request)
+    {before == address, Node.list() == [site]}
+  end
+
+  def idle, do: :ok
+
   def start_worker, do: {self(), spawn(fn -> :ok end)}
 
   def saw_worker(view) do

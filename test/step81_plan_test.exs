@@ -38,6 +38,28 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.all?(r.terminals, &(&1.alice == {:ok, {:noconnection, [], true, [node: :left]}}))
   end
 
+  test "a remote name identifies its node even if the name is unregistered" do
+    r =
+      Check.run(%{
+        name: "two_node_remote_name",
+        files: ["test/fixtures/plan.ex"],
+        nodes: [left: [:alice], right: [:bob]],
+        clients: [
+          alice: {Fix.Plan, :reconnect_by_name, [{:pid, :bob}]},
+          bob: {Fix.Plan, :idle, []}
+        ],
+        keep_alive: [:alice, :bob],
+        checks: [:one_outcome]
+      })
+
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+    assert Enum.sort(for obs <- r.terminals, do: obs.alice) == [
+             {:ok, {true, false}},
+             {:ok, {true, true}}
+           ]
+  end
+
   test "Task.Supervised.stream/7 from the installed Elixir" do
     r =
       Check.run(%{

@@ -103,6 +103,10 @@ FirstSpare  == Spares[CHOOSE i \in FreeSpares : \A j \in FreeSpares : i <= j]
 \* process is dead.
 NodeAt(p) == IF GlaNodes = {} THEN TAtom("nonode@nohost") ELSE sys.place[p]
 Remote(p, q) == GlaNodes # {} /\ q \in Procs /\ NodeAt(p) # NodeAt(q)
+RemoteAddress(p, t) ==
+  IF IsPid(t) THEN Remote(p, PidOf(t))
+  ELSE IF IsRef(t) THEN Remote(p, RefOf(t)[1])
+  ELSE IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes /\ Elem(t, 2) # NodeAt(p)
 LocalName(t) == IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes \cup {TAtom("nonode@nohost")}
                 THEN Elem(t, 1) ELSE t
 \* registry: :source -- Elixir's own Registry runs in the model, and what
@@ -202,7 +206,7 @@ StartIdx(p) == LET ref == frame[p].wait.start
 (*           timer the scenario gives a budget of its own (TimerKinds: the  *)
 (*           place it is started, or "idle"), and "any" for all the others  *)
 (*   ctmo    how many calls have timed out; late: their references          *)
-SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], connected |-> TRUE,
+SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], connected |-> TRUE, connecting |-> FALSE,
             links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             fired |-> [c \in TimerKinds \cup {"any"} |-> 0], ctmo |-> 0, late |-> {},
             now |-> 0,      \* the clock (it moves only with the scenario's clock option)
@@ -289,7 +293,7 @@ Unburied(p) ==
      \/ \E e \in sys.ldr : e[1] = p
      \* (sys.atag is not a reason: every call adds to it, and what a dead
      \* process's references were is kept anyway, in refc)
-Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
+Settled == ~sys.connecting /\ sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 \* Pending signals: <<destination, payload, sender, kind, position>>.
 \* Mail after an exit waits behind it. Other destinations are independent.
 Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
@@ -368,7 +372,6 @@ Disconnect(p, site, mb) ==
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
            lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l} : l \in links}
        IN SysOk(True, [sys EXCEPT !.connected = FALSE, !.mons = @ \ mons, !.links = @ \ links,
-                   !.als = {a \in @ : ~(a.mode = "demonitor" /\ \E m \in mons : a.ref = m.ref)},
                    !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Remote(d[3], d[1])} \cup lost \cup down], mb)
 
 SysCall(p, op, g2, mb, loc) ==
@@ -382,7 +385,7 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
-                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE], mb)
+                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE], mb)
                          ELSE SysOk(False, sys, mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
     [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
@@ -425,7 +428,7 @@ SysCall(p, op, g2, mb, loc) ==
                   dead == q = NoProc \/ ~Alive(q)
                   als  == IF mode \in {"explicit_unalias", "demonitor"}
                           THEN {[ref |-> ref, mode |-> mode]} ELSE {}
-                  sysA == [sys EXCEPT !.als = @ \cup als, !.connected = @ \/ Remote(p, q)]
+                  sysA == [sys EXCEPT !.als = @ \cup als, !.connecting = @ \/ (~sys.connected /\ RemoteAddress(p, g2[2]))]
                   \* (of a process that is gone: the monitor is there until
                   \* its DOWN message arrives, which is later, see LateDown)
               IN  IF self THEN OneRef(SysOk(TRef(p, refc[p]), sys, mb)) ELSE
@@ -545,6 +548,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE g2[2], sys, mb)
     [] op = "whereis_g" ->
          IF IsPid(g2[1]) THEN SysOk(g2[1], sys, mb)
+         ELSE IF IsTup(g2[1], 2) /\ Elem(g2[1], 1) # TAtom("global") /\ RemoteAddress(p, g2[1])
+         THEN SysOk(g2[1], sys, mb)
          ELSE IF ViaBad(g2[1], RgkView, {x \in Procs : Alive(x)}) THEN SysBad
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
@@ -1659,7 +1664,9 @@ Apply(p, o0, mb, ctx0, lst0) ==
                         gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
                     IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
                ELSE IF halt' # <<>> \/ ~status'[p].alive THEN sys
-               ELSE IF WaitMail(p, o) THEN [sys EXCEPT !.connected = @ \/ Remote(p, MailDest(p, o)), !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
+               ELSE IF WaitMail(p, o) THEN [sys EXCEPT !.connecting = @ \/ (~sys.connected /\ Remote(p, MailDest(p, o))), !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
+               ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to)
+               THEN [sys EXCEPT !.connecting = ~sys.connected]
                ELSE IF o.tag = "sys"
                THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)
                      IN  IF r.kind # "ok" THEN sys
@@ -2037,11 +2044,17 @@ SmEnter(p) ==
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
   /\ halt = <<>>
+  /\ (~sys.connecting \/ ~Remote(d[3], d[1]))
   /\ (d[4] # "monitor" \/ Alive(d[1]) \/ ~Unburied(d[1]))
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
   /\ LET q == d[1]
          reason == IF d[4] = "exit" /\ d[2] = TAtom("kill") THEN TAtom("killed") ELSE d[2]
          msg == IF d[4] \in {"mail", "down"} THEN d[2] ELSE ExitMsg(d[3], reason)
+         \* A monitor alias stays active until its DOWN arrives. Messages
+         \* already accepted through the alias belong to the receiver.
+         closed == {a.ref : a \in {a \in sys.als : d[4] = "down" /\ a.mode = "demonitor"
+                               /\ IsDownFor(d[2], TRef(a.ref[1], a.ref[2]))}}
+         seen(m) == IF "al" \in DOMAIN m /\ m.al \in closed THEN Info(m.msg) ELSE m
          gla_mail == d[4] \in {"mail", "down"} \/ (d[4] # "monitor" /\ q \in sys.trap /\ ~(d[4] = "exit" /\ d[2] = TAtom("kill")))
          gla_kill == d[4] # "monitor" /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
          lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
@@ -2051,8 +2064,8 @@ Reap(d) ==
         ELSE /\ status' = IF gla_kill THEN [status EXCEPT ![q] = [alive |-> FALSE, reason |-> reason]] ELSE status
              /\ frame' = IF gla_kill THEN [frame EXCEPT ![q] = DeadFrame] ELSE frame
              /\ mbox' = IF gla_kill THEN [mbox EXCEPT ![q] = <<>>]
-                        ELSE IF Alive(q) /\ gla_mail THEN [mbox EXCEPT ![q] = Append(@, msg)] ELSE mbox
-             /\ sys' = [sys EXCEPT !.doomed = {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in @ \ {d}}]
+                        ELSE IF Alive(q) /\ gla_mail THEN [mbox EXCEPT ![q] = Append(IF closed = {} THEN @ ELSE [i \in DOMAIN @ |-> seen(@[i])], msg)] ELSE mbox
+             /\ sys' = [sys EXCEPT !.als = {a \in @ : a.ref \notin closed}, !.doomed = {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in @ \ {d}}]
              /\ last' = lst
              /\ UNCHANGED <<st, result, refc, halt, heap>>
 
@@ -2065,6 +2078,8 @@ Bury(p) ==
          peers    == {q \in Procs \ {p} : {p, q} \in sys.links /\ Alive(q)}
          trapping == {q \in peers : q \in sys.trap}
          exits    == {<<q, ExitMsg(p, reason)>> : q \in trapping}
+         \* The target can exit before a requested monitor reaches it.
+         \* spawn_monitor installs the monitor atomically and has no marker.
          pending  == {RefOf(d[2]) : d \in {d \in sys.doomed : d[4] = "monitor" /\ d[1] = p}}
          downs    == {<<m.by, DownMsg(m.ref, m.obj, IF m.ref \in pending THEN TAtom("noproc") ELSE reason)>> :
                         m \in {m \in sys.mons : m.of = p /\ Alive(m.by)}}
@@ -2096,7 +2111,7 @@ Bury(p) ==
                                !.mons   = {m \in @ : m.of # p /\ m.by # p},
                                \* (the DOWN message ends an [alias: :demonitor])
                                !.als    = {a \in @ : a.ref[1] # p /\
-                                             ~(a.mode = "demonitor" /\
+                                             ~(~GlaAsyncSignals /\ a.mode = "demonitor" /\
                                                \E m \in sys.mons : m.of = p /\ m.ref = a.ref)},
                                !.trap   = @ \ {p},
                                !.reg    = {e \in @ : e[2] # p},
@@ -2217,7 +2232,8 @@ Land(t) ==
 (* gives none nearly always, and demonitor(r, [info]) right after the      *)
 (* call is true. It arrives before time passes.                            *)
 LateDown(m) ==
-  /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE HardDoom = {})
+  /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
+  /\ (~sys.connecting \/ ~RemoteAddress(m.by, m.obj)) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE HardDoom = {})
   /\ LET lst == [act |-> "late", p |-> m.by, in |-> <<>>,
                  out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
      IN  IF Len(mbox[m.by]) >= MaxMailbox
@@ -2379,6 +2395,12 @@ CallStall ==
           [act |-> "stall", p |-> NoProc, in |-> <<>>, out |-> <<"calls", sys.ctmo>>, loc |-> ""])
   /\ UNCHANGED <<heap, sys>>
 
+ConnectPending ==
+  /\ halt = <<>> /\ sys.connecting
+  /\ sys' = [sys EXCEPT !.connected = TRUE, !.connecting = FALSE]
+  /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
 KernelStep ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
@@ -2389,6 +2411,7 @@ KernelStep ==
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
   \/ \E e \in sys.pg : PgForget(e)
   \/ \E e \in sys.rgp : RgForget(e)
+  \/ ConnectPending
   \/ Tick
   \/ TimerStall
   \/ CallStall

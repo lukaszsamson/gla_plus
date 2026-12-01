@@ -1111,7 +1111,7 @@ defmodule GlaPlus.Check do
   defp describe_in("receive", {:rec, m}), do: "receive takes #{short(message_term(m))}"
   defp describe_in("timeout", _), do: "receive times out"
   defp describe_in("killed", _), do: "killed by an exit signal"
-  defp describe_in("signal", _), do: ""
+  defp describe_in("connect", _), do: "the nodes reconnect"
   defp describe_in("bury", _), do: "is dead:"
   defp describe_in("fire", _), do: "timer:"
   defp describe_in("late", _), do: ""

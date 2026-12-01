@@ -288,6 +288,16 @@ writes and links the new process to the partition.
 Not with the source: more than one partition (the hash of a key
 decides). That stops the check.
 
+## The rest of the generators
+
+What item 2 of the plan had left: `Registry.dispatch/3` and
+`values/3` in both Registry generators, a generator of servers with
+names by `{:via, Registry, _}` (started, started again under a taken
+name, called, stopped with a reason, by `GenServer.stop/1`, killed), on
+the model and on the source, and `:pg` members that end. They found no
+difference; `Registry.values/3` was missing from the model and is there
+now.
+
 ## A lookup of a name is a step everywhere
 
 `Process.whereis/1`, `:erlang.whereis/1` and `GenServer.whereis/1` were

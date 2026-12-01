@@ -109,6 +109,13 @@ defmodule GlaPlus.Models.Registry do
   def unregister(registry, key), do: known(registry, do: K.rg_unregister(registry, key))
   def lookup(registry, key), do: known(registry, do: K.rg_lookup(registry, key))
   def keys(registry, pid), do: known(registry, do: K.rg_keys(registry, pid))
+
+  def values(registry, key, pid) when is_atom(registry) and is_pid(pid),
+    do: only(lookup(registry, key), pid)
+
+  defp only([], _pid), do: []
+  defp only([{pid, value} | rest], pid), do: [value | only(rest, pid)]
+  defp only([_ | rest], pid), do: only(rest, pid)
   def count(registry), do: known(registry, do: K.rg_count(registry))
 
   def update_value(registry, key, fun) do

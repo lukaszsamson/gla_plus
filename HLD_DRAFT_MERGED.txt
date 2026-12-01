@@ -1707,8 +1707,9 @@ The plan
      state enter, terminate/3; Registry (register / unregister / a
      process ending / lookup, keys, dispatch, update_value, via names);
      :pg; timers and cancel. (Done: step 75 has six generators; the
-     three with time in them found the three things of step 77.
-     Not generated: dispatch, via names, pg members that end.) The
+     three with time in them found the three things of step 77;
+     dispatch, via names and pg members that end are generated since
+     and found nothing.) The
      probes of the two reviews are the seeds of the generators.
   3. Registry from Elixir's source, next to the model. (Done:
      registry: :source, step 78; one partition.)

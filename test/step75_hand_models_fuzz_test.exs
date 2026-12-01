@@ -20,7 +20,9 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     * a Registry whose processes end, by themselves or killed, with
       keys held;
     * timers of a process: `send_after`, `start_timer`, cancel and read,
-      waits in between, what arrives and in which order.
+      waits in between, what arrives and in which order;
+    * servers with names by `{:via, Registry, _}`: started, called,
+      stopped, killed, started again under the name.
 
   Every program has one outcome on the BEAM, and the model must have
   that one and no other. Where time is in the program, the model's
@@ -61,6 +63,13 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     def rop({:lookup, k}), do: for({_, v} <- Registry.lookup(:fz_r, k), do: v)
     def rop(:keys), do: Registry.keys(:fz_r, self())
     def rop(:count), do: Registry.count(:fz_r)
+
+    def rop({:values, k}), do: Registry.values(:fz_r, k, self())
+
+    def rop({:dispatch, k}) do
+      Registry.dispatch(:fz_r, k, fn entries -> Process.put(:fz_seen, for({_, v} <- entries, do: v)) end)
+      Process.delete(:fz_seen)
+    end
 
     def rop({:upd, k}) do
       Registry.update_value(:fz_r, k, &(&1 + 10))
@@ -168,6 +177,73 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
       case take() do
         :none -> []
         m -> [m | drain()]
+      end
+    end
+
+    defmodule Vs do
+      use GenServer
+      def init(v), do: {:ok, v}
+      def handle_call(:get, _from, v), do: {:reply, v, v}
+      def handle_call({:stop, r}, _from, v), do: {:stop, r, :ok, v}
+    end
+
+    def via(k), do: {:via, Registry, {:fz_v, k}}
+
+    def vop({:start, k, v}), do: vstart(via(k), v)
+    def vop({:start_with, k, v}), do: vstart({:via, Registry, {:fz_v, k, v}}, v)
+
+    def vop({:get, k}) do
+      GenServer.call(via(k), :get)
+    catch
+      :exit, {r, _} -> {:exit, r}
+    end
+
+    def vop({:gstop, k}) do
+      r = GenServer.stop(via(k))
+      nap(40)
+      r
+    catch
+      :exit, r -> {:exit, r}
+    end
+
+    def vop({:stop, k, r}) do
+      case GenServer.whereis(via(k)) do
+        nil ->
+          :none
+
+        pid ->
+          ref = Process.monitor(pid)
+          :ok = GenServer.call(pid, {:stop, r})
+
+          receive do
+            {:DOWN, ^ref, _, _, why} ->
+              nap(40)
+              why
+          end
+      end
+    end
+
+    def vop({:kill, k}) do
+      case GenServer.whereis(via(k)) do
+        nil -> :none
+        pid -> rend(pid, :kill)
+      end
+    end
+
+    def vop({:whereis, k}), do: is_pid(GenServer.whereis(via(k)))
+    def vop({:lookup, k}), do: for({_, v} <- Registry.lookup(:fz_v, k), do: v)
+    def vop(:count), do: Registry.count(:fz_v)
+
+    defp vstart(name, v) do
+      case GenServer.start(Vs, v, name: name) do
+        {:ok, _} -> :ok
+        {:error, {:already_started, pid}} -> {:taken, is_pid(pid)}
+      end
+    end
+
+    def pidle do
+      receive do
+        {:end, r} -> exit(r)
       end
     end
 
@@ -382,7 +458,10 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
               for(k <- keys, do: {:unreg, k}) ++
               for(k <- keys, do: {:lookup, k}) ++
               for(k <- keys, do: {:upd, k}) ++
-              for(k <- keys, do: {:whereis, k}) ++ [:keys, :keys, :count]
+              for(k <- keys, do: {:whereis, k}) ++
+              for(k <- keys, do: {:dispatch, k}) ++
+              for(k <- keys, do: {:values, k}) ++
+              [:keys, :keys, :count]
           )
 
         held =
@@ -443,6 +522,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
               for(k <- keys, do: {:unreg, k}) ++
               for(k <- keys, _ <- 1..2, do: {:lookup, k}) ++
               for(k <- keys, do: {:whereis, k}) ++
+              for(k <- keys, do: {:dispatch, k}) ++
               [:keys, :count, :count] ++
               if(actor == :me,
                 do: [],
@@ -486,6 +566,49 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   test "Registry from Elixir's source: processes with keys end, by themselves or killed" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7, registry: :source)
+  end
+
+  # (names by {:via, Registry, _}: servers started with one, called,
+  # stopped and killed, and started again under the name)
+  defp via_program do
+    keys = [:a, :b]
+
+    lines =
+      for i <- 1..(4 + :rand.uniform(6)) do
+        cmd =
+          Enum.random(
+            for(k <- keys, _ <- 1..3, do: {:start, k, i}) ++
+              for(k <- keys, do: {:start_with, k, i}) ++
+              for(k <- keys, _ <- 1..2, do: {:get, k}) ++
+              for(k <- keys, r <- [:normal, :boom, :shutdown], do: {:stop, k, r}) ++
+              for(k <- keys, do: {:gstop, k}) ++
+              for(k <- keys, do: {:kill, k}) ++
+              for(k <- keys, do: {:whereis, k}) ++
+              for(k <- keys, do: {:lookup, k}) ++ [:count]
+          )
+
+        "  r#{i} = vop(#{inspect(cmd)})"
+      end
+
+    n = length(lines)
+
+    """
+    isolated(fn ->
+      {:ok, _} = Registry.start_link(keys: :unique, name: :fz_v)
+    #{Enum.join(lines, "\n")}
+      {#{Enum.map_join(1..n, ", ", &"r#{&1}")}, vop({:lookup, :a}), vop({:lookup, :b}), vop(:count)}
+    end)
+    """
+  end
+
+  test "Registry: servers with names by via, started, called, stopped, killed, started again" do
+    seed!()
+    check(for(_ <- 1..(2 * count()), do: via_program()), spawns: 12)
+  end
+
+  test "Registry from Elixir's source: servers with names by via" do
+    seed!()
+    check(for(_ <- 1..(2 * count()), do: via_program()), spawns: 12, registry: :source)
   end
 
   # ---- timers ---------------------------------------------------------
@@ -556,13 +679,15 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     procs = ~w(p1 p2 p3 me)a
 
     {lines, _in} =
-      Enum.map_reduce(1..(3 + :rand.uniform(5)), %{g: [], h: []}, fn i, members ->
+      Enum.map_reduce(1..(3 + :rand.uniform(6)), %{g: [], h: [], dead: []}, fn i, members ->
         group = Enum.random([:g, :h])
         inside = members[group]
-        outside = procs -- inside
+        outside = (procs -- inside) -- members.dead
+        alive = (procs -- [:me]) -- members.dead
 
         options =
           [{:members, group}, {:leave, group, Enum.take_random(procs, :rand.uniform(2))}] ++
+            for(p <- alive, do: {:die, p, Enum.random(~w(normal boom kill)a)}) ++
             if(outside == [],
               do: [],
               else: [
@@ -574,6 +699,10 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
         case Enum.random(options) do
           {:members, group} ->
             {"  r#{i} = members(#{inspect(group)}, all)", members}
+
+          {:die, p, how} ->
+            members = %{g: members.g -- [p], h: members.h -- [p], dead: [p | members.dead]}
+            {"  r#{i} = rend(#{p}, #{inspect(how)})", members}
 
           {kind, group, who} ->
             arg = if length(who) == 1 and :rand.uniform(2) == 1, do: hd(who), else: who
@@ -594,7 +723,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     isolated(fn ->
       {:ok, _} = :pg.start_link(:fz_pg)
       me = self()
-      [p1, p2, p3] = for _ <- 1..3, do: spawn_link(fn -> idle() end)
+      [p1, p2, p3] = for _ <- 1..3, do: spawn(fn -> pidle() end)
       all = [p1, p2, p3, me]
     #{Enum.join(lines, "\n")}
       {#{Enum.map_join(1..n, ", ", &"r#{&1}")}, members(:g, all), members(:h, all), Enum.sort(:pg.which_groups(:fz_pg))}
@@ -602,7 +731,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     """
   end
 
-  test ":pg: generated joins and leaves, the members in their order" do
+  test ":pg: generated joins and leaves, members that end, the members in their order" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: pg_program()), spawns: 6)
   end

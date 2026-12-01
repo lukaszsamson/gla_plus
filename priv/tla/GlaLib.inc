@@ -383,6 +383,9 @@ ProcessNode(x,h) == IF IsPid(x) /\ x.p \in DOMAIN h.sites THEN Ok(h.sites[x.p])
                      ELSE IF Is(x,"e") /\ x.e[1] \in DOMAIN h.sites THEN Ok(h.sites[x.e[1]])
                      ELSE NodeOf(x)
 WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
+                  ELSE IF IsTup(x, 2) /\ Elem(x, 1) = TAtom("global")
+                  THEN LET rows == {e \in h.gn : e[1] = Elem(x, 2)}
+                       IN Ok(IF rows = {} THEN TAtom("nil") ELSE TPid((CHOOSE e \in rows : TRUE)[2]))
                   ELSE IF IsTup(x, 2) /\ IsAtom(Elem(x, 1)) /\ Elem(x, 1) # TAtom("global") /\ Elem(x, 2) \in GlaNodes
                   THEN IF Elem(x, 2) # h.site THEN Ok(x)
                        ELSE IF Registered(Elem(x, 1), h) THEN Ok(TPid(NameOf(Elem(x, 1), h))) ELSE Ok(TAtom("nil"))

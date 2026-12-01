@@ -55,7 +55,7 @@ A pass is a bounded check, not a proof. It covers:
 OTP and Elixir behaviours run from their own source: `supervisor`,
 `DynamicSupervisor`, `Task`, `sys`, `gen`. Three are written for the
 model instead, because their own code is built on machinery the model
-has no use for: `Registry`, `:pg` and the locks of `:global`
+has no use for: `Registry`, `:pg` and the locks and names of `:global`
 (`lib/gla_plus/models`). They are compared with the BEAM case by case
 in the tests; what they leave out stops a check as unsupported.
 `persistent_term`, `counters` and `atomics` are kernel state.

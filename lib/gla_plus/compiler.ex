@@ -3667,6 +3667,15 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_local, 2} => {"pg_local", [0, 1]},
     {GlaPlus.Prelude, :pg_leave_strict, 3} => {"pg_leave_strict", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
+    {GlaPlus.Prelude, :gn_register, 3} => {"gn_register", [0, 1, 2]},
+    {GlaPlus.Prelude, :gn_replace, 3} => {"gn_replace", [0, 1, 2]},
+    {GlaPlus.Prelude, :gn_remove, 1} => {"gn_remove", [0]},
+    {GlaPlus.Prelude, :gn_lookup, 1} => {"gn_lookup", [0]},
+    {GlaPlus.Prelude, :gn_names, 0} => {"gn_names", []},
+    {GlaPlus.Prelude, :gn_done, 0} => {"gn_done", []},
+    {GlaPlus.Prelude, :gn_sync, 0} => {"gn_sync", []},
+    {GlaPlus.Prelude, :gl_contact, 1} => {"gl_contact", [0]},
+    {GlaPlus.Prelude, :gl_reply, 1} => {"gl_reply", [0]},
     {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
     {GlaPlus.Prelude, :gl_del, 2} => {"gl_del", [0, 1]},
     {GlaPlus.Prelude, :gl_available, 2} => {"gl_available", [0, 1]},
@@ -4159,6 +4168,9 @@ defmodule GlaPlus.Compiler do
             )
           )
         end
+
+        if op in ["gn_register", "gn_replace"] and Process.get(:gla_distributed),
+          do: Process.put(:gla_spawns, true)
 
         if op == "spawn" do
           Process.put(:gla_spawns, true)

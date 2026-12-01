@@ -74,13 +74,12 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare(sources) == [:same, :same]
     end
 
-    test "a lock on another node stops the check" do
+    test "a non-distributed node ignores unreachable lock servers" do
       source = """
       isolated(fn -> :global.set_lock({:fz_g, :me}, [:"other@host"], 0) end)
       """
 
-      assert [{:unsupported, reason}] = Fuzz.Proc.compare([source])
-      assert reason =~ "nodes other than this one"
+      assert Fuzz.Proc.compare([source]) == [:same]
     end
   end
 

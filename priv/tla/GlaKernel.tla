@@ -141,6 +141,23 @@ ResAt(p, t0) ==
   IN IF ViaReg(t) THEN ViaIn(t, RgView, {x \in Procs : Alive(x) /\ NodeAt(x) = site})
      ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2]
      ELSE IF IsPid(t) \/ q = NoProc \/ NodeAt(q) = site THEN q ELSE NoProc
+GlobalName(t) == IsTup(t, 2) /\ Elem(t, 1) = TAtom("global")
+RECURSIVE SetEnum(_)
+SetEnum(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE e \in S : TRUE IN <<x>> \o SetEnum(S \ {x})
+GnLocal(p) == {e \in sys.gn : e.site = NodeAt(p)}
+GnOwner(p, name) ==
+  LET rows == {e \in GnLocal(p) : e.name = name /\ (Remote(p, e.pid) \/ Alive(e.pid))}
+  IN IF rows = {} THEN NoProc ELSE (CHOOSE e \in rows : TRUE).pid
+ServerAt(p, t) == IF GlobalName(t) THEN GnOwner(p, Elem(t, 2)) ELSE ResAt(p, t)
+GnSites(p) == IF GlaNodes # {} /\ sys.gnReady THEN GlaNodes ELSE {NodeAt(p)}
+GnWithout(rows, sites, name) == {e \in rows : e.site \notin sites \/ e.name # name}
+GnUpdate(rows, sites, name, q, method) ==
+  GnWithout(rows, sites, name) \cup
+    (IF q = NoProc THEN {} ELSE
+      {[site |-> site, name |-> name, pid |-> q, method |-> method, gone |-> FALSE] : site \in sites})
+
+GnWrite(s, p, name, q, method) == [s EXCEPT !.gn = GnUpdate(@, GnSites(p), name, q, method)]
+GnDefault == TTup(<<TAtom("global"), TAtom("random_exit_name")>>)
 Res(t) == ResAt(CHOOSE p \in Procs : TRUE, t)
 NameTaken(p, n) == ResAt(p, n) # NoProc /\ Alive(ResAt(p, n))
 Named(s, n, q, p) == [s EXCEPT !.reg = {e \in @ : e[1] # n \/ NodeAt(e[2]) # NodeAt(p)} \cup {<<n, q>>}]
@@ -224,6 +241,9 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* local entries: <<scope pid, group, member, position>>
             gl  |-> {},     \* global locks: [site, res, req, pid]
+            glCalls |-> {},  \* remote multi_call monitors on the current connection
+            gn |-> {},       \* global name server rows: site, name, pid and resolver
+            gnReady |-> TRUE, gnWrites |-> {}, gnResolver |-> [worker |-> NoProc],
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
             atag |-> {},    \* references of requests made with send_request
             cnt |-> {},     \* counters and atomics: [ref, v], v the values
@@ -290,6 +310,7 @@ Unburied(p) ==
      \/ \E e \in sys.rgk : e.owner = p
      \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
+     \/ p \in sys.glCalls
      \/ \E e \in sys.gl : e.pid = p
      \/ \E e \in sys.ldr : e[1] = p
      \* (sys.atag is not a reason: every call adds to it, and what a dead
@@ -396,6 +417,16 @@ PgNext(s, q) ==
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
 TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
                   g2[4].l[i] = TTup(<<TAtom("abs"), True>>)
+\* Registration transactions serialize writers. ETS readers on either
+\* node can see their server's change before the registrar has both replies.
+GnBegin(p, name, q, method, mb) ==
+  LET sites == GnSites(p)
+      w == [by |-> p, name |-> name, pid |-> q, method |-> method, todo |-> sites]
+      s == [sys EXCEPT !.connecting = @ \/ (~sys.connected /\ q # NoProc /\ Remote(p, q))]
+  IN IF Cardinality(sites) = 1
+     THEN SysOk(TAtom("yes"), [s EXCEPT !.gn = GnUpdate(@, sites, name, q, method)], mb)
+     ELSE SysOk(TAtom("pending"), [s EXCEPT !.gnWrites = @ \cup {w}], mb)
+
 Disconnect(p, site, mb) ==
   IF ~IsAtom(site) THEN SysBad
   ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
@@ -404,11 +435,27 @@ Disconnect(p, site, mb) ==
            links == {l \in sys.links : \E a, b \in l : Remote(a,b)}
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
            lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l} : l \in links}
-       IN SysOk(True, [sys EXCEPT !.connected = FALSE, !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
+       IN SysOk(True, [sys EXCEPT !.connected = FALSE, !.gnReady = FALSE, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
+                   !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
+                   !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
+                   !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
                    !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Remote(d[3], d[1])} \cup lost \cup down], mb)
 
+GnBusy(p, op, args) ==
+  CASE op = "gn_sync" -> sys.connected /\ ~sys.gnReady
+    [] op = "gn_done" -> \E w \in sys.gnWrites : w.by = p
+    [] OTHER ->
+       /\ sys.gnResolver.worker # NoProc \/ \E w \in sys.gnWrites : sys.gnReady \/ NodeAt(w.by) = NodeAt(p)
+       /\ \/ op \in {"gn_register", "gn_replace"}
+          \/ op = "gn_remove" /\ GnOwner(p, args[1]) # NoProc
+          \/ op = "start" /\
+             (IF Len(args) = 5 THEN GlobalName(args[5])
+              ELSE IsList(args[3]) /\ \E i \in 1..Len(args[3].l) :
+                IsTagged(args[3].l[i], 2, "name") /\ GlobalName(Elem(args[3].l[i], 2)))
+
 SysCall(p, op, g2, mb, loc) ==
-  IF GlaNodes # {} /\ op = "rg_new" THEN
+  IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
+  ELSE IF GlaNodes # {} /\ op = "rg_new" THEN
     SysUnsup("distributed Registry is not modelled")
   ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal", "stopreq", "link", "unlink"} /\
           Remote(p, ResAt(p, g2[1])) THEN SysUnsup("remote links, exit signals and stop requests are not modelled")
@@ -582,6 +629,7 @@ SysCall(p, op, g2, mb, loc) ==
          IF IsPid(g2[1]) THEN SysOk(g2[1], sys, mb)
          ELSE IF IsTup(g2[1], 2) /\ Elem(g2[1], 1) # TAtom("global") /\ RemoteAddress(p, g2[1])
          THEN SysOk(g2[1], sys, mb)
+         ELSE IF GlobalName(g2[1]) THEN LET q == ServerAt(p, g2[1]) IN SysOk(IF q = NoProc THEN TAtom("nil") ELSE TPid(q), sys, mb)
          ELSE IF ViaBad(g2[1], RgkView, {x \in Procs : Alive(x)}) THEN SysBad
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
@@ -629,7 +677,7 @@ SysCall(p, op, g2, mb, loc) ==
          \* (a fifth argument: the name of gen_server:start_link/4, {local, Name})
          LET opts  == IF IsList(g2[3]) THEN g2[3].l ELSE <<>>
              names == {i \in 1..Len(opts) : IsTagged(opts[i], 2, "name")}
-             nm    == IF Len(g2) = 5 THEN Elem(g2[5], 2)
+             nm    == IF Len(g2) = 5 THEN (IF GlobalName(g2[5]) THEN g2[5] ELSE Elem(g2[5], 2))
                       ELSE IF names = {} THEN TAtom("$none")
                       \* (name: nil is no name: GenServer drops it)
                       ELSE IF Elem(opts[CHOOSE i \in names : TRUE], 2) = TAtom("nil") THEN TAtom("$none")
@@ -652,15 +700,15 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GenServer.start with options other than name, timeout and a spawn_opt without link and monitor is not modelled")
          ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
-         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local")
-         THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} is not modelled")
-         ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm)
-         THEN SysUnsup("GenServer.start with a name that is not an atom or {:via, Registry, _} ({:global, _}, another :via module) is not modelled")
+         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5])
+         THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} or {global, Name} is not modelled")
+         ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm)
+         THEN SysUnsup("GenServer.start with a name other than an atom, {:global, _} or {:via, Registry, _} is not modelled")
          ELSE IF ViaReg(nm) /\ ~\E e \in RgkView : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
          THEN SysUnsup("a {:via, Registry, _} name for a registry that is not started, or is not unique")
          \* the name is taken: no process is left behind
-         ELSE IF nm # TAtom("$none") /\ NameTaken(p, nm)
-         THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(ResAt(p, nm))>>)>>),
+         ELSE IF nm # TAtom("$none") /\ ServerAt(p, nm) # NoProc /\ (GlobalName(nm) \/ Alive(ServerAt(p, nm)))
+         THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(ServerAt(p, nm))>>)>>),
                     sys, mb)
          ELSE IF FreeSpares = {} THEN [kind |-> "full"]
          ELSE LET q == FirstSpare
@@ -685,6 +733,7 @@ SysCall(p, op, g2, mb, loc) ==
                                                               ELSE TAtom("nil"),
                                                       owner |-> k.owner, n |-> RgNext(Elem(via, 1))]},
                                       !.links = @ \cup {{q, k.owner}}]
+                          ELSE IF GlobalName(nm) THEN GnWrite(sysA, p, Elem(nm, 2), q, GnDefault)
                           ELSE Named(sysA, nm, q, p)
               \* (val: the time the start waits for init/1, or none)
               IN  [OneRef(SysOk(tmo, sysB, mb)) EXCEPT
@@ -883,13 +932,30 @@ SysCall(p, op, g2, mb, loc) ==
                         ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = @ \cup ents], mb))
                   ELSE (IF out = {} THEN SysOk(TAtom("not_joined"), sys, mb)
                         ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = PgPack(@ \ out)], mb))
+    [] op \in {"gn_register", "gn_replace"} ->
+         IF ~IsPid(g2[2]) \/ PidOf(g2[2]) \notin Procs THEN SysUnsup("global registration of an external pid")
+         ELSE LET q == PidOf(g2[2])
+              IN IF op = "gn_register" /\ (GnOwner(p, g2[1]) # NoProc \/ \E e \in GnLocal(p) : e.pid = q)
+                 THEN SysOk(TAtom("no"), sys, mb)
+                 ELSE GnBegin(p, g2[1], q, g2[3], mb)
+    [] op = "gn_remove" -> IF GnOwner(p, g2[1]) = NoProc THEN SysOk(TAtom("ok"), sys, mb)
+                           ELSE GnBegin(p, g2[1], NoProc, GnDefault, mb)
+    [] op = "gn_lookup" -> LET q == GnOwner(p, g2[1])
+                           IN SysOk(IF q = NoProc THEN TAtom("undefined") ELSE TPid(q), sys, mb)
+    [] op = "gn_names" -> SysOk(TList(SetEnum({e.name : e \in GnLocal(p)})), sys, mb)
+    [] op = "gn_done" -> SysOk(TAtom("yes"), sys, mb)
+    [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
+    [] op = "gl_contact" ->
+         IF g2[1] \notin GlaNodes THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
+         ELSE SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.glCalls = @ \cup {p}], mb)
+    [] op = "gl_reply" -> SysOk(IF p \in sys.glCalls THEN g2[1] ELSE TAtom("noconnection"),
+                                [sys EXCEPT !.glCalls = @ \ {p}], mb)
     \* ---- global locks (GlaPlus.Models.Global) ------------------------------
     [] op \in {"gl_set", "gl_del", "gl_available"} ->
          IF ~IsTup(g2[1], 2) THEN SysBad
          ELSE IF g2[2] # NodeAt(p) /\ g2[2] \notin GlaNodes
          THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE IF g2[2] # NodeAt(p) /\ ~sys.connected
-         THEN SysUnsup("a global lock request to a disconnected peer")
+         ELSE IF g2[2] # NodeAt(p) /\ p \notin sys.glCalls THEN SysOk(TAtom("noconnection"), sys, mb)
          ELSE LET res == Elem(g2[1], 1)
                   req == Elem(g2[1], 2)
                   entry == [site |-> g2[2], res |-> res, req |-> req, pid |-> p, gone |-> FALSE]
@@ -1425,7 +1491,7 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
                          env |-> WithRaise(stk[i].env, class, reason)], st[p], lst)
       ELSE DieA(p, ExitReason(class, reason), RawReason(reason), mb, ctx, lst)
 
-MailDest(p, o) == IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
+MailDest(p, o) == IF o.tag = "cast" THEN ServerAt(p, o.to) ELSE IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
 WaitMail(p, o) == o.tag \in {"send", "cast"} /\ (Between(p, MailDest(p, o)) # {} \/ Remote(p, MailDest(p, o))) /\ Alive(MailDest(p, o))
 MailOf(o) == IF o.tag = "cast" THEN [k |-> "cast", req |-> o.req]
              ELSE IF IsRef(o.to) THEN [k |-> "info", msg |-> o.msg, al |-> RefOf(o.to)]
@@ -1461,7 +1527,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
     [] o.tag = "sys" ->
          \* The continuation reads the call's value from gla_choice.
          LET r == SysCall(p, o.op, o.args, mb, o.loc)
-         IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
+         IN  IF r.kind = "gn_wait"
+             THEN Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
+                                wait |-> [w |-> TRUE, gn |-> o.op, args |-> o.args, loc |-> o.loc]], st[p], lst)
+             ELSE IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
              ELSE IF r.kind = "exit" THEN DoExit(p, r.reason, mb, lst)
              ELSE IF r.kind = "raise" THEN Raise(p, o, r.class, r.reason, mb, ctx, lst)
              \* no spare process is left for the one to start
@@ -1494,8 +1563,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                                  at |-> IF IsInt(o.after) THEN sys.now + o.after.i ELSE 0]],
                st[p], lst)
     [] o.tag = "call" ->
-         IF Remote(p, ResAt(p, o.to)) THEN Halt(<<"unsupported", "remote synchronous calls are not modelled">>, lst)
-         ELSE LET q   == ResAt(p, o.to)
+         IF Remote(p, ServerAt(p, o.to)) THEN Halt(<<"unsupported", "remote synchronous calls are not modelled">>, lst)
+         ELSE LET q   == ServerAt(p, o.to)
              ref == <<p, refc[p]>>
              why(r) == TTup(<<r, o.mfa>>)     \* the exit reason of a failed call
              \* gen_statem: {clean_timeout, T} and {dirty_timeout, T}
@@ -1536,7 +1605,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
     [] o.tag = "cast" /\ ~WaitMail(p, o) ->
          IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
          THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
-         ELSE SendOrDrop(p, ResAt(p, o.to), [k |-> "cast", req |-> o.req],
+         ELSE SendOrDrop(p, ServerAt(p, o.to), [k |-> "cast", req |-> o.req],
                          mb, Continue(o, ctx), lst)
     [] o.tag = "send" /\ ~WaitMail(p, o) ->
          \* send/2 raises badarg for a name that is not registered (a dead
@@ -1581,6 +1650,7 @@ HeapOf(p) ==
    now  |-> sys.now,              \* what monotonic_time reads
    mod  |-> DynMod(p),            \* of a GenServer started during the run
    site |-> NodeAt(p), sites |-> sys.place, connected |-> sys.connected,
+   gn |-> {<<e.name, e.pid>> : e \in {row \in GnLocal(p) : Remote(p, row.pid) \/ Alive(row.pid)}},
    reg  |-> {e \in sys.reg : NodeAt(e[2]) = NodeAt(p)},              \* names registered during the run
    rg   |-> RgView,               \* entries of registries
    rgk  |-> RgkView,              \* the registries
@@ -1644,10 +1714,12 @@ Settle(p, o, stk) ==
       ELSE [o |-> o, stk |-> s]
 
 \* A failed start unregisters the name before the caller gets its answer.
-FailedVia(ctx, o) ==
-  /\ ctx.k \in {"sminit", "init"} /\ "name" \in DOMAIN ctx /\ ViaReg(ctx.name)
+FailedNamedInit(ctx, o) ==
+  /\ ctx.k \in {"sminit", "init"} /\ "name" \in DOMAIN ctx
   /\ LET v == IF o.tag = "ret" THEN o.val ELSE IF o.tag = "exit" /\ "raw" \in DOMAIN o THEN o.raw ELSE NoneT
      IN v = TAtom("ignore") \/ IsTagged(v, 2, "stop") \/ IsTagged(v, 2, "error")
+
+FailedVia(ctx, o) == FailedNamedInit(ctx, o) /\ ViaReg(ctx.name)
 
 UnregisterVia(hp, p, via) ==
   LET reg == Elem(via, 1)
@@ -1679,7 +1751,7 @@ Apply(p, o0, mb, ctx0, lst0) ==
           IN Between(p, q) = {} /\ (o.op \notin {"alive", "monitor"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
           THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
-     ELSE IF o.tag = "call" THEN Between(p, ResAt(p, o.to)) = {} ELSE TRUE
+     ELSE IF o.tag = "call" THEN Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
   \* messages the step sent on the side (a table given away) go first
   /\ LET sent == IF "h" \in DOMAIN o
                  THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
@@ -1693,7 +1765,9 @@ Apply(p, o0, mb, ctx0, lst0) ==
               IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
                   THEN HeapIns(base, r.ins)
                   ELSE IF GlaRegistrySource /\ FailedVia(ctx, o) THEN UnregisterVia(base, p, Elem(ctx.name, 3)) ELSE base
-  /\ LET sysA == IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
+  /\ LET sysA == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name)
+               THEN [sys EXCEPT !.gn = GnWithout(@, GnSites(p), Elem(ctx.name, 2))]
+               ELSE IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
                THEN LET via == Elem(ctx.name, 3)
                         gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
                     IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
@@ -1763,6 +1837,16 @@ Run(p) ==
                      HeapOf(p))} :
        Apply(p, o, mbox, frame[p].ctx,
              [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
+
+GnRunnable(p) ==
+  /\ "gn" \in DOMAIN frame[p].wait
+  /\ ~GnBusy(p, frame[p].wait.gn, frame[p].wait.args)
+
+GnResume(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ GnRunnable(p)
+  /\ LET f == frame[p]
+         o == OSys(f.wait.gn, f.wait.args, f.pc, f.env, HeapOf(p), f.wait.loc)
+     IN Apply(p, o, mbox, f.ctx, [act |-> "gn_resume", p |-> p, in |-> <<>>, out |-> <<>>, loc |-> o.loc])
 
 (* A call written out by hand: {'$gen_call', {Pid, Ref}, Request} sent as  *)
 (* a plain message (how a library avoids a second monitor). The server     *)
@@ -2159,6 +2243,7 @@ Bury(p) ==
                                \* (a member that ends stays listed until PgForget)
                                !.pg     = {e \in @ : e[1] # p},
                                !.pgs    = {e \in @ : e[2] # p},
+                               !.glCalls = @ \ {p},
                                !.gl     = {e \in @ : e.pid # p},
                                !.ldr    = {e \in @ : e[1] # p},
                                !.atag   = {r \in @ : r[1] # p},
@@ -2334,7 +2419,7 @@ Due == {t \in sys.timers : /\ ((LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ 
 \* ... and the moments at which a receive's `after` or a call's timeout is due
 WaitDue ==
   {frame[p].wait.at : p \in {p \in Procs :
-     /\ Alive(p) /\ frame[p].wait.w /\ frame[p].wait.at > sys.now
+     /\ Alive(p) /\ "at" \in DOMAIN frame[p].wait /\ frame[p].wait.at > sys.now
      /\ \/ Receiving(p) /\ IsInt(frame[p].wait.after)
         \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
         \/ Starting(p) /\ frame[p].wait.stmo /\ sys.ctmo < MaxCallTimeouts}}
@@ -2361,7 +2446,8 @@ TimerDue == \E t \in sys.timers :
               \/ t.ack # NoProc /\ Alive(t.ack)
               \/ /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
                  /\ LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-Ended == Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
+GnQuiet == sys.gnWrites = {} /\ (~sys.connected \/ sys.gnReady) /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
+Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
@@ -2383,6 +2469,7 @@ CanStep(p) ==
   /\ Alive(p)
   /\ \/ frame[p].pc \notin {"idle", "done", "exited", "smflush"} /\ ~frame[p].wait.w
      \/ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+     \/ GnRunnable(p)
      \/ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
      \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
      \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
@@ -2405,6 +2492,7 @@ Tick ==
       THEN (\A p \in Procs : ~CanStep(p))
            /\ (\A t \in sys.timers : ~t.fly /\ (NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))))
            \* (a registry and a pg scope hear of a death in no time too)
+           /\ (GnQuiet \/ (sys.gnResolver.worker # NoProc /\ Alive(sys.gnResolver.worker)))
            /\ (\A e \in sys.gl : ~e.gone)
            /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
            /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
@@ -2446,8 +2534,82 @@ ConnectPending ==
   /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
+GnDeliver(w) ==
+  /\ halt = <<>>
+  /\ IF w.todo = {} THEN sys' = [sys EXCEPT !.gnWrites = @ \ {w}]
+     ELSE \E site \in w.todo :
+       LET rest == w.todo \ {site}
+           outstanding == IF rest = {} THEN {} ELSE {[w EXCEPT !.todo = rest]}
+       IN sys' = [sys EXCEPT !.gn = GnUpdate(@, {site}, w.name, w.pid, w.method),
+                             !.gnWrites = (@ \ {w}) \cup outstanding]
+  /\ last' = [act |-> "gn_write", p |-> w.by, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
+GnDown(e) ==
+  /\ halt = <<>> /\ (e.gone \/ ~Alive(e.pid))
+  /\ sys' = [sys EXCEPT !.gn = @ \ {e}]
+  /\ last' = [act |-> "gn_down", p |-> e.pid, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
+\* Reconnecting the transport wakes the name servers. Lookups can run
+\* before exchange_names completes; global:sync/0 waits for that exchange.
+GnExchange ==
+  /\ halt = <<>> /\ sys.connected /\ ~sys.gnReady /\ sys.gnWrites = {} /\ sys.gnResolver.worker = NoProc
+  /\ \A e \in sys.gn : ~e.gone /\ Alive(e.pid)
+  /\ LET names == {e.name : e \in sys.gn}
+         owners(n) == {e.pid : e \in {row \in sys.gn : row.name = n}}
+         clashes == {n \in names : Cardinality(owners(n)) > 1}
+         lst == [act |-> "gn_sync", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
+     IN IF clashes = {}
+        THEN /\ sys' = [sys EXCEPT !.gnReady = TRUE,
+                         !.gn = @ \cup UNION {{[e EXCEPT !.site = site] :
+                              site \in {n \in GlaNodes : ~\E row \in sys.gn : row.site = n /\ row.name = e.name}} : e \in @}]
+             /\ last' = lst /\ UNCHANGED <<halt, mbox, status, frame>>
+        ELSE \E n \in clashes :
+          LET rows == {e \in sys.gn : e.name = n}
+              lo == CHOOSE e \in rows : \A x \in rows : ~TermLess(x.site, e.site)
+              hi == CHOOSE e \in rows : e.site # lo.site
+              custom == IsFun(Elem(lo.method, 1))
+              m == IF custom THEN FunMFA(Elem(lo.method, 1)).v ELSE lo.method
+              method == IF IsTup(m, 3) THEN TTup(<<Elem(m, 1), Elem(m, 2)>>) ELSE m
+              notify == method = TTup(<<TAtom("global"), TAtom("random_notify_name")>>)
+              both == method = TTup(<<TAtom("global"), TAtom("notify_all_name")>>)
+              win == IF TermLess(NodeAt(hi.pid), NodeAt(lo.pid)) THEN hi ELSE lo
+              lose == IF win = lo THEN hi ELSE lo
+              msg(other) == Info(TTup(<<TAtom("global_name_conflict"), n, TPid(other)>>))
+              deliveries == IF both THEN <<<<hi.pid, msg(lo.pid)>>, <<lo.pid, msg(hi.pid)>>>>
+                            ELSE IF notify THEN <<<<lose.pid, Info(TTup(<<TAtom("global_name_conflict"), n>>))>>>>
+                            ELSE <<>>
+              sent == EnqSeq(mbox, deliveries)
+          IN IF method # GnDefault /\ ~notify /\ ~both
+             THEN IF FreeSpares = {} THEN Halt(<<"overflow", "spawn", lo.pid>>, lst) /\ UNCHANGED sys
+                  ELSE LET q == FirstSpare
+                           job == [worker |-> q, rows |-> rows, remote |-> hi]
+                           env == [f |-> Elem(lo.method, 2), args |-> <<n, TPid(hi.pid), TPid(lo.pid)>>]
+                       IN /\ sys' = [sys EXCEPT !.gnResolver = job, !.place[q] = NodeAt(lo.pid)]
+                          /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
+                          /\ frame' = [frame EXCEPT ![q] = [pc |-> "gla_resolver", env |-> env, wait |-> NoWait, ctx |-> [k |-> "script"]]]
+                          /\ last' = [lst EXCEPT !.act = "gn_resolve"]
+                          /\ UNCHANGED <<mbox, halt>>
+             ELSE IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst) /\ UNCHANGED sys
+             ELSE /\ sys' = [sys EXCEPT !.gn = (@ \ rows) \cup (IF both THEN {} ELSE {win}),
+                              !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "exit")} ELSE @]
+                  /\ last' = lst /\ mbox' = sent.mb /\ UNCHANGED <<halt, status, frame>>
+  /\ UNCHANGED <<st, result, refc, heap>>
+
+GnResolved ==
+  /\ halt = <<>> /\ sys.gnResolver.worker # NoProc
+  /\ LET job == sys.gnResolver
+         q == job.worker
+         picked == IF status[q].reason = TAtom("normal") THEN result[q] ELSE TPid(job.remote.pid)
+     IN /\ ~Alive(q)
+        /\ sys' = [sys EXCEPT !.gnResolver = [worker |-> NoProc],
+                   !.gn = {e \in @ : e \notin job.rows \/ TPid(e.pid) = picked}]
+        /\ last' = [act |-> "gn_resolved", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, frame, mbox, halt, st, result, refc, heap>>
+
 KernelStep ==
-  \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ CallerDown(p) \/ Bury(p)
+  \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
                          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ AliasDrop(p)
@@ -2458,6 +2620,10 @@ KernelStep ==
   \/ \E e \in sys.gl : GlForget(e)
   \/ \E e \in sys.rgp : RgForget(e)
   \/ ConnectPending
+  \/ \E w \in sys.gnWrites : GnDeliver(w)
+  \/ GnExchange
+  \/ GnResolved
+  \/ \E e \in sys.gn : GnDown(e)
   \/ Tick
   \/ TimerStall
   \/ CallStall
@@ -2480,7 +2646,7 @@ LocalStep ==
        ELSE LET born == {q \in SpareSet : ~Alive(q) /\ status'[q].alive}
                 died == {q \in Procs : Alive(q) /\ ~status'[q].alive}
             IN IF born # {} THEN LET q == CHOOSE x \in born : TRUE
-                                 IN Append(lifecycle, TTup(<<TAtom("start"), TPid(q), TPid(last'.p)>>))
+                                 IN Append(lifecycle, TTup(<<TAtom("start"), TPid(q), IF last'.act = "gn_resolve" THEN TAtom("global_name_server") ELSE TPid(last'.p)>>))
                ELSE IF died # {} THEN LET q == CHOOSE x \in died : TRUE
                                       IN Append(lifecycle, TTup(<<TAtom("exit"), TPid(q), status'[q].reason>>))
                ELSE lifecycle

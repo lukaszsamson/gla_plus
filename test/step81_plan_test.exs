@@ -128,6 +128,61 @@ defmodule GlaPlus.Step81PlanTest do
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {false, true, true}}}]
   end
 
+  test "an explicit remote lock request reconnects and sees the peer's existing lock" do
+    r = cluster("global_reconnect_lock", :lock_owner, :reconnect_lock)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {false, [:left]}}}]
+  end
+
+  test "global names can be looked up, replaced and removed from the peer" do
+    r = cluster("global_names", :global_owner, :global_client)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {true, :undefined}}}]
+  end
+
+  test "a name conflict on reconnect uses the smaller node's resolver" do
+    r = cluster("global_name_conflict", :partition_owner, :partition_challenger)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+  end
+
+  test "the default resolver kills the losing name owner on reconnect" do
+    r =
+      cluster("global_default_resolver", :default_owner, :default_challenger,
+        expect_exit: [spawned1: :killed],
+        bounds: %{max_spawns: 1}
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+  end
+
+  test "a caller-supplied conflict resolver runs on the owner's node" do
+    r = cluster("global_custom_resolver", :custom_owner, :custom_challenger, clock: :quiet)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+  end
+
+  test "multi_call ignores a refusal if a disconnect loses the reply" do
+    r = cluster("global_lost_reply", :lock_disconnect_race, :lock_reply_race)
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+    assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
+  end
+
+  test "a GenServer can start, be called and stop under a global name" do
+    r =
+      Check.run(%{
+        name: "global_named_server",
+        files: ["test/fixtures/counter.ex", "test/fixtures/plan.ex"],
+        clients: [alice: {Fix.Plan, :named_server, []}],
+        checks: [:one_outcome],
+        bounds: %{max_spawns: 1}
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, {42, nil}}}]
+  end
+
   test "Task.Supervised.stream/7 from the installed Elixir" do
     r =
       Check.run(%{

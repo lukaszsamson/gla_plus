@@ -1724,6 +1724,7 @@ The plan
   8. Two connected nodes, node-local names and ETS, remote messages
      and monitors, disconnect and reconnect. The two-node model now
      propagates :pg membership and models :global lock acquisition
-     and rollback per node.
+     and rollback per node. Explicit lock requests reconnect to the peer.
+     Global name servers reconcile competing registrations after reconnect.
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.

@@ -138,7 +138,7 @@ defmodule GlaPlus.Emit do
     StaticName(q) ==
     #{Enum.map_join(scenario.registered, "", fn n -> "  IF q = #{n} THEN TAtom(#{Compiler.str(to_string(n))}) ELSE\n" end)}  Nil
 
-    #{order_definitions(names, compiled, Enum.flat_map(all_modules(scenario), &Compiler.module_atoms(&1, scenario.ebin)))}
+    #{order_definitions(names, compiled, Keyword.keys(scenario.nodes) ++ Enum.flat_map(all_modules(scenario), &Compiler.module_atoms(&1, scenario.ebin)))}
 
     \\* Closures with effects run as process code: those that have effects
     \\* of their own, and those that call a captured closure that has.
@@ -177,6 +177,7 @@ defmodule GlaPlus.Emit do
 
     \\* where a process started with spawn begins: it calls its closure
     gla_spawned(self, e, r, h) == ApplyFunP(self, e.f, <<>>, h)
+    gla_resolver(self, e, r, h) == ApplyFunP(self, e.f, e.args, h)
 
     \\* A GenServer started during the run: its module is in h.mod.
     StartMods == {#{Enum.map_join(started, ", ", & &1.name)}}
@@ -189,7 +190,7 @@ defmodule GlaPlus.Emit do
       #{cases(Enum.map(started ++ started_sm, &"e.m = #{&1.name} -> #{&1.init}(self, e.a, h)"))}
 
     Step(self, pc, e, r, h) ==
-      #{cases(Enum.map(compiled.segments ++ ["gla_spawned", "gla_started"], &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
+      #{cases(Enum.map(compiled.segments ++ ["gla_spawned", "gla_started", "gla_resolver"], &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
 
     RecvMatch(self, pc, e, m, h) ==
       #{recv_cases(compiled.receives)}

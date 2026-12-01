@@ -132,6 +132,116 @@ defmodule Fix.Plan do
     {refused, local, remote}
   end
 
+  def reconnect_lock(holder) do
+    receive do: (:locked -> :ok)
+    true = Node.disconnect(node(holder))
+    refused = :global.set_lock({:resource, :second}, [node(holder)], 0)
+    peers = Node.list()
+    send(holder, :done)
+    {refused, peers}
+  end
+
+  def global_owner(client) do
+    :yes = :global.register_name({:team, 1}, self())
+    :no = :global.register_name(:another_name, self())
+    send(client, :registered)
+    receive do: (:hello -> :ok)
+  end
+
+  def global_client(owner) do
+    receive do: (:registered -> :ok)
+    ^owner = GenServer.whereis({:global, {:team, 1}})
+    :no = :global.register_name({:team, 1}, self())
+    :yes = :global.register_name(:client, self())
+    [:client, {:team, 1}] = Enum.sort(:global.registered_names())
+    :ok = :global.unregister_name(:client)
+    ^owner = :global.send({:team, 1}, :hello)
+    :yes = :global.re_register_name({:team, 1}, self())
+    mine = :global.whereis_name({:team, 1}) == self()
+    :ok = :global.unregister_name({:team, 1})
+    {mine, :global.whereis_name({:team, 1})}
+  end
+
+  def partition_owner(peer), do: partition_owner(peer, &:global.random_notify_name/3)
+
+  def default_owner(peer), do: partition_owner(peer, {:global, :random_exit_name})
+
+  def custom_owner(peer) do
+    partition_owner(peer, fn name, remote, local ->
+      Process.sleep(1)
+      send(remote, {:resolved, name, local, node()})
+      remote
+    end)
+  end
+
+  defp partition_owner(peer, method) do
+    :yes = :global.register_name(:team, self(), method)
+    send(peer, :registered)
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(peer))
+    receive do: (:done -> :ok)
+  end
+
+  def partition_challenger(owner) do
+    register_during_partition(owner, self())
+    receive do: ({:global_name_conflict, :team} -> :ok)
+    result = :global.whereis_name(:team)
+    send(owner, :done)
+    result == owner
+  end
+
+  def custom_challenger(owner) do
+    register_during_partition(owner, self())
+    receive do: ({:resolved, :team, ^owner, site} when site == node(owner) -> :ok)
+    result = :global.whereis_name(:team)
+    send(owner, :done)
+    result == self()
+  end
+
+  def default_challenger(owner) do
+    {pid, ref} = spawn_monitor(fn -> receive do: (:stop -> :ok) end)
+    register_during_partition(owner, pid)
+    receive do: ({:DOWN, ^ref, :process, ^pid, :killed} -> :ok)
+    send(owner, :done)
+    :global.whereis_name(:team) == owner
+  end
+
+  defp register_during_partition(owner, candidate) do
+    receive do: (:registered -> :ok)
+    send(owner, :ready)
+    await_name_removal()
+    :yes = :global.register_name(:team, candidate)
+    true = Node.connect(node(owner))
+    :ok = :global.sync()
+  end
+
+  defp await_name_removal do
+    if :global.whereis_name(:team) != :undefined, do: await_name_removal()
+  end
+
+  def lock_disconnect_race(client) do
+    true = :global.set_lock({:resource, :owner}, [node()], 0)
+    send(client, :locked)
+    receive do: (:request -> :ok)
+    Node.disconnect(node(client))
+    :ok
+  end
+
+  def lock_reply_race(owner) do
+    receive do: (:locked -> :ok)
+    send(owner, :request)
+    :global.set_lock({:resource, :client}, [node(owner)], 0)
+  end
+
+  def named_server do
+    name = {:global, {:team, 1}}
+    {:ok, pid} = GenServer.start(Fix.Counter, 42, name: name)
+    {:error, {:already_started, ^pid}} = GenServer.start(Fix.Counter, 0, name: name)
+    value = GenServer.call(name, :read)
+    GenServer.stop(name)
+    {value, GenServer.whereis(name)}
+  end
+
   def idle, do: :ok
 
   def start_worker, do: {self(), spawn(fn -> :ok end)}

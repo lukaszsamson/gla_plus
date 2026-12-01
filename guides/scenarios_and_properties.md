@@ -55,8 +55,18 @@ visible until the lock server processes its monitor notification. A retry
 waits before trying all requested nodes again. With a clock,
 the first delay ranges from 1 to 250 ms. Its upper limit doubles on each
 retry up to 8000 ms. With unlimited retries, contention can continue until
-the clock exceeds the scenario’s integer bound. Requests addressed to a
-disconnected peer and global name registration are outside the lock model.
+the clock exceeds the scenario’s integer bound. An explicit request to the
+disconnected peer tries to reconnect. If the connection drops before the
+reply arrives, OTP ignores that node when deciding whether the lock succeeded.
+
+Global names accept any term as a name. The model supports registration,
+replacement, lookup, enumeration, send and removal, including GenServer names
+of the form `{:global, name}`. Enumeration explores the possible orders
+of the names. A partition lets each node register the same
+name independently. After reconnect, `:global.sync/0` waits for the name
+servers to reconcile. The default resolver kills the owner on the larger
+node. A caller-supplied resolver runs on the owner's node and uses one
+process from `max_spawns`.
 
 ## Bounds
 

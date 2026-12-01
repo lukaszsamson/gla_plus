@@ -540,8 +540,30 @@ defmodule GlaPlus.Fuzz do
 
     # (the generated code is full of expressions the compiler knows will
     # fail, and says so)
-    Code.with_diagnostics(fn -> GlaPlus.Loader.compile_file(path) end)
+    # (and in a process of its own: Elixir 1.19's type checker crashes on
+    # some of them, `{Tuple.insert_at({}, 4, %{1 => 2})}` for one, and
+    # takes the process that asked with it)
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Code.with_diagnostics(fn -> GlaPlus.Loader.compile_file(path) end)
+      end)
 
+    compiled =
+      receive do
+        {:DOWN, ^ref, :process, ^pid, :normal} -> :ok
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:crashed, reason}
+      end
+
+    compared(compiled, name, path, statements, opts)
+  end
+
+  defp compared({:crashed, _reason}, _name, _path, [_], _opts),
+    do: [{:unsupported, "the compiler (Elixir #{System.version()}) crashes on this statement"}]
+
+  defp compared({:crashed, _reason}, _name, _path, statements, opts),
+    do: Enum.flat_map(statements, &compare([&1], opts))
+
+  defp compared(:ok, name, path, statements, opts) do
     beam = on_beam(name)
 
     case in_model(name, path, opts) do
@@ -568,8 +590,6 @@ defmodule GlaPlus.Fuzz do
       _ ->
         Enum.flat_map(statements, &compare([&1], opts))
     end
-  after
-    :ok
   end
 
   defp on_beam(name) do

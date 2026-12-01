@@ -98,7 +98,7 @@ defmodule GlaPlus.TLC do
 
   # With OTP's own HTTP client and the certificates of the system: no
   # curl. What arrives is run only if its SHA-256 is the pinned one.
-  defp download!(url, to) do
+  defp download!(url, to, tries \\ 3) do
     {:ok, _} = Application.ensure_all_started(:inets)
     {:ok, _} = Application.ensure_all_started(:ssl)
 
@@ -117,6 +117,11 @@ defmodule GlaPlus.TLC do
     case :httpc.request(:get, request, http, body_format: :binary) do
       {:ok, {{_, 200, _}, _headers, body}} ->
         File.write!(to, body)
+
+      # (the server of the release has its bad moments)
+      _ when tries > 1 ->
+        Process.sleep(5_000)
+        download!(url, to, tries - 1)
 
       other ->
         problem =

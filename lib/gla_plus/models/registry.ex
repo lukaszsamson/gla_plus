@@ -79,14 +79,40 @@ defmodule GlaPlus.Models.Registry do
     end
   end
 
-  def register(registry, key, value), do: K.rg_register(registry, key, value)
-  def unregister(registry, key), do: K.rg_unregister(registry, key)
-  def lookup(registry, key), do: K.rg_lookup(registry, key)
-  def keys(registry, pid), do: K.rg_keys(registry, pid)
-  def count(registry), do: K.rg_count(registry)
+  # A registry that is not there is an ArgumentError with a message of
+  # its own. It is made where the operation has failed, so that a
+  # registry that is there costs no step more.
+  defmacrop known(registry, said \\ nil, do: body) do
+    # (said: what a registry with duplicate keys answers; without it the
+    # error is passed on as it is)
+    other =
+      if said,
+        do: quote(do: raise(ArgumentError, unquote(said))),
+        else: quote(do: reraise(e, __STACKTRACE__))
+
+    quote do
+      try do
+        unquote(body)
+      rescue
+        e in ArgumentError ->
+          if K.rg_known(unquote(registry)),
+            do: unquote(other),
+            else: raise(ArgumentError, "unknown registry: #{inspect(unquote(registry))}")
+      end
+    end
+  end
+
+  @no_update "Registry.update_value/3 is not supported for {:duplicate, :pid} registries"
+  @no_via ":via is not supported for duplicate registries"
+
+  def register(registry, key, value), do: known(registry, do: K.rg_register(registry, key, value))
+  def unregister(registry, key), do: known(registry, do: K.rg_unregister(registry, key))
+  def lookup(registry, key), do: known(registry, do: K.rg_lookup(registry, key))
+  def keys(registry, pid), do: known(registry, do: K.rg_keys(registry, pid))
+  def count(registry), do: known(registry, do: K.rg_count(registry))
 
   def update_value(registry, key, fun) do
-    case K.rg_own(registry, key) do
+    case known(registry, @no_update, do: K.rg_own(registry, key)) do
       [] ->
         :error
 
@@ -97,14 +123,27 @@ defmodule GlaPlus.Models.Registry do
     end
   end
 
-  def meta(registry, key), do: K.rg_meta(registry, key)
-  def put_meta(registry, key, value), do: K.rg_put_meta(registry, key, value)
+  def meta(registry, key) do
+    K.rg_meta(registry, key)
+  rescue
+    e in ArgumentError ->
+      if K.rg_known(registry),
+        do: reraise(e, __STACKTRACE__),
+        else:
+          raise(
+            ArgumentError,
+            "unknown registry: #{inspect(registry)}. Either the registry name is invalid or " <>
+              "the registry is not running, possibly because its application isn't started"
+          )
+  end
+
+  def put_meta(registry, key, value), do: known(registry, do: K.rg_put_meta(registry, key, value))
 
   def dispatch(registry, key, mfa_or_fun, opts \\ []) do
     # (with parallel: true the callbacks run in other processes)
     if Keyword.get(opts, :parallel, false), do: K.unsupported(:registry_parallel)
 
-    case K.rg_lookup(registry, key) do
+    case known(registry, do: K.rg_lookup(registry, key)) do
       [] ->
         :ok
 
@@ -119,6 +158,6 @@ defmodule GlaPlus.Models.Registry do
   end
 
   # (of a unique registry; a process that has ended is not there)
-  def whereis_name({registry, key}), do: K.rg_whereis(registry, key)
-  def whereis_name({registry, key, _value}), do: K.rg_whereis(registry, key)
+  def whereis_name({registry, key}), do: known(registry, @no_via, do: K.rg_whereis(registry, key))
+  def whereis_name({registry, key, _value}), do: whereis_name({registry, key})
 end

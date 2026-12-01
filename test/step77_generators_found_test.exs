@@ -120,6 +120,28 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
     )
   end
 
+  test "a registry that is not there: the ArgumentError says so" do
+    msg = fn call -> "try do #{call} rescue e in ArgumentError -> e.message end" end
+
+    same("""
+    isolated(fn ->
+      {:ok, _} = Registry.start_link(keys: :duplicate, name: :fz_r8)
+      {#{msg.("Registry.lookup(:fz_none, :k)")},
+       #{msg.("Registry.register(:fz_none, :k, 1)")},
+       #{msg.("Registry.unregister(:fz_none, :k)")},
+       #{msg.("Registry.count(:fz_none)")},
+       #{msg.("Registry.keys(:fz_none, self())")},
+       #{msg.("Registry.update_value(:fz_none, :k, & &1)")},
+       #{msg.("Registry.dispatch(:fz_none, :k, fn _ -> :ok end)")},
+       #{msg.("Registry.meta(:fz_none, :k)")},
+       #{msg.("Registry.put_meta(:fz_none, :k, 1)")},
+       #{msg.("Registry.whereis_name({:fz_none, :k})")},
+       #{msg.("Registry.update_value(:fz_r8, :k, & &1)")},
+       #{msg.("Registry.whereis_name({:fz_r8, :k})")}}
+    end)
+    """)
+  end
+
   test "after a wait, a registry and a pg scope have heard of a process that ended" do
     same(
       """

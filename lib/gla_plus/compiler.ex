@@ -3595,6 +3595,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :rg_meta, 2} => {"rg_meta", [0, 1]},
     {GlaPlus.Prelude, :rg_put_meta, 3} => {"rg_put_meta", [0, 1, 2]},
     {GlaPlus.Prelude, :rg_whereis, 2} => {"rg_whereis", [0, 1]},
+    {GlaPlus.Prelude, :rg_known, 1} => {"rg_known", [0]},
     {GlaPlus.Prelude, :pg_new, 2} => {"pg_new", [0, 1]},
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},

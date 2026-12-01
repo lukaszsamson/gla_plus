@@ -255,6 +255,9 @@ BEAM, after these:
     timer, as a timeout of 0 in the queue or fired and in the mailbox,
     carries the new content; if none is running it is a timeout of 0
     with that content. Both gen_statem generators write it now.
+  * (From the list below.) The `ArgumentError` for a registry that is
+    not there, and for `update_value/3` and a `:via` name with duplicate
+    keys, has Elixir's message.
   * The generator's own: a timer of 0 ms is not in the mailbox when
     `send_after` returns, on the BEAM. The model has both orders; the
     generator sets no such timer.
@@ -263,8 +266,6 @@ BEAM, after these:
 
   * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
     from the stack trace).
-  * The message of the `ArgumentError` for a registry that does not
-    exist.
   * `whereis` inside a closure or a recursive function.
   * The order in which a map with more than 32 integer keys is
     enumerated.

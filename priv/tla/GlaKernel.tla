@@ -648,6 +648,8 @@ SysCall(p, op, g2, mb, loc) ==
                     [sys EXCEPT !.rgk = {e \in @ : e.name # g2[1]} \cup
                                          {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3]),
                                            by |-> p]}], mb)
+    [] op = "rg_known" ->        \* (name): is there such a registry?
+         SysOk(Bool(\E e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)), sys, mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
                 "rg_meta", "rg_put_meta", "rg_whereis"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}

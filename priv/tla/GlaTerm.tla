@@ -140,7 +140,8 @@ ExcS(mod, names, vals) ==
 ExcTagged(x, tag, n) == Is(x, "t") /\ Len(x.t) = n /\ x.t[1] = TAtom(tag)
 ExcNormalize(kind, x) ==
   IF kind # TAtom("error") THEN Ok(x)
-  ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m THEN Ok(x)
+  ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m /\ x.m[TAtom("__exception__")] = True
+          /\ TAtom("__struct__") \in DOMAIN x.m /\ IsAtom(x.m[TAtom("__struct__")]) THEN Ok(x)
   \* ({:badarg, term}, and {:badkey, key, term} with a term that is no map:
   \* the message is made with inspect)
   ELSE IF ExcTagged(x, "badarg", 2) \/ (ExcTagged(x, "badkey", 3) /\ ~Is(x.t[3], "m"))
@@ -153,7 +154,7 @@ ExcNormalize(kind, x) ==
   ELSE IF x = TAtom("system_limit")
   THEN Ok(Exc("Elixir.SystemLimitError", <<97, 32, 115, 121, 115, 116, 101, 109, 32, 108, 105, 109, 105, 116, 32, 104, 97, 115, 32, 98, 101, 101, 110, 32, 114, 101, 97, 99, 104, 101, 100>>))
   ELSE IF x = TAtom("cond_clause")
-  THEN Ok(Exc("Elixir.CondClauseError", <<110, 111, 32, 99, 111, 110, 100, 32, 99, 108, 97, 117, 115, 101, 32, 101, 118, 97, 108, 117, 97, 116, 101, 100, 32, 116, 111, 32, 97, 32, 116, 114, 117, 116, 104, 121, 32, 118, 97, 108, 117, 101>>))
+  THEN Ok(ExcS("Elixir.CondClauseError", <<>>, <<>>))
   ELSE IF x = TAtom("function_clause")
   THEN Ok(ExcS("Elixir.FunctionClauseError",
                <<"module", "function", "arity", "kind", "args", "clauses">>,
@@ -198,22 +199,27 @@ IoText(x) == IF Is(x, "b") THEN x.b
              ELSE IoText(x.l[1]) \o IoText(TList(Tail(x.l)))
 IoToBin(x) == IF IoDeepOk(x) THEN Ok(TBin(IoText(x))) ELSE Err(TAtom("badarg"))
 \* list_to_binary/1 takes a list only (iolist_to_binary/1 a binary too)
-ListToBin(x) == IF Is(x, "l") THEN IoToBin(x) ELSE Err(TAtom("badarg"))
+ListToBin(x) == IF Is(x, "l") \/ IsImp(x) THEN IoToBin(x) ELSE Err(TAtom("badarg"))
 \* Bytes of a binary, for patterns: `off` bytes have been taken already.
 IsBin(x) == Is(x, "b")
 RECURSIVE Pow2(_)
 Pow2(n) == IF n = 0 THEN 1 ELSE 2 * Pow2(n - 1)
-RECURSIVE BytesInt(_)      \* unsigned, the first byte the highest
-BytesInt(s) == IF s = <<>> THEN 0 ELSE BytesInt(SubSeq(s, 1, Len(s) - 1)) * 256 + s[Len(s)]
+RECURSIVE BytesAcc(_, _)
+BytesAcc(bs, v) ==
+  IF bs = <<>> THEN v
+  ELSE IF v < -8388608 \/ v > 8388607 THEN Assert(FALSE, "GLA_OVERFLOW binary integer exceeds TLC's range")
+  ELSE BytesAcc(Tail(bs), v * 256 + Head(bs))
+BytesInt(s) == BytesAcc(s, 0)
 BinHas(x, off, n) == n >= 0 /\ off + n <= Len(x.b)
 BinInt(x, off, n) == TInt(BytesInt(SubSeq(x.b, off + 1, off + n)))
 \* an integer of n bytes that is little-endian (the first byte the lowest)
 \* and / or signed (two's complement)
 RevSeq(s) == [i \in 1..Len(s) |-> s[Len(s) + 1 - i]]
 BinIntX(x, off, n, little, signed) ==
-  LET bs == SubSeq(x.b, off + 1, off + n)
-      v  == BytesInt(IF little THEN RevSeq(bs) ELSE bs)
-  IN  TInt(IF signed /\ n > 0 /\ 2 * v >= Pow2(8 * n) THEN v - Pow2(8 * n) ELSE v)
+  LET gla_field == SubSeq(x.b, off + 1, off + n)
+      bs == IF little THEN RevSeq(gla_field) ELSE gla_field
+  IN IF signed /\ n > 0 /\ Head(bs) >= 128 THEN TInt(BytesAcc(Tail(bs), Head(bs) - 256))
+     ELSE TInt(BytesInt(bs))
 \* a field of `bits` bits inside the n bytes at off, `shift` bits from their end
 BinBits(x, off, n, shift, bits) ==
   TInt((BytesInt(SubSeq(x.b, off + 1, off + n)) \div Pow2(shift)) % Pow2(bits))
@@ -255,7 +261,7 @@ BinOfInt(x, n) == IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 /\ x.i >= 0
 \* <<V:N/little>>, <<V:N/signed>>: the value modulo 2^(8n), as on the BEAM
 BinOfIntX(x, n, little) ==
   IF ~Is(x, "i") THEN Err(TAtom("badarg"))
-  ELSE LET bs == IntBytesN(x.i % Pow2(8 * n), n)
+  ELSE LET bs == IntBytesN(x.i, n)
        IN  Ok(TBin(IF little THEN RevSeq(bs) ELSE bs))
 \* fields of sizes[i] bits, one after the other, that fill whole bytes
 RECURSIVE BitsSum(_, _)
@@ -420,7 +426,12 @@ StrCapitalize(x) ==
 \* padding: the graphemes of the padding, one after the other, as often as needed
 StrPadding(pad, k) == [i \in 1..k |-> pad[((i - 1) % Len(pad)) + 1]]
 StrPad(x, n, pad, leading) ==
-  IF ~Is(x, "b") \/ ~Is(n, "i") \/ n.i < 0 \/ ~Is(pad, "b") \/ pad.b = <<>> THEN Err(TAtom("function_clause"))
+  IF IsList(pad) /\ pad.l # <<>> /\ IsBin(x) /\ IsInt(n) /\ n.i >= 0
+  THEN IF ~Plain(x.b) THEN StrUnsup
+       ELSE IF n.i <= Len(x.b) THEN Ok(x)
+       ELSE LET fill == IoToBin(TList(StrPadding(pad.l, n.i - Len(x.b))))
+            IN IF ~fill.ok THEN fill ELSE Ok(TBin(IF leading THEN fill.v.b \o x.b ELSE x.b \o fill.v.b))
+  ELSE IF ~Is(x, "b") \/ ~Is(n, "i") \/ n.i < 0 \/ ~Is(pad, "b") \/ pad.b = <<>> THEN Err(TAtom("function_clause"))
   ELSE IF ~Plain(x.b) \/ ~Plain(pad.b) THEN StrUnsup
   ELSE IF n.i <= Len(x.b) THEN Ok(x)
   ELSE LET fill == StrPadding(pad.b, n.i - Len(x.b))
@@ -541,9 +552,33 @@ UnitPps(u) == CASE u = TAtom("second") -> 1
                 [] u = TAtom("native") -> 1000
                 [] Is(u, "i") /\ u.i > 0 -> u.i
                 [] OTHER -> 0
+\* Add two nonnegative quotient/remainder pairs, checking the result
+\* before multiplying or adding anything too large for TLC's integer.
+ScaleAdd(a, b, d, limit) ==
+  IF a = <<>> \/ b = <<>> THEN <<>>
+  ELSE LET gla_carry == a[2] >= d - b[2]
+           gla_rem == IF gla_carry THEN a[2] - (d - b[2]) ELSE a[2] + b[2]
+       IN IF a[1] > limit - b[1] - (IF gla_carry THEN 1 ELSE 0) THEN <<>>
+          ELSE <<a[1] + b[1] + (IF gla_carry THEN 1 ELSE 0), gla_rem>>
+RECURSIVE ScaleTime(_, _, _, _, _)
+ScaleTime(n, a, acc, d, limit) ==
+  IF n = 0 THEN acc
+  ELSE ScaleTime(n \div 2, ScaleAdd(a, a, d, limit),
+                 IF n % 2 = 1 THEN ScaleAdd(a, acc, d, limit) ELSE acc, d, limit)
 ConvertTime(v, from, to) ==
-  IF ~Is(v, "i") \/ UnitPps(from) = 0 \/ UnitPps(to) = 0 THEN Err(TAtom("badarg"))
-  ELSE InRange((v.i * UnitPps(to)) \div UnitPps(from))
+  IF ~IsInt(v) \/ UnitPps(from) = 0 \/ UnitPps(to) = 0 THEN Err(TAtom("badarg"))
+  ELSE LET gla_src == UnitPps(from)
+           gla_dst == UnitPps(to)
+           gla_size == IF v.i < 0 THEN -v.i ELSE v.i
+           limit == IF v.i < 0 THEN -MinInt ELSE MaxInt
+       IN IF gla_src % gla_dst = 0 THEN InRange(v.i \div (gla_src \div gla_dst))
+          ELSE IF gla_dst % gla_src = 0 THEN
+            IF gla_size > limit \div (gla_dst \div gla_src) THEN Err(IntOverflow) ELSE InRange(v.i * (gla_dst \div gla_src))
+          ELSE LET gla_qr == ScaleTime(gla_dst, <<gla_size \div gla_src, gla_size % gla_src>>, <<0, 0>>, gla_src, limit)
+               IN IF gla_qr = <<>> THEN Err(IntOverflow)
+                  ELSE IF v.i >= 0 THEN InRange(gla_qr[1])
+                  ELSE IF gla_qr[1] = limit /\ gla_qr[2] > 0 THEN Err(IntOverflow)
+                  ELSE InRange(-gla_qr[1] - (IF gla_qr[2] > 0 THEN 1 ELSE 0))
 
 \* orelse / andalso called as functions: the second argument is a value
 BifOrElse(a, b)  == IF a = True THEN Ok(True) ELSE IF a = False THEN Ok(b)
@@ -565,9 +600,14 @@ UtilsRaise(x) == IF Is(x, "b") THEN Ok(Exc("Elixir.RuntimeError", x.b))
                  ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m
                          /\ TAtom("__struct__") \in DOMAIN x.m THEN Ok(x)
                  ELSE Err(Unsupported(-11))
-\* erlang:raise/3 with a class that is none of the three returns badarg
-RaiseClass(c) == IF c \in {TAtom("error"), TAtom("exit"), TAtom("throw")} THEN Ok(c)
-                 ELSE Err(Unsupported(-16))
+\* raise/3 returns badarg for a malformed class or stack trace.
+StackLoc(x) == IsList(x) \/ IsImp(x)
+StackEntry(x) == \/ IsTup(x, 4) /\ IsAtom(Elem(x, 1)) /\ IsAtom(Elem(x, 2)) /\ StackLoc(Elem(x, 4))
+                 \/ IsTup(x, 3) /\ IsAtom(Elem(x, 1)) /\ IsAtom(Elem(x, 2))
+                 \/ IsTup(x, 3) /\ IsFun(Elem(x, 1)) /\ StackLoc(Elem(x, 3))
+                 \/ IsTup(x, 2) /\ IsFun(Elem(x, 1))
+ValidRaise(c, gla_trace) == /\ c \in {TAtom("error"), TAtom("exit"), TAtom("throw")}
+                        /\ IsList(gla_trace) /\ \A i \in 1..Len(gla_trace.l) : StackEntry(gla_trace.l[i])
 \* what `after` takes; anything else is the error timeout_value
 TimeoutOk(t) == t = TAtom("infinity") \/ (Is(t, "i") /\ t.i >= 0)
 \* node/1: of a pid or a reference (one node)
@@ -612,9 +652,12 @@ BifAdd(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i + b.i)
 BifSub(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i - b.i)
                 ELSE FltOp(a, b, NumN(a) * NumD(b) - NumN(b) * NumD(a), NumD(a) * NumD(b))
 BifMul(a, b) == IF IsInt(a) /\ IsInt(b) THEN InRange(a.i * b.i)
+                ELSE IF IsNum(a) /\ IsNum(b) /\ ((NumN(a) = 0 /\ NumN(b) < 0) \/ (NumN(b) = 0 /\ NumN(a) < 0))
+                     THEN Err(Unsupported(-18))
                 ELSE FltOp(a, b, NumN(a) * NumN(b), NumD(a) * NumD(b))
 \* A / B: always a float
 BifFDiv(a, b) == IF ~IsNum(a) \/ ~IsNum(b) \/ NumN(b) = 0 THEN Err(TAtom("badarith"))
+                 ELSE IF NumN(a) = 0 /\ NumN(b) < 0 THEN Err(Unsupported(-18))
                  ELSE FltOp(a, b, NumN(a) * NumD(b), NumD(a) * NumN(b))
 BifIsFloat(a)  == Ok(Bool(IsFlt(a)))
 BifIsNumber(a) == Ok(Bool(IsNum(a)))
@@ -635,6 +678,7 @@ BifDiv(a, b) == IF IsInt(a) /\ IsInt(b) /\ b.i # 0
                              ELSE -((-a.i) \div b.i))
                 ELSE Err(TAtom("badarith"))
 BifNeg(a)    == IF IsInt(a) THEN InRange(-a.i)
+                ELSE IF a = TFlt(0, 1) THEN Err(Unsupported(-18))
                 ELSE IF IsFlt(a) THEN Ok(TFlt(0 - a.fn, a.fd)) ELSE Err(TAtom("badarith"))
 
 (* =:= is the same term. == also holds for an integer and a float of the   *)
@@ -759,10 +803,14 @@ BifBsr(a, n) == IF ~IsInt(a) \/ ~IsInt(n) THEN Err(TAtom("badarith"))
                 ELSE Ok(TInt(a.i \div Pow2(n.i)))
 BifListToTuple(x) == IF IsList(x) THEN Ok(TTup(x.l)) ELSE Err(TAtom("badarg"))
 BifTupleToList(x) == IF IsTuple(x) THEN Ok(TList(x.t)) ELSE Err(TAtom("badarg"))
-BifIsRecord(x, tag, n) == Ok(Bool(IsTuple(x) /\ IsInt(n) /\ Len(x.t) = n.i /\ n.i >= 1 /\ x.t[1] = tag))
+BifIsRecord(x, tag, n) == IF ~IsAtom(tag) \/ ~IsInt(n) THEN Err(TAtom("badarg"))
+                          ELSE Ok(Bool(IsTuple(x) /\ Len(x.t) = n.i /\ n.i >= 1 /\ x.t[1] = tag))
 BifTupleSize(x)  == IF IsTuple(x) THEN Ok(TInt(Len(x.t))) ELSE Err(TAtom("badarg"))
 BifHd(x)         == IF IsCons(x) THEN Ok(Hd(x)) ELSE Err(TAtom("badarg"))
 BifTl(x)         == IF IsCons(x) THEN Ok(Tl(x)) ELSE Err(TAtom("badarg"))
+BifIsRecord29(x, tag, n) == IF IsAtom(tag) /\ IsAtom(n) THEN Ok(False) ELSE BifIsRecord(x, tag, n)
+SendOpts(opts) == IF IsList(opts) /\ \A i \in 1..Len(opts.l) : opts.l[i] \in {TAtom("nosuspend"), TAtom("noconnect")}
+                  THEN Ok(True) ELSE Err(TAtom("badarg"))
 BifLength(x)     == IF IsList(x) THEN Ok(TInt(Len(x.l))) ELSE Err(TAtom("badarg"))
 BifCons(h, x)    == IF IsList(x) THEN Ok(TList(<<h>> \o x.l))
                     ELSE IF IsImp(x) THEN Ok(TImp(<<h>> \o x.il, x.it))

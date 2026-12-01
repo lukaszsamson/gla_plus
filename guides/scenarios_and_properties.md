@@ -119,7 +119,7 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 
 | Check | A counterexample when |
 |---|---|
-| `:one_outcome` | two finished runs end differently. What is compared is `observe:` if the scenario has one, else every process's result and every server's state (for a server that has ended: how it ended). The result lists the outcomes; the trace is a run that ends with another than the first. |
+| `:one_outcome` | two finished runs end differently. What is compared is `observe:` if the scenario has one, else every process's result and every server's tagged state or exit reason (`{:running, state}` or `{:exit, reason}`). The result lists the outcomes; the trace is a run that ends with another than the first. |
 | `:no_stray_messages` | a run has ended and a process still has a message in its mailbox (a late reply, a `DOWN` nobody took). |
 | `:no_leftover_processes` | a run has ended and a process that was started during it is still alive. |
 | `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |
@@ -167,7 +167,9 @@ end
 The specification has to define `Spec`. Values cross as plain TLA+
 values: integers, booleans, atoms as strings (TLX writes an atom as a
 constant; a constant the scenario does not give is its own name),
-lists and tuples as sequences. A violation is reported as
+lists and tuples as sequences. Maps cross as functions when TLC can compare
+their keys and the conversion preserves each distinct key. Otherwise the
+checker reports the refinement as unsupported. A violation is reported as
 `refines AbstractCounter` with the run in which a step of the model is
 not a step of the specification; an invariant as
 `AbstractCounter.bounded`. GLA+ does not depend on TLX: the project

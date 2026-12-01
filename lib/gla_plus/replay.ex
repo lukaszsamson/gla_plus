@@ -165,9 +165,9 @@ defmodule GlaPlus.Replay do
       # A process that was started: suspended at once (this process has
       # the highest priority and there is one scheduler, so the new one
       # has not run yet) and remembered in the order of the starts.
-      defp note(child, mfa) do
+      defp note(child, mfa, park \\\\ true) do
         unless helper?(mfa) or child in Process.get(:gla_static, []) do
-          suspend(child)
+          if park, do: suspend(child)
           Process.monitor(child)
           Process.put(:gla_spawned, Process.get(:gla_spawned, []) ++ [child])
         end
@@ -262,6 +262,7 @@ defmodule GlaPlus.Replay do
             # (its own spawn was traced before it was known to be a server)
             Process.put(:gla_spawned, Process.get(:gla_spawned, []) -- [pid])
             suspend(pid)
+            Enum.each(Process.get(:gla_spawned, []), &suspend/1)
             Process.monitor(pid)
             pid
 
@@ -273,7 +274,7 @@ defmodule GlaPlus.Replay do
             await(starter, name)
 
           {:trace, _parent, :spawn, child, mfa} ->
-            note(child, mfa)
+            note(child, mfa, false)
             await(starter, name)
         end
       end

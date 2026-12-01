@@ -39,8 +39,45 @@ defmodule GlaPlus.Models.Registry do
   end
 
   def start_link(opts) do
-    name = Keyword.fetch!(opts, :name)
-    keys = Keyword.fetch!(opts, :keys)
+    keys = Keyword.get(opts, :keys)
+
+    keys =
+      case keys do
+        {:duplicate, partition_strategy} when partition_strategy in [:key, :pid] ->
+          K.unsupported(:registry_partition_strategy)
+
+        kind when kind in [:unique, :duplicate] ->
+          kind
+
+        _ ->
+          raise ArgumentError,
+                "expected :keys to be given and be one of :unique, :duplicate, {:duplicate, :key}, or {:duplicate, :pid}, got: #{inspect(keys)}"
+      end
+
+    name =
+      case Keyword.fetch(opts, :name) do
+        {:ok, name} when is_atom(name) ->
+          name
+
+        {:ok, other} ->
+          raise ArgumentError, "expected :name to be an atom, got: #{inspect(other)}"
+
+        :error ->
+          raise ArgumentError, "expected :name option to be present"
+      end
+
+    meta = Keyword.get(opts, :meta, [])
+
+    if not Keyword.keyword?(meta) do
+      raise ArgumentError, "expected :meta to be a keyword list, got: #{inspect(meta)}"
+    end
+
+    partitions = Keyword.get(opts, :partitions, 1)
+
+    if not (is_integer(partitions) and partitions >= 1) do
+      raise ArgumentError,
+            "expected :partitions to be a positive integer, got: #{inspect(partitions)}"
+    end
 
     # (listeners, compressed: they change what a registry does)
     if Keyword.keys(opts) -- [:keys, :name, :meta, :partitions] != [],
@@ -57,6 +94,7 @@ defmodule GlaPlus.Models.Registry do
           Process.register(pid, name)
         rescue
           ArgumentError ->
+            Process.unlink(pid)
             send(pid, :gla_idle_not_needed)
             {:error, {:already_started, Process.whereis(name)}}
         else
@@ -70,7 +108,7 @@ defmodule GlaPlus.Models.Registry do
               end
 
             K.rg_new(name, keys, partition)
-            for {key, value} <- Keyword.get(opts, :meta, []), do: K.rg_put_meta(name, key, value)
+            for {key, value} <- meta, do: K.rg_put_meta(name, key, value)
             {:ok, pid}
         end
 
@@ -94,10 +132,10 @@ defmodule GlaPlus.Models.Registry do
       try do
         unquote(body)
       rescue
-        e in ArgumentError ->
-          if K.rg_known(unquote(registry)),
-            do: unquote(other),
-            else: raise(ArgumentError, "unknown registry: #{inspect(unquote(registry))}")
+        e in ArgumentError -> unquote(other)
+      catch
+        :error, :gla_unknown_registry ->
+          raise ArgumentError, "unknown registry: #{inspect(unquote(registry))}"
       end
     end
   end
@@ -105,20 +143,27 @@ defmodule GlaPlus.Models.Registry do
   @no_update "Registry.update_value/3 is not supported for {:duplicate, :pid} registries"
   @no_via ":via is not supported for duplicate registries"
 
-  def register(registry, key, value), do: known(registry, do: K.rg_register(registry, key, value))
-  def unregister(registry, key), do: known(registry, do: K.rg_unregister(registry, key))
-  def lookup(registry, key), do: known(registry, do: K.rg_lookup(registry, key))
-  def keys(registry, pid), do: known(registry, do: K.rg_keys(registry, pid))
+  def register(registry, key, value) when is_atom(registry),
+    do: known(registry, do: K.rg_register(registry, key, value))
 
-  def values(registry, key, pid) when is_atom(registry) and is_pid(pid),
+  def unregister(registry, key) when is_atom(registry),
+    do: known(registry, do: K.rg_unregister(registry, key))
+
+  def lookup(registry, key) when is_atom(registry),
+    do: known(registry, do: K.rg_lookup(registry, key))
+
+  def keys(registry, pid) when is_atom(registry) and is_pid(pid),
+    do: known(registry, do: K.rg_keys(registry, pid))
+
+  def values(registry, key, pid) when is_atom(registry),
     do: only(lookup(registry, key), pid)
 
   defp only([], _pid), do: []
   defp only([{pid, value} | rest], pid), do: [value | only(rest, pid)]
   defp only([_ | rest], pid), do: only(rest, pid)
-  def count(registry), do: known(registry, do: K.rg_count(registry))
+  def count(registry) when is_atom(registry), do: known(registry, do: K.rg_count(registry))
 
-  def update_value(registry, key, fun) do
+  def update_value(registry, key, fun) when is_atom(registry) and is_function(fun, 1) do
     case known(registry, @no_update, do: K.rg_own(registry, key)) do
       [] ->
         :error
@@ -130,23 +175,20 @@ defmodule GlaPlus.Models.Registry do
     end
   end
 
-  def meta(registry, key) do
+  def meta(registry, key) when is_atom(registry) and (is_atom(key) or is_tuple(key)) do
     K.rg_meta(registry, key)
-  rescue
-    e in ArgumentError ->
-      if K.rg_known(registry),
-        do: reraise(e, __STACKTRACE__),
-        else:
-          raise(
-            ArgumentError,
+  catch
+    :error, :gla_unknown_registry ->
+      raise ArgumentError,
             "unknown registry: #{inspect(registry)}. Either the registry name is invalid or " <>
               "the registry is not running, possibly because its application isn't started"
-          )
   end
 
-  def put_meta(registry, key, value), do: known(registry, do: K.rg_put_meta(registry, key, value))
+  def put_meta(registry, key, value) when is_atom(registry) and (is_atom(key) or is_tuple(key)),
+    do: known(registry, do: K.rg_put_meta(registry, key, value))
 
-  def dispatch(registry, key, mfa_or_fun, opts \\ []) do
+  def dispatch(registry, key, mfa_or_fun, opts \\ [])
+      when is_atom(registry) and (is_function(mfa_or_fun, 1) or tuple_size(mfa_or_fun) == 3) do
     # (with parallel: true the callbacks run in other processes)
     if Keyword.get(opts, :parallel, false), do: K.unsupported(:registry_parallel)
 

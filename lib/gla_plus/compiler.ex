@@ -95,12 +95,16 @@ defmodule GlaPlus.Compiler do
     {:bsl, 2} => "BifBsl",
     {:bsr, 2} => "BifBsr",
     {:tuple_to_list, 1} => "BifTupleToList",
-    {:is_record, 3} => "BifIsRecord",
+    {:is_record, 3} =>
+      if(List.to_integer(:erlang.system_info(:otp_release)) >= 29,
+        do: "BifIsRecord29",
+        else: "BifIsRecord"
+      ),
     {:orelse, 2} => "BifOrElse",
     {:andalso, 2} => "BifAndAlso",
     {:iolist_to_binary, 1} => "IoToBin",
     {:list_to_binary, 1} => "ListToBin",
-    {:list_to_bitstring, 1} => "IoToBin",
+    {:list_to_bitstring, 1} => "ListToBin",
     {:iolist_size, 1} => "IoSize",
     {:byte_size, 1} => "BifByteSize",
     {:bit_size, 1} => "BifBitSize",
@@ -143,8 +147,8 @@ defmodule GlaPlus.Compiler do
     {:maps, :keys, 1} => {"MapsKeys", false, 1},
     {:maps, :values, 1} => {"MapsValues", false, 1},
     {:maps, :to_list, 1} => {"MapsToList", false, 1},
-    # an iterator is the list of what is left
-    {:maps, :iterator, 1} => {"MapsToList", false, 1},
+    {:maps, :iterator, 1} => {"MapsIterator", false, 1},
+    {:maps, :iterator, 2} => {"MapsIteratorOrder", false, 2},
     {:maps, :next, 1} => {"MapsNext", false, 1},
     {:maps, :remove, 2} => {"MapsRemove", false, 2},
     {:maps, :find, 2} => {"MapsFind", false, 2},
@@ -158,9 +162,7 @@ defmodule GlaPlus.Compiler do
     {:maps, :fold, 3} => {"MapsFold", true, 3},
     {:maps, :merge_with, 3} => {"MapsMergeWith", true, 3},
     {:sets, :new, 0} => {"SetsNew", false, 0},
-    {:sets, :new, 1} => {"SetsNew", false, 0},
     {:sets, :from_list, 1} => {"SetsFromList", false, 1},
-    {:sets, :from_list, 2} => {"SetsFromList", false, 1},
     {:sets, :is_element, 2} => {"SetsIsElement", false, 2},
     {:sets, :add_element, 2} => {"SetsAddElement", false, 2},
     {:sets, :del_element, 2} => {"SetsDelElement", false, 2},
@@ -215,7 +217,6 @@ defmodule GlaPlus.Compiler do
     {:binary, :at, 2} => {"BinAt", false, 2},
     {:binary, :last, 1} => {"BinLast", false, 1},
     {:binary, :first, 1} => {"BinFirst", false, 1},
-    {:binary, :replace, 3} => {"BinReplaceFirst", false, 3},
     {String, :to_integer, 1} => {"BifBinaryToInteger", false, 1},
     {String, :to_atom, 1} => {"BinToAtom", false, 1},
     {String, :to_existing_atom, 1} => {"BinToExistingAtom", false, 1},
@@ -447,7 +448,10 @@ defmodule GlaPlus.Compiler do
     {Task.Supervisor, :async_stream_nolink, 5} => {:task_sup_stream_mfa, [[], :nolink]},
     {Task.Supervisor, :async_stream_nolink, 6} => {:task_sup_stream_mfa, [:nolink]},
     {Process, :spawn, 2} => {:spawn_opt, []},
-    {:timer, :sleep, 1} => {:sleep, []},
+    {:sets, :new, 1} => {:set_new, []},
+    {:sets, :from_list, 2} => {:set_from_list, []},
+    {:binary, :replace, 3} => {:binary_replace, []},
+    {:timer, :sleep, 1} => {:timer_sleep, []},
     {:ets, :match, 2} => {:ets_match, []},
     {:ets, :match_delete, 2} => {:ets_match_delete, []},
     {:ets, :select_count, 2} => {:ets_select_count, []},
@@ -810,7 +814,7 @@ defmodule GlaPlus.Compiler do
   def start_mods(modules) do
     servers =
       Enum.filter(modules ++ @otp_process, fn m ->
-        match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :handle_call, 3))
+        match?({:ok, _}, fun_def(m, :init, 1)) and fun_def(m, :callback_mode, 0) == :error
       end)
 
     case Process.get(:gla_start_mods, MapSet.new()) do
@@ -909,6 +913,12 @@ defmodule GlaPlus.Compiler do
             end)
 
           body
+
+        :error when fun == :handle_info and arity == 2 ->
+          default_body(fun, params)
+
+        :error when {fun, arity} in [{:handle_call, 3}, {:handle_cast, 2}] ->
+          ~s|ORaise(TAtom("error"), TAtom("undef"), h, "")|
 
         :error ->
           {body, _} = unsup("#{inspect(mod)}.#{fun}/#{arity} is not defined", ctx(mod, nil))
@@ -2687,6 +2697,7 @@ defmodule GlaPlus.Compiler do
         unsup(
           Map.get(
             %{
+              sets_version_one: "the version 1 tuple representation of sets",
               registry_options:
                 "Registry.start_link with options other than keys, name, meta and partitions",
               registry_parallel: "Registry.dispatch with parallel: true",
@@ -3515,6 +3526,10 @@ defmodule GlaPlus.Compiler do
                  do: "TAtom(\"strict\")",
                  else: "TAtom(\"lax\")"
                )
+  @exit_args if(List.to_integer(:erlang.system_info(:otp_release)) >= 28,
+               do: [0, 1],
+               else: [0, 1, "False"]
+             )
   @sys %{
     {:erlang, :process_flag, 2} => {"flag", [0, 1]},
     {:erlang, :link, 1} => {"link", [0]},
@@ -3543,10 +3558,10 @@ defmodule GlaPlus.Compiler do
     {:persistent_term, :erase, 1} => {"pt_erase", [0]},
     {:counters, :new, 2} => {"cnt_new", [0, 1, "TAtom(\"counters\")"]},
     {:atomics, :new, 2} => {"cnt_new", [0, 1, "TAtom(\"atomics\")"]},
-    {:counters, :get, 2} => {"cnt", ["\"get\"", 0, 1]},
-    {:counters, :add, 3} => {"cnt", ["\"add\"", 0, 1, 2]},
-    {:counters, :sub, 3} => {"cnt", ["\"sub\"", 0, 1, 2]},
-    {:counters, :put, 3} => {"cnt", ["\"put\"", 0, 1, 2]},
+    {:counters, :get, 2} => {"counter", ["\"get\"", 0, 1]},
+    {:counters, :add, 3} => {"counter", ["\"add\"", 0, 1, 2]},
+    {:counters, :sub, 3} => {"counter", ["\"sub\"", 0, 1, 2]},
+    {:counters, :put, 3} => {"counter", ["\"put\"", 0, 1, 2]},
     {:atomics, :get, 2} => {"cnt", ["\"get\"", 0, 1]},
     {:atomics, :add, 3} => {"cnt", ["\"add\"", 0, 1, 2]},
     {:atomics, :sub, 3} => {"cnt", ["\"sub\"", 0, 1, 2]},
@@ -3563,8 +3578,9 @@ defmodule GlaPlus.Compiler do
     {Process, :send_after, 4} => {"send_after", [2, 0, 1, 3]},
     {:erlang, :cancel_timer, 1} => {"cancel_timer", [0]},
     {:erlang, :cancel_timer, 2} => {"cancel_timer", [0, 1]},
-    {:erlang, :exit, 2} => {"exit", [0, 1]},
+    {:erlang, :exit, 2} => {"exit", @exit_args},
     {:erlang, :exit_signal, 2} => {"exit_signal", [0, 1]},
+    {:erlang, :garbage_collect, 1} => {"alive", [0]},
     {:erlang, :is_process_alive, 1} => {"alive", [0]},
     {Process, :flag, 2} => {"flag", [0, 1]},
     {Process, :link, 1} => {"link", [0]},
@@ -3580,7 +3596,7 @@ defmodule GlaPlus.Compiler do
       {if(match?({:erlang, :exit_signal}, :elixir_rewrite.inline(Process, :exit, 2)),
          do: "exit_signal",
          else: "exit"
-       ), [0, 1]},
+       ), @exit_args},
     {Process, :alive?, 1} => {"alive", [0]},
     # a process started during the run takes one of the scenario's spare
     # processes (bounds: max_spawns)
@@ -3606,7 +3622,6 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :rg_meta, 2} => {"rg_meta", [0, 1]},
     {GlaPlus.Prelude, :rg_put_meta, 3} => {"rg_put_meta", [0, 1, 2]},
     {GlaPlus.Prelude, :rg_whereis, 2} => {"rg_whereis", [0, 1]},
-    {GlaPlus.Prelude, :rg_known, 1} => {"rg_known", [0]},
     {:erlang, :unique_integer, 0} => {"unique_int", []},
     {:erlang, :unique_integer, 1} => {"unique_int", []},
     {GlaPlus.Prelude, :pg_new, 2} => {"pg_new", [0, 1]},
@@ -4331,7 +4346,7 @@ defmodule GlaPlus.Compiler do
         kf.({"TAtom(\"undefined\")", fvs(vs)})
 
       {mod, fun, arity} == {:erlang, :fun_info_mfa, 1} ->
-        kf.({"TTup(<<TAtom(\"erlang\"), TAtom(\"apply\"), TInt(2)>>)", fvs(vs)})
+        bif("FunMFA", vs, ctx, k)
 
       {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] and
           ctx.mode not in [:fun, :guard] ->
@@ -4445,6 +4460,20 @@ defmodule GlaPlus.Compiler do
             "; set tables are traversed in key order; select/3 hands out, in batches of the limit, what was in the table at the first call"
         )
 
+        if {fun, arity} == {:info, 1} do
+          assume(
+            "ets:info/1 lists owner, size, type, protection, keypos, named_table, name, id and heir"
+          )
+        end
+
+        vs =
+          if fun == :new or {fun, arity} == {:select, 1} do
+            vs
+          else
+            [{table, fv} | rest] = vs
+            [{"TabKey(#{heap()}, #{table})", fv} | rest]
+          end
+
         hbif(@ets[{fun, arity}], [{"self", no_fv()} | vs], ctx, k)
 
       {mod, fun, arity} == {:erlang, :self, 0} ->
@@ -4455,12 +4484,12 @@ defmodule GlaPlus.Compiler do
 
       # raise with an explicit class (reraise, the end of an `after`)
       {mod, fun, arity} == {:erlang, :raise, 3} ->
-        [class, reason, _trace] = vs
+        [class, reason, trace] = vs
+        {raised, rfv} = on_err(ctx, reason, class)
+        {returned, vfv} = kf.({"TAtom(\"badarg\")", no_fv()})
 
-        # (with a class that is none of the three, raise/3 returns badarg)
-        if elem(class, 0) in ["TAtom(\"error\")", "TAtom(\"exit\")", "TAtom(\"throw\")"],
-          do: on_err(ctx, reason, class),
-          else: bif("RaiseClass", [class], ctx, {:small, fn c -> on_err(ctx, reason, c) end})
+        {"IF ValidRaise(#{elem(class, 0)}, #{elem(trace, 0)}) THEN #{raised} ELSE #{returned}",
+         MapSet.union(fvs(vs), MapSet.union(rfv, vfv))}
 
       # MyError.exception(message): the struct of a built-in exception.
       # Exception modules of the scenario are translated like other code.
@@ -4556,10 +4585,17 @@ defmodule GlaPlus.Compiler do
 
       # send/3: the options (noconnect, nosuspend) concern other nodes
       {mod, fun, arity} in [{:erlang, :send, 3}, {Process, :send, 3}] ->
-        effect("OSend", Enum.take(vs, 2), ctx, k, {"TAtom(\"ok\")", no_fv()})
+        bif(
+          "SendOpts",
+          [List.last(vs)],
+          ctx,
+          big(fn _ ->
+            effect("OSend", Enum.take(vs, 2), ctx, k, {"TAtom(\"ok\")", no_fv()})
+          end)
+        )
 
       # no heap to collect
-      {mod, fun} == {:erlang, :garbage_collect} and arity in [0, 1] ->
+      {mod, fun, arity} == {:erlang, :garbage_collect, 0} ->
         kf.({"True", fvs(vs)})
 
       MapSet.member?(Process.get(:gla_mods), mod) or mod in @library ->
@@ -4769,7 +4805,17 @@ defmodule GlaPlus.Compiler do
             end
           end
 
-        id = register_fun(a, params, body, "&#{inspect(mod)}.#{f}/#{a}", proc, proc != nil)
+        id =
+          register_fun(
+            a,
+            params,
+            body,
+            "&#{inspect(mod)}.#{f}/#{a}",
+            proc,
+            proc != nil,
+            {mod, f, a}
+          )
+
         value = {"TFun(#{id}, #{a}, <<>>)", no_fv()}
         Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, value))
         value
@@ -4785,7 +4831,7 @@ defmodule GlaPlus.Compiler do
 
   # `eff`: the closure has effects of its own. One that is process code
   # only because it calls a closure it captured has effects when that one has.
-  defp register_fun(arity, params, body, what, proc, eff) do
+  defp register_fun(arity, params, body, what, proc, eff, mfa \\ nil) do
     st = Process.get(:gla_state)
     id = length(st.funs) + 1
     op = "F#{id}"
@@ -4794,7 +4840,9 @@ defmodule GlaPlus.Compiler do
 
     Process.put(:gla_state, %{
       st
-      | funs: [%{id: id, arity: arity, ncap: ncap, op: op, pop: pop, eff: eff} | st.funs]
+      | funs: [
+          %{id: id, arity: arity, ncap: ncap, op: op, pop: pop, eff: eff, mfa: mfa} | st.funs
+        ]
     })
 
     if proc do

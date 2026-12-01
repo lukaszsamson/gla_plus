@@ -78,7 +78,7 @@ TermFrameR(reason, from, ref, val) ==
    wait |-> NoWait, ctx |-> [k |-> "none"]]
 \* the callbacks of a GenServer after init
 ServerKinds == {"call", "cast", "info", "cont"}
-EnterFrame(old) == [pc |-> "smenter", env |-> [old |-> old], wait |-> NoWait, ctx |-> [k |-> "none"]]
+EnterFrame(old, gla_prior, posted) == [pc |-> "smenter", env |-> [old |-> old, prior |-> gla_prior, posted |-> posted], wait |-> NoWait, ctx |-> [k |-> "none"]]
 
 Alive(p) == status[p].alive
 (* Processes started during the run. The scenario has spare processes      *)
@@ -150,7 +150,10 @@ Calling(p)   == frame[p].wait.w /\ "ref" \in DOMAIN frame[p].wait
 \* A reply goes to the alias of the call (OTP 24 and later): the answer to
 \* a call that timed out is dropped. (sys.late: the references of such
 \* calls. A reference a process made itself is not an alias.)
+UserAlias(ref) == Len(ref) = 1 /\ IsImp(ref[1]) /\ ref[1].il = <<TAtom("alias")>> /\ IsRef(ref[1].it)
+ReplyDest(q, ref) == IF UserAlias(ref) THEN RefOf(ref[1].it)[1] ELSE q
 ReplyLive(q, ref) == Alive(q) /\ ref \notin sys.late
+                     /\ (~UserAlias(ref) \/ \E a \in sys.als : a.ref = RefOf(ref[1].it))
 Receiving(p) == frame[p].wait.w /\ "after" \in DOMAIN frame[p].wait
 
 IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
@@ -158,8 +161,9 @@ IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
 \* made with gen:send_request (sys.atag has those references), which is
 \* how the reply then reads: {[alias | Ref], Reply}.
 IsTag(t)     == IsRef(t) \/ (IsImp(t) /\ t.il = <<TAtom("alias")>> /\ IsRef(t.it))
-TagRef(t)    == IF IsRef(t) THEN RefOf(t) ELSE RefOf(t.it)
-TagTerm(ref) == IF ref \in sys.atag THEN TImp(<<TAtom("alias")>>, TRef(ref[1], ref[2]))
+TagRef(t)    == IF IsRef(t) THEN RefOf(t)
+                ELSE IF IsTag(t) /\ RefOf(t.it) \in sys.atag THEN RefOf(t.it) ELSE <<t>>
+TagTerm(ref) == IF Len(ref) = 1 THEN ref[1] ELSE IF ref \in sys.atag THEN TImp(<<TAtom("alias")>>, TRef(ref[1], ref[2]))
                 ELSE TRef(ref[1], ref[2])
 ReplyIdx(p) == LET ref == frame[p].wait.ref
                IN  FirstMatchIdx(mbox[p], LAMBDA m : IsReplyFor(m, ref))
@@ -175,7 +179,7 @@ StartIdx(p) == LET ref == frame[p].wait.start
 (*   trap    processes with trap_exit set                                  *)
 (*   timers  set of [ref, to, msg, time], pending                          *)
 (*   fired   how many timers have fired                                    *)
-(*   doomed  set of <<q, reason>>: processes an exit signal is killing     *)
+(*   doomed  queued signals: recipient, payload, sender, kind, position   *)
 (*                                                                         *)
 (* Consistent with the delivery assumption (a message is in the receiver's *)
 (* mailbox when it is sent), an exit signal takes effect when it is sent:  *)
@@ -199,6 +203,7 @@ SysInit == [links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             als |-> {},     \* active aliases: [ref, mode]
             pt  |-> {},     \* persistent_term: pairs <<key, value>>
             rgk |-> {},     \* registries: [name, kind, owner]
+            rgp |-> {},     \* Registry pid index, read by keys/2
             rg  |-> {},     \* their entries: [reg, key, pid, val, owner]
             uniq |-> 0,     \* how many unique integers have been made
             rgm |-> {},     \* their metadata: [reg, key, val, owner]
@@ -222,11 +227,13 @@ IdleRef(p)  == <<p, -9>>
 TimeLeft(t) == IF GlaClock THEN TInt(IF t.at > sys.now THEN t.at - sys.now ELSE 0) ELSE t.time
 \* (idle: the time, or {timeout, Time, Message} of OTP 28, which sends
 \* Message instead of timeout)
+TimeOpts(x) == IF IsTup(x, 3) THEN <<>> ELSE IF IsList(Elem(x, 4)) THEN Elem(x, 4).l ELSE <<Elem(x, 4)>>
+AbsTime(x) == LET opts == TimeOpts(x) IN opts # <<>> /\ Elem(opts[Len(opts)], 2) = True
 IdleTimer(p, idle) ==
   LET time == IF IsInt(idle) THEN idle ELSE Elem(idle, 2)
   IN
   [ref |-> IdleRef(p), to |-> TPid(p),
-   msg |-> IF IsInt(idle) THEN TAtom("timeout") ELSE Elem(idle, 3), at |-> sys.now + time.i,
+   msg |-> IF IsInt(idle) THEN TAtom("timeout") ELSE Elem(idle, 3), at |-> IF ~IsInt(idle) /\ AbsTime(idle) THEN time.i ELSE sys.now + time.i,
    time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle",
    done |-> FALSE, fly |-> FALSE]
 
@@ -274,26 +281,12 @@ Unburied(p) ==
      \* (sys.atag is not a reason: every call adds to it, and what a dead
      \* process's references were is kept anyway, in refc)
 Settled == sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
-\* (doomed: <<process, reason, sender>>. A signal a process sent to itself
-\* with erlang:exit_signal/2 -- Process.exit/2 of Elixir 1.21 -- is on its
-\* way like any other, and the process runs on until it arrives.)
+\* Pending signals: <<destination, payload, sender, kind, position>>.
+\* Mail after an exit waits behind it. Other destinations are independent.
+Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
 HardDoom == {d \in sys.doomed : d[3] # d[1]}
-SoftSettled == HardDoom = {} /\ \A p \in Procs : ~Unburied(p)
-\* When may a process take a step? By default only when every death has
-\* had its consequences (the EXIT and DOWN messages are in the mailboxes,
-\* the exit signals have killed): a death and what follows from it are
-\* one moment, which keeps the number of states down. With the
-\* scenario's async_signals: at any time, so that a process can find
-\* another one dead (monitor gives noproc, a send goes nowhere) while
-\* the DOWN of a monitor it already had is still on its way. That is
-\* how the BEAM is; the bugs of Task.shutdown/2 (Elixir #16115) live in
-\* that window.
-\* Signals of one process to another arrive in the order they were sent:
-\* with async_signals, a process whose exit signal to another process has
-\* not arrived yet waits for that (anything it did next to that process
-\* would overtake the signal).
-Calm(p) == \/ SoftSettled
-           \/ GlaAsyncSignals /\ ~\E d \in sys.doomed : d[3] = p /\ d[1] # p
+MailboxReady(p) == Between(p, p) = {} /\ ~\E d \in sys.doomed : d[1] = p /\ d[4] = "link"
+Calm(p) == GlaAsyncSignals \/ ((\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link")
 LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 
 (* Group leaders. Every process of a run starts with the same one, which  *)
@@ -324,9 +317,11 @@ SysRaise(class, reason) == [kind |-> "raise", class |-> class, reason |-> reason
 SysBad == SysRaise(TAtom("error"), TAtom("badarg"))
 SysUnsup(text) == [kind |-> "unsup", text |-> text]
 OneRef(r) == [r EXCEPT !.refs = 1]
-SysDoom(p, q, reason, mb) ==
-  IF q = p THEN SysExit(reason)
-  ELSE SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<q, reason, p>>}], mb)
+Signal(p, q, gla_payload, kind) ==
+  LET gla_earlier == Between(p, q)
+      pos == IF gla_earlier = {} THEN 0
+             ELSE 1 + (CHOOSE d \in gla_earlier : \A e \in gla_earlier : d[5] >= e[5])[5]
+  IN <<q, gla_payload, p, kind, pos>>
 
 \* The entries of a registry as lookup/2 gives them: {pid, value}, in the
 \* order they were registered (n: the place of an entry among those of
@@ -340,6 +335,8 @@ RgKeys(S) == IF S = {} THEN <<>>      \* keys/2: the newest first
              ELSE LET e == CHOOSE e \in S : \A f \in S : e.n >= f.n
                   IN  <<e.key>> \o RgKeys(S \ {e})
 RgPack(S) == {[e EXCEPT !.n = Cardinality({f \in S : f.reg = e.reg /\ f.n < e.n})] : e \in S}
+RgPidRow(s, reg, key, pid, gla_owner) == [reg |-> reg, key |-> key, pid |-> pid, owner |-> gla_owner,
+                                      n |-> Cardinality({e \in s : e.reg = reg})]
 RgNext(reg) == Cardinality({f \in sys.rg : f.reg = reg})
 \* pg: <<scope, group, pid, n>>, the newest member of a group first
 RECURSIVE PgSeq(_)
@@ -378,7 +375,8 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE SysOk(True, [sys EXCEPT !.links = @ \cup {{p, q}}], mb)
     [] op = "unlink" ->
          IF ~IsPid(g2[1]) THEN SysBad
-         ELSE SysOk(True, [sys EXCEPT !.links = @ \ {{p, PidOf(g2[1])}}], mb)
+         ELSE SysOk(True, [sys EXCEPT !.links = @ \ {{p, PidOf(g2[1])}},
+                                       !.doomed = {d \in @ : ~(d[1] = p /\ d[3] = PidOf(g2[1]) /\ d[4] = "link") }], mb)
     [] op = "monitor" ->         \* monitor(:process, pid | name) or (..., [alias: mode])
          IF g2[1] # TAtom("process") \/ (~IsPid(g2[2]) /\ ~IsAtom(LocalName(g2[2]))) THEN SysBad
          ELSE IF Len(g2) = 3 /\ g2[3] \notin {Nil, AliasOpt("demonitor"), AliasOpt("explicit_unalias")}
@@ -448,7 +446,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.late = @ \cup {RefOf(g2[1])},
                                 !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p}],
-                    [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))])
+                    [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1])
+                      /\ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>)))])
     [] op = "make_ref" -> OneRef(SysOk(TRef(p, refc[p]), sys, mb))
     [] op \in {"send_after", "start_timer"} ->    \* (time, dest, msg) or (time, dest, msg, opts)
          IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad
@@ -468,18 +467,20 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.gone /\ ~t.done /\ ~t.fly /\ TimerHas(t)}
               IN  IF hit = {} THEN SysOk(False, sys, mb)
                   ELSE SysOk(TimeLeft(CHOOSE t \in hit : TRUE), sys, mb)
-    [] op = "cancel_timer" ->    \* the time left is reported as the full time
+    [] op = "cancel_timer" ->
          IF ~IsRef(g2[1]) THEN SysBad
-         ELSE LET all == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.fly}
+         ELSE IF Len(g2) = 2 /\ (~IsList(g2[2]) \/ \E i \in 1..Len(g2[2].l) :
+                      ~(IsTup(g2[2].l[i], 2) /\ Elem(g2[2].l[i], 1) \in {TAtom("info"), TAtom("async")}
+                        /\ IsBool(Elem(g2[2].l[i], 2)))) THEN SysBad
+         ELSE LET all == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.fly /\ ~t.gone /\ ~t.done}
                   hit == {t \in all : TimerHas(t)}
                   sys0 == [sys EXCEPT !.timers = @ \ (all \ hit)]
-                  \* cancel_timer(ref, info: false) answers ok
-                  quiet == Len(g2) = 2 /\ IsList(g2[2]) /\ \E i \in 1..Len(g2[2].l) :
-                             g2[2].l[i] = TTup(<<TAtom("info"), False>>)
-                  \* cancel_timer(ref, async: true) returns before the timer is
-                  \* stopped: it may still fire (a late timeout message)
-                  async == Len(g2) = 2 /\ IsList(g2[2]) /\ \E i \in 1..Len(g2[2].l) :
-                             g2[2].l[i] = TTup(<<TAtom("async"), True>>)
+                  opts == IF Len(g2) = 2 THEN g2[2].l ELSE <<>>
+                  gla_flag(k, default) == LET hits == {i \in 1..Len(opts) : Elem(opts[i], 1) = TAtom(k)}
+                                      IN IF hits = {} THEN default
+                                         ELSE Elem(opts[CHOOSE i \in hits : \A j \in hits : j <= i], 2) = True
+                  quiet == ~gla_flag("info", TRUE)
+                  async == gla_flag("async", FALSE)
                   \* ... and with info (the default) the outcome comes later, as
                   \* the message {cancel_timer, Ref, TimeLeft | false}
                   marked == {[t EXCEPT !.gone = TRUE, !.ack = IF quiet THEN NoProc ELSE p] : t \in hit}
@@ -492,26 +493,15 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE IF hit = {} THEN SysOk(False, sys0, mb)
                   ELSE SysOk(TimeLeft(CHOOSE t \in hit : TRUE),
                              [sys0 EXCEPT !.timers = @ \ hit], mb)
-    [] op = "exit" ->            \* exit(pid, reason): an exit signal
-         IF ~IsPid(g2[1]) THEN SysBad
-         ELSE LET q == PidOf(g2[1])
-              IN  IF ~Alive(q) THEN SysOk(True, sys, mb)
-                  ELSE IF g2[2] = TAtom("kill") THEN SysDoom(p, q, TAtom("killed"), mb)
-                  ELSE IF q \in sys.trap THEN SysEnq(True, sys, mb, q, ExitMsg(p, g2[2]))
-                  ELSE IF q = p THEN SysExit(g2[2])
-                  ELSE IF g2[2] = TAtom("normal") THEN SysOk(True, sys, mb)
-                  ELSE SysDoom(p, q, g2[2], mb)
-    \* erlang:exit_signal(Pid, Reason): as exit/2, without its special case
-    \* for the caller itself -- the signal is sent and the caller goes on
-    [] op = "exit_signal" ->
-         IF ~IsPid(g2[1]) THEN SysBad
-         ELSE LET q == PidOf(g2[1])
-                  doom(r) == SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<q, r, p>>}], mb)
-              IN  IF ~Alive(q) THEN SysOk(True, sys, mb)
-                  ELSE IF g2[2] = TAtom("kill") THEN doom(TAtom("killed"))
-                  ELSE IF q \in sys.trap THEN SysEnq(True, sys, mb, q, ExitMsg(p, g2[2]))
-                  ELSE IF g2[2] = TAtom("normal") THEN SysOk(True, sys, mb)
-                  ELSE doom(g2[2])
+    [] op \in {"exit", "exit_signal"} ->
+         IF ~IsPid(g2[1]) /\ ~(IsRef(g2[1]) /\ Len(g2) = 2) THEN SysBad
+         ELSE LET q == IF IsPid(g2[1]) THEN PidOf(g2[1]) ELSE AliasOf(RefOf(g2[1]))
+                  reason == g2[2]
+              IN IF q = NoProc \/ ~Alive(q) THEN SysOk(True, sys, mb)
+                 ELSE IF op = "exit" /\ q = p /\ IsPid(g2[1])
+                 THEN (IF reason # TAtom("kill") /\ p \in sys.trap THEN SysEnq(True, sys, mb, p, ExitMsg(p, reason))
+                       ELSE SysExit(IF reason = TAtom("kill") THEN TAtom("killed") ELSE reason))
+                 ELSE SysOk(True, [sys EXCEPT !.doomed = @ \cup {Signal(p, q, reason, "exit")}], mb)
     \* whereis/1 (g2[2]: what "nobody" reads as) and GenServer.whereis/1
     [] op = "whereis_a" ->
          IF ~IsAtom(g2[1]) THEN SysBad
@@ -548,13 +538,14 @@ SysCall(p, op, g2, mb, loc) ==
                                                   {[ref |-> <<p, refc[p]>>, by |-> p, of |-> q,
                                                     obj |-> TPid(q)]}], mb)))
                         [] OTHER -> born(SysOk(TPid(q), sys, mb))
-    [] op = "register" ->        \* register(Name, Pid)
+    [] op \in {"register", "pg_new"} ->        \* register(Name, Pid)
          IF ~IsAtom(g2[1]) \/ ~IsPid(g2[2]) \/ g2[1] = TAtom("undefined") THEN SysBad
          ELSE LET q == PidOf(g2[2])
               IN  IF ~Alive(q) \/ NameTaken(g2[1]) \/ (\E e \in sys.reg : e[2] = q)
                      \/ StaticName(q) # Nil
                   THEN SysBad
-                  ELSE SysOk(True, Named(sys, g2[1], q), mb)
+                  ELSE LET gla_named == Named(sys, g2[1], q)
+                       IN SysOk(True, IF op = "pg_new" THEN [gla_named EXCEPT !.pgs = @ \cup {<<g2[1], q>>}] ELSE gla_named, mb)
     [] op = "unregister" ->
          IF ~IsAtom(g2[1]) \/ ~NameTaken(g2[1]) THEN SysBad
          ELSE IF ~(\E e \in sys.reg : e[1] = g2[1] /\ Alive(e[2]))
@@ -614,6 +605,7 @@ SysCall(p, op, g2, mb, loc) ==
                           ELSE IF ViaReg(nm)
                           THEN LET k == CHOOSE e \in sys.rgk : e.name = Elem(via, 1)
                                IN  [sysA EXCEPT
+                                      !.rgp = @ \cup {RgPidRow(@, Elem(via, 1), Elem(via, 2), q, k.owner)},
                                       !.rg = @ \cup {[reg |-> Elem(via, 1), key |-> Elem(via, 2), pid |-> q,
                                                       val |-> IF Len(via.t) = 3 THEN Elem(via, 3)
                                                               ELSE TAtom("nil"),
@@ -633,7 +625,7 @@ SysCall(p, op, g2, mb, loc) ==
                      !.bfr = [pc |-> "gla_started", env |-> [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
                               ctx |-> [k |-> IF g2[1] \in StartSmMods THEN "sminit" ELSE "init",
-                                       starter |-> p, sref |-> <<p, refc[p]>>]]]
+                                       starter |-> p, sref |-> <<p, refc[p]>>, name |-> nm]]]
     [] op = "pt_put" ->          \* persistent_term:put(Key, Value)
          SysOk(TAtom("ok"), [sys EXCEPT !.pt = {e \in @ : e[1] # g2[1]} \cup {<<g2[1], g2[2]>>}], mb)
     [] op = "pt_get" ->          \* get(Key), get(Key, Default)
@@ -651,7 +643,7 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF ~IsList(g2[2]) THEN SysBad
          ELSE IF g2[3] = TAtom("counters")
                  /\ \E i \in 1..Len(g2[2].l) :
-                      g2[2].l[i] \notin {TAtom("write_concurrency"), TAtom("atomics")} THEN SysBad
+                      Len(g2[2].l) # 1 \/ g2[2].l[i] \notin {TAtom("write_concurrency"), TAtom("atomics")} THEN SysBad
          ELSE IF g2[3] = TAtom("atomics")
                  /\ \E i \in 1..Len(g2[2].l) :
                       ~(IsTup(g2[2].l[i], 2) /\ Elem(g2[2].l[i], 1) = TAtom("signed")
@@ -659,15 +651,18 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF g2[3] = TAtom("atomics")
                  /\ \E i \in 1..Len(g2[2].l) : Elem(g2[2].l[i], 2) = False
          THEN SysUnsup("atomics:new/2 with signed: false (unsigned 64-bit integers that wrap around) is not modelled")
-         ELSE OneRef(SysOk(IF g2[3] = TAtom("counters")
-                           THEN TTup(<<TAtom("atomics"), TRef(p, refc[p])>>)
-                           ELSE TRef(p, refc[p]),
-                           [sys EXCEPT !.cnt = @ \cup {[ref |-> <<p, refc[p]>>,
-                                                        v |-> [i \in 1..g2[1].i |-> 0]]}], mb))
-    [] op = "cnt" ->             \* (what, ref, index, value...): one atomic operation
-         LET r   == IF IsRef(g2[2]) THEN g2[2]
-                    ELSE IF IsTup(g2[2], 2) THEN Elem(g2[2], 2) ELSE g2[2]
-             hit == IF IsRef(r) THEN {c \in sys.cnt : c.ref = RefOf(r)} ELSE {}
+         ELSE LET gla_backend == IF g2[2].l = <<TAtom("write_concurrency")>> THEN TAtom("write_concurrency")
+                             ELSE TAtom("atomics")
+                  ref == TRef(p, refc[p])
+              IN OneRef(SysOk(IF g2[3] = TAtom("counters") THEN TTup(<<gla_backend, ref>>) ELSE ref,
+                              [sys EXCEPT !.cnt = @ \cup {[ref |-> RefOf(ref), backend |-> gla_backend,
+                                                          v |-> [i \in 1..g2[1].i |-> 0]]}], mb))
+    [] op \in {"cnt", "counter"} ->
+         LET gla_handle == g2[2]
+             r == IF op = "counter" /\ IsTup(gla_handle, 2) THEN Elem(gla_handle, 2) ELSE gla_handle
+             gla_backend == IF op = "cnt" THEN TAtom("atomics")
+                        ELSE IF IsTup(gla_handle, 2) THEN Elem(gla_handle, 1) ELSE NoneT
+             hit == IF IsRef(r) THEN {c \in sys.cnt : c.ref = RefOf(r) /\ c.backend = gla_backend} ELSE {}
          IN  IF hit = {} \/ ~IsInt(g2[3]) THEN SysBad
              ELSE LET c  == CHOOSE c \in hit : TRUE
                       i  == g2[3].i
@@ -683,7 +678,8 @@ SysCall(p, op, g2, mb, loc) ==
                              [] g2[1] = "sub_get" -> SysOk(TInt(old - g2[4].i), set(old - g2[4].i), mb)
                              [] g2[1] = "exchange" -> SysOk(TInt(old), set(g2[4].i), mb)
                              [] g2[1] = "cas" ->      \* compare_exchange(Ref, Ix, Expected, Desired)
-                                  IF old = g2[4].i THEN SysOk(TAtom("ok"), set(g2[5].i), mb)
+                                  IF ~IsInt(g2[5]) THEN SysBad
+                                  ELSE IF old = g2[4].i THEN SysOk(TAtom("ok"), set(g2[5].i), mb)
                                   ELSE SysOk(TInt(old), sys, mb))
     \* ---- Registry (GlaPlus.Models.Registry) -------------------------------
     [] op = "rg_new" ->          \* (name, keys, owner)
@@ -697,12 +693,10 @@ SysCall(p, op, g2, mb, loc) ==
     \* (the BEAM's are unique and no more than that, unless monotonic)
     [] op = "unique_int" ->
          SysOk(TInt(sys.uniq + 1), [sys EXCEPT !.uniq = @ + 1], mb)
-    [] op = "rg_known" ->        \* (name): is there such a registry?
-         SysOk(Bool(\E e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)), sys, mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
                 "rg_meta", "rg_put_meta", "rg_whereis"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
-         IN  IF known = {} THEN SysBad      \* unknown registry: ArgumentError
+         IN  IF known = {} THEN IF op = "rg_set" THEN SysBad ELSE SysRaise(TAtom("error"), TAtom("gla_unknown_registry"))
              ELSE
              LET k    == CHOOSE e \in known : TRUE
                  \* (the entries of a process that has ended are there until
@@ -723,7 +717,8 @@ SysCall(p, op, g2, mb, loc) ==
                                                                          /\ e.key = g2[2])})
                                  IN
                                  SysOk(TTup(<<TAtom("ok"), TPid(k.owner)>>),
-                                       [sys EXCEPT !.rg = kept
+                                       [sys EXCEPT !.rgp = @ \cup {RgPidRow(@, g2[1], g2[2], p, k.owner)},
+                                                   !.rg = kept
                                                           \cup {[reg |-> g2[1], key |-> g2[2], pid |-> p,
                                                                    val |-> g2[3], owner |-> k.owner,
                                                                    n |-> Cardinality({f \in kept : f.reg = g2[1]})]},
@@ -733,13 +728,14 @@ SysCall(p, op, g2, mb, loc) ==
                         \* partition goes)
                         SysOk(TAtom("ok"),
                               [sys EXCEPT !.rg = RgPack(@ \ mine),
-                                          !.links = IF \E e \in here \ mine : e.pid = p
+                                          !.rgp = RgPack({e \in @ : ~(e.reg = g2[1] /\ e.pid = p /\ e.key = g2[2])}),
+                                          !.links = IF \E e \in sys.rgp : e.reg = g2[1] /\ e.pid = p /\ e.key # g2[2]
                                                     THEN @ ELSE @ \ {{p, k.owner}}], mb)
                    [] op = "rg_lookup" ->
                         SysOk(TList(RgSeq({e \in seen : e.key = g2[2]})), sys, mb)
                    [] op = "rg_keys" ->
                         IF ~IsPid(g2[2]) THEN SysBad
-                        ELSE SysOk(TList(RgKeys({e \in seen : e.pid = PidOf(g2[2])})), sys, mb)
+                        ELSE SysOk(TList(RgKeys({e \in sys.rgp : e.reg = g2[1] /\ e.pid = PidOf(g2[2])})), sys, mb)
                    [] op = "rg_count" -> SysOk(TInt(Cardinality(seen)), sys, mb)
                    [] op = "rg_meta" ->         \* meta(registry, key): {ok, value} or error
                         LET hit == {e \in sys.rgm : e.reg = g2[1] /\ e.key = g2[2] /\ e.owner = k.owner}
@@ -766,11 +762,10 @@ SysCall(p, op, g2, mb, loc) ==
                         SysOk(TAtom("ok"),
                               [sys EXCEPT !.rg =
                                  IF mine # {} THEN (@ \ mine) \cup {[e EXCEPT !.val = g2[3]] : e \in mine}
-                                 ELSE @ \cup {[reg |-> g2[1], key |-> g2[2], pid |-> p, val |-> g2[3],
-                                               owner |-> k.owner, n |-> RgNext(g2[1])]}], mb)
+                                 ELSE LET rest == RgPack({e \in @ : e.reg # g2[1] \/ e.key # g2[2]})
+                                      IN rest \cup {[reg |-> g2[1], key |-> g2[2], pid |-> p, val |-> g2[3],
+                                                   owner |-> k.owner, n |-> Cardinality({e \in rest : e.reg = g2[1]})]}], mb)
     \* ---- pg (GlaPlus.Models.Pg) -------------------------------------------
-    [] op = "pg_new" ->          \* (scope, owner)
-         SysOk(TAtom("ok"), [sys EXCEPT !.pgs = @ \cup {<<g2[1], PidOf(g2[2])>>}], mb)
     \* (pg_leave_strict: leave of OTP 29, where a scope that is not there
     \* is badarg)
     [] op \in {"pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_groups"} ->
@@ -898,8 +893,11 @@ SmParse(v, init) ==
   ELSE SmBadR("bad_return_from_state_function", v)
 
 ActReply(a) == /\ IsTagged(a, 3, "reply") /\ IsTup(Elem(a, 2), 2)
-               /\ IsPid(Elem(Elem(a, 2), 1)) /\ IsTag(Elem(Elem(a, 2), 2))
+               /\ IsPid(Elem(Elem(a, 2), 1))
 ActPost(a)   == a = TAtom("postpone") \/ a = TTup(<<TAtom("postpone"), True>>)
+EventType(t) == \/ t \in {TAtom("cast"), TAtom("info"), TAtom("internal"), TAtom("timeout"), TAtom("state_timeout")}
+                \/ IsTagged(t, 2, "timeout")
+                \/ IsTagged(t, 2, "call") /\ IsTup(Elem(t, 2), 2) /\ IsPid(Elem(Elem(t, 2), 1))
 ActNext(a)   == IsTagged(a, 3, "next_event")
 ActStateT(a) == IsTagged(a, 3, "state_timeout")
 ActNamedT(a) == IsTup(a, 3) /\ IsTagged(Elem(a, 1), 2, "timeout")
@@ -946,46 +944,42 @@ SmResult(p, v, ctx, mb) ==
   LET f0 == SmParse(v, ctx.k = "sminit")
       f  == IF f0.kind \in {"bad", "unsup"} THEN f0
             ELSE [f0 EXCEPT !.acts = [i \in 1..Len(@) |-> SmCancel(@[i])]]
-      first(Bad(_)) == f.acts[CHOOSE i \in 1..Len(f.acts) :
-                                 Bad(f.acts[i]) /\ \A j \in 1..(i - 1) : ~Bad(f.acts[j])]
-      BadTime(a)  == ActTimer(a) /\ ~ActTimeOk(a) /\ ActTime(a) # TAtom("update")
-      NotReply(a) == ~ActReply(a)
-      Moves(a)    == ActPost(a) \/ ActNext(a)
+      enter == "enter" \in DOMAIN ctx
+      init == ctx.k = "sminit"
+      gla_prior == IF init THEN TTup(<<NoneT, NoneT>>) ELSE st[p]
+      state == IF f.state = SmKeep THEN Elem(gla_prior, 1) ELSE f.state
+      data == IF f.data = SmKeep THEN Elem(gla_prior, 2) ELSE f.data
+      bad(a) == CASE f.kind = "stop" /\ ~ActReply(a) -> "bad_reply_action_from_state_function"
+                  [] ActNext(a) /\ ~EventType(Elem(a, 2)) -> "bad_action_from_state_function"
+                  [] IsTagged(a, 2, "hibernate") /\ ~IsBool(Elem(a, 2)) -> "bad_action_from_state_function"
+                  [] ActTimer(a) /\ ~ActTimeOk(a) /\ ActTime(a) # TAtom("update") -> "bad_action_from_state_function"
+                  [] enter /\ (ActPost(a) \/ ActNext(a)) -> "bad_state_enter_action_from_state_function"
+                  [] ~ActKnown(a) -> "unsupported"
+                  [] OTHER -> ""
+      gla_invalid == {i \in 1..Len(f.acts) : bad(f.acts[i]) # ""}
+      replies(acts) == LET rp == SelectSeq(acts, ActReply)
+                       IN [i \in 1..Len(rp) |-> <<ReplyDest(PidOf(Elem(Elem(rp[i], 2), 1)), TagRef(Elem(Elem(rp[i], 2), 2))),
+                             [k |-> "reply", ref |-> TagRef(Elem(Elem(rp[i], 2), 2)), val |-> Elem(rp[i], 3)]>>]
   IN  IF f.kind \in {"bad", "unsup"} THEN f
       \* (gen_statem makes the enter call again, and again)
       ELSE IF "enter" \in DOMAIN ctx /\ SmRepeats(v)
       THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
-      ELSE IF \E i \in 1..Len(f.acts) : ~ActKnown(f.acts[i])
-      THEN SmUnsup("a gen_statem action that is not modelled")
-      ELSE IF \E i \in 1..Len(f.acts) : BadTime(f.acts[i])
-      THEN SmBadR("bad_action_from_state_function", first(BadTime))
-      \* with a stop only replies are actions
-      \* (the replies before it have been sent by then)
-      ELSE IF f.kind = "stop" /\ \E i \in 1..Len(f.acts) : NotReply(f.acts[i])
-      THEN LET n  == CHOOSE i \in 1..Len(f.acts) : NotReply(f.acts[i]) /\ \A j \in 1..(i - 1) : ActReply(f.acts[j])
-               bad == SmBadR("bad_reply_action_from_state_function", f.acts[n])
-           IN  [kind |-> "bad", why |-> bad.why,
-                pre |-> [i \in 1..(n - 1) |->
-                           <<PidOf(Elem(Elem(f.acts[i], 2), 1)),
-                             [k |-> "reply", ref |-> TagRef(Elem(Elem(f.acts[i], 2), 2)),
-                              val |-> Elem(f.acts[i], 3)]>>]]
-      \* a state enter call may not change the state, postpone, or insert events
-      ELSE IF "enter" \in DOMAIN ctx /\ f.kind = "go" /\ f.state # SmKeep /\ f.state # Elem(st[p], 1)
+      ELSE IF enter /\ f.kind = "go" /\ f.state # SmKeep /\ f.state # Elem(st[p], 1)
       THEN SmBadR("bad_state_enter_return_from_state_function", v)
-      ELSE IF "enter" \in DOMAIN ctx /\ \E i \in 1..Len(f.acts) : Moves(f.acts[i])
-      THEN SmBadR("bad_state_enter_action_from_state_function", first(Moves))
+      ELSE IF gla_invalid # {}
+      THEN LET n == CHOOSE i \in gla_invalid : \A j \in gla_invalid : i <= j
+               why == bad(f.acts[n])
+           IN IF why = "unsupported" THEN SmUnsup("a gen_statem action that is not modelled")
+              ELSE [kind |-> "bad", why |-> TTup(<<TAtom(why), f0.acts[n]>>),
+                    pre |-> replies(SubSeq(f.acts, 1, n - 1)), state |-> TTup(<<state, data>>)]
       ELSE
         LET acts    == f.acts
-            init    == ctx.k = "sminit"
-            \* a state enter call: no event is taken from a queue, and the
-            \* event timeout a transition asked for stays
-            enter   == "enter" \in DOMAIN ctx
             old     == IF init THEN NoneT ELSE Elem(st[p], 1)
-            state   == IF f.state = SmKeep THEN old ELSE f.state
-            data    == IF f.data # SmKeep THEN f.data ELSE IF init THEN NoneT ELSE Elem(st[p], 2)
             changed == state # old /\ ~init
             sm      == sys.sm[p]
-            restq0  == IF ~init /\ ~enter /\ ctx.internal THEN Tail(sm.q) ELSE sm.q
+            restq0  == IF enter /\ ctx.posted > 0 /\ (\E i \in 1..Len(acts) : ActUnpost(acts[i]))
+                       THEN RemoveAt(sm.q, ctx.posted)
+                       ELSE IF ~init /\ ~enter /\ ctx.internal THEN Tail(sm.q) ELSE sm.q
             \* (the last of postpone and {postpone, false} counts; a timeout
             \* of 0 that is postponed is an event like any other from then on)
             pset    == {i \in 1..Len(acts) : ActPost(acts[i]) \/ ActUnpost(acts[i])}
@@ -995,11 +989,6 @@ SmResult(p, v, ctx, mb) ==
                        ELSE sm.post
             nx      == SelectSeq(acts, ActNext)
             nexts   == [i \in 1..Len(nx) |-> [type |-> Elem(nx[i], 2), content |-> Elem(nx[i], 3)]]
-            rp      == SelectSeq(acts, ActReply)
-            replies == [i \in 1..Len(rp) |->
-                          <<PidOf(Elem(Elem(rp[i], 2), 1)),
-                            [k |-> "reply", ref |-> TagRef(Elem(Elem(rp[i], 2), 2)),
-                             val |-> Elem(rp[i], 3)]>>]
             \* timeouts in the order given; a later one of the same kind (and
             \* name) replaces an earlier one before anything is started
             ta      == SelectSeq(acts, ActTimer)
@@ -1051,7 +1040,8 @@ SmResult(p, v, ctx, mb) ==
             kept    == {[t EXCEPT !.msg = Upd(t.ref, t.nm, @)] : t \in kept0}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
         IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
-             replies |-> replies, cancel |-> cancel, upd |-> upd,
+             posted |-> IF changed /\ posted THEN Len(nexts) + Len(post1) ELSE 0,
+             replies |-> replies(acts), cancel |-> cancel, upd |-> upd,
              sys |-> [sys EXCEPT
                         !.timers = kept \cup armed,
                         !.sm = [@ EXCEPT ![p] =
@@ -1157,7 +1147,7 @@ Die(p, reason, mb, ctx, lst) ==
 
 DieA(p, reason, arg, mb, ctx, lst) ==
   IF HasTerm(p) /\ ctx.k = "statem"
-  THEN Local(p, mb, TermFrameA(reason, arg), st[p], lst)
+  THEN Local(p, mb, TermFrameA(reason, arg), IF "enter" \in DOMAIN ctx THEN ctx.prior ELSE st[p], lst)
   \* an error in the init/1 of a gen_statem: start gives {error, Reason}
   \* with the reason as it was raised (a gen_server's has the stack
   \* trace, which is what the death of the process says)
@@ -1172,11 +1162,17 @@ DieA(p, reason, arg, mb, ctx, lst) ==
 
 (* What follows the state in a return: a timeout, :hibernate, or           *)
 (* {:continue, Arg}.                                                       *)
+CustomTime(x) == \E n \in {3, 4} : IsTagged(x, n, "timeout") \/ IsTagged(x, n, "hibernate")
+CustomOk(x) == /\ CustomTime(x)
+               /\ \A i \in 1..Len(TimeOpts(x)) : IsTagged(TimeOpts(x)[i], 2, "abs") /\ IsBool(Elem(TimeOpts(x)[i], 2))
+               /\ Elem(x, 2) = TAtom("infinity") \/ (IsInt(Elem(x, 2)) /\ (AbsTime(x) \/ Elem(x, 2).i >= 0))
 ExtraOk(x) == \/ IsTagged(x, 2, "continue") \/ x = TAtom("infinity") \/ x = TAtom("hibernate")
               \/ IsInt(x) /\ x.i >= 0
-              \/ IsTagged(x, 3, "timeout") /\ (Elem(x, 2) = TAtom("infinity")
-                                                \/ (IsInt(Elem(x, 2)) /\ Elem(x, 2).i >= 0))
-FrameAfter(x) == IF IsTagged(x, 2, "continue") THEN ContFrame(Elem(x, 2)) ELSE IdleFrame
+              \/ CustomOk(x)
+Immediate(x) == CustomOk(x) /\ Elem(x, 2) = TInt(0) /\ ~AbsTime(x)
+FrameAfter(x) == IF IsTagged(x, 2, "continue") THEN ContFrame(Elem(x, 2))
+                 ELSE IF Immediate(x) THEN [ContFrame(Elem(x, 3)) EXCEPT !.pc = "timeout_zero"]
+                 ELSE IdleFrame
 (* The idle timeout a return asks for, or NoneT. *)
 IdleOf(v, ctx) ==
   LET x == IF ctx.k = "init" /\ IsTagged(v, 3, "ok") THEN Elem(v, 3)
@@ -1184,7 +1180,7 @@ IdleOf(v, ctx) ==
            ELSE IF ctx.k \in ServerKinds /\ IsTagged(v, 3, "noreply") THEN Elem(v, 3)
            ELSE NoneT
   IN  IF IsInt(x) /\ x.i >= 0 THEN x
-      ELSE IF IsTagged(x, 3, "timeout") /\ IsInt(Elem(x, 2)) /\ Elem(x, 2).i >= 0 THEN x
+      ELSE IF CustomOk(x) /\ IsInt(Elem(x, 2)) /\ ~Immediate(x) THEN x
       ELSE NoneT
 
 \* (terminate/2 runs with {bad_return_value, V} and the state as it was;
@@ -1209,11 +1205,18 @@ Return(p, v, mb, ctx, lst) ==
          IN  IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
              \* (gen_statem's own reasons: from init/1 as it is, from a
              \* callback as an error, after terminate/3)
-             ELSE IF r.kind = "bad" /\ ctx.k = "sminit" THEN DoExit(p, r.why, mb, lst)
+             ELSE IF r.kind = "bad" /\ ctx.k = "sminit" /\ "pre" \notin DOMAIN r THEN DoExit(p, r.why, mb, lst)
              ELSE IF r.kind = "bad"
-             THEN LET sent == IF "pre" \in DOMAIN r THEN EnqSeq(mb, r.pre) ELSE [mb |-> mb, over |-> <<>>]
+             THEN LET ack == IF ctx.k = "sminit" /\ "starter" \in DOMAIN ctx
+                             THEN <<<<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> TTup(<<TAtom("ok"), TPid(p)>>)]>>>>
+                             ELSE <<>>
+                      sent == EnqSeq(mb, ack \o (IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>))
+                      reason == ExitReason(TAtom("error"), r.why)
                   IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
-                      ELSE DieA(p, ExitReason(TAtom("error"), r.why), r.why, sent.mb, ctx, lst)
+                      ELSE IF HasTerm(p) /\ "state" \in DOMAIN r
+                      THEN Local(p, sent.mb, TermFrameA(reason, r.why), r.state, lst)
+                      ELSE IF ctx.k = "sminit" THEN DoExit(p, reason, sent.mb, lst)
+                      ELSE DieA(p, reason, r.why, sent.mb, ctx, lst)
              ELSE \* a timeout that already fired and is still queued is
                   \* dropped when it is cancelled or replaced
                   LET live(m) == ~(m.k = "event" /\ \E i \in 1..Len(r.cancel) :
@@ -1245,7 +1248,7 @@ Return(p, v, mb, ctx, lst) ==
                       enters == /\ SmEnters(p) /\ r.kind = "go" /\ "enter" \notin DOMAIN ctx
                                 /\ (ctx.k = "sminit" \/ r.state # Elem(st[p], 1) \/ SmRepeats(v))
                       from  == IF ctx.k = "sminit" THEN r.state ELSE Elem(st[p], 1)
-                      next  == IF enters THEN EnterFrame(from) ELSE IdleFrame
+                      next  == IF enters THEN EnterFrame(from, IF ctx.k = "sminit" THEN s ELSE st[p], r.posted) ELSE IdleFrame
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
                       ELSE IF more # <<>>
                       THEN Local(p, e.mb,
@@ -1282,10 +1285,11 @@ Return(p, v, mb, ctx, lst) ==
                           [mb EXCEPT ![ctx.starter] = Append(@, ack(v))], lst)
          ELSE BadReturn(p, v, mb, ctx, lst)
     [] ctx.k = "call" ->
+         LET to == ReplyDest(ctx.from, ctx.ref) IN
          IF IsTagged(v, 3, "reply") \/ (IsTagged(v, 4, "reply") /\ ExtraOk(Elem(v, 4)))
          THEN LET fr == IF Len(v.t) = 4 THEN FrameAfter(Elem(v, 4)) ELSE IdleFrame
-              IN  IF ReplyLive(ctx.from, ctx.ref)
-                  THEN EnqThen(p, ctx.from,
+              IN  IF ReplyLive(to, ctx.ref)
+                  THEN EnqThen(p, to,
                                [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 2)],
                                mb, fr, Elem(v, 3), lst)
                   ELSE Local(p, mb, fr, Elem(v, 3), lst)
@@ -1293,14 +1297,14 @@ Return(p, v, mb, ctx, lst) ==
          ELSE IF IsTagged(v, 3, "noreply") /\ ExtraOk(Elem(v, 3))
          THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
          ELSE IF IsTagged(v, 4, "stop")   \* {:stop, reason, reply, state}
-         THEN IF ~ReplyLive(ctx.from, ctx.ref) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
-              ELSE IF Len(mb[ctx.from]) >= MaxMailbox
-              THEN Halt(<<"overflow", "mailbox", ctx.from>>, lst)
+         THEN IF ~ReplyLive(to, ctx.ref) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
+              ELSE IF Len(mb[to]) >= MaxMailbox
+              THEN Halt(<<"overflow", "mailbox", to>>, lst)
               \* (terminate/2 first, then the reply)
               ELSE IF HasTerm(p)
-              THEN Local(p, mb, TermFrameR(Elem(v, 2), ctx.from, ctx.ref, Elem(v, 3)), Elem(v, 4), lst)
+              THEN Local(p, mb, TermFrameR(Elem(v, 2), to, ctx.ref, Elem(v, 3)), Elem(v, 4), lst)
               ELSE DoStop(p, Elem(v, 2), Elem(v, 4),
-                          [mb EXCEPT ![ctx.from] =
+                          [mb EXCEPT ![to] =
                              Append(@, [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 3)])],
                           lst)
          ELSE IF IsTagged(v, 3, "stop") THEN DoStop(p, Elem(v, 2), Elem(v, 3), mb, lst)
@@ -1344,6 +1348,12 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
                          ctx |-> WithStack(ctx, SubSeq(stk, i + 1, Len(stk))),
                          env |-> WithRaise(stk[i].env, class, reason)], st[p], lst)
       ELSE DieA(p, ExitReason(class, reason), reason, mb, ctx, lst)
+
+MailDest(o) == IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE Res(o.to)
+WaitMail(p, o) == o.tag \in {"send", "cast"} /\ Between(p, MailDest(o)) # {} /\ Alive(MailDest(o))
+MailOf(o) == IF o.tag = "cast" THEN [k |-> "cast", req |-> o.req]
+             ELSE IF IsRef(o.to) THEN [k |-> "info", msg |-> o.msg, al |-> RefOf(o.to)]
+             ELSE Info(o.msg)
 
 ApplyOutcome(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
@@ -1443,6 +1453,9 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                                                    ELSE 0]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
+    [] WaitMail(p, o) ->
+         IF Cardinality(Between(p, MailDest(o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailDest(o)>>, lst)
+         ELSE Local(p, mb, Continue(o, ctx), st[p], lst)
     [] o.tag = "cast" ->
          IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
          THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
@@ -1466,7 +1479,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                              mb, Continue(o, ctx), lst)
     [] o.tag = "reply" ->   \* GenServer.reply(from, value), from = {pid, ref}
          IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
-         THEN LET q == Res(Elem(o.from, 1))
+         THEN LET tag == Elem(o.from, 2)
+                  q == IF IsImp(tag) /\ RefOf(tag.it) \notin sys.atag THEN AliasOf(RefOf(tag.it)) ELSE Res(Elem(o.from, 1))
               IN  SendOrDrop(p, IF q # NoProc /\ ReplyLive(q, TagRef(Elem(o.from, 2)))
                                 THEN q ELSE NoProc,
                              [k |-> "reply", ref |-> TagRef(Elem(o.from, 2)), val |-> o.val],
@@ -1548,6 +1562,24 @@ Settle(p, o, stk) ==
                   SubSeq(s, i + 1, Len(s)))
       ELSE [o |-> o, stk |-> s]
 
+\* A failed start unregisters the name before the caller gets its answer.
+FailedVia(ctx, o) ==
+  /\ ctx.k \in {"sminit", "init"} /\ "name" \in DOMAIN ctx /\ ViaReg(ctx.name)
+  /\ LET v == IF o.tag = "ret" THEN o.val ELSE IF o.tag = "exit" /\ "raw" \in DOMAIN o THEN o.raw ELSE NoneT
+     IN v = TAtom("ignore") \/ IsTagged(v, 2, "stop") \/ IsTagged(v, 2, "error")
+
+UnregisterVia(hp, p, via) ==
+  LET reg == Elem(via, 1)
+      key == Elem(via, 2)
+      ks == {k \in SrcRgk : k.name = reg}
+  IN IF ks = {} THEN hp
+     ELSE LET k == CHOOSE k \in ks : TRUE
+              q == k.owner
+          IN [hp EXCEPT ![q].tabs[k.keys].objs = SelectSeq(@, LAMBDA o :
+                            ~(Elem(o, 1) = key /\ Elem(Elem(o, 2), 1) = TPid(p))),
+                        ![q].tabs[k.pids].objs = SelectSeq(@, LAMBDA o :
+                            ~(Elem(o, 1) = TPid(p) /\ Elem(o, 2) = key))]
+
 Apply(p, o0, mb, ctx0, lst0) ==
   \E gla_s \in {Settle(p, o0, StackOf(ctx0))} :
   \* recursion deeper than the bound stops the exploration (inconclusive)
@@ -1559,6 +1591,14 @@ Apply(p, o0, mb, ctx0, lst0) ==
       lst == [lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]
   IN
   /\ BatchProbe(o)
+  \* Queries involving another process follow signals already sent to it.
+  /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
+     THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
+              q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE Res(gla_dst)
+          IN Between(p, q) = {} /\ (o.op \notin {"alive", "monitor"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
+     ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
+          THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
+     ELSE IF o.tag = "call" THEN Between(p, Res(o.to)) = {} ELSE TRUE
   \* messages the step sent on the side (a table given away) go first
   /\ LET sent == IF "h" \in DOMAIN o
                  THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
@@ -1570,15 +1610,21 @@ Apply(p, o0, mb, ctx0, lst0) ==
   /\ heap' = LET base == IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
                   r    == SysCall(p, o.op, o.args, mb, o.loc)
               IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
-                  THEN HeapIns(base, r.ins) ELSE base
-  /\ LET sysA == IF halt' # <<>> \/ ~status'[p].alive THEN sys
+                  THEN HeapIns(base, r.ins)
+                  ELSE IF GlaRegistrySource /\ FailedVia(ctx, o) THEN UnregisterVia(base, p, Elem(ctx.name, 3)) ELSE base
+  /\ LET sysA == IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
+               THEN LET via == Elem(ctx.name, 3)
+                        gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
+                    IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
+               ELSE IF halt' # <<>> \/ ~status'[p].alive THEN sys
+               ELSE IF WaitMail(p, o) THEN [sys EXCEPT !.doomed = @ \cup {Signal(p, MailDest(o), MailOf(o), "mail")}]
                ELSE IF o.tag = "sys"
                THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)
                      IN  IF r.kind # "ok" THEN sys
                          ELSE IF r.born = NoProc THEN r.sys
                          ELSE WithLeader(r.sys, r.born, Leader(p)))
                \* (the tag of a call is [alias | Ref], as gen:call makes it)
-               ELSE IF o.tag = "call" /\ frame'[p].wait.w
+               ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "ref" \in DOMAIN frame'[p].wait /\ frame'[p].wait.tmo
                THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
                \* (a result that was thrown is a result)
                ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "ret"
@@ -1593,8 +1639,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
                  ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
                  THEN IdleOf(o.raw, ctx)
                  ELSE NoneT
-     IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN sysA
-                ELSE [sysA EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
+         gla_afterCall == IF lst.act = "resume" /\ frame[p].wait.ref \in sys.atag
+                      THEN [sysA EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sysA
+     IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN gla_afterCall
+                ELSE [gla_afterCall EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
                                             (IF idle = NoneT \/ ~status'[p].alive THEN {}
                                              ELSE {IdleTimer(p, idle)})]
 
@@ -1620,7 +1668,7 @@ Init ==
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p)
-  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "term", "smenter"}
+  /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
   \* LET, so that TLC holds it as a value (see bind_result in the compiler).
@@ -1636,7 +1684,7 @@ Run(p) ==
 (* handles it as a call; the reply goes to Pid as {Ref, Reply}.            *)
 AsCall(m) ==
   IF /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
-     /\ IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)) /\ IsTag(Elem(Elem(m.msg, 2), 2))
+     /\ IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1))
   THEN [k |-> "call", from |-> PidOf(Elem(Elem(m.msg, 2), 1)),
         ref |-> TagRef(Elem(Elem(m.msg, 2), 2)), req |-> Elem(m.msg, 3)]
   ELSE IF m.k = "info" /\ IsTagged(m.msg, 2, "$gen_cast")
@@ -1659,7 +1707,8 @@ ParentExit(p) ==
      IN  DoStop(p, Elem(m.msg, 3), st[p], [mbox EXCEPT ![p] = Tail(@)],
                 [act |-> "recv", p |-> p, in |-> m, out |-> <<"exit", Elem(m.msg, 3)>>,
                  loc |-> ""])
-  /\ UNCHANGED <<heap, sys>>
+  /\ sys' = [sys EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)}]
+  /\ UNCHANGED heap
 
 (* GenServer.stop(server, reason): the server takes the request in its    *)
 (* turn, runs terminate/2 and ends with that reason (GlaPlus.Prelude has   *)
@@ -1682,7 +1731,8 @@ StopAsked(p) ==
          ELSE IF Len(mbox[m.from]) >= MaxMailbox
          THEN Halt(<<"overflow", "mailbox", m.from>>, lst)
          ELSE DoStop(p, m.reason, st[p], [mb EXCEPT ![m.from] = Append(@, ack)], lst)
-  /\ UNCHANGED <<heap, sys>>
+  /\ sys' = [sys EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)}]
+  /\ UNCHANGED heap
 
 (* Any other request of sys (get_state, suspend, ...) to a GenServer or a  *)
 (* gen_statem: their loops are the kernel's, which does not answer them.   *)
@@ -1711,7 +1761,7 @@ SysAsked(p) ==
 
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
+  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ ~FromParent(p, Head(mbox[p]))
   /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
@@ -1734,7 +1784,7 @@ Receive(p) ==
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
+  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
   /\ Calling(p)
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
@@ -1754,7 +1804,8 @@ CallerDown(p) ==
          lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
      IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx, lst)
-  /\ UNCHANGED <<heap, sys>>
+  /\ sys' = IF frame[p].wait.tmo THEN [sys EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sys
+  /\ UNCHANGED heap
 
 (* GenServer.start / start_link returns: with what the started process    *)
 (* answered when its init/1 returned ({ok, Pid}, ignore), or, when it     *)
@@ -1807,7 +1858,7 @@ StartTimeout(p) ==
          /\ sys' = [sys EXCEPT !.ctmo = @ + 1,
                                !.late = @ \cup {frame[p].wait.start},
                                !.links = @ \ {{p, q}},
-                               !.doomed = @ \cup {<<q, TAtom("killed"), p>>}]
+                               !.doomed = @ \cup {Signal(p, q, TAtom("kill"), "exit")}]
          /\ last' = [act |-> "down", p |-> p, in |-> <<>>,
                      out |-> <<"start_timeout", q>>, loc |-> ""]
   /\ UNCHANGED <<status, st, mbox, result, refc, heap, halt>>
@@ -1832,9 +1883,11 @@ CallTimeout(p) ==
 (* handle_continue: the next thing the server does, before its mailbox. *)
 Cont(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p)
-  /\ frame[p].pc = "cont"
-  /\ \E o \in {Via4(HandleContinue, p, frame[p].env.arg, st[p], HeapOf(p))} :
-       Apply(p, o, mbox, [k |-> "cont"],
+  /\ frame[p].pc \in {"cont", "timeout_zero"}
+  /\ LET cont == frame[p].pc = "cont"
+     IN \E o \in {IF cont THEN Via4(HandleContinue, p, frame[p].env.arg, st[p], HeapOf(p))
+                    ELSE Via4(HandleInfo, p, frame[p].env.arg, st[p], HeapOf(p))} :
+       Apply(p, o, mbox, [k |-> IF cont THEN "cont" ELSE "info"],
              [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
 
 (* terminate/2, with the reason the server is stopping for. *)
@@ -1871,7 +1924,7 @@ RecvIdx(p) ==
 (* whenever no queued message is accepted (time is not modelled).          *)
 Recv(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p)
-  /\ Receiving(p)
+  /\ Receiving(p) /\ MailboxReady(p)
   /\ LET i == RecvIdx(p)
      IN  \/ /\ i > 0
             /\ LET m == mbox[p][i]
@@ -1897,7 +1950,7 @@ Recv(p) ==
 (* gen_statem loop: the next event is the head of the process's own queue *)
 (* if there is one, else the oldest message.                               *)
 SmStep(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
+  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
   /\ IsStatem(p) /\ frame[p].pc = "idle"
   /\ sys.sm[p].q # <<>> \/ mbox[p] # <<>>
   /\ sys.sm[p].q = <<>> => /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
@@ -1932,7 +1985,7 @@ SmEnter(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc = "smenter"
   /\ LET ev  == [type |-> TAtom("enter"), content |-> frame[p].env.old]
-         ctx == [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE]
+         ctx == [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE, prior |-> frame[p].env.prior, posted |-> frame[p].env.posted]
      IN  \E o \in {Via6(HandleEvent, p, ev.type, ev.content,
                          Elem(st[p], 1), Elem(st[p], 2), HeapOf(p))} :
            Apply(p, o, mbox, ctx,
@@ -1941,13 +1994,23 @@ SmEnter(p) ==
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
   /\ halt = <<>>
-  /\ status' = [status EXCEPT ![d[1]] =
-                  IF Alive(d[1]) THEN [alive |-> FALSE, reason |-> d[2]] ELSE @]
-  /\ frame'  = [frame EXCEPT ![d[1]] = IF Alive(d[1]) THEN DeadFrame ELSE @]
-  /\ mbox'   = [mbox EXCEPT ![d[1]] = <<>>]
-  /\ sys'    = [sys EXCEPT !.doomed = @ \ {d}]
-  /\ last'   = [act |-> "killed", p |-> d[1], in |-> <<>>, out |-> <<"exit", d[2]>>, loc |-> ""]
-  /\ UNCHANGED <<st, result, refc, halt, heap>>
+  /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
+  /\ LET q == d[1]
+         reason == IF d[4] = "exit" /\ d[2] = TAtom("kill") THEN TAtom("killed") ELSE d[2]
+         msg == IF d[4] \in {"mail", "down"} THEN d[2] ELSE ExitMsg(d[3], reason)
+         gla_mail == d[4] \in {"mail", "down"} \/ (q \in sys.trap /\ ~(d[4] = "exit" /\ d[2] = TAtom("kill")))
+         gla_kill == Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
+         lst == [act |-> IF gla_kill THEN "killed" ELSE "bury", p |-> q, in |-> <<>>,
+                 out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signals", 1>>, loc |-> ""]
+     IN IF Alive(q) /\ gla_mail /\ Len(mbox[q]) >= MaxMailbox
+        THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
+        ELSE /\ status' = IF gla_kill THEN [status EXCEPT ![q] = [alive |-> FALSE, reason |-> reason]] ELSE status
+             /\ frame' = IF gla_kill THEN [frame EXCEPT ![q] = DeadFrame] ELSE frame
+             /\ mbox' = IF gla_kill THEN [mbox EXCEPT ![q] = <<>>]
+                        ELSE IF Alive(q) /\ gla_mail THEN [mbox EXCEPT ![q] = Append(@, msg)] ELSE mbox
+             /\ sys' = [sys EXCEPT !.doomed = {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in @ \ {d}}]
+             /\ last' = lst
+             /\ UNCHANGED <<st, result, refc, halt, heap>>
 
 (* What a death causes: EXIT messages to linked processes that trap exits, *)
 (* exit signals to those that do not (unless the reason is normal), DOWN   *)
@@ -1971,7 +2034,7 @@ Bury(p) ==
          \* (ERTS: the tables first, then the links, then the monitors)
          first    == EnqSet(mbox, moves)
          second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
-         res      == IF second.over # <<>> THEN second ELSE EnqSet(second.mb, downs)
+         res      == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second ELSE EnqSet(second.mb, downs)
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
                       out |-> <<"signals", Cardinality(exits) + Cardinality(downs)>>, loc |-> ""]
      IN  IF res.over # <<>>
@@ -1997,6 +2060,7 @@ Bury(p) ==
                             \* (a registry or a pg scope that ends takes its entries along)
                             \* (its own entries stay until RgForget)
                             !.rg     = {e \in @ : e.owner # p},
+                            !.rgp    = {e \in @ : e.owner # p},
                             !.rgk    = {e \in @ : e.owner # p},
                             !.rgm    = {e \in @ : e.owner # p},
                             \* (a member that ends stays listed until PgForget)
@@ -2007,8 +2071,10 @@ Bury(p) ==
                             !.atag   = {r \in @ : r[1] # p},
                             !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                             !.doomed = @ \cup
-                              (IF reason = TAtom("normal") THEN {}
-                               ELSE {<<q, reason, p>> : q \in peers \ trapping})]
+                              (IF GlaAsyncSignals THEN {<<q, reason, p, "link", 0>> : q \in peers}
+                               ELSE IF reason = TAtom("normal") THEN {}
+                               ELSE {<<q, reason, p, "link", 0>> : q \in peers \ trapping})
+                              \cup (IF GlaAsyncSignals THEN {<<x[1], x[2], p, "down", 1>> : x \in downs} ELSE {})]
               /\ heap' = [q \in Procs |->
                            IF q = p THEN EmptyHeap
                            ELSE [heap[q] EXCEPT !.tabs =
@@ -2141,7 +2207,8 @@ PgForget(e) ==
 (* lookup/2, keys/2 and count/1 still show the entries.                    *)
 RgForget(e) ==
   /\ halt = <<>> /\ Settled /\ ~Alive(e.pid)
-  /\ sys' = [sys EXCEPT !.rg = RgPack(@ \ {e})]
+  /\ sys' = [sys EXCEPT !.rg = RgPack({x \in @ : x.reg # e.reg \/ x.pid # e.pid}),
+                       !.rgp = RgPack({x \in @ : x.reg # e.reg \/ x.pid # e.pid})]
   /\ last' = [act |-> "bury", p |-> e.pid, in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
@@ -2180,7 +2247,7 @@ Quiet(p) ==
   \* for a message it has not got: a loop of its own that has nothing to
   \* do, as an idle server has. (The scenario's clients are the processes
   \* that have to finish.)
-  \/ /\ p \in SpareSet /\ ~IsServer(p) /\ Receiving(p)
+  \/ /\ p \in SpareSet /\ ~IsServer(p) /\ ~IsStatem(p) /\ Receiving(p)
      /\ frame[p].wait.after = TAtom("infinity") /\ RecvIdx(p) = 0
 Terminal == /\ \A p \in Procs : Quiet(p)
             /\ ~LatePending
@@ -2189,8 +2256,9 @@ Terminal == /\ \A p \in Procs : Quiet(p)
 (* whose budget is used up, or is held at zero, cannot). What `finally`,   *)
 (* the observation of a finished run and the checks by name look at.      *)
 TimerDue == \E t \in sys.timers :
-              /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
-              /\ LET q == Res(t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
+              \/ t.ack # NoProc /\ Alive(t.ack)
+              \/ /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
+                 /\ LET q == Res(t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
 Ended == Terminal /\ Settled /\ ~TimerDue
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
@@ -2235,7 +2303,7 @@ Tick ==
       THEN (\A p \in Procs : ~CanStep(p))
            /\ (\A t \in sys.timers : ~t.fly /\ (NamedWait(t) \/ (LiveTimer(t) /\ (Spent(t) \/ t.at > sys.now))))
            \* (a registry and a pg scope hear of a death in no time too)
-           /\ (\A e \in sys.rg : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
+           /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
       ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
          who  == CHOOSE p \in Procs : TRUE
@@ -2277,7 +2345,7 @@ Next ==
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
   \/ \E e \in sys.pg : PgForget(e)
-  \/ \E e \in sys.rg : RgForget(e)
+  \/ \E e \in sys.rgp : RgForget(e)
   \/ Tick
   \/ TimerStall
   \/ CallStall
@@ -2334,7 +2402,7 @@ NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs
 (* GlaNotSuccess must be VIOLATED in a separate run.                       *)
 SuccessTerminal ==
   /\ halt = <<>>
-  /\ Terminal /\ Settled
+  /\ Ended
   /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p)
   /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p)
 GlaNotSuccess == ~SuccessTerminal

@@ -24,27 +24,27 @@ defmodule GlaPlus.TLC.Output do
 
   defp outcome(raw) do
     cond do
-      raw =~ "StackOverflowError" ->
+      Regex.match?(~r/^(?:Error:|.*Exception in thread).*StackOverflowError/m, raw) ->
         {:error, "TLC ran out of stack while evaluating an expression"}
 
-      m = Regex.run(~r/Error: Invariant (\S+) is violated/, raw) ->
+      m = Regex.run(~r/^Error: Invariant (\S+) is violated/m, raw) ->
         {:invariant, Enum.at(m, 1)}
 
       m =
           Regex.run(
-            ~r/Error: (?:Action|Temporal) propert(?:y|ies) (.*?)\s*(?:is|was|were) violated/,
+            ~r/^Error: (?:Action|Temporal) propert(?:y|ies) (.*?)\s*(?:is|was|were) violated/m,
             raw
           ) ->
         # TLC names the formula's location, not the property.
         {:property, Enum.at(m, 1)}
 
-      raw =~ "Error: Deadlock reached" ->
+      Regex.match?(~r/^Error: Deadlock reached/m, raw) ->
         :deadlock
 
-      m = Regex.run(~r/"GLA_OVERFLOW ([^"]*)"/, raw) ->
+      m = Regex.run(~r/^"GLA_OVERFLOW ([^"]*)"$/m, raw) ->
         {:bound, Enum.at(m, 1)}
 
-      m = Regex.run(~r/"(GLA_UNSUPPORTED[^"]*)"/, raw) ->
+      m = Regex.run(~r/^"(GLA_UNSUPPORTED[^"]*)"$/m, raw) ->
         {:assert, Enum.at(m, 1)}
 
       raw =~ "Model checking completed. No error has been found." ->
@@ -84,7 +84,7 @@ defmodule GlaPlus.TLC.Output do
   once, as `{parsed, text}` (the text is TLA+ that TLC reads again).
   """
   def printed(raw, tag) do
-    ~r/<<\s*"#{tag}",/
+    ~r/^<<\s*"#{tag}",/m
     |> Regex.split(raw)
     |> tl()
     |> Enum.map(fn chunk ->

@@ -18,7 +18,8 @@ defmodule GlaPlus.Models.Global do
   def set_lock(id), do: K.gl_set(id, :infinity)
   def set_lock(id, nodes), do: set_lock(id, nodes, :infinity)
 
-  def set_lock({_resource, _requester} = id, nodes, retries) do
+  def set_lock({_resource, _requester} = id, nodes, retries)
+      when retries == :infinity or (is_integer(retries) and retries >= 0) do
     case here(nodes) do
       # (global.erl: set_lock(_Id, [], _Retries, _Times) -> true)
       false -> true

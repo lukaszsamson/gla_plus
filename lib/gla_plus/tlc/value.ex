@@ -92,6 +92,7 @@ defmodule GlaPlus.TLC.Value do
   def term({:rec, %{"fn" => n, "fd" => d}}), do: Float.to_string(n / d)
   def term({:rec, %{"p" => p}}), do: "#PID<" <> pid(p) <> ">"
   def term({:rec, %{"r" => [p, n]}}), do: "#Ref<#{pid(p)}.#{n}>"
+  def term({:rec, %{"e" => [p, n]}}), do: "#ETS<#{pid(p)}.#{n}>"
   def term({:rec, %{"b" => s}}), do: inspect(text(s), binaries: :as_strings)
 
   def term({:rec, %{"m" => f}}) do
@@ -130,6 +131,7 @@ defmodule GlaPlus.TLC.Value do
   # function come back as tagged tuples naming the model's process.
   def to_elixir({:rec, %{"p" => p}}), do: {:pid, pid(p)}
   def to_elixir({:rec, %{"r" => [p, n]}}), do: {:ref, pid(p), n}
+  def to_elixir({:rec, %{"e" => [p, n]}}), do: {:ets, pid(p), n}
   def to_elixir({:rec, %{"f" => _}}), do: :function
 
   def pid({:mv, name}), do: name
@@ -141,7 +143,7 @@ defmodule GlaPlus.TLC.Value do
   def plain({:set, items}), do: "{" <> Enum.map_join(items, ", ", &plain/1) <> "}"
 
   def plain({:rec, map} = rec) do
-    if map_size(map) == 1 and hd(Map.keys(map)) in ~w(i a t l m p r b) do
+    if map_size(map) == 1 and hd(Map.keys(map)) in ~w(i a t l m p r e b) do
       term(rec)
     else
       "[" <> Enum.map_join(map, ", ", fn {k, v} -> "#{k} |-> #{plain(v)}" end) <> "]"

@@ -24,14 +24,14 @@ defmodule GlaPlus.Models.Pg do
         pid = spawn_link(fn -> K.idle() end)
 
         try do
-          Process.register(pid, scope)
+          K.pg_new(scope, pid)
         rescue
           ArgumentError ->
+            Process.unlink(pid)
             send(pid, :gla_idle_not_needed)
             {:error, {:already_started, Process.whereis(scope)}}
         else
           true ->
-            K.pg_new(scope, pid)
             {:ok, pid}
         end
 

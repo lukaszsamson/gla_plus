@@ -350,7 +350,7 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
-          ["unsupported", id] when id in -17..-11//1 ->
+          ["unsupported", id] when id in -19..-11//1 ->
             text =
               case id do
                 -11 ->
@@ -368,8 +368,11 @@ defmodule GlaPlus.Check do
                 -15 ->
                   "a function of lists (map, foldl, filter) given something that is no list: the reason it ends with differs between releases of OTP"
 
-                -16 ->
-                  "erlang:raise/3 with a class that is not error, exit or throw"
+                -18 ->
+                  "a negative floating-point zero, which exact fractions cannot represent"
+
+                -19 ->
+                  "a map iterator ordered by a custom comparison function"
 
                 -17 ->
                   "inspect/2 with options other than limit: :infinity and printable_limit: :infinity"
@@ -521,7 +524,8 @@ defmodule GlaPlus.Check do
         # that checked the properties says when it has seen one
         # (GlaSuccessProbe); when it has not said so, a run of its own
         # looks for one.
-        reached = String.contains?(out.raw, "GLA_SUCCESS_REACHED")
+        lines = String.split(out.raw, ~r/\r?\n/)
+        reached = ~s("GLA_SUCCESS_REACHED") in lines
 
         probe =
           if reached,
@@ -529,9 +533,9 @@ defmodule GlaPlus.Check do
             else: tlc(dir, "probe.cfg", scenario)
 
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
-          cut = String.contains?(out.raw, "GLA_TIMER_CUT")
-          batch = String.contains?(out.raw, "GLA_ETS_BATCH")
-          calls = String.contains?(out.raw, "GLA_CALL_CUT")
+          cut = ~s("GLA_TIMER_CUT") in lines
+          batch = ~s("GLA_ETS_BATCH") in lines
+          calls = ~s("GLA_CALL_CUT") in lines
 
           %{
             result
@@ -709,8 +713,32 @@ defmodule GlaPlus.Check do
         ""
       else
         """
-        RECURSIVE GlaPlain(_)
-        GlaPlain(x) == IF IsInt(x) THEN IntOf(x) ELSE IF x = TAtom("true") THEN TRUE ELSE IF x = TAtom("false") THEN FALSE ELSE IF IsAtom(x) THEN x.a ELSE IF IsList(x) THEN [i \\in 1..Len(x.l) |-> GlaPlain(x.l[i])] ELSE IF IsTuple(x) THEN [i \\in 1..Len(x.t) |-> GlaPlain(x.t[i])] ELSE IF IsMap(x) THEN [k \\in {GlaPlain(key) : key \\in DOMAIN x.m} |-> GlaPlain(x.m[CHOOSE key \\in DOMAIN x.m : GlaPlain(key) = k])] ELSE x
+        \\* A list and a tuple both cross as a sequence. Check pairs before
+        \\* constructing a function domain: TLC cannot compare unlike types.
+        RECURSIVE GlaPlain(_), GlaKeysComparable(_, _)
+        GlaKeysComparable(a, b) ==
+          IF a = b THEN TRUE
+          ELSE IF IsInt(a) THEN IsInt(b)
+          ELSE IF IsBool(a) THEN IsBool(b)
+          ELSE IF IsAtom(a) THEN IsAtom(b) /\\ ~IsBool(b)
+          ELSE IF (IsList(a) \\/ IsTuple(a)) /\\ (IsList(b) \\/ IsTuple(b))
+          THEN LET x == IF IsList(a) THEN a.l ELSE a.t
+                   y == IF IsList(b) THEN b.l ELSE b.t
+               IN \\A i \\in DOMAIN x \\cap DOMAIN y : GlaKeysComparable(x[i], y[i])
+          ELSE FALSE
+        GlaPlain(x) ==
+          IF IsInt(x) THEN IntOf(x)
+          ELSE IF IsBool(x) THEN x = True
+          ELSE IF IsAtom(x) THEN x.a
+          ELSE IF IsList(x) THEN [i \\in DOMAIN x.l |-> GlaPlain(x.l[i])]
+          ELSE IF IsTuple(x) THEN [i \\in DOMAIN x.t |-> GlaPlain(x.t[i])]
+          ELSE IF IsMap(x)
+          THEN LET keys == DOMAIN x.m
+                   safe == \\A a, b \\in keys : a = b \\/ (GlaKeysComparable(a, b) /\\ GlaPlain(a) # GlaPlain(b))
+               IN IF safe THEN [k \\in {GlaPlain(key) : key \\in keys} |->
+                                     GlaPlain(x.m[CHOOSE key \\in keys : GlaPlain(key) = k])]
+                  ELSE Assert(FALSE, "GLA_UNSUPPORTED refinement map keys have incompatible or identical plain TLA+ representations")
+          ELSE x
         """
       end
 
@@ -721,7 +749,7 @@ defmodule GlaPlus.Check do
       plain <>
       refinements <>
       """
-      GlaDefaultObs == #{tla_map(all, fn n -> if n in with_state, do: "(IF Alive(#{n}) THEN st[#{n}] ELSE GlaResultOf(#{n}))", else: "GlaResultOf(#{n})" end)}
+      GlaDefaultObs == #{tla_map(all, fn n -> if n in with_state, do: "(IF Alive(#{n}) THEN TTup(<<TAtom(\"running\"), st[#{n}]>>) ELSE GlaResultOf(#{n}))", else: "GlaResultOf(#{n})" end)}
       GlaCheck_no_stray_messages == #{ended} \\A p \\in Procs : mbox[p] = <<>>
       GlaCheck_no_leftover_processes == #{ended} \\A p \\in SpareSet : ~Alive(p)
       GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)

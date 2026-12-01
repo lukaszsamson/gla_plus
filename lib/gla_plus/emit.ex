@@ -132,6 +132,10 @@ defmodule GlaPlus.Emit do
 
     \\* Closures with effects run as process code: those that have effects
     \\* of their own, and those that call a captured closure that has.
+    FunMFA(f) ==
+      IF ~IsFun(f) THEN Err(TAtom("badarg"))
+      #{Enum.map_join(for(f <- compiled.funs, f.mfa, do: f), "", fn f -> "ELSE IF f.f[1] = #{f.id} THEN Ok(#{Compiler.literal!(f.mfa)})\n      " end)}ELSE Ok(TTup(<<TAtom("erlang"), TAtom("apply"), TInt(2)>>))
+
     EffFuns == {#{compiled.funs |> Enum.filter(& &1.eff) |> Enum.map_join(", ", & &1.id)}}
     WrapFuns == {#{compiled.funs |> Enum.filter(&(&1.pop && !&1.eff)) |> Enum.map_join(", ", & &1.id)}}
     \\* (a captured closure can be inside a tuple, a list or a map: the
@@ -395,17 +399,18 @@ defmodule GlaPlus.Emit do
     if :handle_event_function in modes do
       "#{Compiler.entry_operator(mod, :handle_event, 4)}(p, type, content, state, data, h)"
     else
-      reserved = [:init, :terminate, :code_change, :format_status, :handle_event]
-
       arms =
-        for {fun, 3} <- mod.__info__(:functions), fun not in reserved do
+        for {fun, 3} <- mod.module_info(:exports) do
           "state = TAtom(#{Compiler.str(Atom.to_string(fun))}) -> " <>
             "#{Compiler.entry_operator(mod, fun, 3)}(p, type, content, data, h)"
         end
 
       "(CASE " <>
         Enum.join(
-          arms ++ ["OTHER -> ORaise(TAtom(\"error\"), TAtom(\"undef\"), h, \"\")"],
+          arms ++
+            [
+              "OTHER -> ORaise(TAtom(\"error\"), IF IsAtom(state) THEN TAtom(\"undef\") ELSE TAtom(\"badarg\"), h, \"\")"
+            ],
           "\n       [] "
         ) <> ")"
     end

@@ -45,8 +45,9 @@ defmodule Fix.TreeLaw do
     started = view.started
 
     case ups do
-      [wa: _, wb: b1, wc: c1, wb: b2, wc: c2] ->
-        b1 != b2 and c1 != c2 and :lists.member({b2, true}, started) and
+      [wa: a, wb: b1, wc: c1, wb: b2, wc: c2] ->
+        b1 != b2 and c1 != c2 and :lists.member({a, true}, started) and
+          :lists.member({b2, true}, started) and
           :lists.member({c2, true}, started)
 
       _ ->

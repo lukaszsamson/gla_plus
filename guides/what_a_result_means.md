@@ -44,7 +44,8 @@ A pass is a bounded check, not a proof. It covers:
 | Time: by default not modelled; a timer may fire at any moment, a bounded number of times | With `clock: :quiet` code takes no time; with `clock: true` time may pass anywhere, which is expensive. |
 | A call with a finite timeout waits, unless `max_call_timeouts` allows timeouts | Timeouts of `GenServer.call` by default. |
 | Stubs | Whatever the real function does that the stub does not. |
-| Stacktraces are empty | A program that looks into a stacktrace. |
+| Task streams use a model struct that implements Enumerable | Code that inspects the representation of the stream before enumerating it. |
+| Stacktraces are empty | A program that reads a stacktrace or exception fields derived from it, such as the module of a FunctionClauseError or the term of a KeyError. |
 | A message sent through an alias is lost if the alias ends before the receiver gets to a receive, or kept if it gets there first | Nothing: both happen on the BEAM. |
 | Maps and MapSets are enumerated in key order | An order the BEAM does not promise. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
 | Without `shared_ets`, a table is used by its owner only | With it, uses inside one closure or one `try` are one step. |

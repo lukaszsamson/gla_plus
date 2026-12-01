@@ -127,7 +127,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
 
     stops(~S|:erlang.atom_to_binary(v(:é), :latin1)|, "String function")
-    stops(~S|try do :erlang.raise(v(:foo), :val, []) catch _, x -> x end|, "erlang:raise/3")
+    same([~S|try do :erlang.raise(v(:foo), :val, []) catch _, x -> x end|])
 
     stops(
       ~S|try do :erlang.error({:badarg, v(:x)}) rescue e -> e.message end|,

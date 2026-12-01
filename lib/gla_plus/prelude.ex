@@ -79,6 +79,9 @@ defmodule GlaPlus.Prelude do
       {:DOWN, ^ref, _, _, :noproc} ->
         exit(:noproc)
 
+      {:DOWN, ^ref, _, _, ^reason} ->
+        :ok
+
       {:DOWN, ^ref, _, _, other} ->
         exit({other, {:sys, :terminate, [pid, reason, timeout]}})
     after
@@ -209,13 +212,67 @@ defmodule GlaPlus.Prelude do
   def phash2(_term, _range), do: __MODULE__.unsupported(:phash2)
 
   @doc false
-  # (Module.concat/2 of an atom and a string)
-  def module_concat(a, b) when is_atom(a) and is_binary(b) do
-    case Atom.to_string(a) do
-      "Elixir." <> _ = name -> :erlang.binary_to_atom(name <> "." <> b)
-      name -> :erlang.binary_to_atom("Elixir." <> name <> "." <> b)
+  def module_concat(a, b) when (is_atom(a) or is_binary(a)) and (is_atom(b) or is_binary(b)) do
+    prefix =
+      case a do
+        nil -> "Elixir"
+        atom when is_atom(atom) -> concat_prefix(Atom.to_string(atom))
+        bin when is_binary(bin) -> concat_prefix(bin)
+      end
+
+    case b do
+      nil ->
+        :erlang.binary_to_atom(prefix)
+
+      atom when is_atom(atom) ->
+        :erlang.binary_to_atom(prefix <> "." <> partial(Atom.to_string(atom)))
+
+      bin when is_binary(bin) ->
+        :erlang.binary_to_atom(prefix <> "." <> partial(bin))
     end
   end
+
+  defp concat_prefix("Elixir"), do: "Elixir"
+  defp concat_prefix("Elixir." <> _ = bin), do: bin
+  defp concat_prefix(bin), do: "Elixir." <> partial(bin)
+
+  defp partial("Elixir." <> bin), do: bin
+  defp partial("." <> bin), do: bin
+  defp partial(bin), do: bin
+
+  @doc false
+  def set_new(opts), do: set_from_list([], opts)
+
+  @doc false
+  def set_from_list(items, opts) do
+    case :proplists.get_value(:version, opts, 2) do
+      1 -> unsupported(:sets_version_one)
+      2 -> :sets.from_list(items)
+    end
+  end
+
+  @doc false
+  def binary_replace(subject, pattern, replacement)
+      when is_binary(subject) and (is_binary(replacement) or is_function(replacement, 1)) do
+    case :binary.match(subject, pattern) do
+      :nomatch ->
+        subject
+
+      {offset, length} ->
+        part = binary_part(subject, offset, length)
+        value = if is_binary(replacement), do: replacement, else: replacement.(part)
+
+        :erlang.iolist_to_binary([
+          binary_part(subject, 0, offset),
+          value,
+          binary_part(subject, offset + length, byte_size(subject) - offset - length)
+        ])
+    end
+  catch
+    _, _ -> :erlang.error(:badarg)
+  end
+
+  def binary_replace(_, _, _), do: :erlang.error(:badarg)
 
   @doc false
   # (a library feature the model does not have: stops the check)
@@ -235,7 +292,6 @@ defmodule GlaPlus.Prelude do
         rg_meta: 2,
         rg_put_meta: 3,
         rg_whereis: 2,
-        rg_known: 1,
         pg_new: 2,
         pg_join: 3,
         pg_leave: 3,
@@ -273,7 +329,7 @@ defmodule GlaPlus.Prelude do
   @doc """
   `Task.async_stream/3,5`: see `GlaPlus.Models.TaskStream`.
   """
-  def task_async_stream(enum, fun, opts),
+  def task_async_stream(enum, fun, opts) when is_function(fun, 1) and is_list(opts),
     do: GlaPlus.Models.TaskStream.new(enum, fun, opts, :link)
 
   def task_async_stream_mfa(enum, mod, fun, args, opts),
@@ -282,7 +338,7 @@ defmodule GlaPlus.Prelude do
   @doc """
   `Task.Supervisor.async_stream/4,6` and `async_stream_nolink/4,6`.
   """
-  def task_sup_stream(sup, enum, fun, opts, link) do
+  def task_sup_stream(sup, enum, fun, opts, link) when is_function(fun, 1) do
     shutdown = Keyword.get(opts, :shutdown, 5000)
 
     if not ((is_integer(shutdown) and shutdown >= 0) or shutdown == :brutal_kill) do
@@ -298,6 +354,14 @@ defmodule GlaPlus.Prelude do
   @doc """
   `Process.sleep/1`, `:timer.sleep/1`: a receive that accepts nothing.
   """
+  def timer_sleep(time) do
+    receive do
+      :gla_never_sent_to_a_sleeper -> :ok
+    after
+      time -> :ok
+    end
+  end
+
   def sleep(:infinity), do: receive(do: (:gla_never_sent_to_a_sleeper -> :ok))
 
   def sleep(time) when is_integer(time) and time >= 0 do

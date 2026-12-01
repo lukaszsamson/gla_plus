@@ -38,7 +38,7 @@ defmodule GlaPlus.Models.Regex do
 
     found =
       if global,
-        do: all(ast, subject, offset, false, fl),
+        do: all(ast, subject, offset, fl),
         else: first(ast, subject, offset, fl)
 
     idxs = fn m -> indexes(what, m, ngroups, names) end
@@ -212,22 +212,34 @@ defmodule GlaPlus.Models.Regex do
 
   # every match, as :re's `global` gives them: after an empty match, one
   # that is not empty at the same place, else from the next byte on
-  defp all(ast, s, pos, after_empty, fl) do
-    if after_empty do
-      case m([ast, {:nonempty, pos}], s, pos, %{}, fl) do
-        nil ->
-          if pos < byte_size(s), do: all(ast, s, pos + 1, false, fl), else: []
+  # OTP 27's re:loopexec retries at the original search offset even when
+  # the empty match was found later. PCRE2 retries at the match itself.
+  if List.to_integer(:erlang.system_info(:otp_release)) < 28 do
+    defp retry_offset(offset, _start), do: offset
+  else
+    defp retry_offset(_offset, start), do: start
+  end
 
-        {e, caps} ->
-          [{pos, e, caps} | all(ast, s, e, false, fl)]
-      end
-    else
-      case first(ast, s, pos, fl) do
-        [] -> []
-        [{st, e, _} = found] -> [found | all(ast, s, e, st == e, fl)]
-      end
+  defp all(ast, s, pos, fl) when pos <= byte_size(s) do
+    case first(ast, s, pos, fl) do
+      [] ->
+        []
+
+      [{st, e, _} = found] when st != e ->
+        [found | all(ast, s, e, fl)]
+
+      [{st, _, _} = found] ->
+        at = retry_offset(pos, st)
+
+        case m([ast, {:nonempty, at}], s, at, %{}, fl) do
+          nil when st == byte_size(s) -> [found]
+          nil -> [found | all(ast, s, st + 1, fl)]
+          {e, caps} -> [found, {at, e, caps} | all(ast, s, st + (e - at), fl)]
+        end
     end
   end
+
+  defp all(_ast, _s, _pos, _fl), do: []
 
   # --- matching -------------------------------------------------------
   #

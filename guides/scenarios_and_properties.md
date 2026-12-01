@@ -33,7 +33,10 @@ order they are started.
 |---|---|
 | `stubs` | `%{{Mod, :fun, arity} => {StubMod, :fun}}`: replaces a function by one written for the model. Private functions too. |
 | `shared_ets` | `true`: ETS tables are used by processes other than their owner, and every use of a table that others can see is a step. Costs states. |
-| `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. Also: a timer of the program's own has fired before its message is in the mailbox (`cancel_timer/1` says `false` in between). By default a death and its messages are one moment, which is fewer states and misses that window. |
+| `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. Remote synchronous calls, distributed `:pg` and `:global`, and multi-node replay are outside this model. |
+| `lifecycle` | Set to `true` to retain ordered process start and exit events in the property view. Different event orders can increase the number of distinct states. |
+| `task_stream` | `:source` translates the installed Elixir's `Task.async_stream` and `Task.Supervisor.async_stream` implementations, including `Task.Supervised.stream/7`. The default is `:model`. |
+| `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. A sender can signal another receiver while delivery is pending. A monitor installed after the target exits can report `:noproc`. Also: a timer of the program's own has fired before its message is in the mailbox (`cancel_timer/1` says `false` in between). By default a death and its messages are one moment, which is fewer states and misses that window. |
 | `clock` | `false`: time is not modelled, a timer may fire at any moment. `:quiet`: there is a clock, and it moves only when no process can take a step (code takes no time). `true`: time may pass at any moment. |
 | `timer_budgets` | `%{idle: n}` for the timeout a callback returns, `%{"file.ex:LINE" => n}` for timers started at a place: how often such a timer may fire. 0 holds it. |
 | `floats` | `nil`: a float stops the check. `:fractions`: floats are exact fractions; see "What a result means". |
@@ -102,6 +105,7 @@ The view:
 | `alive` | `%{name => boolean}` |
 | `messages` | `%{name => [message]}`: the mailbox. A cast is `{:cast, request}`, a call `{:call, request}`. |
 | `finished` | `true` when the run has ended: nothing is left to do and no timer can still fire (one whose budget is used up cannot). |
+| `history` | With `lifecycle: true`, lists `{:start, pid, creator_pid}` for processes started during the run and `{:exit, pid, reason}` for processes that exit, in transition order. |
 | `started` | `[{pid, alive?}]`: the processes started during the run, in the order they were started. A pid here is the pid a message or a state holds. |
 
 Keep the function small: `x in list` on a list that is not a literal
@@ -124,6 +128,8 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 | `:no_leftover_processes` | a run has ended and a process that was started during it is still alive. |
 | `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |
 | `:no_leftover_timers` | a run has ended and a timer for a living process is still pending. |
+| `:permanent_children_alive` | At the end of a run, a live OTP or DynamicSupervisor still records an active permanent child that is dead or awaiting restart. Intentionally stopped children and starts that returned `:ignore` may have no pid. |
+| `:restart_intensity` | At the end of a run, a live supervisor records more restarts within its restart period than its configured maximum. |
 | `:no_dead_pids_in_state` | a run has ended and the state of a living server still holds the pid of a process that is dead (a client that was never monitored, a worker that was not cleaned up). |
 | `:no_unexpected_messages` | a GenServer is sent a message that only the `handle_info/2` of `use GenServer` takes, the one that logs "received unexpected message". |
 

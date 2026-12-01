@@ -1716,9 +1716,13 @@ The plan
   4. A timer whose message is on its way (#16020). (Done, with
      async_signals: STEP41.md.)
   5. A start and a stop with a finite timeout. (Done: STEP41.md.)
-  6. The view: who started a process, a history of starts and exits;
-     then supervisor laws as checks by name.
-  7. async_signals per receiver; the sender of an exit signal waits
-     for it today (STEP41.md), which gives up some runs.
-  8. More than one node.
-  9. Small ones left by this round: STEP41.md, "Not done".
+  6. The view and supervisor laws: lifecycle: true records starts,
+     creators and exits; permanent_children_alive and restart_intensity
+     check the final state of a live supervisor.
+  7. async_signals orders signals per sender and receiver and explores
+     monitor installation separately from the request.
+  8. Two connected nodes, node-local names and ETS, remote messages
+     and monitors, disconnect and reconnect. Distributed :pg and
+     :global remain open.
+  9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
+     source-backed task stream follow-up.

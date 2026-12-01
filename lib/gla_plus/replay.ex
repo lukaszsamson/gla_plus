@@ -89,6 +89,8 @@ defmodule GlaPlus.Replay do
   def script(result, scenario, expect \\ []) do
     scenario = Scenario.new(scenario)
 
+    if scenario.nodes != [], do: raise(ArgumentError, "replay runs on a single node")
+
     if map_size(scenario.stubs) > 0 do
       raise ArgumentError, "replay is for scenarios without stubs"
     end
@@ -124,7 +126,8 @@ defmodule GlaPlus.Replay do
     steps =
       (result.trace || [])
       |> Enum.reject(
-        &(&1.text =~ ~r/^(killed by an exit signal|is dead:|timer:|time passes:|nothing can run:)/)
+        &(&1.text =~
+            ~r/^(killed by an exit signal|receives a .* signal|is dead:|timer:|time passes:|nothing can run:)/)
       )
       |> Enum.map(&String.to_atom(String.trim(&1.proc)))
       |> Enum.dedup()

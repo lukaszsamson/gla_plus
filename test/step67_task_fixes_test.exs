@@ -167,4 +167,46 @@ defmodule GlaPlus.Step67TaskFixesTest do
     # the window is not there on either Elixir
     assert {:exit, :noproc} not in outcomes(:shutdown, allow_crash: true)
   end
+
+  for {fun, child, marker} <- [
+        {:stream_exit, :spawned2, {:spawn_link_monitor, 2}},
+        {:supervised_stream_exit, :spawned3, {:stream_monitor_spawned, 6}}
+      ] do
+    test "#{fun} preserves the exit reason where Elixir's stream monitors in time" do
+      fun = unquote(fun)
+
+      r =
+        Check.run(%{
+          name: "source_#{fun}",
+          files: ["test/fixtures/task_fixes.ex"],
+          clients: [c1: {Fix.TaskFixes, fun, []}],
+          keep_alive: [:c1],
+          task_stream: :source,
+          async_signals: true,
+          expect_exit: [{unquote(child), :boom}],
+          clock: :quiet,
+          bounds: %{max_int: 10000, max_spawns: 4},
+          checks: [:one_outcome]
+        })
+
+      {:ok, core} = GlaPlus.Loader.core(Task.Supervised)
+
+      fixed? =
+        Enum.any?(:cerl.module_defs(core), fn {name, _} ->
+          :cerl.var_name(name) == unquote(Macro.escape(marker))
+        end)
+
+      if fixed? do
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert r.terminals == [%{c1: {:ok, [exit: :boom]}}]
+      else
+        assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+        assert Enum.sort(r.terminals) == [
+                 %{c1: {:ok, [exit: :boom]}},
+                 %{c1: {:ok, [exit: :noproc]}}
+               ]
+      end
+    end
+  end
 end

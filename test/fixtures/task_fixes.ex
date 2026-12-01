@@ -54,4 +54,23 @@ defmodule Fix.TaskFixes do
     task = Task.async(fn -> exit(:boom) end)
     Task.shutdown(task)
   end
+
+  def stream_exit do
+    Process.flag(:trap_exit, true)
+
+    [1]
+    |> Task.async_stream(fn _ -> exit(:boom) end, max_concurrency: 1, timeout: :infinity)
+    |> Enum.to_list()
+  end
+
+  def supervised_stream_exit do
+    {:ok, sup} = Task.Supervisor.start_link()
+
+    sup
+    |> Task.Supervisor.async_stream_nolink([1], fn _ -> exit(:boom) end,
+      max_concurrency: 1,
+      timeout: :infinity
+    )
+    |> Enum.to_list()
+  end
 end

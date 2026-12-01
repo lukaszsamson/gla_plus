@@ -65,6 +65,9 @@ CatchSegs == {}
 GlaClock == FALSE
 GlaClockQuiet == FALSE
 GlaAsyncSignals == FALSE
+GlaLifecycle == FALSE
+GlaNodes == {}
+GlaInitialNode(p) == TAtom("nonode@nohost")
 GlaRegistrySource == FALSE
 InsertOne(tab, o) == tab
 HasTerminate == {}

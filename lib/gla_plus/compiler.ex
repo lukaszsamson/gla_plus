@@ -509,6 +509,7 @@ defmodule GlaPlus.Compiler do
             # every generated operator as {name, number of parameters}
             ops: [],
             atoms: [],
+            integers: [],
             binaries: [],
             # continuations of effects inside a try: they take an exception
             catch_segs: [],
@@ -595,7 +596,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {Kernel.Utils, :raise, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
-      {mod, fun, arity} in @spawn3 or
+      {mod, fun, arity} in @spawn3 or {mod, fun, arity} == {:erlang, :spawn_opt, 4} or
       {mod, fun, arity} in @starts or
       (mod in @otp_process and core_of(mod) != :error) or
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
@@ -647,6 +648,9 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
     Process.put(:gla_floats, Keyword.get(opts, :floats))
     Process.put(:gla_registry, Keyword.get(opts, :registry, :model))
+    Process.put(:gla_source_stream, Keyword.get(opts, :task_stream) == :source)
+    Process.put(:gla_async_signals, Keyword.get(opts, :async_signals, false))
+    Process.put(:gla_distributed, Keyword.get(opts, :distributed, false))
     Process.put(:gla_clock, Keyword.get(opts, :clock, false) != false)
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
@@ -670,6 +674,7 @@ defmodule GlaPlus.Compiler do
       receives: [],
       ops: [],
       atoms: MapSet.new(),
+      integers: MapSet.new(),
       binaries: MapSet.new(),
       catch_segs: [],
       timer_sites: MapSet.new()
@@ -694,7 +699,12 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_lib_mods, MapSet.new(otp_callbacks(modules, beam_dirs)))
 
     # (Task.async_stream: a stream whose enumeration has effects)
-    tasks = Enum.any?(modules, &(:async_stream in module_atoms(&1, beam_dirs)))
+    tasks =
+      Enum.any?(modules, fn mod ->
+        atoms = module_atoms(mod, beam_dirs)
+        :async_stream in atoms or :async_stream_nolink in atoms
+      end)
+
     Process.put(:gla_task_stream, tasks)
 
     Process.put(
@@ -725,6 +735,7 @@ defmodule GlaPlus.Compiler do
          receives: Enum.reverse(st.receives),
          ops: Enum.reverse(st.ops),
          atoms: Enum.sort(st.atoms),
+         integers: Enum.sort(st.integers),
          binaries: Enum.sort(st.binaries),
          catch_segs: Enum.reverse(st.catch_segs),
          timer_sites: Enum.sort(st.timer_sites),
@@ -745,6 +756,9 @@ defmodule GlaPlus.Compiler do
             :gla_recursive,
             :gla_lib_mods,
             :gla_lazy_enum,
+            :gla_source_stream,
+            :gla_async_signals,
+            :gla_distributed,
             :gla_task_stream,
             :gla_heap,
             :gla_stubs,
@@ -1435,7 +1449,8 @@ defmodule GlaPlus.Compiler do
              # (a library module calling a function of its own that the
              # model has another version of: URI.merge/2 calls parse/1)
              true <-
-               is_map_key(@prelude, {ctx.mod, f, a}) and env[{:gla_letrec, f, a}] == nil and
+               is_map_key(@prelude, {ctx.mod, f, a}) and not source_stream?({ctx.mod, f, a}) and
+                 env[{:gla_letrec, f, a}] == nil and
                  stub(ctx.mod, f, a) == nil do
           comp_call(
             :cerl.c_call(:cerl.c_atom(ctx.mod), :cerl.c_atom(f), :cerl.apply_args(node)),
@@ -1453,20 +1468,28 @@ defmodule GlaPlus.Compiler do
           primop?(node, :remove_message) ->
             kf.({"TAtom(\"ok\")", no_fv()})
 
-          # the stack trace is not modelled: an empty list
+          # The frames retained by the failing operation.
           primop?(node, :build_stacktrace) ->
-            kf.({"Nil", no_fv()})
+            comp_list(:cerl.primop_args(node), env, ctx, fn [{tc, fv}] ->
+              kf.({"Elem(#{tc}, 3)", fv})
+            end)
 
           # raise again what a handler caught; the class travels with the
           # value the handler got in place of the trace
           primop?(node, :raise) ->
             comp_list(:cerl.primop_args(node), env, ctx, fn [{tc, tfv}, reason] ->
-              on_err(ctx, reason, {"TraceClass(#{tc})", tfv})
+              {raw, fv} = reason
+
+              on_err(
+                ctx,
+                {"WithTrace(#{raw}, Elem(#{tc}, 3))", MapSet.union(fv, tfv)},
+                {"TraceClass(#{tc})", tfv}
+              )
             end)
 
           primop?(node, :raw_raise) ->
-            comp_list(:cerl.primop_args(node), env, ctx, fn [class, reason, _trace] ->
-              on_err(ctx, reason, class)
+            comp_list(:cerl.primop_args(node), env, ctx, fn [class, {reason, rf}, {trace, tf}] ->
+              on_err(ctx, {"WithTrace(#{reason}, #{trace})", MapSet.union(rf, tf)}, class)
             end)
 
           # the binary a comprehension collects into (`for <<c <- s>>,
@@ -2197,7 +2220,7 @@ defmodule GlaPlus.Compiler do
 
         caught =
           Enum.take(
-            [{"ErrClass(#{r})", rfv}, {"#{r}.v", rfv}, {"TraceFor(#{r})", rfv}],
+            [{"ErrClass(#{r})", rfv}, {"RawReason(#{r}.v)", rfv}, {"TraceFor(#{r})", rfv}],
             length(evars)
           )
 
@@ -2241,8 +2264,8 @@ defmodule GlaPlus.Compiler do
           Enum.take(
             [
               {"#{pair}[1]", pfv},
-              {"#{pair}[2]", pfv},
-              {"TTup(<<TAtom(\"$gla_trace\"), #{pair}[1]>>)", pfv}
+              {"RawReason(#{pair}[2])", pfv},
+              {"TraceToken(#{pair}[1], #{pair}[2])", pfv}
             ],
             length(evars)
           )
@@ -2604,7 +2627,7 @@ defmodule GlaPlus.Compiler do
     # (what Task.async_stream returns in the model: only in a scenario that
     # has one)
     tasks =
-      if Process.get(:gla_task_stream) == true,
+      if Process.get(:gla_task_stream) == true and not Process.get(:gla_source_stream),
         do: [
           :cerl.c_clause(
             [:cerl.c_alias(x, struct.(GlaPlus.Models.TaskStream))],
@@ -2636,6 +2659,11 @@ defmodule GlaPlus.Compiler do
         ]
 
     :cerl.c_case(value, clauses)
+  end
+
+  defp source_stream?({module, fun, _}) do
+    Process.get(:gla_source_stream) == true and module in [Task, Task.Supervisor] and
+      fun in [:async_stream, :async_stream_nolink]
   end
 
   defp comp_call(node, env, ctx, k) do
@@ -2739,7 +2767,8 @@ defmodule GlaPlus.Compiler do
 
       # (not inside the prelude's own function for it: there the call
       # means the function it replaces)
-      lit? and is_map_key(@prelude, mfa) and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil and
+      lit? and is_map_key(@prelude, mfa) and not source_stream?(mfa) and
+        stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil and
           {GlaPlus.Prelude, elem(@prelude[mfa], 0), length(args) + length(elem(@prelude[mfa], 1))} not in ctx.stack ->
         {pf, defaults} = @prelude[mfa]
 
@@ -2766,18 +2795,21 @@ defmodule GlaPlus.Compiler do
         {_, kf} = k
         kf.({"TAtom(\"ok\")", no_fv()})
 
-      mfa in @spawn3 and stub(elem(mfa, 0), elem(mfa, 1), 3) == nil ->
-        [sm, sf, list] = args
+      (mfa in @spawn3 or mfa == {:erlang, :spawn_opt, 4}) and
+          stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
+        [sm, sf, list | opts] = args
 
         # (written out, the call itself: its effects are then seen)
         body =
           case list_elements(list) do
             {:ok, elems} -> :cerl.c_call(sm, sf, elems)
-            :error -> :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), args)
+            :error -> :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), [sm, sf, list])
           end
 
         comp_call(
-          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(elem(mfa, 1)), [:cerl.c_fun([], body)]),
+          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(elem(mfa, 1)), [
+            :cerl.c_fun([], body) | opts
+          ]),
           env,
           ctx,
           k
@@ -3531,6 +3563,10 @@ defmodule GlaPlus.Compiler do
                else: [0, 1, "False"]
              )
   @sys %{
+    {:erlang, :disconnect_node, 1} => {"disconnect", [0]},
+    {Node, :disconnect, 1} => {"disconnect", [0]},
+    {Node, :connect, 1} => {"connect", [0]},
+    {:net_kernel, :connect_node, 1} => {"connect", [0]},
     {:erlang, :process_flag, 2} => {"flag", [0, 1]},
     {:erlang, :link, 1} => {"link", [0]},
     {:erlang, :unlink, 1} => {"unlink", [0]},
@@ -3706,7 +3742,7 @@ defmodule GlaPlus.Compiler do
   end
 
   @effects Map.keys(@sys) ++
-             @spawn3 ++
+             [{:erlang, :spawn_opt, 4} | @spawn3] ++
              Map.keys(@prelude) ++
              @starts ++
              [
@@ -3963,6 +3999,9 @@ defmodule GlaPlus.Compiler do
       end
 
     cond do
+      mfa == {:erlang, :nodes, 0} and Process.get(:gla_distributed) ->
+        true
+
       mfa in @effects ->
         true
 
@@ -3999,7 +4038,7 @@ defmodule GlaPlus.Compiler do
         end
 
       assume(
-        "maps and MapSets are enumerated in key order (what the BEAM does for up to 32 non-atom keys; not a language guarantee)"
+        "large integer maps use the running BEAM traversal order within the generated key range; other maps use key order"
       )
 
       bif(
@@ -4127,7 +4166,7 @@ defmodule GlaPlus.Compiler do
           )
         end
 
-        if op in ["link", "exit", "monitor", "flag"] do
+        if op in ["link", "exit", "monitor", "flag"] and not Process.get(:gla_async_signals) do
           assume(
             "exit signals take effect when sent: nothing runs between a death and the EXIT / DOWN messages and kills it causes"
           )
@@ -4201,7 +4240,7 @@ defmodule GlaPlus.Compiler do
                {:sets, :to_list}
              ] do
           assume(
-            "maps and MapSets are enumerated in key order (what the BEAM does for up to 32 non-atom keys; not a language guarantee)"
+            "large integer maps use the running BEAM traversal order within the generated key range; other maps use key order"
           )
         end
 
@@ -4286,16 +4325,18 @@ defmodule GlaPlus.Compiler do
 
         kf.({"TTup(<<TAtom(\"$fun\"), #{Enum.map_join(vs, ", ", &elem(&1, 0))}>>)", fvs(vs)})
 
-      # one node
+      # The node of a process or reference.
       mod == :erlang and fun == :node and arity == 0 ->
-        assume("one node: node/0 and node/1 are :nonode@nohost")
-        kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
+        if Process.get(:gla_distributed),
+          do: kf.({"#{heap()}.site", no_fv()}),
+          else: kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
 
       # (of a pid or a reference; of anything else it is badarg, which
       # makes a guard false)
       mod == :erlang and fun == :node and arity == 1 ->
-        assume("one node: node/0 and node/1 are :nonode@nohost")
-        bif("NodeOf", vs, ctx, k)
+        if Process.get(:gla_distributed),
+          do: bif("ProcessNode", vs ++ [{heap(), no_fv()}], ctx, k),
+          else: bif("NodeOf", vs, ctx, k)
 
       # A lookup of a name is a step of its own where the code can be cut
       # into steps: the process behind the name can end, or give the
@@ -4384,7 +4425,7 @@ defmodule GlaPlus.Compiler do
 
       # what `rescue e ->` does to a caught reason
       {mod, fun, arity} == {Exception, :normalize, 3} ->
-        bif("ExcNormalize", Enum.take(vs, 2), ctx, k)
+        bif("ExcNormalize", vs, ctx, k)
 
       # a text for people (a log line, the message of an error that is
       # passed on): what it says about the reason is not modelled
@@ -4436,10 +4477,10 @@ defmodule GlaPlus.Compiler do
 
         bif("PdAll", [{heap(), MapSet.new()}], ctx, k)
 
-      # one node
       {mod, fun, arity} == {:erlang, :nodes, 0} ->
-        assume("one node: nodes/0 is []")
-        kf.({"Nil", no_fv()})
+        if Process.get(:gla_distributed),
+          do: effect("OSys", [{~s("nodes"), no_fv()}, {"<<>>", no_fv()}], ctx, k, :choice),
+          else: kf.({"Nil", no_fv()})
 
       is_map_key(@pdict, {mod, fun, arity}) ->
         {op, none} = @pdict[{mod, fun, arity}]
@@ -4485,7 +4526,14 @@ defmodule GlaPlus.Compiler do
       # raise with an explicit class (reraise, the end of an `after`)
       {mod, fun, arity} == {:erlang, :raise, 3} ->
         [class, reason, trace] = vs
-        {raised, rfv} = on_err(ctx, reason, class)
+
+        {raised, rfv} =
+          on_err(
+            ctx,
+            {"WithTrace(#{elem(reason, 0)}, #{elem(trace, 0)})", fvs([reason, trace])},
+            class
+          )
+
         {returned, vfv} = kf.({"TAtom(\"badarg\")", no_fv()})
 
         {"IF ValidRaise(#{elem(class, 0)}, #{elem(trace, 0)}) THEN #{raised} ELSE #{returned}",
@@ -4676,6 +4724,22 @@ defmodule GlaPlus.Compiler do
       |> Enum.sort_by(&inspect/1)
 
     caps = Enum.map(free, &Map.fetch!(env, &1))
+    # The same `fn` is the same function wherever the code around it was
+    # inlined: two closures it makes are equal when they captured equal
+    # values, as on the BEAM. (The node carries the name the Erlang
+    # compiler gave the fun, so two that read alike are still two.)
+    key = {:fn, ctx.mod, node, free, Map.get(ctx, :rec)}
+
+    id =
+      case Process.get(:gla_remote_funs)[key] do
+        nil -> define_closure(node, vars, free, ctx, key)
+        id -> id
+      end
+
+    {"TFun(#{id}, #{length(vars)}, <<#{codes(caps)}>>)", fvs(caps)}
+  end
+
+  defp define_closure(node, vars, free, ctx, key) do
     cap_params = for _ <- free, do: fresh("x")
     arg_params = for _ <- vars, do: fresh("x")
 
@@ -4687,10 +4751,13 @@ defmodule GlaPlus.Compiler do
 
     here = Process.get(:gla_loc)
 
-    {body, _} =
-      with_heap("h", fn -> comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail()) end)
+    body = fn ->
+      {body, _} =
+        with_heap("h", fn -> comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail()) end)
 
-    Process.put(:gla_loc, here)
+      Process.put(:gla_loc, here)
+      body
+    end
 
     # A closure with effects is compiled a second time, as process code:
     # that is what a call from process code runs (through a return frame).
@@ -4709,33 +4776,16 @@ defmodule GlaPlus.Compiler do
         end
       end
 
-    # The same `fn` is the same function wherever the code around it was
-    # inlined: two closures it makes are equal when they captured equal
-    # values, as on the BEAM. (The node carries the name the Erlang
-    # compiler gave the fun, so two that read alike are still two.)
-    key = {:fn, ctx.mod, node, free, Map.get(ctx, :rec)}
-
-    id =
-      case Process.get(:gla_remote_funs)[key] do
-        nil ->
-          id =
-            register_fun(
-              length(vars),
-              cap_params ++ arg_params,
-              body,
-              "fn at #{here}",
-              proc,
-              stepful?(:cerl.fun_body(node), ctx.mod)
-            )
-
-          Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, id))
-          id
-
-        id ->
-          id
-      end
-
-    {"TFun(#{id}, #{length(vars)}, <<#{codes(caps)}>>)", fvs(caps)}
+    register_fun(
+      length(vars),
+      cap_params ++ arg_params,
+      body,
+      "fn at #{here}",
+      proc,
+      stepful?(:cerl.fun_body(node), ctx.mod),
+      nil,
+      key
+    )
   end
 
   # &name/arity of a local function, as a closure that captures nothing.
@@ -4831,7 +4881,7 @@ defmodule GlaPlus.Compiler do
 
   # `eff`: the closure has effects of its own. One that is process code
   # only because it calls a closure it captured has effects when that one has.
-  defp register_fun(arity, params, body, what, proc, eff, mfa \\ nil) do
+  defp register_fun(arity, params, body, what, proc, eff, mfa \\ nil, key \\ nil) do
     st = Process.get(:gla_state)
     id = length(st.funs) + 1
     op = "F#{id}"
@@ -4844,6 +4894,11 @@ defmodule GlaPlus.Compiler do
           %{id: id, arity: arity, ncap: ncap, op: op, pop: pop, eff: eff, mfa: mfa} | st.funs
         ]
     })
+
+    # A resume closure can compile a call back into the function that
+    # creates it. Publish its identity before compiling either body.
+    if key, do: Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, id))
+    body = if is_function(body, 0), do: body.(), else: body
 
     if proc do
       add_def(
@@ -5472,7 +5527,9 @@ defmodule GlaPlus.Compiler do
 
   defp map_pairs([pair | rest], m, env, ctx, k) do
     op =
-      if :cerl.concrete(:cerl.map_pair_op(pair)) == :exact, do: "BifMapUpdate", else: "BifMapPut"
+      if :cerl.concrete(:cerl.map_pair_op(pair)) == :exact,
+        do: "MapExactUpdate",
+        else: "BifMapPut"
 
     comp_list([:cerl.map_pair_key(pair), :cerl.map_pair_val(pair)], env, ctx, fn [key, val] ->
       bif(op, [key, val, m], ctx, big(fn m2 -> map_pairs(rest, m2, env, ctx, k) end))
@@ -5503,7 +5560,12 @@ defmodule GlaPlus.Compiler do
   defp has_fun?([h | t]), do: has_fun?(h) or has_fun?(t)
   defp has_fun?(_), do: false
 
-  defp lit(n) when is_integer(n), do: {:ok, "TInt(#{n})"}
+  defp lit(n) when is_integer(n) do
+    if st = Process.get(:gla_state),
+      do: Process.put(:gla_state, %{st | integers: MapSet.put(st.integers, n)})
+
+    {:ok, "TInt(#{n})"}
+  end
 
   # a float: the fraction with the smallest denominator that is this float
   defp lit(f) when is_float(f) do

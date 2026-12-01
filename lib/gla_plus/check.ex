@@ -609,6 +609,8 @@ defmodule GlaPlus.Check do
           :messages,
           :finished,
           :started,
+          :history,
+          :start,
           :ok,
           :exit,
           :running,
@@ -643,17 +645,18 @@ defmodule GlaPlus.Check do
       if props == [] do
         ""
       else
-        fields = [
-          state: tla_map(with_state, &"GlaStateOf(#{&1})"),
-          result: tla_map(all, &"GlaResultOf(#{&1})"),
-          alive: tla_map(all, &"GlaBool(Alive(#{&1}))"),
-          messages:
-            tla_map(all, &"TList([i \\in 1..Len(mbox[#{&1}]) |-> GlaMessage(mbox[#{&1}][i])])"),
-          finished: "GlaBool(Ended)",
-          # the processes started during the run, in the order they were
-          # started: {pid, alive?}
-          started: "GlaStarted"
-        ]
+        fields =
+          [
+            state: tla_map(with_state, &"GlaStateOf(#{&1})"),
+            result: tla_map(all, &"GlaResultOf(#{&1})"),
+            alive: tla_map(all, &"GlaBool(Alive(#{&1}))"),
+            messages:
+              tla_map(all, &"TList([i \\in 1..Len(mbox[#{&1}]) |-> GlaMessage(mbox[#{&1}][i])])"),
+            finished: "GlaBool(Ended)",
+            # the processes started during the run, in the order they were
+            # started: {pid, alive?}
+            started: "GlaStarted"
+          ] ++ if(scenario.lifecycle, do: [history: "TList(lifecycle)"], else: [])
 
         """
         GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
@@ -757,6 +760,7 @@ defmodule GlaPlus.Check do
       GlaCheck_no_unexpected_messages == ~(halt = <<>> /\\ last.act = "recv" /\\ last.loc = "use GenServer default" /\\ last.out[1] = "ret")
       RECURSIVE GlaDeadPid(_)
       GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsImp(v) /\\ (GlaDeadPid(v.it) \\/ \\E i \\in 1..Len(v.il) : GlaDeadPid(v.il[i]))) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k])) \\/ (IsFun(v) /\\ \\E i \\in 1..Len(v.f[3]) : GlaDeadPid(v.f[3][i]))
+      #{supervision_checks(scenario, ended)}
       GlaCheck_no_dead_pids_in_state == #{ended} \\A p \\in Procs : (Alive(p) /\\ st[p] # NoneT) => ~GlaDeadPid(st[p])
       """
   end
@@ -823,6 +827,43 @@ defmodule GlaPlus.Check do
     specs
   end
 
+  defp supervision_checks(scenario, ended) do
+    if Enum.any?(scenario.checks, &(&1 in [:permanent_children_alive, :restart_intensity])) do
+      static = fn mod ->
+        for {name, {^mod, _}} <- scenario.servers, do: to_string(name)
+      end
+
+      """
+      GlaOtpSup(p) == p \\in {#{Enum.join(static.(:supervisor), ", ")}} \\/ DynMod(p) = TAtom("supervisor")
+      GlaDynSup(p) == p \\in {#{Enum.join(static.(DynamicSupervisor), ", ")}} \\/ DynMod(p) = TAtom("Elixir.DynamicSupervisor")
+      GlaChildUp(x) == IsPid(x) /\\ PidOf(x) \\in Procs /\\ Alive(PidOf(x))
+      GlaOtpChildren(s) ==
+        LET specs == Elem(Elem(s, 4), 2).m
+            permanent(c) == Elem(c, 5) = TAtom("permanent")
+            up(c) == Elem(c, 2) = TAtom("undefined") \\/ GlaChildUp(Elem(c, 2))
+        IN IF Elem(s, 3) = TAtom("simple_one_for_one")
+           THEN (\\E id \\in DOMAIN specs : permanent(specs[id])) =>
+                  (\\A pid \\in DOMAIN Elem(Elem(s, 5), 2).m : GlaChildUp(pid))
+           ELSE \\A id \\in DOMAIN specs : permanent(specs[id]) => up(specs[id])
+      GlaDynChildren(s) ==
+        LET cs == s.m[TAtom("children")].m
+        IN \\A pid \\in DOMAIN cs :
+             IF IsTagged(cs[pid], 2, "restarting")
+             THEN Elem(Elem(cs[pid], 2), 2) # TAtom("permanent")
+             ELSE Elem(cs[pid], 2) = TAtom("permanent") => GlaChildUp(pid)
+      GlaRestartLimit(times, limit, period) ==
+        times = Nil \\/ Cardinality({i \\in DOMAIN times.l :
+          Head(times.l).i - times.l[i].i <= period.i}) <= limit.i
+      GlaCheck_permanent_children_alive == #{ended} \\A p \\in Procs :
+        Alive(p) => IF GlaOtpSup(p) THEN GlaOtpChildren(st[p]) ELSE IF GlaDynSup(p) THEN GlaDynChildren(st[p]) ELSE TRUE
+      GlaCheck_restart_intensity == #{ended} \\A p \\in Procs :
+        Alive(p) => IF GlaOtpSup(p) THEN GlaRestartLimit(Elem(st[p], 8), Elem(st[p], 6), Elem(st[p], 7))
+                    ELSE IF GlaDynSup(p) THEN GlaRestartLimit(st[p].m[TAtom("restarts")], st[p].m[TAtom("max_restarts")], st[p].m[TAtom("max_seconds")])
+                    ELSE TRUE
+      """
+    end
+  end
+
   # A constant of an abstract specification, as TLA+: what GlaPlain
   # makes of the same Elixir value.
   defp plain_value(n) when is_integer(n), do: Integer.to_string(n)
@@ -869,6 +910,12 @@ defmodule GlaPlus.Check do
 
   defp check_text("no_leftover_timers"),
     do: "a run has ended and a timer for a living process is still pending"
+
+  defp check_text("permanent_children_alive"),
+    do: "a live supervisor records a permanent child that has not recovered"
+
+  defp check_text("restart_intensity"),
+    do: "a live supervisor recorded too many restarts in its configured period"
 
   defp check_text("no_dead_pids_in_state"),
     do:
@@ -1064,6 +1111,7 @@ defmodule GlaPlus.Check do
   defp describe_in("receive", {:rec, m}), do: "receive takes #{short(message_term(m))}"
   defp describe_in("timeout", _), do: "receive times out"
   defp describe_in("killed", _), do: "killed by an exit signal"
+  defp describe_in("signal", _), do: ""
   defp describe_in("bury", _), do: "is dead:"
   defp describe_in("fire", _), do: "timer:"
   defp describe_in("late", _), do: ""
@@ -1102,8 +1150,10 @@ defmodule GlaPlus.Check do
       else: "waits in receive (after #{short(after_)})"
   end
 
+  defp describe_out(["signal", kind]), do: "receives a #{kind} signal"
+
   defp describe_out(["signals", n]),
-    do: "#{n} EXIT / DOWN message(s) delivered to linked and monitoring processes"
+    do: "#{n} exit or monitor notification(s)"
 
   defp describe_out(["timers", _n]), do: "the timer budget is used up and a timer is pending"
 

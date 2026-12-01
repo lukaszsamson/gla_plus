@@ -28,6 +28,15 @@ defmodule Fix.TreeLaw do
     sup
   end
 
+  # A supervisor that forgets to replace a dead child.
+  def ignore_exit(_pid, _reason, state), do: {:ok, state}
+
+  # Leave a burst larger than the configured intensity in the OTP
+  # supervisor's restart history.
+  def too_many_restarts(state) do
+    {:ok, put_elem(state, 7, List.duplicate(0, elem(state, 5) + 1))}
+  end
+
   def observer, do: :ok
 
   @doc """

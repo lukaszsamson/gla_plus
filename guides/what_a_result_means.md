@@ -45,9 +45,9 @@ A pass is a bounded check, not a proof. It covers:
 | A call with a finite timeout waits, unless `max_call_timeouts` allows timeouts | Timeouts of `GenServer.call` by default. |
 | Stubs | Whatever the real function does that the stub does not. |
 | Task streams use a model struct that implements Enumerable | Code that inspects the representation of the stream before enumerating it. |
-| Stacktraces are empty | A program that reads a stacktrace or exception fields derived from it, such as the module of a FunctionClauseError or the term of a KeyError. |
+| Stacktraces are partial | Failed map lookups and replacements retain their BIF arguments so a rescued `KeyError.term` contains the map. A program that inspects caller frames, source locations, or the module of a `FunctionClauseError` can observe missing information. |
 | A message sent through an alias is lost if the alias ends before the receiver gets to a receive, or kept if it gets there first | Nothing: both happen on the BEAM. |
-| Maps and MapSets are enumerated in key order | An order the BEAM does not promise. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
+| Enumeration order depends on the keys | Maps with more than 32 integer keys use traversal ranks from the running BEAM. The rank table covers integer literals and up to 4096 consecutive integers within the scenario bounds. A computed key outside the table stops the check. Other maps use key order. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
 | Without `shared_ets`, a table is used by its owner only | With it, uses inside one closure or one `try` are one step. |
 
 ## Models of libraries

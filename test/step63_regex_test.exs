@@ -20,6 +20,12 @@ defmodule GlaPlus.Step63RegexTest do
     :ok
   end
 
+  test "global retry of a nonempty alternative after an empty match" do
+    pattern = ~S(\b|\s)
+    options = [:global, {:capture, :first, :index}]
+    assert Rx.run(pattern, [], "ab cd ", options) == :re.run("ab cd ", pattern, options)
+  end
+
   @atoms ["a", "b", "A", "_", " ", "1", ".", "\\d", "\\w", "\\s", "\\D", "\\W", "\\S", "[ab]"] ++
            ["[^a]", "[a-c1]", "[\\d_]", "[[:alpha:]]", "[^\\w]", "[]a]", "[a-]", "\\.", "\\n"] ++
            ["-", "{", "x{", ","]

@@ -65,7 +65,8 @@ defmodule GlaPlus.Emit do
                 do: Compiler.entry_operator(mod, fun, 1)
 
           # (the atoms of the view, so that they have a place in the order)
-          for a <- GlaPlus.Check.view_atoms(scenario), do: Compiler.literal!(a)
+          for a <- GlaPlus.Check.view_atoms(scenario) ++ Keyword.keys(scenario.nodes),
+              do: Compiler.literal!(a)
 
           {server_parts, client_parts, statem_parts, started_parts(modules, [], []), props}
         end,
@@ -73,6 +74,9 @@ defmodule GlaPlus.Emit do
         scenario.stubs,
         shared_ets: scenario.shared_ets,
         floats: scenario.floats,
+        task_stream: scenario.task_stream,
+        async_signals: scenario.async_signals,
+        distributed: scenario.nodes != [],
         registry: scenario.registry,
         clock: scenario.clock,
         hof_dynamic: hof_dynamic,
@@ -114,6 +118,9 @@ defmodule GlaPlus.Emit do
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
     GlaClock == #{if scenario.clock, do: "TRUE", else: "FALSE"}
+    #{integer_key_order(scenario.bounds, compiled.integers)}
+    #{node_definitions(scenario.nodes)}
+    GlaLifecycle == #{if scenario.lifecycle, do: "TRUE", else: "FALSE"}
     GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
     GlaAsyncSignals == #{if scenario.async_signals, do: "TRUE", else: "FALSE"}
     GlaRegistrySource == #{if scenario.registry == :source, do: "TRUE", else: "FALSE"}
@@ -236,6 +243,50 @@ defmodule GlaPlus.Emit do
        for({_, {m, _}} <- scenario.servers ++ scenario.statems, do: m) ++
        for({_, {m, _, _}} <- scenario.clients, do: m))
     |> Enum.uniq()
+  end
+
+  defp node_definitions([]) do
+    "GlaNodes == {}\nGlaInitialNode(p) == TAtom(\"nonode@nohost\")"
+  end
+
+  defp node_definitions(nodes) do
+    [{a, group}, {b, _}] = nodes
+
+    "GlaNodes == {#{term(a)}, #{term(b)}}\n" <>
+      "GlaInitialNode(p) == IF p \\in {#{Enum.join(group, ", ")}} THEN #{term(a)} ELSE #{term(b)}"
+  end
+
+  # Large integer maps are hash tries. The traversal order of any subset
+  # that is itself a hash trie is the order of its keys in the larger trie.
+  defp integer_key_order(%{min_int: low, max_int: high}, literals) do
+    {low, high} =
+      if high - low < 4096 do
+        {low, high}
+      else
+        first = max(low, min(-2048, high - 4095))
+        {first, first + 4095}
+      end
+
+    extra = Enum.reject(literals, &(&1 in low..high))
+
+    positions =
+      (Enum.to_list(low..high) ++ extra)
+      |> Map.new(&{&1, true})
+      |> Map.keys()
+      |> Enum.with_index()
+      |> Map.new()
+
+    ranks = Enum.map_join(low..high, ",", &Map.fetch!(positions, &1))
+    other = Enum.map(extra, &"k = #{&1} -> #{Map.fetch!(positions, &1)}")
+
+    missing =
+      ~s|Assert(FALSE, "GLA_UNSUPPORTED large integer map outside the generated traversal ranks")|
+
+    """
+    GlaIntKeyBase == #{low}
+    GlaIntKeyRanks == <<#{ranks}>>
+    GlaOtherIntRank(k) == #{ranked(other, missing)}
+    """
   end
 
   defp order_definitions(names, compiled, module_atoms) do

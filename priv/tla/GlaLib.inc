@@ -160,7 +160,16 @@ ListsSort(a)        == IF IsList(a) THEN Ok(TList(SortTerms(a.l))) ELSE Err(TAto
 
 \* ---- maps ------------------------------------------------------------------
 BadMap(m) == Err(TTup(<<TAtom("badmap"), m>>))
-MapKeysSeq(m)  == SortTermSet(DOMAIN m.m)
+IntKeyRank(k) == IF k.i >= GlaIntKeyBase /\ k.i <= GlaIntKeyBase + (Len(GlaIntKeyRanks) - 1)
+                 THEN GlaIntKeyRanks[k.i - GlaIntKeyBase + 1]
+                 ELSE GlaOtherIntRank(k.i)
+RECURSIVE HashKeys(_)
+HashKeys(S) == IF S = {} THEN <<>>
+               ELSE LET k == CHOOSE x \in S : \A y \in S : IntKeyRank(x) <= IntKeyRank(y)
+                    IN <<k>> \o HashKeys(S \ {k})
+MapKeysSeq(m) == LET S == DOMAIN m.m
+                 IN IF Cardinality(S) > 32 /\ (\A k \in S : IsInt(k))
+                    THEN HashKeys(S) ELSE SortTermSet(S)
 
 \* to_string, atoms and inspect
 StrOf(x) == IF Is(x, "b") THEN Ok(x)
@@ -295,8 +304,8 @@ MapsIterator(m) == IF IsMap(m) THEN Ok(TImp(<<TInt(0)>>, m)) ELSE BadMap(m)
 MapsIteratorOrder(m, gla_order) ==
   IF ~IsMap(m) THEN BadMap(m)
   ELSE IF gla_order = TAtom("undefined") THEN MapsIterator(m)
-  ELSE IF gla_order = TAtom("ordered") THEN Ok(MapIt(MapKeysSeq(m), m))
-  ELSE IF gla_order = TAtom("reversed") THEN Ok(MapIt(Rev(MapKeysSeq(m)), m))
+  ELSE IF gla_order = TAtom("ordered") THEN Ok(MapIt(SortTermSet(DOMAIN m.m), m))
+  ELSE IF gla_order = TAtom("reversed") THEN Ok(MapIt(Rev(SortTermSet(DOMAIN m.m)), m))
   ELSE IF IsFun(gla_order) /\ gla_order.f[2] = 2 THEN Err(Unsupported(-19)) ELSE BadArg
 RECURSIVE ItChain(_, _), MapsToList(_)
 ItChain(ks, m) == IF ks = <<>> THEN TAtom("none")
@@ -366,9 +375,13 @@ ViaBad(t, rgk, alive) ==
                                  /\ e.owner \in alive
 NameOf(x, h) == LET live == {e \in h.reg : e[1] = x /\ e[2] \in h.alive}
                 IN  IF ViaReg(x) THEN ViaIn(x, h.rg, h.alive)
-                    ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE Resolve(x)
+                    ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE LET q == Resolve(x) IN IF q = "noproc" \/ GlaNodes = {} \/ h.sites[q] = h.site THEN q ELSE "noproc"
 Registered(x, h) == NameOf(x, h) # "noproc" /\ NameOf(x, h) \in h.alive
 \* GenServer.whereis/1: a pid as it is, the pid behind a name, or nil
+ProcessNode(x,h) == IF IsPid(x) /\ x.p \in DOMAIN h.sites THEN Ok(h.sites[x.p])
+                     ELSE IF IsRef(x) /\ x.r[1] \in DOMAIN h.sites THEN Ok(h.sites[x.r[1]])
+                     ELSE IF Is(x,"e") /\ x.e[1] \in DOMAIN h.sites THEN Ok(h.sites[x.e[1]])
+                     ELSE NodeOf(x)
 WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
                   ELSE IF ViaBad(x, h.rgk, h.alive) THEN BadArg
                   ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(TAtom("nil"))
@@ -384,7 +397,8 @@ InfoRegName(x, dead, none, h) ==
   ELSE LET q   == PidOf(x)
            dyn == {e \in h.reg : e[2] = q}
            tag(n) == Ok(TTup(<<TAtom("registered_name"), n>>))
-       IN  IF q \notin h.alive THEN Ok(dead)
+       IN  IF q \in DOMAIN h.sites /\ h.sites[q] # h.site THEN BadArg
+           ELSE IF q \notin h.alive THEN Ok(dead)
            ELSE IF dyn # {} THEN tag((CHOOSE e \in dyn : TRUE)[1])
            ELSE IF StaticName(q) # Nil THEN tag(StaticName(q))
            ELSE Ok(none)
@@ -636,9 +650,12 @@ TabKey(h, id) ==
 HasTab(h, t) == t \in DOMAIN h.tabs
 SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]
 
+LocalHeir(o, h) == ~IsHeirOpt(o) \/ PidOf(Elem(o, 2)) \notin DOMAIN h.sites
+                   \/ h.sites[PidOf(Elem(o, 2))] = h.site
+
 EtsNew(self, name, opts, h) ==
   IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
-  ELSE IF \E i \in 1..Len(opts.l) : ~EtsOptOk(opts.l[i]) THEN BadArg
+  ELSE IF \E i \in 1..Len(opts.l) : (~EtsOptOk(opts.l[i]) \/ ~LocalHeir(opts.l[i], h)) THEN BadArg
   ELSE LET tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
            tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>,
                    owner |-> self, name |-> name, id |-> [e |-> <<self, h.next>>],
@@ -779,7 +796,8 @@ EtsUpdateElement(self, t, k, up, h) ==
 Transfer(t, from, data) == TTup(<<TAtom("ETS-TRANSFER"), t, TPid(from), data>>)
 EtsGiveAway(self, t, pid, data, h) ==
   WithOwned(self, t, h, LAMBDA tab :
-    IF ~IsPid(pid) \/ PidOf(pid) = self \/ PidOf(pid) \notin h.alive THEN BadArg
+    IF ~IsPid(pid) \/ PidOf(pid) = self \/ PidOf(pid) \notin h.alive
+       \/ (PidOf(pid) \in DOMAIN h.sites /\ h.sites[PidOf(pid)] # h.site) THEN BadArg
     ELSE OkH(True, [SetTab(h, t, [tab EXCEPT !.owner = PidOf(pid)])
                       EXCEPT !.out = Append(@, <<PidOf(pid), Transfer(t, self, data)>>)]))
 
@@ -788,7 +806,7 @@ EtsSetopts(self, t, opt, h) ==
   WithOwned(self, t, h, LAMBDA tab :
     LET opts == ObjSeq(opt)
     IN IF opts = <<>> THEN OkH(True, h)
-       ELSE IF \A i \in 1..Len(opts) : HeirOpt(opts[i])
+       ELSE IF \A i \in 1..Len(opts) : HeirOpt(opts[i]) /\ LocalHeir(opts[i], h)
        THEN OkH(True, SetTab(h, t, [tab EXCEPT !.heir = EtsHeir(opts)]))
        ELSE BadArg)
 

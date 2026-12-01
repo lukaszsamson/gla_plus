@@ -307,14 +307,19 @@ lookup was read in one step, so two lookups in it always agreed: of
 three outcomes of a process that gives its name up meanwhile, the model
 had two. The lookups now count as effects (step 79).
 
-## Not done
+## Follow-up
 
-  * `e.term` of the `KeyError` of `Map.fetch!/2` (the BEAM fills it
-    from the stack trace).
-  * The order in which a map with more than 32 integer keys is
-    enumerated.
-  * On OTP 27 (the PCRE before PCRE2) `:re`'s `global` stops earlier
-    after an empty match in one generated case (`\b|\s`): the model
-    follows OTP 28 there.
-  * `Task.Supervised.stream/7` from source, and with it the two stream
-    fixes of November.
+Failed map BIFs now retain the arguments that Elixir uses to fill
+`KeyError.term`. Large integer maps use the running BEAM's traversal
+order within the generated rank table. OTP 27's global regex search
+retries a nonempty alternative at the original search offset.
+
+`task_stream: :source` runs the installed Elixir's stream code. With
+asynchronous monitor delivery, an immediately exiting task can give
+`:noproc` on Elixir 1.20.4. The atomic spawn and the supervised-task
+handshake on Elixir main both preserve the exit reason.
+
+The process view can record start and exit events. The named checks
+cover permanent children and restart intensity. Two-node scenarios
+cover local names and ETS, remote sends and monitors, disconnection
+and reconnection. Distributed group membership and locking remain open.

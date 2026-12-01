@@ -48,13 +48,17 @@ EmptyHeap == [next |-> 0, tabs |-> <<>>, pd |-> <<>>]
 ErrC(c, r, h)  == [ok |-> FALSE, v |-> r, c |-> c, h |-> h]
 ErrClass(x)    == IF "c" \in DOMAIN x THEN x.c ELSE TAtom("error")
 ErrHeap(x, h)  == IF "h" \in DOMAIN x THEN x.h ELSE h
+RawReason(r) == IF "gla_frames" \in DOMAIN r THEN r.gla_reason ELSE r
+ErrorTrace(r) == IF "gla_frames" \in DOMAIN r THEN r.gla_frames ELSE TList(<<>>)
+WithTrace(r, t) == IF t = TList(<<>>) THEN r ELSE [gla_reason |-> r, gla_frames |-> t]
 (* The exit reason of a process that does not catch it. *)
 \* The exit reason of a process that an exception ends: {Reason,
 \* Stacktrace} for an error, {{nocatch, Value}, Stacktrace} for a throw,
 \* the reason itself for an exit. The stacktrace is the empty list.
 \* (The model's own stops, an integer out of bounds and unsupported code,
 \* are not Erlang errors and stay as they are.)
-ExitReason(c, r) ==
+ExitReason(c, err) ==
+  LET r == RawReason(err) IN
   IF r = TAtom("$gla_int_overflow")
      \/ (DOMAIN r = {"t"} /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported"))
   THEN r
@@ -63,7 +67,8 @@ ExitReason(c, r) ==
   ELSE r
 (* What a handler gets in place of the stack trace: enough to raise the    *)
 (* same class again.                                                       *)
-TraceFor(x)    == TTup(<<TAtom("$gla_trace"), ErrClass(x)>>)
+TraceToken(c, r) == TTup(<<TAtom("$gla_trace"), c, ErrorTrace(r)>>)
+TraceFor(x) == TraceToken(ErrClass(x), x.v)
 
 IntOverflow == TAtom("$gla_int_overflow")
 InRange(n)  == IF n < MinInt \/ n > MaxInt THEN Err(IntOverflow) ELSE Ok(TInt(n))
@@ -98,10 +103,10 @@ AtomIs(x, s) == Is(x, "a") /\ x.a = s
 (* model's integer range is not an Erlang error: it must stop the check.   *)
 Unsupported(id) == TTup(<<TAtom("$gla_unsupported"), TInt(id)>>)
 IsUnsupported(r) == Is(r, "t") /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported")
-TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 2 /\ t.t[1] = TAtom("$gla_trace")
+TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_trace")
                   THEN t.t[2] ELSE TAtom("error")
 (* The model's own stops are not Erlang errors: no try catches them. *)
-Uncatchable(r) == r = IntOverflow \/ IsUnsupported(r)
+Uncatchable(r) == RawReason(r) = IntOverflow \/ IsUnsupported(RawReason(r))
 (* The exception/1 that `defexception` writes: `dflt` is the struct with   *)
 (* its default fields. A binary is the message (if the struct has one), a  *)
 (* list of {field, value} is put into the struct, a field the struct does  *)
@@ -131,14 +136,24 @@ Exc(mod, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom
 (* is not an exception yet (ErlangError.normalize/2 of Elixir). Fields     *)
 (* that the BEAM fills from the stack trace (the module, function and      *)
 (* arity of a FunctionClauseError or an UndefinedFunctionError) are nil:   *)
-(* the model has no stack traces.                                          *)
+(* only failed map BIFs provide frames.                                    *)
 ExcS(mod, names, vals) ==
   TMap([k \in {TAtom("__struct__"), TAtom("__exception__")} \cup {TAtom(names[i]) : i \in 1..Len(names)} |->
           IF k = TAtom("__struct__") THEN TAtom(mod)
           ELSE IF k = TAtom("__exception__") THEN True
           ELSE vals[CHOOSE i \in 1..Len(names) : TAtom(names[i]) = k]])
 ExcTagged(x, tag, n) == Is(x, "t") /\ Len(x.t) = n /\ x.t[1] = TAtom(tag)
-ExcNormalize(kind, x) ==
+KeyErrorTerm(t) ==
+  IF ~IsList(t) \/ t.l = <<>> THEN TAtom("nil")
+  ELSE LET f == Head(t.l) IN
+       IF ~IsTup(f, 4) \/ ~IsList(f.t[3]) THEN TAtom("nil")
+       ELSE LET args == f.t[3].l
+                mfa == <<f.t[1], f.t[2], Len(args)>>
+            IN CASE mfa \in {<<TAtom("erlang"), TAtom("map_get"), 2>>, <<TAtom("maps"), TAtom("get"), 2>>} -> args[2]
+                 [] mfa = <<TAtom("maps"), TAtom("update"), 3>> -> args[3]
+                 [] mfa \in {<<TAtom("Elixir.Map"), TAtom("update!"), 3>>, <<TAtom("Elixir.Map"), TAtom("get_and_update!"), 3>>} -> args[1]
+                 [] OTHER -> TAtom("nil")
+ExcNormalize(kind, x, t) ==
   IF kind # TAtom("error") THEN Ok(x)
   ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m /\ x.m[TAtom("__exception__")] = True
           /\ TAtom("__struct__") \in DOMAIN x.m /\ IsAtom(x.m[TAtom("__struct__")]) THEN Ok(x)
@@ -170,7 +185,7 @@ ExcNormalize(kind, x) ==
   ELSE IF ExcTagged(x, "badmap", 2) THEN Ok(ExcS("Elixir.BadMapError", <<"term">>, <<x.t[2]>>))
   ELSE IF ExcTagged(x, "badfun", 2) THEN Ok(ExcS("Elixir.BadFunctionError", <<"term">>, <<x.t[2]>>))
   ELSE IF ExcTagged(x, "badkey", 2)
-  THEN Ok(ExcS("Elixir.KeyError", <<"key", "term", "message">>, <<x.t[2], TAtom("nil"), TAtom("nil")>>))
+  THEN Ok(ExcS("Elixir.KeyError", <<"key", "term", "message">>, <<x.t[2], KeyErrorTerm(t), TAtom("nil")>>))
   ELSE IF ExcTagged(x, "badkey", 3)
   THEN Ok(ExcS("Elixir.KeyError", <<"key", "term", "message">>, <<x.t[2], x.t[3], TAtom("nil")>>))
   ELSE IF ExcTagged(x, "badbool", 3)
@@ -821,11 +836,16 @@ EmptyMap == TMap(<<>>)
 MapPutRaw(m, k, v) == TMap([x \in (DOMAIN m.m) \cup {k} |-> IF x = k THEN v ELSE m.m[x]])
 BifMapPut(k, v, m) == IF IsMap(m) THEN Ok(MapPutRaw(m, k, v))
                       ELSE Err(TTup(<<TAtom("badmap"), m>>))
-BifMapUpdate(k, v, m) == IF ~IsMap(m) THEN Err(TTup(<<TAtom("badmap"), m>>))
+BadKey(k, mod, op, args) ==
+  Err(WithTrace(TTup(<<TAtom("badkey"), k>>),
+        TList(<<TTup(<<TAtom(mod), TAtom(op), TList(args), Nil>>)>>)))
+MapExactUpdate(k, v, m) == IF ~IsMap(m) THEN Err(TTup(<<TAtom("badmap"), m>>))
                          ELSE IF ~HasKey(m, k) THEN Err(TTup(<<TAtom("badkey"), k>>))
                          ELSE Ok(MapPutRaw(m, k, v))
+BifMapUpdate(k, v, m) == IF IsMap(m) /\ ~HasKey(m, k) THEN BadKey(k, "maps", "update", <<k, v, m>>)
+                         ELSE MapExactUpdate(k, v, m)
 BifMapGet(k, m) == IF ~IsMap(m) THEN Err(TTup(<<TAtom("badmap"), m>>))
-                   ELSE IF ~HasKey(m, k) THEN Err(TTup(<<TAtom("badkey"), k>>))
+                   ELSE IF ~HasKey(m, k) THEN BadKey(k, "erlang", "map_get", <<k, m>>)
                    ELSE Ok(m.m[k])
 BifIsMapKey(k, m) == IF IsMap(m) THEN Ok(Bool(HasKey(m, k)))
                      ELSE Err(TTup(<<TAtom("badmap"), m>>))

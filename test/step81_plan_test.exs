@@ -1,0 +1,72 @@
+defmodule GlaPlus.Step81PlanTest do
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Fuzz, Check}
+
+  @moduletag :tlc
+  @moduletag timeout: 600_000
+
+  test "large integer maps use hash traversal, and ordered iterators sort" do
+    map = Map.new(-17..17, &{&1 * 1000, &1}) |> inspect(limit: :infinity)
+    sources = ["Map.keys(v(#{map}))", ":maps.to_list(:maps.iterator(v(#{map}), :ordered))"]
+
+    assert Fuzz.compare(sources,
+             helpers: "  def v(x), do: Process.get(:absent, x)",
+             bounds: %{min_int: -20000, max_int: 20000}
+           ) == [:same, :same]
+  end
+
+  test "two nodes have local names and tables and a disconnect can lose an in-flight request" do
+    r =
+      Check.run(%{
+        name: "two_node_monitor",
+        files: ["test/fixtures/plan.ex"],
+        nodes: [left: [:alice], right: [:bob]],
+        clients: [
+          alice: {Fix.Plan, :node_client, [{:pid, :bob}]},
+          bob: {Fix.Plan, :node_worker, [{:pid, :alice}]}
+        ],
+        keep_alive: [:alice, :bob],
+        clock: :quiet,
+        checks: [:one_outcome]
+      })
+
+    assert r.kind == :counterexample, Check.format(r)
+
+    assert Enum.sort(for obs <- r.terminals, do: obs.bob) ==
+             [{:ok, {false, true, [node: :right]}}, {:ok, {true, true, [node: :right]}}]
+
+    assert Enum.all?(r.terminals, &(&1.alice == {:ok, {:noconnection, [], true, [node: :left]}}))
+  end
+
+  test "Task.Supervised.stream/7 from the installed Elixir" do
+    r =
+      Check.run(%{
+        name: "source_task_stream",
+        files: ["test/fixtures/async_stream.ex"],
+        clients: [c1: {Fix.AS, :basic, []}],
+        keep_alive: [:c1],
+        task_stream: :source,
+        clock: :quiet,
+        checks: [:one_outcome],
+        bounds: %{max_mailbox: 8, max_spawns: 5}
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{c1: {:ok, [ok: 2, ok: 4, ok: 6]}}]
+  end
+
+  test "lifecycle events identify the creator and order a child's start before its exit" do
+    r =
+      Check.run(%{
+        name: "lifecycle_events",
+        files: ["test/fixtures/plan.ex"],
+        clients: [c1: {Fix.Plan, :start_worker, []}],
+        keep_alive: [:c1],
+        lifecycle: true,
+        bounds: %{max_spawns: 1},
+        finally: [{Fix.Plan, :saw_worker}]
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+  end
+end

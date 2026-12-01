@@ -72,6 +72,9 @@ defmodule GlaPlus.Scenario do
             # are still on their way (by default a death and its
             # consequences are one moment)
             async_signals: false,
+            task_stream: :model,
+            lifecycle: false,
+            nodes: [],
             # nil: a float stops the check as unsupported. :fractions: floats
             # are exact fractions, which is not what a double is (0.1 + 0.2
             # == 0.3 holds); a result then holds for that arithmetic only
@@ -132,6 +135,9 @@ defmodule GlaPlus.Scenario do
           clock: boolean() | :quiet,
           shared_ets: boolean(),
           async_signals: boolean(),
+          task_stream: :model | :source,
+          lifecycle: boolean(),
+          nodes: keyword([atom()]),
           floats: nil | :fractions,
           registry: :model | :source,
           registered: [name()],
@@ -178,6 +184,8 @@ defmodule GlaPlus.Scenario do
     :no_leftover_monitors,
     :no_leftover_timers,
     :no_dead_pids_in_state,
+    :permanent_children_alive,
+    :restart_intensity,
     :no_unexpected_messages
   ]
 
@@ -350,6 +358,25 @@ defmodule GlaPlus.Scenario do
         raise ArgumentError,
               "unknown checks #{inspect(unknown)}; the checks are #{inspect(@checks)}"
     end
+
+    if s.nodes != [] do
+      if s.registry == :source,
+        do: raise(ArgumentError, "registry: :source requires a single node")
+
+      unless Keyword.keyword?(s.nodes) and length(Enum.uniq(Keyword.keys(s.nodes))) == 2 and
+               length(s.nodes) == 2 and
+               Enum.all?(s.nodes, fn {node, ps} ->
+                 node != :nonode@nohost and is_list(ps) and ps != []
+               end) and Enum.sort(Enum.concat(Keyword.values(s.nodes))) == Enum.sort(names) do
+        raise ArgumentError,
+              "nodes: assigns every scenario process once to one of two named nodes"
+      end
+    end
+
+    unless s.task_stream in [:model, :source],
+      do: raise(ArgumentError, "task_stream: expects :model or :source")
+
+    unless is_boolean(s.lifecycle), do: raise(ArgumentError, "lifecycle: expects a boolean")
 
     unless s.floats in [nil, :fractions],
       do: raise(ArgumentError, "floats: is nil or :fractions, got #{inspect(s.floats)}")

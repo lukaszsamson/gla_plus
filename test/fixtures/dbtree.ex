@@ -18,7 +18,9 @@ defmodule Fix.DbTree do
     ]
 
     {:ok, _} = Supervisor.start_link(children, strategy: :one_for_all)
-    {:ok, pool} = DBConnection.ConnectionPool.start_link({Fix.DbConn, [backoff_type: :exp]})
+    # (the options as DBConnection.child_spec/2 hands them over since 2.10)
+    opts = %{__struct__: DBConnection.SensitiveData, data: [backoff_type: :exp]}
+    {:ok, pool} = DBConnection.ConnectionPool.start_link({Fix.DbConn, opts})
     for c <- clients, do: send(c, {:pool, pool})
     :booted
   end

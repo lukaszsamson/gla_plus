@@ -2,7 +2,7 @@ defmodule GlaPlus.Step10TrackerLossyTest do
   @moduledoc """
   Phoenix.Tracker with the heartbeat losses chosen by the model checker:
   four heartbeats, each reaching a chosen subset of the other replicas
-  (256 patterns), then two healthy rounds. phoenix_pubsub 8ebb24e,
+  (256 patterns), then two healthy rounds. phoenix_pubsub 79d97f0,
   unmodified or with a candidate change to `State.merge/3`.
 
   Properties (scenarios/tracker_lossy_props.tla):

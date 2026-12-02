@@ -325,3 +325,49 @@ cover local names and ETS, remote sends and monitors, disconnection
 and reconnection. Two-node :pg scopes propagate membership changes and
 resynchronise after reconnect. The :global lock model handles partial
 acquisition, rollback and cleanup after a disconnect.
+
+## The second round, checked (steps 82 to 84)
+
+The second round of the two reviews (Fable G to I, Astra 18 to 36) and
+two more (Carbon, Neon) were fixed in step 80 with seven tests and no
+run of the whole suite. Every entry was run again on the BEAM and in
+the model, about 150 programs. They hold, with these exceptions, fixed
+here (step 84):
+
+  * a kernel name of the fix (`own`) was a name scenarios may not use
+    for a process, and the db_connection scenarios use it: 17 tests of
+    step 23 failed;
+  * the fix for an exception in a state enter call (terminate/3 gets
+    the old state) also took the old state for a result that is no
+    result, where the BEAM has the new one;
+  * `Process.info(pid, :registered_name)` after `Process.exit(pid, r)`
+    could still see the name: the request is a signal and arrives
+    behind the exit signal;
+  * `Process.link/1` did not wait for a link exit on its way to the
+    process, as `monitor/1` and `alive?/1` do since the fix;
+  * `:ets.setopts/2` with an option twice is badarg;
+  * a `'$gen_call'` whose from is no `{pid, tag}` went to
+    `handle_info/2`; the check stops.
+
+Left as they are: without `async_signals` a link exit is trapped or not
+as the flag was when the peer died (with the option both outcomes are
+there); the fields of a `FunctionClauseError` and the long message of a
+failed BIF (the guide says so); `GenServer.whereis({name, other_node})`
+on one node.
+
+The two-node scenarios of step 81 asserted what the model says. Step 83
+runs the same clients on two real `:peer` nodes: what the nodes show is
+one of the model's outcomes, for all fourteen.
+
+phoenix_pubsub #148 and #214 (step 82): the model computes what the
+BEAM computes for the scripts of PR #213 and PR #215 -- the old value
+listed after a stale transfer, a second row in the pid index, the
+presence gone after the owner's transfer, `{:badmatch, 2}` for a leave
+in between, and two replicas that disagree after the same two adds.
+#148 is the loss the scenarios of steps 7 to 14 find by exploration;
+they had no leave after the stale transfer and no presence added on two
+replicas, so the crash and #214 were not in them.
+
+The upstream revisions are now phoenix_pubsub 79d97f0 and db_connection
+ee295a7 (v2.10.3; `ConnectionPool.start_link/1` takes its options in a
+`DBConnection.SensitiveData`).

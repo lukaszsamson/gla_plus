@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step47PubSubTest do
   @moduledoc """
-  Phoenix.PubSub (phoenix_pubsub 8ebb24e) with its default adapter, PG2,
+  Phoenix.PubSub (phoenix_pubsub 79d97f0) with its default adapter, PG2,
   unmodified, on one node: `Phoenix.PubSub.Supervisor` (rest_for_one)
   starts the registry and the adapter's supervisor, whose worker joins
   its `:pg` group. `Registry` and `:pg` are the model's

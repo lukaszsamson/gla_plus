@@ -1,7 +1,7 @@
 # Phoenix.Tracker with heartbeat loss chosen by the model checker: each of
 # four heartbeats reaches a chosen subset of the other replicas (256
-# patterns), followed by two healthy rounds. Unmodified phoenix_pubsub 8ebb24e.
-ebin = "_gla/upstream/phoenix_pubsub-8ebb24e/_build/dev/lib/phoenix_pubsub/ebin"
+# patterns), followed by two healthy rounds. Unmodified phoenix_pubsub 79d97f0.
+ebin = "_gla/upstream/phoenix_pubsub-79d97f0/_build/dev/lib/phoenix_pubsub/ebin"
 
 %{
   name: "tracker_lossy",

@@ -1,7 +1,7 @@
 defmodule GlaPlus.Step11ShardReplayTest do
   @moduledoc """
   The Phoenix.Tracker findings replayed on three real, unmodified
-  `Phoenix.Tracker.Shard` processes (phoenix_pubsub 8ebb24e), with every
+  `Phoenix.Tracker.Shard` processes (phoenix_pubsub 79d97f0), with every
   message delivered or lost explicitly by the test. No sleeps, no search:
   each test is one fixed sequence of deliveries.
   """

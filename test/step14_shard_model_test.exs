@@ -1,7 +1,7 @@
 defmodule GlaPlus.Step14ShardModelTest do
   @moduledoc """
   Three UNMODIFIED `Phoenix.Tracker.Shard` processes in the model
-  (phoenix_pubsub 8ebb24e, compiled from its BEAM files), with a model of
+  (phoenix_pubsub 79d97f0, compiled from its BEAM files), with a model of
   Phoenix.PubSub written in Elixir and stubs for timers and links
   (test/fixtures/shard_model.ex, scenarios/shard_t1.exs).
 

@@ -1,8 +1,8 @@
-# Three UNMODIFIED Phoenix.Tracker.Shard processes (phoenix_pubsub 8ebb24e)
+# Three UNMODIFIED Phoenix.Tracker.Shard processes (phoenix_pubsub 79d97f0)
 # running the sequence of the T1 issue draft. Around them: a model of
 # Phoenix.PubSub written in Elixir (Fix.Net), stubs for timers and generated
 # values, and a driver. trap_exit, links and references are the kernel's. See test/fixtures/shard_model.ex.
-ebin = "_gla/upstream/phoenix_pubsub-8ebb24e/_build/dev/lib/phoenix_pubsub/ebin"
+ebin = "_gla/upstream/phoenix_pubsub-79d97f0/_build/dev/lib/phoenix_pubsub/ebin"
 
 shard = fn node ->
   {Phoenix.Tracker.Shard,

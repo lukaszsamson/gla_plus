@@ -2,7 +2,7 @@ defmodule GlaPlus.Step8TrackerRaceTest do
   @moduledoc """
   The Phoenix.Tracker finding (T1) as a concurrent scenario: three replica
   processes around the unmodified `Phoenix.Tracker.State` of phoenix_pubsub
-  8ebb24e. The scenario scripts the heartbeat loss; the order in which the
+  79d97f0. The scenario scripts the heartbeat loss; the order in which the
   observer handles the two transfer acks is left to the model checker.
   """
   use ExUnit.Case, async: false

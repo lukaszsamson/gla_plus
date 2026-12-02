@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step23DbConnectionTest do
   @moduledoc """
-  The checkout protocol of db_connection (6599057), UNMODIFIED:
+  The checkout protocol of db_connection (ee295a7), UNMODIFIED:
   `DBConnection.Ownership.Proxy` and `DBConnection.Holder` from their BEAM
   files, with a one-connection pool written with Holder's pool API, and
   stubs for the clock, for telemetry and for logging helpers

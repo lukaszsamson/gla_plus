@@ -6,10 +6,10 @@ defmodule GlaPlus.Upstream do
 
   @pins %{
     # the revision the Phoenix.Tracker finding (T1) was reported against
-    phoenix_pubsub: {"https://github.com/phoenixframework/phoenix_pubsub.git", "8ebb24e"},
+    phoenix_pubsub: {"https://github.com/phoenixframework/phoenix_pubsub.git", "79d97f0"},
     # "Reject checkouts after deadline (#357)": has the fix for stale
     # ownership deadline timeouts (#355)
-    db_connection: {"https://github.com/elixir-ecto/db_connection.git", "6599057"},
+    db_connection: {"https://github.com/elixir-ecto/db_connection.git", "ee295a7"},
     # release 1.1.0
     nimble_pool: {"https://github.com/dashbitco/nimble_pool.git", "v1.1.0"},
     # an Erlang project: single files are compiled, see erl_ebin/2
@@ -123,7 +123,7 @@ defmodule GlaPlus.Upstream do
       """
 
       unless String.contains?(source, clause),
-        do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
+        do: raise("proxy.ex does not look as expected; the patch was written for ee295a7")
 
       File.write!(path, String.replace(source, clause, ""))
     end)
@@ -182,7 +182,7 @@ defmodule GlaPlus.Upstream do
       """
 
       unless String.contains?(source, from),
-        do: raise("holder.ex does not look as expected; the patch was written for 6599057")
+        do: raise("holder.ex does not look as expected; the patch was written for ee295a7")
 
       File.write!(path, String.replace(source, from, to))
     end)
@@ -230,7 +230,7 @@ defmodule GlaPlus.Upstream do
       """
 
       unless String.contains?(source, from),
-        do: raise("holder.ex does not look as expected; the patch was written for 6599057")
+        do: raise("holder.ex does not look as expected; the patch was written for ee295a7")
 
       File.write!(path, String.replace(source, from, to))
     end)
@@ -284,7 +284,7 @@ defmodule GlaPlus.Upstream do
       patched =
         Enum.reduce(replacements, File.read!(path), fn {from, to}, source ->
           unless String.contains?(source, from),
-            do: raise("proxy.ex does not look as expected; the patch was written for 6599057")
+            do: raise("proxy.ex does not look as expected; the patch was written for ee295a7")
 
           String.replace(source, from, to, global: false)
         end)
@@ -303,7 +303,7 @@ defmodule GlaPlus.Upstream do
       patched =
         Enum.reduce(replacements, File.read!(path), fn {from, to}, source ->
           unless String.contains?(source, from),
-            do: raise("state.ex does not look as expected; the patch was written for 8ebb24e")
+            do: raise("state.ex does not look as expected; the patch was written for 79d97f0")
 
           String.replace(source, from, to, global: false)
         end)

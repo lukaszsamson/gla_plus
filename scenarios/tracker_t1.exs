@@ -1,7 +1,7 @@
 # Phoenix.Tracker finding T1 (phoenix_test/verification/T1_ISSUE_DRAFT.md):
 # three replicas around the unmodified Phoenix.Tracker.State from
-# phoenix_pubsub 8ebb24e. Needs the pinned checkout; see GlaPlus.Upstream.
-ebin = "_gla/upstream/phoenix_pubsub-8ebb24e/_build/dev/lib/phoenix_pubsub/ebin"
+# phoenix_pubsub 79d97f0. Needs the pinned checkout; see GlaPlus.Upstream.
+ebin = "_gla/upstream/phoenix_pubsub-79d97f0/_build/dev/lib/phoenix_pubsub/ebin"
 
 %{
   name: "tracker_t1",

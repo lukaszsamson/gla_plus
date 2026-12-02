@@ -20,7 +20,10 @@ defmodule GlaPlus.Upstream do
     # main of 2026-11-19 (054b6cc51e0d66daea0561fc7262c2e15f2ea4ba, after
     # 0.3.2): the replacement of Phoenix.Tracker, see
     # test/step90_group_test.exs
-    group: {"https://github.com/phoenixframework/group.git", "054b6cc"}
+    group: {"https://github.com/phoenixframework/group.git", "054b6cc"},
+    # main of 2025-10-22 (e35ad71fa729418622e179f84b1df77a116a6f33),
+    # mix.exs says 0.2.1; one module, no dependencies at run time
+    highlander: {"https://github.com/derekkraan/highlander.git", "e35ad71"}
   }
 
   @doc "The `ebin` directory of the project's compiled application."

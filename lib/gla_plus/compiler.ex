@@ -698,6 +698,17 @@ defmodule GlaPlus.Compiler do
       String.to_integer(System.get_env("GLA_SHARED_CODE") || "60")
     )
 
+    for {{:gla_shared_pure, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_closure_free, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_written_size, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_shown, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_effect_target, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+
+    Process.put(
+      :gla_shared_pure_limit,
+      String.to_integer(System.get_env("GLA_SHARED_PURE") || "60")
+    )
+
     Process.put(:gla_mods, MapSet.new(modules ++ @otp_process))
     # (a call whose target is a value chooses among the scenario's own modules)
     # (and Supervisor.Default, the callback module Supervisor.start_link/2
@@ -723,6 +734,11 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_cores, %{})
     Process.put(:gla_entries, %{})
 
+    # GLA_PROF=FILE: what the translation did, per source function (prof/2)
+    if System.get_env("GLA_PROF"),
+      do: Process.put(:gla_prof, %{}),
+      else: Process.delete(:gla_prof)
+
     # (and a stream made with a closure that has effects: Stream.map/2
     # with a send in its function. Enumerating it has effects too.)
     if not tasks and lazy_effects?(modules, beam_dirs),
@@ -731,6 +747,9 @@ defmodule GlaPlus.Compiler do
     try do
       result = fun.()
       st = Process.get(:gla_state)
+
+      if prof = Process.get(:gla_prof),
+        do: File.write!(System.get_env("GLA_PROF"), :erlang.term_to_binary(prof))
 
       {result,
        %__MODULE__{
@@ -1133,19 +1152,19 @@ defmodule GlaPlus.Compiler do
       line && file ->
         # (the module is known where a function begins; inside it, a
         # node of the same file keeps what that gave)
-        here = String.replace(Process.get(:gla_loc), ~r/:\d+$/, "")
+        here = loc_file(Process.get(:gla_loc))
 
         shown =
           cond do
-            mod -> Loader.shown_file(mod, file)
+            mod -> shown(mod, file)
             here == file or String.ends_with?(here, "/" <> file) -> here
-            true -> Path.relative_to_cwd(file)
+            true -> shown(nil, file)
           end
 
         Process.put(:gla_loc, "#{shown}:#{line}")
 
       line ->
-        Process.put(:gla_loc, String.replace(Process.get(:gla_loc), ~r/:\d+$/, "") <> ":#{line}")
+        Process.put(:gla_loc, loc_file(Process.get(:gla_loc)) <> ":#{line}")
 
       mod && Process.get(:gla_loc) == "" ->
         Process.put(:gla_loc, Loader.source(mod))
@@ -1154,6 +1173,41 @@ defmodule GlaPlus.Compiler do
         :ok
     end
   end
+
+  # (set_loc/2 runs for every node that is compiled. With a regular
+  # expression for the line and the working directory asked of the file
+  # server each time, it was most of the time of a translation.)
+  defp shown(mod, file) do
+    key = {:gla_shown, mod, file}
+
+    case Process.get(key) do
+      nil ->
+        shown = Loader.shown_file(mod, file)
+        Process.put(key, shown)
+        shown
+
+      shown ->
+        shown
+    end
+  end
+
+  # "file:12" without its line
+  defp loc_file(loc) do
+    case :binary.matches(loc, ":") do
+      [] ->
+        loc
+
+      found ->
+        {at, _} = List.last(found)
+        line = binary_part(loc, at + 1, byte_size(loc) - at - 1)
+
+        if line != "" and digits?(line), do: binary_part(loc, 0, at), else: loc
+    end
+  end
+
+  defp digits?(<<c, rest::binary>>) when c in ?0..?9, do: digits?(rest)
+  defp digits?(<<>>), do: true
+  defp digits?(_), do: false
 
   defp loc, do: str(Process.get(:gla_loc))
 
@@ -1368,7 +1422,19 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # GLA_PROF: counts per source function. {:nodes, mfa}: Core Erlang nodes
+  # compiled with the function on top of the stack; {:inline, mfa}: times
+  # its body was written out at a call; {:bytes, mfa}: the text those
+  # copies came to, each with everything that follows it in its step.
+  defp prof(key, n \\ 1) do
+    case Process.get(:gla_prof) do
+      nil -> :ok
+      prof -> Process.put(:gla_prof, Map.update(prof, key, n, &(&1 + n)))
+    end
+  end
+
   defp comp(node, env, ctx, {_, kf} = k) do
+    prof({:nodes, List.first(ctx.stack)})
     set_loc(node)
 
     case :cerl.type(node) do
@@ -4009,7 +4075,31 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  defp effect_target?({m, f, a}, seen) do
+  # (The answer for a function is kept: asked again for every path to
+  # it, a chain of functions that each call the next one twice took time
+  # doubling with its length. "Has an effect" holds whatever was seen on
+  # the way; "has none" is kept when nothing below was left out for
+  # having been seen.)
+  defp effect_target?(mfa, seen) do
+    key = {:gla_effect_target, Process.get(:gla_ets_steps), mfa}
+
+    case Process.get(key) do
+      nil ->
+        cuts = Process.get(:gla_effect_cuts, 0)
+        r = effect_target1(mfa, seen)
+        # (GLA_EFFECT_MEMO=0: as before, to measure)
+        if (r or Process.get(:gla_effect_cuts, 0) == cuts) and
+             System.get_env("GLA_EFFECT_MEMO") != "0",
+           do: Process.put(key, r)
+
+        r
+
+      r ->
+        r
+    end
+  end
+
+  defp effect_target1({m, f, a}, seen) do
     {mod, fun, _} =
       mfa =
       case stub(m, f, a) do
@@ -4031,7 +4121,11 @@ defmodule GlaPlus.Compiler do
       mod == Enumerable and Process.get(:gla_task_stream) == true ->
         effect_target?({GlaPlus.Models.TaskStream, fun, a}, seen)
 
-      MapSet.member?(seen, mfa) or not MapSet.member?(Process.get(:gla_mods), mod) ->
+      not MapSet.member?(Process.get(:gla_mods), mod) ->
+        false
+
+      MapSet.member?(seen, mfa) ->
+        Process.put(:gla_effect_cuts, Process.get(:gla_effect_cuts, 0) + 1)
         false
 
       true ->
@@ -4697,9 +4791,15 @@ defmodule GlaPlus.Compiler do
 
   # An operator that may change the heap: it takes the current heap as its
   # last argument and returns OkH(value, heap) or Err(reason).
-  defp hbif(op, vs, ctx, k) do
+  defp hbif(op, vs, ctx, k, uses_tables \\ true) do
     # giving a table away sends a message: always the last thing in a step
-    {_, kf} = if op == "EtsGiveAway", do: step_end(ctx, k, true), else: step_end(ctx, k)
+    {_, kf} =
+      cond do
+        op == "EtsGiveAway" -> step_end(ctx, k, true)
+        uses_tables -> step_end(ctx, k)
+        true -> k
+      end
+
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     call = "#{op}(#{codes(vs)}, #{heap()})"
@@ -4988,7 +5088,7 @@ defmodule GlaPlus.Compiler do
         add_def(
           name,
           arity + 2,
-          "\\* #{inspect(mod)}.#{fun}/#{arity} (recursive)\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
+          "\\* #{inspect(mod)}.#{fun}/#{arity} (#{if recursive?(mfa), do: "recursive", else: "without steps, written once"})\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
         )
 
         name
@@ -5306,7 +5406,18 @@ defmodule GlaPlus.Compiler do
       # taken again in the same step). Written out at every call instead,
       # a module grows with the number of paths to the function, not with
       # the code: Access.get/3 under a supervisor was there 500 times.
-      ctx.mode == :code and not Map.get(ctx, :nohof, false) and shared_code?(mfa) ->
+      # A function without steps that is not small: written once too, as
+      # an operator that evaluates to its value and the heap (what a
+      # recursive function without effects is). Written out at every call
+      # instead, the text doubles with every level of a chain of functions
+      # that each call the next one twice.
+      ctx.mode in [:code, :fun] and shared_pure?(mfa, ctx) ->
+        prof({:shared_pure, mfa})
+        hbif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k, false)
+
+      ctx.mode == :code and
+        (not Map.get(ctx, :nohof, false) or System.get_env("GLA_SHARED_NOHOF") != "0") and
+          shared_code?(mfa) ->
         proc = proc_operator(mfa, ctx)
 
         push_call(
@@ -5336,10 +5447,35 @@ defmodule GlaPlus.Compiler do
                   )
               end
 
-            bind_all(:cerl.fun_vars(def), vs, %{}, fn env ->
-              set_loc(def, mod)
-              comp(:cerl.fun_body(def), env, %{ctx | mod: mod, stack: [mfa | ctx.stack]}, k2)
-            end)
+            prof({:inline, mfa})
+
+            if Process.get(:gla_prof) do
+              size = :cerl_trees.size(:cerl.fun_body(def))
+              big = size >= Process.get(:gla_shared_code_limit)
+
+              prof(
+                {:inline_why,
+                 cond do
+                   not big -> :small
+                   ctx.mode != :code and stepful_target?(mfa) -> :steps_in_fun_mode
+                   ctx.mode != :code -> :no_steps_in_fun_mode
+                   stepful_target?(mfa) and Map.get(ctx, :nohof, false) -> :steps_nohof
+                   stepful_target?(mfa) -> :steps_other
+                   true -> :no_steps
+                 end},
+                size
+              )
+            end
+
+            {code, _} =
+              out =
+              bind_all(:cerl.fun_vars(def), vs, %{}, fn env ->
+                set_loc(def, mod)
+                comp(:cerl.fun_body(def), env, %{ctx | mod: mod, stack: [mfa | ctx.stack]}, k2)
+              end)
+
+            if Process.get(:gla_prof), do: prof({:bytes, mfa}, byte_size(code))
+            out
 
           :error ->
             unsup("call to undefined #{inspect(mod)}.#{fun}/#{arity}", ctx)
@@ -5372,6 +5508,227 @@ defmodule GlaPlus.Compiler do
       end
   end
 
+  # Is the function without steps written once (see inline/6)?
+  # (GLA_SHARED_PURE: the size from which, 0 for never.)
+  #
+  # One that calls no closure, in itself and in everything it calls,
+  # does the same thing as an operator and written out. One that calls a
+  # closure does not when the closure has effects: written out in process
+  # code the call of that closure is process code (apply_closure/4), in
+  # an operator it is not. So such a function is an operator only where
+  # no closure with effects gets to it:
+  #
+  #   * inside a closure or a recursive function, where every call of a
+  #     closure is a call of its operator already;
+  #   * in the first of the two compilations (see Emit: its result is
+  #     taken only when no closure of the program has effects);
+  #   * in the branch of a test that found no closure with effects
+  #     (`nohof`: "it has none further in").
+  #
+  # (With tables shared between processes a closure's use of a table ends
+  # a step in process code: there only the first.)
+  defp shared_pure?({mod, fun, arity} = mfa, ctx) do
+    limit = Process.get(:gla_shared_pure_limit)
+
+    big =
+      limit > 0 and
+        case Process.get({:gla_shared_pure, mfa}) do
+          nil ->
+            r =
+              match?({:ok, _}, fun_def(mod, fun, arity)) and
+                written_size(mfa, MapSet.new(), limit) >= limit
+
+            Process.put({:gla_shared_pure, mfa}, r)
+            r
+
+          r ->
+            r
+        end
+
+    # (inside a closure or a recursive function one with steps too: what
+    # is written there is its code without them, an effect that is
+    # reached is reported as unsupported)
+    big and
+      (ctx.mode == :fun or
+         (not stepful_target?(mfa) and
+            ((Process.get(:gla_shared_ets) != true and
+                (Process.get(:gla_hof_dynamic) != true or Map.get(ctx, :nohof, false))) or
+               closure_free?(mfa))))
+  end
+
+  # The size of a function as it would be written out at a call: its own
+  # Core Erlang, and that of every function written out in it in turn, as
+  # many times as it is called (a chain of small functions that each call
+  # the next one twice is as large as its length doubled that often). Not
+  # counted beyond `limit`.
+  defp written_size(mfa, seen, limit) do
+    case Process.get({:gla_written_size, mfa}) do
+      nil ->
+        size = written_size1(mfa, seen, limit)
+        Process.put({:gla_written_size, mfa}, size)
+        size
+
+      size ->
+        size
+    end
+  end
+
+  defp written_size1({mod, fun, arity} = mfa, seen, limit) do
+    case fun_def(mod, fun, arity) do
+      {:ok, def} ->
+        body = :cerl.fun_body(def)
+        own = :cerl_trees.size(body)
+        seen = MapSet.put(seen, mfa)
+
+        if own >= limit do
+          own
+        else
+          :cerl_trees.fold(
+            fn node, acc ->
+              callee =
+                case :cerl.type(node) do
+                  :apply ->
+                    op = :cerl.apply_op(node)
+
+                    with :var <- :cerl.type(op),
+                         {f, a} when is_atom(f) and is_integer(a) <- :cerl.var_name(op),
+                         do: {mod, f, a},
+                         else: (_ -> nil)
+
+                  :call ->
+                    m = :cerl.call_module(node)
+                    f = :cerl.call_name(node)
+                    n = length(:cerl.call_args(node))
+
+                    if :cerl.is_literal(m) and :cerl.is_literal(f) and
+                         translated?(:cerl.concrete(m), :cerl.concrete(f), n),
+                       do: {:cerl.concrete(m), :cerl.concrete(f), n}
+
+                  _ ->
+                    nil
+                end
+
+              callee =
+                with {m, f, a} <- callee, {sm, sf} <- stub(m, f, a) do
+                  {sm, sf, a}
+                else
+                  _ -> callee
+                end
+
+              cond do
+                acc >= limit or callee == nil or MapSet.member?(seen, callee) ->
+                  acc
+
+                # (an operator of its own)
+                recursive?(callee) ->
+                  acc
+
+                true ->
+                  case written_size(callee, seen, limit) do
+                    sub when sub >= limit -> acc + 3
+                    sub -> acc + sub
+                  end
+              end
+            end,
+            own,
+            body
+          )
+        end
+
+      :error ->
+        0
+    end
+  end
+
+  # Does the function call no closure: no value is called in it, nor in a
+  # function it calls, and no library function that takes a closure?
+  defp closure_free?(mfa, seen \\ MapSet.new()) do
+    case Process.get({:gla_closure_free, mfa}) do
+      nil ->
+        cuts = Process.get(:gla_closure_cuts, 0)
+        r = closure_free1(mfa, seen)
+
+        # (kept as effect_target?/2 keeps its answers)
+        if not r or Process.get(:gla_closure_cuts, 0) == cuts,
+          do: Process.put({:gla_closure_free, mfa}, r)
+
+        r
+
+      r ->
+        r
+    end
+  end
+
+  defp closure_free1({mod, fun, arity}, seen) do
+    {mod, fun} =
+      case stub(mod, fun, arity) do
+        nil -> {mod, fun}
+        target -> target
+      end
+
+    mfa = {mod, fun, arity}
+
+    cond do
+      MapSet.member?(seen, mfa) ->
+        Process.put(:gla_closure_cuts, Process.get(:gla_closure_cuts, 0) + 1)
+        true
+
+      is_map_key(@intrinsics, mfa) ->
+        not elem(@intrinsics[mfa], 1)
+
+      is_map_key(@prelude, mfa) or mod == Enumerable or
+        mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] or
+          (mod == :maps and fun in [:fold, :foreach, :map, :filter]) ->
+        false
+
+      true ->
+        case if(translated?(mod, fun, arity) or mod == GlaPlus.Prelude,
+               do: fun_def(mod, fun, arity),
+               else: :error
+             ) do
+          {:ok, def} ->
+            seen = MapSet.put(seen, mfa)
+
+            :cerl_trees.fold(
+              fn node, acc ->
+                acc and
+                  case :cerl.type(node) do
+                    :apply ->
+                      op = :cerl.apply_op(node)
+
+                      with :var <- :cerl.type(op),
+                           {f, a} when is_atom(f) and is_integer(a) <- :cerl.var_name(op) do
+                        closure_free?({mod, f, a}, seen)
+                      else
+                        _ -> false
+                      end
+
+                    :call ->
+                      m = :cerl.call_module(node)
+                      f = :cerl.call_name(node)
+
+                      :cerl.is_literal(m) and :cerl.is_literal(f) and
+                        closure_free?(
+                          {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))},
+                          seen
+                        )
+
+                    _ ->
+                      true
+                  end
+              end,
+              true,
+              :cerl.fun_body(def)
+            )
+
+          # (a function of the runtime: none of those that are not listed
+          # above is given a closure to call in the same step)
+          :error ->
+            true
+        end
+    end
+  end
+
   # A function with effects that calls itself (a receive loop, a retry).
   #
   # It becomes an operator of its own for this call: its parameters, the
@@ -5393,6 +5750,23 @@ defmodule GlaPlus.Compiler do
         _ -> loops
       end
 
+    shared_loop =
+      not is_map_key(loops, mfa) and System.get_env("GLA_SHARED_LOOPS") == "1" and
+        stepful_target?(mfa) and
+        not Enum.any?(Map.keys(loops) ++ Map.keys(Map.get(ctx, :procs, %{})), fn target ->
+          key = {:gla_effect_target, :reaches, {mfa, target}}
+
+          case Process.get(key) do
+            nil ->
+              r = reaches?(callees(mfa), target, MapSet.new(), &callees/1)
+              Process.put(key, r)
+              r
+
+            r ->
+              r
+          end
+        end)
+
     case loops do
       %{^mfa => %{kid: ^id} = loop} when id != nil ->
         {"#{loop.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ loop.caps ++ [heap()], ", ")})",
@@ -5408,6 +5782,23 @@ defmodule GlaPlus.Compiler do
            fvs(vs)},
           ctx,
           k,
+          "the call of #{inspect(mod)}.#{fun}/#{arity}"
+        )
+
+      # Called from where it cannot get back to (no function whose loop
+      # this call is in is reached from it): process code of its own as
+      # well, written once; the frame is gone when it returns. As an
+      # operator with the caller's continuation built in it is written
+      # once per call, and so is every loop called in it, per call again.
+      # (Only with GLA_SHARED_LOOPS=1: a prototype.)
+      _ when shared_loop ->
+        proc = proc_operator(mfa, ctx)
+
+        push_call(
+          {"#{proc.name}(#{Enum.join(["self"] ++ Enum.map(vs, &elem(&1, 0)) ++ [heap()], ", ")})",
+           fvs(vs)},
+          ctx,
+          reify(k),
           "the call of #{inspect(mod)}.#{fun}/#{arity}"
         )
 

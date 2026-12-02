@@ -489,3 +489,18 @@ generated module for one large callback module.
 Step 93: `:ets.update_counter/3,4`, `delete_all_objects/1`,
 `safe_fixtable/2`, `next/2` and `prev/2`, which group needed, compared
 with the BEAM; the searches of step 90 run on them.
+
+## Highlander (step 92)
+
+Highlander (e35ad71), unmodified, on two nodes. Connected, a stopped
+owner, and a partition that heals with a child that has no name: one
+child at the end, exhaustively. With a child that has a `:global` name
+of its own the checker finds an end with no child and no Highlander
+after a heal, and a crash of the Highlander that takes over from a
+killed owner; with no name a killed owner gives two children at once.
+Two real nodes show all three (`docs/upstream_repro/highlander/`).
+
+Two things in the model's name server were wrong and showed here: a
+registration could be answered before the server had dropped the name
+of a process that had ended, and could come in between the resolutions
+of two names after a reconnection. A registration now waits for both.

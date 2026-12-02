@@ -78,24 +78,19 @@ defmodule GlaPlus.Step92HighlanderTest do
 
   Limits of the model that this met (lib/ is as it was):
 
-  * A name of a process that is gone can stay with the model's name
-    server for any time, also past a later request. On a node the
-    `DOWN` is in the name server's mailbox before a request made after
-    it (register_name/3 goes through `gen_server:call(global_name_server,
-    {registrar, Fun})`). So "the owner is stopped, the child is named"
-    is a counterexample here that a node does not show: the new child
-    meets the name of the child that was stopped before its Highlander
-    ended.
-  * The same makes "the owner is stopped" on two nodes endless: while
-    the name is still there, Highlander's `register/1` and `monitor/1`
-    go round (`:no`, the dead owner's pid, a monitor, its `DOWN`), each
-    round with a new reference, so every round is a new state. The check
-    runs into its time limit.
-  * After a reconnection the model resolves one name at a time and a
-    registration can come in between; on a node a registration waits for
-    the lock that the name servers hold. With `name: {:global, ...}` the
-    restarted child then gets the name on its own node and is killed by
-    the next resolution. Hence the stub above.
+  * (Mended with this step.) A name of a process that was gone could
+    stay with the model's name server past a later registration. On a
+    node the `DOWN` is in the name server's mailbox before a request
+    made after it (register_name/3 goes through
+    `gen_server:call(global_name_server, {registrar, Fun})`). It made
+    "the owner is stopped, the child is named" a counterexample that a
+    node does not show, and "the owner is stopped" endless. A
+    registration now waits until the name server of its node has
+    dropped the names of processes that have ended.
+  * (Mended with this step.) After a reconnection a registration could
+    come in between the resolutions of two names; it now waits until the
+    names are exchanged, as on a node it waits for the lock the name
+    servers hold. The stub above is from before and was kept.
   * `:erlang.monotonic_time/1` in `:supervisor.add_restart/1`
     (supervisor.erl:2196) is unsupported without `clock:`.
   * A stub cannot call the function it replaces ("recursive call") or
@@ -266,18 +261,15 @@ defmodule GlaPlus.Step92HighlanderTest do
   end
 
   describe "the owner goes, one Highlander on each node" do
-    # Highlander goes round while the model's name server still has the
-    # name of the owner that is gone, and every round is a new state.
-    test "stopped: the check does not end", %{ebin: ebin} do
+    test "stopped: the other takes over", %{ebin: ebin} do
       r =
         pair("stop", ebin, false, {:owner, [:stop]}, :watcher,
           invariants: [@never_both],
           finally: [@one],
-          timeout: 60
+          timeout: 120
         )
 
-      assert r.kind == :inconclusive, Check.format(r)
-      assert r.reason =~ "did not finish"
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
 
     test "killed, a named child: the Highlander that takes over crashes", %{ebin: ebin} do
@@ -296,15 +288,11 @@ defmodule GlaPlus.Step92HighlanderTest do
       assert ends(r, "spawned3") == []
     end
 
-    # Not what a node does: the first child ended before its Highlander
-    # did, and the name server of the other node hears of them in that
-    # order. In the model the child's name can outlive the Highlander's.
-    test "stopped, a named child: a crash that is the model's", %{ebin: ebin} do
+    # (the first child has ended before its Highlander, and the name
+    # server hears of them in that order: as two real nodes do, below)
+    test "stopped, a named child: the other takes over", %{ebin: ebin} do
       r = pair("stop_named", ebin, :option, {:owner, [:stop]}, :watcher, [])
-
-      assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
-      assert Check.format(r) =~ "{:already_started"
-      assert ends(r, "spawned3") != []
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
 
     test "the child is killed: started again on the same node", %{ebin: ebin} do

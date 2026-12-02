@@ -115,3 +115,16 @@ whose election comes first resigns, and if the two elections overlap
 both resign and no node holds a lock. Found by
 `test/step87_oban_peer_test.exs` on the unmodified module (v2.22.1; the
 file is the same on main, 5203d0c).
+
+## Highlander: a globally named child on two nodes
+
+`highlander/two_nodes.exs` (`elixir two_nodes.exs`, Highlander main from
+GitHub or `HIGHLANDER_PATH`) and `highlander/ISSUE_DRAFT_two_nodes.md`.
+Two real nodes with the README's supervisor on each. With a child that
+has a `:global` name and a `terminate/2` of 300 ms: after a partition
+heals one node is left without a Highlander (or both, with
+`restart: :temporary`), and after the owning Highlander is killed
+neither node has a child or a Highlander. Without a name, a killed
+owner gives two children at once for as long as the old one takes to
+stop. Found by `test/step92_highlander_test.exs` on the unmodified
+module (e35ad71).

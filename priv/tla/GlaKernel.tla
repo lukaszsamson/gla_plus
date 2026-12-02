@@ -460,7 +460,16 @@ GnBusy(p, op, args) ==
   CASE op = "gn_sync" -> sys.connected /\ ~sys.gnReady
     [] op = "gn_done" -> \E w \in sys.gnWrites : w.by = p
     [] OTHER ->
-       /\ sys.gnResolver.worker # NoProc \/ \E w \in sys.gnWrites : sys.gnReady \/ NodeAt(w.by) = NodeAt(p)
+       \* A registration is a request to the node's name server, which
+       \* takes them in turn: it has heard of the end of a process whose
+       \* name it holds before a request that was made after that end
+       \* (GnDown comes first), and while the names of two nodes that
+       \* found each other are being reconciled it holds the lock a
+       \* registration needs.
+       /\ \/ sys.gnResolver.worker # NoProc \/ \E w \in sys.gnWrites : sys.gnReady \/ NodeAt(w.by) = NodeAt(p)
+          \/ sys.connected /\ ~sys.gnReady
+          \* (a name of a node that is lost stays until this node notices)
+          \/ \E e \in sys.gn : e.site = NodeAt(p) /\ ~e.gone /\ ~Alive(e.pid)
        /\ \/ op \in {"gn_register", "gn_replace"}
           \/ op = "gn_remove" /\ GnOwner(p, args[1]) # NoProc
           \/ op = "start" /\

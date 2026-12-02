@@ -100,9 +100,19 @@ defmodule GlaPlus.Step80Review12Test do
   end
   """
 
-  test "immediate custom timeouts precede queued info, and calls end their aliases" do
+  # The model follows OTP 28, where a gen_server callback may return
+  # `{:timeout, time, message}`. On OTP 27 that is a bad return value.
+  @tag skip: System.otp_release() < "28"
+  test "an immediate custom timeout precedes queued info" do
+    src =
+      "isolated(fn -> {:ok, p} = GenServer.start_link(Server, self()); " <>
+        "GenServer.call(p, :timeout); receive do m -> m end end)"
+
+    assert Fuzz.Proc.compare([src], helpers: @servers) == [:same]
+  end
+
+  test "calls end their aliases" do
     for expr <- [
-          "GenServer.call(p, :timeout); receive do m -> m end",
           "{GenServer.call(p, :tag, :infinity), GenServer.call(p, :tag, 100)}",
           "GenServer.call(p, :keep); GenServer.call(p, :repeat); receive do _ -> :late after 0 -> :empty end"
         ] do

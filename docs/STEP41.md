@@ -355,6 +355,10 @@ there); the fields of a `FunctionClauseError` and the long message of a
 failed BIF (the guide says so); `GenServer.whereis({name, other_node})`
 on one node.
 
+A gen_server callback result `{:timeout, time, message}` follows OTP
+28; on OTP 27 it is a bad return value, and the test of it is skipped
+there.
+
 The two-node scenarios of step 81 asserted what the model says. Step 83
 runs the same clients on two real `:peer` nodes: what the nodes show is
 one of the model's outcomes, for all fourteen.

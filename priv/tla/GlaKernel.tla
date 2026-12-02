@@ -959,11 +959,11 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE LET res == Elem(g2[1], 1)
                   req == Elem(g2[1], 2)
                   entry == [site |-> g2[2], res |-> res, req |-> req, pid |-> p, gone |-> FALSE]
-                  own == {e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req = req /\ e.pid = p}
+                  mineGl == {e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req = req /\ e.pid = p}
                   free == ~\E e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req # req /\ Alive(e.pid)
-              IN CASE op = "gl_del" -> SysOk(True, [sys EXCEPT !.gl = @ \ own], mb)
+              IN CASE op = "gl_del" -> SysOk(True, [sys EXCEPT !.gl = @ \ mineGl], mb)
                    [] op = "gl_available" -> SysOk(Bool(free), sys, mb)
-                   [] OTHER -> SysOk(Bool(free), [sys EXCEPT !.gl = IF free /\ own = {} THEN @ \cup {entry} ELSE @], mb)
+                   [] OTHER -> SysOk(Bool(free), [sys EXCEPT !.gl = IF free /\ mineGl = {} THEN @ \cup {entry} ELSE @], mb)
     [] op = "stopreq" ->         \* GlaPlus.Prelude.stop/3: (pid, reason, ref)
          LET q == PidOf(g2[1])
          IN  IF ~Alive(q) THEN SysOk(TAtom("ok"), sys, mb)
@@ -1358,7 +1358,10 @@ Return(p, v, mb, ctx, lst) ==
                       ELSE IF HasTerm(p) /\ "state" \in DOMAIN r
                       THEN Local(p, sent.mb, TermFrameA(reason, r.why), r.state, lst)
                       ELSE IF ctx.k = "sminit" THEN DoExit(p, reason, sent.mb, lst)
-                      ELSE DieA(p, reason, r.why, sent.mb, ctx, lst)
+                      \* (a result of a state enter call that is no result: the
+                      \* state is already the new one; only an exception in
+                      \* the call leaves terminate/3 the old one)
+                      ELSE DieA(p, reason, r.why, sent.mb, [x \in DOMAIN ctx \ {"enter"} |-> ctx[x]], lst)
              ELSE \* a timeout that already fired and is still queued is
                   \* dropped when it is cancelled or replaced
                   LET live(m) == ~(m.k = "event" /\ \E i \in 1..Len(r.cancel) :
@@ -1748,7 +1751,7 @@ Apply(p, o0, mb, ctx0, lst0) ==
   /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
      THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
               q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
-          IN Between(p, q) = {} /\ (o.op \notin {"alive", "monitor"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
+          IN Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
           THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
      ELSE IF o.tag = "call" THEN Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
@@ -1928,12 +1931,25 @@ SysAsked(p) ==
          ELSE Local(p, [mb EXCEPT ![to] = Append(@, ans)], IdleFrame, st[p], lst)
   /\ UNCHANGED <<heap, sys>>
 
+(* A call written out by hand whose From is no {Pid, Tag}: gen_server    *)
+(* hands it to handle_call/3 as it is. The kernel's calls have a pid and   *)
+(* a tag, so the check stops.                                              *)
+OddCall(m) == /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
+              /\ ~(IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)))
+OddCalled(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
+  /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ OddCall(Head(mbox[p]))
+  /\ Halt(<<"unsupported", "a '$gen_call' message whose from is not {pid, tag}">>,
+          [act |-> "recv", p |-> p, in |-> Head(mbox[p]), out |-> <<"none">>, loc |-> ""])
+  /\ UNCHANGED <<heap, sys>>
+
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ ~FromParent(p, Head(mbox[p]))
-  /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
+  /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p])) /\ ~OddCall(Head(mbox[p]))
   /\ LET m   == AsCall(Head(mbox[p]))
          mb  == [mbox EXCEPT ![p] = AliasSeen(Tail(@))]
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
@@ -2612,7 +2628,7 @@ KernelStep ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
                          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
-                         \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ AliasDrop(p)
+                         \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)

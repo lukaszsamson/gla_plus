@@ -812,7 +812,8 @@ EtsSetopts(self, t, opt, h) ==
   WithOwned(self, t, h, LAMBDA tab :
     LET opts == ObjSeq(opt)
     IN IF opts = <<>> THEN OkH(True, h)
-       ELSE IF \A i \in 1..Len(opts) : HeirOpt(opts[i]) /\ LocalHeir(opts[i], h)
+       \* (an option given twice is badarg, and heir is the only one here)
+       ELSE IF Len(opts) = 1 /\ HeirOpt(opts[1]) /\ LocalHeir(opts[1], h)
        THEN OkH(True, SetTab(h, t, [tab EXCEPT !.heir = EtsHeir(opts)]))
        ELSE BadArg)
 

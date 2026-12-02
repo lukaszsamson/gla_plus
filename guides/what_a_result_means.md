@@ -45,7 +45,7 @@ A pass is a bounded check, not a proof. It covers:
 | A call with a finite timeout waits, unless `max_call_timeouts` allows timeouts | Timeouts of `GenServer.call` by default. |
 | Stubs | Whatever the real function does that the stub does not. |
 | Task streams use a model struct that implements Enumerable | Code that inspects the representation of the stream before enumerating it. |
-| Stacktraces are partial | Failed map lookups and replacements retain their BIF arguments so a rescued `KeyError.term` contains the map. A program that inspects caller frames, source locations, or the module of a `FunctionClauseError` can observe missing information. |
+| Stacktraces are partial | Failed map lookups and replacements retain their BIF arguments so a rescued `KeyError.term` contains the map. A program that inspects caller frames, source locations, or the module, function and arity of a `FunctionClauseError` can observe missing information; so can one that reads the message of the `ArgumentError` of a failed BIF, which is "argument error" in the model and the BEAM's longer text ("errors were found at the given arguments: ...") on the BEAM. |
 | A message sent through an alias is lost if the alias ends before the receiver gets to a receive, or kept if it gets there first | Nothing: both happen on the BEAM. |
 | Enumeration order depends on the keys | Maps with more than 32 integer keys use traversal ranks from the running BEAM. The rank table covers integer literals and up to 4096 consecutive integers within the scenario bounds. A computed key outside the table stops the check. Other maps use key order. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
 | Without `shared_ets`, a table is used by its owner only | With it, uses inside one closure or one `try` are one step. |
@@ -84,12 +84,12 @@ that have actually been checked, each unmodified:
 
 | Library | What runs | Property | Replaced by the scenario |
 |---|---|---|---|
-| Phoenix.Tracker (phoenix_pubsub 8ebb24e) | `State`, three `Shard` processes | a live presence is never lost; counterexample, reproduced on the BEAM | Phoenix.PubSub (a model in Elixir), the clock |
+| Phoenix.Tracker (phoenix_pubsub 79d97f0) | `State`, three `Shard` processes | a live presence is never lost; counterexample, reproduced on the BEAM | Phoenix.PubSub (a model in Elixir), the clock |
 | db_connection | `Ownership.Proxy`, `Holder`, `ConnectionPool`, `Connection`, and the tree: `Watcher`, `DynamicSupervisor`, the pool's supervisor | no grant after the deadline (#357), late deadline timeout (#355); a connection killed while held is replaced; the pool's death cleans up | telemetry, the clock, the database callback module |
 | NimblePool 1.1.0 | the pool | a client killed at any moment never costs the others the worker; a mutant deadlocks, replayed on the BEAM | nothing |
 | cowboy 2.14.0 | `cowboy_loop` with OTP's `sys` | suspend, resume, get_state, terminate | the transport |
 | Finch 0.21.0 | `HTTP1.Pool` over NimblePool, with its metrics | a client killed with the connection: the next is served and the count of connections in use is right; a mutant is caught | the connection (Mint), telemetry, the clock |
-| Phoenix.PubSub (8ebb24e) | `Supervisor`, `PG2`, `PG2Worker` on one node | subscribe, broadcast, broadcast_from; a broadcast racing a subscription | `Module.concat/2`, `phash2/2` (one broadcast group) |
+| Phoenix.PubSub (79d97f0) | `Supervisor`, `PG2`, `PG2Worker` on one node | subscribe, broadcast, broadcast_from; a broadcast racing a subscription | `Module.concat/2`, `phash2/2` (one broadcast group) |
 
 One node means the PG2 adapter has nothing to forward: that path is not
 checked.

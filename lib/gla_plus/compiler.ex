@@ -4388,12 +4388,28 @@ defmodule GlaPlus.Compiler do
             do: {"TAtom(\"nil\")", "TTup(<<TAtom(\"registered_name\"), Nil>>)"},
             else: {"TAtom(\"undefined\")", "Nil"}
 
-        bif(
-          "InfoRegName",
-          [hd(vs), {dead, MapSet.new()}, {none, MapSet.new()}, {heap(), MapSet.new()}],
-          ctx,
-          k
-        )
+        info = fn ->
+          bif(
+            "InfoRegName",
+            [hd(vs), {dead, MapSet.new()}, {none, MapSet.new()}, {heap(), MapSet.new()}],
+            ctx,
+            k
+          )
+        end
+
+        # The request is a signal to that process: it arrives behind an
+        # exit signal this process sent it before (as alive?/1 does).
+        if ctx.mode in [:fun, :guard] do
+          info.()
+        else
+          effect(
+            "OSys",
+            [{"\"alive\"", no_fv()}, {"<<" <> codes([hd(vs)]) <> ">>", fvs([hd(vs)])}],
+            ctx,
+            {:big, fn _alive -> info.() end},
+            :result
+          )
+        end
 
       # the name a closure has for crash reports ($initial_call): no
       # meaning in the model

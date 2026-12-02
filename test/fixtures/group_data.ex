@@ -57,7 +57,7 @@ defmodule Fix.GroupData do
   @compile {:no_warn_undefined, [Data]}
 
   @name :g
-  @remote :"b@remote"
+  @remote :b@remote
   @shard 0
 
   # atoms the library makes at run time (table names)
@@ -163,7 +163,11 @@ defmodule Fix.GroupData do
         Data.pg_delete(@name, @shard, nil, "a/x", pid)
 
       :leave_many ->
-        Data.pg_delete_many(@name, @shard, [{nil, "a/x", pid}, {nil, "a/y", pid}, {nil, "a/x", pid}])
+        Data.pg_delete_many(@name, @shard, [
+          {nil, "a/x", pid},
+          {nil, "a/y", pid},
+          {nil, "a/x", pid}
+        ])
 
       # what a shard does with the rows of a node that went down
       :nodedown ->
@@ -239,8 +243,8 @@ defmodule Fix.GroupData do
     journal_steps(steps, max, %{a: [], b: []})
   end
 
-  defp stream(:a), do: {@name, :"a@local", generation(), @shard, nil, generation()}
-  defp stream(:b), do: {@name, :"a@local", generation(), @shard, "named", :epoch1}
+  defp stream(:a), do: {@name, :a@local, generation(), @shard, nil, generation()}
+  defp stream(:b), do: {@name, :a@local, generation(), @shard, "named", :epoch1}
 
   def journal_ops,
     do: [{:append, :a, true}, {:append, :b, true}, {:append, :a, false}, {:apply, :a}, :prune]
@@ -380,7 +384,10 @@ defmodule Fix.GroupData do
     {read, newest} =
       case op do
         {:exact, gen, rev} ->
-          case call({:put_remote_replica_info, 0, @remote, gen, rev, [{"named", {gen, rev}}]}, state) do
+          case call(
+                 {:put_remote_replica_info, 0, @remote, gen, rev, [{"named", {gen, rev}}]},
+                 state
+               ) do
             :stale -> {read, newest}
             {_old_generation, _stale_epochs} -> {read, newest(newest, {gen, rev})}
           end
@@ -392,7 +399,8 @@ defmodule Fix.GroupData do
 
         {:incr, gen, from, rev} ->
           case call(
-                 {:put_remote_cluster_epochs, 0, @remote, gen, from, rev, [{"named", {gen, rev}}]},
+                 {:put_remote_cluster_epochs, 0, @remote, gen, from, rev,
+                  [{"named", {gen, rev}}]},
                  state
                ) do
             :stale -> {read, newest}

@@ -419,11 +419,12 @@ Step 88 generates programs for two nodes: one script of steps, each
 side doing one thing with `:pg`, `:global` names or `:global` locks in
 its turn, and a partition in the middle with something done on each
 side. They run on two real `:peer` nodes (three times each) and in the
-model; what the nodes show has to be one of the model's outcomes. 46
-programs of two seeds: all the same, and for about four in five the
-model has one outcome, where that is equality. Not generated: processes that die
-with a name or a membership, a default resolver (it kills), a lock
-asked of the other node while apart, a second join.
+model; what the nodes show has to be one of the model's outcomes. 106
+programs of four seeds: all the same, and for about four in five the
+model has one outcome, where that is equality. The last 30 also start
+and kill a process of their own that is a member of a group. Not
+generated: a process that dies with a name, a default resolver (it
+kills), a lock asked of the other node while apart, a second join.
 
 Step 89: laws are about the scenario's processes. `:no_leftover_locks`,
 `connected` in the view of a property, and a resource under a lock

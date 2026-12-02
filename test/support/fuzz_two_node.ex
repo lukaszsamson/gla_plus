@@ -4,7 +4,8 @@ defmodule GlaPlus.Fuzz.TwoNode do
   the model.
 
   A program is one script of steps. A step belongs to one side, which
-  does one thing with `:pg`, `:global` names or `:global` locks and
+  does one thing with `:pg`, `:global` names or `:global` locks, or
+  starts or kills a process of its own that is a member of a group, and
   notes what it got; the sides take turns by a message, so the order of
   what the clients do is the script's. What is not in the script's
   hands is what the BEAM does behind it: how far a `:pg` join has got
@@ -81,7 +82,10 @@ defmodule GlaPlus.Fuzz.TwoNode do
         :gn_names,
         {:lock, nodes},
         {:unlock, nodes},
-        :conflicts
+        :conflicts,
+        {:helper_join, g},
+        :helper_kill,
+        {:pg_count, g}
       ]
       |> Enum.reject(&(&1 == {:pg_join, g} and g in mine))
     )
@@ -124,6 +128,15 @@ defmodule GlaPlus.Fuzz.TwoNode do
 
       :conflicts ->
         "conflicts()"
+
+      {:helper_join, g} ->
+        "helper_join(#{inspect(g)})"
+
+      :helper_kill ->
+        "helper_kill()"
+
+      {:pg_count, g} ->
+        "length(:pg.get_members(:sc, #{inspect(g)}))"
     end
   end
 
@@ -159,6 +172,21 @@ defmodule GlaPlus.Fuzz.TwoNode do
           :undefined -> :undefined
           pid when pid == self() -> :mine
           _ -> :theirs
+        end
+      end
+
+      # A process of this side's that is made a member, and killed: the
+      # scope hears of the death some time after it.
+      def helper_join(g) do
+        helper = spawn(fn -> receive do: (:never -> :ok) end)
+        Process.put(:helper, helper)
+        :pg.join(:sc, g, helper)
+      end
+
+      def helper_kill do
+        case Process.get(:helper) do
+          nil -> :none
+          helper -> Process.exit(helper, :kill)
         end
       end
 
@@ -235,7 +263,7 @@ defmodule GlaPlus.Fuzz.TwoNode do
           clients: [alice: {mod, :left, [{:pid, :bob}]}, bob: {mod, :right, [{:pid, :alice}]}],
           keep_alive: [:alice, :bob],
           checks: [:one_outcome],
-          bounds: %{max_mailbox: 6},
+          bounds: %{max_mailbox: 6, max_spawns: 6},
           timeout: 240
         },
         opts

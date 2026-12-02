@@ -350,7 +350,7 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
-          ["unsupported", id] when id in -19..-11//1 ->
+          ["unsupported", id] when id in -20..-11//1 ->
             text =
               case id do
                 -11 ->
@@ -373,6 +373,9 @@ defmodule GlaPlus.Check do
 
                 -19 ->
                   "a map iterator ordered by a custom comparison function"
+
+                -20 ->
+                  ":ets.next/2 or :ets.prev/2 on a table that is neither a set nor an ordered_set"
 
                 -17 ->
                   "inspect/2 with options other than limit: :infinity and printable_limit: :infinity"

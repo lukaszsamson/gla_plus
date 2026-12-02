@@ -1,50 +1,8 @@
-# ETS functions the checker does not have, written with the ones it has.
-# Each is one step of the calling process here; on the BEAM
-# `update_counter/4` is atomic for the row, the others are not.
+# (Step 90 wrote update_counter/4, delete_all_objects/1, safe_fixtable/2,
+# next/2 and prev/2 here with the ETS functions the checker had; it has
+# them since step 93, and nothing of ETS is replaced.)
 defmodule Fix.GroupEts do
-  def update_counter(table, key, ops, default) do
-    row =
-      case :ets.lookup(table, key) do
-        [row] -> row
-        [] -> default
-      end
-
-    {row, values} =
-      Enum.reduce(List.wrap(ops), {row, []}, fn {pos, incr}, {row, values} ->
-        value = elem(row, pos - 1) + incr
-        {put_elem(row, pos - 1, value), [value | values]}
-      end)
-
-    true = :ets.insert(table, row)
-    if is_list(ops), do: Enum.reverse(values), else: hd(values)
-  end
-
-  def delete_all_objects(table) do
-    for row <- :ets.tab2list(table), do: :ets.delete_object(table, row)
-    true
-  end
-
-  def safe_fixtable(_table, _fix), do: true
-
-  def next(table, key) do
-    keys = for row <- :ets.tab2list(table), elem(row, 0) > key, do: elem(row, 0)
-    if keys == [], do: :"$end_of_table", else: Enum.min(keys)
-  end
-
-  def prev(table, key) do
-    keys = for row <- :ets.tab2list(table), elem(row, 0) < key, do: elem(row, 0)
-    if keys == [], do: :"$end_of_table", else: Enum.max(keys)
-  end
-
-  def stubs do
-    %{
-      {:ets, :update_counter, 4} => {__MODULE__, :update_counter},
-      {:ets, :delete_all_objects, 1} => {__MODULE__, :delete_all_objects},
-      {:ets, :safe_fixtable, 2} => {__MODULE__, :safe_fixtable},
-      {:ets, :next, 2} => {__MODULE__, :next},
-      {:ets, :prev, 2} => {__MODULE__, :prev}
-    }
-  end
+  def stubs, do: %{}
 end
 
 # Searches around the UNMODIFIED Group.Replica.Data (phoenixframework/group):

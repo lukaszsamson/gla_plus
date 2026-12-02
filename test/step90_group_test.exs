@@ -54,11 +54,10 @@ defmodule GlaPlus.Step90GroupTest do
 
   What the checker could not do, which is most of the question:
 
-    * `:ets.update_counter/4` is unsupported (data.ex:505, :2326, :2786),
-      and `:ets.delete_all_objects/1`, `safe_fixtable/2`, `next/2` and
-      `prev/2` are not among its ETS functions. `Fix.GroupEts` writes
-      them with the ones it has. In one process that hides nothing; with
-      several writers the stub of `update_counter` would not be atomic.
+    * `:ets.update_counter/4` (data.ex:505, :2326, :2786),
+      `delete_all_objects/1`, `safe_fixtable/2`, `next/2` and `prev/2`
+      were not among its ETS functions; they are since step 93, and the
+      searches run Data on them.
 
     * `Group.Replica` (6700 lines, one GenServer) is too large. With
       Data and a shard as the processes they are, the translation did not

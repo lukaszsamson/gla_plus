@@ -465,3 +465,27 @@ Step 91: `:net_kernel.monitor_nodes/1` (a subscriber's `nodedown` and
 `nodeup` are on their way like messages) and `:global.trans/2..4` (the
 lock, the function, the lock given back). Four programs in the model
 and on two real nodes; three have one outcome in both.
+
+## phoenixframework/group (steps 90 and 93)
+
+group (054b6cc), the replacement of Phoenix.Tracker, has models in
+TLA+ written by hand, one per part of its protocol. The code:
+`Group.Replica.Data` (the tables, the journal, the authority of a
+peer) run by one process with every request chosen by the checker
+keeps what three of those models say (the counts and the reverse index
+equal the rows; nothing unapplied is pruned and no gap is left; a lane
+is enabled only with the newest authority), exhaustively for small
+bounds, and each property fails on a copy with one guard removed. No
+fault was found.
+
+`Group.Replica`, 6700 lines in one GenServer, where the replication
+between two shards and the conflicts of the registry are, is beyond
+the checker: its translation does not finish in 20 minutes, and cut
+down by stubs it is a module of 280 MB that TLC does not get through.
+Nothing between two shards was checked by the model; six plain tests
+on two real nodes pass. That is the limit to work on: the size of the
+generated module for one large callback module.
+
+Step 93: `:ets.update_counter/3,4`, `delete_all_objects/1`,
+`safe_fixtable/2`, `next/2` and `prev/2`, which group needed, compared
+with the BEAM; the searches of step 90 run on them.

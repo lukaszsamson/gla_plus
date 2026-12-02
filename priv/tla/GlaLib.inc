@@ -767,6 +767,64 @@ EtsLast(self, t, h) ==
         ELSE IF tab.type = "ordered_set" THEN KeyOf(tab, tab.objs[Len(tab.objs)])
         ELSE KeyOf(tab, tab.objs[1]), h))
 
+\* next/2 and prev/2, on the same order as first/1 and last/1 (which for a
+\* set is the order of the keys here, not the BEAM's). A key that is not
+\* in the table: the next greater one of an ordered_set, badarg of a set.
+EtsStep(self, t, k, h, fwd) ==
+  WithTab(self, t, h, LAMBDA tab :
+    LET keys == [i \in 1..Len(tab.objs) |-> KeyOf(tab, tab.objs[i])]
+        past == {i \in 1..Len(keys) : IF fwd THEN TermLess(k, keys[i]) ELSE TermLess(keys[i], k)}
+        pick == IF fwd THEN CHOOSE i \in past : \A j \in past : i <= j
+                ELSE CHOOSE i \in past : \A j \in past : i >= j
+    IN  IF ~Keyed(tab) THEN Err(Unsupported(-20))
+        ELSE IF tab.type = "set" /\ ~HasKeyIn(tab, k) THEN BadArg
+        ELSE OkH(IF past = {} THEN EndOfTable ELSE keys[pick], h))
+EtsNext(self, t, k, h) == EtsStep(self, t, k, h, TRUE)
+EtsPrev(self, t, k, h) ==
+  \* (prev/2 of a table that is not an ordered_set is next/2)
+  IF t \in DOMAIN h.tabs /\ h.tabs[t].type = "set" THEN EtsStep(self, t, k, h, TRUE)
+  ELSE EtsStep(self, t, k, h, FALSE)
+
+EtsDeleteAllObjects(self, t, h) ==
+  WithTabW(self, t, h, LAMBDA tab : OkH(True, SetTab(h, t, [tab EXCEPT !.objs = <<>>])))
+
+\* safe_fixtable/2: a traversal is one step here, there is nothing to fix
+EtsSafeFixtable(self, t, flag, h) ==
+  WithTab(self, t, h, LAMBDA tab : IF IsBool(flag) THEN OkH(True, h) ELSE BadArg)
+
+\* update_counter(Tab, Key, UpdateOp | [UpdateOp] [, Default]) with UpdateOp
+\* Incr | {Pos, Incr} | {Pos, Incr, Threshold, SetValue}: the new values.
+\* Nothing changes when one of the operations fails.
+CounterOp(op) == IsInt(op) \/ (IsTuple(op) /\ Len(op.t) \in {2, 4} /\ \A i \in 1..Len(op.t) : IsInt(op.t[i]))
+CounterPos(tab, op) == IF IsInt(op) THEN tab.keypos + 1 ELSE op.t[1].i
+CounterNew(o, tab, op) ==
+  LET incr == IF IsInt(op) THEN op.i ELSE op.t[2].i
+      sum  == o.t[CounterPos(tab, op)].i + incr
+  IN  IF IsTuple(op) /\ Len(op.t) = 4 /\ ((incr >= 0 /\ sum > op.t[3].i) \/ (incr < 0 /\ sum < op.t[3].i))
+      THEN op.t[4].i ELSE sum
+RECURSIVE CounterRun(_, _, _, _)
+CounterRun(o, tab, ops, acc) ==
+  IF ops = <<>> THEN [ok |-> TRUE, over |-> FALSE, o |-> o, vals |-> acc]
+  ELSE LET pos == CounterPos(tab, Head(ops))
+       IN  IF pos < 1 \/ pos > Len(o.t) \/ pos = tab.keypos \/ ~IsInt(o.t[pos])
+           THEN [ok |-> FALSE, over |-> FALSE, o |-> o, vals |-> acc]
+           ELSE LET v == CounterNew(o, tab, Head(ops))
+                IN  IF v < MinInt \/ v > MaxInt THEN [ok |-> FALSE, over |-> TRUE, o |-> o, vals |-> acc]
+                    ELSE CounterRun(TTup([o.t EXCEPT ![pos] = TInt(v)]), tab, Tail(ops), Append(acc, TInt(v)))
+NoDefault == TAtom("$gla_no_default")
+EtsUpdateCounter4(self, t, k, up, default, h) ==
+  WithTabW(self, t, h, LAMBDA tab :
+    LET ops == ObjSeq(up)
+        hit == SelectSeq(tab.objs, LAMBDA o : KeyMatches(tab, o, k))
+        o0  == IF hit # <<>> THEN hit[1] ELSE TTup([default.t EXCEPT ![tab.keypos] = k])
+    IN  IF ~Keyed(tab) \/ ~(\A i \in 1..Len(ops) : CounterOp(ops[i])) THEN BadArg
+        ELSE IF hit = <<>> /\ (default = NoDefault \/ ~IsObj(tab, default)) THEN BadArg
+        ELSE LET r == CounterRun(o0, tab, ops, <<>>)
+             IN  IF r.over THEN Err(IntOverflow)
+                 ELSE IF ~r.ok THEN BadArg
+                 ELSE OkH(IF IsList(up) THEN TList(r.vals) ELSE r.vals[1], SetTab(h, t, InsertOne(tab, r.o))))
+EtsUpdateCounter3(self, t, k, up, h) == EtsUpdateCounter4(self, t, k, up, NoDefault, h)
+
 EtsTab2List(self, t, h) == WithTab(self, t, h, LAMBDA tab : OkH(TList(tab.objs), h))
 
 \* lookup_element(Tab, Key, Pos): badarg without the key (set tables)

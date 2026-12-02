@@ -104,3 +104,14 @@ TLA+ generated from the compiled modules:
 
 These are bounded checks of specific scenarios (three nodes, four
 operations, no node going down), not a proof that the change is correct.
+
+## Oban: `Oban.Peers.Global` after a netsplit heals
+
+`oban/peers_global_heal.exs` (`elixir peers_global_heal.exs`, Oban main
+from GitHub or `OBAN_PATH`) and `oban/ISSUE_DRAFT_peers_global_heal.md`.
+Two real nodes, a real Oban instance on each, no database. After a
+partition both peers lead; once the nodes are connected again the peer
+whose election comes first resigns, and if the two elections overlap
+both resign and no node holds a lock. Found by
+`test/step87_oban_peer_test.exs` on the unmodified module (v2.22.1; the
+file is the same on main, 5203d0c).

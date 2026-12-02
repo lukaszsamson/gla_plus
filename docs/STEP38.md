@@ -225,9 +225,11 @@ its own (1.20.5 on OTP 28 ran the suite of step 35; 1.19 and 1.21 ran
 this one on OTP 28), 1.21-dev on OTP 29, the slow suite on anything
 but 1.21-dev.
 
-`mix.exs` asks for `~> 1.19`. `.github/workflows/ci.yml` has the five
-pairs and the development branch; it has not run, the repository has
-no address yet.
+`mix.exs` asks for `~> 1.19`. The pairs are run on a developer's
+machine with `scripts/matrix.sh` (versions from asdf, a worktree of
+HEAD and a build for each pair); `.github/workflows/ci.yml` is a quick
+check only: formatting, warnings, dialyzer and six small suites on one
+pair.
 
 ## Verification
 

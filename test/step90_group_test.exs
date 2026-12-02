@@ -156,13 +156,19 @@ defmodule GlaPlus.Step90GroupTest do
 
   # The same function on the BEAM, against the module the VM has loaded
   # (the pinned, unmodified one) and real ETS, taking the given choices.
+  # (The process owns Data's named tables. The next run needs them gone,
+  # which they are once the process has ended: its DOWN is waited for.)
   defp beam(fun, args, choices) do
-    Task.await(
-      Task.async(fn ->
+    {pid, ref} =
+      spawn_monitor(fn ->
         Process.put(:gla_choices, choices)
-        apply(Fix.GroupData, fun, args)
+        exit({:result, apply(Fix.GroupData, fun, args)})
       end)
-    )
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, {:result, result}} -> result
+      {:DOWN, ^ref, :process, ^pid, reason} -> exit(reason)
+    end
   end
 
   # `runs` sequences of `steps` choices each, drawn with a fixed seed

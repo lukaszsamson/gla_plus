@@ -828,7 +828,10 @@ defmodule GlaPlus.Check do
   end
 
   defp supervision_checks(scenario, ended) do
-    if Enum.any?(scenario.checks, &(&1 in [:permanent_children_alive, :restart_intensity])) do
+    if Enum.any?(
+         scenario.checks,
+         &(&1 in [:permanent_children_alive, :restart_intensity, :supervisors_alive])
+       ) do
       static = fn mod ->
         for {name, {^mod, _}} <- scenario.servers, do: to_string(name)
       end
@@ -860,6 +863,8 @@ defmodule GlaPlus.Check do
         Alive(p) => IF GlaOtpSup(p) THEN GlaRestartLimit(Elem(st[p], 8), Elem(st[p], 6), Elem(st[p], 7))
                     ELSE IF GlaDynSup(p) THEN GlaRestartLimit(st[p].m[TAtom("restarts")], st[p].m[TAtom("max_restarts")], st[p].m[TAtom("max_seconds")])
                     ELSE TRUE
+      GlaCheck_supervisors_alive == #{ended} \\A p \\in Procs :
+        (GlaOtpSup(p) \\/ GlaDynSup(p)) => (Alive(p) \\/ Unborn(p) \\/ Expected(p))
       """
     end
   end
@@ -916,6 +921,9 @@ defmodule GlaPlus.Check do
 
   defp check_text("restart_intensity"),
     do: "a live supervisor recorded too many restarts in its configured period"
+
+  defp check_text("supervisors_alive"),
+    do: "a run has ended and a supervisor is dead (it gave up, or was stopped)"
 
   defp check_text("no_dead_pids_in_state"),
     do:

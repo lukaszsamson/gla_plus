@@ -36,7 +36,7 @@ defmodule GlaPlus.Step70SupervisionLawTest do
           # (the supervisor reads the clock to count restarts)
           clock: :quiet,
           bounds: %{max_spawns: 8, max_mailbox: 6, min_int: -100, max_int: 5000},
-          checks: [:permanent_children_alive, :restart_intensity],
+          checks: [:permanent_children_alive, :restart_intensity, :supervisors_alive],
           finally: [{Fix.TreeLaw, :recovers_in_order}]
         },
         opts

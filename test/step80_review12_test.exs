@@ -100,9 +100,9 @@ defmodule GlaPlus.Step80Review12Test do
   end
   """
 
-  # The model follows OTP 28, where a gen_server callback may return
-  # `{:timeout, time, message}`. On OTP 27 that is a bad return value.
-  @tag skip: System.otp_release() < "28"
+  # A gen_server callback may return `{:timeout, time, message}` from OTP
+  # 28; on OTP 27 it is a bad return value. The model follows the OTP it
+  # runs on, so this is the same program with two results.
   test "an immediate custom timeout precedes queued info" do
     src =
       "isolated(fn -> {:ok, p} = GenServer.start_link(Server, self()); " <>

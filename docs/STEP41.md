@@ -355,9 +355,9 @@ there); the fields of a `FunctionClauseError` and the long message of a
 failed BIF (the guide says so); `GenServer.whereis({name, other_node})`
 on one node.
 
-A gen_server callback result `{:timeout, time, message}` follows OTP
-28; on OTP 27 it is a bad return value, and the test of it is skipped
-there.
+A gen_server callback result `{:timeout, time, message}` is taken from
+OTP 28; on OTP 27 it is a bad return value. The model follows the OTP
+it runs on (step 85).
 
 The two-node scenarios of step 81 asserted what the model says. Step 83
 runs the same clients on two real `:peer` nodes: what the nodes show is
@@ -375,3 +375,40 @@ replicas, so the crash and #214 were not in them.
 The upstream revisions are now phoenix_pubsub 79d97f0 and db_connection
 ee295a7 (v2.10.3; `ConnectionPool.start_link/1` takes its options in a
 `DBConnection.SensitiveData`).
+
+## The fourteenth review (step 85)
+
+Two reviewers read steps 80 to 84. What held, and is fixed:
+
+  * `:pg.which_groups/1` was sorted; the BEAM gave `[3, 2, 1]` for
+    groups joined in that order. Every order is explored now, as for
+    `:global.registered_names/0`.
+  * `{:timeout, time, message}` from a gen_server callback: the model
+    follows the OTP it runs on (`GlaOtp`), a bad return value before 28.
+  * A supervisor that gives up ends with `:shutdown`; no check by name
+    saw it. `:supervisors_alive`.
+  * A run could count as ended before a `:pg` scope or a Registry had
+    heard of a death (`PgForget`, `RgForget`); `Ended` waits for them, as
+    the clock already did.
+  * `registered:` with a name that is no process of the scenario failed
+    in TLC; `Scenario.new/1` says so.
+  * The comparison with two real nodes (step 83) replaced every pid by
+    `:pid` and took any counterexample: pids are numbered by first
+    appearance on both sides, and the verdict has to be a pass or more
+    than one outcome.
+
+What did not hold: `SuccessTerminal` does require that no timer is due
+(through `Ended`), `Quiet` does exclude a started gen_statem, the
+supervision checks do take `:undefined` and `{:restarting, pid}` for a
+child's pid, and the resolver of a conflict is the smaller node's, as
+two real nodes show (step 83). The two programs "stuck, not
+investigated" of step 84 are a caller that waits for ever in a call
+nobody answers: the verdict meant. The two with an outcome more than
+the BEAM showed are two timers due at the same moment under
+`clock: :quiet`, and an `EXIT` that may come before or after a call.
+
+Stops the check now, not compared with OTP: a disconnect while a
+custom resolver runs; a name conflict between two processes of one
+node. Left: a server started under a global name is registered on both
+nodes in one step; a dead holder's `:global` locks are released at its
+death, not when each name server hears of it.

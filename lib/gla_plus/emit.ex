@@ -125,6 +125,7 @@ defmodule GlaPlus.Emit do
     #{node_definitions(scenario.nodes)}
     GlaLifecycle == #{if scenario.lifecycle, do: "TRUE", else: "FALSE"}
     GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
+    GlaOtp == #{:erlang.system_info(:otp_release)}
     GlaAsyncSignals == #{if scenario.async_signals, do: "TRUE", else: "FALSE"}
     GlaRegistrySource == #{if scenario.registry == :source, do: "TRUE", else: "FALSE"}
     ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}

@@ -141,7 +141,11 @@ As models written for the checker: `Registry`
 
 ## What is not
 
-- More than one node.
+- More than two nodes; on two (`nodes:`), remote links and exit
+  signals, `:erpc` and remote calls, `Node.spawn`,
+  `:net_kernel.monitor_nodes`, `:global.trans`, `:pg.monitor`. The
+  two-node model is younger than the rest: see "Scenarios and
+  properties".
 - Floats, unless the scenario asks for them as exact fractions
   (`floats: :fractions`).
 - A stream of tasks (`Task.async_stream`) that is zipped with another.

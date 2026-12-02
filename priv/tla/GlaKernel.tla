@@ -431,6 +431,10 @@ Disconnect(p, site, mb) ==
   IF ~IsAtom(site) THEN SysBad
   ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
   ELSE IF site \notin GlaNodes \/ site = NodeAt(p) \/ ~sys.connected THEN SysOk(False, sys, mb)
+  \* (the resolver would go on and its answer would be for a peer that
+  \* is gone: what the name servers do then has not been compared with OTP)
+  ELSE IF sys.gnResolver.worker # NoProc
+  THEN SysUnsup("a disconnect while a resolver of a global name conflict runs is not modelled")
   ELSE LET mons == {m \in sys.mons : Remote(m.by, m.of)}
            links == {l \in sys.links : \E a, b \in l : Remote(a,b)}
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
@@ -1304,7 +1308,9 @@ DieA(p, reason, arg, mb, ctx, lst) ==
 
 (* What follows the state in a return: a timeout, :hibernate, or           *)
 (* {:continue, Arg}.                                                       *)
-CustomTime(x) == \E n \in {3, 4} : IsTagged(x, n, "timeout") \/ IsTagged(x, n, "hibernate")
+\* (gen_server takes {timeout, Time, Message} and {hibernate, Time,
+\* Message} from OTP 28; before, they are a bad return value)
+CustomTime(x) == GlaOtp >= 28 /\ \E n \in {3, 4} : IsTagged(x, n, "timeout") \/ IsTagged(x, n, "hibernate")
 CustomOk(x) == /\ CustomTime(x)
                /\ \A i \in 1..Len(TimeOpts(x)) : IsTagged(TimeOpts(x)[i], 2, "abs") /\ IsBool(Elem(TimeOpts(x)[i], 2))
                /\ Elem(x, 2) = TAtom("infinity") \/ (IsInt(Elem(x, 2)) /\ (AbsTime(x) \/ Elem(x, 2).i >= 0))
@@ -2464,6 +2470,8 @@ TimerDue == \E t \in sys.timers :
                  /\ LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
 GnQuiet == sys.gnWrites = {} /\ (~sys.connected \/ sys.gnReady) /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
 Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
+         \* (a registry and a pg scope have heard of every death: RgForget, PgForget)
+         /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
@@ -2597,7 +2605,11 @@ GnExchange ==
                             ELSE IF notify THEN <<<<lose.pid, Info(TTup(<<TAtom("global_name_conflict"), n>>))>>>>
                             ELSE <<>>
               sent == EnqSeq(mbox, deliveries)
-          IN IF method # GnDefault /\ ~notify /\ ~both
+          IN \* (two pids of one node under one name: which of them the
+             \* resolver is given first has not been compared with OTP)
+             IF NodeAt(hi.pid) = NodeAt(lo.pid)
+             THEN Halt(<<"unsupported", "a global name conflict between two processes of one node is not modelled">>, lst) /\ UNCHANGED sys
+             ELSE IF method # GnDefault /\ ~notify /\ ~both
              THEN IF FreeSpares = {} THEN Halt(<<"overflow", "spawn", lo.pid>>, lst) /\ UNCHANGED sys
                   ELSE LET q == FirstSpare
                            job == [worker |-> q, rows |-> rows, remote |-> hi]

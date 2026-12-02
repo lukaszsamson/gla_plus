@@ -48,15 +48,42 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     end
   end
 
-  # node names as the model has them; pids are not compared
+  # Node names as the model has them. A pid is numbered by where it first
+  # appears in the result, on both sides ({:pid, 1}, {:pid, 2}, ...): which
+  # pids are the same one and which differ is compared, not who they are.
   defp norm(term, names) do
+    {out, _} = norm(term, names, %{})
+    out
+  end
+
+  defp norm(term, names, seen) do
     case term do
-      a when is_atom(a) -> Map.get(names, a, a)
-      p when is_pid(p) -> :pid
-      t when is_tuple(t) -> t |> Tuple.to_list() |> Enum.map(&norm(&1, names)) |> List.to_tuple()
-      [h | t] -> [norm(h, names) | norm(t, names)]
-      other -> other
+      a when is_atom(a) ->
+        {Map.get(names, a, a), seen}
+
+      p when is_pid(p) ->
+        number(p, seen)
+
+      {:pid, name} when is_binary(name) ->
+        number(name, seen)
+
+      t when is_tuple(t) ->
+        {l, seen} = norm(Tuple.to_list(t), names, seen)
+        {List.to_tuple(l), seen}
+
+      [h | t] ->
+        {h, seen} = norm(h, names, seen)
+        {t, seen} = norm(t, names, seen)
+        {[h | t], seen}
+
+      other ->
+        {other, seen}
     end
+  end
+
+  defp number(pid, seen) do
+    seen = Map.put_new(seen, pid, map_size(seen) + 1)
+    {{:pid, seen[pid]}, seen}
   end
 
   defp on_nodes(dir, left, right) do
@@ -104,7 +131,11 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     }
 
     r = Check.run(Map.merge(scenario, Map.new(opts)))
-    assert r.kind in [:pass, :counterexample], Check.format(r)
+    # (a pass, or more than one outcome: no deadlock, crash or cut-off
+    # behind which the outcomes could hide)
+    assert r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"},
+           Check.format(r)
+
     for t <- r.terminals, do: norm({t.alice, t.bob}, %{})
   end
 

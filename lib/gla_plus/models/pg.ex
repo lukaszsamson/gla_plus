@@ -72,6 +72,17 @@ defmodule GlaPlus.Models.Pg do
   def get_members(scope, group), do: K.pg_members(scope, group)
   def get_local_members(group), do: K.pg_local(:pg, group)
   def get_local_members(scope, group), do: K.pg_local(scope, group)
-  def which_groups, do: K.pg_groups(:pg)
-  def which_groups(scope), do: K.pg_groups(scope)
+  def which_groups, do: which_groups(:pg)
+  def which_groups(scope), do: enumerate(K.pg_groups(scope))
+
+  # The groups are the keys of an ETS table of type set: the order is not
+  # specified (three groups 3, 2, 1 came back as [3, 2, 1] on OTP 28), so
+  # every order is explored.
+  defp enumerate([]), do: []
+  defp enumerate([one]), do: [one]
+
+  defp enumerate(groups) do
+    first = GlaPlus.Model.choose(groups)
+    [first | enumerate(List.delete(groups, first))]
+  end
 end

@@ -186,6 +186,7 @@ defmodule GlaPlus.Scenario do
     :no_dead_pids_in_state,
     :permanent_children_alive,
     :restart_intensity,
+    :supervisors_alive,
     :no_unexpected_messages
   ]
 
@@ -357,6 +358,15 @@ defmodule GlaPlus.Scenario do
       unknown ->
         raise ArgumentError,
               "unknown checks #{inspect(unknown)}; the checks are #{inspect(@checks)}"
+    end
+
+    case s.registered -- names do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "registered: #{inspect(unknown)} are not processes of the scenario; a name the code registers itself needs no entry"
     end
 
     if s.nodes != [] do

@@ -64,6 +64,7 @@ ExpectExit == {}
 CatchSegs == {}
 GlaClock == FALSE
 GlaClockQuiet == FALSE
+GlaOtp == 28
 GlaAsyncSignals == FALSE
 GlaLifecycle == FALSE
 GlaNodes == {}

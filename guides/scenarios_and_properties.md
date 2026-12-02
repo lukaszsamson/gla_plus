@@ -66,7 +66,13 @@ of the names. A partition lets each node register the same
 name independently. After reconnect, `:global.sync/0` waits for the name
 servers to reconcile. The default resolver kills the owner on the larger
 node. A caller-supplied resolver runs on the owner's node and uses one
-process from `max_spawns`.
+process from `max_spawns`. A server started under a `{:global, name}`
+has its name on both nodes in one step. Two cases stop the check as
+unsupported: a disconnect while such a resolver runs, and a conflict
+between two processes of one node.
+
+`:pg.which_groups` has no order (the groups are keys of an ETS table):
+every order is explored, which is six runs for three groups.
 
 ## Bounds
 
@@ -155,7 +161,8 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 | `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |
 | `:no_leftover_timers` | a run has ended and a timer for a living process is still pending. |
 | `:permanent_children_alive` | At the end of a run, a live OTP or DynamicSupervisor still records an active permanent child that is dead or awaiting restart. Intentionally stopped children and starts that returned `:ignore` may have no pid. |
-| `:restart_intensity` | At the end of a run, a live supervisor records more restarts within its restart period than its configured maximum. |
+| `:restart_intensity` | At the end of a run, a live supervisor records more restarts within its restart period than its configured maximum. OTP's own supervisors end before that; this is for a supervisor of one's own. |
+| `:supervisors_alive` | a run has ended and a supervisor is dead: it gave up after too many restarts (it ends with `:shutdown`, which is no crash), or it was stopped. One that is meant to end goes in `expect_exit`. |
 | `:no_dead_pids_in_state` | a run has ended and the state of a living server still holds the pid of a process that is dead (a client that was never monitored, a worker that was not cleaned up). |
 | `:no_unexpected_messages` | a GenServer is sent a message that only the `handle_info/2` of `use GenServer` takes, the one that logs "received unexpected message". |
 

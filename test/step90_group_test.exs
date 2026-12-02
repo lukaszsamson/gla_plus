@@ -59,15 +59,18 @@ defmodule GlaPlus.Step90GroupTest do
       were not among its ETS functions; they are since step 93, and the
       searches run Data on them.
 
-    * `Group.Replica` (6700 lines, one GenServer) is too large. With
-      Data and a shard as the processes they are, the translation did not
-      finish in 300 s, nor in 1350 s. With one shard that owns the tables,
-      one message a turn (`Fix.GroupPrune.in_order/0`), and snapshots,
-      named clusters, generation changes, leases and start-up repair cut
-      off (`Fix.GroupPrune.stubs/0`), it finishes in 75 s with a module of
-      270 MB; TLC runs out of memory on it with its default heap and does
-      not finish in 700 s with 18 GB. `GLA_SHARED_CODE=8` does not make
-      the module smaller. The `:slow` test keeps this scenario.
+    * `Group.Replica` (6700 lines, one GenServer) is too large. With one
+      shard that owns the tables, one message a turn
+      (`Fix.GroupPrune.in_order/0`), and snapshots, named clusters,
+      generation changes, leases and start-up repair cut off
+      (`Fix.GroupPrune.stubs/0`), the translation takes about 10 s and
+      the module is 16 MB. TLC does not get through reading it: its
+      parser runs out of memory in the level check, with the default heap
+      and with 18 GB. (While a function without steps was written out at
+      every call, and nothing was shared in the branch of a test for a
+      closure with effects, the module was 270 MB after 75 s, and without
+      the stubs the translation did not finish in 1350 s; it now takes
+      about a minute, for 122 MB.) The `:slow` test keeps this scenario.
 
     * So nothing of the protocol between two shards was model-checked:
       not delivery, gaps and repair, not acknowledgements and snapshots
@@ -258,7 +261,8 @@ defmodule GlaPlus.Step90GroupTest do
   # tables are its own: Fix.GroupShard), one client that joins a group and
   # reads it back; everything a default-cluster run without a pruned
   # journal does not use is cut off (Fix.GroupPrune). The translation
-  # ends, with a module of about 270 MB, and TLC does not get through it.
+  # ends, with a module of about 16 MB, and TLC does not get through
+  # reading it.
   describe "one shard of Group.Replica" do
     @tag :slow
     test "a join on one shard: the model is too large to check", %{ebin: ebin} do
@@ -297,7 +301,7 @@ defmodule GlaPlus.Step90GroupTest do
         )
 
       assert r.kind == :inconclusive, Check.format(r)
-      assert r.stats.code_bytes > 200_000_000
+      assert r.stats.code_bytes in 5_000_000..40_000_000
     end
   end
 

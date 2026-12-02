@@ -1,0 +1,15 @@
+#!/bin/sh
+# The generators against the BEAM with a seed of the day and more
+# programs than the default suite runs (what CI did daily until it
+# became a smoke check). A failure names its seed.
+#
+#   scripts/fuzz.sh            seed: today's date
+#   scripts/fuzz.sh 20261202   a seed
+cd "$(dirname "$0")/.." || exit 1
+seed=${1:-$(date +%Y%m%d)}
+echo "seed $seed"
+GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 \
+  GLA_FUZZ_STATEM=40 GLA_FUZZ_HAND=20 GLA_FUZZ_NODES=40 \
+  perl -e 'alarm 10800; exec @ARGV' mix test \
+  test/step60_fuzz_test.exs test/step63_regex_test.exs test/step71_statem_fuzz_test.exs \
+  test/step73_models2_test.exs test/step75_hand_models_fuzz_test.exs test/step88_two_node_fuzz_test.exs

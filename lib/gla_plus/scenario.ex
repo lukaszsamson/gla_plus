@@ -183,6 +183,7 @@ defmodule GlaPlus.Scenario do
     :no_leftover_processes,
     :no_leftover_monitors,
     :no_leftover_timers,
+    :no_leftover_locks,
     :no_dead_pids_in_state,
     :permanent_children_alive,
     :restart_intensity,

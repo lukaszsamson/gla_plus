@@ -608,6 +608,7 @@ defmodule GlaPlus.Check do
           :alive,
           :messages,
           :finished,
+          :connected,
           :started,
           :history,
           :start,
@@ -653,6 +654,8 @@ defmodule GlaPlus.Check do
             messages:
               tla_map(all, &"TList([i \\in 1..Len(mbox[#{&1}]) |-> GlaMessage(mbox[#{&1}][i])])"),
             finished: "GlaBool(Ended)",
+            # (one node is connected to itself)
+            connected: "GlaBool(sys.connected)",
             # the processes started during the run, in the order they were
             # started: {pid, alive?}
             started: "GlaStarted"
@@ -756,6 +759,7 @@ defmodule GlaPlus.Check do
       GlaCheck_no_stray_messages == #{ended} \\A p \\in Procs : mbox[p] = <<>>
       GlaCheck_no_leftover_processes == #{ended} \\A p \\in SpareSet : ~Alive(p)
       GlaCheck_no_leftover_monitors == #{ended} \\A m \\in sys.mons : ~Alive(m.by)
+      GlaCheck_no_leftover_locks == #{ended} sys.gl = {}
       GlaCheck_no_leftover_timers == #{quiet} \\A t \\in sys.timers : ~LiveTimer(t)
       GlaCheck_no_unexpected_messages == ~(halt = <<>> /\\ last.act = "recv" /\\ last.loc = "use GenServer default" /\\ last.out[1] = "ret")
       RECURSIVE GlaDeadPid(_)
@@ -912,6 +916,9 @@ defmodule GlaPlus.Check do
 
   defp check_text("no_leftover_monitors"),
     do: "a run has ended and a living process still has a monitor"
+
+  defp check_text("no_leftover_locks"),
+    do: "a run has ended and a living process still holds a :global lock"
 
   defp check_text("no_leftover_timers"),
     do: "a run has ended and a timer for a living process is still pending"

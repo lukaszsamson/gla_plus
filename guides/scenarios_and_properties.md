@@ -136,6 +136,7 @@ The view:
 | `result` | `%{name => {:ok, value} \| {:exit, reason} \| :running}` for every process of the scenario. |
 | `alive` | `%{name => boolean}` |
 | `messages` | `%{name => [message]}`: the mailbox. A cast is `{:cast, request}`, a call `{:call, request}`. |
+| `connected` | `true` while the two nodes of `nodes:` see each other (always, on one node). |
 | `finished` | `true` when the run has ended: nothing is left to do and no timer can still fire (one whose budget is used up cannot). |
 | `history` | With `lifecycle: true`, lists `{:start, pid, creator_pid}` for processes started during the run and `{:exit, pid, reason}` for processes that exit, in transition order. |
 | `started` | `[{pid, alive?}]`: the processes started during the run, in the order they were started. A pid here is the pid a message or a state holds. |
@@ -159,6 +160,7 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 | `:no_stray_messages` | a run has ended and a process still has a message in its mailbox (a late reply, a `DOWN` nobody took). |
 | `:no_leftover_processes` | a run has ended and a process that was started during it is still alive. |
 | `:no_leftover_monitors` | a run has ended and a living process still has a monitor. |
+| `:no_leftover_locks` | a run has ended and a living process still holds a `:global` lock (an error path that skips `del_lock/2`). |
 | `:no_leftover_timers` | a run has ended and a timer for a living process is still pending. |
 | `:permanent_children_alive` | At the end of a run, a live OTP or DynamicSupervisor still records an active permanent child that is dead or awaiting restart. Intentionally stopped children and starts that returned `:ignore` may have no pid. |
 | `:restart_intensity` | At the end of a run, a live supervisor records more restarts within its restart period than its configured maximum. OTP's own supervisors end before that; this is for a supervisor of one's own. |
@@ -170,6 +172,28 @@ They are not on by default: a server may keep a monitor for good
 reasons, and a tree keeps its workers. `:one_outcome` is the one to try
 first: for the counter of "Getting started" it finds the lost update
 with no property written at all.
+
+## Laws on two nodes
+
+A law is about the scenario's own processes; that `:global` and `:pg`
+do what OTP's do is a matter of the comparison with real nodes (steps
+83 and 88), not of a property.
+
+- **At most one.** An invariant over the states of the instances, one
+  on each node: never two leaders, never two users of a resource
+  (`test/step89_node_laws_test.exs`, `test/step87_oban_peer_test.exs`).
+  It holds while the nodes see each other. Put a `Node.disconnect/1`
+  into a client and it fails, and `view.connected` does not save it:
+  the nodes find each other again with both still in. Whether the
+  program then repairs itself is the next law.
+- **One again.** `finally:` after a heal and whatever the program does
+  about it: exactly one instance. For Oban's `Peers.Global` this fails
+  when both hold their next election at the same time: both resign.
+- **Nothing left.** `checks: [:no_leftover_locks]`.
+- **The same on both sides.** `finally:` with `view.connected`: what
+  the instance on one node holds equals what the other holds
+  (`test/step86_tracker_search_test.exs` has it for replicas of one
+  process).
 
 ## Refinement of an abstract specification
 

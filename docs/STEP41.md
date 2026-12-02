@@ -412,3 +412,45 @@ custom resolver runs; a name conflict between two processes of one
 node. Left: a server started under a global name is registered on both
 nodes in one step; a dead holder's `:global` locks are released at its
 death, not when each name server hears of it.
+
+## Two nodes: a generator, laws, two libraries (steps 86 to 89)
+
+Step 88 generates programs for two nodes: one script of steps, each
+side doing one thing with `:pg`, `:global` names or `:global` locks in
+its turn, and a partition in the middle with something done on each
+side. They run on two real `:peer` nodes (three times each) and in the
+model; what the nodes show has to be one of the model's outcomes. 46
+programs of two seeds: all the same, and for about four in five the
+model has one outcome, where that is equality. Not generated: processes that die
+with a name or a membership, a default resolver (it kills), a lock
+asked of the other node while apart, a second join.
+
+Step 89: laws are about the scenario's processes. `:no_leftover_locks`,
+`connected` in the view of a property, and a resource under a lock
+with a user on each node: exclusive while connected, not after a
+partition, and not "while connected" either. The checks proposed for
+`:global` and `:pg` themselves (names unique, memberships converge)
+are properties of OTP, not of a program: they are the generator's
+business.
+
+Step 87, Oban 2.22.1, `Oban.Peers.Global` unmodified, a peer on each
+node (telemetry, the notifier and the jitter of the backoff replaced):
+never two leaders while connected; two after a partition; after a heal
+both go on leading until the next election, and if both hold it at the
+same moment both resign: each is refused on the other's node, and
+`:global` deletes a refused request's lock on every node that granted
+it, also where it was held before. Two real nodes do the same.
+
+Step 86, phoenix_pubsub #148 and #214 as searches over
+`Phoenix.Tracker.State`: the checker chooses the order of the merges
+and whether a leave comes between; it finds the crash of the leave,
+the lost presence and the two replicas that disagree, and each
+schedule found runs on the BEAM with the same end. With "keep the
+higher clock" the presence is kept in every order; a leave still
+crashes in one (the stale transfer, then the newer delta, then the
+leave). The leave there is `State.leave/2` on a replica that does not
+own the pid, as in the script of PR #213; whether a shard does that
+was not established.
+
+`scripts/fuzz.sh` and `scripts/slow.sh` run what CI ran daily and
+weekly.

@@ -1,8 +1,8 @@
 # A quick check only: formatting, warnings, dialyzer and a handful of
 # small suites on one pair of versions. The whole suite, on every
 # supported pair of Elixir and OTP, is run on a developer's machine with
-# scripts/matrix.sh before a push; so are the generated programs and the
-# slow suite.
+# scripts/matrix.sh before a push; the generated programs with
+# scripts/fuzz.sh, the slow suite with scripts/slow.sh.
 name: CI
 
 on:
@@ -45,3 +45,4 @@ jobs:
           test/step0_hand_model_test.exs test/step1_counter_test.exs
           test/step2_ping_pong_test.exs test/step3_ordering_test.exs
           test/step17_statem_test.exs test/step59_cli_test.exs
+          test/step89_node_laws_test.exs

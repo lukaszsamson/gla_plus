@@ -13,7 +13,10 @@ defmodule GlaPlus.Upstream do
     # release 1.1.0
     nimble_pool: {"https://github.com/dashbitco/nimble_pool.git", "v1.1.0"},
     # an Erlang project: single files are compiled, see erl_ebin/2
-    cowboy: {"https://github.com/ninenines/cowboy.git", "2.14.0"}
+    cowboy: {"https://github.com/ninenines/cowboy.git", "2.14.0"},
+    # release 2.22.1 (2a94028). Oban does not compile without its
+    # dependencies (Ecto): single files are compiled, see ex_ebin/2
+    oban: {"https://github.com/oban-bg/oban.git", "v2.22.1"}
   }
 
   @doc "The `ebin` directory of the project's compiled application."
@@ -59,6 +62,34 @@ defmodule GlaPlus.Upstream do
           to_charlist(Path.join(dir, file)),
           [:debug_info, {:outdir, to_charlist(out)}, {:i, to_charlist(Path.join(dir, "include"))}]
         )
+    end
+
+    Code.prepend_path(out)
+    out
+  end
+
+  @doc """
+  For an Elixir project that does not compile without its dependencies:
+  the named source files compiled on their own, with debug information,
+  into a directory of their own. What they refer to and is not among them
+  (a behaviour, other modules of the project) is not there; a scenario
+  stubs what it reaches. Returns that directory.
+  """
+  def ex_ebin(project, files) do
+    {url, rev} = Map.fetch!(@pins, project)
+    dir = Path.join([GlaPlus.TLC.work_dir(), "upstream", "#{project}-#{rev}"])
+    out = Path.join(dir, "gla_ebin")
+    stamp = Path.join(out, "files-#{:erlang.phash2(files)}")
+
+    unless File.dir?(dir) do
+      File.mkdir_p!(Path.dirname(dir))
+      run!("git", ["clone", "-q", "--depth", "1", "--branch", rev, url, dir], File.cwd!())
+    end
+
+    unless File.exists?(stamp) do
+      File.mkdir_p!(out)
+      run!("elixirc", ["--ignore-module-conflict", "-o", out | files], dir)
+      File.write!(stamp, Enum.join(files, "\n"))
     end
 
     Code.prepend_path(out)

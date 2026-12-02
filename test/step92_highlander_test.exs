@@ -368,7 +368,8 @@ defmodule GlaPlus.Step92HighlanderTest do
       # the right child is killed by the resolver of its name, the left
       # Highlander is told to go
       assert Enum.any?(ends(r, "spawned6"), &(&1.text =~ ":killed"))
-      assert text =~ "exit_signal(#PID<spawned1>, :name_conflict)"
+      # (which of the runs with that end TLC reports is not fixed)
+      assert text =~ ~r/exit(_signal)?\(#PID<spawned1>, :name_conflict\)/
       # the restarts fail, the supervisor gives up, Highlander has no clause
       assert text =~ "{:stop, {:already_started, #PID<spawned3>}}"
 

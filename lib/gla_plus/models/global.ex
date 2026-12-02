@@ -94,6 +94,23 @@ defmodule GlaPlus.Models.Global do
     end
   end
 
+  def trans(id, fun), do: trans(id, fun, [node() | Node.list()])
+  def trans(id, fun, nodes), do: trans(id, fun, nodes, :infinity)
+
+  # (global.erl: the lock, the function, the lock given back whatever
+  # the function does; :aborted when the lock is not got)
+  def trans(id, fun, nodes, retries) do
+    if set_lock(id, nodes, retries) do
+      try do
+        fun.()
+      after
+        del_lock(id, nodes)
+      end
+    else
+      :aborted
+    end
+  end
+
   def set_lock(id), do: set_lock(id, [node() | Node.list()])
   def set_lock(id, nodes), do: set_lock(id, nodes, :infinity)
 

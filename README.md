@@ -142,8 +142,8 @@ As models written for the checker: `Registry`
 ## What is not
 
 - More than two nodes; on two (`nodes:`), remote links and exit
-  signals, `:erpc` and remote calls, `Node.spawn`,
-  `:net_kernel.monitor_nodes`, `:global.trans`, `:pg.monitor`. The
+  signals, `:erpc` and remote calls, `Node.spawn`, `:pg.monitor`,
+  `:net_kernel.monitor_nodes/2` with options. The
   two-node model is younger than the rest: see "Scenarios and
   properties".
 - Floats, unless the scenario asks for them as exact fractions

@@ -460,3 +460,8 @@ A lock of a holder that a node lost is released when the nodes connect
 again at the latest: the name server has the notification before
 anything of the new connection. (The model let it stay beyond that,
 which added runs to the heal of step 87 and took none away.)
+
+Step 91: `:net_kernel.monitor_nodes/1` (a subscriber's `nodedown` and
+`nodeup` are on their way like messages) and `:global.trans/2..4` (the
+lock, the function, the lock given back). Four programs in the model
+and on two real nodes; three have one outcome in both.

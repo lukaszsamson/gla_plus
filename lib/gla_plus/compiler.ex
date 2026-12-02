@@ -3565,6 +3565,8 @@ defmodule GlaPlus.Compiler do
   @sys %{
     {:erlang, :disconnect_node, 1} => {"disconnect", [0]},
     {Node, :disconnect, 1} => {"disconnect", [0]},
+    {:net_kernel, :monitor_nodes, 1} => {"node_monitor", [0]},
+    {:net_kernel, :monitor_nodes, 2} => {"node_monitor", [0, 1]},
     {Node, :connect, 1} => {"connect", [0]},
     {:net_kernel, :connect_node, 1} => {"connect", [0]},
     {:erlang, :process_flag, 2} => {"flag", [0, 1]},

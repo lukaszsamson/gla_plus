@@ -224,7 +224,7 @@ StartIdx(p) == LET ref == frame[p].wait.start
 (*           timer the scenario gives a budget of its own (TimerKinds: the  *)
 (*           place it is started, or "idle"), and "any" for all the others  *)
 (*   ctmo    how many calls have timed out; late: their references          *)
-SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], connected |-> TRUE, connecting |-> FALSE,
+SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], connected |-> TRUE, connecting |-> FALSE, nmon |-> {},
             links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             fired |-> [c \in TimerKinds \cup {"any"} |-> 0], ctmo |-> 0, late |-> {},
             now |-> 0,      \* the clock (it moves only with the scenario's clock option)
@@ -421,6 +421,13 @@ TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
 \* old one's end in its mailbox, before anything that comes over the
 \* new one: the locks of the holders it lost are gone by then.
 Noticed(locks) == {e \in locks : ~e.gone}
+\* net_kernel:monitor_nodes(true): {nodedown, Node} and {nodeup, Node} for
+\* the subscribers, each on its way like a message (when a node notices
+\* is not the moment the connection goes).
+NodeNews(tag) ==
+  IF tag = "nodeup" /\ sys.connected THEN {}
+  ELSE {Signal(q, q, Info(TTup(<<TAtom(tag), CHOOSE n \in GlaNodes : n # NodeAt(q)>>)), "mail") :
+          q \in {q \in sys.nmon : Alive(q)}}
 \* Registration transactions serialize writers. ETS readers on either
 \* node can see their server's change before the registrar has both replies.
 GnBegin(p, name, q, method, mb) ==
@@ -447,7 +454,7 @@ Disconnect(p, site, mb) ==
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
                    !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
                    !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
-                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Remote(d[3], d[1])} \cup lost \cup down], mb)
+                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Remote(d[3], d[1])} \cup lost \cup down \cup NodeNews("nodedown")], mb)
 
 GnBusy(p, op, args) ==
   CASE op = "gn_sync" -> sys.connected /\ ~sys.gnReady
@@ -468,11 +475,19 @@ SysCall(p, op, g2, mb, loc) ==
   ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal", "stopreq", "link", "unlink"} /\
           Remote(p, ResAt(p, g2[1])) THEN SysUnsup("remote links, exit signals and stop requests are not modelled")
   ELSE CASE op = "disconnect" -> Disconnect(p, g2[1], mb)
+    [] op = "node_monitor" ->
+         IF Len(g2) = 2 /\ g2[2] # Nil
+         THEN SysUnsup("net_kernel:monitor_nodes/2 with options is not modelled")
+         ELSE IF g2[1] = True
+         THEN IF p \in sys.nmon THEN SysUnsup("a second net_kernel:monitor_nodes(true) of one process is not modelled")
+              ELSE SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \cup {p}], mb)
+         ELSE IF g2[1] = False THEN SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \ {p}], mb)
+         ELSE SysUnsup("net_kernel:monitor_nodes/1 with an argument that is no boolean")
     [] op = "nodes" -> SysOk(IF sys.connected THEN TList(<<CHOOSE n \in GlaNodes : n # NodeAt(p)>>) ELSE Nil, sys, mb)
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
-                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@)], mb)
+                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.doomed = @ \cup NodeNews("nodeup")], mb)
                          ELSE SysOk(False, sys, mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
     [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
@@ -955,7 +970,7 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
     [] op = "gl_contact" ->
          IF g2[1] \notin GlaNodes THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.glCalls = @ \cup {p}], mb)
+         ELSE SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.doomed = @ \cup NodeNews("nodeup"), !.glCalls = @ \cup {p}], mb)
     [] op = "gl_reply" -> SysOk(IF p \in sys.glCalls THEN g2[1] ELSE TAtom("noconnection"),
                                 [sys EXCEPT !.glCalls = @ \ {p}], mb)
     \* ---- global locks (GlaPlus.Models.Global) ------------------------------
@@ -2558,7 +2573,7 @@ CallStall ==
 
 ConnectPending ==
   /\ halt = <<>> /\ sys.connecting
-  /\ sys' = [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@)]
+  /\ sys' = [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.doomed = @ \cup NodeNews("nodeup")]
   /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 

@@ -70,6 +70,8 @@ GlaNodes == {}
 GlaInitialNode(p) == TAtom("nonode@nohost")
 GlaRegistrySource == FALSE
 InsertOne(tab, o) == tab
+TermLess(a, b) == FALSE
+FunMFA(x) == [v |-> x]
 HasTerminate == {}
 TimerKinds == {}
 KindBudget(k) == 0

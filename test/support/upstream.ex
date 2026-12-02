@@ -16,7 +16,11 @@ defmodule GlaPlus.Upstream do
     cowboy: {"https://github.com/ninenines/cowboy.git", "2.14.0"},
     # release 2.22.1 (2a94028). Oban does not compile without its
     # dependencies (Ecto): single files are compiled, see ex_ebin/2
-    oban: {"https://github.com/oban-bg/oban.git", "v2.22.1"}
+    oban: {"https://github.com/oban-bg/oban.git", "v2.22.1"},
+    # main of 2026-11-19 (054b6cc51e0d66daea0561fc7262c2e15f2ea4ba, after
+    # 0.3.2): the replacement of Phoenix.Tracker, see
+    # test/step90_group_test.exs
+    group: {"https://github.com/phoenixframework/group.git", "054b6cc"}
   }
 
   @doc "The `ebin` directory of the project's compiled application."
@@ -132,6 +136,20 @@ defmodule GlaPlus.Upstream do
     end
 
     built(dir, project)
+  end
+
+  @doc """
+  group with one piece of `lib/group/replica/data.ex` replaced: a mutant,
+  to see that a property of test/step90_group_test.exs can fail. `from`
+  has to occur exactly once.
+  """
+  def group_data_mutant_ebin(name, from, to) do
+    patched_ebin(:group, name, fn dir ->
+      path = Path.join(dir, "lib/group/replica/data.ex")
+      source = File.read!(path)
+      [_before, _after] = String.split(source, from)
+      File.write!(path, String.replace(source, from, to))
+    end)
   end
 
   @doc """

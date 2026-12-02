@@ -455,3 +455,8 @@ was not established.
 
 `scripts/fuzz.sh` and `scripts/slow.sh` run what CI ran daily and
 weekly.
+
+A lock of a holder that a node lost is released when the nodes connect
+again at the latest: the name server has the notification before
+anything of the new connection. (The model let it stay beyond that,
+which added runs to the heal of step 87 and took none away.)

@@ -417,6 +417,10 @@ PgNext(s, q) ==
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
 TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
                   g2[4].l[i] = TTup(<<TAtom("abs"), True>>)
+\* On a new connection every name server has the notification of the
+\* old one's end in its mailbox, before anything that comes over the
+\* new one: the locks of the holders it lost are gone by then.
+Noticed(locks) == {e \in locks : ~e.gone}
 \* Registration transactions serialize writers. ETS readers on either
 \* node can see their server's change before the registrar has both replies.
 GnBegin(p, name, q, method, mb) ==
@@ -468,7 +472,7 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
-                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE], mb)
+                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@)], mb)
                          ELSE SysOk(False, sys, mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
     [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
@@ -951,7 +955,7 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
     [] op = "gl_contact" ->
          IF g2[1] \notin GlaNodes THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.glCalls = @ \cup {p}], mb)
+         ELSE SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.glCalls = @ \cup {p}], mb)
     [] op = "gl_reply" -> SysOk(IF p \in sys.glCalls THEN g2[1] ELSE TAtom("noconnection"),
                                 [sys EXCEPT !.glCalls = @ \ {p}], mb)
     \* ---- global locks (GlaPlus.Models.Global) ------------------------------
@@ -2554,7 +2558,7 @@ CallStall ==
 
 ConnectPending ==
   /\ halt = <<>> /\ sys.connecting
-  /\ sys' = [sys EXCEPT !.connected = TRUE, !.connecting = FALSE]
+  /\ sys' = [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@)]
   /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 

@@ -72,6 +72,8 @@ GlaAsyncSignals == FALSE
 GlaLifecycle == FALSE
 GlaNodes == {}
 GlaInitialNode(p) == TAtom("nonode@nohost")
+GlaInitialLinks == {}
+GlaAutoConnect == TRUE
 GlaRegistrySource == FALSE
 InsertOne(tab, o) == tab
 TermLess(a, b) == FALSE

@@ -109,6 +109,18 @@ defmodule GlaPlus.Check do
 
       File.write!(path, line <> "\n", [:append])
     end
+
+    # GLA_STATES=FILE: name, kind, states generated, distinct states (to
+    # compare the cost of a scenario before and after a change)
+    if path = System.get_env("GLA_STATES") do
+      stats = result.stats
+
+      File.write!(
+        path,
+        "#{scenario.name},#{result.kind},#{stats[:generated]},#{stats[:distinct]}\n",
+        [:append]
+      )
+    end
   end
 
   defp run_scenario(scenario) do
@@ -615,6 +627,7 @@ defmodule GlaPlus.Check do
           :messages,
           :finished,
           :connected,
+          :links,
           :started,
           :history,
           :start,
@@ -633,6 +646,16 @@ defmodule GlaPlus.Check do
         Keyword.keys(scenario.statems) ++ Keyword.keys(scenario.clients)
 
   defp atom(a), do: "TAtom(#{Compiler.str(Atom.to_string(a))})"
+
+  defp links_view(scenario) do
+    names = Enum.sort(Keyword.keys(scenario.nodes))
+    pairs = for a <- names, b <- names, a < b, do: "TTup(<<#{atom(a)}, #{atom(b)}>>)"
+
+    if pairs == [],
+      do: "Nil",
+      else:
+        "TList(SelectSeq(<<#{Enum.join(pairs, ", ")}>>, LAMBDA x : {Elem(x, 1), Elem(x, 2)} \\in sys.conn))"
+  end
 
   defp tla_map([], _value), do: "EmptyMap"
 
@@ -661,7 +684,10 @@ defmodule GlaPlus.Check do
               tla_map(all, &"TList([i \\in 1..Len(mbox[#{&1}]) |-> GlaMessage(mbox[#{&1}][i])])"),
             finished: "GlaBool(Ended)",
             # (one node is connected to itself)
-            connected: "GlaBool(sys.connected)",
+            # (with three nodes: every node to every other)
+            connected: "GlaBool(FullyLinked(sys))",
+            # the links that are there, as pairs of nodes
+            links: links_view(scenario),
             # the processes started during the run, in the order they were
             # started: {pid, alive?}
             started: "GlaStarted"

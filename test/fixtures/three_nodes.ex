@@ -1,0 +1,343 @@
+# Three nodes (test/step96_three_nodes_test.exs): a client on each of the
+# nodes a, b and c, given the pids of the two others in the order of the
+# nodes (a: b and c, b: a and c, c: a and b).
+defmodule Fix.ThreeNodes do
+  # ---- messages around the ring a -> b -> c -> a
+  def ring_a(b, _c) do
+    send(b, {:hop, [:a]})
+    receive do: ({:hop, path} -> path)
+  end
+
+  def ring_b(_a, c) do
+    receive do: ({:hop, path} -> send(c, {:hop, [:b | path]}))
+    :passed
+  end
+
+  def ring_c(a, _b) do
+    receive do: ({:hop, path} -> send(a, {:hop, [:c | path]}))
+    :passed
+  end
+
+  # ---- who a node is connected to
+  def peers(_x, _y), do: Enum.sort(Node.list())
+
+  # ---- the link a - c goes and comes back; b is told nothing
+  def breaker_heals(b, c) do
+    :ok = :net_kernel.monitor_nodes(true)
+    receive do: (:ready -> :ok)
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(c))
+    down = receive do: ({:nodedown, n} -> n)
+    apart = Node.list()
+    true = Node.connect(node(c))
+    up = receive do: ({:nodeup, n} -> n)
+    send(b, :done)
+    {down, apart, up, Enum.sort(Node.list())}
+  end
+
+  def breaker_waits(b, c) do
+    :ok = :net_kernel.monitor_nodes(true)
+    receive do: (:ready -> :ok)
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(c))
+    down = receive do: ({:nodedown, n} -> n)
+    up = receive do: ({:nodeup, n} -> n)
+    send(b, :done)
+    {down, up, Enum.sort(Node.list())}
+  end
+
+  def bystander(a, _c) do
+    :ok = :net_kernel.monitor_nodes(true)
+    send(a, :ready)
+    receive do: (:done -> :ok)
+
+    told =
+      receive do
+        m -> {:got, m}
+      after
+        0 -> :nothing
+      end
+
+    {told, Enum.sort(Node.list())}
+  end
+
+  def watcher(a, _b) do
+    :ok = :net_kernel.monitor_nodes(true)
+    send(a, :ready)
+    down = receive do: ({:nodedown, n} -> n)
+    up = receive do: ({:nodeup, n} -> n)
+    {down, up}
+  end
+
+  def watcher_heals(a, _b) do
+    :ok = :net_kernel.monitor_nodes(true)
+    send(a, :ready)
+    down = receive do: ({:nodedown, n} -> n)
+    true = Node.connect(node(a))
+    up = receive do: ({:nodeup, n} -> n)
+    {down, up}
+  end
+
+  # ... or a message over the link that is gone (the nodes connect by
+  # themselves)
+  def breaker_sends(b, c) do
+    :ok = :net_kernel.monitor_nodes(true)
+    receive do: (:ready -> :ok)
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(c))
+    down = receive do: ({:nodedown, n} -> n)
+    send(c, :again)
+    up = receive do: ({:nodeup, n} -> n)
+    send(b, :done)
+    {down, up, Enum.sort(Node.list())}
+  end
+
+  def watcher_hears(a, _b) do
+    :ok = :net_kernel.monitor_nodes(true)
+    send(a, :ready)
+    down = receive do: ({:nodedown, n} -> n)
+    up = receive do: ({:nodeup, n} -> n)
+    {down, up, receive(do: (:again -> :again))}
+  end
+
+  # ---- b leaves both and comes back, to one and then to the other
+  def hermit_a_first(a, c), do: hermit(a, c, a, c)
+  def hermit_c_first(a, c), do: hermit(a, c, c, a)
+
+  defp hermit(a, c, first, second) do
+    :ok = :net_kernel.monitor_nodes(true)
+    receive do: (:ready -> :ok)
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(a))
+    true = Node.disconnect(node(c))
+    downs = [receive(do: ({:nodedown, n} -> n)), receive(do: ({:nodedown, n} -> n))]
+    alone = Node.list()
+    true = Node.connect(node(first))
+    up1 = receive do: ({:nodeup, n} -> n)
+    half = Node.list()
+    true = Node.connect(node(second))
+    up2 = receive do: ({:nodeup, n} -> n)
+    {Enum.sort(downs), alone, up1, half, up2, Enum.sort(Node.list())}
+  end
+
+  def neighbour_a(b, _c), do: neighbour(b)
+  def neighbour_c(_a, b), do: neighbour(b)
+
+  defp neighbour(b) do
+    :ok = :net_kernel.monitor_nodes(true)
+    send(b, :ready)
+    down = receive do: ({:nodedown, n} -> n)
+    up = receive do: ({:nodeup, n} -> n)
+    {down, up, Enum.sort(Node.list())}
+  end
+
+  # ---- a and c have no link and get none (auto_connect: false); b relays
+  def far_a(b, c) do
+    send(c, :direct)
+    ref = Process.monitor(c)
+    why = receive do: ({:DOWN, ^ref, :process, ^c, reason} -> reason)
+    send(b, {:relay, c, {:by_b, self()}})
+    got = receive do: (m -> m)
+    {why, got, Node.list()}
+  end
+
+  def relay(_a, _c) do
+    receive do: ({:relay, to, m} -> send(to, m))
+    receive do: ({:relay, to, m} -> send(to, m))
+    Enum.sort(Node.list())
+  end
+
+  def far_c(_a, b) do
+    {:by_b, from} = receive do: (m -> m)
+    send(from, :direct_answer)
+    send(b, {:relay, from, :answer_by_b})
+
+    more =
+      receive do
+        m -> {:also, m}
+      after
+        0 -> :nothing
+      end
+
+    {:by_b, more, Node.list()}
+  end
+
+  # ---- no link and none made: a monitor, a link, a node monitor, a name
+  def apart_a(_b, c) do
+    Process.flag(:trap_exit, true)
+    ref = Process.monitor(c)
+    mon = receive do: ({:DOWN, ^ref, :process, ^c, reason} -> reason)
+    ref2 = Process.monitor({:far, node(c)})
+
+    named =
+      receive do: ({:DOWN, ^ref2, :process, obj, reason} -> {obj == {:far, node(c)}, reason})
+
+    true = Process.link(c)
+    link = receive do: ({:EXIT, ^c, reason} -> reason)
+    true = Node.monitor(node(c), true)
+    nodedown = receive do: ({:nodedown, n} -> n)
+    send({:far, node(c)}, :lost)
+    send(c, :lost)
+    before = Node.list()
+    true = Node.connect(node(c))
+    send(c, :found)
+    {mon, named, link, nodedown, before, Enum.sort(Node.list())}
+  end
+
+  def apart_b(_a, _c), do: Enum.sort(Node.list())
+
+  def apart_c(_a, _b) do
+    true = Process.register(self(), :far)
+    receive do: (m -> m)
+  end
+
+  # ---- a link goes: the monitors, links and node monitors over it end,
+  # those over the other link stay
+  def cut_a(b, c) do
+    Process.flag(:trap_exit, true)
+    receive do: (:ready -> :ok)
+    mb = Process.monitor(b)
+    mc = Process.monitor(c)
+    true = Process.link(b)
+    true = Process.link(c)
+    true = Node.monitor(node(b), true)
+    true = Node.monitor(node(c), true)
+    true = Node.disconnect(node(c))
+    down = receive do: ({:DOWN, ^mc, :process, ^c, reason} -> reason)
+    exit = receive do: ({:EXIT, ^c, reason} -> reason)
+    node = receive do: ({:nodedown, n} -> n)
+
+    rest =
+      receive do
+        m -> {:got, m}
+      after
+        0 -> :nothing
+      end
+
+    send(b, :finish)
+    true = Process.demonitor(mb)
+    {down, exit, node, rest, Node.list()}
+  end
+
+  def cut_b(_a, _c) do
+    receive do: (:finish -> :ok)
+    Enum.sort(Node.list())
+  end
+
+  def cut_c(a, _b) do
+    Process.flag(:trap_exit, true)
+    ref = Process.monitor(a)
+    send(a, :ready)
+    exit = receive do: ({:EXIT, ^a, reason} -> reason)
+    down = receive do: ({:DOWN, ^ref, :process, ^a, reason} -> reason)
+    {exit, down, Node.list()}
+  end
+
+  # ... a link to a process of another node that is gone: noproc
+  def link_dead_a(_b, _c) do
+    Process.flag(:trap_exit, true)
+    dead = receive do: ({:dead, pid} -> pid)
+    true = Process.link(dead)
+    receive do: ({:EXIT, ^dead, why} -> why)
+  end
+
+  def link_dead_c(a, _b) do
+    {pid, ref} = spawn_monitor(fn -> :ok end)
+    receive do: ({:DOWN, ^ref, :process, ^pid, _} -> :ok)
+    send(a, {:dead, pid})
+    :sent
+  end
+
+  # ... and a linked process that does not trap exits ends with it
+  def cut_plain_a(_b, c) do
+    receive do: (:ready -> :ok)
+    receive do: (:ready -> :ok)
+    true = Process.link(c)
+    send(c, :linked)
+    receive do: (:never -> :ok)
+  end
+
+  def cut_plain_b(a, _c) do
+    ref = Process.monitor(a)
+    send(a, :ready)
+    why = receive do: ({:DOWN, ^ref, :process, ^a, reason} -> reason)
+    {why, Enum.sort(Node.list())}
+  end
+
+  def cut_plain_c(a, _b) do
+    Process.flag(:trap_exit, true)
+    send(a, :ready)
+    receive do: (:linked -> :ok)
+    true = Node.disconnect(node(a))
+    receive do: ({:EXIT, ^a, reason} -> reason)
+  end
+
+  # ---- :pg, a scope on every node: b and c are members; a loses c's
+  # membership with the link and has it again with it, b sees c throughout
+  def pg_a(b, c) do
+    {:ok, _} = :pg.start_link(:team)
+    pg_wait([b, c])
+    true = Node.disconnect(node(c))
+    pg_wait([b])
+    send(b, :apart)
+    receive do: (:seen -> :ok)
+    true = Node.connect(node(c))
+    pg_wait([b, c])
+    :all
+  end
+
+  def pg_b(a, c) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    pg_wait([self(), c])
+    receive do: (:apart -> :ok)
+    seen = Enum.sort(:pg.get_members(:team, :workers)) == Enum.sort([self(), c])
+    send(a, :seen)
+    seen
+  end
+
+  def pg_c(_a, b) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    pg_wait([self(), b])
+    :pg.get_local_members(:team, :workers) == [self()]
+  end
+
+  defp pg_wait(pids) do
+    if Enum.sort(:pg.get_members(:team, :workers)) != Enum.sort(pids), do: pg_wait(pids)
+  end
+
+  # ... and with no link between a and c, a never has c's membership: b
+  # does not pass it on
+  def pg_far_a(b, _c) do
+    {:ok, _} = :pg.start_link(:team)
+    pg_wait([b])
+    send(b, :ask)
+    receive do: (:both -> :ok)
+    :pg.get_members(:team, :workers) == [b]
+  end
+
+  def pg_far_b(a, c) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    receive do: (:ask -> :ok)
+    pg_wait([self(), c])
+    send(a, :both)
+    :both
+  end
+
+  def pg_far_c(_a, b) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    pg_wait([self(), b])
+    :both
+  end
+
+  # ---- what is not modelled
+  def global_name(_x, _y), do: :global.register_name(:one, self())
+  def global_lock(_x, _y), do: :global.set_lock({:res, self()}, [node()], 0)
+  def global_lookup(_x, _y), do: :global.whereis_name(:one)
+  def idle(_x, _y), do: :ok
+  def kills(x, _y), do: Process.exit(x, :kill)
+  def calls(x, _y), do: GenServer.call(x, :ping)
+end

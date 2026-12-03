@@ -123,6 +123,7 @@ defmodule GlaPlus.Emit do
       IN Ok(TList([i \\in 1..limit |-> TInt(i)]))
     #{integer_key_order(scenario.bounds, compiled.integers)}
     #{node_definitions(scenario.nodes)}
+    #{link_definitions(scenario)}
     GlaLifecycle == #{if scenario.lifecycle, do: "TRUE", else: "FALSE"}
     GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
     GlaOtp == #{:erlang.system_info(:otp_release)}
@@ -255,10 +256,23 @@ defmodule GlaPlus.Emit do
   end
 
   defp node_definitions(nodes) do
-    [{a, group}, {b, _}] = nodes
+    arms =
+      Enum.map_join(nodes, " [] ", fn {node, group} ->
+        "p \\in {#{Enum.join(group, ", ")}} -> #{term(node)}"
+      end)
 
-    "GlaNodes == {#{term(a)}, #{term(b)}}\n" <>
-      "GlaInitialNode(p) == IF p \\in {#{Enum.join(group, ", ")}} THEN #{term(a)} ELSE #{term(b)}"
+    "GlaNodes == {#{Enum.map_join(nodes, ", ", fn {node, _} -> term(node) end)}}\n" <>
+      "GlaInitialNode(p) == CASE #{arms} [] OTHER -> #{term(nodes |> List.last() |> elem(0))}"
+  end
+
+  # The links that are there at the start (every pair of nodes unless the
+  # scenario says which), and whether a link is made when it is needed.
+  defp link_definitions(scenario) do
+    names = Keyword.keys(scenario.nodes)
+    links = scenario.links || for a <- names, b <- names, a < b, do: {a, b}
+
+    "GlaInitialLinks == {#{Enum.map_join(links, ", ", fn {a, b} -> "{#{term(a)}, #{term(b)}}" end)}}\n" <>
+      "GlaAutoConnect == #{if scenario.auto_connect, do: "TRUE", else: "FALSE"}"
   end
 
   # Large integer maps are hash tries. The traversal order of any subset

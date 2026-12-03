@@ -75,6 +75,13 @@ defmodule GlaPlus.Scenario do
             task_stream: :model,
             lifecycle: false,
             nodes: [],
+            # the links between the nodes at the start: [{:a, :b}, ...]; nil
+            # for all of them
+            links: nil,
+            # false: no link is made by a send, a monitor or a link (the
+            # nodes run with -kernel dist_auto_connect never): what is sent
+            # to a node there is no link to is lost
+            auto_connect: true,
             # nil: a float stops the check as unsupported. :fractions: floats
             # are exact fractions, which is not what a double is (0.1 + 0.2
             # == 0.3 holds); a result then holds for that arithmetic only
@@ -138,6 +145,8 @@ defmodule GlaPlus.Scenario do
           task_stream: :model | :source,
           lifecycle: boolean(),
           nodes: keyword([atom()]),
+          links: [{atom(), atom()}] | nil,
+          auto_connect: boolean(),
           floats: nil | :fractions,
           registry: :model | :source,
           registered: [name()],
@@ -374,15 +383,34 @@ defmodule GlaPlus.Scenario do
       if s.registry == :source,
         do: raise(ArgumentError, "registry: :source requires a single node")
 
-      unless Keyword.keyword?(s.nodes) and length(Enum.uniq(Keyword.keys(s.nodes))) == 2 and
-               length(s.nodes) == 2 and
+      unless Keyword.keyword?(s.nodes) and
+               length(Enum.uniq(Keyword.keys(s.nodes))) == length(s.nodes) and
+               length(s.nodes) in [2, 3] and
                Enum.all?(s.nodes, fn {node, ps} ->
                  node != :nonode@nohost and is_list(ps) and ps != []
                end) and Enum.sort(Enum.concat(Keyword.values(s.nodes))) == Enum.sort(names) do
         raise ArgumentError,
-              "nodes: assigns every scenario process once to one of two named nodes"
+              "nodes: assigns every scenario process once to one of two or three named nodes"
       end
     end
+
+    node_names = Keyword.keys(s.nodes)
+
+    unless is_nil(s.links) or
+             (s.nodes != [] and is_list(s.links) and
+                Enum.all?(s.links, fn
+                  {a, b} -> a != b and a in node_names and b in node_names
+                  _ -> false
+                end)) do
+      raise ArgumentError,
+            "links: expects pairs of two different nodes of nodes:, as in [{:a, :b}, {:b, :c}]"
+    end
+
+    unless is_boolean(s.auto_connect),
+      do: raise(ArgumentError, "auto_connect: expects a boolean")
+
+    if s.nodes == [] and not s.auto_connect,
+      do: raise(ArgumentError, "auto_connect: false is about the nodes of nodes:")
 
     unless s.task_stream in [:model, :source],
       do: raise(ArgumentError, "task_stream: expects :model or :source")

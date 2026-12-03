@@ -3789,6 +3789,8 @@ defmodule GlaPlus.Compiler do
     {:net_kernel, :monitor_nodes, 1} => {"node_monitor", [0]},
     {:net_kernel, :monitor_nodes, 2} => {"node_monitor", [0, 1]},
     {Node, :connect, 1} => {"connect", [0]},
+    {:erlang, :monitor_node, 2} => {"monitor_node", [0, 1]},
+    {Node, :monitor, 2} => {"monitor_node", [0, 1]},
     {:net_kernel, :connect_node, 1} => {"connect", [0]},
     {:erlang, :process_flag, 2} => {"flag", [0, 1]},
     {:erlang, :link, 1} => {"link", [0]},

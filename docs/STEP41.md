@@ -603,3 +603,100 @@ Two things in the model's name server were wrong and showed here: a
 registration could be answered before the server had dropped the name
 of a process that had ended, and could come in between the resolutions
 of two names after a reconnection. A registration now waits for both.
+
+## Three nodes (step 96)
+
+`nodes:` takes three nodes. The connection is no longer one boolean:
+every two nodes have a link that is there or not (`sys.conn`, a set of
+links), and a link that is being made (`sys.connecting`).
+`Node.disconnect/1` and `Node.connect/1` take and make the link
+between the caller's node and the node named and no other, so a
+partition need not be transitive: a - b and b - c with no a - c.
+`links:` says which links there are at the start, `auto_connect:
+false` that none is made by a send, a monitor or a link.
+
+What three real nodes do was looked at first (three `:peer` nodes, OTP
+28):
+
+  * By default the nodes connect transitively: a connects to b, b to
+    c, and right after a has `[b]`; 1.5 s later every node has both
+    others.
+  * By default a partition that is not transitive does not last. a
+    disconnects c: within 100 ms `:global` on b has disconnected c and
+    a "in order to prevent overlapping partitions"
+    (`prevent_overlapping_partitions`, the default since OTP 25), and
+    the three nodes are three partitions. Nothing connects them again
+    by itself.
+  * With `-connect_all false` neither happens: a - b and b - c stay
+    a - b and b - c, a disconnect of a - c leaves b's two links alone,
+    and b's subscriber of `monitor_nodes` is told nothing. A message
+    from a to c makes the link again. A name registered with `:global`
+    on a is then not known on b.
+  * With `-kernel dist_auto_connect never` as well, what a sends to c
+    (to the pid, to `{name, node}`) is lost, a monitor ends with
+    `:noconnection`, a link with an exit of `:noconnection`,
+    `Node.monitor/2` with `{:nodedown, c}`; `Node.connect/1` from
+    either side makes the link.
+
+The model has the nodes of `-connect_all false`, which is how a
+partition that is not transitive is held on real nodes
+(`GlaPlus.ThreeNodes` starts them so, with `dist_auto_connect never`
+for `auto_connect: false`). It does not have what `:global` does to
+the connections of three nodes, and so `:global` (names, locks,
+`trans`, a server started under a global name) stops the check on
+three nodes, and with `auto_connect: false` on two. An exit signal to
+a process of another node and a call to one stop it as before.
+
+For three nodes the model has: `Node.list/0` (in the order of the
+terms; the BEAM's order is not specified), `Node.connect/1`,
+`Node.disconnect/1`, a send to a pid or to `{name, node}`,
+`:net_kernel.monitor_nodes/1` (the subscribers of the two nodes of a
+link are told, the third node's are not), monitors and, new also for
+two nodes, links to a process of another node (`:noconnection` for
+those over the link that goes, `:noproc` for a link to a process that
+is gone; not with `async_signals`) and `Node.monitor/2`
+(`:erlang.monitor_node/2`: one `{:nodedown, node}`). `:pg`: a scope has
+its own members and those of the scopes of the nodes it has a link
+to; it does not pass on what it knows of a third node's.
+
+A partition is made by a client of the scenario that calls
+`Node.disconnect/1`: on a node of the link, it takes that link at any
+moment of the others' runs. `view.links` has the links that are there,
+`view.connected` is true while all are.
+
+Step 96, fifteen programs in the model and on three real nodes, three
+times each; all have one outcome in the model and the nodes show it:
+messages around a ring; `Node.list/0` with all links and with two; the
+link a - c taken by a and made again by a, by c, or by a message, with
+b told nothing; b leaving both others and coming back to one and then
+the other, in either order; with no a - c link and none made, a
+message lost and b relaying, and a monitor, a link, a node monitor and
+a name over the missing link; a link going with monitors, links and
+node monitors over it and over another; a link to a process that is
+gone; a linked process that does not trap exits; `:pg` with a scope on
+every node, across a cut and with no a - c link.
+
+The two-node checks have the states they had. 75 checks of steps 81 to
+94 were run before and after with the states counted: 71 have the same
+numbers generated and distinct (`two_nodes_beam_pg_reconnect` 11075
+and 2728, `oban_peer_heal` 71986 and 17680, `group_two_parted_death`
+176655 and 35416, and the others), and so have two of the slow
+searches of step 94 (493655 and 86904, 347575 and 65403). Four of
+Highlander's end with a counterexample that four workers find, at a
+count that differs from run to run; with one worker they have the
+same numbers before and after. Of the three-node checks the largest are the two with `:pg`
+(146464 and 41216 distinct states: three scopes that tell each other,
+and clients that poll); the others have between 27 and 1198.
+`GLA_STATES=file` writes the counts of every check to a file.
+
+Not compared with real nodes: the order of `Node.list/0` and of the
+members of a `:pg` group that are on different nodes (the tests sort);
+`Node.monitor/2` and a link over a link that is being made; a second
+`Node.monitor(node, true)` of one process and `monitor_nodes/1`
+together with `Node.monitor/2` stop the check. As on two nodes, a
+death and its `DOWN` and `EXIT` on another node are one moment without
+`async_signals`, and a message sent to a node that has just taken the
+link (and has not noticed on the BEAM) makes the link and arrives,
+where a real node can still lose it.
+
+Not there: a node that stops and starts again under its name.

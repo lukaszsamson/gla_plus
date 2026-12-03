@@ -1,0 +1,225 @@
+defmodule GlaPlus.Step96ThreeNodesTest do
+  @moduledoc """
+  Three nodes with a link between every two of them that can be there or
+  not, in the model and on three real nodes (`GlaPlus.ThreeNodes`, which
+  starts them with `-connect_all false`): what the nodes show has to be
+  one of the model's outcomes, and where the model has one outcome it is
+  the one written here.
+
+    * messages around a ring of three processes; `Node.list/0`;
+    * `:net_kernel.monitor_nodes/1`: a link that goes and comes back is
+      news for the subscribers of its two nodes, not for the third's;
+      either side can make it again, and so does a message; a node that left both others comes
+      back to them in either order;
+    * a partition that is not transitive (a - b and b - c, no a - c):
+      with `auto_connect: false` what a sends to c is lost, b relays;
+      a monitor, a link and `Node.monitor/2` over the missing link end
+      with `:noconnection` and `:nodedown`;
+    * a link that goes ends the monitors and links over it and no others;
+    * `:pg`: a scope has the members of the nodes it is connected to.
+
+  Every check is exhaustive within its bounds (the defaults of
+  `GlaPlus.Scenario`: mailboxes of 4 messages, no timer).
+
+  `:global` on three nodes, an exit signal to a process of another node
+  and a call to one stop the check.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+
+  @moduletag :tlc
+  @moduletag timeout: 1_800_000
+  @trials 3
+  @line [{:a, :b}, {:b, :c}]
+
+  setup_all do
+    dir = Path.join(System.tmp_dir!(), "gla_three_nodes_#{System.unique_integer([:positive])}")
+    :ok = ThreeNodes.compile(dir, ["test/fixtures/three_nodes.ex"])
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, dir: dir}
+  end
+
+  defp scenario(name, [fa, fb, fc], opts) do
+    Map.merge(
+      %{
+        name: "three_nodes_" <> name,
+        files: ["test/fixtures/three_nodes.ex"],
+        nodes: [a: [:alice], b: [:bob], c: [:carol]],
+        clients: [
+          alice: {Fix.ThreeNodes, fa, [{:pid, :bob}, {:pid, :carol}]},
+          bob: {Fix.ThreeNodes, fb, [{:pid, :alice}, {:pid, :carol}]},
+          carol: {Fix.ThreeNodes, fc, [{:pid, :alice}, {:pid, :bob}]}
+        ],
+        keep_alive: [:alice, :bob, :carol],
+        checks: [:one_outcome]
+      },
+      Map.new(opts)
+    )
+  end
+
+  defp model(name, funs, opts) do
+    r = Check.run(scenario(name, funs, opts))
+
+    assert r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"},
+           Check.format(r)
+
+    for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob, t.carol})
+  end
+
+  # {name, the functions of a, b and c, options of the scenario and of
+  # the nodes, the one outcome}
+  for {name, funs, opts, expected} <- [
+        {"ring", [:ring_a, :ring_b, :ring_c], [], {[:c, :b, :a], :passed, :passed}},
+        {"peers", [:peers, :peers, :peers], [], {[:b, :c], [:a, :c], [:a, :b]}},
+        {"peers_line", [:peers, :peers, :peers], [links: @line], {[:b], [:a, :c], [:b]}},
+        {"news_a_heals", [:breaker_heals, :bystander, :watcher], [],
+         {{:c, [:b], :c, [:b, :c]}, {:nothing, [:a, :c]}, {:a, :a}}},
+        {"news_c_heals", [:breaker_waits, :bystander, :watcher_heals], [],
+         {{:c, :c, [:b, :c]}, {:nothing, [:a, :c]}, {:a, :a}}},
+        {"news_a_sends", [:breaker_sends, :bystander, :watcher_hears], [],
+         {{:c, :c, [:b, :c]}, {:nothing, [:a, :c]}, {:a, :a, :again}}},
+        {"hermit_a_first", [:neighbour_a, :hermit_a_first, :neighbour_c], [],
+         {{:b, :b, [:b, :c]}, {[:a, :c], [], :a, [:a], :c, [:a, :c]}, {:b, :b, [:a, :b]}}},
+        {"hermit_c_first", [:neighbour_a, :hermit_c_first, :neighbour_c], [],
+         {{:b, :b, [:b, :c]}, {[:a, :c], [], :c, [:c], :a, [:a, :c]}, {:b, :b, [:a, :b]}}},
+        {"relay", [:far_a, :relay, :far_c], [links: @line, auto_connect: false],
+         {{:noconnection, :answer_by_b, [:b]}, [:a, :c], {:by_b, :nothing, [:b]}}},
+        {"apart", [:apart_a, :apart_b, :apart_c], [links: @line, auto_connect: false],
+         {{:noconnection, {true, :noconnection}, :noconnection, :c, [:b], [:b, :c]}, [:a, :c],
+          :found}},
+        {"cut", [:cut_a, :cut_b, :cut_c], [],
+         {{:noconnection, :noconnection, :c, :nothing, [:b]}, [:a, :c],
+          {:noconnection, :noconnection, [:b]}}},
+        {"link_dead", [:link_dead_a, :idle, :link_dead_c], [bounds: %{max_spawns: 1}],
+         {:noproc, :ok, :sent}},
+        {"pg", [:pg_a, :pg_b, :pg_c], [], {:all, true, true}},
+        {"pg_line", [:pg_far_a, :pg_far_b, :pg_far_c], [links: @line, auto_connect: false],
+         {true, :both, :both}}
+      ] do
+    test "#{name}: one outcome in the model, and three nodes show it", %{dir: dir} do
+      opts = unquote(Macro.escape(opts))
+      expected = unquote(Macro.escape(expected))
+      wrapped = expected |> Tuple.to_list() |> Enum.map(&{:ok, &1}) |> List.to_tuple()
+
+      assert model(unquote(name), unquote(funs), opts) == [wrapped]
+
+      seen =
+        for _ <- 1..@trials,
+            do: ThreeNodes.run(dir, Fix.ThreeNodes, unquote(funs), opts)
+
+      assert Enum.uniq(seen) == [wrapped]
+    end
+  end
+
+  test "a linked process that does not trap exits ends with the link", %{dir: dir} do
+    funs = [:cut_plain_a, :cut_plain_b, :cut_plain_c]
+
+    r =
+      Check.run(scenario("cut_plain", funs, expect_exit: [alice: :noconnection]))
+
+    assert r.kind == :pass, Check.format(r)
+    ends = Enum.uniq(for t <- r.terminals, do: {t.bob, t.carol})
+    assert ends == [{{:ok, {:noconnection, [:a, :c]}}, {:ok, :noconnection}}]
+
+    for _ <- 1..@trials do
+      assert {:not_awaited, bob, carol} =
+               ThreeNodes.run(dir, Fix.ThreeNodes, funs, await: [:b, :c])
+
+      assert {bob, carol} == hd(ends)
+    end
+  end
+
+  test "the view of a property has the links" do
+    src = """
+    defmodule Fix.ThreeNodesView do
+      def cut(_b, c), do: Node.disconnect(node(c))
+      def links(view), do: view.links == [{:a, :b}, {:b, :c}] and not view.connected
+    end
+    """
+
+    file =
+      Path.join(System.tmp_dir!(), "gla_three_view_#{System.unique_integer([:positive])}.ex")
+
+    File.write!(file, src)
+
+    r =
+      Check.run(%{
+        name: "three_nodes_view",
+        files: [file, "test/fixtures/three_nodes.ex"],
+        nodes: [a: [:alice], b: [:bob], c: [:carol]],
+        clients: [
+          alice: {Fix.ThreeNodesView, :cut, [{:pid, :bob}, {:pid, :carol}]},
+          bob: {Fix.ThreeNodes, :idle, [{:pid, :alice}, {:pid, :carol}]},
+          carol: {Fix.ThreeNodes, :idle, [{:pid, :alice}, {:pid, :bob}]}
+        ],
+        finally: [{Fix.ThreeNodesView, :links}]
+      })
+
+    File.rm!(file)
+    assert r.kind == :pass, Check.format(r)
+  end
+
+  describe "what is not modelled stops the check" do
+    for {name, fun, text} <- [
+          {"global_name", :global_name, ":global on three nodes"},
+          {"global_lock", :global_lock, ":global on three nodes"},
+          {"global_lookup", :global_lookup, ":global on three nodes"},
+          {"exit_signal", :kills, "remote links, exit signals and stop requests"},
+          {"call", :calls, "remote synchronous calls"}
+        ] do
+      test "#{name}" do
+        r = Check.run(scenario("odd_" <> unquote(name), [unquote(fun), :idle, :idle], []))
+        assert r.kind == :unsupported and r.reason =~ unquote(text), Check.format(r)
+      end
+    end
+
+    test ":global on two nodes that do not connect by themselves, or start apart" do
+      for {opts, text} <- [
+            {[auto_connect: false], "auto_connect: false"},
+            {[links: []], "start without their link"}
+          ] do
+        r =
+          Check.run(
+            Map.merge(
+              %{
+                name: "three_nodes_odd_two",
+                files: ["test/fixtures/three_nodes.ex"],
+                nodes: [a: [:alice], b: [:bob]],
+                clients: [
+                  alice: {Fix.ThreeNodes, :global_name, [{:pid, :bob}, {:pid, :bob}]},
+                  bob: {Fix.ThreeNodes, :idle, [{:pid, :alice}, {:pid, :alice}]}
+                ]
+              },
+              Map.new(opts)
+            )
+          )
+
+        assert r.kind == :unsupported and r.reason =~ text, Check.format(r)
+      end
+    end
+
+    test "four nodes, a link to a node that is none, auto_connect on one node" do
+      base = %{
+        name: "three_nodes_bad",
+        files: ["test/fixtures/three_nodes.ex"],
+        clients: [
+          alice: {Fix.ThreeNodes, :idle, [1, 2]},
+          bob: {Fix.ThreeNodes, :idle, [1, 2]},
+          carol: {Fix.ThreeNodes, :idle, [1, 2]},
+          dave: {Fix.ThreeNodes, :idle, [1, 2]}
+        ]
+      }
+
+      three = [a: [:alice, :dave], b: [:bob], c: [:carol]]
+
+      for bad <- [
+            [nodes: [a: [:alice], b: [:bob], c: [:carol], d: [:dave]]],
+            [nodes: three, links: [{:a, :d}]],
+            [nodes: three, links: [{:a, :a}]],
+            [auto_connect: false]
+          ] do
+        assert_raise ArgumentError, fn -> Check.run(Map.merge(base, Map.new(bad))) end
+      end
+    end
+  end
+end

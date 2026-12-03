@@ -41,7 +41,7 @@ VARIABLES
   heap,     \* private ETS tables of each process
   sys,      \* links, monitors, trap_exit flags, timers (see SysInit)
   halt,     \* <<>> or why exploration stopped (overflow / unsupported)
-  pgNet,     \* per-scope membership view and incoming updates on two nodes
+  pgNet,     \* per-scope membership view and incoming updates, per node they come from
   lifecycle, \* optional start and exit events
   last      \* what the last action did; for traces only, not in the VIEW
 
@@ -108,6 +108,32 @@ RemoteAddress(p, t) ==
   IF IsPid(t) THEN Remote(p, PidOf(t))
   ELSE IF IsRef(t) THEN Remote(p, RefOf(t)[1])
   ELSE IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes /\ Elem(t, 2) # NodeAt(p)
+\* Connections. sys.conn is the set of links that are there, a link being
+\* the set of its two nodes; sys.connecting has the links that are being
+\* set up (a send, a monitor or a link over a link that is not there sets
+\* it up, unless the scenario has auto_connect: false, which is
+\* -kernel dist_auto_connect never). Nothing connects two nodes because a
+\* third one knows both, and no node is disconnected to keep the
+\* partitions from overlapping: three nodes of the model are nodes
+\* started with -connect_all false (and have no :global, see SysCall).
+\* For two nodes there is nothing to tell apart.
+AllLinks == {e \in SUBSET GlaNodes : Cardinality(e) = 2}
+Linked(s, a, b) == a = b \/ {a, b} \in s.conn
+FullyLinked(s) == s.conn = AllLinks
+ManyNodes == Cardinality(GlaNodes) > 2
+\* the node an address is on
+AddrNode(p, t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN NodeAt(PidOf(t))
+                  ELSE IF IsRef(t) /\ RefOf(t)[1] \in Procs THEN NodeAt(RefOf(t)[1])
+                  ELSE IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes THEN Elem(t, 2)
+                  ELSE NodeAt(p)
+\* a use of the link between a and b that sets it up when it is not there
+Dial(s, a, b) == IF GlaNodes = {} \/ a = b \/ {a, b} \in s.conn \/ ~GlaAutoConnect THEN s
+                 ELSE [s EXCEPT !.connecting = @ \cup {{a, b}}]
+\* no link, and none is made: what is sent is lost, a monitor and a link
+\* end with noconnection
+Apart(p, n) == GlaNodes # {} /\ ~GlaAutoConnect /\ ~Linked(sys, NodeAt(p), n)
+\* p and q are processes of the two nodes of the link e
+Across(e, p, q) == p \in Procs /\ q \in Procs /\ NodeAt(p) # NodeAt(q) /\ {NodeAt(p), NodeAt(q)} = e
 LocalName(t) == IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes \cup {TAtom("nonode@nohost")}
                 THEN Elem(t, 1) ELSE t
 \* registry: :source -- Elixir's own Registry runs in the model, and what
@@ -142,6 +168,9 @@ ResAt(p, t0) ==
      ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2]
      ELSE IF IsPid(t) \/ q = NoProc \/ NodeAt(q) = site THEN q ELSE NoProc
 GlobalName(t) == IsTup(t, 2) /\ Elem(t, 1) = TAtom("global")
+RECURSIVE NodeSeq(_)
+NodeSeq(S) == IF S = {} THEN <<>>
+              ELSE LET x == CHOOSE e \in S : \A f \in S : ~TermLess(f, e) IN <<x>> \o NodeSeq(S \ {x})
 RECURSIVE SetEnum(_)
 SetEnum(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE e \in S : TRUE IN <<x>> \o SetEnum(S \ {x})
 GnLocal(p) == {e \in sys.gn : e.site = NodeAt(p)}
@@ -224,7 +253,8 @@ StartIdx(p) == LET ref == frame[p].wait.start
 (*           timer the scenario gives a budget of its own (TimerKinds: the  *)
 (*           place it is started, or "idle"), and "any" for all the others  *)
 (*   ctmo    how many calls have timed out; late: their references          *)
-SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], connected |-> TRUE, connecting |-> FALSE, nmon |-> {},
+SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], conn |-> GlaInitialLinks, connecting |-> {}, nmon |-> {},
+            nodemon |-> {},  \* monitor_node(Node, true): <<process, node>>
             links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             fired |-> [c \in TimerKinds \cup {"any"} |-> 0], ctmo |-> 0, late |-> {},
             now |-> 0,      \* the clock (it moves only with the scenario's clock option)
@@ -315,7 +345,7 @@ Unburied(p) ==
      \/ \E e \in sys.ldr : e[1] = p
      \* (sys.atag is not a reason: every call adds to it, and what a dead
      \* process's references were is kept anyway, in refc)
-Settled == ~sys.connecting /\ sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
+Settled == sys.connecting = {} /\ sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
 \* Pending signals: <<destination, payload, sender, kind, position>>.
 \* Mail after an exit waits behind it. Other destinations are independent.
 Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
@@ -386,33 +416,41 @@ PgOwners(s) == {e[2] : e \in s.pgs}
 PgScope(p, name) == LET scopes == {e \in sys.pgs : e[1] = name /\ Alive(e[2]) /\ ~Remote(p, e[2])}
                     IN IF scopes = {} THEN NoProc ELSE (CHOOSE e \in scopes : TRUE)[2]
 PgLocal(s, q) == {e \in s.pg : e[1] = q}
-PgPeer(s, q) ==
-  IF ~s.connected THEN {}
+\* The other nodes, and what the scopes of the same name on one of them
+\* have while q's node is connected to it. (A scope tells its peers of
+\* its own members: what it knows of a third node's it does not pass on.)
+PgFar(s, q) == GlaNodes \ {s.place[q]}
+PgPeer(s, q, n) ==
+  IF {s.place[q], n} \notin s.conn THEN {}
   ELSE LET name == (CHOOSE e \in s.pgs : e[2] = q)[1]
-           others == {e[2] : e \in {e \in s.pgs : e[1] = name /\ s.place[e[2]] # s.place[q]}}
+           others == {e[2] : e \in {e \in s.pgs : e[1] = name /\ s.place[e[2]] = n}}
        IN {e \in s.pg : e[1] \in others}
 
 \* A scope prepends joins in the order it processes them. Delivering
-\* an update from the peer keeps the local entries in their places.
+\* an update from a peer keeps the entries of everybody else in their
+\* places. (own: the scopes the rows are the entries of -- the scope
+\* itself, or the processes of the node an update comes from.)
 PgKey(e) == <<e[1], e[2], e[3]>>
-PgMerge(old, rows, q, local) ==
+PgMerge(old, rows, own) ==
   LET keys == {PgKey(e) : e \in rows}
-      kept == {e \in old : (e[1] = q) # local \/ PgKey(e) \in keys}
+      kept == {e \in old : e[1] \notin own \/ PgKey(e) \in keys}
       prior == {PgKey(e) : e \in kept}
       new == {e \in rows : PgKey(e) \notin prior}
       earlier(e, S) == Cardinality({f \in S : f[2] = e[2] /\ f[4] < e[4]})
   IN {[e EXCEPT ![4] = earlier(e, kept)] : e \in kept} \cup
      {[e EXCEPT ![4] = Cardinality({f \in kept : f[2] = e[2]}) + earlier(e, new)] : e \in new}
 
-PgEmpty == [seen |-> {}, pending |-> <<>>]
+PgIdle(q) == \A n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] = <<>>
 PgNext(s, q) ==
-  LET old == IF q \in DOMAIN pgNet THEN pgNet[q] ELSE PgEmpty
-      before == IF q \in PgOwners(sys) THEN PgPeer(sys, q) ELSE {}
-      after == PgPeer(s, q)
-      drop == sys.connected /\ ~s.connected
-      pending == IF drop THEN IF \E e \in old.seen : e[1] # q THEN <<{}>> ELSE <<>>
-                 ELSE IF before = after THEN old.pending ELSE Append(old.pending, after)
-  IN [seen |-> PgMerge(old.seen, PgLocal(s, q), q, TRUE), pending |-> pending]
+  LET old == IF q \in DOMAIN pgNet THEN pgNet[q]
+             ELSE [seen |-> {}, pending |-> [n \in PgFar(s, q) |-> <<>>]]
+      from(n) ==
+        LET before == IF q \in PgOwners(sys) THEN PgPeer(sys, q, n) ELSE {}
+            after == PgPeer(s, q, n)
+            drop == {s.place[q], n} \in sys.conn /\ {s.place[q], n} \notin s.conn
+        IN IF drop THEN IF \E e \in old.seen : s.place[e[1]] = n THEN <<{}>> ELSE <<>>
+           ELSE IF before = after THEN old.pending[n] ELSE Append(old.pending[n], after)
+  IN [seen |-> PgMerge(old.seen, PgLocal(s, q), {q}), pending |-> [n \in PgFar(s, q) |-> from(n)]]
 
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
 TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
@@ -424,16 +462,24 @@ Noticed(locks) == {e \in locks : ~e.gone}
 \* net_kernel:monitor_nodes(true): {nodedown, Node} and {nodeup, Node} for
 \* the subscribers, each on its way like a message (when a node notices
 \* is not the moment the connection goes).
-NodeNews(tag) ==
-  IF tag = "nodeup" /\ sys.connected THEN {}
-  ELSE {Signal(q, q, Info(TTup(<<TAtom(tag), CHOOSE n \in GlaNodes : n # NodeAt(q)>>)), "mail") :
-          q \in {q \in sys.nmon : Alive(q)}}
+\* (e: the link that went or came; the subscribers of its two nodes are
+\* told, each of the other node)
+NodeNews(tag, e) ==
+  IF tag = "nodeup" /\ e \in sys.conn THEN {}
+  ELSE {Signal(q, q, Info(TTup(<<TAtom(tag), CHOOSE n \in e : n # NodeAt(q)>>)), "mail") :
+          q \in {q \in sys.nmon : Alive(q) /\ NodeAt(q) \in e}}
+\* erlang:monitor_node(Node, true): one {nodedown, Node} when the link goes
+NodeDowns(e) == {Signal(x[1], x[1], Info(TTup(<<TAtom("nodedown"), x[2]>>)), "mail") :
+                   x \in {x \in sys.nodemon : Alive(x[1]) /\ {NodeAt(x[1]), x[2]} = e}}
+\* The link e is there (again).
+Connect(s, e) == [s EXCEPT !.conn = @ \cup {e}, !.connecting = @ \ {e}, !.gl = Noticed(@),
+                           !.doomed = @ \cup NodeNews("nodeup", e)]
 \* Registration transactions serialize writers. ETS readers on either
 \* node can see their server's change before the registrar has both replies.
 GnBegin(p, name, q, method, mb) ==
   LET sites == GnSites(p)
       w == [by |-> p, name |-> name, pid |-> q, method |-> method, todo |-> sites]
-      s == [sys EXCEPT !.connecting = @ \/ (~sys.connected /\ q # NoProc /\ Remote(p, q))]
+      s == IF q # NoProc /\ Remote(p, q) THEN Dial(sys, NodeAt(p), NodeAt(q)) ELSE sys
   IN IF Cardinality(sites) = 1
      THEN SysOk(TAtom("yes"), [s EXCEPT !.gn = GnUpdate(@, sites, name, q, method)], mb)
      ELSE SysOk(TAtom("pending"), [s EXCEPT !.gnWrites = @ \cup {w}], mb)
@@ -441,23 +487,38 @@ GnBegin(p, name, q, method, mb) ==
 Disconnect(p, site, mb) ==
   IF ~IsAtom(site) THEN SysBad
   ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
-  ELSE IF site \notin GlaNodes \/ site = NodeAt(p) \/ ~sys.connected THEN SysOk(False, sys, mb)
+  ELSE IF site \notin GlaNodes \/ site = NodeAt(p) \/ ~Linked(sys, NodeAt(p), site) THEN SysOk(False, sys, mb)
   \* (the resolver would go on and its answer would be for a peer that
   \* is gone: what the name servers do then has not been compared with OTP)
   ELSE IF sys.gnResolver.worker # NoProc
   THEN SysUnsup("a disconnect while a resolver of a global name conflict runs is not modelled")
-  ELSE LET mons == {m \in sys.mons : Remote(m.by, m.of)}
-           links == {l \in sys.links : \E a, b \in l : Remote(a,b)}
+  \* (only the link between the two nodes goes: what the caller's node and
+  \* a third one have, and the other node and a third one, stays)
+  ELSE LET lk == {NodeAt(p), site}
+           mons == {m \in sys.mons : Across(lk, m.by, m.of)}
+           links == {l \in sys.links : \E a, b \in l : Across(lk, a, b)}
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
            lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l} : l \in links}
-       IN SysOk(True, [sys EXCEPT !.connected = FALSE, !.gnReady = FALSE, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
+       IN SysOk(True, [sys EXCEPT !.conn = @ \ {lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
+                   !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # lk},
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
                    !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
                    !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
-                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Remote(d[3], d[1])} \cup lost \cup down \cup NodeNews("nodedown")], mb)
+                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Across(lk, d[3], d[1])} \cup lost \cup down
+                                \cup NodeNews("nodedown", lk) \cup NodeDowns(lk)], mb)
+
+GnStart(op, args) ==
+  op = "start" /\
+  (IF Len(args) = 5 THEN GlobalName(args[5])
+   ELSE IsList(args[3]) /\ \E i \in 1..Len(args[3].l) :
+     IsTagged(args[3].l[i], 2, "name") /\ GlobalName(Elem(args[3].l[i], 2)))
+GnUse(op, args) ==
+  \/ op \in {"gn_register", "gn_replace", "gn_remove", "gn_lookup", "gn_names", "gn_done", "gn_sync",
+              "gl_contact", "gl_reply", "gl_set", "gl_del", "gl_available"}
+  \/ GnStart(op, args)
 
 GnBusy(p, op, args) ==
-  CASE op = "gn_sync" -> sys.connected /\ ~sys.gnReady
+  CASE op = "gn_sync" -> sys.conn # {} /\ ~sys.gnReady
     [] op = "gn_done" -> \E w \in sys.gnWrites : w.by = p
     [] OTHER ->
        \* A registration is a request to the node's name server, which
@@ -467,37 +528,68 @@ GnBusy(p, op, args) ==
        \* found each other are being reconciled it holds the lock a
        \* registration needs.
        /\ \/ sys.gnResolver.worker # NoProc \/ \E w \in sys.gnWrites : sys.gnReady \/ NodeAt(w.by) = NodeAt(p)
-          \/ sys.connected /\ ~sys.gnReady
+          \/ sys.conn # {} /\ ~sys.gnReady
           \* (a name of a node that is lost stays until this node notices)
           \/ \E e \in sys.gn : e.site = NodeAt(p) /\ ~e.gone /\ ~Alive(e.pid)
        /\ \/ op \in {"gn_register", "gn_replace"}
           \/ op = "gn_remove" /\ GnOwner(p, args[1]) # NoProc
-          \/ op = "start" /\
-             (IF Len(args) = 5 THEN GlobalName(args[5])
-              ELSE IsList(args[3]) /\ \E i \in 1..Len(args[3].l) :
-                IsTagged(args[3].l[i], 2, "name") /\ GlobalName(Elem(args[3].l[i], 2)))
+          \/ GnStart(op, args)
 
 SysCall(p, op, g2, mb, loc) ==
-  IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
+  \* :global is the name server and the lock server of two nodes that
+  \* are fully connected or not at all, and connect by themselves. With
+  \* three nodes it would also connect them to each other and disconnect
+  \* them to keep partitions from overlapping; none of it is modelled.
+  \* (Nor two nodes that start apart: the name servers of the model have
+  \* met.)
+  IF (ManyNodes \/ (GlaNodes # {} /\ (~GlaAutoConnect \/ GlaInitialLinks # AllLinks))) /\ GnUse(op, g2)
+  THEN SysUnsup(IF ManyNodes THEN ":global on three nodes is not modelled"
+                ELSE IF ~GlaAutoConnect THEN ":global with auto_connect: false is not modelled"
+                ELSE ":global on nodes that start without their link is not modelled")
+  ELSE IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
   ELSE IF GlaNodes # {} /\ op = "rg_new" THEN
     SysUnsup("distributed Registry is not modelled")
-  ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal", "stopreq", "link", "unlink"} /\
+  ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal", "stopreq"} /\
+          Remote(p, ResAt(p, g2[1])) THEN SysUnsup("remote links, exit signals and stop requests are not modelled")
+  \* (a link exit on its way when the connection goes: with async_signals
+  \* it would still arrive with the reason of the exit)
+  ELSE IF GlaNodes # {} /\ GlaAsyncSignals /\ op \in {"link", "unlink"} /\
           Remote(p, ResAt(p, g2[1])) THEN SysUnsup("remote links, exit signals and stop requests are not modelled")
   ELSE CASE op = "disconnect" -> Disconnect(p, g2[1], mb)
     [] op = "node_monitor" ->
          IF Len(g2) = 2 /\ g2[2] # Nil
          THEN SysUnsup("net_kernel:monitor_nodes/2 with options is not modelled")
+         ELSE IF g2[1] = True /\ \E x \in sys.nodemon : x[1] = p
+         THEN SysUnsup("net_kernel:monitor_nodes/1 and monitor_node/2 in one process are not modelled")
          ELSE IF g2[1] = True
          THEN IF p \in sys.nmon THEN SysUnsup("a second net_kernel:monitor_nodes(true) of one process is not modelled")
               ELSE SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \cup {p}], mb)
          ELSE IF g2[1] = False THEN SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \ {p}], mb)
          ELSE SysUnsup("net_kernel:monitor_nodes/1 with an argument that is no boolean")
-    [] op = "nodes" -> SysOk(IF sys.connected THEN TList(<<CHOOSE n \in GlaNodes : n # NodeAt(p)>>) ELSE Nil, sys, mb)
+    \* (nodes/0: in the order of the terms; the BEAM's order is not specified)
+    [] op = "nodes" -> LET there == {n \in GlaNodes : n # NodeAt(p) /\ {n, NodeAt(p)} \in sys.conn}
+                       IN SysOk(IF there = {} THEN Nil ELSE TList(NodeSeq(there)), sys, mb)
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
-                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.doomed = @ \cup NodeNews("nodeup")], mb)
+                         ELSE IF g2[1] \in GlaNodes THEN SysOk(True, Connect(sys, {NodeAt(p), g2[1]}), mb)
                          ELSE SysOk(False, sys, mb)
+    \* erlang:monitor_node(Node, Flag): {nodedown, Node} once, when the
+    \* link goes; at once when there is none and none is made
+    [] op = "monitor_node" ->
+         IF ~IsAtom(g2[1]) \/ ~IsBool(g2[2]) THEN SysBad
+         ELSE IF GlaNodes = {} THEN SysRaise(TAtom("error"), TAtom("notalive"))
+         ELSE IF g2[1] \notin GlaNodes
+         THEN SysUnsup("monitor_node/2 of a node that is not one of the scenario's is not modelled")
+         ELSE IF g2[2] = False THEN SysOk(True, [sys EXCEPT !.nodemon = @ \ {<<p, g2[1]>>}], mb)
+         ELSE IF p \in sys.nmon
+         THEN SysUnsup("net_kernel:monitor_nodes/1 and monitor_node/2 in one process are not modelled")
+         ELSE IF <<p, g2[1]>> \in sys.nodemon
+         THEN SysUnsup("a second monitor_node(Node, true) of one process is not modelled")
+         ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
+         ELSE IF Apart(p, g2[1])
+         THEN SysOk(True, [sys EXCEPT !.doomed = @ \cup {Signal(p, p, Info(TTup(<<TAtom("nodedown"), g2[1]>>)), "mail")}], mb)
+         ELSE SysOk(True, [Dial(sys, NodeAt(p), g2[1]) EXCEPT !.nodemon = @ \cup {<<p, g2[1]>>}], mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
     [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
          IF ~IsPid(g2[1]) \/ ~IsPid(g2[2]) \/ g2[2] = IoLeader THEN SysBad
@@ -516,6 +608,15 @@ SysCall(p, op, g2, mb, loc) ==
          IF ~IsPid(g2[1]) THEN SysBad
          ELSE LET q == PidOf(g2[1])
               IN  IF q = p THEN SysOk(True, sys, mb)
+                  \* a process of another node: nothing is known of it here.
+                  \* No link and none is made: the exit signal is noconnection;
+                  \* gone: noproc, when the other node has answered.
+                  ELSE IF Remote(p, q) /\ Apart(p, NodeAt(q))
+                  THEN SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<p, TAtom("noconnection"), q, "link", 0>>}], mb)
+                  ELSE IF Remote(p, q) /\ ~Alive(q)
+                  THEN SysOk(True, [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.doomed = @ \cup {<<p, TAtom("noproc"), q, "link", 0>>}], mb)
+                  ELSE IF Remote(p, q)
+                  THEN SysOk(True, [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.links = @ \cup {{p, q}}], mb)
                   ELSE IF ~Alive(q)
                   THEN (IF p \in sys.trap
                         THEN SysEnq(True, sys, mb, p, ExitMsg(q, TAtom("noproc")))
@@ -539,10 +640,17 @@ SysCall(p, op, g2, mb, loc) ==
                   dead == q = NoProc \/ ~Alive(q)
                   als  == IF mode \in {"explicit_unalias", "demonitor"}
                           THEN {[ref |-> ref, mode |-> mode]} ELSE {}
-                  sysA == [sys EXCEPT !.als = @ \cup als, !.connecting = @ \/ (~sys.connected /\ RemoteAddress(p, g2[2]))]
+                  sysA == [Dial(sys, NodeAt(p), AddrNode(p, g2[2])) EXCEPT !.als = @ \cup als]
+                  \* no link to its node and none is made: noconnection
+                  apart == RemoteAddress(p, g2[2]) /\ Apart(p, AddrNode(p, g2[2]))
                   \* (of a process that is gone: the monitor is there until
                   \* its DOWN message arrives, which is later, see LateDown)
-              IN  IF self THEN OneRef(SysOk(TRef(p, refc[p]), sys, mb)) ELSE
+              IN  IF self THEN OneRef(SysOk(TRef(p, refc[p]), sys, mb))
+                  ELSE IF apart
+                  THEN OneRef(SysOk(TRef(p, refc[p]),
+                                    [sysA EXCEPT !.doomed = @ \cup
+                                       {<<p, DownMsg(ref, obj, TAtom("noconnection")), p, "down", SignalPos(p, p)>>}], mb))
+                  ELSE
                   OneRef(SysOk(TRef(p, refc[p]),
                                [sysA EXCEPT !.doomed = IF GlaAsyncSignals /\ ~dead THEN
                                   @ \cup {Signal(p, q, TRef(p, refc[p]), "monitor")} ELSE @,
@@ -979,7 +1087,7 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
     [] op = "gl_contact" ->
          IF g2[1] \notin GlaNodes THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE SysOk(True, [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.doomed = @ \cup NodeNews("nodeup"), !.glCalls = @ \cup {p}], mb)
+         ELSE SysOk(True, [(IF g2[1] = NodeAt(p) THEN sys ELSE Connect(sys, {NodeAt(p), g2[1]})) EXCEPT !.glCalls = @ \cup {p}], mb)
     [] op = "gl_reply" -> SysOk(IF p \in sys.glCalls THEN g2[1] ELSE TAtom("noconnection"),
                                 [sys EXCEPT !.glCalls = @ \ {p}], mb)
     \* ---- global locks (GlaPlus.Models.Global) ------------------------------
@@ -1686,7 +1794,7 @@ HeapOf(p) ==
    pd   |-> heap[p].pd,           \* the process dictionary
    now  |-> sys.now,              \* what monotonic_time reads
    mod  |-> DynMod(p),            \* of a GenServer started during the run
-   site |-> NodeAt(p), sites |-> sys.place, connected |-> sys.connected,
+   site |-> NodeAt(p), sites |-> sys.place, connected |-> FullyLinked(sys),
    gn |-> {<<e.name, e.pid>> : e \in {row \in GnLocal(p) : Remote(p, row.pid) \/ Alive(row.pid)}},
    reg  |-> {e \in sys.reg : NodeAt(e[2]) = NodeAt(p)},              \* names registered during the run
    rg   |-> RgView,               \* entries of registries
@@ -1809,9 +1917,12 @@ Apply(p, o0, mb, ctx0, lst0) ==
                         gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
                     IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
                ELSE IF halt' # <<>> \/ ~status'[p].alive THEN sys
-               ELSE IF WaitMail(p, o) THEN [sys EXCEPT !.connecting = @ \/ (~sys.connected /\ Remote(p, MailDest(p, o))), !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
+               \* (to another node with no link and none made: lost)
+               ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
+               ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
+                                             EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
                ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to)
-               THEN [sys EXCEPT !.connecting = ~sys.connected]
+               THEN Dial(sys, NodeAt(p), AddrNode(p, o.to))
                ELSE IF o.tag = "sys"
                THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)
                      IN  IF r.kind # "ok" THEN sys
@@ -1855,7 +1966,7 @@ Init ==
   /\ result = [p \in Procs |-> NoneT]
   /\ refc   = [p \in Procs |-> 0]
   /\ heap   = [p \in Procs |-> EmptyHeap]
-  /\ pgNet = [q \in {} |-> PgEmpty]
+  /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
   /\ lifecycle = <<>>
   /\ sys    = SysInit
   /\ halt   = <<>>
@@ -2213,7 +2324,7 @@ SmEnter(p) ==
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
   /\ halt = <<>>
-  /\ (~sys.connecting \/ ~Remote(d[3], d[1]))
+  /\ (~Remote(d[3], d[1]) \/ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting)
   /\ (d[4] # "monitor" \/ Alive(d[1]) \/ ~Unburied(d[1]))
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
   /\ LET q == d[1]
@@ -2403,7 +2514,7 @@ Land(t) ==
 (* call is true. It arrives before time passes.                            *)
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
-  /\ (~sys.connecting \/ ~RemoteAddress(m.by, m.obj)) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE HardDoom = {})
+  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE HardDoom = {})
   /\ LET lst == [act |-> "late", p |-> m.by, in |-> <<>>,
                  out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
      IN  IF Len(mbox[m.by]) >= MaxMailbox
@@ -2496,8 +2607,8 @@ TimerDue == \E t \in sys.timers :
               \/ t.ack # NoProc /\ Alive(t.ack)
               \/ /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
                  /\ LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-GnQuiet == sys.gnWrites = {} /\ (~sys.connected \/ sys.gnReady) /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
-Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
+GnQuiet == sys.gnWrites = {} /\ (sys.conn = {} \/ sys.gnReady) /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
+Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : PgIdle(q))
          \* (a registry and a pg scope have heard of every death: RgForget, PgForget)
          /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
 
@@ -2546,7 +2657,7 @@ Tick ==
            \* (a registry and a pg scope hear of a death in no time too)
            /\ (GnQuiet \/ (sys.gnResolver.worker # NoProc /\ Alive(sys.gnResolver.worker)))
            /\ (\A e \in sys.gl : ~e.gone)
-           /\ (\A q \in DOMAIN pgNet : pgNet[q].pending = <<>>)
+           /\ (\A q \in DOMAIN pgNet : PgIdle(q))
            /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
       ELSE TRUE) = TRUE
   /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
@@ -2581,8 +2692,8 @@ CallStall ==
   /\ UNCHANGED <<heap, sys>>
 
 ConnectPending ==
-  /\ halt = <<>> /\ sys.connecting
-  /\ sys' = [sys EXCEPT !.connected = TRUE, !.connecting = FALSE, !.gl = Noticed(@), !.doomed = @ \cup NodeNews("nodeup")]
+  /\ halt = <<>>
+  /\ \E e \in sys.connecting : sys' = Connect(sys, e)
   /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
@@ -2606,7 +2717,7 @@ GnDown(e) ==
 \* Reconnecting the transport wakes the name servers. Lookups can run
 \* before exchange_names completes; global:sync/0 waits for that exchange.
 GnExchange ==
-  /\ halt = <<>> /\ sys.connected /\ ~sys.gnReady /\ sys.gnWrites = {} /\ sys.gnResolver.worker = NoProc
+  /\ halt = <<>> /\ sys.conn # {} /\ ~sys.gnReady /\ sys.gnWrites = {} /\ sys.gnResolver.worker = NoProc
   /\ \A e \in sys.gn : ~e.gone /\ Alive(e.pid)
   /\ LET names == {e.name : e \in sys.gn}
          owners(n) == {e.pid : e \in {row \in sys.gn : row.name = n}}
@@ -2687,15 +2798,16 @@ KernelStep ==
 
 
 PgDeliver(q) ==
-  /\ halt = <<>> /\ pgNet[q].pending # <<>>
-  /\ pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, Head(pgNet[q].pending), q, FALSE),
-                             ![q].pending = Tail(@)]
+  /\ halt = <<>>
+  /\ \E n \in {n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] # <<>>} :
+       pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, Head(pgNet[q].pending[n]), {x \in Procs : sys.place[x] = n}),
+                              ![q].pending[n] = Tail(@)]
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle>>
 
 LocalStep ==
   /\ KernelStep
-  /\ pgNet' = IF GlaNodes = {} \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.connected = sys'.connected)
+  /\ pgNet' = IF GlaNodes = {} \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn)
               THEN pgNet ELSE [q \in PgOwners(sys') |-> PgNext(sys', q)]
   /\ lifecycle' =
        IF ~GlaLifecycle THEN lifecycle
@@ -2708,7 +2820,7 @@ LocalStep ==
                ELSE lifecycle
 
 Next ==
-  LET full == {q \in DOMAIN pgNet : Len(pgNet[q].pending) > MaxMailbox}
+  LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
   IN IF halt = <<>> /\ full # {}
      THEN LET q == CHOOSE q \in full : TRUE
           IN /\ Halt(<<"overflow", "mailbox", q>>,

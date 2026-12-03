@@ -486,6 +486,30 @@ Nothing between two shards was checked by the model; six plain tests
 on two real nodes pass. That is the limit to work on: the size of the
 generated module for one large callback module.
 
+That limit moved (after step 93). Functions without steps above a
+size are written once; the result of a call is bound by the parameter
+of a LAMBDA (`GlaBind`) where it was bound by a set, whose variables
+TLC's parser kept in the level constraints of every caller until it
+ran out of memory; a matched variable gets no second name; no failure
+branch follows an operator that cannot fail. One shard of
+`Group.Replica`, cut down by stubs, is a module of 15 MB, and a join
+and the read after it pass exhaustively in 20 seconds.
+
+Step 94: a shard on each of two nodes. The shard's own turns are kept;
+the priority turn is written as one clause (with its fifteen the module
+is 81 MB and TLC does not read it). Exhaustive within the bounds, with
+the anti-entropy timer held: the shards find each other; a join, a
+leave and a death arrive; the same key registered on both sides,
+connected and across a partition, ends with one owner on both sides
+and the other client refused or sent the exit signal; joins and a
+death across a partition and its heal. A copy in which a shard prefers
+its own node's claim is found. One run ends with the sides apart: a
+join made before the peer has the shard's hello is in heads the peer
+drops, and arrives with the next anti-entropy turn; two real nodes
+show the same delay. Not checked: a busy link, snapshots, restarts,
+leases, more than one shard a node, named clusters, subscribers,
+registrations with equal times.
+
 Step 93: `:ets.update_counter/3,4`, `delete_all_objects/1`,
 `safe_fixtable/2`, `next/2` and `prev/2`, which group needed, compared
 with the BEAM; the searches of step 90 run on them.

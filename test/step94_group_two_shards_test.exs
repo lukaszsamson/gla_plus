@@ -257,6 +257,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
     # the member only when the left shard's next anti-entropy turn sends
     # the heads again. So with that timer held the two differ at the end
     # of some runs, and with a turn of it in no run that was explored.
+    # (minutes of TLC)
+    @tag :slow
     test "a join while the shards find each other: there after anti-entropy", %{ebin: ebin} do
       r = pair("join_early_held", ebin, [{:join, "room"}, :quiet, :read], nil, [])
       assert r.kind == :counterexample, Check.format(r)
@@ -279,6 +281,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
       assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
 
+    # (minutes of TLC)
+    @tag :slow
     test "a join on each side at once", %{ebin: ebin} do
       steps = [:quiet, {:join, "room"}, :quiet, :read]
       r = pair("join_both", ebin, steps, steps, [])
@@ -300,6 +304,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
   end
 
   describe "the same key registered on both sides" do
+    # (minutes of TLC)
+    @tag :slow
     test "at once, connected: one owner, the other is told", %{ebin: ebin} do
       steps = [:trap, :quiet, {:register, "k"}, :quiet, :signal, :read]
 
@@ -316,6 +322,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
       assert Enum.all?(r.terminals, &loser_told?/1), inspect(r.terminals)
     end
 
+    # (minutes of TLC)
+    @tag :slow
     test "while parted, then healed: one owner, the other is told", %{ebin: ebin} do
       {left, right} = parted_conflict()
 
@@ -339,6 +347,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
   # prefers the claims of its own node when it selects the winner of a
   # key (replica.ex:6234).
   describe "a mutant of Group.Replica" do
+    # (minutes of TLC)
+    @tag :slow
     test "each side prefers its own registration: found", %{ebin: _ebin} do
       ebin =
         Upstream.patched_ebin(:group, "mutant-claim-local-first", fn dir ->
@@ -468,6 +478,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
   defp loser_told?(_), do: false
 
   describe "parted and healed" do
+    # (minutes of TLC)
+    @tag :slow
     test "a join on each side while parted: both have both after the heal", %{ebin: ebin} do
       left = [:quiet, :part, {:join, "room"}, {:sleep, 2000}, :heal, :quiet, :read]
       right = [{:sleep, 2000}, {:join, "room"}, {:sleep, 2000}, :read]
@@ -477,6 +489,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
 
     # the left member joins at 1000, the nodes part at 2000, the right
     # shard is read at 3000 and the left one at 3500, the heal is at 4000
+    # (minutes of TLC)
+    @tag :slow
     test "a member is gone on the other side while parted, and back after the heal", %{ebin: ebin} do
       left =
         [:quiet, {:join, "room"}, :quiet, :part, {:sleep, 1500}, :mine] ++

@@ -2410,15 +2410,26 @@ defmodule GlaPlus.Compiler do
 
   defp codes(vs), do: Enum.map_join(vs, ", ", &elem(&1, 0))
 
+  # Operators that return Ok(_) for every argument: no branch for a failure
+  # is written after them.
+  @total ~w(BifCons BifEqExact BifNeExact BifEq BifNe BifLt BifGt BifLe BifGe BifMax BifMin
+            BifIsInteger BifIsAtom BifIsBoolean BifIsTuple BifIsList BifIsMap BifIsPid
+            BifIsBinary BifIsReference BifIsFunction BifIsFloat BifIsNumber BifIsPort)
+
   # A result-returning BIF: continue with its value, or fail with its reason.
   defp bif(op, vs, ctx, {_, kf}) do
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     {kc, kfv} = kf.(rv)
-    {ec, efv} = propagate(ctx, r)
 
-    {bind_result(r, "#{op}(#{codes(vs)})", kc, ec),
-     kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+    if op in @total do
+      {bind_value(r, "#{op}(#{codes(vs)})", kc), kfv |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+    else
+      {ec, efv} = propagate(ctx, r)
+
+      {bind_result(r, "#{op}(#{codes(vs)})", kc, ec),
+       kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+    end
   end
 
   defp simple?({code, fv}),
@@ -2560,8 +2571,15 @@ defmodule GlaPlus.Compiler do
   defp match(pat, v, env) do
     case :cerl.type(pat) do
       :var ->
-        x = fresh("x")
-        {[], [{x, v}], Map.put(env, :cerl.var_name(pat), {x, MapSet.new([x])})}
+        # a value that is a name already needs no second one
+        case Regex.run(~r/^(x\d+)(\.v)?$/, v) do
+          [_, base | _] ->
+            {[], [], Map.put(env, :cerl.var_name(pat), {v, MapSet.new([base])})}
+
+          nil ->
+            x = fresh("x")
+            {[], [{x, v}], Map.put(env, :cerl.var_name(pat), {x, MapSet.new([x])})}
+        end
 
       :literal ->
         case lit(:cerl.concrete(pat)) do

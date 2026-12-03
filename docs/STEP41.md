@@ -676,12 +676,12 @@ node monitors over it and over another; a link to a process that is
 gone; a linked process that does not trap exits; `:pg` with a scope on
 every node, across a cut and with no a - c link.
 
-The two-node checks have the states they had. 75 checks of steps 81 to
-94 were run before and after with the states counted: 71 have the same
+The two-node checks have the states they had. 71 checks of steps 81 to
+94 were run before and after with the states counted: 67 have the same
 numbers generated and distinct (`two_nodes_beam_pg_reconnect` 11075
-and 2728, `oban_peer_heal` 71986 and 17680, `group_two_parted_death`
-176655 and 35416, and the others), and so have two of the slow
-searches of step 94 (493655 and 86904, 347575 and 65403). Four of
+and 2728, `oban_peer_heal` 71986 and 17680, `node_news_told` 994 and
+158, and the others), and so have two of the slow searches of step 94
+(533669 and 95880, 347601 and 65423). Four of
 Highlander's end with a counterexample that four workers find, at a
 count that differs from run to run; with one worker they have the
 same numbers before and after. Of the three-node checks the largest are the two with `:pg`

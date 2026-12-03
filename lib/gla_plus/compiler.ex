@@ -2422,13 +2422,21 @@ defmodule GlaPlus.Compiler do
     rv = {"#{r}.v", MapSet.new([r])}
     {kc, kfv} = kf.(rv)
 
-    if op in @total do
-      {bind_value(r, "#{op}(#{codes(vs)})", kc), kfv |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
-    else
-      {ec, efv} = propagate(ctx, r)
+    cond do
+      # (a value nothing uses is not computed: the arguments of an error
+      # that is raised without them)
+      op in @total and not MapSet.member?(kfv, r) ->
+        {kc, kfv}
 
-      {bind_result(r, "#{op}(#{codes(vs)})", kc, ec),
-       kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+      op in @total ->
+        {bind_value(r, "#{op}(#{codes(vs)})", kc),
+         kfv |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
+
+      true ->
+        {ec, efv} = propagate(ctx, r)
+
+        {bind_result(r, "#{op}(#{codes(vs)})", kc, ec),
+         kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
     end
   end
 

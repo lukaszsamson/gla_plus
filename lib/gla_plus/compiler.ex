@@ -2310,7 +2310,11 @@ defmodule GlaPlus.Compiler do
         {pc, pfv} = propagate(ctx, r)
 
         code =
-          "(CHOOSE gla_c \\in {(IF #{r}.ok\n     THEN #{bc}\n     ELSE IF Uncatchable(#{r}.v) THEN #{pc}\n     ELSE #{hc}) : #{r} \\in {#{ac}}} : TRUE)"
+          bind_value(
+            r,
+            ac,
+            "IF #{r}.ok\n     THEN #{bc}\n     ELSE IF Uncatchable(#{r}.v) THEN #{pc}\n     ELSE #{hc}"
+          )
 
         {code,
          [bfv, hfv, pfv] |> Enum.reduce(&MapSet.union/2) |> MapSet.delete(r) |> MapSet.union(afv)}
@@ -4834,8 +4838,23 @@ defmodule GlaPlus.Compiler do
   # large operators) that is exponential. A variable bound by ranging over
   # a set is an evaluated value, so it is analysed in constant time. Hence
   # "the only element of { body : r \in {call} }".
+  #
+  # Not with that set either, since TLC's parser keeps every variable that
+  # is bound by a set (here two a binding) in the level constraints of the
+  # definition and of every definition that calls it, which for a large
+  # program is more memory than there is. The parameter of a LAMBDA is
+  # dropped at the end of the LAMBDA, and TLC evaluates the argument of an
+  # operator that is passed (GlaBind in GlaLib) before it applies it.
   defp bind_result(r, call, ok_code, err_code) do
-    "(CHOOSE gla_c \\in {(IF #{r}.ok\n     THEN #{ok_code}\n     ELSE #{err_code}) : #{r} \\in {#{call}}} : TRUE)"
+    bind_value(r, call, "IF #{r}.ok\n     THEN #{ok_code}\n     ELSE #{err_code}")
+  end
+
+  defp bind_value(r, call, body) do
+    if System.get_env("GLA_BIND") == "choose" do
+      "(CHOOSE gla_c \\in {(#{body}) : #{r} \\in {#{call}}} : TRUE)"
+    else
+      "GlaBind(#{call}, LAMBDA #{r} :\n     #{body})"
+    end
   end
 
   # A zero-argument operator that returns a Result.
@@ -5673,12 +5692,15 @@ defmodule GlaPlus.Compiler do
         Process.put(:gla_closure_cuts, Process.get(:gla_closure_cuts, 0) + 1)
         true
 
+      # (a function of Enum given something that is no list runs what
+      # the enumerable is made of: the stages of a stream are closures)
+      mod in @library ->
+        false
+
       is_map_key(@intrinsics, mfa) ->
         not elem(@intrinsics[mfa], 1)
 
-      is_map_key(@prelude, mfa) or mod == Enumerable or
-        mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] or
-          (mod == :maps and fun in [:fold, :foreach, :map, :filter]) ->
+      is_map_key(@prelude, mfa) or mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] ->
         false
 
       true ->

@@ -40,6 +40,10 @@ Err(r) == [ok |-> FALSE, v |-> r]
 (* Code that can change the process's private ETS tables (closures,        *)
 (* recursive functions, ETS calls) also returns the heap.                  *)
 OkH(v, h) == [ok |-> TRUE, v |-> v, h |-> h]
+
+\* How compiled code names the result of a call (see bind_result in the
+\* compiler for why not LET and not a set).
+GlaBind(gla_v, GlaF(_)) == GlaF(gla_v)
 EmptyHeap == [next |-> 0, tabs |-> <<>>, pd |-> <<>>]
 
 (* An error also has a class (error, exit, throw) and the heap as it was   *)

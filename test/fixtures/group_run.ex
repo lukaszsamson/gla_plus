@@ -35,6 +35,8 @@ defmodule Fix.GroupStub do
       {:erlang, :phash2, 2} => {__MODULE__, :phash2},
       {:erlang, :send_nosuspend, 3} => {__MODULE__, :send_nosuspend},
       {System, :system_time, 0} => {__MODULE__, :system_time},
+      # (System.system_time/0 is inlined by the compiler)
+      {:erlang, :system_time, 0} => {__MODULE__, :system_time},
       {System, :monotonic_time, 1} => {__MODULE__, :monotonic_time},
       {Group.Replica.WireProtocol, :new_generation, 0} => {__MODULE__, :new_generation},
       {GenServer, :call, 3} => {__MODULE__, :data_call},

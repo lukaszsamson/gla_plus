@@ -59,9 +59,26 @@ defmodule GlaPlus.Step93EtsMoreTest do
       ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{:b, 2}, {:a, 1}, {:c, 3}]); Enum.to_list(Stream.unfold(:ets.first(t), fn :"$end_of_table" -> nil; k -> {k, :ets.next(t, k)} end))|,
       ~S|t = :ets.new(:t, []); :ets.insert(t, {:only, 1}); {:ets.next(t, :only), :ets.prev(t, :only)}|,
       ~S|t = :ets.new(:t, []); :ets.insert(t, {:only, 1}); :ets.next(t, :missing)|,
-      ~S|t = :ets.new(:t, []); :ets.insert(t, {:only, 1}); :ets.prev(t, :missing)|
+      ~S|t = :ets.new(:t, []); :ets.insert(t, {:only, 1}); :ets.prev(t, :missing)|,
+      # the end of the table is no key to go on from, also when it is one
+      ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{1, :a}, {:"$end_of_table", 1}, {:zz, 1}]); :ets.next(t, :"$end_of_table")|,
+      ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{1, :a}]); :ets.prev(t, :"$end_of_table")|,
+      # a fixed ordered_set, a key deleted while going through it
+      ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{1, 1}, {2, 2}]); :ets.safe_fixtable(t, true); :ets.delete(t, 1); {:ets.next(t, 1), :ets.first(t)}|,
+      # a set that was fixed and is not any more
+      ~S|t = :ets.new(:t, []); :ets.insert(t, [{:a, 1}]); :ets.safe_fixtable(t, true); :ets.delete(t, :a); :ets.safe_fixtable(t, false); :ets.next(t, :a)|
     ]
 
     assert Fuzz.compare(exprs) == List.duplicate(:same, length(exprs))
+  end
+
+  test "a key deleted from a fixed set: next/2 stops the check" do
+    # (the BEAM gives the key that came after it in its own order)
+    assert [unsupported: reason] =
+             Fuzz.compare([
+               ~S|t = :ets.new(:t, []); :ets.insert(t, [{:a, 1}, {:b, 2}]); :ets.safe_fixtable(t, true); k = :ets.first(t); :ets.delete(t, k); :ets.next(t, k)|
+             ])
+
+    assert reason =~ "fixed"
   end
 end

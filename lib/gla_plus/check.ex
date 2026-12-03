@@ -350,7 +350,7 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
-          ["unsupported", id] when id in -20..-11//1 ->
+          ["unsupported", id] when id in -21..-11//1 ->
             text =
               case id do
                 -11 ->
@@ -376,6 +376,9 @@ defmodule GlaPlus.Check do
 
                 -20 ->
                   ":ets.next/2 or :ets.prev/2 on a table that is neither a set nor an ordered_set"
+
+                -21 ->
+                  ":ets.next/2 or :ets.prev/2 of a key that is no longer in a set which is fixed (safe_fixtable/2): the BEAM continues from where the key was, in an order of the keys the model does not have"
 
                 -17 ->
                   "inspect/2 with options other than limit: :infinity and printable_limit: :infinity"

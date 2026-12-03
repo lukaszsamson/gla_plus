@@ -666,7 +666,7 @@ EtsNew(self, name, opts, h) ==
            tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>,
                    owner |-> self, name |-> name, id |-> [e |-> <<self, h.next>>],
                    prot |-> EtsProt(opts.l),
-                   heir |-> EtsHeir(opts.l)]
+                   heir |-> EtsHeir(opts.l), fixed |-> {}]
        IN  IF HasTab(h, tid) THEN BadArg   \* the name is taken
            ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab)])
 
@@ -777,7 +777,11 @@ EtsStep(self, t, k, h, fwd) ==
         pick == IF fwd THEN CHOOSE i \in past : \A j \in past : i <= j
                 ELSE CHOOSE i \in past : \A j \in past : i >= j
     IN  IF ~Keyed(tab) THEN Err(Unsupported(-20))
-        ELSE IF tab.type = "set" /\ ~HasKeyIn(tab, k) THEN BadArg
+        ELSE IF k = EndOfTable THEN BadArg
+        \* (a key that was deleted from a fixed set still has a next one
+        \* on the BEAM: which, depends on its order of the keys)
+        ELSE IF tab.type = "set" /\ ~HasKeyIn(tab, k)
+        THEN IF tab.fixed = {} THEN BadArg ELSE Err(Unsupported(-21))
         ELSE OkH(IF past = {} THEN EndOfTable ELSE keys[pick], h))
 EtsNext(self, t, k, h) == EtsStep(self, t, k, h, TRUE)
 EtsPrev(self, t, k, h) ==
@@ -788,9 +792,13 @@ EtsPrev(self, t, k, h) ==
 EtsDeleteAllObjects(self, t, h) ==
   WithTabW(self, t, h, LAMBDA tab : OkH(True, SetTab(h, t, [tab EXCEPT !.objs = <<>>])))
 
-\* safe_fixtable/2: a traversal is one step here, there is nothing to fix
+\* safe_fixtable/2: who has fixed the table (not how often, and a process
+\* that ends stays in the set). It matters to next/2 and prev/2 of a set
+\* only, see EtsStep.
 EtsSafeFixtable(self, t, flag, h) ==
-  WithTab(self, t, h, LAMBDA tab : IF IsBool(flag) THEN OkH(True, h) ELSE BadArg)
+  WithTab(self, t, h, LAMBDA tab :
+    IF ~IsBool(flag) THEN BadArg
+    ELSE OkH(True, SetTab(h, t, [tab EXCEPT !.fixed = IF flag = True THEN @ \cup {self} ELSE @ \ {self}])))
 
 \* update_counter(Tab, Key, UpdateOp | [UpdateOp] [, Default]) with UpdateOp
 \* Incr | {Pos, Incr} | {Pos, Incr, Threshold, SetValue}: the new values.

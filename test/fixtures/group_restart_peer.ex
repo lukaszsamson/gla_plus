@@ -3,7 +3,7 @@
 # running Group under its own supervisor and to see what was started in
 # its place.
 defmodule Fix.GroupRestartPeer do
-  @compile {:no_warn_undefined, [Group.Replica, Group.Replica.Data]}
+  @compile {:no_warn_undefined, [Group.Replica, Group.Replica.Data, Fix.GroupPeerRun]}
   @name :g
 
   def shard, do: Process.whereis(Group.Replica.shard_name(@name, 0))
@@ -31,6 +31,12 @@ defmodule Fix.GroupRestartPeer do
     {before, wait_for_new_shard(shard, 200)}
   end
 
+  # the same, and a member joins at once
+  def kill_and_join(which, tag, key) do
+    {before, now} = kill(which)
+    {before, now, Fix.GroupPeerRun.member(tag, [{:join, key}])}
+  end
+
   defp wait_for_new_shard(_old, 0), do: :timeout
 
   defp wait_for_new_shard(old, tries) do
@@ -45,7 +51,4 @@ defmodule Fix.GroupRestartPeer do
         wait_for_new_shard(old, tries - 1)
     end
   end
-
-  # the integer of a generation: greater for the later one of one VM
-  def counter({counter, _ref}), do: counter
 end

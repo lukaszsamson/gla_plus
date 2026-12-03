@@ -424,8 +424,11 @@ defmodule Fix.GroupRestartProps do
   def in_flight_short(view),
     do: answers(view) == {{:ok, [:ok, room([:r])]}, {:ok, [:ok]}}
 
-  # a join at once after the restart is on both sides
-  def join_at_once(view), do: answers(view) == {{:ok, [:ok, room([:l])]}, nil}
+  # A member of the old generation, the restart and a join, at once:
+  # the join is on both sides and acknowledged, the old member on
+  # neither.
+  def join_at_once(view),
+    do: answers(view) == {{:ok, [:ok, :ok, room([:l]), replicated(2, 1, [])]}, nil}
 
   ## The same generation
 

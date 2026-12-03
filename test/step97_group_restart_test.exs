@@ -9,13 +9,20 @@ defmodule GlaPlus.Step97GroupRestartTest do
   @moduletag :upstream
   @moduletag timeout: 1_400_000
   @compile {:no_warn_undefined,
-            [Fix.GroupEts, Fix.GroupPrune, Fix.GroupRestart, Fix.GroupRestartProps]}
+            [
+              Fix.GroupEts,
+              Fix.GroupPrune,
+              Fix.GroupRestart,
+              Fix.GroupRestartProps,
+              Fix.GroupRestartSnapshot
+            ]}
 
   @files [
     "test/fixtures/group_data.ex",
     "test/fixtures/group_run.ex",
     "test/fixtures/group_two.ex",
-    "test/fixtures/group_restart.ex"
+    "test/fixtures/group_restart.ex",
+    "test/fixtures/group_restart_snapshot.ex"
   ]
   @props Fix.GroupRestartProps
 
@@ -165,22 +172,34 @@ defmodule GlaPlus.Step97GroupRestartTest do
       assert length(r.terminals) == 1
     end
 
-    # The shard is killed and one is started at 500, and the client
-    # joins at once. The new shard has the right one as a peer when it
-    # has its hello, and its own hello goes out when it has the right
-    # one's acknowledgement of the probe: a join in between is sent to
-    # a shard that still has the old generation's authority for this
-    # node, and drops it. With anti-entropy held the right shard then
-    # never has the member; the new shard's first turn (at 1500) sends
-    # its head again.
+    # At 500 a member joins, the shard is killed, one is started and
+    # the client joins, all at once. The new shard sends the right one
+    # its head when it has the right one's hello, and its own hello
+    # when it has the right one's answer to its probe, which comes
+    # after: the head (or the join itself, made in between) reaches a
+    # shard that still has the old generation's authority for this
+    # node, and is dropped. With anti-entropy held the right shard then
+    # never has the new member; the new shard's first turn (at 1500)
+    # sends its head again.
+    #
+    # Meanwhile the right shard may have applied the old member's join
+    # and acknowledges it at 525, cursor 1 of the old stream, to the
+    # name of the left shard, which is the new shard's, and with the
+    # token of the new shard's heads if it has taken those: the new
+    # shard has its own head 1 unacknowledged then, and keeps it (it is
+    # another stream), or the right shard would never be sent the join.
+    # (minutes of TLC)
     @tag :slow
     test "a join at once after the restart: there after anti-entropy", %{ebin: ebin} do
-      steps = [{:sleep, 500}, :stop, :start, {:join, "room"}, {:sleep, 1250}, :read]
+      steps =
+        [{:sleep, 500}, {:member, "room"}, :stop, :start, {:join, "room"}] ++
+          [{:sleep, 1250}, :read, :streams]
 
       r =
         run("join_at_once_held", ebin, steps, nil,
           expect_exit: [lshard: :killed],
-          law: :join_at_once
+          law: :join_at_once,
+          observe: nil
         )
 
       assert r.kind == :counterexample, Check.format(r)
@@ -217,7 +236,13 @@ defmodule GlaPlus.Step97GroupRestartTest do
         [:quiet, {:member, "room"}, :quiet, :read, :streams, :stop, :quiet, :theirs] ++
           [:start, :quiet, :read, {:join, "room"}, :quiet, :read, :streams]
 
-      r = run("mutant_no_purge", ebin, steps, nil, expect_exit: [lshard: :killed], law: :settled)
+      r =
+        run("mutant_no_purge", ebin, steps, nil,
+          expect_exit: [lshard: :killed],
+          law: :settled,
+          observe: nil
+        )
+
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupRestartProps.settled/1"
     end
@@ -249,7 +274,8 @@ defmodule GlaPlus.Step97GroupRestartTest do
         run("mutant_any_generation", ebin, left, right,
           expect_exit: [lshard: :killed],
           bounds: @more_timers,
-          law: :in_flight_short
+          law: :in_flight_short,
+          observe: nil
         )
 
       assert r.kind == :counterexample, Check.format(r)
@@ -288,6 +314,8 @@ defmodule GlaPlus.Step97GroupRestartTest do
       )
     end
 
+    # (two minutes of TLC)
+    @tag :slow
     test "the members stay on both sides, and the new shard sees one end", %{ebin: ebin} do
       r = again("again", ebin, law: :again)
       # (Not exhaustive by the checker's account: tables that changed
@@ -306,7 +334,7 @@ defmodule GlaPlus.Step97GroupRestartTest do
       ebin =
         mutant("mutant-no-monitors-rebuilt", "    state = rebuild_monitors(state)\n", "")
 
-      r = again("mutant_no_monitors", ebin, law: :again)
+      r = again("mutant_no_monitors", ebin, law: :again, observe: nil)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupRestartProps.again/1"
     end
@@ -336,6 +364,8 @@ defmodule GlaPlus.Step97GroupRestartTest do
       )
     end
 
+    # (minutes of TLC)
+    @tag :slow
     test "before a repair the right shard has a prefix and acknowledges no more", %{ebin: ebin} do
       r = busy("busy_before", ebin, @three, law: :before_repair)
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -383,9 +413,35 @@ defmodule GlaPlus.Step97GroupRestartTest do
           """
         )
 
-      r = busy("mutant_no_gap", ebin, @three, law: :before_repair)
+      r = busy("mutant_no_gap", ebin, @three, law: :before_repair, observe: nil)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupRestartProps.before_repair/1"
+    end
+  end
+
+  # The left shard keeps one record of its journal
+  # (`replicated_oplog_max_entries: 1`) and one of its frames is refused.
+  # When the frame of the second record is the one, the third is a gap
+  # for the right shard, which asks for the second; that is pruned, and
+  # the left shard sends a snapshot (Fix.GroupRestartSnapshot: what is
+  # the code's own for it, and that its worker is run by the shard).
+  describe "one frame is not sent and the journal is pruned" do
+    @tag :slow
+    test "a snapshot in place of the record that is gone", %{ebin: ebin} do
+      r =
+        busy("snapshot", ebin, @three,
+          stubs:
+            Map.merge(
+              %{{:erlang, :send_nosuspend, 3} => {Fix.GroupRestart, :busy_frame}},
+              Fix.GroupRestartSnapshot.stubs()
+            ),
+          unstub:
+            [{Group.Replica, :send_replica_repair_records, 3}] ++
+              Fix.GroupRestartSnapshot.unstub(),
+          law: :before_repair
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
   end
 
@@ -460,6 +516,29 @@ defmodule GlaPlus.Step97GroupRestartTest do
       # the old member can join again
       assert on(pl, :tell, [:la, {:join, "room"}]) == :ok
       assert until(fn -> both(pl, pr) == {[:la, :lb], [:la, :lb]} end, 100)
+    end
+
+    # The run of "a join at once after the restart": the right shard is
+    # suspended while Data is killed on the left node and a member joins
+    # (a shard that is busy for that long), so the new shard has the
+    # join before it has a peer. The right node has the member after the
+    # new shard's anti-entropy turn, not before.
+    test "Data is killed and a member joins at once: there after anti-entropy", ctx do
+      %{pl: pl, pr: pr} = ctx
+      :ok = :peer.call(pr, Fix.GroupTwoPeer, :hold, [])
+      started = System.monotonic_time(:millisecond)
+
+      {{_, _, old}, {_, _, new}, [:ok]} =
+        :peer.call(pl, Fix.GroupRestartPeer, :kill_and_join, [:data, :lb, "room"])
+
+      assert new != old
+      :ok = :peer.call(pr, Fix.GroupTwoPeer, :release, [])
+      Process.sleep(div(@interval, 4))
+      waited = System.monotonic_time(:millisecond) - started
+      assert waited < @interval - 300
+      assert both(pl, pr) == {[:lb], []}
+      assert until(fn -> both(pl, pr) == {[:lb], [:lb]} end, 100)
+      assert System.monotonic_time(:millisecond) - started >= @interval - 300
     end
 
     # The shard is killed: its supervisor starts it again. Data and its
@@ -585,7 +664,11 @@ defmodule GlaPlus.Step97GroupRestartTest do
     File.mkdir_p!(dir)
     Code.put_compiler_option(:ignore_module_conflict, true)
 
-    for file <- ["test/fixtures/group_peer_run.ex", "test/fixtures/group_restart_peer.ex"],
+    for file <- [
+          "test/fixtures/group_peer_run.ex",
+          "test/fixtures/group_two_peer.ex",
+          "test/fixtures/group_restart_peer.ex"
+        ],
         {mod, bin} <- Code.compile_file(file),
         do: File.write!(Path.join(dir, "#{mod}.beam"), bin)
 

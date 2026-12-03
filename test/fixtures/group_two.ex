@@ -216,9 +216,11 @@ defmodule Fix.GroupTwo do
   # `take_priority_control_turn/2` (replica.ex:2687) in one clause. The
   # original has fifteen, one for each kind of message a shard takes
   # before the others in its mailbox, and each calls `handle_info/2`; the
-  # generated module has the callback once for each (81 MB, which TLC
-  # does not read). Here one clause takes the same fifteen kinds, the
+  # generated module had the callback once for each (81 MB, which TLC
+  # did not read). Here one clause takes the same fifteen kinds, the
   # first of them in the mailbox as there, and calls `handle_info/2`.
+  # (Since step 95 the original is translated as it is, and gives the
+  # same states: test/step94_group_two_shards_test.exs.)
   def priority_turn(state, 0), do: state
 
   def priority_turn(state, remaining) do

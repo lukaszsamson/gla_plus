@@ -497,7 +497,7 @@ and the read after it pass exhaustively in 20 seconds.
 
 Step 94: a shard on each of two nodes. The shard's own turns are kept;
 the priority turn is written as one clause (with its fifteen the module
-is 81 MB and TLC does not read it). Exhaustive within the bounds, with
+was 81 MB and TLC did not read it; see step 95 below). Exhaustive within the bounds, with
 the anti-entropy timer held: the shards find each other; a join, a
 leave and a death arrive; the same key registered on both sides,
 connected and across a partition, ends with one owner on both sides
@@ -509,6 +509,55 @@ drops, and arrives with the next anti-entropy turn; two real nodes
 show the same delay. Not checked: a busy link, snapshots, restarts,
 leases, more than one shard a node, named clusters, subscribers,
 registrations with equal times.
+
+Step 95: the priority turn as it is written. Each of its fifteen
+clauses calls `handle_info/2` and then the turn again, and a recursive
+function with steps was an operator of its own for every call, with
+the caller's continuation built in: fifteen copies of the callback,
+and of every loop under it once for each copy above (`handle_info/2`
+92 times, `install_replica_view/3` 1059 times). Such a function called
+from a place that is not the last call of a loop is now process code
+written once, and the rest of the caller waits in a return frame
+(`GLA_SHARED_CALLS=0`: as before). A function without steps that is
+not small and cannot be an operator, because a closure with effects
+may get to it (`Enum.uniq/1` of what may be a stream; with tables
+shared between processes every such function), is process code
+written once as well (`GLA_SHARED_NOSTEPS=0`: written out at every
+call), except in a property, whose value no kernel takes from a frame.
+A return is taken in the step that makes it, so the searches are the
+same, state for state, in every run of the suite but one.
+
+That one, and a defect found on the way: the last continuation of a
+piece of process code was the same term for every piece, so after a
+second piece had been written inside the first, the first's own last
+calls were not known as such and each went through a frame. A loop
+written that way left a frame behind for every turn (`pg_wait/2` of
+step 81 ran out of the 16 frames once it was process code). Each piece
+has its own now. `source_task_stream` (step 81) has 8 055 distinct
+states where it had 9 847, with the same result and depth: three loops
+of `Task.Supervised` no longer pile up frames, and states that
+differed only in those are one.
+
+|                               | before            | calls            | and no-steps     |
+|-------------------------------|-------------------|------------------|------------------|
+| one shard (step 90)           | 15.3 MB, 18 240   | 13.6 MB, 15 564  | 8.0 MB, 10 061   |
+|   translation, TLC, states    | 5.5 s, 15 s, 65   | 5.2 s, 11 s, 65  | 4.0 s, 7 s, 65   |
+| two shards, a join, one clause| 21.4 MB, 26 231   | 14.0 MB, 16 185  | 8.4 MB, 10 611   |
+|   translation, TLC, states    | 7.1 s, 28 s, 4 391| 4.9 s, 15 s, 4 391| 4.2 s, 11 s, 4 391|
+| the same, fifteen clauses     | 75.3 MB, 94 882   | 14.0 MB, 16 188  | 8.3 MB, 10 614   |
+|   translation, TLC, states    | 23 s, not read    | 4.6 s, 15 s, 4 391| 4.1 s, 11 s, 4 391|
+
+(Bytes and definitions of the generated module; a machine that was
+doing other things.) The key registered on both sides, connected, with
+the fifteen clauses: 128 307 distinct states of 800 413, depth 201, as
+with the one clause.
+
+Looked at and left: the fifteen clause bodies as one join point (with
+the calls shared the fifteen clauses cost 30 KB); `Enumerable.reduce/3`
+written once (0.25 MB of 7.5 after the above). A definition that is
+another one up to the names of its variables can be written as a call
+of that one (`GLA_SHARED_DEFS=1`): 8.3 MB become 7.8, the translation
+takes 2 s more and TLC is no faster, so it is off.
 
 Step 93: `:ets.update_counter/3,4`, `delete_all_objects/1`,
 `safe_fixtable/2`, `next/2` and `prev/2`, which group needed, compared

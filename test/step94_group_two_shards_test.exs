@@ -74,8 +74,10 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
     * `take_priority_control_turn/2` is written in one clause
       (`Fix.GroupTwo.priority_turn/2`): the same fifteen kinds of message
       are taken before the others, by one `receive` with a guard instead
-      of fifteen clauses. With the original the generated module is
-      81 MB and TLC runs out of 7 GB reading it. Step 90's
+      of fifteen clauses. That was needed when these were written
+      (with the original the module was 81 MB and TLC ran out of 7 GB
+      reading it) and is not any more: "the priority turn unmodified"
+      below runs the fifteen clauses, with the same states. Step 90's
       `in_order/0`, which made a shard take one message a turn, is used
       by one test only, for the comparison: the shard's own turns
       (priority messages, batches of local requests and of DOWNs,
@@ -159,9 +161,17 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
                                             5 222     60 s   (found; two runs)
 
   The mailbox bound of 4 was too small (the left shard, during the
-  hellos with a join). Without the one-clause priority turn: a module of
-  81 MB after 23 s of translation, and TLC out of memory (a heap of
-  7 GB) in the semantic processing of it after 14 minutes.
+  hellos with a join). Without the one-clause priority turn that was a
+  module of 81 MB after 23 s of translation, and TLC out of memory (a
+  heap of 7 GB) in the semantic processing of it after 14 minutes.
+
+  Since step 95 (a recursive function with steps that is not called
+  last, and a function without steps that cannot be an operator, are
+  process code written once: test/step95_shared_calls_test.exs) a
+  scenario is a module of 8 MB with either priority turn, 4 s of
+  translation, and the join is 11 s of TLC. The fifteen clauses and the
+  one clause give the same search: 4 391 distinct states of 17 793 for
+  the join, 128 307 of 800 413 for the key registered on both sides.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader, Upstream}
@@ -471,6 +481,44 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
           assert length(r.terminals) == 1
         end
       end
+    end
+  end
+
+  # `take_priority_control_turn/2` as it is written, with its fifteen
+  # clauses (`in_order: false`: no `Fix.GroupTwo.turns/0`). Each clause
+  # calls `handle_info/2` and then the turn again; a recursive function
+  # with steps that is not called last is process code written once
+  # (effect_loop/4), so the fifteen calls are fifteen calls.
+  describe "the priority turn unmodified" do
+    test "a join on the left is read on the right", %{ebin: ebin} do
+      r =
+        pair("join_original", ebin, [:quiet, {:join, "room"}, :quiet, :read], nil,
+          in_order: false,
+          law: :join
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert r.terminals == [{{:ok, [:ok, {{[:l], nil}, {[:l], nil}}]}, nil}]
+      assert r.stats.code_bytes < 25_000_000
+
+      if System.get_env("GLA_STEP94_PRINT"),
+        do: IO.puts("join_original: #{inspect(r.stats)}")
+    end
+
+    # (minutes of TLC)
+    @tag :slow
+    test "the same key on both sides at once, connected", %{ebin: ebin} do
+      steps = connected_conflict()
+
+      r =
+        pair("conflict_original", ebin, steps, steps,
+          in_order: false,
+          finally: [{@props, :both_read_the_same}, {@props, :one_owner}],
+          law: :connected_right_wins
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert length(r.terminals) == 3
     end
   end
 

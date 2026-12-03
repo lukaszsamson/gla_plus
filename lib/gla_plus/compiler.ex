@@ -668,6 +668,9 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_start_mods, MapSet.new())
     Process.put(:gla_remote_funs, %{})
     Process.put(:gla_kids, %{})
+    Process.put(:gla_same_defs, System.get_env("GLA_SHARED_DEFS") == "1")
+    Process.put(:gla_def_known, %{})
+    Process.put(:gla_def_alias, %{})
     Process.put(:gla_procops, %{})
     Process.put(:gla_exports, %{})
 
@@ -933,8 +936,15 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  @doc "Compiles a callback as an operator `E<n>(self, a1, ..., an)`; returns its name."
-  def entry_operator(mod, fun, arity) do
+  @doc """
+  Compiles a callback as an operator `E<n>(self, a1, ..., an)`; returns its name.
+
+  `frames: false` for a function whose value is read from the operator
+  itself and not by the kernel (a property written in Elixir): nothing in
+  it is called through a return frame.
+  """
+  def entry_operator(mod, fun, arity, opts \\ []) do
+    frames = Keyword.get(opts, :frames, true)
     name = fresh("E")
     params = for _ <- 1..arity//1, do: fresh("x")
 
@@ -949,7 +959,12 @@ defmodule GlaPlus.Compiler do
 
           {body, _fv} =
             with_heap("h", fn ->
-              comp(:cerl.fun_body(def), env, ctx(mod, {mod, fun, arity}), tail_k())
+              comp(
+                :cerl.fun_body(def),
+                env,
+                Map.put(ctx(mod, {mod, fun, arity}), :noframes, not frames),
+                tail_k()
+              )
             end)
 
           body
@@ -1087,8 +1102,89 @@ defmodule GlaPlus.Compiler do
 
   # Every generated operator is declared RECURSIVE up front, so definitions
   # may refer to each other in any order.
-  defp add_def(name, nparams, text),
-    do: update(&%{&1 | defs: [text | &1.defs], ops: [{name, nparams} | &1.ops]})
+  defp add_def(name, nparams, text, same \\ true) do
+    text = if same, do: same_def(name, text), else: text
+    update(&%{&1 | defs: [text | &1.defs], ops: [{name, nparams} | &1.ops]})
+  end
+
+  # A definition that is the same as an earlier one up to the names of its
+  # variables is written as a call of that one: `J7(self, a, h, r) ==
+  # J3(self, a, h, r)`. The join points of branches that end alike are,
+  # and so is everything built on two of them. Both names stay, so
+  # nothing that is named in a state changes.
+  # (Only with GLA_SHARED_DEFS=1. Two shards of Group.Replica: 8.3 MB
+  # become 7.8, and the translation takes 6 s where it took 4, which is
+  # more than TLC saves reading the module.)
+  #
+  # "The same": the text, with the definition's own name left out, every
+  # variable (`x` and a number: parameters and what LET and LAMBDA bind,
+  # nothing else has such a name) numbered by its first appearance, and
+  # the name of a definition that is itself such a call replaced by the
+  # one it calls. Strings are compared as they are, and so are the names
+  # of the fields of a record (`e.x12`, `[x12 |-> ...]`): those are a
+  # segment's, not this definition's.
+  @def_token ~r/"(?:[^"\\]|\\.)*"|\.[A-Za-z_][A-Za-z_0-9]*|[A-Za-z_][A-Za-z_0-9]* \|->|[A-Za-z_][A-Za-z_0-9]*/
+
+  defp same_def(name, text) do
+    with true <- Process.get(:gla_same_defs) == true,
+         {comment, code} = split_comment(text, ""),
+         [header, _body] <- String.split(code, " ==\n", parts: 2),
+         true <-
+           String.starts_with?(header, name <> "(") and String.ends_with?(header, ")") and
+             not String.contains?(header, "\n") and not String.contains?(code, "\\*") do
+      aliases = Process.get(:gla_def_alias)
+
+      {parts, _} =
+        @def_token
+        |> Regex.split(code, include_captures: true)
+        |> Enum.map_reduce(%{}, fn part, vars ->
+          cond do
+            part == name ->
+              {"@", vars}
+
+            variable?(part) ->
+              case vars do
+                %{^part => n} -> {n, vars}
+                _ -> {map_size(vars), Map.put(vars, part, map_size(vars))}
+              end
+
+            true ->
+              {Map.get(aliases, part, part), vars}
+          end
+        end)
+
+      # (a variable's number after a byte no text has)
+      key =
+        IO.iodata_to_binary(for p <- parts, do: if(is_integer(p), do: [0, to_string(p)], else: p))
+
+      known = Process.get(:gla_def_known)
+
+      case known do
+        %{^key => first} ->
+          Process.put(:gla_def_alias, Map.put(aliases, name, first))
+          args = binary_part(header, byte_size(name), byte_size(header) - byte_size(name))
+          comment <> header <> " ==\n  " <> first <> args
+
+        _ ->
+          Process.put(:gla_def_known, Map.put(known, key, name))
+          text
+      end
+    else
+      _ -> text
+    end
+  end
+
+  defp split_comment("\\*" <> _ = text, acc) do
+    case String.split(text, "\n", parts: 2) do
+      [line, rest] -> split_comment(rest, acc <> line <> "\n")
+      [_] -> {acc, text}
+    end
+  end
+
+  defp split_comment(text, acc), do: {acc, text}
+
+  defp variable?(<<"x", d, rest::binary>>) when d in ?0..?9, do: digits?(rest)
+  defp variable?(_), do: false
 
   defp add_segment(name, env_vars, r, body, what) do
     lets =
@@ -1096,7 +1192,14 @@ defmodule GlaPlus.Compiler do
         do: "",
         else: "LET " <> Enum.map_join(env_vars, "\n    ", &"#{&1} == e.#{&1}") <> "\nIN\n"
 
-    add_def(name, 4, "\\* #{what}\n#{name}(self, e, #{r}, h) ==\n#{indent(lets <> body)}")
+    # (a segment is named in a state: never a call of another)
+    add_def(
+      name,
+      4,
+      "\\* #{what}\n#{name}(self, e, #{r}, h) ==\n#{indent(lets <> body)}",
+      false
+    )
+
     update(&%{&1 | segments: [name | &1.segments]})
   end
 
@@ -1234,7 +1337,14 @@ defmodule GlaPlus.Compiler do
   # A continuation is `{:small | :big, fun}`; big ones are turned into join
   # points before being used in more than one branch.
 
-  defp tail_k, do: {:small, fn {v, fv} -> {"ORet(#{v}, #{heap()}, #{loc()})", fv} end}
+  # (`tag`: which continuation this is, see kid/1. It is kept in the
+  # function, so that the last continuation of one piece of process code
+  # is not the same term as that of another: they were, and after a
+  # second piece had been compiled inside the first, the first's own last
+  # calls were no longer known as such and went through a frame each.)
+  defp tail_k(tag \\ nil), do: {:small, fn {v, fv} -> tail_return(tag, v, fv) end}
+
+  defp tail_return(_tag, v, fv), do: {"ORet(#{v}, #{heap()}, #{loc()})", fv}
 
   defp big(fun), do: {:big, fun}
 
@@ -2210,7 +2320,7 @@ defmodule GlaPlus.Compiler do
         {body, _} =
           with_heap("h", fn ->
             if proc? do
-              {_, kf} = k = tail_k()
+              {_, kf} = k = tail_k(lkid)
               Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), kf, lkid))
 
               comp(
@@ -5476,7 +5586,7 @@ defmodule GlaPlus.Compiler do
 
       ctx.mode == :code and
         (not Map.get(ctx, :nohof, false) or System.get_env("GLA_SHARED_NOHOF") != "0") and
-          shared_code?(mfa) ->
+          (shared_code?(mfa) or shared_nosteps?(mfa, ctx)) ->
         proc = proc_operator(mfa, ctx)
 
         push_call(
@@ -5613,6 +5723,24 @@ defmodule GlaPlus.Compiler do
             ((Process.get(:gla_shared_ets) != true and
                 (Process.get(:gla_hof_dynamic) != true or Map.get(ctx, :nohof, false))) or
                closure_free?(mfa))))
+  end
+
+  # A function without steps that is not small and is no operator (see
+  # shared_pure?/2: a closure with effects may get to it, and its call is
+  # process code only in process code): process code of its own as well,
+  # written once and called through a return frame, like one with steps.
+  # What it does with a closure is what it does written out at the call;
+  # with no step in it the frame is gone in the step that pushed it.
+  # (GLA_SHARED_NOSTEPS=0: written out at every call, as before.)
+  # Not in a property (`noframes`): its value is the operator's own, and
+  # no kernel is there to take the return.
+  defp shared_nosteps?({mod, fun, arity} = mfa, ctx) do
+    limit = Process.get(:gla_shared_pure_limit)
+
+    limit > 0 and not Map.get(ctx, :noframes, false) and
+      System.get_env("GLA_SHARED_NOSTEPS") != "0" and
+      match?({:ok, _}, fun_def(mod, fun, arity)) and
+      written_size(mfa, MapSet.new(), limit) >= limit
   end
 
   # The size of a function as it would be written out at a call: its own
@@ -5812,6 +5940,21 @@ defmodule GlaPlus.Compiler do
         _ -> loops
       end
 
+    # A call that is not the last call of a loop (`id`: the continuation
+    # is no loop's): nothing can come back to this place by a last call,
+    # so an operator with this continuation built in would be for this
+    # call alone, and with it one of every loop the function calls, each
+    # with its own again. Fifteen clauses that each call handle_info/2
+    # and then go on were fifteen copies of the callback, and a thousand
+    # of the loops below it. The function runs as process code of its
+    # own instead, written once, and the rest of the caller waits in a
+    # return frame; a return is taken in the step that makes it, so no
+    # step is added. Inside that code the function's own last calls are
+    # a loop as before. (GLA_SHARED_CALLS=0: an operator per call.)
+    shared_call =
+      id == nil and not is_map_key(loops, mfa) and stepful_target?(mfa) and
+        System.get_env("GLA_SHARED_CALLS") != "0"
+
     shared_loop =
       not is_map_key(loops, mfa) and System.get_env("GLA_SHARED_LOOPS") == "1" and
         stepful_target?(mfa) and
@@ -5852,8 +5995,9 @@ defmodule GlaPlus.Compiler do
       # well, written once; the frame is gone when it returns. As an
       # operator with the caller's continuation built in it is written
       # once per call, and so is every loop called in it, per call again.
-      # (Only with GLA_SHARED_LOOPS=1: a prototype.)
-      _ when shared_loop ->
+      # (For a last call only with GLA_SHARED_LOOPS=1, a prototype; for
+      # any other call see `shared_call` above.)
+      _ when shared_call or shared_loop ->
         proc = proc_operator(mfa, ctx)
 
         push_call(
@@ -5918,7 +6062,7 @@ defmodule GlaPlus.Compiler do
         params = for _ <- 1..arity//1, do: fresh("x")
         here = Process.get(:gla_loc)
         set_loc(def, mod)
-        {_, kf} = k = tail_k()
+        {_, kf} = k = tail_k(id)
         Process.put(:gla_kids, Map.put(Process.get(:gla_kids, %{}), kf, id))
 
         {body, _} =

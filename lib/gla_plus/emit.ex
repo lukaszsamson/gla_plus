@@ -62,7 +62,7 @@ defmodule GlaPlus.Emit do
           # like a callback (GlaPlus.Check writes the view)
           props =
             for {_kind, mod, fun} <- GlaPlus.Scenario.elixir_props(scenario),
-                do: Compiler.entry_operator(mod, fun, 1)
+                do: Compiler.entry_operator(mod, fun, 1, frames: false)
 
           # (the atoms of the view, so that they have a place in the order)
           for a <- GlaPlus.Check.view_atoms(scenario) ++ Keyword.keys(scenario.nodes),

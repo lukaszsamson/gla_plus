@@ -428,12 +428,12 @@ PgPeer(s, q, n) ==
 
 \* A scope prepends joins in the order it processes them. Delivering
 \* an update from a peer keeps the entries of everybody else in their
-\* places. (own: the scopes the rows are the entries of -- the scope
+\* places. (gla_own: the scopes the rows are the entries of -- the scope
 \* itself, or the processes of the node an update comes from.)
 PgKey(e) == <<e[1], e[2], e[3]>>
-PgMerge(old, rows, own) ==
+PgMerge(old, rows, gla_own) ==
   LET keys == {PgKey(e) : e \in rows}
-      kept == {e \in old : e[1] \notin own \/ PgKey(e) \in keys}
+      kept == {e \in old : e[1] \notin gla_own \/ PgKey(e) \in keys}
       prior == {PgKey(e) : e \in kept}
       new == {e \in rows : PgKey(e) \notin prior}
       earlier(e, S) == Cardinality({f \in S : f[2] = e[2] /\ f[4] < e[4]})
@@ -494,18 +494,18 @@ Disconnect(p, site, mb) ==
   THEN SysUnsup("a disconnect while a resolver of a global name conflict runs is not modelled")
   \* (only the link between the two nodes goes: what the caller's node and
   \* a third one have, and the other node and a third one, stays)
-  ELSE LET lk == {NodeAt(p), site}
-           mons == {m \in sys.mons : Across(lk, m.by, m.of)}
-           links == {l \in sys.links : \E a, b \in l : Across(lk, a, b)}
+  ELSE LET gla_lk == {NodeAt(p), site}
+           mons == {m \in sys.mons : Across(gla_lk, m.by, m.of)}
+           links == {l \in sys.links : \E a, b \in l : Across(gla_lk, a, b)}
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
            lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l} : l \in links}
-       IN SysOk(True, [sys EXCEPT !.conn = @ \ {lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
-                   !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # lk},
+       IN SysOk(True, [sys EXCEPT !.conn = @ \ {gla_lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
+                   !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
                    !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
                    !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
-                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Across(lk, d[3], d[1])} \cup lost \cup down
-                                \cup NodeNews("nodedown", lk) \cup NodeDowns(lk)], mb)
+                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Across(gla_lk, d[3], d[1])} \cup lost \cup down
+                                \cup NodeNews("nodedown", gla_lk) \cup NodeDowns(gla_lk)], mb)
 
 GnStart(op, args) ==
   op = "start" /\
@@ -567,8 +567,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF g2[1] = False THEN SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \ {p}], mb)
          ELSE SysUnsup("net_kernel:monitor_nodes/1 with an argument that is no boolean")
     \* (nodes/0: in the order of the terms; the BEAM's order is not specified)
-    [] op = "nodes" -> LET there == {n \in GlaNodes : n # NodeAt(p) /\ {n, NodeAt(p)} \in sys.conn}
-                       IN SysOk(IF there = {} THEN Nil ELSE TList(NodeSeq(there)), sys, mb)
+    [] op = "nodes" -> LET gla_there == {n \in GlaNodes : n # NodeAt(p) /\ {n, NodeAt(p)} \in sys.conn}
+                       IN SysOk(IF gla_there = {} THEN Nil ELSE TList(NodeSeq(gla_there)), sys, mb)
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
@@ -642,11 +642,11 @@ SysCall(p, op, g2, mb, loc) ==
                           THEN {[ref |-> ref, mode |-> mode]} ELSE {}
                   sysA == [Dial(sys, NodeAt(p), AddrNode(p, g2[2])) EXCEPT !.als = @ \cup als]
                   \* no link to its node and none is made: noconnection
-                  apart == RemoteAddress(p, g2[2]) /\ Apart(p, AddrNode(p, g2[2]))
+                  gla_apart == RemoteAddress(p, g2[2]) /\ Apart(p, AddrNode(p, g2[2]))
                   \* (of a process that is gone: the monitor is there until
                   \* its DOWN message arrives, which is later, see LateDown)
               IN  IF self THEN OneRef(SysOk(TRef(p, refc[p]), sys, mb))
-                  ELSE IF apart
+                  ELSE IF gla_apart
                   THEN OneRef(SysOk(TRef(p, refc[p]),
                                     [sysA EXCEPT !.doomed = @ \cup
                                        {<<p, DownMsg(ref, obj, TAtom("noconnection")), p, "down", SignalPos(p, p)>>}], mb))

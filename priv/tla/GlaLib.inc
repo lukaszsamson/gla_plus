@@ -666,7 +666,7 @@ EtsNew(self, name, opts, h) ==
            tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>,
                    owner |-> self, name |-> name, id |-> [e |-> <<self, h.next>>],
                    prot |-> EtsProt(opts.l),
-                   heir |-> EtsHeir(opts.l), fixed |-> {}]
+                   heir |-> EtsHeir(opts.l), fixed |-> <<>>]
        IN  IF HasTab(h, tid) THEN BadArg   \* the name is taken
            ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab)])
 
@@ -781,7 +781,7 @@ EtsStep(self, t, k, h, fwd) ==
         \* (a key that was deleted from a fixed set still has a next one
         \* on the BEAM: which, depends on its order of the keys)
         ELSE IF tab.type = "set" /\ ~HasKeyIn(tab, k)
-        THEN IF tab.fixed = {} THEN BadArg ELSE Err(Unsupported(-21))
+        THEN IF DOMAIN tab.fixed = {} THEN BadArg ELSE Err(Unsupported(-21))
         ELSE OkH(IF past = {} THEN EndOfTable ELSE keys[pick], h))
 EtsNext(self, t, k, h) == EtsStep(self, t, k, h, TRUE)
 EtsPrev(self, t, k, h) ==
@@ -792,13 +792,19 @@ EtsPrev(self, t, k, h) ==
 EtsDeleteAllObjects(self, t, h) ==
   WithTabW(self, t, h, LAMBDA tab : OkH(True, SetTab(h, t, [tab EXCEPT !.objs = <<>>])))
 
-\* safe_fixtable/2: who has fixed the table (not how often, and a process
-\* that ends stays in the set). It matters to next/2 and prev/2 of a set
+\* safe_fixtable/2: who has fixed the table and how often (it is fixed
+\* until each has released it as often; a process that ends stays). It matters to next/2 and prev/2 of a set
 \* only, see EtsStep.
 EtsSafeFixtable(self, t, flag, h) ==
   WithTab(self, t, h, LAMBDA tab :
     IF ~IsBool(flag) THEN BadArg
-    ELSE OkH(True, SetTab(h, t, [tab EXCEPT !.fixed = IF flag = True THEN @ \cup {self} ELSE @ \ {self}])))
+    ELSE LET f == tab.fixed
+             n == IF self \in DOMAIN f THEN f[self] ELSE 0
+             g == IF flag = True
+                  THEN [p \in DOMAIN f \cup {self} |-> IF p = self THEN n + 1 ELSE f[p]]
+                  ELSE IF n <= 1 THEN [p \in DOMAIN f \ {self} |-> f[p]]
+                  ELSE [f EXCEPT ![self] = n - 1]
+         IN  OkH(True, SetTab(h, t, [tab EXCEPT !.fixed = g])))
 
 \* update_counter(Tab, Key, UpdateOp | [UpdateOp] [, Default]) with UpdateOp
 \* Incr | {Pos, Incr} | {Pos, Incr, Threshold, SetValue}: the new values.

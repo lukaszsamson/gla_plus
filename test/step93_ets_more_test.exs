@@ -65,6 +65,11 @@ defmodule GlaPlus.Step93EtsMoreTest do
       ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{1, :a}]); :ets.prev(t, :"$end_of_table")|,
       # a fixed ordered_set, a key deleted while going through it
       ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{1, 1}, {2, 2}]); :ets.safe_fixtable(t, true); :ets.delete(t, 1); {:ets.next(t, 1), :ets.first(t)}|,
+      # fixed twice and released once: still fixed (an ordered_set, where
+      # the next key does not depend on the BEAM's own order)
+      ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{1, 1}, {2, 2}]); :ets.safe_fixtable(t, true); :ets.safe_fixtable(t, true); :ets.safe_fixtable(t, false); :ets.delete(t, 1); :ets.next(t, 1)|,
+      # a set fixed twice and released twice is not fixed
+      ~S|t = :ets.new(:t, []); :ets.insert(t, [{:a, 1}]); :ets.safe_fixtable(t, true); :ets.safe_fixtable(t, true); :ets.delete(t, :a); :ets.safe_fixtable(t, false); :ets.safe_fixtable(t, false); :ets.next(t, :a)|,
       # a set that was fixed and is not any more
       ~S|t = :ets.new(:t, []); :ets.insert(t, [{:a, 1}]); :ets.safe_fixtable(t, true); :ets.delete(t, :a); :ets.safe_fixtable(t, false); :ets.next(t, :a)|
     ]

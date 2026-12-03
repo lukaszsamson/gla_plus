@@ -2421,6 +2421,8 @@ defmodule GlaPlus.Compiler do
             BifIsInteger BifIsAtom BifIsBoolean BifIsTuple BifIsList BifIsMap BifIsPid
             BifIsBinary BifIsReference BifIsFunction BifIsFloat BifIsNumber BifIsPort)
 
+  @ordering ~w(BifLt BifGt BifLe BifGe BifMax BifMin)
+
   # A result-returning BIF: continue with its value, or fail with its reason.
   defp bif(op, vs, ctx, {_, kf}) do
     r = fresh("x")
@@ -2430,7 +2432,9 @@ defmodule GlaPlus.Compiler do
     cond do
       # (a value nothing uses is not computed: the arguments of an error
       # that is raised without them)
-      op in @total and not MapSet.member?(kfv, r) ->
+      # (not a comparison: the order of two closures is not in the model,
+      # and comparing them stops the check)
+      op in @total and op not in @ordering and not MapSet.member?(kfv, r) ->
         {kc, kfv}
 
       op in @total ->

@@ -65,6 +65,12 @@ defmodule Fix.GroupTwo do
   #   :read     what both shards have: {left, right}, each
   #             {members of "room", owner of "k"}
   #   :mine     what the shard of this node has
+  #   :claims   whose claims of "k" both shards have: {left, right}
+  #
+  # In what is read a process has a name, so that a property can say who
+  # is expected: :l the client of the left node, :r the one of the right
+  # node, :m the process of a {:member, key} step (a client names its
+  # own).
   #   {:sleep, ms}
   #   {:member, key}, :kill   a process of its own that joins, and its end
   #   :quiet    until nothing is on its way
@@ -87,11 +93,21 @@ defmodule Fix.GroupTwo do
   defp step({:unregister, key}, mine, _left, _right, _other),
     do: [request(mine, {:unregister, nil, Fix.GroupRun.generation(mine), key})]
 
-  defp step(:read, _mine, left, right, _other), do: [reads(left, right)]
+  defp step(:read, mine, left, right, other) do
+    {l, r} = reads(left, right)
+    who = who(mine, left, other)
+    [{named(l, who), named(r, who)}]
+  end
 
   # (while the nodes are parted: a message to the other shard would
   # connect them)
-  defp step(:mine, mine, _left, _right, _other), do: [Fix.GroupRun.read(mine)]
+  defp step(:mine, mine, left, _right, other),
+    do: [named(Fix.GroupRun.read(mine), who(mine, left, other))]
+
+  defp step(:claims, mine, left, right, other) do
+    who = who(mine, left, other)
+    [{names(claims(left), who), names(claims(right), who)}]
+  end
 
   defp step(:quiet, _mine, _left, _right, _other) do
     quiet()
@@ -166,6 +182,35 @@ defmodule Fix.GroupTwo do
 
   defp alone, do: if(Node.list() != [], do: alone())
 
+  defp claims(shard) do
+    send(shard, {:fix_claims, self()})
+    receive do: ({:fix_claims, ^shard, pids} -> pids)
+  end
+
+  # {this client's name, the other client's name, the other client}
+  defp who(mine, left, other), do: if(mine == left, do: {:l, :r, other}, else: {:r, :l, other})
+
+  defp named({members, owner}, who), do: {names(members, who), name(owner, who)}
+
+  # (at most two; in the order of the names, whatever the order of the pids)
+  defp names(pids, who) do
+    case Enum.map(pids, &name(&1, who)) do
+      [a, b] when a > b -> [b, a]
+      names -> names
+    end
+  end
+
+  defp name(nil, _who), do: nil
+
+  defp name(pid, {me, other_name, other}) do
+    cond do
+      pid == self() -> me
+      pid == other -> other_name
+      pid == Process.get(:member) -> :m
+      true -> pid
+    end
+  end
+
   defp request(shard, request), do: Replica.local_request(shard, request, :infinity)
 
   # `take_priority_control_turn/2` (replica.ex:2687) in one clause. The
@@ -204,6 +249,27 @@ defmodule Fix.GroupTwo do
   # The shard's own turns (no Fix.GroupPrune.in_order/0), with the
   # priority turn written in one clause.
   def turns, do: %{{Replica, :take_priority_control_turn, 2} => {__MODULE__, :priority_turn}}
+end
+
+# A Fix.GroupShard that can also be asked whose claims of "k" it has
+# (`Group.Replica.Data.registry_claims/4`: the registrations of every
+# origin, of which `reconcile_registry_projection/5` selects the owner).
+defmodule Fix.GroupTwoShard do
+  @compile {:no_warn_undefined, [Group.Replica.Data, Fix.GroupShard]}
+
+  def init(time), do: Fix.GroupShard.init(time)
+
+  def handle_info({:fix_claims, from}, state) do
+    pids =
+      Group.Replica.Data.registry_claims(:g, 0, nil, "k") |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+
+    send(from, {:fix_claims, self(), pids})
+    {:noreply, state}
+  end
+
+  def handle_info(message, state), do: Fix.GroupShard.handle_info(message, state)
+  def handle_call(_request, _from, state), do: {:reply, :unknown, state}
+  def handle_cast(_request, state), do: {:noreply, state}
 end
 
 defmodule Fix.GroupTwoProps do
@@ -260,4 +326,86 @@ defmodule Fix.GroupTwoProps do
   def both_read_the_same(view),
     do:
       same_at_the_end(Map.get(view.result, :lcl)) and same_at_the_end(Map.get(view.result, :rcl))
+
+  ## What is read, scenario by scenario: every answer of every client.
+  ## (`both_read_the_same/1` says that the two shards agree at the end,
+  ## which two shards that both lost a member do.)
+
+  # both shards have these members of "room" and nobody is registered
+  defp room(members), do: {{members, nil}, {members, nil}}
+
+  def nothing(view), do: Map.get(view.result, :obs) == {:ok, room([])}
+
+  def join(view), do: answers(view) == {{:ok, [:ok, room([:l])]}, nil}
+
+  def join_and_leave(view),
+    do: answers(view) == {{:ok, [:ok, room([:l]), :ok, room([])]}, nil}
+
+  def join_on_each_side(view) do
+    all = {:ok, [:ok, room([:l, :r])]}
+    answers(view) == {all, all}
+  end
+
+  def member_killed(view),
+    do: answers(view) == {{:ok, [:ok, room([:m]), room([])]}, nil}
+
+  # each side has its own member while parted, both have both after
+  def joins_while_parted(view) do
+    answers(view) ==
+      {{:ok, [:ok, {[:l], nil}, room([:l, :r])]}, {:ok, [:ok, {[:r], nil}, room([:l, :r])]}}
+  end
+
+  # the left member: there on both sides, not on the right while parted,
+  # on both again
+  def gone_while_parted(view) do
+    answers(view) ==
+      {{:ok, [:ok, room([:l]), {[:l], nil}, room([:l])]}, {:ok, [{[], nil}, room([:l])]}}
+  end
+
+  def dies_while_parted(view),
+    do: answers(view) == {{:ok, [:ok, room([:m]), {[], nil}, room([])]}, nil}
+
+  ## "k" registered on both sides. A client answers
+  ## [register, signal, claims, read].
+
+  # what a client has at the end when `owner` has the key: its claim is
+  # the only one on both shards, and both name it
+  defp registered(register, signal, owner),
+    do: {:ok, [register, signal, {[owner], [owner]}, {{[], owner}, {[], owner}}]}
+
+  defp conflict_signal, do: {:signal, {:group_registry_conflict, "k", %{}}}
+
+  # the second to arrive at a shard that had the first was refused
+  defp first_kept(view, :l),
+    do:
+      answers(view) ==
+        {registered(:ok, :no_signal, :l), registered({:error, :taken}, :no_signal, :l)}
+
+  defp first_kept(view, :r),
+    do:
+      answers(view) ==
+        {registered({:error, :taken}, :no_signal, :r), registered(:ok, :no_signal, :r)}
+
+  # both were registered: `winner` keeps the key, the other was sent the
+  # signal and has no claim
+  defp decided(view, :l),
+    do: answers(view) == {registered(:ok, :no_signal, :l), registered(:ok, conflict_signal(), :l)}
+
+  defp decided(view, :r),
+    do: answers(view) == {registered(:ok, conflict_signal(), :r), registered(:ok, :no_signal, :r)}
+
+  # Registered on both sides of a partition: both were answered :ok, and
+  # after the heal the rule decides (the later time; of equal times the
+  # greater pid).
+  def parted_right_wins(view), do: decided(view, :r)
+  def parted_left_wins(view), do: decided(view, :l)
+
+  # Registered at once, connected: the first to arrive at both shards
+  # keeps the key and the other is refused; or each shard had its own
+  # client's first, and the rule decides.
+  def connected_right_wins(view),
+    do: first_kept(view, :l) or first_kept(view, :r) or decided(view, :r)
+
+  def connected_left_wins(view),
+    do: first_kept(view, :l) or first_kept(view, :r) or decided(view, :l)
 end

@@ -1772,7 +1772,9 @@ defmodule GlaPlus.Compiler do
            with_heap("h", fn ->
              comp(
                accepts(shape),
-               Map.put(env, msg_name, {"gla_m", no_fv()}),
+               # (a variable of the predicate: a guard with `or` goes on in
+               # a definition of its own, which is then given the message)
+               Map.put(env, msg_name, {"gla_m", MapSet.new(["gla_m"])}),
                %{ctx | mode: :fun},
                fun_tail()
              )
@@ -1810,7 +1812,10 @@ defmodule GlaPlus.Compiler do
            end)
 
          Process.put(:gla_loc, here)
-         env_vars = bfv |> MapSet.union(pfv) |> MapSet.delete(r) |> Enum.sort()
+
+         env_vars =
+           bfv |> MapSet.union(pfv) |> MapSet.delete(r) |> MapSet.delete("gla_m") |> Enum.sort()
+
          add_segment(name, env_vars, r, body, "continues after receive at #{here}")
 
          lets =
@@ -4474,7 +4479,12 @@ defmodule GlaPlus.Compiler do
       # The node of a process or reference.
       mod == :erlang and fun == :node and arity == 0 ->
         if Process.get(:gla_distributed),
-          do: kf.({"#{heap()}.site", no_fv()}),
+          # (the heap may be the field of a result, `x12.h`: that variable is
+          # then one the value needs where it is used, a join point included)
+          do:
+            kf.(
+              {"#{heap()}.site", MapSet.new(Regex.scan(~r/\bx\d+\b/, heap()) |> Enum.map(&hd/1))}
+            ),
           else: kf.({"TAtom(\"nonode@nohost\")", fvs(vs)})
 
       # (of a pid or a reference; of anything else it is badarg, which

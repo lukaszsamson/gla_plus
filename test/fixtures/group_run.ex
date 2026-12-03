@@ -1,6 +1,7 @@
 # What the one-shard scenario of test/step90_group_test.exs puts in place
-# of the node, the clock and Data's own process. Only that scenario uses
-# this file, and the checker does not get through it (see the test).
+# of the node, the clock and Data's own process. The two-shard scenarios
+# of test/step94_group_two_shards_test.exs use it too
+# (test/fixtures/group_two.ex has what they change).
 defmodule Fix.GroupStub do
   alias Group.Replica.Data
   @compile {:no_warn_undefined, [Data]}

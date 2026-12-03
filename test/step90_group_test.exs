@@ -69,9 +69,12 @@ defmodule GlaPlus.Step90GroupTest do
       it ran out of 18 GB on a set binding a result; a stub for the
       `:erlang.system_time/0` that `System.system_time/0` is compiled
       to). Before them the module was 270 MB and was not read by TLC.
-      Nothing between two shards has been checked yet.
+      Two shards, one on each of two nodes, are checked in step 94.
 
-    * So nothing of the protocol between two shards was model-checked:
+    * So nothing of the protocol between two shards was model-checked
+      in this step (step 94 has two shards on two nodes: joins, leaves,
+      deaths, a registry conflict, a partition and its heal; what it
+      leaves out is said there):
       not delivery, gaps and repair, not acknowledgements and snapshots
       (ReplicaAck.tla, SnapshotAssembly.tla), not eviction on nodedown
       (PeerEviction.tla), not the registry conflict (which the repo's own

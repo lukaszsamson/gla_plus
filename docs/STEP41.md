@@ -559,6 +559,32 @@ another one up to the names of its variables can be written as a call
 of that one (`GLA_SHARED_DEFS=1`): 8.3 MB become 7.8, the translation
 takes 2 s more and TLC is no faster, so it is off.
 
+Step 97: a shard that is started again, and a frame that is not sent
+(test/step97_group_restart_test.exs; its @moduledoc has the laws, the
+numbers and what is still replaced). In Group the generation is made by
+`Group.Replica.Data`, which owns the tables, so there are two restarts:
+a shard alone (tables, generation and members go on; the shard reads its
+state again and monitors the members again), and Data with the shards
+(new tables and a new generation; the members of the old one are members
+nowhere, and the peer purges them when it has the new hello). Both are
+scenarios, with a client that kills the shard and starts another, and
+both were done on two real nodes under the real supervisor. With a new
+generation: the old members are on neither side and a new join is on
+both, also when the peer takes frames of the old generation after the
+new hello, or acknowledges the old stream to the new shard (276 834
+states, exhaustive). One run on the unmodified code does not end as the
+law says with anti-entropy held: a join made at once after the restart
+is sent before the new shard's hello and dropped by a peer that still
+has the old generation's authority; the next anti-entropy turn brings
+it (step 94's early join again; two real nodes show the delay). With
+`:erlang.send_nosuspend/3` answering `false` once, the peer has a prefix
+and acknowledges no more, asks for what is missing when a later frame
+shows the gap, and has everything once after one anti-entropy turn; with
+a journal of one record the code's snapshot is sent in place of the
+record that is gone. Four copies with one change each (no purge of the
+old generation, a stream of any generation taken, no monitors after a
+start, a record taken over a gap) are found, each by one of the laws.
+
 Step 93: `:ets.update_counter/3,4`, `delete_all_objects/1`,
 `safe_fixtable/2`, `next/2` and `prev/2`, which group needed, compared
 with the BEAM; the searches of step 90 run on them.

@@ -1,6 +1,196 @@
 defmodule GlaPlus.Step97GroupRestartTest do
   @moduledoc """
-  wip
+  phoenixframework/group (054b6cc, unmodified): two shards of
+  `Group.Replica`, one on each node, as in step 94
+  (test/step94_group_two_shards_test.exs), on two paths that step 94
+  left to stubs: a shard that is started again on a node that goes on,
+  and a frame that is not sent because the link is busy.
+
+  ## What a restart is in Group
+
+  `Group.Supervisor` (rest_for_one) has `Group.Replica.Data` and, after
+  it, `Group.Replica.Supervisor` (one_for_one) with the shards.
+  `Group.Replica.Data` owns every table, and `Data.init/1` makes the
+  generation (`WireProtocol.new_generation/0`) and puts it into one of
+  them. So there are two restarts, and they are not alike:
+
+    * a shard ends: its supervisor starts it again. The tables and the
+      generation go on. `Group.Replica.init/1` repairs the journal and
+      the indexes, replays what was appended and not applied, monitors
+      the local members again and probes the peers. The streams are the
+      old ones.
+    * `Group.Replica.Data` ends (or the whole instance is started
+      again): the supervisor ends the shards and starts Data and them
+      again. The tables are new and empty, and there is a new
+      generation. Nothing announces the old members again: a process
+      that had joined is alive and a member nowhere, and is not told.
+      The peer drops what it has of the old generation when it has the
+      new one's hello (`maybe_purge_remote_generation/4`), or when the
+      lease of the peer ends.
+
+  Two real nodes show both (the last describe blocks).
+
+  ## What a restart is here
+
+  A shard of a scenario is one process that does `Data.init/1` and then
+  `Replica.init/1` and owns the tables (Fix.GroupShard). A client kills
+  it (`Process.exit(pid, :kill)`) and starts another (`GenServer.start/2`;
+  no supervisor is in the model):
+
+    * "a new generation": the new process does `Data.init/1` and
+      `Replica.init/1`, with the generation's integer 2 where the first
+      had 1 (`new_generation/0` is `{n, make_ref()}`; the code compares
+      the integers). The tables of a process that ends are gone in the
+      model as on the BEAM. This is the second restart above, without
+      the supervisor's `:shutdown` of the shard, whose `terminate/2`
+      flushes buffers that are empty in these scenarios.
+    * "the same generation": the tables of the first shard have an
+      heir, the client; the new process is given them
+      (`:ets.give_away/3`) and then does `Replica.init/1` only, with
+      what a shard does when it starts as the code has it
+      (`Fix.GroupRestart.start_up/0`: `replay_local_journal/1`,
+      `rebuild_registry_projections/1`, `rebuild_monitors/1`,
+      `Data.repair_local_replica_journal/2`, `Data.repair_shard_indexes/2`).
+      This is the first restart above. Not in it: a shard that ends in
+      the middle of a write (it is killed between two messages; the
+      journal has nothing unapplied).
+
+  ## What was checked
+
+  Each law is the whole of what the clients read, in every run that
+  ends (`Fix.GroupRestartProps`), as in step 94; the clock is `:quiet`,
+  the priority turn is the code's (fifteen clauses), four workers, a
+  mailbox of 8. Anti-entropy is held except where a test lets it turn.
+
+  A new generation:
+
+    * settled (a member of the first generation; the restart; a join):
+      with the left shard gone the right one still lists the member;
+      after the new hello nobody is listed on either side and the right
+      shard has no cursor of the first generation; the join is on both
+      sides, with cursor 1 of generation 2, acknowledged.
+    * frames of the old generation: the left shard is killed when it has
+      just sent the right one an acknowledgement and a member's join,
+      and one is started at once. Among the runs are those in which the
+      right shard's priority turn takes the new shard's `peer_connect`
+      and hello before the join of the old generation, and those in
+      which the right shard acknowledges the old join to the new shard.
+      One outcome: the old member on neither side, the right client's
+      member and the later join on both, no cursor of the old
+      generation, cursor 1 of generation 2.
+    * a join at once after the restart: the new shard's head (or the
+      join's frame) reaches the right shard before the new shard's
+      hello, and a shard that has the old generation's authority for a
+      node drops a stream of another generation. With anti-entropy held
+      the right shard never has the member (found); with one turn it
+      has. This is step 94's "join before the peer has the hello" again,
+      and the reason is the same: the hello is sent on the peer's answer
+      to the probe, the heads on the peer's hello, which comes first.
+      Two real nodes show the delay. (With a member of the old
+      generation joining at the same moment, the trace TLC gives for
+      the held timer has the right shard's acknowledgement of the old
+      stream, with the new shard's token, taken by the new shard, which
+      keeps its own head unacknowledged. That is one run: the search
+      with a turn of the timer was not done, the first took 466 020
+      states and 21 minutes.)
+
+  The same generation: the member stays on both sides and the stream
+  goes on (the join after the restart is its record 2); the member of
+  before the restart is killed and is gone on both sides (record 3):
+  the new shard monitors it.
+
+  One frame is not sent (`:erlang.send_nosuspend/3` answers `false`
+  once, to a replica frame of the left shard, at a send the checker
+  chooses; `send_replica_repair_records/3` is the code's): three
+  records (register "k", unregister it, join "room").
+
+    * before any anti-entropy turn the right shard has all three, or
+      the first two with cursor 2 and the left shard still advertising
+      3: a prefix, and no acknowledgement beyond it. (A refused frame
+      that is not the last is a gap for the right shard when the next
+      one comes; it asks, and the left shard sends what is missing at
+      once. The refused frame can be that answer: then the records go
+      one by one.)
+    * after one turn of each shard both sides have the member once (the
+      count is 1) and "k" has no owner and no claim; the left shard may
+      still advertise its head (the refused frame was the heads of that
+      turn); after a second turn nothing is advertised and nothing else
+      has changed.
+    * with a journal of one record (`replicated_oplog_max_entries: 1`)
+      the record the right shard asks for is gone, and the left shard
+      sends a snapshot: the same three outcomes as before any turn
+      without pruning, in 67 894 states where that has 46 878 (that the
+      snapshot is what brings the third outcome is read from the code
+      and the states, not from a trace). The worker of a snapshot is
+      run by the shard (Fix.GroupRestartSnapshot says what that leaves
+      out), and snapshot.ex's `@max_frame_counter`, 2^64 - 1, used for
+      a size only, is 1_000_000 in the copy that is checked: TLC has no
+      number that big.
+
+  Copies with one change, each found by the law named:
+
+    * nothing of the old generation is purged (`settled/1`: the old
+      member stays on the right side);
+    * a stream's generation is not compared with the peer's
+      (`in_flight_short/1`: the old join, taken after the new hello, is
+      applied; so such runs exist);
+    * the monitors are not made again at a start (`again/1`);
+    * a record is taken over a gap and acknowledged
+      (`before_repair/1`: "k" stays registered on the right side, with
+      everything acknowledged).
+
+  No single change was found that makes an acknowledgement of the old
+  generation count for the new one: the frame is checked against the
+  sender's token (which the right shard may have from the new shard
+  already), each cursor against the shard's own current stream, and the
+  heads are kept by stream, generation included.
+
+  ## What is replaced, beside step 94's list
+
+  Gone: the generation that is always 1; `maybe_purge_remote_generation/4`
+  that raised; in "the same generation" the five functions of a start;
+  with a frame refused `send_replica_repair_records/3`; in the snapshot
+  scenario what Fix.GroupRestartSnapshot.unstub/0 lists.
+
+  Still replaced, as in step 94 (its @moduledoc says what each leaves
+  out): the clocks (`System.monotonic_time/1` is 0: no lease ends, so a
+  peer that is gone is purged by the new hello only, never by its
+  lease; no hello is repeated; `System.system_time/0` is a constant),
+  `Process.info(_, :message_queue_len)` 0, `:erlang.external_size/1`
+  64, `:erlang.phash2/2` 0, `GenServer.call/3` to Data done by the
+  shard, no subscribers, monitors of events or logs, the receive and
+  send buffers empty between callbacks, and stubs that raise if reached
+  (named clusters, the end of a lease, the conflict resolver; in all
+  scenarios but one, snapshots). `:erlang.send_nosuspend/3` is a send
+  when the nodes are connected, and where a test says so `false` once.
+
+  Not checked: a shard that ends in the middle of a write; a restart
+  with more than one shard (lane hellos); leases; a restart while
+  parted; more than one refused frame, or a refused message of the
+  discovery; a snapshot worker that runs beside its shard.
+
+  ## Numbers
+
+  A scenario is a module of 8.6 to 8.9 MB (9.6 with snapshots), 8 to 30
+  s of translation. TLC, four workers, on a machine that was doing
+  other things (distinct states, seconds):
+
+      settled                         7 703    34   exhaustive
+      frames of the old generation  276 834   657   exhaustive
+      a join at once, timer held     55 836   162   the law is false
+      a join at once, two turns      57 683   136   a timer is pending
+      the same generation            18 188    63   see below
+      a frame refused, no turn       46 878    92   exhaustive
+      a frame refused, four turns    65 044   220   a timer is pending
+      the same, journal of one       67 894   239   exhaustive
+      mutants                         7 703 to 270 444, 49 to 690
+
+  "A timer is pending": the anti-entropy timer is started again by each
+  turn, so the search ends where the next turn would be. "The same
+  generation" is reported as not exhaustive because a closure that a
+  library function calls at the start uses several tables, which is one
+  step here; no other process uses the tables at that moment (the client
+  has given them away and waits).
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader, Upstream}
@@ -21,15 +211,17 @@ defmodule GlaPlus.Step97GroupRestartTest do
     "test/fixtures/group_data.ex",
     "test/fixtures/group_run.ex",
     "test/fixtures/group_two.ex",
-    "test/fixtures/group_restart.ex",
-    "test/fixtures/group_restart_snapshot.ex"
+    "test/fixtures/group_restart.ex"
   ]
+  # (in the one scenario that has snapshots: with it among the files the
+  # code of the snapshots is part of every scenario's module)
+  @snapshot_file "test/fixtures/group_restart_snapshot.ex"
   @props Fix.GroupRestartProps
 
   setup_all do
     ebin = Upstream.ebin(:group)
     Logger.configure(level: :none)
-    Enum.each(@files, &Loader.compile_file/1)
+    Enum.each(@files ++ [@snapshot_file], &Loader.compile_file/1)
     {:ok, ebin: ebin}
   end
 
@@ -172,34 +364,29 @@ defmodule GlaPlus.Step97GroupRestartTest do
       assert length(r.terminals) == 1
     end
 
-    # At 500 a member joins, the shard is killed, one is started and
-    # the client joins, all at once. The new shard sends the right one
-    # its head when it has the right one's hello, and its own hello
-    # when it has the right one's answer to its probe, which comes
-    # after: the head (or the join itself, made in between) reaches a
-    # shard that still has the old generation's authority for this
-    # node, and is dropped. With anti-entropy held the right shard then
-    # never has the new member; the new shard's first turn (at 1500)
-    # sends its head again.
+    # At 500 the shard is killed, one is started and the client joins,
+    # all at once. The new shard sends the right one its head when it
+    # has the right one's hello, and its own hello when it has the right
+    # one's answer to its probe, which comes after: the head (or the
+    # join itself, made in between) reaches a shard that still has the
+    # old generation's authority for this node, and is dropped. With
+    # anti-entropy held the right shard then never has the new member;
+    # the new shard's first turn (at 1500) sends its head again.
     #
-    # Meanwhile the right shard may have applied the old member's join
-    # and acknowledges it at 525, cursor 1 of the old stream, to the
-    # name of the left shard, which is the new shard's, and with the
-    # token of the new shard's heads if it has taken those: the new
-    # shard has its own head 1 unacknowledged then, and keeps it (it is
-    # another stream), or the right shard would never be sent the join.
+    # (With a member of the old generation joining at 500 too, so that
+    # the right shard's acknowledgement of the old stream reaches the
+    # new shard while that has its own head unacknowledged, TLC had not
+    # ended after 21 minutes: not checked.)
     # (minutes of TLC)
     @tag :slow
     test "a join at once after the restart: there after anti-entropy", %{ebin: ebin} do
-      steps =
-        [{:sleep, 500}, {:member, "room"}, :stop, :start, {:join, "room"}] ++
-          [{:sleep, 1250}, :read, :streams]
+      steps = [{:sleep, 500}, :stop, :start, {:join, "room"}, {:sleep, 1250}, :read, :streams]
 
       r =
         run("join_at_once_held", ebin, steps, nil,
           expect_exit: [lshard: :killed],
           law: :join_at_once,
-          observe: nil
+          observe: false
         )
 
       assert r.kind == :counterexample, Check.format(r)
@@ -240,7 +427,7 @@ defmodule GlaPlus.Step97GroupRestartTest do
         run("mutant_no_purge", ebin, steps, nil,
           expect_exit: [lshard: :killed],
           law: :settled,
-          observe: nil
+          observe: false
         )
 
       assert r.kind == :counterexample, Check.format(r)
@@ -275,7 +462,7 @@ defmodule GlaPlus.Step97GroupRestartTest do
           expect_exit: [lshard: :killed],
           bounds: @more_timers,
           law: :in_flight_short,
-          observe: nil
+          observe: false
         )
 
       assert r.kind == :counterexample, Check.format(r)
@@ -310,7 +497,8 @@ defmodule GlaPlus.Step97GroupRestartTest do
           expect_exit: [lshard: :killed, spawned1: :killed],
           # (the client has the eighteen tables' transfers in its mailbox)
           bounds: Map.put(@more_timers, :max_mailbox, 24)
-        ] ++ opts
+        ]
+        |> Keyword.merge(opts)
       )
     end
 
@@ -331,10 +519,16 @@ defmodule GlaPlus.Step97GroupRestartTest do
     # member of before the restart ends and stays on both sides.
     @tag :slow
     test "a mutant that does not monitor the members again: found", _ctx do
+      # (a line for a line: the timer of the anti-entropy turn is named
+      # by its line)
       ebin =
-        mutant("mutant-no-monitors-rebuilt", "    state = rebuild_monitors(state)\n", "")
+        mutant(
+          "mutant-no-monitors-again",
+          "    state = rebuild_monitors(state)\n",
+          "    state = %{state | monitors: %{}}\n"
+        )
 
-      r = again("mutant_no_monitors", ebin, law: :again, observe: nil)
+      r = again("mutant_no_monitors", ebin, law: :again, observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupRestartProps.again/1"
     end
@@ -360,7 +554,8 @@ defmodule GlaPlus.Step97GroupRestartTest do
           stubs: %{{:erlang, :send_nosuspend, 3} => {Fix.GroupRestart, :busy_frame}},
           unstub: [{Group.Replica, :send_replica_repair_records, 3}],
           bounds: @more_timers
-        ] ++ opts
+        ]
+        |> Keyword.merge(opts)
       )
     end
 
@@ -413,7 +608,7 @@ defmodule GlaPlus.Step97GroupRestartTest do
           """
         )
 
-      r = busy("mutant_no_gap", ebin, @three, law: :before_repair, observe: nil)
+      r = busy("mutant_no_gap", ebin, @three, law: :before_repair, observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupRestartProps.before_repair/1"
     end
@@ -427,9 +622,24 @@ defmodule GlaPlus.Step97GroupRestartTest do
   # the code's own for it, and that its worker is run by the shard).
   describe "one frame is not sent and the journal is pruned" do
     @tag :slow
-    test "a snapshot in place of the record that is gone", %{ebin: ebin} do
+    test "a snapshot in place of the record that is gone", _ctx do
+      # snapshot.ex:4, `@max_frame_counter 18_446_744_073_709_551_615`,
+      # for the size of an empty chunk (`stream_envelope_bytes/2`): TLC
+      # has no number that big. The copy has 1_000_000 there; the size is
+      # `:erlang.external_size/1` of a tuple with it, which is 64 in
+      # these scenarios whatever the tuple.
+      ebin =
+        Upstream.patched_ebin(:group, "frame-counter-million", fn dir ->
+          path = Path.join(dir, "lib/group/replica/snapshot.ex")
+          source = File.read!(path)
+          from = "@max_frame_counter 18_446_744_073_709_551_615"
+          [_before, _after] = String.split(source, from)
+          File.write!(path, String.replace(source, from, "@max_frame_counter 1_000_000"))
+        end)
+
       r =
         busy("snapshot", ebin, @three,
+          files: @files ++ [@snapshot_file],
           stubs:
             Map.merge(
               %{{:erlang, :send_nosuspend, 3} => {Fix.GroupRestart, :busy_frame}},

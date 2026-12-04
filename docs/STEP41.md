@@ -922,3 +922,112 @@ and 17680, `node_news_told` 994 and 158, `three_nodes_pg` 749063 and
 Not compared with real nodes: a `:pg` member seen from a third node
 across the restart; timers of the stopped node; a node that stops
 while a link to it is being made.
+
+## Group and a node that starts again (step 101)
+
+The unmodified `Group.Replica` (054b6cc) with a shard on each node,
+and a node that stops and starts again under its name
+(test/step101_group_node_restart_test.exs; its @moduledoc has the laws
+and the numbers). The shards and what is replaced are step 97's. A
+client on each node starts its shard, asks it and reads it; a's client
+stops b and starts it (`GlaPlus.Node`, step 99); the client of the
+node that has started again starts a shard as the first did, and a
+client makes the link (`Node.connect/1`). A law is the whole of what
+the clients answered, for every run that ends. Every pass is
+exhaustive within its bounds unless it says otherwise: a mailbox of 8,
+the anti-entropy timer held, the clock `:quiet`, the clients' steps
+100 ms apart or more, and the stop a halt.
+
+No fault was found in Group.
+
+What a node that starts again is for Group: new tables and a new
+generation, `{System.unique_integer([:monotonic, :positive]),
+make_ref()}`. The integer starts again with the VM (two real nodes: 2
+before and 2 after), so the new generation is not "newer" than the
+old one for the code, which compares the integers
+(`generation_newer?/2`). What keeps the two apart is `nodedown`: a
+shard that is told purges the node's rows, claims and cursors and
+deletes its generation (replica.ex:1348), and a node is told
+`nodedown` before `nodeup` for the same name. The scenarios have the
+integers 1 and 1.
+
+What the code does, each with one outcome in the model unless it says
+otherwise, and real nodes showed it (`GlaPlus.TwoNodes` and
+`GlaPlus.ThreeNodes` with `restart:`, the steps of the scenario done
+through Group's public functions, one run each):
+
+  * b stops: a has its own member only, the count is right, "k" (b's)
+    has no owner and no claim, a's shard has no peer and no generation
+    of b. A process that monitors the group is sent `:left` and
+    `:unregistered` with the reason `:nodedown` (real nodes only).
+    Stopped at any moment of a join of b's client: answered or not,
+    and never on a (model only).
+  * b starts again: the new shard has nothing; with the link a's
+    member is on the new b and nothing of the old b is anywhere; a
+    join on the new b is on both.
+  * The authority of the old incarnation (step 97's question) is not
+    in the way: it is deleted with `nodedown`. A join made at the
+    moment the link comes back to a shard that runs is on a (one
+    outcome). A join can still be late, as on a first start: when the
+    link is there before Group starts on the node, the new shard asks
+    a's, and a join made at that moment is in heads that a's shard
+    has before the new shard's hello and drops (two outcomes: on a,
+    or not; with one anti-entropy turn of each shard it is on a).
+    That is step 94's early join. The real nodes showed the outcome
+    with the join on a.
+  * Registrations: "k" was the old b's; a process of the new b
+    registers it before there is a link, and both nodes name it; or a
+    registers it, with a time earlier than the old b's registration,
+    and keeps it on both nodes. Nobody is sent a signal. The same
+    when the two had registered while apart and b stops before the
+    link is made: a keeps "k" (with no stop the later time would
+    keep it, and a would be sent the signal).
+  * Records of the old incarnation (step 98's question): the journal
+    of the old b is gone with its tables, and nothing of it is
+    replayed. A record of it can still be in a mailbox: a's shard is
+    busy while b's client joins, b stops and starts and the link is
+    made. When it goes on it takes the news of the node, and what the
+    new shard has sent by then, before the old record (its priority
+    turn), and the record is dropped: the old member is on neither
+    node. With a registration of "k" by the old b, with the later
+    time, behind a request of a process of a to register "k": a's
+    process is answered :ok, keeps "k" on both nodes and is sent
+    nothing.
+  * b stops while a and b have no link, starts, and the link is made:
+    as with a link.
+  * Three nodes, b stops and starts: with every link, a and c keep
+    each other's member, the new b has a's with its first link and
+    c's with the second, and its join is on all. With no a - c link
+    (`auto_connect: false`), a and c have their own member while b is
+    gone and the new b has both.
+
+Copies with one change. A shard that is told `nodedown` keeps the
+node's rows: found by the stop (and step 94's law of a member across
+a partition would find it too). A shard that is told `nodedown` keeps
+the node's generation: found by the restart, where a's shard takes
+the new shard's hello for a stale one and never has it as its peer;
+not found by a partition (the same outcome and the same number of
+states as the code), not by the scenarios of steps 94, 97 and 98 that
+were run against it (seven, among them step 94's partitions, step 97's "settled" and step 98's `link_goes`; all passed with the code's numbers of states), and not when the new generation has the
+integer 2. So this copy is found only by a node that starts again
+with the integer a new VM gives it. Step 97's copy that takes a
+stream of any generation is found by the shard that was busy, with
+the join and with the registration (there the request of a's process
+is answered `{:error, :taken}` and a names the old b for "k").
+
+The largest searches: 349 486 distinct states and 1 898 732 generated (the registration behind the busy shard, 555 s of TLC), 255 233 (three nodes with every link, 575 s), 232 714 (the join at the moment of the link, 321 s). The default set (six searches, two
+copies, fourteen runs on real nodes) took 306 s.
+
+Did not fit: b's join, the stop, the start and the link all at one
+moment, with a's shard behind by the scheduler's choice alone (no end
+in 23 minutes). The scenario with the busy shard is that run with
+the order given.
+
+Not checked: leases (a peer that is gone is purged by `nodedown`
+only), a shard of a that is started again while b is away (it is not
+told `nodedown`), a shutdown in which applications stop, a node that
+stops twice, anti-entropy turns after a restart except in one search,
+and what steps 94 and 98 list. On the real nodes the registrations
+have the times of the nodes' clocks, so a's registration is the later
+one where the model has it the earlier one (the harder case is the
+model's). Nothing in the kernel or in `lib/` was changed.

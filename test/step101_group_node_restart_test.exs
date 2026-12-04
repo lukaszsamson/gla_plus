@@ -1,4 +1,233 @@
 defmodule GlaPlus.Step101GroupNodeRestartTest do
+  @moduledoc """
+  phoenixframework/group (054b6cc, unmodified; see step 90): a shard of
+  `Group.Replica` on each node, and a node that stops and starts again
+  under its name (`GlaPlus.Node`, step 99). Steps 94 and 98 have the
+  shards on nodes that go on, step 97 a shard or `Group.Replica.Data`
+  that is started again on a node that goes on. Here the node goes:
+  its processes, tables and timers with it, and every link.
+
+  ## What a node that starts again is for Group
+
+  A new VM: `Group.Replica.Data.init/1` makes new, empty tables and a
+  generation, `{System.unique_integer([:monotonic, :positive]),
+  make_ref()}` (`WireProtocol.new_generation/0`). The integer starts
+  again with the VM: on two real nodes the node that was stopped and
+  started had `{2, ref}` before and `{2, another ref}` after. So the
+  new generation is not "newer" than the old one for
+  `WireProtocol.generation_newer?/2`, which compares the integers, and
+  a shard that still had the old generation of the node would take the
+  new shard's hello for a stale one (replica.ex:573). It does not have
+  it: a shard that is told `nodedown` purges the rows, the claims and
+  the cursors of that node and deletes what it has of its authority
+  (replica.ex:1348 to 1404), and a node is told `nodedown` before it
+  can be told `nodeup` for the same name. The comment at
+  wire_protocol.ex:8 says that this is the design. The second mutant
+  below is that fence taken away.
+
+  ## What runs
+
+  As in step 98: a client on each node (Fix.GroupNodeRestart.client/3)
+  starts the shard of its node, sends it the requests `Group.join/3`
+  and `register/3` send, and reads it; a client asks the shard of its
+  own node only. a's client stops b and starts it
+  (`GlaPlus.Node.stop/1`, `start/1`); the client of the node that has
+  started again, b2, is a process of `restart:` and starts a shard as
+  the first one did, with the same integer in its generation (1 and 1;
+  one test has 1 and 2). No link comes back by itself: a client makes
+  it (`Node.connect/1`).
+
+  A law is the whole of what the clients answered, for every run that
+  ends (Fix.GroupNodeRestartProps). What is read of a shard is the
+  members of "room", their count, the owner of "k" and whose claims of
+  "k" it has. The clock is `:quiet`, the anti-entropy timer is held, a
+  mailbox holds 8, and the clients' steps are 100 ms apart or more
+  except where a scenario says "at one moment". Every pass below is
+  exhaustive within those bounds unless it says otherwise.
+
+  The steps are data (Fix.GroupNodeRestartSteps), and real nodes do the
+  same steps with the whole of Group through its public functions
+  (Fix.GroupNodeRestartPeer on `GlaPlus.TwoNodes` and
+  `GlaPlus.ThreeNodes`: the node is stopped with `:peer.stop/1` and
+  started again under its name). Every scenario with real nodes below
+  has one outcome in the model, and the nodes showed it (one run each
+  in a run of this file).
+
+  ## What was checked
+
+  Two nodes, a and b:
+
+    * stops: a and b are members and "k" is b's. b stops. a has its
+      own member only, the count 1, no owner and no claim of "k", no
+      peer shard and no generation of b. A process that monitors the
+      group on a real node is sent `:left` and `:unregistered` with
+      the reason `:nodedown` (real nodes only: the model's shards
+      notify nobody).
+    * stops_mid_join: b is stopped at any moment of a join of its
+      client. The client was answered or was not, and a has its own
+      member only in both (model only).
+    * again: ... and b starts. The new shard has nothing. With the
+      link, a's member is on b2 and nothing of the old b is anywhere;
+      b2's join is on both.
+    * registers_again: "k" was the old b's; b2 registers "k" before
+      there is a link. With the link both name b2, with its claim
+      only, and b2 is sent nothing.
+    * registers_on_a: "k" was the old b's, with the time 2. After the
+      stop a registers "k" with the time 1. b starts and the link is
+      made: a keeps "k" on both nodes and is sent nothing.
+    * apart: a takes the link, b stops and starts while they are
+      apart, b2 joins, the link is made: both have a's member and
+      b2's, and a had no generation of b from the moment it took the
+      link.
+    * apart_registers: while apart b registers "k" (the time 2) and
+      then a (the time 1). b stops and starts while apart; the link is
+      made. a keeps "k" and is sent nothing. (With no stop a would be
+      sent the signal: the later time keeps the key, step 94. The
+      registration that would have won is gone with its node.)
+    * held: a's shard is busy (it takes nothing for 700 ms) while b's
+      client joins, b stops and starts and the link is made. When it
+      goes on it has an acknowledgement of b's shard and the join of
+      the old b waiting, then `nodedown`, `nodeup` and the new shard's
+      `peer_connect`. It takes the acknowledgement, and its priority
+      turn takes the news of the node and what the new shard has sent
+      by then before the join: a record of the old b taken after the
+      node is known to be gone, in some runs after the new hello. The
+      old member is on neither node.
+    * held_registers: the same with a request of a process of a to
+      register "k" waiting in the shard's mailbox, and behind it a
+      registration of "k" by the old b with the later time (b's
+      client does not join). The request is answered :ok after
+      `nodedown` ("k" is free on a), and the old b's registration,
+      taken after it, is decided against nobody: a's process keeps
+      "k" on both nodes and is sent nothing.
+
+  So the two questions of step 97 and 98, asked of a node that starts
+  again:
+
+    * Does the peer still have the authority of the old incarnation,
+      and is a join on the new node delayed by it? No: `nodedown`
+      deletes it (stops, apart), and a join made at the moment the
+      link comes back to a shard that runs is on the other node
+      (joins_at_once, one outcome). A join can still be late: when the
+      link is there before Group starts on the node (a node that
+      connects when it boots and starts its applications after), the
+      new shard asks a's, a's answers, and a join made at that moment
+      is in heads that a's shard has before the new shard's hello and
+      drops. Two outcomes (joins_before_shard): the join is on a, or
+      it is not; with one anti-entropy turn of each shard it is
+      (joins_before_shard_quick, not exhaustive: a timer is pending
+      where the search ends). That is step 94's early join, which a
+      first start has as well, and no authority of the old b is in it.
+      The real nodes showed the outcome with the join on a.
+    * Can a record of the old incarnation retire a live registration
+      (step 98 found that a registration which was taken back while
+      the nodes were apart retires the other node's when the journal
+      is replayed)? Not in what was checked. The journal of the old b
+      is gone with its tables, so nothing of it is replayed
+      (registers_on_a, apart_registers), and a record of it that is
+      still in a mailbox when the node is known to be gone is dropped
+      (held, held_registers). What a had applied of it before
+      `nodedown` it had applied while the node was up; a registration
+      of a that lost to it then lost to a node that was there.
+
+  Three nodes (b stops; a asks for it):
+
+    * three: every node linked to every other, a, b and c members.
+      With b gone a and c have each other's member. b2 makes its link
+      to a and then to c: it has a's member with the first and c's
+      with the second (nothing is passed on); its join is on all.
+    * three_line: a - b and b - c and no a - c link
+      (`auto_connect: false`), a and c members. b had both; with b
+      gone a and c have their own; b2 has both again and its join is
+      on a and on c.
+
+  Copies with one change:
+
+    * a shard that is told `nodedown` keeps the node's rows: stops
+      finds it (a still lists b's member). Step 94's law of a member
+      across a partition would too: nothing here that needs a node to
+      stop.
+    * a shard that is told `nodedown` keeps the node's generation:
+      again finds it. a's shard never has the new shard as its peer,
+      a's member is not on b2 and b2's join is not on a, for as long
+      as no lease ends (none does in the model). A partition does not
+      find it: `parted` passes for the copy with the outcome and the
+      number of states of the code, and so do the scenarios of steps
+      94, 97 and 98 that were run against it (see Numbers). With the
+      integer 2 for the new generation `again` passes for the copy
+      too. So this one needs a node that starts again, and the
+      integer a new VM gives.
+    * step 97's copy that takes a stream of any generation: held finds
+      it (in some runs the old b's member stays on a: those are the
+      runs in which the record is taken after the new hello), and
+      held_registers too.
+
+  ## Real nodes
+
+  As in step 98 (`-connect_all false` on three nodes; an anti-entropy
+  interval of five minutes, so that no turn is in a run). Stopping a
+  node and starting it takes a second or two and nothing in the model:
+  the clocks of the clients stand still for that long
+  (Fix.GroupNodeRestartPeer). A busy shard is one that is suspended
+  (`:erlang.suspend_process/1`). Registrations have the times of the
+  nodes' clocks, so in `registers_on_a`, `apart_registers` and
+  `held_registers` a's registration is the later one on the real
+  nodes where the model has it the earlier one (the harder case).
+
+  ## Not checked
+
+  What steps 94 and 98 list (leases, snapshots, more than one shard a
+  node, named clusters, subscribers, a resolver, requests on two nodes
+  at one moment, a busy link), and: `:behind`, where b's join, the
+  stop, the start and the link are at one moment and the scheduler
+  alone keeps a's shard behind (no end in 23 minutes; `:held` is the
+  same with a shard that is busy); a shard of a that is started again
+  while b is away (it is not told `nodedown`; what `Group.Replica.init/1`
+  does about the peers it finds in the tables was not looked at); a
+  node that stops in a shutdown (the model's stop is a halt, and so is
+  `:peer.stop/1`); a node that stops twice; anti-entropy turns after a
+  restart except in one search.
+
+  ## Numbers
+
+  Distinct states, states generated and seconds of TLC (one run each,
+  four workers, on a machine that ran other searches too):
+
+      stops                        1 064        2 698     10
+      stops_mid_join               1 775        5 230     11   two outcomes
+      again                       16 914       74 621     25
+      registers_on_a              15 866       72 385     25
+      held                        17 922       80 899     31
+      joins_before_shard           9 823       37 190     18   two outcomes
+      registers_again             15 876       72 400     40   :slow from here
+      apart_registers             30 712      157 307     43
+      apart                       56 544      303 914     86
+      parted                      57 111      305 153     64
+      three_line                  77 494      338 374    110
+      joins_at_once              232 714    1 164 742    321
+      three                      255 233    1 106 065    575   16 timers
+      held_registers             349 486    1 898 732    555
+      joins_before_shard_quick    10 396       38 628     17   not exhaustive
+
+  The copies: 1 061 (keeps the rows, found by stops), 5 431 (keeps the
+  generation, found by again), 57 111 (the same on parted: passes),
+  16 914 (the same on again with the integers 1 and 2: passes), 23 636
+  (any generation, found by held, 74 s), 421 472 and 2 256 784
+  generated (any generation, found by held_registers; 1 289 s for the
+  search and the outcomes, close to the 1 400 s a search is given).
+
+  The copy that keeps the generation against scenarios of the earlier
+  steps, run once from copies of their test files with the copy as the
+  code (not kept): step 94's "a join on each side, parted" (65 423),
+  "a member gone while parted" (38 552), "a member dies while parted"
+  (35 624) and "the key on both sides, parted" (95 880), step 97's
+  "settled" (7 703), step 98's `link_goes` (102 521) and
+  `line_link_goes` (17 842). All passed with the numbers of states of
+  the code.
+
+  The default set (six searches, two copies, fourteen runs on real
+  nodes) took 306 s.
+  """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader, ThreeNodes, TwoNodes, Upstream}
 
@@ -273,6 +502,18 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
       r = model(:held, any_generation(), tag: "_mutant")
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupNodeRestartProps.held/1"
+    end
+
+    # ... and with it the registration of the old b, taken after the
+    # new shard's hello, is decided against the registration of a's
+    # process.
+    # (minutes of TLC)
+    @tag :slow
+    @tag mutant: :any_generation_registers
+    test "... and a registration of the old b is decided against a live one", _ctx do
+      r = model(:held_registers, any_generation(), spawns: 1, tag: "_mutant")
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.GroupNodeRestartProps.held_registers/1"
     end
   end
 

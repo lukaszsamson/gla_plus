@@ -700,3 +700,14 @@ link (and has not noticed on the BEAM) makes the link and arrives,
 where a real node can still lose it.
 
 Not there: a node that stops and starts again under its name.
+
+## An integer literal beyond TLC's integers (step 100)
+
+TLC's integers are 32 bits, and a module with a larger literal in it was
+not read at all, reached or not (`@max_frame_counter`, 2^64 - 1, of
+group's snapshot.ex: step 97 runs a copy with another number). Such a
+literal is now written as a stop: code that does not evaluate it is
+checked as before, and a check that evaluates it ends as inconclusive
+(`test/step100_big_literal_test.exs`). Arithmetic on such numbers is
+still not there: step 97's snapshot scenario compares against the
+constant, and keeps its patched copy.

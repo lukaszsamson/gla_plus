@@ -6200,6 +6200,13 @@ defmodule GlaPlus.Compiler do
   defp has_fun?([h | t]), do: has_fun?(h) or has_fun?(t)
   defp has_fun?(_), do: false
 
+  # TLC's integers are 32 bits. A literal beyond them cannot be written in
+  # the module; where it is evaluated the check stops as inconclusive (a
+  # literal of code that is not reached costs nothing).
+  defp lit(n) when is_integer(n) and (n > 2_147_483_647 or n < -2_147_483_647) do
+    {:ok, "Assert(FALSE, \"GLA_OVERFLOW the integer #{n} exceeds TLC's range\")"}
+  end
+
   defp lit(n) when is_integer(n) do
     if st = Process.get(:gla_state),
       do: Process.put(:gla_state, %{st | integers: MapSet.put(st.integers, n)})

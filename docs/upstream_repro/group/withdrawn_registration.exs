@@ -45,6 +45,15 @@
 # registration that had ended. A process that does not trap exits ends
 # with that signal. In 3, where the registration that ended was the
 # earlier one, the left process keeps "k".
+#
+# Where this seems to come from (read from the source, not traced):
+# `apply_received_replica_records/3` (lib/group/replica.ex:4836) applies
+# the records of the other node's journal one by one, and
+# `apply_received_registry_claims/4` (:4955) reconciles the key after
+# each record (`reconcile_registry_projection/5`, :6030). The record of
+# the right registration is reconciled against the left claim, which is
+# the earlier one and is retired, before the record of the unregister
+# (or of the death) that follows it in the same journal is applied.
 
 deps =
   case System.get_env("GROUP_PATH") do

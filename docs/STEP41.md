@@ -711,3 +711,73 @@ checked as before, and a check that evaluates it ends as inconclusive
 (`test/step100_big_literal_test.exs`). Arithmetic on such numbers is
 still not there: step 97's snapshot scenario compares against the
 constant, and keeps its patched copy.
+
+## Group on three nodes (step 98)
+
+A shard of the unmodified `Group.Replica` on each of three nodes
+(test/step98_group_three_nodes_test.exs; its @moduledoc has the laws
+and the numbers). The shards and what is replaced are step 94's. A
+client on each node starts its shard, asks it and reads it; a law is
+what the three clients answered, the whole of it, for every run that
+ends. Every pass below is exhaustive within its bounds: a mailbox of
+8, the anti-entropy timer held, the clock `:quiet`, and the clients'
+steps 100 ms apart or more, so that no two requests are made at the
+same moment.
+
+Three shards that start and find each other at once are 144 122
+states before anything is asked. So the shards start one after the
+other, each with one link to a node whose shard runs (895 states for
+a - b and b - c), and a - c is made by `Node.connect/1` (11 411). The
+handshake of two shards that both hear `nodeup` ends in three states
+that no client can tell apart, and the search goes on from each.
+
+What the code does, each with one outcome in the model, which three
+real nodes showed (`GlaPlus.ThreeNodes`, the steps of the scenario
+done through Group's public functions, one run each):
+
+  * All linked: a join and a leave are read on all three. A link that
+    goes takes the members of the node at its other end and no
+    others.
+  * One node leaves both others and comes back to one and then the
+    other: back with a, node b has a's member and not c's, and c does
+    not have b's, though a has all three. Nothing is passed on by a
+    third node. With the second link all have all.
+  * With a - b and b - c and no a - c link (`auto_connect: false`):
+    of the members of a and c, a has its own, c its own, b both. "k"
+    registered by a and by c: a names itself, c names itself, b has
+    both claims and names c (the later time), and nobody is sent the
+    exit signal, for as long as there is no a - c link. When it is
+    made a is sent the signal and all name c.
+  * "k" registered on three nodes that are apart, then a - b, b - c,
+    a - c: after b - c the key is c's on b and c, and a has no claim
+    at all and names nobody (its own lost to b's, which b took back
+    when it lost to c's, which does not come to a). After a - c all
+    name c. With equal times and a's client the greatest pid, a keeps
+    the key, and between b - c and a - c node b names a while c names
+    itself (model only).
+
+A node that names nobody, or another owner than its neighbour, while
+two of three nodes have no link is what the design gives (no leader,
+no relays), not a fault found; real nodes with the default
+`connect_all` do not stay in such a partition (step 96).
+
+Copies with one change: a node that goes takes every other node's
+members (found by the law of b - c going with a's member on b; on
+two nodes this copy does what the code does, and step 94's scenario
+of a member across a partition passes for it); one node decides equal
+times the other way; a join that no shard keeps.
+
+The largest searches: the three registrations apart, 607 336 distinct
+states of 3 600 062, 15 minutes; one node leaving both others,
+390 170 of 1 899 346, 7 minutes. The default set (found, the three
+without an a - c link that are short, the first mutant, the nine runs
+on real nodes) takes about four minutes.
+
+Did not fit: all three registering "k" at the same moment with every
+link (no end in 23 minutes). Not checked: three shards that start or
+meet at once, requests on two nodes at the same moment, a turn of
+anti-entropy, a member that dies, and what step 94 lists. On the real
+nodes the anti-entropy interval is five minutes, so that no turn is
+in a run; `-connect_all false` and `dist_auto_connect never` change
+nothing Group does itself (it uses `monitor_nodes`, `Node.list/0` and
+sends with `:noconnect`, not `:global`), they keep the partition.

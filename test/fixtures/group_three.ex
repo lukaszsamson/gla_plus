@@ -235,6 +235,23 @@ defmodule Fix.GroupThreeProps do
     )
   end
 
+  # The same with equal times and a's client the greatest pid: a keeps
+  # the key all along and is sent nothing. b is sent the signal with
+  # a - b. With b - c as well, b has a's claim and c's and names a,
+  # while c, which has no link to a, names itself. With a - c, c is
+  # sent the signal and all name a.
+  def expected(:apart_tie_a) do
+    a = [:no_signal, [:a], {[], :a}]
+
+    all(
+      [:ok] ++ a ++ a ++ a,
+      [:ok, conflict_signal(), [:a, :c], {[], :a}] ++ a,
+      [:ok, conflict_signal(), [:a], {[], :a}]
+    )
+  end
+
+  def apart_tie_a(view), do: answers(view) == expected(:apart_tie_a)
+
   defp conflict_signal, do: {:signal, {:group_registry_conflict, "k", %{}}}
 
   for name <-

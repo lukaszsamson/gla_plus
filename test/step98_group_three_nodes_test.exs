@@ -1,6 +1,148 @@
 defmodule GlaPlus.Step98GroupThreeNodesTest do
   @moduledoc """
-  WIP
+  phoenixframework/group (054b6cc, unmodified; see step 90): a shard of
+  `Group.Replica` on each of three nodes. Step 94 has two
+  (test/step94_group_two_shards_test.exs); the shards, the stubs and
+  what they leave out are step 94's (its @moduledoc), with the priority
+  turn as the code has it (fifteen clauses).
+
+  ## What runs
+
+  A client on each node (Fix.GroupThree.client/2) starts the shard of
+  its node, sends it the requests `Group.join/3`, `leave/2` and
+  `register/3` send, and reads it. A client asks the shard of its own
+  node only, so what is read is three answers, one from each node, and
+  a law is the whole of the three (Fix.GroupThreeProps.expected/1), for
+  every run that ends. The clock is `:quiet`; the anti-entropy timer is
+  held; a mailbox holds 8.
+
+  The steps of a scenario are data (Fix.GroupThreeSteps), and three
+  real nodes do the same steps with the whole of Group through its
+  public functions (Fix.GroupThreePeer on `GlaPlus.ThreeNodes`). Each
+  scenario below has one outcome in the model, and the three nodes
+  showed it.
+
+  ## How the shards come to know each other
+
+  Not all at once: three shards that start at the same moment and find
+  each other are 144 122 states before anything is asked (three
+  `init/1` and three handshakes, each beside the others), and with the
+  links made one by one for shards that run (`Node.connect/1`: both
+  shards hear `nodeup` and both ask) 134 445. A shard that starts asks
+  the shards of the nodes its node has a link to (replica.ex:451), and
+  the one that is asked answers: that handshake has one end. So a's
+  shard starts, then b's with the link a - b there, then c's with b - c
+  there (895 states), and a - c is made with `Node.connect/1` (11 411
+  with the reads). The handshake of two shards that both ask ends in
+  one of three states that differ in nothing a client reads, and what
+  follows is searched from each: a scenario with every link is about
+  three times one without a - c.
+
+  ## What was checked
+
+  Every node linked to every other:
+
+    * found: every shard has a peer shard on both other nodes.
+    * join; leave: a's join is read on a, b and c, and so is its leave.
+    * link_goes: b and c are members; a - c goes. a still has b's member
+      and not c's; b and c have both. With a - c back a has both.
+    * cut: a is a member; b leaves a and then c; b joins, c joins. b
+      has its own member only, a and c have a's and c's. b comes back
+      to a: a has all three, b has a's and its own, c has a's and its
+      own: neither b has c's nor c has b's, though a has both. Nothing
+      is passed on by a third node ("a transitive claim for another
+      node's pid is rejected", replica.ex:122). b comes back to c: all
+      have all.
+
+  No a - c link, and none made by a send (`auto_connect: false`):
+
+    * line_join: a and c join. a has its own member, c its own, b both.
+      With a - c made, all have both.
+    * line_link_goes: the same, and b - c goes: b still has a's member.
+    * line_conflict: a and c register "k". a names itself and c names
+      itself, each with its own claim only, for as long as there is no
+      a - c link; b has both claims and names c (the later time).
+      Nobody is sent a signal. When a - c is made, a is sent
+      `{:group_registry_conflict, "k", meta}` and all name c.
+
+  No links at the start:
+
+    * apart_conflict: a, b and c register "k", in that order. a - b is
+      made: both name b, a is sent the signal. b - c is made: b and c
+      name c, b is sent the signal, and a has no claim of "k" at all
+      and names nobody: its own claim lost to b's, b took its own back
+      when it lost to c's, and c's does not come to a. So while there
+      is no a - c link "k" is registered on b and c and free on a (a
+      registration on a would be answered :ok). a - c is made: all name
+      c.
+    * the same with equal times and a's client the greatest pid (the
+      rule is the greatest `{time, pid}`,
+      `select_registry_claim_winner/4`): a keeps the key throughout; b
+      is sent the signal with a - b; with b - c, b has a's claim and
+      c's and names a, and c names itself; with a - c, c is sent the
+      signal. Not done on real nodes (two real registrations do not
+      have the same time; step 94 has that with a patched clock).
+
+  These are what the code does. That a node names nobody, or another
+  owner than its neighbour, while two nodes of three have no link is
+  the design (no node passes on what it has of another); with the
+  default `connect_all` and `:global`'s prevention of overlapping
+  partitions such a partition does not last on real nodes (step 96).
+
+  Every client registering "k" at the same moment with all links
+  (connected_conflict; the law: of those answered :ok the one with the
+  latest time keeps the key on all three, the other ones answered :ok
+  are sent the signal, the rest were refused) did not end in 23
+  minutes and is no part of what passed.
+
+  Copies with one change:
+
+    * a node that goes takes every other node's members
+      (`purge_node/3`): line_link_goes finds it. On two nodes the copy
+      is the code, and step 94's scenario and law of a member across a
+      partition hold for it: a law that needs three nodes.
+    * one node decides equal times the other way (step 94's):
+      line_conflict with equal times finds it.
+    * a join that no shard keeps (step 94's): join finds it.
+
+  ## Real nodes
+
+  `GlaPlus.ThreeNodes` starts the nodes with `-connect_all false` (and
+  `-kernel dist_auto_connect never` where the scenario has
+  `auto_connect: false`), as the model has them. Group uses the
+  distribution through `:net_kernel.monitor_nodes/1`, `Node.list/0` and
+  `:erlang.send_nosuspend/3` with `:noconnect`, never `:global`, and
+  makes no connection itself except after a busy link
+  (Group.PeerReconnect), so these flags change nothing Group does; they
+  keep a partition of two nodes of three in place, which nodes with
+  the defaults would not. The anti-entropy interval is five minutes on
+  the nodes, so no turn of it is in a run, as in the model. One run of
+  each scenario.
+
+  ## Not checked
+
+  What step 94 lists (a busy link, snapshots, restarts, leases, more
+  than one shard a node, named clusters, subscribers, a resolver), and:
+  three shards that start or find each other at the same moment;
+  requests on two nodes at the same moment (the clients' steps are
+  100 ms apart or more, and everything is quiet between them); a turn
+  of anti-entropy; a member that dies.
+
+  ## Numbers
+
+  A scenario is a module of 8.6 MB, 4 to 5 s of translation. TLC, four
+  workers, on a machine that was doing other things (distinct states,
+  generated, seconds):
+
+      found                11 411       50 089     19
+      join                 51 815      244 228     63
+      leave                57 080      261 892     71
+      link_goes           102 521      473 560    126
+      cut                 390 170    1 899 346    435
+      line_join            30 789      146 538     43
+      line_link_goes       17 842       79 383     26
+      line_conflict       102 419      681 086    148
+      apart_conflict      607 336    3 600 062    905
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader, ThreeNodes, Upstream}
@@ -158,6 +300,33 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
         assert r.terminals == [@props.expected(unquote(name))]
       end
     end
+
+    # Equal times: the pids decide (`registry_conflict_order_key/4`,
+    # `{time, pid}`). The clients are declared c, b, a, so a's is the
+    # greatest pid.
+    @tag :slow
+    @tag scenario: :apart_tie_a
+    test "apart_conflict with equal times, a's client the greatest pid", %{ebin: ebin} do
+      r =
+        three(:apart_conflict, ebin,
+          times: {1, 1, 1},
+          order: [:ccl, :bcl, :acl],
+          law: :apart_tie_a,
+          tag: "_tie_a"
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert r.terminals == [@props.expected(:apart_tie_a)]
+    end
+
+    # Every client registers "k" at the same moment, all linked: more
+    # than one outcome.
+    @tag :slow
+    @tag scenario: :connected_conflict
+    test "connected_conflict", %{ebin: ebin} do
+      r = three(:connected_conflict, ebin)
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+    end
   end
 
   # That the laws can fail: copies of the checkout with one change.
@@ -224,6 +393,8 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
     # smaller pid. With the time 1 on every node the unmodified code
     # ends as with 1, 2 and 3 (c's client is the greatest pid). In the
     # copy a, when it has c's claim, keeps its own.
+    # (minutes of TLC)
+    @tag :slow
     test "one node decides equal times the other way: found", %{ebin: ebin} do
       r = three(:line_conflict, ebin, times: {1, 1, 1}, tag: "_tie")
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -304,8 +475,9 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
 
   describe "three real nodes show the model's outcome" do
     for name <-
-          [:found, :join, :leave, :link_goes, :cut, :line_join, :line_conflict] ++
-            [:apart_conflict] do
+          [:found, :join, :leave, :link_goes, :cut, :line_join, :line_link_goes] ++
+            [:line_conflict, :apart_conflict] do
+      @tag real: name
       test "#{name}", %{dir: dir} do
         assert nodes(unquote(name), dir) == @props.expected(unquote(name))
       end

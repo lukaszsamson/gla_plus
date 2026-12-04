@@ -63,13 +63,17 @@ defmodule GlaPlus.ThreeNodes do
 
   Options: `links:` and `auto_connect:` as above; `await:` the sides
   whose results are waited for (the others are `:not_awaited`: a
-  process that is meant to end without one).
+  process that is meant to end without one); `restart:` what runs on a
+  node that a process stops and starts again (`GlaPlus.Node`), an entry
+  for each start, as in `[b: :fun]`: its results follow the three (see
+  `GlaPlus.NodeRestarts`).
   """
   def run(dir, mod, [_, _, _] = funs, opts \\ []) do
     auto = Keyword.get(opts, :auto_connect, true)
     links = Keyword.get(opts, :links, [{:a, :b}, {:a, :c}, {:b, :c}])
     await = Keyword.get(opts, :await, @sides)
-    started = peers(dir, auto)
+    id = System.unique_integer([:positive])
+    started = for side <- @sides, do: peer(dir, auto, id, side)
     peer = Map.new(Enum.zip(@sides, started))
     names = Map.new(Enum.zip(Enum.map(started, &elem(&1, 1)), @sides))
 
@@ -100,59 +104,50 @@ defmodule GlaPlus.ThreeNodes do
           {side, :peer.call(p, GlaPlus.ThreeNodes.Runner, :start, [mod, fun])}
         end
 
+      go =
+        for side <- @sides, into: %{} do
+          {side, {:go, for(other <- @sides, other != side, do: pids[other])}}
+        end
+
       for side <- @sides do
         {p, _} = peer[side]
-        others = for other <- @sides, other != side, do: pids[other]
-        :peer.call(p, :erlang, :send, [pids[side], {:go, others}])
+        :peer.call(p, :erlang, :send, [pids[side], go[side]])
       end
 
-      await(peer, await, names, 400)
+      GlaPlus.NodeRestarts.await(
+        %{
+          sides: @sides,
+          peer: peer,
+          start: &peer(dir, auto, id, &1),
+          runner: GlaPlus.ThreeNodes.Runner,
+          mod: mod,
+          go: go,
+          await: await,
+          restart: Keyword.get(opts, :restart, []),
+          names: names
+        },
+        400
+      )
     after
-      for {p, _} <- started do
-        try do
-          :peer.stop(p)
-        catch
-          _, _ -> :ok
-        end
-      end
+      GlaPlus.NodeRestarts.stop_all()
     end
   end
 
-  defp peers(dir, auto) do
+  defp peer(dir, auto, id, side) do
     paths = Enum.flat_map([dir | :code.get_path()], &[~c"-pa", to_charlist(&1)])
-    id = System.unique_integer([:positive])
     never = if auto, do: [], else: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
 
-    for side <- @sides do
-      {:ok, peer, node} =
-        :peer.start(%{
-          name: :"gla_#{side}#{id}",
-          host: ~c"127.0.0.1",
-          longnames: true,
-          connection: :standard_io,
-          args:
-            paths ++ [~c"-setcookie", ~c"gla_three_nodes", ~c"-connect_all", ~c"false"] ++ never
-        })
+    {:ok, peer, node} =
+      :peer.start(%{
+        name: :"gla_#{side}#{id}",
+        host: ~c"127.0.0.1",
+        longnames: true,
+        connection: :standard_io,
+        args: paths ++ [~c"-setcookie", ~c"gla_three_nodes", ~c"-connect_all", ~c"false"] ++ never
+      })
 
-      {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
-      {peer, node}
-    end
-  end
-
-  defp await(peer, await, names, tries) do
-    results =
-      for side <- @sides do
-        {p, _} = peer[side]
-
-        if side in await,
-          do: :peer.call(p, GlaPlus.ThreeNodes.Runner, :result, []),
-          else: :not_awaited
-      end
-
-    cond do
-      :none not in results -> GlaPlus.TwoNodes.norm(List.to_tuple(results), names)
-      tries == 0 -> {:not_finished, GlaPlus.TwoNodes.norm(List.to_tuple(results), names)}
-      true -> Process.sleep(50) && await(peer, await, names, tries - 1)
-    end
+    GlaPlus.NodeRestarts.track(peer)
+    {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
+    {peer, node}
   end
 end

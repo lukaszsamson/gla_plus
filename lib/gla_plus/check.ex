@@ -1099,7 +1099,14 @@ defmodule GlaPlus.Check do
         p = Value.pid(last["p"])
 
         text =
-          [describe_in(act, last["in"]), describe_out(last["out"]), died(last, vars, prev)]
+          case {act, last["out"]} do
+            # (the call that waited for a node to be down, or up, returns)
+            {"gn_resume", ["sys", "node_" <> op, [node]]} ->
+              ["GlaPlus.Node.#{op}(#{short(node)}) returns"]
+
+            _ ->
+              [describe_in(act, last["in"]), describe_out(last["out"]), died(last, vars, prev)]
+          end
           |> Enum.reject(&(&1 == ""))
           |> Enum.join(", ")
 
@@ -1183,6 +1190,16 @@ defmodule GlaPlus.Check do
   defp describe_out(["reply", from, v]), do: "replies #{short(v)} to #{short(from)}"
 
   defp describe_out(["chose", v]), do: "chooses #{short(v)}"
+
+  defp describe_out(["sys", "node_" <> op, [node]]), do: "GlaPlus.Node.#{op}(#{short(node)})"
+
+  defp describe_out(["node_down", node, ended]),
+    do:
+      "has asked for it: the node #{short(node)} stops; its processes end (#{short(ended)}); its links, names and tables are gone"
+
+  defp describe_out(["node_up", node, born]),
+    do:
+      "has asked for it: the node #{short(node)} starts again, with #{short(born)}; it has no link yet"
 
   defp describe_out(["sys", op, args]),
     do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"

@@ -124,6 +124,7 @@ defmodule GlaPlus.Emit do
     #{integer_key_order(scenario.bounds, compiled.integers)}
     #{node_definitions(scenario.nodes)}
     #{link_definitions(scenario)}
+    #{boot_definitions(scenario)}
     GlaLifecycle == #{if scenario.lifecycle, do: "TRUE", else: "FALSE"}
     GlaClockQuiet == #{if scenario.clock == :quiet, do: "TRUE", else: "FALSE"}
     GlaOtp == #{:erlang.system_info(:otp_release)}
@@ -273,6 +274,24 @@ defmodule GlaPlus.Emit do
 
     "GlaInitialLinks == {#{Enum.map_join(links, ", ", fn {a, b} -> "{#{term(a)}, #{term(b)}}" end)}}\n" <>
       "GlaAutoConnect == #{if scenario.auto_connect, do: "TRUE", else: "FALSE"}"
+  end
+
+  # The processes a node has when it starts again, start by start
+  # (restart:); they are not there at the start of a run.
+  defp boot_definitions(scenario) do
+    arms =
+      for node <- Enum.uniq(Keyword.keys(scenario.restart)) do
+        starts =
+          for {^node, procs} <- scenario.restart,
+              do: "{#{Enum.join(Keyword.keys(procs), ", ")}}"
+
+        "gla_n = #{term(node)} -> <<#{Enum.join(starts, ", ")}>>"
+      end
+
+    born = for {_node, procs} <- scenario.restart, {name, _} <- procs, do: name
+
+    "GlaBoots == [gla_n \\in GlaNodes |-> #{if arms == [], do: "<<>>", else: "CASE " <> Enum.join(arms, " [] ") <> " [] OTHER -> <<>>"}]\n" <>
+      "GlaBootSet == {#{Enum.join(born, ", ")}}"
   end
 
   # Large integer maps are hash tries. The traversal order of any subset

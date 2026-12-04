@@ -36,6 +36,13 @@ defmodule GlaPlus.Scenario do
   then a step of its own, which costs states; without it a table used by
   a process that does not own it stops the check.
 
+  `nodes: [a: [:alice], b: [:bob]]` puts the processes on two or three
+  nodes. A process of one node can stop another node and start it again
+  (`GlaPlus.Node.stop/1`, `start/1`); `restart: [b: [bob2: {Mod, :fun,
+  args}]]` lists the processes a node has when it starts again, written
+  like clients (they can be in `keep_alive`). An entry is one start: a
+  node that starts twice has two entries, in the order of the starts.
+
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
@@ -82,6 +89,9 @@ defmodule GlaPlus.Scenario do
             # nodes run with -kernel dist_auto_connect never): what is sent
             # to a node there is no link to is lost
             auto_connect: true,
+            # the processes of a node that starts again (GlaPlus.Node.start/1),
+            # an entry for each start: [b: [bob2: {Mod, :fun, args}]]
+            restart: [],
             # nil: a float stops the check as unsupported. :fractions: floats
             # are exact fractions, which is not what a double is (0.1 + 0.2
             # == 0.3 holds); a result then holds for that arithmetic only
@@ -147,6 +157,7 @@ defmodule GlaPlus.Scenario do
           nodes: keyword([atom()]),
           links: [{atom(), atom()}] | nil,
           auto_connect: boolean(),
+          restart: [{atom(), [{name(), {module(), atom(), [arg()]}}]}],
           floats: nil | :fractions,
           registry: :model | :source,
           registered: [name()],
@@ -285,7 +296,7 @@ defmodule GlaPlus.Scenario do
   def new(%__MODULE__{} = s), do: s
 
   def new(map) when is_map(map) do
-    s = struct!(__MODULE__, map)
+    s = with_restarts(struct!(__MODULE__, map))
     names = Keyword.keys(s.servers) ++ Keyword.keys(s.statems) ++ Keyword.keys(s.clients)
 
     for name <- names do
@@ -432,4 +443,53 @@ defmodule GlaPlus.Scenario do
 
     %{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)}
   end
+
+  # The processes of a node that starts again are clients that are not
+  # there at the start, on that node.
+  defp with_restarts(%__MODULE__{restart: []} = s), do: s
+
+  defp with_restarts(%__MODULE__{} = s) do
+    ok? =
+      Keyword.keyword?(s.nodes) and is_list(s.restart) and
+        Enum.all?(s.restart, fn
+          {node, procs} ->
+            Keyword.has_key?(s.nodes, node) and Keyword.keyword?(procs) and procs != [] and
+              Enum.all?(
+                procs,
+                &match?({_, {m, f, a}} when is_atom(m) and is_atom(f) and is_list(a), &1)
+              )
+
+          _ ->
+            false
+        end)
+
+    unless ok? do
+      raise ArgumentError,
+            "restart: takes, for a node of nodes:, the processes it has when it starts again, as in [b: [bob2: {Mod, :fun, [arg]}]] (an entry for each start), got #{inspect(s.restart)}"
+    end
+
+    born = Enum.flat_map(s.restart, fn {_node, procs} -> procs end)
+
+    # (nobody has the pid of a process before it is there: it is found by
+    # a name, or it says who it is)
+    for {name, spec} <- s.clients ++ s.servers ++ s.statems ++ born,
+        {later, _} <- born,
+        mentions?(spec, {:pid, later}) do
+      raise ArgumentError,
+            "#{inspect(name)} is given {:pid, #{inspect(later)}}: the pid of a process of a node that starts again is not known before it starts"
+    end
+
+    nodes =
+      Enum.reduce(s.restart, s.nodes, fn {node, procs}, nodes ->
+        Keyword.update!(nodes, node, &(&1 ++ Keyword.keys(procs)))
+      end)
+
+    %{s | clients: s.clients ++ born, nodes: nodes}
+  end
+
+  defp mentions?(term, what) when term == what, do: true
+  defp mentions?(term, what) when is_tuple(term), do: mentions?(Tuple.to_list(term), what)
+  defp mentions?([h | t], what), do: mentions?(h, what) or mentions?(t, what)
+  defp mentions?(%{} = map, what), do: mentions?(Map.to_list(map), what)
+  defp mentions?(_, _), do: false
 end

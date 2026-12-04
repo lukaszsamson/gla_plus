@@ -71,6 +71,8 @@ GlaNodes == {}
 GlaInitialNode(p) == TAtom("nonode@nohost")
 GlaInitialLinks == {}
 GlaAutoConnect == TRUE
+GlaBoots == [gla_n \in GlaNodes |-> <<>>]
+GlaBootSet == {}
 GlaRegistrySource == FALSE
 InsertOne(tab, o) == tab
 TermLess(a, b) == FALSE

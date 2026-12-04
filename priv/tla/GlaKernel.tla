@@ -127,11 +127,13 @@ AddrNode(p, t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN NodeAt(PidOf(t))
                   ELSE IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes THEN Elem(t, 2)
                   ELSE NodeAt(p)
 \* a use of the link between a and b that sets it up when it is not there
-Dial(s, a, b) == IF GlaNodes = {} \/ a = b \/ {a, b} \in s.conn \/ ~GlaAutoConnect THEN s
+\* (no link is made to a node that is down, see NodeDown)
+Dial(s, a, b) == IF GlaNodes = {} \/ a = b \/ {a, b} \in s.conn \/ ~GlaAutoConnect \/ a \in s.down \/ b \in s.down THEN s
                  ELSE [s EXCEPT !.connecting = @ \cup {{a, b}}]
 \* no link, and none is made: what is sent is lost, a monitor and a link
 \* end with noconnection
-Apart(p, n) == GlaNodes # {} /\ ~GlaAutoConnect /\ ~Linked(sys, NodeAt(p), n)
+\* (or the node is down: nothing connects to it)
+Apart(p, n) == GlaNodes # {} /\ (~GlaAutoConnect \/ n \in sys.down) /\ ~Linked(sys, NodeAt(p), n)
 \* p and q are processes of the two nodes of the link e
 Across(e, p, q) == p \in Procs /\ q \in Procs /\ NodeAt(p) # NodeAt(q) /\ {NodeAt(p), NodeAt(q)} = e
 LocalName(t) == IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes \cup {TAtom("nonode@nohost")}
@@ -254,6 +256,8 @@ StartIdx(p) == LET ref == frame[p].wait.start
 (*           place it is started, or "idle"), and "any" for all the others  *)
 (*   ctmo    how many calls have timed out; late: their references          *)
 SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitialNode(p)], conn |-> GlaInitialLinks, connecting |-> {}, nmon |-> {},
+            down |-> {},    \* the nodes that are down (NodeDown)
+            boots |-> [gla_n \in GlaNodes |-> 0],   \* how often a node has started again
             nodemon |-> {},  \* monitor_node(Node, true): <<process, node>>
             links |-> {}, mons |-> {}, trap |-> {}, timers |-> {},
             fired |-> [c \in TimerKinds \cup {"any"} |-> 0], ctmo |-> 0, late |-> {},
@@ -517,9 +521,19 @@ GnUse(op, args) ==
               "gl_contact", "gl_reply", "gl_set", "gl_del", "gl_available"}
   \/ GnStart(op, args)
 
+\* a process that waits for a node to be down, or up (NodeDown, NodeUp)
+NodeWait(p) == Alive(p) /\ "gn" \in DOMAIN frame[p].wait /\ frame[p].wait.gn \in {"node_stop", "node_start"}
+NodeOpOk(p, args) == Len(args) = 1 /\ args[1] \in GlaNodes /\ args[1] # NodeAt(p) /\ ~GlaAsyncSignals /\ ~GlaLifecycle
+\* a node has been down: the model has no :global for that
+NodeLost(s) == s.down # {} \/ \E gla_n \in GlaNodes : s.boots[gla_n] > 0
+
 GnBusy(p, op, args) ==
   CASE op = "gn_sync" -> sys.conn # {} /\ ~sys.gnReady
     [] op = "gn_done" -> \E w \in sys.gnWrites : w.by = p
+    \* GlaPlus.Node.stop/1 and start/1 return when the node is down, or
+    \* up: the caller waits for NodeDown, NodeUp
+    [] op = "node_stop" -> NodeOpOk(p, args) /\ args[1] \notin sys.down
+    [] op = "node_start" -> NodeOpOk(p, args) /\ args[1] \in sys.down
     [] OTHER ->
        \* A registration is a request to the node's name server, which
        \* takes them in turn: it has heard of the end of a process whose
@@ -542,9 +556,10 @@ SysCall(p, op, g2, mb, loc) ==
   \* them to keep partitions from overlapping; none of it is modelled.
   \* (Nor two nodes that start apart: the name servers of the model have
   \* met.)
-  IF (ManyNodes \/ (GlaNodes # {} /\ (~GlaAutoConnect \/ GlaInitialLinks # AllLinks))) /\ GnUse(op, g2)
+  IF (ManyNodes \/ (GlaNodes # {} /\ (~GlaAutoConnect \/ GlaInitialLinks # AllLinks \/ NodeLost(sys)))) /\ GnUse(op, g2)
   THEN SysUnsup(IF ManyNodes THEN ":global on three nodes is not modelled"
                 ELSE IF ~GlaAutoConnect THEN ":global with auto_connect: false is not modelled"
+                ELSE IF NodeLost(sys) THEN ":global after a node has stopped is not modelled"
                 ELSE ":global on nodes that start without their link is not modelled")
   ELSE IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
   ELSE IF GlaNodes # {} /\ op = "rg_new" THEN
@@ -572,6 +587,7 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
+                         ELSE IF g2[1] \in sys.down THEN SysOk(False, sys, mb)
                          ELSE IF g2[1] \in GlaNodes THEN SysOk(True, Connect(sys, {NodeAt(p), g2[1]}), mb)
                          ELSE SysOk(False, sys, mb)
     \* erlang:monitor_node(Node, Flag): {nodedown, Node} once, when the
@@ -590,6 +606,16 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF Apart(p, g2[1])
          THEN SysOk(True, [sys EXCEPT !.doomed = @ \cup {Signal(p, p, Info(TTup(<<TAtom("nodedown"), g2[1]>>)), "mail")}], mb)
          ELSE SysOk(True, [Dial(sys, NodeAt(p), g2[1]) EXCEPT !.nodemon = @ \cup {<<p, g2[1]>>}], mb)
+    \* GlaPlus.Node.stop(Node), start(Node), by a process of another node:
+    \* the call was held until the node was down, or up (GnBusy)
+    [] op \in {"node_stop", "node_start"} ->
+         IF Len(g2) # 1 \/ g2[1] \notin GlaNodes
+         THEN SysUnsup("GlaPlus.Node.stop/1 and start/1 take one of the nodes of the scenario's nodes:")
+         ELSE IF g2[1] = NodeAt(p)
+         THEN SysUnsup("a process that stops or starts its own node is not modelled")
+         ELSE IF GlaAsyncSignals THEN SysUnsup("a node that stops, with async_signals, is not modelled")
+         ELSE IF GlaLifecycle THEN SysUnsup("a node that stops, with lifecycle, is not modelled")
+         ELSE SysOk(TAtom("ok"), sys, mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
     [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
          IF ~IsPid(g2[1]) \/ ~IsPid(g2[2]) \/ g2[2] = IoLeader THEN SysBad
@@ -1957,11 +1983,11 @@ Apply(p, o0, mb, ctx0, lst0) ==
 Init ==
   /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE) /\ TLCSet(3, FALSE)   \* "said already", per probe
   /\ TLCSet(4, FALSE)
-  /\ status = [p \in Procs |-> IF p \in SpareSet
+  /\ status = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet
                                  THEN [alive |-> FALSE, reason |-> TAtom("$unborn")]
                                  ELSE [alive |-> TRUE]]
   /\ st     = [p \in Procs |-> NoneT]
-  /\ frame  = [p \in Procs |-> IF p \in SpareSet THEN DeadFrame ELSE InitFrame(p)]
+  /\ frame  = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet THEN DeadFrame ELSE InitFrame(p)]
   /\ mbox   = [p \in Procs |-> <<>>]
   /\ result = [p \in Procs |-> NoneT]
   /\ refc   = [p \in Procs |-> 0]
@@ -2632,7 +2658,7 @@ CanStep(p) ==
   /\ Alive(p)
   /\ \/ frame[p].pc \notin {"idle", "done", "exited", "smflush"} /\ ~frame[p].wait.w
      \/ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
-     \/ GnRunnable(p)
+     \/ GnRunnable(p) \/ NodeWait(p)
      \/ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
      \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
      \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
@@ -2775,11 +2801,93 @@ GnResolved ==
         /\ last' = [act |-> "gn_resolved", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, frame, mbox, halt, st, result, refc, heap>>
 
+(* A node stops, and starts again under its name.                          *)
+(*                                                                         *)
+(* A process of another node asks for it (GlaPlus.Node.stop/1, start/1)    *)
+(* and waits until it has happened. The stop is the end of the node with   *)
+(* no notice (the node is halted: no terminate/2 runs, nothing is flushed):*)
+(*   - every link of the node goes. Monitors and links to its processes    *)
+(*     end with noconnection, the subscribers of monitor_nodes on the      *)
+(*     nodes it was connected to and the node monitors are told nodedown;  *)
+(*   - its processes end, with no signal of their own (the reason          *)
+(*     $nodedown is the model's; nobody is told it);                       *)
+(*   - what the node had is gone: names, tables, persistent_term, timers,  *)
+(*     aliases, pg scopes and their members, node monitors, subscriptions; *)
+(*   - what was on its way to it is lost, and so are the messages and the  *)
+(*     monitor requests on their way from it.                              *)
+(* While it is down nothing connects to it (Dial, Apart): a message is     *)
+(* lost, a monitor and a link end with noconnection, Node.connect/1 is     *)
+(* false. The start makes the processes the scenario lists for that start  *)
+(* of the node (restart:, GlaBoots); they are new processes, and a pid of  *)
+(* the node as it was names a process that is gone. No link comes back by  *)
+(* itself.                                                                 *)
+NodeDown(p) ==
+  /\ halt = <<>> /\ NodeWait(p) /\ frame[p].wait.gn = "node_stop" /\ Calm(p)
+  /\ LET gla_n == frame[p].wait.args[1]
+         gla_gone == {q \in Procs : sys.place[q] = gla_n /\ ~Unborn(q)}
+         gla_ended == {q \in gla_gone : Alive(q)}
+         gla_all == {e \in AllLinks : gla_n \in e}
+         \* (a monitor of a process that was gone already has no answer yet)
+         gla_mons == {m \in sys.mons : m.by \notin gla_gone /\
+                        (m.of \in gla_gone \/ (m.of = NoProc /\ RemoteAddress(m.by, m.obj) /\ AddrNode(m.by, m.obj) = gla_n))}
+         gla_links == {l \in sys.links : l \cap gla_gone # {}}
+         gla_down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), IF m.of = NoProc THEN m.by ELSE m.of, "down", 1>> : m \in gla_mons}
+         gla_lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l \ gla_gone} : l \in gla_links}
+         gla_news == UNION {NodeNews("nodedown", e) \cup NodeDowns(e) : e \in gla_all \cap sys.conn}
+                       \cup UNION {NodeDowns(e) : e \in gla_all \ sys.conn}
+         lst == [act |-> "node_down", p |-> p, in |-> <<>>,
+                 out |-> <<"node_down", gla_n, TList([i \in 1..Cardinality(gla_ended) |-> TPid(SetEnum(gla_ended)[i])])>>, loc |-> ""]
+     IN IF sys.gn # {} \/ sys.gl # {} \/ sys.gnWrites # {} \/ sys.glCalls # {} \/ sys.gnResolver.worker # NoProc
+        THEN Halt(<<"unsupported", "a node that stops while :global has names or locks is not modelled">>, lst) /\ UNCHANGED <<heap, sys>>
+        ELSE /\ status' = [q \in Procs |-> IF q \in gla_ended THEN [alive |-> FALSE, reason |-> TAtom("$nodedown")] ELSE status[q]]
+             \* (what a process that had finished returned is still known)
+             /\ frame' = [q \in Procs |-> IF q \in gla_ended /\ frame[q].pc # "done" THEN DeadFrame ELSE frame[q]]
+             /\ mbox' = [q \in Procs |-> IF q \in gla_gone THEN <<>> ELSE mbox[q]]
+             /\ heap' = [q \in Procs |-> IF q \in gla_gone THEN EmptyHeap ELSE heap[q]]
+             /\ sys' = [sys EXCEPT
+                          !.conn = @ \ gla_all, !.connecting = @ \ gla_all, !.down = @ \cup {gla_n},
+                          !.nmon = @ \ gla_gone,
+                          !.nodemon = {x \in @ : x[1] \notin gla_gone /\ x[2] # gla_n},
+                          !.mons = {m \in @ : m \notin gla_mons /\ m.by \notin gla_gone /\ m.of \notin gla_gone},
+                          !.links = @ \ gla_links,
+                          !.trap = @ \ gla_gone,
+                          !.timers = {t \in @ : t.ref[1] \notin gla_gone},
+                          !.reg = {e \in @ : e[2] \notin gla_gone},
+                          !.als = {a \in @ : a.ref[1] \notin gla_gone},
+                          !.pt = {e \in @ : e[1][1] # gla_n},
+                          !.pgs = {e \in @ : e[2] \notin gla_gone},
+                          !.pg = PgPack({e \in @ : e[1] \notin gla_gone /\ e[3] \notin gla_gone}),
+                          !.ldr = {e \in @ : e[1] \notin gla_gone},
+                          !.atag = {r \in @ : r[1] \notin gla_gone},
+                          !.cnt = {c \in @ : c.ref[1] \notin gla_gone},
+                          !.sm = [q \in Procs |-> IF q \in gla_gone THEN [q |-> <<>>, post |-> <<>>] ELSE @[q]],
+                          !.doomed = {d \in @ : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ d[4] \in {"mail", "monitor"})}
+                                       \cup gla_lost \cup gla_down \cup {d \in gla_news : d[1] \notin gla_gone}]
+             /\ last' = lst
+             /\ UNCHANGED <<st, result, refc, halt>>
+
+NodeUp(p) ==
+  /\ halt = <<>> /\ NodeWait(p) /\ frame[p].wait.gn = "node_start"
+  /\ LET gla_n == frame[p].wait.args[1]
+         gla_k == sys.boots[gla_n] + 1
+         gla_new == IF gla_k > Len(GlaBoots[gla_n]) THEN {} ELSE GlaBoots[gla_n][gla_k]
+         lst == [act |-> "node_up", p |-> p, in |-> <<>>,
+                 out |-> <<"node_up", gla_n, TList([i \in 1..Cardinality(gla_new) |-> TPid(SetEnum(gla_new)[i])])>>, loc |-> ""]
+     IN /\ gla_n \in sys.down
+        /\ IF gla_k > Len(GlaBoots[gla_n])
+           THEN Halt(<<"unsupported", "a node is started more often than restart: has entries for it">>, lst) /\ UNCHANGED <<heap, sys>>
+           ELSE /\ status' = [q \in Procs |-> IF q \in gla_new THEN [alive |-> TRUE] ELSE status[q]]
+                /\ frame' = [q \in Procs |-> IF q \in gla_new THEN InitFrame(q) ELSE frame[q]]
+                /\ sys' = [sys EXCEPT !.down = @ \ {gla_n}, !.boots[gla_n] = gla_k]
+                /\ last' = lst
+                /\ UNCHANGED <<st, mbox, result, refc, heap, halt>>
+
 KernelStep ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
                          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
+                         \/ NodeDown(p) \/ NodeUp(p)
   \/ \E d \in sys.doomed : Reap(d)
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
@@ -2852,7 +2960,9 @@ NormalExit(r) == \/ r = TAtom("normal") \/ r = TAtom("shutdown")
                  \/ IsTup(r, 2) /\ Elem(r, 1) = TAtom("shutdown")
 (* A scenario may declare that a process ends with a given reason.        *)
 Expected(p) == ~Alive(p) /\ <<p, status[p].reason>> \in ExpectExit
-NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p)
+\* (ended with its node, which the scenario stopped: NodeDown)
+Downed(p) == ~Alive(p) /\ status[p].reason = TAtom("$nodedown")
+NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p)
 
 (* p is blocked on q: p waits, its reply has not arrived, and q still owes *)
 (* it, i.e. the request is queued at q or q is inside the callback for it. *)
@@ -2880,8 +2990,9 @@ NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs
 SuccessTerminal ==
   /\ halt = <<>>
   /\ Ended
-  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p)
-  /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p)
+  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p)
+  \* (a process of a node that stopped, or of one that did not start again)
+  /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p) \/ Downed(p) \/ (p \in GlaBootSet /\ Unborn(p))
 GlaNotSuccess == ~SuccessTerminal
 (* The same in the run that checks the properties: the first successful    *)
 (* terminal state says so, and a pass needs no second run to know that     *)

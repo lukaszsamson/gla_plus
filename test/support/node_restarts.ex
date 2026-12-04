@@ -1,0 +1,138 @@
+defmodule GlaPlus.NodeRestarts do
+  @moduledoc """
+  The part of `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` that waits for
+  the results, and stops and starts the nodes meanwhile: a process of a
+  node that calls `GlaPlus.Node.stop/1` or `start/1` is answered here.
+
+  A node is stopped with `:peer.stop/1` (the node is halted) and started
+  again with `:peer.start/1` under its name; nothing is connected for
+  it. `restart: [b: :fun]` says what runs on the node when it has
+  started again, an entry for each start in their order: `fun` of the
+  module, given what the node's first process was given.
+
+  The results are those of the first processes in the order of the
+  nodes, then those of the entries of `restart:`. A process whose node
+  was stopped before it had a result has `{:exit, :"$nodedown"}`, as in
+  the model; one of a node that was not started again `{:exit,
+  :"$unborn"}`.
+  """
+
+  @doc """
+  `h`: `sides` (in order), `peer` (side to `{peer, node}`), `start` (a
+  function that starts the node of a side again), `runner`, `mod`, `go`
+  (side to the message that starts a runner), `await` (the sides whose
+  first result is waited for), `restart`, `names` (for `norm/2`).
+  """
+  def await(h, tries) do
+    slots =
+      for(side <- h.sides, do: if(side in h.await, do: {:live, side}, else: :not_awaited)) ++
+        for {side, fun} <- h.restart, do: {:unborn, side, fun}
+
+    loop(Map.put(h, :slots, slots), tries)
+  end
+
+  @doc "Remembers a node that was started, for `stop_all/0`."
+  def track(peer),
+    do: Process.put(:gla_node_restarts, [peer | Process.get(:gla_node_restarts, [])])
+
+  @doc "Stops every node that was started by this process and is still there."
+  def stop_all do
+    for peer <- Process.delete(:gla_node_restarts) || [] do
+      try do
+        :peer.stop(peer)
+      catch
+        _, _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp loop(h, tries) do
+    h = serve(h)
+    results = Enum.map(h.slots, &read(h, &1))
+
+    cond do
+      :none not in results -> GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)
+      tries == 0 -> {:not_finished, GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)}
+      true -> Process.sleep(50) && loop(h, tries - 1)
+    end
+  end
+
+  defp read(_h, {:fixed, result}), do: result
+  defp read(_h, :not_awaited), do: :not_awaited
+  defp read(_h, {:unborn, _side, _fun}), do: {:exit, :"$unborn"}
+  defp read(h, {:live, side}), do: result(h, side)
+
+  defp result(h, side) do
+    {peer, _} = h.peer[side]
+    :peer.call(peer, h.runner, :result, [])
+  end
+
+  # the requests of the processes of every node that is up, in turn
+  defp serve(h) do
+    Enum.reduce(h.sides, h, fn side, h ->
+      case h.peer[side] do
+        :down ->
+          h
+
+        {peer, _node} ->
+          Enum.reduce(:peer.call(peer, GlaPlus.Node, :take, []), h, fn {from, op, node}, h ->
+            target = Map.fetch!(h.names, node)
+            if target == side, do: raise("a process of #{side} asks to #{op} its own node")
+            h = if op == :stop, do: stop(h, target), else: start(h, target)
+            :ok = :peer.call(peer, GlaPlus.Node, :answer, [from, :ok])
+            h
+          end)
+      end
+    end)
+  end
+
+  defp stop(h, side) do
+    case h.peer[side] do
+      :down ->
+        h
+
+      {peer, _node} ->
+        # what a process of the node has returned is known; one that has
+        # not ends with the node
+        slots =
+          Enum.map(h.slots, fn
+            {:live, ^side} ->
+              case result(h, side) do
+                :none -> {:fixed, {:exit, :"$nodedown"}}
+                result -> {:fixed, result}
+              end
+
+            slot ->
+              slot
+          end)
+
+        :ok = :peer.stop(peer)
+        %{h | slots: slots, peer: Map.put(h.peer, side, :down)}
+    end
+  end
+
+  defp start(h, side) do
+    case h.peer[side] do
+      :down ->
+        i =
+          Enum.find_index(h.slots, &match?({:unborn, ^side, _}, &1)) ||
+            raise "the node #{side} is started more often than restart: has entries for it"
+
+        {:unborn, ^side, fun} = Enum.at(h.slots, i)
+        {peer, _node} = started = h.start.(side)
+        pid = :peer.call(peer, h.runner, :start, [h.mod, fun])
+        :peer.call(peer, :erlang, :send, [pid, h.go[side]])
+
+        %{
+          h
+          | slots: List.replace_at(h.slots, i, {:live, side}),
+            peer: Map.put(h.peer, side, started)
+        }
+
+      _up ->
+        h
+    end
+  end
+end

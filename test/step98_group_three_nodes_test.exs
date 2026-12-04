@@ -33,10 +33,10 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
   the one that is asked answers: that handshake has one end. So a's
   shard starts, then b's with the link a - b there, then c's with b - c
   there (895 states), and a - c is made with `Node.connect/1` (11 411
-  with the reads). The handshake of two shards that both ask ends in
-  one of three states that differ in nothing a client reads, and what
-  follows is searched from each: a scenario with every link is about
-  three times one without a - c.
+  with the reads). A handshake of two shards that both ask about
+  triples what follows (one such link 10 035 states, two 41 610, three
+  134 445); the reason was not looked for (the guess: it ends in
+  several states that no client can tell apart).
 
   ## What was checked
 
@@ -75,13 +75,27 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
       is no a - c link "k" is registered on b and c and free on a (a
       registration on a would be answered :ok). a - c is made: all name
       c.
-    * the same with equal times and a's client the greatest pid (the
+    * the same with equal times and the pids in the order c, b, a (the
       rule is the greatest `{time, pid}`,
       `select_registry_claim_winner/4`): a keeps the key throughout; b
-      is sent the signal with a - b; with b - c, b has a's claim and
-      c's and names a, and c names itself; with a - c, c is sent the
-      signal. Not done on real nodes (two real registrations do not
-      have the same time; step 94 has that with a patched clock).
+      is sent the signal with a - b. With b - c, b has a's claim and
+      names a, and does not have c's claim: c has taken it back, though
+      c has no link to a and b's own registration is gone. That was
+      not what the law first said (b with both claims, c naming
+      itself), and it is the next scenario. With a - c all name a. Not
+      done on real nodes (two real registrations do not have the same
+      time; step 94 has that with a patched clock).
+    * withdrawn: a registers "k"; b registers it later and unregisters
+      it; then a - b is made. a's client is sent
+      `{:group_registry_conflict, "k", meta}`, a's claim is gone, and
+      "k" is nobody's on a and on b. What a is sent of b is b's
+      journal, the registration and then its withdrawal, and the
+      registration is decided against a's when it is applied. Three
+      real nodes show it, and so do two with nothing of this project
+      (docs/upstream_repro/group/withdrawn_registration.exs: also when
+      the later registrant is killed instead; not when the registration
+      that ended is the earlier one). Whether that is meant is the
+      maintainers' to say.
 
   These are what the code does. That a node names nobody, or another
   owner than its neighbour, while two nodes of three have no link is
@@ -143,6 +157,13 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
       line_link_goes       17 842       79 383     26
       line_conflict       102 419      681 086    148
       apart_conflict      607 336    3 600 062    905
+      the same, equal     392 534    1 982 638    418
+      withdrawn            35 542      188 597     43
+
+  The copies: 17 848 (a node that goes takes all, found), 38 552 (the
+  same on two nodes, passes), 31 722 (equal times the other way,
+  found), 51 815 (a join nobody keeps, found). A law that is false
+  takes a second run of TLC for the outcomes.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader, ThreeNodes, Upstream}
@@ -281,7 +302,7 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
   end
 
   describe "one outcome in the model" do
-    for name <- [:found, :line_join, :line_link_goes, :line_conflict] do
+    for name <- [:found, :line_join, :line_link_goes, :withdrawn] do
       @tag scenario: name
       test "#{name}", %{ebin: ebin} do
         r = three(unquote(name), ebin)
@@ -291,7 +312,7 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
     end
 
     # (minutes of TLC)
-    for name <- [:join, :leave, :link_goes, :cut, :apart_conflict] do
+    for name <- [:join, :leave, :link_goes, :cut, :line_conflict, :apart_conflict] do
       @tag :slow
       @tag scenario: name
       test "#{name}", %{ebin: ebin} do
@@ -319,14 +340,9 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
       assert r.terminals == [@props.expected(:apart_tie_a)]
     end
 
-    # Every client registers "k" at the same moment, all linked: more
-    # than one outcome.
-    @tag :slow
-    @tag scenario: :connected_conflict
-    test "connected_conflict", %{ebin: ebin} do
-      r = three(:connected_conflict, ebin)
-      assert r.kind == :pass and r.exhaustive, Check.format(r)
-    end
+    # (No test of `:connected_conflict`, every client registering "k"
+    # at the same moment with all links: the search did not end in 23
+    # minutes. The steps and the law are in the fixtures.)
   end
 
   # That the laws can fail: copies of the checkout with one change.
@@ -476,7 +492,7 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
   describe "three real nodes show the model's outcome" do
     for name <-
           [:found, :join, :leave, :link_goes, :cut, :line_join, :line_link_goes] ++
-            [:line_conflict, :apart_conflict] do
+            [:line_conflict, :apart_conflict, :withdrawn] do
       @tag real: name
       test "#{name}", %{dir: dir} do
         assert nodes(unquote(name), dir) == @props.expected(unquote(name))

@@ -235,28 +235,38 @@ defmodule Fix.GroupThreeProps do
     )
   end
 
-  # The same with equal times and a's client the greatest pid: a keeps
-  # the key all along and is sent nothing. b is sent the signal with
-  # a - b. With b - c as well, b has a's claim and c's and names a,
-  # while c, which has no link to a, names itself. With a - c, c is
-  # sent the signal and all name a.
+  # The same with equal times and the pids in the order c, b, a (a's
+  # the greatest): a keeps the key all along and is sent nothing. b is
+  # sent the signal with a - b. With b - c as well, b has a's claim and
+  # names a, and it does not have c's claim: c has taken it back. (c
+  # has no link to a. What c has of b is b's journal: the registration
+  # b took back when it lost to a's, and its withdrawal. b's pid is
+  # greater than c's. See `:withdrawn`.) At the end c has the signal
+  # and all name a.
   def expected(:apart_tie_a) do
     a = [:no_signal, [:a], {[], :a}]
 
     all(
       [:ok] ++ a ++ a ++ a,
-      [:ok, conflict_signal(), [:a, :c], {[], :a}] ++ a,
-      [:ok, conflict_signal(), [:a], {[], :a}]
+      [:ok, conflict_signal()] ++ tl(a) ++ a,
+      [:ok, conflict_signal()] ++ tl(a)
     )
   end
 
-  def apart_tie_a(view), do: answers(view) == expected(:apart_tie_a)
+  # a's registration is the earlier one; b's, the later, was taken back
+  # by b before the nodes had a link. When they have one, a's client is
+  # sent the signal for the registration that is no more, a's claim is
+  # gone, and "k" is nobody's on a and on b.
+  def expected(:withdrawn) do
+    free = [[], {[], nil}]
+    all([:ok, conflict_signal()] ++ free, [:ok, :ok, :no_signal] ++ free, [{[], nil}])
+  end
 
   defp conflict_signal, do: {:signal, {:group_registry_conflict, "k", %{}}}
 
   for name <-
         [:found, :join, :leave, :link_goes, :cut, :line_join, :line_link_goes] ++
-          [:line_conflict, :apart_conflict] do
+          [:line_conflict, :apart_conflict, :apart_tie_a, :withdrawn] do
     def unquote(name)(view), do: answers(view) == expected(unquote(name))
   end
 

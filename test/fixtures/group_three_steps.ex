@@ -45,7 +45,20 @@ defmodule Fix.GroupThreeSteps do
 
   def names do
     [:found, :join, :leave, :link_goes, :cut, :line_join, :line_link_goes, :line_conflict] ++
-      [:apart_conflict]
+      [:apart_conflict, :withdrawn]
+  end
+
+  # No links. a registers "k" at 0; b registers it at 100 (the later
+  # time) and unregisters it at 200. a - b is made at 1000; a and b are
+  # read at 2000 and 2100. c has no part.
+  def scenario(:withdrawn) do
+    {:apart, false,
+     [
+       [:trap, {:register, "k"}, :quiet, {:heal, :b}, :quiet] ++ told(),
+       [:trap, {:sleep, 100}, {:register, "k"}, {:sleep, 100}, {:unregister, "k"}] ++
+         [{:sleep, 1900}] ++ told(),
+       [{:sleep, 2500}, :read]
+     ]}
   end
 
   # {shape, auto_connect, the steps of a, b and c after the formation}
@@ -142,7 +155,8 @@ defmodule Fix.GroupThreeSteps do
      ]}
   end
 
-  # every client registers "k" at the same moment, all linked
+  # every client registers "k" at the same moment, all linked (no test:
+  # the search did not end in 23 minutes)
   def scenario(:connected_conflict) do
     one = [:trap, {:register, "k"}, :quiet] ++ told()
     {:all, true, [one, one, one]}

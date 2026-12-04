@@ -727,9 +727,12 @@ same moment.
 Three shards that start and find each other at once are 144 122
 states before anything is asked. So the shards start one after the
 other, each with one link to a node whose shard runs (895 states for
-a - b and b - c), and a - c is made by `Node.connect/1` (11 411). The
-handshake of two shards that both hear `nodeup` ends in three states
-that no client can tell apart, and the search goes on from each.
+a - b and b - c), and a - c is made by `Node.connect/1` (11 411).
+With the links made by `Node.connect/1` one after the other, where
+both shards hear `nodeup` and both ask, one link is 10 035 states,
+two are 41 610 and three 134 445: each such handshake about triples
+what follows. The reason was not looked for (the guess: it ends in
+several states that no client can tell apart).
 
 What the code does, each with one outcome in the model, which three
 real nodes showed (`GlaPlus.ThreeNodes`, the steps of the scenario
@@ -753,13 +756,30 @@ done through Group's public functions, one run each):
     at all and names nobody (its own lost to b's, which b took back
     when it lost to c's, which does not come to a). After a - c all
     name c. With equal times and a's client the greatest pid, a keeps
-    the key, and between b - c and a - c node b names a while c names
-    itself (model only).
+    the key (model only).
 
 A node that names nobody, or another owner than its neighbour, while
 two of three nodes have no link is what the design gives (no leader,
 no relays), not a fault found; real nodes with the default
 `connect_all` do not stay in such a partition (step 96).
+
+One thing found that is not that. In the run with equal times the law
+said that after b - c node b has a's claim and c's. It has a's only:
+c took its own back, though c has no link to a and b's registration
+was gone already. What c is sent of b is b's journal, the registration
+and then its withdrawal, and the registration is decided against c's
+when it is applied. Made small (the scenario `withdrawn`, 35 542
+states, one outcome):
+a registers "k"; b registers it later and unregisters it; then the
+nodes get their link. a's client is sent the exit signal
+`{:group_registry_conflict, "k", meta}` for a registration that is no
+more, a's claim is gone, and "k" is nobody's on both nodes. Two nodes
+are enough. Real nodes do the same
+(docs/upstream_repro/group/withdrawn_registration.exs, with nothing of
+this project: also when the later registrant is killed instead of
+unregistering; not when the registration that ended is the earlier
+one). Whether that is meant is the maintainers' to say; nothing was
+filed.
 
 Copies with one change: a node that goes takes every other node's
 members (found by the law of b - c going with a's member on b; on

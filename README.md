@@ -144,7 +144,10 @@ As models written for the checker: `Registry`
 - More than three nodes, and `:global` on three; on two or three
   (`nodes:`), exit signals to a process of another node, `:erpc` and
   remote calls, `Node.spawn`, `:pg.monitor`,
-  `:net_kernel.monitor_nodes/2` with options, a node that restarts.
+  `:net_kernel.monitor_nodes/2` with options. A node stops and starts
+  again when a process of another node says so (`GlaPlus.Node.stop/1`,
+  `start/1`, with `restart:` for what it has then); a stop is a halt,
+  not a shutdown, and `:global` with it stops the check.
   Three nodes are those of `-connect_all false`. The models of two and
   three nodes are younger than the rest: see "Scenarios and
   properties".

@@ -699,7 +699,8 @@ death and its `DOWN` and `EXIT` on another node are one moment without
 link (and has not noticed on the BEAM) makes the link and arrives,
 where a real node can still lose it.
 
-Not there: a node that stops and starts again under its name.
+Not there: a node that stops and starts again under its name (it is
+since step 99, below).
 
 ## An integer literal beyond TLC's integers (step 100)
 
@@ -801,3 +802,123 @@ nodes the anti-entropy interval is five minutes, so that no turn is
 in a run; `-connect_all false` and `dist_auto_connect never` change
 nothing Group does itself (it uses `monitor_nodes`, `Node.list/0` and
 sends with `:noconnect`, not `:global`), they keep the partition.
+
+## A node that starts again (step 99)
+
+A node of `nodes:` can stop and start again under its name. A process
+of another node asks for it:
+
+    :ok = GlaPlus.Node.stop(node(bob))
+    :ok = GlaPlus.Node.start(node(bob))
+
+and the scenario says what the node has when it starts again:
+
+    restart: [b: [bob2: {Mod, :fun, [{:pid, :alice}]}]]
+
+processes written like clients, an entry for each start (a node that
+starts twice has two entries for its name).
+
+What real nodes do was looked at first (three `:peer` nodes with
+`-connect_all false`, OTP 28; b is stopped with `:peer.stop/1`, which
+halts it, and started again with `:peer.start/1` and the same name):
+
+  * The stop: on a, a monitor of a pid of b and a monitor of
+    `{name, b}` end with `:noconnection`, a link with an exit of
+    `:noconnection` (also a link that a process of b made), the
+    subscriber of `monitor_nodes` and `Node.monitor/2` are told
+    `{:nodedown, b}`; c is told too. `Node.list/0` is without b, and
+    a's `:pg` scope has no member of b. `terminate/2` of a server of b
+    that traps exits does not run.
+  * While b is down: a send to a pid of b and to `{name, b}` returns
+    and is lost, a new monitor and a new link end with `:noconnection`
+    at once, `Node.monitor/2` says `nodedown`, `Node.connect/1` is
+    `false`; the subscriber of `monitor_nodes` is told nothing more.
+  * After the start nothing is connected and nobody is told: a has no
+    b in `Node.list/0`, b has nobody. The first send from a (to the
+    name nobody has yet, or to an old pid) makes the link, a is told
+    `nodeup`, and the message is lost. c still has no link to b.
+  * The old pids: a monitor says `:noproc`, a link gives an exit of
+    `:noproc`, a message goes nowhere. A new process can print like
+    an old one (`#PID<20077.101.0>` was the old server and is a new
+    process) and is not equal to it; `node/1` of both is b.
+  * `{name, b}` reaches the new process once it has registered; a
+    scope of `:pg` started on the new b and joined there shows on a.
+    A pid of a that the old b had is good on the new b.
+  * b stopped while a and b have no link (a took it): a is told
+    nothing, c is told `nodedown`; `Node.connect/1` from a to the new
+    b is `true` and a is told `nodeup`.
+
+(A script of `:peer` calls printed these, once; it is not in the
+repository. The tests of the step compare them again.)
+
+The model does that. `GlaPlus.Node.stop/1`: the caller waits; then, in
+one step, every link of the node goes with what a lost link means for
+the other nodes (`:noconnection` for monitors and links, `nodedown`
+for the subscribers of the nodes it was connected to and for node
+monitors); its processes end with nothing sent by them (the view has
+`{:exit, :"$nodedown"}` for one that had not returned; that is no
+crash); its names, ETS tables, persistent terms, timers, aliases,
+`:pg` scopes and memberships, node monitors and subscriptions are
+gone; what was on its way to it is lost, and the messages on their way
+from it too. While it is down no link to it is made, also with
+`auto_connect: true`. `GlaPlus.Node.start/1`: the processes of the
+next entry of `restart:` are there, new processes with pids of their
+own; the pids of the old ones stay the pids of processes that are
+gone. No link comes back by itself: the existing dial or
+`Node.connect/1` makes it.
+
+On real nodes `GlaPlus.Node` asks a harness that owns the nodes
+(`GlaPlus.NodeRestarts`, used by `GlaPlus.TwoNodes` and
+`GlaPlus.ThreeNodes`: it polls the nodes for requests, stops a `:peer`
+node and starts one with the same name).
+
+Step 99, model against real nodes, three times each; one outcome in
+the model and the nodes show it: a monitor, a monitor of a name, a
+link and a node monitor over the stop, and the node seen while it is
+down; `monitor_nodes` over a stop and a start, the link made by the
+new process's first message; a server under a name asked before and
+after, with the old pid; `:pg` members gone and back; a node that
+stops and starts twice, with a table, a persistent term, two names, a
+process and a server gone each time; and on three nodes: a client
+whose request the stop takes and who asks the new server, every node
+told of the stop and a link made by `Node.connect/1`, and a restart
+while a and b are apart. A node stopped at any moment of a request has
+two outcomes for the client (answered, `:noconnection`), and the nodes
+show one of them. A client that keeps the first pid is found (the law
+"it is answered" fails; the trace has the stop, the start, the new
+registration and the message to the old pid), and three nodes say
+`:no_answer` too.
+
+The model found a fault in the first version of one of these programs:
+the server told the client and the operator to go, the operator
+stopped the node, and the message to the client, still on its way,
+was lost with it.
+
+Not modelled, and the check stops there: a process that stops its own
+node; a node started more often than `restart:` has entries;
+`:global` (names or locks held when a node stops, any use after one
+has); `async_signals`; `lifecycle`. A stop is a halt: a shutdown in
+which applications stop and `terminate/2` runs is not there. A stop
+happens only where a process of the scenario asks for it; a stop at
+any moment is a process that asks at any moment (there is no budget of
+faults the checker places by itself).
+
+Simplifications: as on two nodes, a death and its `DOWN` on another
+node are one moment, so the stop waits for a death's signals; a
+message on its way from the node when it stops is lost or has arrived
+before, never arrives after; `{:pid, name}` of a process of `restart:`
+cannot be given to another process (nobody has that pid before the
+node starts).
+
+Unused it costs nothing in states. The 87 checks of the tests of steps
+81, 83, 87, 89, 91, 92 (with one worker) and 96 were run before and
+after with the states counted (`GLA_STATES`): every one has the same
+result and the same numbers generated and distinct
+(`two_nodes_beam_pg_reconnect` 11075 and 2728, `oban_peer_heal` 71986
+and 17680, `node_news_told` 994 and 158, `three_nodes_pg` 749063 and
+146464, and the others). The checks of step 99 have between 52 and
+776 distinct states.
+
+Not compared with real nodes: a `:pg` member seen from a third node
+across the restart; timers of the stopped node; a node that stops
+while a link to it is being made.

@@ -157,7 +157,7 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
       line_link_goes       17 842       79 383     26
       line_conflict       102 419      681 086    148
       apart_conflict      607 336    3 600 062    905
-      the same, equal     392 534    1 982 638    418
+      the same, equal     393 040    1 983 392    495
       withdrawn            35 542      188 597     43
 
   The copies: 17 848 (a node that goes takes all, found), 38 552 (the

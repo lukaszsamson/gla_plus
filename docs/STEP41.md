@@ -789,9 +789,9 @@ times the other way; a join that no shard keeps.
 
 The largest searches: the three registrations apart, 607 336 distinct
 states of 3 600 062, 15 minutes; one node leaving both others,
-390 170 of 1 899 346, 7 minutes. The default set (found, the three
-without an a - c link that are short, the first mutant, the nine runs
-on real nodes) takes about four minutes.
+390 170 of 1 899 346, 7 minutes. The default set (found, two without
+an a - c link, `withdrawn`, the first mutant, the ten runs on real
+nodes) takes about five minutes.
 
 Did not fit: all three registering "k" at the same moment with every
 link (no end in 23 minutes). Not checked: three shards that start or

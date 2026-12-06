@@ -1411,3 +1411,10 @@ goes through the return frames as a step of a process does (`Settle`).
 More calls inside each other than `max_stack` stop the check and say
 so. test/step103_law_helpers_test.exs: eleven checks, ten of them
 failed before.
+
+The lines of a node that stops and of one that starts list the node's
+processes, and `:global.registered_names/0` lists the names, in the
+order of the terms now. Before, it was the order in which TLC's CHOOSE
+takes the elements of a set, which is fixed for a set but not said
+anywhere; for the pids of a node it was the same order (a node with
+three processes prints as before). No count of states moved.

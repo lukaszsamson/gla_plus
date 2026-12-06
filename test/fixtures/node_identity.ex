@@ -100,3 +100,22 @@ defmodule Fix.NodeIdentityOne do
     {first, other, System.unique_integer([:positive, :monotonic])}
   end
 end
+
+defmodule Fix.NodeIdentityMany do
+  # a node with three processes that stops: the line of the stop lists
+  # them in the order of the pids
+  def stops(bob) do
+    receive do: (:ready -> :ok)
+    :ok = GlaPlus.Node.stop(node(bob))
+    :stopped
+  end
+
+  def three(alice) do
+    spawn(fn -> receive(do: (:never -> :ok)) end)
+    spawn(fn -> receive(do: (:never -> :ok)) end)
+    send(alice, :ready)
+    receive do: (:never -> :ok)
+  end
+
+  def never(_view), do: false
+end

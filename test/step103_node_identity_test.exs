@@ -133,6 +133,31 @@ defmodule GlaPlus.Step103NodeIdentityTest do
     end
   end
 
+  test "the line of a stop lists the node's processes in the order of the pids" do
+    r =
+      Check.run(%{
+        name: "node_identity_many",
+        files: [@fixture],
+        nodes: [left: [:alice], right: [:bob]],
+        clients: [
+          alice: {Fix.NodeIdentityMany, :stops, [{:pid, :bob}]},
+          bob: {Fix.NodeIdentityMany, :three, [{:pid, :alice}]}
+        ],
+        keep_alive: [:alice, :bob],
+        finally: [{Fix.NodeIdentityMany, :never}],
+        checks: []
+      })
+
+    assert r.kind == :counterexample, Check.format(r)
+
+    assert Enum.any?(
+             r.trace,
+             &(&1.text =~
+                 "its processes end ([#PID<bob>, #PID<spawned1>, #PID<spawned2>])")
+           ),
+           Check.format(r)
+  end
+
   test "one node: 1, 2, 3 in the order of the calls, whoever calls" do
     r =
       Check.run(%{

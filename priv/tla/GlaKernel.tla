@@ -170,11 +170,12 @@ ResAt(p, t0) ==
      ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2]
      ELSE IF IsPid(t) \/ q = NoProc \/ NodeAt(q) = site THEN q ELSE NoProc
 GlobalName(t) == IsTup(t, 2) /\ Elem(t, 1) = TAtom("global")
+\* a set of terms as a sequence, in the order of the terms (nodes, names,
+\* pids): what is listed does not depend on which element TLC's CHOOSE
+\* takes from a set
 RECURSIVE NodeSeq(_)
 NodeSeq(S) == IF S = {} THEN <<>>
               ELSE LET x == CHOOSE e \in S : \A f \in S : ~TermLess(f, e) IN <<x>> \o NodeSeq(S \ {x})
-RECURSIVE SetEnum(_)
-SetEnum(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE e \in S : TRUE IN <<x>> \o SetEnum(S \ {x})
 GnLocal(p) == {e \in sys.gn : e.site = NodeAt(p)}
 GnOwner(p, name) ==
   LET rows == {e \in GnLocal(p) : e.name = name /\ (Remote(p, e.pid) \/ Alive(e.pid))}
@@ -1118,7 +1119,7 @@ SysCall(p, op, g2, mb, loc) ==
                            ELSE GnBegin(p, g2[1], NoProc, GnDefault, mb)
     [] op = "gn_lookup" -> LET q == GnOwner(p, g2[1])
                            IN SysOk(IF q = NoProc THEN TAtom("undefined") ELSE TPid(q), sys, mb)
-    [] op = "gn_names" -> SysOk(TList(SetEnum({e.name : e \in GnLocal(p)})), sys, mb)
+    [] op = "gn_names" -> SysOk(TList(NodeSeq({e.name : e \in GnLocal(p)})), sys, mb)
     [] op = "gn_done" -> SysOk(TAtom("yes"), sys, mb)
     [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
     [] op = "gl_contact" ->
@@ -2846,7 +2847,7 @@ NodeDown(p) ==
          gla_news == UNION {NodeNews("nodedown", e) \cup NodeDowns(e) : e \in gla_all \cap sys.conn}
                        \cup UNION {NodeDowns(e) : e \in gla_all \ sys.conn}
          lst == [act |-> "node_down", p |-> p, in |-> <<>>,
-                 out |-> <<"node_down", gla_n, TList([i \in 1..Cardinality(gla_ended) |-> TPid(SetEnum(gla_ended)[i])])>>, loc |-> ""]
+                 out |-> <<"node_down", gla_n, TList(NodeSeq({TPid(q) : q \in gla_ended}))>>, loc |-> ""]
      IN IF sys.gn # {} \/ sys.gl # {} \/ sys.gnWrites # {} \/ sys.glCalls # {} \/ sys.gnResolver.worker # NoProc
         THEN Halt(<<"unsupported", "a node that stops while :global has names or locks is not modelled">>, lst) /\ UNCHANGED <<heap, sys>>
         ELSE /\ status' = [q \in Procs |-> IF q \in gla_ended THEN [alive |-> FALSE, reason |-> TAtom("$nodedown")] ELSE status[q]]
@@ -2884,7 +2885,7 @@ NodeUp(p) ==
          gla_k == sys.boots[gla_n] + 1
          gla_new == IF gla_k > Len(GlaBoots[gla_n]) THEN {} ELSE GlaBoots[gla_n][gla_k]
          lst == [act |-> "node_up", p |-> p, in |-> <<>>,
-                 out |-> <<"node_up", gla_n, TList([i \in 1..Cardinality(gla_new) |-> TPid(SetEnum(gla_new)[i])])>>, loc |-> ""]
+                 out |-> <<"node_up", gla_n, TList(NodeSeq({TPid(q) : q \in gla_new}))>>, loc |-> ""]
      IN /\ gla_n \in sys.down
         /\ IF gla_k > Len(GlaBoots[gla_n])
            THEN Halt(<<"unsupported", "a node is started more often than restart: has entries for it">>, lst) /\ UNCHANGED <<heap, sys>>

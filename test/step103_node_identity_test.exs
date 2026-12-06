@@ -1,0 +1,149 @@
+defmodule GlaPlus.Step103NodeIdentityTest do
+  @moduledoc """
+  `:erlang.unique_integer/0,1` counts in one VM. In the model every node
+  counts on its own, 1, 2, 3, ..., and a node that starts again
+  (`GlaPlus.Node`, step 99) counts from the start. Before, the model had
+  one counter for all nodes of a run, which no stop of a node set back:
+  an integer made later was a greater one whatever node made it.
+
+  Model against real nodes (`GlaPlus.TwoNodes`), one outcome each:
+
+    * two nodes: the integers of each are increasing (with `:monotonic`),
+      and what the second node makes later is not greater than what the
+      first made before;
+    * a node that starts again: its first integer is not greater than
+      the last of the node as it was; the pid and the reference of the
+      new process are not those of the old one, though the node is;
+    * a process that takes the hello of a server for a stale one unless
+      its integer is greater than the last it was told is found: the
+      law "it has the new server as its peer" fails. One that forgets
+      the integer with `nodedown` passes.
+
+  On the real nodes the integers are not 1, 2, 3 (a VM has made some when
+  the test's code runs, and not the same number on each node), so the
+  programs compare an integer made after forty others with one made
+  first, and no numbers are in the outcomes.
+
+  One node is as before: a counter for the run.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, TwoNodes}
+
+  @moduletag :tlc
+  @moduletag timeout: 900_000
+  @trials 3
+  @fixture "test/fixtures/node_identity.ex"
+  @gone {:exit, :"$nodedown"}
+
+  setup_all do
+    dir = Path.join(System.tmp_dir!(), "gla_node_identity_#{System.unique_integer([:positive])}")
+    :ok = TwoNodes.compile(dir, [@fixture])
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, dir: dir}
+  end
+
+  defp two(name, left, right, again, opts \\ []) do
+    Map.merge(
+      %{
+        name: "node_identity_" <> name,
+        files: [@fixture],
+        nodes: [left: [:alice], right: [:bob]],
+        clients: [
+          alice: {Fix.NodeIdentity, left, [{:pid, :bob}]},
+          bob: {Fix.NodeIdentity, right, [{:pid, :alice}]}
+        ],
+        restart:
+          if(again, do: [right: [bob2: {Fix.NodeIdentity, again, [{:pid, :alice}]}]], else: []),
+        keep_alive: [:alice, :bob] ++ if(again, do: [:bob2], else: []),
+        bounds: %{max_int: 1000},
+        checks: [:one_outcome]
+      },
+      Map.new(opts)
+    )
+  end
+
+  defp outcomes(scenario) do
+    r = Check.run(scenario)
+    assert r.kind == :pass, Check.format(r)
+
+    names =
+      Keyword.keys(scenario.clients) ++ Keyword.keys(Keyword.get(scenario.restart, :right, []))
+
+    for t <- r.terminals, do: TwoNodes.norm(List.to_tuple(for n <- names, do: t[n]))
+  end
+
+  test "two nodes count on their own", %{dir: dir} do
+    expected = {{:ok, {true, true, false, true}}, {:ok, :told}}
+    assert outcomes(two("counts", :counts, :counts_later, nil)) == [expected]
+
+    for _ <- 1..@trials do
+      assert TwoNodes.run(dir, Fix.NodeIdentity, :counts, :counts_later) == expected
+    end
+  end
+
+  test "a node that starts again counts from the start, with new pids and references",
+       %{dir: dir} do
+    expected =
+      {{:ok, {true, false, false, true, true, true, false}}, @gone, {:ok, :made}}
+
+    assert outcomes(two("restarts", :restarts, :makes, :makes_again)) == [expected]
+
+    for _ <- 1..@trials do
+      assert TwoNodes.run(dir, Fix.NodeIdentity, :restarts, :makes,
+               restart: [right: :makes_again]
+             ) ==
+               expected
+    end
+  end
+
+  describe "a hello that is stale unless its integer is greater" do
+    @law [finally: [{Fix.NodeIdentity, :has_peer}], checks: []]
+
+    test "is found with a node that starts again", %{dir: dir} do
+      r = Check.run(two("tracks", :tracks, :old_server, :new_server, @law))
+      text = Check.format(r)
+      assert {r.kind, r.property} == {:counterexample, "Fix.NodeIdentity.has_peer/1"}, text
+
+      lines = for l <- r.trace, do: "[#{l.proc}] #{l.text}"
+
+      for part <- [
+            "the node :right starts again",
+            "sends {:hello, 20, #PID<bob>} to alice",
+            "[alice] receive takes {:hello, 1, #PID<bob2>}, returns :stale"
+          ] do
+        assert Enum.any?(lines, &(&1 =~ part)), "no line has #{part}:\n" <> text
+      end
+
+      for _ <- 1..@trials do
+        assert TwoNodes.run(dir, Fix.NodeIdentity, :tracks, :old_server,
+                 restart: [right: :new_server]
+               ) == {{:ok, :stale}, @gone, {:ok, :said}}
+      end
+    end
+
+    test "one that forgets the integer when the node goes has its peer", %{dir: dir} do
+      r =
+        Check.run(two("forgets", :tracks_and_forgets, :old_server, :new_server, @law))
+
+      assert r.kind == :pass, Check.format(r)
+
+      assert TwoNodes.run(dir, Fix.NodeIdentity, :tracks_and_forgets, :old_server,
+               restart: [right: :new_server]
+             ) == {{:ok, :peer}, @gone, {:ok, :said}}
+    end
+  end
+
+  test "one node: 1, 2, 3 in the order of the calls, whoever calls" do
+    r =
+      Check.run(%{
+        name: "node_identity_one",
+        files: [@fixture],
+        clients: [alice: {Fix.NodeIdentityOne, :main, []}],
+        bounds: %{max_int: 1000},
+        checks: [:one_outcome]
+      })
+
+    assert r.kind == :pass, Check.format(r)
+    assert [%{alice: {:ok, {[1, 2], 3, 4}}}] = r.terminals
+  end
+end

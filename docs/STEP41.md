@@ -1329,3 +1329,67 @@ step lists as not checked, and a clock; the model shows it only with
 the second shard's row put there by hand. In both cases the limit was written down
 and its weight was not known until somebody else's finding fell in
 it. Passes here are bounded checks as before.
+
+## Integers that are unique on one node (step 103)
+
+`:erlang.unique_integer/0,1` (`System.unique_integer`) was one counter
+for the whole model, and a node that stopped did not set it back: an
+integer made later was greater, whichever node made it. On the BEAM
+the integers are unique in one VM and no more.
+
+What real nodes do was looked at first (two `:peer` nodes, OTP 28, one
+stopped and started again under its name; a script of `:peer` and
+`:erpc` calls printed it, twice; the tests of the step compare the
+relations again):
+
+  * `[:monotonic]` and `[:positive, :monotonic]` are one counter of the
+    VM: -576460752303423486, ...85, ...84 and 9, 10, 11, strictly
+    increasing in the order of the calls, whatever process calls. Both
+    nodes gave the same numbers, and the node that started again gave
+    again the numbers it gave before.
+  * `[]` and `[:positive]` go in steps of 64 and by scheduler:
+    2754, 2818, 2882 on one node and 2765, 2829, 2893 on the other, in
+    another run 2695, ... and 2757, ...; without `:positive` they are
+    negative. The node that started again gave other numbers in one
+    run and the very same in the other. Nothing but "no two calls in
+    one VM give the same" is promised for them.
+  * A reference and a pid of the node that started again are not equal
+    to those of the node before (the pids print the same).
+
+The model: every node has its counter, `unique_integer` is 1, 2, 3, ...
+in the order of the calls on the caller's node since that node
+started, for all four forms, and a stop of the node (`GlaPlus.Node`,
+step 99) sets its counter back. So an integer of one node can be equal
+to an integer of another node, or to one the node made before it
+stopped, and it is not greater because it was made later. References
+and pids were distinct already (a reference has its process in it, and
+a process that has ended is never used again).
+
+What that promises: a program that takes the integers of two nodes, or
+of a node before and after a stop, for distinct or for ordered is run
+with integers that are equal and not ordered. What it does not: the
+numbers are not the BEAM's (a VM has made some before any code of the
+program runs, so a first integer is 9 there and 1 here); the integers
+without `:monotonic` come in the order of the calls and positive,
+where the BEAM promises no order and gives negative ones without
+`:positive`, so a program that wrongly relies on their order, or on
+their sign, is not found; a monotonic and a non-monotonic integer of
+one node are never equal here and can be on the BEAM. One node is as
+it was.
+
+Step 103 (test/step103_node_identity_test.exs), in the model and on
+two real nodes three times each, one outcome: two nodes, where what
+the second makes later is not greater than what the first made
+before; a node that starts again, whose first integer is not greater
+than the last one before, with a new pid and a new reference; a
+process that takes a server's hello for a stale one unless its integer
+is greater than the one it has, which is found by a node that starts
+again (the law "it has the new server as its peer" fails, and the real
+nodes say `:stale` too), and one that forgets the integer with
+`nodedown`, which passes. With the old counter the first three had
+another outcome than the real nodes.
+
+Group's `WireProtocol.new_generation/0` is such an integer. Step 101
+gives its shards their integers by hand (1 and 1); with this the code's
+own call would give the old b and the new b the same integer too, as
+on the real nodes.

@@ -270,7 +270,9 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             rgk |-> {},     \* registries: [name, kind, owner]
             rgp |-> {},     \* Registry pid index, read by keys/2
             rg  |-> {},     \* their entries: [reg, key, pid, val, owner]
-            uniq |-> 0,     \* how many unique integers have been made
+            \* how many unique integers a node has made since it started
+            \* (erlang:unique_integer counts per VM: see "unique_int")
+            uniq |-> [gla_n \in (IF GlaNodes = {} THEN {TAtom("nonode@nohost")} ELSE GlaNodes) |-> 0],
             rgm |-> {},     \* their metadata: [reg, key, val, owner]
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* local entries: <<scope pid, group, member, position>>
@@ -889,7 +891,7 @@ SysCall(p, op, g2, mb, loc) ==
                   srck == CHOOSE e \in RgkView : e.name = Elem(via, 1)
                   sysB == IF nm = TAtom("$none") THEN sysA
                           ELSE IF ViaReg(nm) /\ GlaRegistrySource
-                          THEN [sysA EXCEPT !.links = @ \cup {{q, srck.owner}}, !.uniq = @ + 1]
+                          THEN [sysA EXCEPT !.links = @ \cup {{q, srck.owner}}, !.uniq[NodeAt(p)] = @ + 1]
                           ELSE IF ViaReg(nm)
                           THEN LET k == CHOOSE e \in sys.rgk : e.name = Elem(via, 1)
                                IN  [sysA EXCEPT
@@ -904,7 +906,7 @@ SysCall(p, op, g2, mb, loc) ==
               \* (val: the time the start waits for init/1, or none)
               IN  [OneRef(SysOk(tmo, sysB, mb)) EXCEPT
                      !.ins = IF nm # TAtom("$none") /\ ViaReg(nm) /\ GlaRegistrySource
-                             THEN <<<<srck.pids, TTup(<<TPid(q), Elem(via, 2), srck.keys, TInt(sys.uniq + 1)>>)>>,
+                             THEN <<<<srck.pids, TTup(<<TPid(q), Elem(via, 2), srck.keys, TInt(sys.uniq[NodeAt(p)] + 1)>>)>>,
                                     <<srck.keys,
                                       TTup(<<Elem(via, 2),
                                              TTup(<<TPid(q), IF Len(via.t) = 3 THEN Elem(via, 3)
@@ -979,9 +981,17 @@ SysCall(p, op, g2, mb, loc) ==
                                          {[name |-> g2[1], kind |-> g2[2], owner |-> PidOf(g2[3]),
                                            by |-> p]}], mb)
     \* erlang:unique_integer/0,1: 1, 2, 3, ... in the order of the calls
-    \* (the BEAM's are unique and no more than that, unless monotonic)
+    \* on the caller's node, since that node started. The BEAM's are unique
+    \* in one VM and no more: two nodes give the same integers, and a node
+    \* that starts again gives again what it gave before (with monotonic:
+    \* the same sequence on every VM; without: values that depend on the
+    \* schedulers, and negative ones without positive). So an integer of
+    \* one node can be equal to one of another node or of the node as it
+    \* was, and is not greater because it was made later. Not in the model:
+    \* that the integers without monotonic are in no order (here they are
+    \* in the order of the calls), the negative ones, and which numbers.
     [] op = "unique_int" ->
-         SysOk(TInt(sys.uniq + 1), [sys EXCEPT !.uniq = @ + 1], mb)
+         SysOk(TInt(sys.uniq[NodeAt(p)] + 1), [sys EXCEPT !.uniq[NodeAt(p)] = @ + 1], mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
                 "rg_meta", "rg_put_meta", "rg_whereis"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
@@ -2846,6 +2856,8 @@ NodeDown(p) ==
              /\ heap' = [q \in Procs |-> IF q \in gla_gone THEN EmptyHeap ELSE heap[q]]
              /\ sys' = [sys EXCEPT
                           !.conn = @ \ gla_all, !.connecting = @ \ gla_all, !.down = @ \cup {gla_n},
+                          \* (a new VM counts its unique integers from the start)
+                          !.uniq[gla_n] = 0,
                           !.nmon = @ \ gla_gone,
                           !.nodemon = {x \in @ : x[1] \notin gla_gone /\ x[2] # gla_n},
                           !.mons = {m \in @ : m \notin gla_mons /\ m.by \notin gla_gone /\ m.of \notin gla_gone},

@@ -65,6 +65,16 @@ defmodule Fix.GroupIssuePeer do
     end)
   end
 
+  # Shard 0 takes no message until `release/0`, and takes them in the
+  # order they came in afterwards. (`:sys.suspend/1`, not
+  # `:erlang.suspend_process/1`: on OTP 29 a timer's message to a process
+  # suspended that way is put in its queue only when it is resumed,
+  # behind what was sent meanwhile; on OTP 27 and 28 when the timer
+  # fires. The sequence of issue 33 needs the timer's message ahead of
+  # the request that is sent later.)
+  def hold, do: :sys.suspend(shard())
+  def release, do: :sys.resume(shard())
+
   # how many messages wait for shard 0
   def waiting do
     {:message_queue_len, n} = Process.info(shard(), :message_queue_len)

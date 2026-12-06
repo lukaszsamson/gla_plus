@@ -63,9 +63,15 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
     * The same with the requests as step 97 has them (one step): the
       law holds in every run. This is the control, and it is what the
       scenarios of steps 94 to 101 could see of such a kill.
-    * The shard waits at exactly that request and is killed (what the
-      copy on the real nodes does): the issue's outcome and no other;
-      the same with anti-entropy turns of both shards after the join.
+    * The first search with a law that allows the issue's outcome
+      beside the law's: see "Numbers".
+
+  Not done in the model: anti-entropy turns after the restart (the
+  real nodes had three, and the source says why they repair nothing:
+  heads go to the nodes of `Data.cluster_nodes/2`, replica.ex:4111).
+  A scenario in which the shard waits at exactly that request and is
+  killed there, what the copy on the real nodes does, did not end in
+  20 minutes on a busy machine and was dropped.
 
   Two real nodes with Group under its own supervisors, in a copy that
   stops shard 0 once between the two requests and has it killed there:
@@ -115,7 +121,16 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
   shard was told, `expire_replica_peer/2` is the code's, a row
   `{:remote_view_info, 1, node}` stands for the lane of a second shard,
   and the anti-entropy turn is called between Data's half of the
-  connect and the shard's. See "Numbers" for what came of it.
+  connect and the shard's. With the row the law "the peer's member is
+  on the left node at the end" is false, and the run is the issue's:
+  the probe of epoch 1 with revision 1 is answered "not ready", the
+  `replica_cluster_open` arrives, the left shard's hello with the
+  revision follows, the repeated probe is answered "ready", no heads
+  are sent, the discovery is over and the left shard has no member.
+  Without the row (one lane, the node is retired) the member is back.
+  This shows that the translated code does what the issue says once
+  the lane row is there; it is not a model of two shards: the row is
+  written by the fixture, and nothing of a second shard runs.
 
   ## What is replaced
 
@@ -130,6 +145,24 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
   the same two requests (the issue names it); a kill inside one request
   to Data (Data is another process and is not killed); more than one
   kill; `Group.disconnect/2`; TTL leases of clusters.
+
+  ## Numbers
+
+  Distinct states, generated states, TLC's time on a machine with other
+  searches beside it:
+
+      issue 32, no kill                    11 075      47 446     35 s
+      issue 32, killed at any moment      393 019   1 974 933    723 s
+      the same, two outcomes allowed      393 186   1 975 407    604 s
+      the same, requests in one step      159 384     806 356    286 s
+      issue 33, two lanes                  39 745     190 690     80 s
+      issue 33, one lane                   27 279     111 130     51 s
+
+  The search with two outcomes allowed ends with exactly these two: the
+  law's, and the issue's (`{{[:me], [:left]}, {[], [:left, :right]}}`).
+  The passes with a kill are "not exhaustive" by the checker's account,
+  as in step 97 (tables that changed hands count as shared); those of
+  issue 33 because the timers are started again.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Loader, Upstream}
@@ -387,6 +420,7 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
     test "the lease ends between the two halves of a connect, two lanes", %{ebin: ebin} do
       r = run33("two_lanes", ebin, left33([:lane]), @right33, law: :head_recovered)
       assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.GroupIssue33Props.head_recovered/1"
     end
 
     # one shard a node, as it is: the node is retired

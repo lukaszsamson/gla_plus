@@ -1203,3 +1203,129 @@ by what the scenario is (after b has stopped; behind a shard that is
 busy), so on real clocks it is the later one, and only a node whose
 clock is behind would have the model's order. The harness does not
 set a node's clock; those two stay as they were.
+
+## Two published issues of Group as a test of the checker (step 104)
+
+Until here the checker was judged by what it found itself and by
+copies with one change written for it. Two issues of
+phoenixframework/group describe faults that other people found, by
+deterministic simulation with another tool, on main at 08b5a5d:
+https://github.com/phoenixframework/group/issues/32 and
+https://github.com/phoenixframework/group/issues/33. Both are open,
+and the code they are about is the same at 054b6cc, the checkout of
+the other steps (test/step104_group_published_issues_test.exs; its
+@moduledoc has the scenarios, what is replaced and the numbers).
+Nothing was filed or commented.
+
+Issue 32. Shard 0 takes a peer's `replica_cluster_open` with two
+requests to `Group.Replica.Data`: one records the peer's epochs and
+revision, the other adds the peer to the nodes the named cluster is
+sent to. A shard killed between them leaves Data's tables with the
+first only, and the shard that is started in its place finds the
+peer's revision exact and never sends the cluster's records to the
+peer.
+
+The model as it was could not show it, and the reason is one stub. A
+request to Data is a `GenServer.call/3`; since step 90 the shard of a
+scenario does the request itself, because it owns the tables; an ETS
+operation of a table's owner is no step; so the two requests, and all
+of the callback up to its next send, were one step, and no kill came
+between them. With the answer of Data a step of its own (a fixture,
+no change of the kernel) the model shows it:
+
+  * Two nodes, both connect "blue", the left shard is killed by
+    another process at any moment after the right node's connect has
+    answered, a shard is started with the tables (step 97's restart),
+    the left client joins in "blue" and reads both shards. The law
+    "both have the member and both route "blue" to both nodes" is
+    false. In TLC's run the left shard takes the
+    `replica_cluster_open`, has Data's answer to
+    `put_remote_cluster_epochs` and is dead; the new shard's probe is
+    answered with a hello of the revision it has already; the left
+    shard has the member and routes "blue" to its own node, the right
+    one routes to both and has no member. 393 019
+    distinct states (1 974 933 generated), depth 280, 723 s of TLC
+    beside other searches.
+  * The same search with the law "that, or the issue's outcome"
+    passes with two outcomes. 393 186 distinct states, 604 s.
+  * The control: the same search with the two requests in one step,
+    as steps 94 to 101 had them, passes with the one outcome.
+    159 384 distinct states, 286 s. (Both passes are
+    "not exhaustive" by the checker's account, as in step 97:
+    tables that changed hands count as shared.)
+
+Two real nodes with Group under its own supervisors, in a copy that
+stops shard 0 once between the two requests and has it killed there:
+after the restart the left node's `Group.nodes(:g, "blue")` is its
+own node only; a join on the left node is not on the right one and
+stays away over three anti-entropy turns; a join on the right node is
+on both. The model's observable. (A first copy used
+`Process.exit(self(), :kill)` at that place and showed nothing: the
+shard got as far as the second request before it ended. The trace of
+Data's mailbox said so.)
+
+Not done in the model: anti-entropy turns after the restart (read
+from the source: heads go to the nodes of `Data.cluster_nodes/2` for
+a named cluster, replica.ex:4111, and an identical hello installs
+nothing, replica.ex:596; the real nodes had three turns). A scenario
+in which the shard waits at exactly that request and is killed there
+did not end in 20 minutes on a busy machine, and was dropped: the
+search over every moment is the stronger one. The first form of that
+search, with the kill at a time and the answer of Data a step for
+both shards, did not end in 1300 s either; the kill after the
+connect's answer and the step for the shard that can be killed are
+what made it fit.
+
+Issue 33. A shard's lease of a peer ends (heartbeats missed); it
+purges the peer's rows and probes with a new epoch. If a
+`Group.connect/2` on its node has just made a new revision and the
+shard's anti-entropy turn comes before its `cluster_connect` request,
+the probe carries a revision the peer does not have: the peer answers
+"not ready" and sends no heads, is made ready by the
+`replica_cluster_open` behind the probe, answers "ready" to the
+repeated probe of the same epoch, a duplicate, and sends no heads
+then either.
+
+Read from the source and then shown on real nodes: two nodes are
+enough, one shard a node is not. With one shard the lane that expires
+is the node's last, the node is retired, the `replica_cluster_open`
+has nobody to go to, and the peer learns the revision from the hello,
+whose install sends the heads. Two real nodes (a copy in which a
+shard sends no heartbeat while told so; the left shard 0 suspended
+over the end of the lease and the call of `Group.connect/2`): with
+two shards and the issue's sequence the peer's member is gone from
+the left node and stays gone for eight anti-entropy turns and more
+than a lease, the discovery being over; a later join in the same
+stream brings both. With two shards and no connect, and with one
+shard and the whole sequence, the member is back with the probe.
+
+The model has one shard a node and a clock of 0 for the leases. What
+a fixture can give was given: the time a shard is told, the code's
+own `expire_replica_peer/2`, a row that stands for a second shard's
+lane, and the anti-entropy turn called between the two halves of the
+connect. With the row, the
+law "the peer's member is on the left node at the end" is false, and
+TLC's run is the issue's: the probe of epoch 1 with revision 1 is
+answered "not ready", the `replica_cluster_open` arrives, the
+repeated probe is answered "ready", no heads are sent, the discovery
+is over, the left shard has no member (39 745 distinct states, 80 s
+for the law). Without the row, one lane, the law holds (27 279
+distinct states, 51 s; the timers are started again, so not
+exhaustive). That is the translated code doing what the issue says
+once the row is there. It is not a model of two shards: the row is
+written by the fixture and nothing of a second shard runs, the
+interleaving of the connect's two halves is one fixed order, and a
+first form with the connect and the timer racing did not end in
+1300 s.
+
+What the two say about the checker. Both faults are in the code that
+was translated, and neither had been seen in steps 90 to 101. The
+first was out of reach by one stub's granularity and is found once a
+request to Data is a step; nothing in a pass of the earlier steps
+said that a kill between two requests was not among the runs, beyond
+"Not checked: a shard that ends in the middle of a write" in step
+97's notes. The second needs two shards on a node, which every Group
+step lists as not checked, and a clock; the model shows it only with
+the second shard's row put there by hand. In both cases the limit was written down
+and its weight was not known until somebody else's finding fell in
+it. Passes here are bounded checks as before.

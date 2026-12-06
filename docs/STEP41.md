@@ -1031,3 +1031,175 @@ and what steps 94 and 98 list. On the real nodes the registrations
 have the times of the nodes' clocks, so a's registration is the later
 one where the model has it the earlier one (the harder case is the
 model's). Nothing in the kernel or in `lib/` was changed.
+
+## Two claims about Group, checked (step 102)
+
+A reviewer made two claims about Group (054b6cc) that nobody had run.
+Both were run on real nodes first (`:peer`, OTP 28, Elixir 1.21.0-rc.0,
+nothing of this project), then read against the source. Both held, the
+second one with a bound the claim left open. Whether either is a bug
+is for the maintainers; what is written here is what was seen.
+
+### A registration that was taken back: journal or snapshot
+
+Known from step 98 (docs/upstream_repro/group/withdrawn_registration.exs):
+while two nodes are apart the left registers "k", the right registers
+it later and unregisters; with the link the left process is sent
+`{:group_registry_conflict, "k", meta}` and nobody has "k".
+
+The claim: when the right node repairs the left by a snapshot instead
+of its journal, the left process keeps "k" and is sent nothing, so
+operations that have nothing to do with "k" decide. It held, 3 of 3
+runs of the script in its GitHub form, cases 4 to 6:
+
+  * `replicated_oplog_max_entries: 2` on both nodes (the option is the
+    README's; the default is 65_536), the steps of case 1: the left
+    process is sent the signal, nobody has "k". The left shard applied
+    2 journal records.
+  * the same, and then another process of the right node joins and
+    leaves the group "other": the left process keeps "k" on both nodes
+    and is sent nothing. The left shard applied a snapshot.
+  * the same steps with the default journal: the signal again (4
+    journal records).
+
+Which way the left node was repaired is a call trace on the left node
+of `Group.Replica.apply_received_replica_records/3` and
+`commit_snapshot_transfer/5`, printed by the script: seen, not
+inferred. Why a snapshot is sent is read from the source
+(`replica_repair/4`, replica.ex:5068: a peer whose next record is
+below the floor of the journal) and the README.
+
+One thing in the claim was not what decides: it said
+`replicated_oplog_max_entries: 1` and two more operations. With 1 the
+snapshot is sent without them (the journal keeps the unregister only,
+and the left process keeps "k"); with 4 the two operations fit and the
+journal is replayed. The pair that differs in the two operations only
+is 2 with and without them, and that is what the script has. (A
+scratch run with 1, 2 and 4, with and without, once each.)
+
+Not in a model: the scenarios of steps 94 to 101 replace the snapshot
+functions by ones that raise (`Fix.GroupPrune`), a journal is never
+pruned there.
+
+### A shard started again while the other node's VM restarts
+
+The claim: only the shards are told of nodes; if the left shard ends
+with the `nodedown` of right unread and its supervisor starts another,
+that one finds right's rows and generation in the tables; a new VM
+under right's name has a generation with the same integer; the left
+shard takes its hello for a stale one, and left shows the old member
+and registration and not the new ones for the lease timeout, 15 s, or
+longer.
+
+It held, and "or longer" did not show.
+docs/upstream_repro/group/shard_restart_while_peer_restarts.exs, 3 of
+3 runs in its GitHub form (and 3 more of cases 1 to 4 before case 5
+was added):
+
+  1. right stops and starts, the left shard untouched: both agree 51
+     to 61 ms after the link.
+  2. right stops, then the left shard is killed and started again by
+     its supervisor (it had been told): the same.
+  3. the left shard is suspended, right stops, the shard is killed with
+     the `nodedown` in its mailbox: while it is connected to the new VM
+     left has {members [:left, :right_old], "k" is :right_old's} and
+     right has {[:right_new], :right_new}; the generation left has of
+     right is 2 and right's own is 2. Read 1 s and 10 s after the link.
+     Both have {[:left, :right_new], :right_new} from 15.0 to 15.1 s
+     after the left shard started (11.6 to 14.5 s after the link), in
+     every run, with nothing done from outside.
+  4. as 3 with `replicated_peer_lease_timeout: 4_000`: 4.0 to 4.1 s
+     after the left shard started.
+  5. as 3, and the new VM makes 100 unique integers before Group
+     starts (its generation has 102): both agree 51 ms after the link.
+
+So it lasts the lease timeout, counted from the start of the left
+shard, and heals by itself. 5 says that the integer is what decides.
+The rest of "why" is read from the source, not traced: replica.ex:367
+(`monitor_nodes` in the shard's `init/1`; `Group.PeerReconnect`
+subscribes too, peer_reconnect.ex:44, and purges nothing), :418 to
+:446 (a shard that starts gives every peer in the tables a lease from
+that moment, and its comment says that peers which are gone are purged
+when it ends), :573 (`stale_generation?`), :3885
+(`expire_stale_replica_peers/1`), wire_protocol.ex:8 (the comment that
+distribution supplies `nodedown` before a restarted VM can install a
+new authority: true for a shard that is there to be told).
+
+Beyond the claim: in the window the right node has not the left
+node's member either. And how the shard gets there in the script is a
+suspension; it stands for a shard that ends for a reason of its own
+with the `nodedown` unread. A shard killed without it, at the moment
+right stops, was not tried: the supervisor's new shard is there in
+less time than the stop takes. Not run: a right node that comes back
+after the lease has ended.
+
+In the model (test/step102_group_shard_node_restart_test.exs; its
+@moduledoc has the steps and the numbers): step 101's scenario with
+step 97's shard that is started again with the tables of the first,
+the integers 1 and 1. One outcome each, and two real nodes showed it
+(`GlaPlus.TwoNodes`, a's shard suspended and killed there, a lease of
+ten minutes):
+
+  * `shard_told` (b stops, then a's shard is lost and started):
+    nothing of the old b on a; with the link both have a's member and
+    b2's and "k" is b2's. 29 669 distinct states, 91 s of TLC.
+  * `shard_not_told` (a's shard is lost, b stops, a shard is started):
+    500 ms after the link a has the old b as a member and as the owner
+    of "k", no peer, and the old generation; b2 has its own member and
+    registration only (and a's shard as its peer); no signal.
+    5 549 distinct states, 23 s.
+  * the same with the integers 1 and 2 (model only): as `shard_told`
+    after the link. 29 657, 99 s.
+
+The model had this the first time it ran; the law written before it
+had one thing wrong (it said b2's shard has no peer; it has a's), and
+the real nodes said the same as the model.
+
+Where the model stops: time. In these scenarios
+`System.monotonic_time/1` is 0, the anti-entropy timer is held and
+`expire_stale_replica_peers/1` is replaced by nothing (step 94's
+bounds), so no lease ends and the model's answer to "how long" is "for
+ever". The real nodes say 15 s. A fourth scenario moves time by hand
+(`shard_not_told_lease`, `:slow`, model only): a step that is one turn
+of a shard's anti-entropy timer with the shard's clock set, and the
+code's own `expire_stale_replica_peers/1` and `expire_replica_peer/2`.
+After a turn of a's shard with its clock 16 s on, one of b2's and one
+more of a's: both have a's member and b2's, "k" is b2's, each has the
+other as its peer. One outcome, 23 959 distinct states, 66 s. That is one order of
+turns and one value of the clock, not a search over when timers fire,
+and it does not say "15 s": the number is the real nodes'.
+
+Also not as on a real node: a shard of the model is gone between the
+two steps (200 ms) where a supervisor starts another at once; there is
+no supervisor and no `Group.Replica.Data` process (the tables have an
+heir, step 97). The searches pass and are not exhaustive by the
+checker's account (tables that changed hands count as shared). Nothing
+in the kernel or in `lib/` was changed.
+
+### Two small things in step 101
+
+The helper of step 101 collected what the clients answered for every
+scenario, and a counterexample is then followed by a second search
+for the outcomes. The four tests of copies assert the verdict and the
+property only: they run with `observe: false` now. The slow one
+(`held_registers` against the copy that takes a stream of any
+generation): recorded at 1 289 s for the two searches, of the
+1 400 s a search is given. Run again before the change, on a machine
+that three other agents were using: the first search 1 183 s (19 min
+43 s by TLC's own account), and the second was ended by the test's
+limit of 1 500 s, so the test failed. After the change, one search:
+894 s of TLC, the test 903 s, passed (421 472 distinct states both
+times). The two runs were under loads that were not the same, so the
+difference between 1 183 and 894 is not the change's; what the change
+takes away is the second search. The other slow one (`held` against
+the same copy): 58 s, recorded 74 s with the second search.
+
+The registrations on real nodes: `apart_registers` has a registering
+400 ms before b now (it was b first), so a's registration is the
+earlier one on the real nodes as in the model; the model's numbers for
+it are the same as before (30 712 distinct, 157 307 generated), and the real nodes showed its outcome. In
+`registers_on_a` and `held_registers` a's registration comes after b's
+by what the scenario is (after b has stopped; behind a shard that is
+busy), so on real clocks it is the later one, and only a node whose
+clock is behind would have the model's order. The harness does not
+set a node's clock; those two stay as they were.

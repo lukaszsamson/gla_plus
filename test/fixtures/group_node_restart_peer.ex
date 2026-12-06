@@ -25,7 +25,8 @@ defmodule Fix.GroupNodeRestartPeer do
             [Group, Group.Replica, Group.Replica.Data, Fix.GroupPeerRun, GlaPlus.Node]}
   @name :g
 
-  for name <- Fix.GroupNodeRestartSteps.names(), {side, index} <- [a: 0, b: 1, b2: 2] do
+  for name <- Fix.GroupNodeRestartSteps.names() ++ Fix.GroupNodeRestartSteps.shard_names(),
+      {side, index} <- [a: 0, b: 1, b2: 2] do
     def unquote(:"#{name}_#{side}")(other) do
       {_links, _auto, steps} = Fix.GroupNodeRestartSteps.steps(unquote(name))
       clients = if unquote(side) == :a, do: {self(), other}, else: {other, self()}
@@ -237,6 +238,26 @@ defmodule Fix.GroupNodeRestartPeer do
     receive do: (:held -> [])
   end
 
+  # Step 102. The shard of this node is lost: it is suspended
+  # (`:sys.suspend/1`), so that it takes nothing more of what it is
+  # sent ...
+  defp step(:lose_shard, _me, _clients) do
+    :ok = :sys.suspend(Process.whereis(Group.Replica.shard_name(@name, 0)))
+    []
+  end
+
+  # ... and is killed, with what it was sent. Its supervisor starts
+  # another, which has the tables (they are `Group.Replica.Data`'s).
+  # Back when that one answers.
+  defp step(:shard_again, _me, _clients) do
+    old = Process.whereis(Group.Replica.shard_name(@name, 0))
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+    receive do: ({:DOWN, ^ref, :process, ^old, _reason} -> :ok)
+    new_shard(old)
+    []
+  end
+
   defp step({:helper, {:register, key}}, _me, _clients) do
     client = self()
 
@@ -269,6 +290,18 @@ defmodule Fix.GroupNodeRestartPeer do
 
   defp step(:events, me, clients), do: [Enum.sort(events(me, clients))]
   defp step(:counter, _me, _clients), do: [elem(Group.Replica.Data.generation(@name), 0)]
+
+  defp new_shard(old) do
+    case Process.whereis(Group.Replica.shard_name(@name, 0)) do
+      pid when is_pid(pid) and pid != old ->
+        _ = :sys.get_status(pid)
+        :ok
+
+      _ ->
+        Process.sleep(5)
+        new_shard(old)
+    end
+  end
 
   defp events(me, clients) do
     receive do

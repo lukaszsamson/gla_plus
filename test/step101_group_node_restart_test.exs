@@ -79,8 +79,8 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
       apart, b2 joins, the link is made: both have a's member and
       b2's, and a had no generation of b from the moment it took the
       link.
-    * apart_registers: while apart b registers "k" (the time 2) and
-      then a (the time 1). b stops and starts while apart; the link is
+    * apart_registers: while apart a registers "k" (the time 1) and
+      then b (the time 2). b stops and starts while apart; the link is
       made. a keeps "k" and is sent nothing. (With no stop a would be
       sent the signal: the later time keeps the key, step 94. The
       registration that would have won is gone with its node.)
@@ -170,9 +170,14 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
   the clocks of the clients stand still for that long
   (Fix.GroupNodeRestartPeer). A busy shard is one that is suspended
   (`:erlang.suspend_process/1`). Registrations have the times of the
-  nodes' clocks, so in `registers_on_a`, `apart_registers` and
-  `held_registers` a's registration is the later one on the real
-  nodes where the model has it the earlier one (the harder case).
+  nodes' clocks. In `apart_registers` a registers 400 ms before b, so
+  a's registration is the earlier one on the real nodes as in the
+  model. In `registers_on_a` and `held_registers` it is the later one
+  on the real nodes where the model has it the earlier one (the harder
+  case): there a's registration is made after b's by what the scenario
+  is (after b has stopped; behind a shard that is busy), and only a
+  clock of a that is behind b's would give it the earlier time. The
+  harness does not set a node's clock.
 
   ## Not checked
 
@@ -182,8 +187,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
   stop, the start and the link are at one moment and the scheduler
   alone keeps a's shard behind (no end in 23 minutes; `:held` is the
   same with a shard that is busy); a shard of a that is started again
-  while b is away (it is not told `nodedown`; what `Group.Replica.init/1`
-  does about the peers it finds in the tables was not looked at); a
+  while b is away (step 102 has it); a
   node that stops in a shutdown (the model's stop is a halt, and so is
   `:peer.stop/1`); a node that stops twice; anti-entropy turns after a
   restart except in one search.
@@ -212,9 +216,13 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
   The copies: 1 061 (keeps the rows, found by stops), 5 431 (keeps the
   generation, found by again), 57 111 (the same on parted: passes),
   16 914 (the same on again with the integers 1 and 2: passes), 23 636
-  (any generation, found by held, 74 s), 421 472 and 2 256 784
-  generated (any generation, found by held_registers; 1 289 s for the
-  search and the outcomes, close to the 1 400 s a search is given).
+  (any generation, found by held, 58 s), 421 472 and 2 256 784
+  generated (any generation, found by held_registers, 894 s). The
+  tests of the copies assert the verdict and the property, and run
+  with `observe: false`: with the outcomes collected a counterexample
+  is followed by a second search, and held_registers took 1 289 s for
+  the two (and on a later, busier day 1 183 s for the first and no end
+  of the second within the 1 500 s of the test).
 
   The copy that keeps the generation against scenarios of the earlier
   steps, run once from copies of their test files with the copy as the
@@ -304,13 +312,17 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
   # none). `counters:` the integers of the generations of the old b and
   # of the new one. `spawns:` the processes a client starts beside its
   # shard. `timers:` how many timers may fire (the shards' delayed
-  # acknowledgements; the anti-entropy timer is held).
+  # acknowledgements; the anti-entropy timer is held). `observe: false`:
+  # what the clients answered is not collected, for a test that asserts
+  # the verdict only (with it a counterexample is followed by a second
+  # search, for the outcomes).
   defp model(name, ebin, opts \\ []) do
     {law, opts} = Keyword.pop(opts, :law, name)
     {tag, opts} = Keyword.pop(opts, :tag, "")
     {counters, opts} = Keyword.pop(opts, :counters, {1, 1})
     {spawns, opts} = Keyword.pop(opts, :spawns, 0)
     {timers, opts} = Keyword.pop(opts, :timers, 8)
+    {observe, opts} = Keyword.pop(opts, :observe, true)
     {links, auto, steps} = Fix.GroupNodeRestartSteps.steps(name, counters)
     {first, [b2_steps]} = Enum.split(steps, -1)
     names = Enum.take([:a, :b, :c], length(first))
@@ -338,7 +350,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
             stubs: Map.merge(Fix.GroupEts.stubs(), Fix.GroupRestart.stubs()),
             timer_budgets: %{"replica.ex:3599" => 0},
             clock: :quiet,
-            observe: {@props, :answers},
+            observe: observe && {@props, :answers},
             finally: if(law, do: [{@props, law}], else: []),
             bounds: %{
               max_mailbox: 8,
@@ -449,7 +461,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     # out of the tables (its claims are). a still lists b's member.
     @tag mutant: :no_purge
     test "the rows of a node that is gone are kept: found by the stop", _ctx do
-      r = model(:stops, keeps_rows(), tag: "_mutant")
+      r = model(:stops, keeps_rows(), tag: "_mutant", observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupNodeRestartProps.stops/1"
     end
@@ -463,7 +475,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     # shard never has the new shard as its peer.
     @tag mutant: :keeps_authority
     test "the generation of a node that is gone is kept: found by the restart", _ctx do
-      r = model(:again, keeps_authority(), tag: "_mutant")
+      r = model(:again, keeps_authority(), tag: "_mutant", observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupNodeRestartProps.again/1"
     end
@@ -499,7 +511,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     @tag :slow
     @tag mutant: :any_generation
     test "a stream of any generation is taken: found by the shard that was busy", _ctx do
-      r = model(:held, any_generation(), tag: "_mutant")
+      r = model(:held, any_generation(), tag: "_mutant", observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupNodeRestartProps.held/1"
     end
@@ -511,7 +523,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     @tag :slow
     @tag mutant: :any_generation_registers
     test "... and a registration of the old b is decided against a live one", _ctx do
-      r = model(:held_registers, any_generation(), spawns: 1, tag: "_mutant")
+      r = model(:held_registers, any_generation(), spawns: 1, tag: "_mutant", observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupNodeRestartProps.held_registers/1"
     end

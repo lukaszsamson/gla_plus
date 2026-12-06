@@ -87,6 +87,9 @@ defmodule Fix.GroupNodeRestartSteps do
 
   def names3, do: [:three, :three_line]
 
+  # ... and those of test/step102_group_shard_node_restart_test.exs
+  def shard_names, do: [:shard_told, :shard_not_told]
+
   # {how the shards are formed, auto_connect, the moment b starts again,
   #  the steps of a, b, (c,) and b2}
   # (the moments: from the end of the formation, on one clock for all)
@@ -273,8 +276,9 @@ defmodule Fix.GroupNodeRestartSteps do
      ]}
   end
 
-  # While apart: b registers "k" (the time 2), then a registers it (the
-  # time 1, the earlier one), both answered :ok. b stops and starts
+  # While apart: a registers "k" (the time 1, the earlier one), then b
+  # registers it (the time 2), both answered :ok; on real nodes, where
+  # the time is the node's clock, a's is the earlier one too. b stops and starts
   # while apart; the link is made. The registration of the node that is
   # gone is in nobody's journal: a keeps "k" and is sent nothing. (With
   # no stop a would be sent the signal when the link is made: the later
@@ -285,14 +289,14 @@ defmodule Fix.GroupNodeRestartSteps do
        [
          {0, :trap},
          {1000, {:part, :b}},
-         {1600, {:register, "k"}},
+         {1200, {:register, "k"}},
          {2000, {:stop, :b}},
          {3000, {:start_node, :b}},
          {4000, {:heal, :b}},
          {4500, :signal},
          {4500, :read}
        ],
-       [{1500, {:register, "k"}}, {1700, :read}],
+       [{1600, {:register, "k"}}, {1700, :read}],
        [{3000, :start}, {4600, :read}]
      ]}
   end
@@ -453,5 +457,95 @@ defmodule Fix.GroupNodeRestartSteps do
          {5700, :read}
        ]
      ]}
+  end
+
+  # Step 102: a's shard is started again while b is away. a and b are
+  # members and "k" is b's. b stops at 1000; at 1100 a's shard is lost
+  # and at 1200 a shard is started in its place, with the tables of the
+  # first (`:lose_shard`, `:shard_again`: Fix.GroupShardNodeRestart for
+  # the model, Fix.GroupNodeRestartPeer for real nodes). The shard that
+  # is lost had been told `nodedown`. b starts again at 2000, b2 joins
+  # and registers "k", and a makes the link at 3000. Read on a at 800,
+  # 1500 and 3500, on b2 at 3600.
+  def scenario(:shard_told) do
+    {:pair, true, 2000,
+     [
+       [
+         {0, {:join, "room"}},
+         {800, :read},
+         {1000, {:stop, :b}},
+         {1100, :lose_shard},
+         {1200, :shard_again}
+       ] ++ shard_reads(),
+       [{100, {:join, "room"}}, {200, {:register, "k"}}],
+       shard_b2()
+     ]}
+  end
+
+  # The same with a's shard lost at 1000, before b stops at 1100: no
+  # shard of a is told `nodedown` (the one that is lost is not told, or
+  # is told and is lost with it; the one that is started at 1200 was
+  # not there).
+  def scenario(:shard_not_told) do
+    {:pair, true, 2000,
+     [
+       [
+         {0, {:join, "room"}},
+         {800, :read},
+         {1000, :lose_shard},
+         {1100, {:stop, :b}},
+         {1200, :shard_again}
+       ] ++ shard_reads(),
+       [{100, {:join, "room"}}, {200, {:register, "k"}}],
+       shard_b2()
+     ]}
+  end
+
+  # (Model only.) shard_not_told, and then the lease a's new shard gave
+  # the old b ends: a turn of the anti-entropy timer of a's shard at
+  # 4000 with its clock at 16 s (the lease is 15 s from the shard's
+  # start, which is at 0 on that clock), a turn of the new b's shard at
+  # 4100 and one more of a's at 4200. Read at 4500 and 4600.
+  def scenario(:shard_not_told_lease) do
+    {shape, auto, born, [a, b, b2]} = scenario(:shard_not_told)
+
+    {shape, auto, born,
+     [
+       a ++
+         [
+           {4000, {:turn, 16_000}},
+           {4200, {:turn, 16_000}},
+           {4500, :read},
+           {4500, :peers},
+           {4500, {:authority, :b}}
+         ],
+       b,
+       b2 ++ [{4100, {:turn, 0}}, {4600, :signal}, {4600, :read}, {4600, :peers}]
+     ]}
+  end
+
+  defp shard_reads do
+    [
+      {1500, :read},
+      {1500, :peers},
+      {1500, {:authority, :b}},
+      {2000, {:start_node, :b}},
+      {3000, {:heal, :b}},
+      {3500, :read},
+      {3500, :peers},
+      {3500, {:authority, :b}}
+    ]
+  end
+
+  defp shard_b2 do
+    [
+      {2000, :trap},
+      {2000, :start},
+      {2500, {:join, "room"}},
+      {2600, {:register, "k"}},
+      {3600, :signal},
+      {3600, :read},
+      {3600, :peers}
+    ]
   end
 end

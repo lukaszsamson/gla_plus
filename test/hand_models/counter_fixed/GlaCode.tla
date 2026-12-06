@@ -62,6 +62,8 @@ TermMods == {}
 KeepAlive == {}
 ExpectExit == {}
 CatchSegs == {}
+GlaSleepSegs == {}
+GlaNodeSteps == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE
 GlaOtp == 28

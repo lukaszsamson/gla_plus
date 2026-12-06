@@ -82,7 +82,27 @@ defmodule GlaPlus.Check do
   def run(scenario) do
     started = System.monotonic_time(:millisecond)
     scenario = Scenario.new(scenario)
-    result = run_scenario(scenario)
+
+    # node_steps: :together -- a run with a :global name or a link between
+    # two nodes is none the steps of a node can be taken together in (the
+    # invariant GlaNodeStepsOk says so): the check is done with them apart.
+    result =
+      case run_scenario(scenario) do
+        %__MODULE__{kind: :node_steps_apart} = first ->
+          again = run_scenario(%{scenario | node_steps: :forced_apart})
+
+          %{
+            again
+            | stats:
+                Map.merge(again.stats, %{
+                  node_steps_first: Map.take(first.stats, [:generated, :distinct, :tlc_ms])
+                })
+          }
+
+        result ->
+          result
+      end
+
     log_timing(scenario, result, System.monotonic_time(:millisecond) - started)
     result
   end
@@ -118,6 +138,22 @@ defmodule GlaPlus.Check do
       File.write!(
         path,
         "#{scenario.name},#{result.kind},#{stats[:generated]},#{stats[:distinct]}\n",
+        [:append]
+      )
+    end
+
+    # GLA_OUTCOMES=FILE: name, kind, the property of a counterexample,
+    # whether the steps of a node were taken together, how many ends of
+    # runs were collected and a hash of them (to compare what a scenario
+    # finds with a switch of the kernel on and off)
+    if path = System.get_env("GLA_OUTCOMES") do
+      ends = result.terminals && Enum.sort(result.terminals)
+
+      File.write!(
+        path,
+        "#{scenario.name},#{result.kind},#{inspect(result.property)}," <>
+          "#{GlaPlus.Scenario.node_steps?(scenario) and result.stats[:node_steps_first] == nil}," <>
+          "#{ends && length(ends)},#{:erlang.phash2(ends, 4_294_967_296)}\n",
         [:append]
       )
     end
@@ -245,11 +281,18 @@ defmodule GlaPlus.Check do
           "MC.cfg" =>
             RunDir.cfg(
               constants,
-              generic(scenario) ++ invariants(scenario),
+              generic(scenario) ++
+                invariants(scenario) ++
+                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk"], else: []),
               scenario.properties ++
                 for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}")
             ),
-          "outcomes.cfg" => RunDir.cfg(constants, generic(scenario)),
+          "outcomes.cfg" =>
+            RunDir.cfg(
+              constants,
+              generic(scenario) ++
+                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk"], else: [])
+            ),
           "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
         })
       )
@@ -464,6 +507,9 @@ defmodule GlaPlus.Check do
               "an invariant of the abstract specification is false in a state that is reached",
             trace: render(out.trace)
         }
+
+      {:invariant, "GlaNodeStepsOk"} ->
+        %{result | kind: :node_steps_apart}
 
       {:invariant, "GlaPropOk" <> i} ->
         {_kind, mod, fun} = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
@@ -1058,7 +1104,13 @@ defmodule GlaPlus.Check do
 
   defp add_terminals(result, dir, scenario) do
     out = tlc(dir, "outcomes.cfg", scenario)
-    if out.outcome == :no_error, do: %{result | terminals: out.terminals}, else: result
+
+    case out.outcome do
+      :no_error -> %{result | terminals: out.terminals}
+      # (further on than the counterexample: see run/1)
+      {:invariant, "GlaNodeStepsOk"} -> %{result | kind: :node_steps_apart}
+      _ -> result
+    end
   end
 
   defp unsupported_text(nil), do: "unsupported code reached"
@@ -1075,6 +1127,12 @@ defmodule GlaPlus.Check do
       "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process, #{Map.get(scenario.bounds, :max_spawns, 3)} processes started during the run; exceeding one is inconclusive",
       "properties may observe committed server state, client results and completion only"
     ] ++
+      if(Scenario.node_steps?(scenario),
+        do: [
+          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others; the states in between are not visited"
+        ],
+        else: []
+      ) ++
       if(scenario.clock == :quiet,
         do: [
           "clock: :quiet -- code takes no time: the clock moves only when no process can take a step and every timer that is due has been delivered"

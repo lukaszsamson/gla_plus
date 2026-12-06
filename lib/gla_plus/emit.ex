@@ -132,6 +132,10 @@ defmodule GlaPlus.Emit do
     GlaRegistrySource == #{if scenario.registry == :source, do: "TRUE", else: "FALSE"}
     ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
     CatchSegs == {#{Enum.map_join(compiled.catch_segs, ", ", &Compiler.str/1)}}
+    \\* the receives that take no message, and whether the steps of one node
+    \\* are taken together (node_steps:; see GlaAlone in the kernel)
+    GlaSleepSegs == {#{Enum.map_join(compiled.sleep_segs, ", ", &Compiler.str/1)}}
+    GlaNodeSteps == #{if GlaPlus.Scenario.node_steps?(scenario), do: "TRUE", else: "FALSE"}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)

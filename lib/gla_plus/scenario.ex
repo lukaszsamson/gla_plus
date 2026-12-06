@@ -43,6 +43,25 @@ defmodule GlaPlus.Scenario do
   like clients (they can be in `keep_alive`). An entry is one start: a
   node that starts twice has two entries, in the order of the starts.
 
+  `node_steps: :together` (with `nodes:`) makes fewer states of what one
+  node does by itself. What a process does between two uses of a shared
+  ETS table is one step where no other process of its node can run before
+  it has gone on: the others are dead, have returned, sleep (under
+  `clock: :quiet`) or wait for a start on the node. And a step that only
+  the process or its node can tell (a new reference, a unique integer, a
+  persistent term, a look for a name of the node, a new timer, the start
+  of a sleep, a callback of a GenServer that returns `:noreply`) is taken
+  before all other steps instead of in every order with them. Other nodes
+  cannot see either, so the runs and what they end with are the same; the
+  states in between are not visited. It is left `:apart` by itself for a
+  scenario with a property of every state (`invariants:`, `props:`,
+  `refines:`, `properties:`, a check by name that is not about the end of
+  a run), with `async_signals`, `lifecycle`, `replay:`, `registry:
+  :source` or a clock that is not quiet, and the check is done again with
+  the steps apart when the run has a `:global` name or lock or a link
+  between processes of two nodes. The default is `:apart`.
+  `GLA_NODE_STEPS=1` and `=0` say it for every scenario.
+
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
@@ -79,6 +98,10 @@ defmodule GlaPlus.Scenario do
             # are still on their way (by default a death and its
             # consequences are one moment)
             async_signals: false,
+            # :together -- with nodes: what a process does between two uses
+            # of a shared table is one step where nobody else of its node
+            # can run (see GlaAlone in the kernel)
+            node_steps: :apart,
             task_stream: :model,
             lifecycle: false,
             nodes: [],
@@ -152,6 +175,7 @@ defmodule GlaPlus.Scenario do
           clock: boolean() | :quiet,
           shared_ets: boolean(),
           async_signals: boolean(),
+          node_steps: :together | :apart | :forced_apart,
           task_stream: :model | :source,
           lifecycle: boolean(),
           nodes: keyword([atom()]),
@@ -214,6 +238,39 @@ defmodule GlaPlus.Scenario do
   @doc "The names `checks:` takes."
   @spec checks() :: [atom()]
   def checks, do: @checks
+
+  # the checks by name that look at the end of a run and at nothing else
+  @end_checks [
+    :one_outcome,
+    :no_stray_messages,
+    :no_leftover_processes,
+    :no_leftover_monitors,
+    :no_leftover_locks,
+    :no_leftover_timers
+  ]
+
+  @doc """
+  Whether the steps of one node are taken together in this scenario
+  (`node_steps:`, or `GLA_NODE_STEPS`): asked for, and nothing in the
+  scenario looks at the states in between or lets a process of a node
+  run or end at a moment the kernel does not see (see `GlaAlone` in
+  GlaKernel.tla).
+  """
+  @spec node_steps?(t()) :: boolean()
+  def node_steps?(%__MODULE__{} = s) do
+    asked =
+      case System.get_env("GLA_NODE_STEPS") do
+        "1" -> true
+        "0" -> false
+        _ -> s.node_steps == :together
+      end
+
+    asked and s.node_steps != :forced_apart and s.nodes != [] and not s.async_signals and
+      not s.lifecycle and
+      s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and
+      s.refines == [] and s.properties == [] and s.replay == [] and
+      s.registry == :model and s.checks -- @end_checks == []
+  end
 
   @doc """
   The scenario's properties that are Elixir functions, in the order in
@@ -427,6 +484,9 @@ defmodule GlaPlus.Scenario do
       do: raise(ArgumentError, "task_stream: expects :model or :source")
 
     unless is_boolean(s.lifecycle), do: raise(ArgumentError, "lifecycle: expects a boolean")
+
+    unless s.node_steps in [:together, :apart],
+      do: raise(ArgumentError, "node_steps: expects :together or :apart")
 
     unless s.floats in [nil, :fractions],
       do: raise(ArgumentError, "floats: is nil or :fractions, got #{inspect(s.floats)}")

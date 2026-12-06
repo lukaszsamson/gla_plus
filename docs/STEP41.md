@@ -1418,3 +1418,139 @@ order of the terms now. Before, it was the order in which TLC's CHOOSE
 takes the elements of a set, which is fixed for a set but not said
 anywhere; for the pids of a node it was the same order (a node with
 three processes prints as before). No count of states moved.
+
+## Steps of one node taken together (step 105)
+
+A scenario option, `node_steps: :together` (with `nodes:`), that makes
+fewer states of what one node does by itself. The default is
+`:apart`: nothing changes for a scenario that does not ask.
+
+What makes a step. A process runs until it does something another
+process could tell: a send, a receive, a call of the kernel (a new
+reference, a timer, a name, a monitor, ...), a return of a callback,
+and with `shared_ets` every use of a table others can see. Each of
+those ends a step, and TLC takes the steps of all processes in every
+order. On two or three nodes much of that is nobody's business but the
+node's: its tables, names and persistent terms cannot be read from
+another node.
+
+Two things are done with `:together`:
+
+  * What a process does between two uses of a shared table is one step
+    where no other process of its node can run before it has gone on:
+    every other process of the node is dead, has returned, sleeps
+    (a receive that takes no message, for a time that has not come,
+    which under `clock: :quiet` comes only when nobody can take a
+    step) or waits for a start on the node. A process in any other
+    receive, and an idle server, can be sent a message from another
+    node at any moment; with one of those on the node nothing is
+    joined.
+  * A step that only the process or its node can tell is taken before
+    all other steps, not in every order with them: a new reference, a
+    unique integer, a persistent term read or written, a look for a
+    name of the node, `Process.flag`, a new timer, the start and the
+    end of a sleep, a callback of a GenServer that returns `:noreply`.
+    Not among them, because another node can tell: `register` and
+    `unregister`, `Node.list/0`, monitors, `cancel_timer`, `spawn` and
+    starts, every send, and the step that takes a message.
+
+Why the same runs are there (the argument is in GlaKernel.tla, at
+`GlaAlone` and at `GlaFirst`). Every step that the model with the
+steps apart could take in between is a step of another node or of the
+kernel. It reads and writes nothing the joined or early step reads or
+writes, and cannot end the process or wake a process of its node, so
+the two can be swapped: a run with the steps apart has the same steps
+of every process in the same order, and the same end, as a run that is
+still there. Three things carry that and are checked in every state
+(the invariant `GlaNodeStepsOk`): no `:global` name or lock, no link
+between processes of two nodes, no exit signal from one node to
+another. A run that has one stops the check, and the check is done
+again with the steps apart (the result has the states of the first
+attempt in `stats.node_steps_first`). A row of early steps that came
+back to a state would keep every other process from running: after 16
+that could go round, one state is taken with all its steps.
+
+What is not promised. The states in between are not visited, so a
+property of every state could tell: with `invariants:`, `props:`,
+`refines:`, `properties:` or a check by name that is not about the end
+of a run the steps stay apart, and so they do with `async_signals`,
+`lifecycle`, `replay:`, `registry: :source`, one node, or a clock that
+is not quiet. What is read from the end of a run (`finally:`,
+`observe:`, the outcomes, a deadlock, a crash) is found as before. A
+stop of a node is the one step that is not swapped but compared: it
+leaves the same state before the early step and after it, except for
+how many references the process had made, which names the references
+a process of that node makes after the node has started again. The
+argument is one on paper; it has not been proved with a tool, and
+what stands for it is below.
+
+Checked (test/step105_node_steps_test.exs, three nodes, a process on
+each, apart and together; the same verdict and the same ends of runs
+in both):
+
+  * tables of three nodes and a token passed round: 1 185 distinct
+    states apart, 78 together;
+  * what a table says depends on which of two messages from two nodes
+    is taken last: both orders are found (1 395 and 136);
+  * a reader that a message from another node wakes between two writes
+    of a process of its own node: the four things it can read are all
+    found, and the law "the rows are equal" fails in both (700 and
+    644: almost nothing is joined, the reader could run);
+  * the same with a reader that sleeps: one outcome (234 and 178);
+  * a writer linked to a process of another node, which ends it
+    between two writes: stopped after 8 states at the link, done again
+    apart, three outcomes.
+
+That the conditions matter: with "the others cannot run" taken out of
+a copy of the kernel, the reader scenario finds two of its four
+outcomes and misses the other two. With the invariant taken out, the
+linked writer still has its three outcomes (once the exit signal is on
+its way the steps are apart anyway), so the link in the invariant is
+caution and not something a scenario here needs.
+
+The same scenarios apart and together (`GLA_NODE_STEPS=0` and `=1`
+force it for every scenario that qualifies; `GLA_OUTCOMES=FILE` writes
+the verdict, the property and a hash of the ends of runs of every
+check): steps 83, 87, 89, 91, 92, 96 and 99, the default tests of
+steps 94, 97, 98 and 101, step 94's conflict while parted, step 98's
+join, line_conflict and apart_conflict, and step 101's held. Of
+116 checks 66 qualify, 9 of them with a counterexample (the other 14
+counterexamples are of scenarios that stay apart, most for `:global`);
+in none does the verdict, the property of the counterexample or the
+set of ends of runs differ. Distinct states and seconds of TLC,
+on a machine that was doing much else (the seconds say little):
+
+                                        apart    together          s      s
+    steps 83, 87, 89, 91, 92, 96, 99
+      38 checks that qualify          199 785     197 581        461    412
+      of them three_nodes_pg          146 464     145 282        262    237
+              two_nodes_beam_monitor      198         162
+              node_restart_twice          242         221
+    steps 94, 97, 98, 101, default
+      24 checks                       236 237     208 326        759    724
+      of them group_three_found        11 411       9 564         36     34
+              group_three_line_join    30 789      27 393         72     50
+              group_three_withdrawn    35 542      34 120         51     64
+              group_two_join            4 391       3 840         14     13
+              group_node_restart_held  17 922      15 536         40     28
+    step 94, conflict while parted     95 880      92 445        158    149
+    step 98, join                      51 815      26 826         59     36
+             line_conflict            102 419      94 696        258    113
+             apart_conflict           607 336     558 010        823    801
+
+The gain is where a node has work of its own between messages: little
+in Group, whose shards mostly send, receive and read `Node.list/0`,
+and whose tables are private (`shared_ets` is off, so there is nothing
+to join; only the early steps count).
+
+Two searches that did not end before were tried with it, 30 minutes of
+TLC each, four workers, on the loaded machine: three shards that start
+at the same moment with all links (1 011 026 distinct states and
+209 712 still to visit when it was stopped), and step 98's
+connected_conflict (1 002 208 and 148 490). Neither ended. Both are a
+product of what three shards do with their messages, which this does
+not touch.
+
+So the default stays `:apart`. Nothing was found against the option,
+but it buys a tenth of the states where it was wanted, and a pass
+would rest on an argument that only tests stand for.

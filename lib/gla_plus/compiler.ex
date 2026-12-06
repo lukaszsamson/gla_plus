@@ -519,6 +519,8 @@ defmodule GlaPlus.Compiler do
             binaries: [],
             # continuations of effects inside a try: they take an exception
             catch_segs: [],
+            # continuations of receives that take no message (a sleep)
+            sleep_segs: [],
             # where timers are started ("file:line"), for budgets by place
             timer_sites: [],
             # the program has a closure with effects (compiled as process code)
@@ -687,6 +689,7 @@ defmodule GlaPlus.Compiler do
       integers: MapSet.new(),
       binaries: MapSet.new(),
       catch_segs: [],
+      sleep_segs: [],
       timer_sites: MapSet.new()
     })
 
@@ -767,6 +770,7 @@ defmodule GlaPlus.Compiler do
          integers: Enum.sort(st.integers),
          binaries: Enum.sort(st.binaries),
          catch_segs: Enum.reverse(st.catch_segs),
+         sleep_segs: Enum.reverse(st.sleep_segs),
          timer_sites: Enum.sort(st.timer_sites),
          effect_closures: Process.get(:gla_effect_closures, false),
          spawns: Process.get(:gla_spawns, false),
@@ -1860,6 +1864,24 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # A receive that takes no message: one with no clause, and the sleep of
+  # GlaPlus.Prelude, whose one clause is for an atom that nothing sends.
+  # A process that waits in one goes on when its time has come and for no
+  # other reason (see GlaAsleep in the kernel).
+  defp takes_nothing?(%{msg: msg, taken: taken}) do
+    :cerl.type(taken) == :case and :cerl.type(:cerl.case_arg(taken)) == :var and
+      :cerl.var_name(:cerl.case_arg(taken)) == :cerl.var_name(msg) and
+      Enum.all?(:cerl.case_clauses(taken), fn clause ->
+        body = :cerl.clause_body(clause)
+
+        (:cerl.type(body) == :seq and primop?(:cerl.seq_arg(body), :recv_next)) or
+          match?(
+            [{:c_literal, _, :gla_never_sent_to_a_sleeper}],
+            :cerl.clause_pats(clause)
+          )
+      end)
+  end
+
   defp comp_receive(shape, env, ctx, k) do
     here = Process.get(:gla_loc)
     here_code = loc()
@@ -1942,6 +1964,9 @@ defmodule GlaPlus.Compiler do
          )
 
          update(&%{&1 | receives: [{name, test} | &1.receives]})
+
+         if takes_nothing?(shape),
+           do: update(&%{&1 | sleep_segs: [name | &1.sleep_segs]})
 
          env_code =
            if env_vars == [],

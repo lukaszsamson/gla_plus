@@ -43,10 +43,11 @@ VARIABLES
   halt,     \* <<>> or why exploration stopped (overflow / unsupported)
   pgNet,     \* per-scope membership view and incoming updates, per node they come from
   lifecycle, \* optional start and exit events
+  gla_turn,  \* node_steps: how many steps in a row were taken before all others
   last      \* what the last action did; for traces only, not in the VIEW
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
-view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle>>
+view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, gla_turn>>
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -1869,6 +1870,99 @@ HeapIns(hp, ins) ==
 BatchProbe(o) ==
   ("h" \in DOMAIN o /\ (o.h.uses > 1 \/ (o.h.out # <<>> /\ o.tag # "yield")))
     => (TLCGet(2) \/ (PrintT("GLA_ETS_BATCH") /\ TLCSet(2, TRUE)))
+(* Steps of one node taken together (GlaNodeSteps; node_steps: :together). *)
+(*                                                                         *)
+(* A step ends where a table that other processes can see was used, so     *)
+(* that they can run in between. The tables of a node are read and written *)
+(* by the processes of that node only (HeapOf), so between two such uses   *)
+(* of p only a process of p's node can tell what p has done so far. Where  *)
+(* none of them can take a step before p has gone on, the uses are one     *)
+(* step: GlaAlone(p).                                                      *)
+(*                                                                         *)
+(* GlaAsleep(q): q takes no step while p can take one, whatever the other  *)
+(* nodes and the kernel do meanwhile. It is dead or not started; or has    *)
+(* returned; or waits in a receive that takes no message (GlaSleepSegs: a  *)
+(* sleep) for a time that has not come, which under the quiet clock comes  *)
+(* only when nobody can take a step; or waits for a process of its own     *)
+(* node to finish its init/1 (the answer is sent by that process, the      *)
+(* timeout is a time again). A process in any other receive, and a server  *)
+(* that is idle, can be sent a message by another node at any moment: with *)
+(* one of those on the node no step is taken together.                     *)
+(*                                                                         *)
+(* GlaAlone(p) also needs: no clock, or the quiet one (monotonic_time is   *)
+(* read from the heap, and a sleep ends by the clock); no exit signal on   *)
+(* its way to a process of the node; no alias of a process of the node.    *)
+(* GlaNodeStepsOk (an invariant, checked in every state) needs: no :global *)
+(* name, lock or write, no link between processes of two nodes, and no     *)
+(* exit signal from one node to another (the kernel has none today: such   *)
+(* a signal stops the check as unsupported). Then nothing ends a process   *)
+(* of the node between two uses except a stop of the node, and nothing     *)
+(* another node does changes what p reads there: the runner takes a        *)
+(* violation of GlaNodeStepsOk as "not for this scenario" and checks again *)
+(* with the steps apart. (Until the first global name or such link in a    *)
+(* run the steps taken together were sound, so a run that has one is found *)
+(* to have one.)                                                           *)
+(*                                                                         *)
+(* Why the same runs are there. Write a step of p with the steps apart as  *)
+(* H L1 .. Lk E: H is how it begins (it takes a message, or goes on after  *)
+(* a call of the kernel), L1 .. Lk are the stretches between uses of       *)
+(* tables, E is what the last one ends with (a send, a return, a wait, a   *)
+(* call of the kernel). Settle makes them one step where GlaAlone holds at *)
+(* the start: the state does not change inside a step, so it holds for     *)
+(* every Li. With GlaAlone, every step x that can happen between H and E   *)
+(* in the model with the steps apart is a step of another node or of the   *)
+(* kernel, and it commutes with H and with every Li: x does not read or    *)
+(* write the node's tables, p's frame or p's dictionary; an Li reads, of   *)
+(* what x can change, nothing (the processes that are alive and the names, *)
+(* which pure code reads, it reads for its own node; the clock stands      *)
+(* still); H takes the head of p's mailbox or the first message a receive  *)
+(* accepts, which a message put behind it does not change. So x can be     *)
+(* moved to before H, and a run with x in between has the same steps in    *)
+(* the same order for every process, and the same state at the end, as a   *)
+(* run that is here. Two things are not a commutation: a stop of p's node  *)
+(* between H and E leaves the state it leaves when it comes before H (p's  *)
+(* frame, mailbox and timers and the node's tables are gone either way;    *)
+(* a reference in sys.late that only p's reply could use may differ, and   *)
+(* so may the count of the references p has made, which names those a      *)
+(* process of the node makes when it has started again and nothing else);  *)
+(* and                                                                     *)
+(* a message that fills p's mailbox to the bound before H where there was  *)
+(* room after it stops the check as inconclusive (that run is one of the   *)
+(* model with the steps apart too).                                        *)
+(*                                                                         *)
+(* What is not visited: the states in which p is between two uses. They    *)
+(* differ from a state that is visited in p's frame, the node's tables,    *)
+(* and in that H has happened and E has not. So what is read from the end  *)
+(* of a run (finally:, observe:, the checks by name, a deadlock), a crash  *)
+(* and a wait cycle (which stay) are found as before; a function or a      *)
+(* predicate of every state (invariants:, props:, refines:) could tell,    *)
+(* and with one the runner leaves the steps apart. It does so too with     *)
+(* async_signals, a clock that is not quiet, lifecycle, replay:.           *)
+GlaSameNode(p, q) == sys.place[p] = sys.place[q]
+GlaAsleep(q) ==
+  \/ ~Alive(q)
+  \/ frame[q].pc = "done"
+  \/ /\ Receiving(q) /\ frame[q].pc \in GlaSleepSegs
+     /\ \/ frame[q].wait.after = TAtom("infinity")
+        \/ GlaClock /\ GlaClockQuiet /\ IsInt(frame[q].wait.after) /\ frame[q].wait.at > sys.now
+  \/ /\ Starting(q) /\ StartIdx(q) = 0
+     /\ Alive(frame[q].wait.to) /\ GlaSameNode(q, frame[q].wait.to)
+     /\ \/ ~frame[q].wait.stmo
+        \/ sys.ctmo >= MaxCallTimeouts
+        \/ GlaClock /\ GlaClockQuiet /\ frame[q].wait.at > sys.now
+GlaAlone(p) ==
+  /\ GlaNodeSteps /\ p \in DOMAIN sys.place
+  /\ ~GlaClock \/ GlaClockQuiet
+  /\ \A q \in Procs \ {p} : GlaSameNode(p, q) => GlaAsleep(q)
+  /\ \A d \in sys.doomed : (d[1] \in Procs /\ GlaSameNode(p, d[1])) => d[4] \notin {"link", "exit"}
+  /\ \A a \in sys.als : ~(a.ref[1] \in Procs /\ GlaSameNode(p, a.ref[1]))
+GlaNodeStepsOk ==
+  GlaNodeSteps =>
+    /\ sys.gn = {} /\ sys.gnWrites = {} /\ sys.gl = {} /\ sys.gnResolver.worker = NoProc
+    /\ \A l \in sys.links : \A q \in l : \A r \in l : sys.place[q] = sys.place[r]
+    /\ \A d \in sys.doomed : (d[4] \in {"link", "exit"} /\ d[1] \in Procs /\ d[3] \in Procs)
+                                => sys.place[d[1]] = sys.place[d[3]]
+
 (* What the step comes to once returns and raises have been taken through *)
 (* the return frames: a return with a frame on the stack continues in that *)
 (* frame's segment, in the same step; an exception continues in the        *)
@@ -1889,6 +1983,12 @@ Settle(p, o, stk) ==
       \* can tell from what it does next.)
       ELSE IF o.tag = "yield" /\ o.h.uses = 0 /\ o.h.out = <<>>
       THEN Settle(p, Via5(Step, p, o.k, o.env, TAtom("ok"), o.h), s)
+      \* ... and when tables that others can see were used and nobody of
+      \* the node can run before p goes on (see GlaAlone). The uses are
+      \* counted from here again: BatchProbe is for uses that had no end
+      \* of a step between them.
+      ELSE IF o.tag = "yield" /\ o.h.out = <<>> /\ GlaAlone(p)
+      THEN Settle(p, Via5(Step, p, o.k, o.env, TAtom("ok"), [o.h EXCEPT !.uses = 0]), s)
       ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
       THEN Settle(p, Via5(Step, p, s[i].k, WithRaise(s[i].env, o.class, o.raw),
                           TAtom("ok"), o.h),
@@ -2005,6 +2105,7 @@ Init ==
   /\ heap   = [p \in Procs |-> EmptyHeap]
   /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
   /\ lifecycle = <<>>
+  /\ gla_turn = 0
   /\ sys    = SysInit
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
@@ -2895,7 +2996,96 @@ NodeUp(p) ==
                 /\ last' = lst
                 /\ UNCHANGED <<st, mbox, result, refc, heap, halt>>
 
-KernelStep ==
+(* node_steps: a step that goes before all others.                         *)
+(*                                                                         *)
+(* In a state where a process has such a step, that step is the only one   *)
+(* taken (KernelStep); the others are taken from the state it leads to.    *)
+(* That loses no run when the step t commutes with every step x that the   *)
+(* model with the steps apart can take before it: then a run x1 .. xk t is *)
+(* the run t x1 .. xk, with the same steps of every process in the same    *)
+(* order and the same state at the end.                                    *)
+(*                                                                         *)
+(* GlaWakes(p): a sleep whose time has come ends. The step changes p's     *)
+(* frame and nothing else, and no message can end the sleep instead, so it *)
+(* commutes with everything (the clock does not move while p can do it).   *)
+(*                                                                         *)
+(* GlaKind(p) > 0: p goes on with code C that ends in E, with GlaAlone(p).  *)
+(* C reads p's own heap and, of what others can change, the tables, names  *)
+(* and processes of p's node, which stand still (GlaAlone). E is one of:   *)
+(*   a call of the kernel that is for p or for p's node:                   *)
+(*     make_ref           the counter of p's references;                   *)
+(*     unique_int         the counter of p's node;                         *)
+(*     pt_get, pt_put, pt_erase   the persistent terms of p's node;        *)
+(*     whereis            (of an atom or a pid) the names of p's node;     *)
+(*     flag               whether p traps exits, which a signal on its way *)
+(*                        to p would read: GlaAlone says there is none;    *)
+(*     group_leader       p's own;                                         *)
+(*     send_after, start_timer   a new timer, whose reference nobody has;  *)
+(*   the start of a sleep: p's frame;                                      *)
+(*   the return of a callback of a GenServer with noreply: p's frame and   *)
+(*     state and its idle timer (nothing ends p before it, GlaAlone, so    *)
+(*     the state a dead server is left with is the same).                  *)
+(* None of these is read or written by a step of another node or by the    *)
+(* kernel's own actions, and none of those can end p, wake a process of    *)
+(* p's node or change what C reads (a process that has died and whose      *)
+(* tables, links and monitors are not dealt with yet keeps every process   *)
+(* from running, Calm, so Bury comes first as it does with the steps       *)
+(* apart). A stop of p's node is the exception, as above: it leaves the    *)
+(* same state before the step and after it but for the counts of p's       *)
+(* references. Not in the list, because another node                       *)
+(* can tell: register and unregister (a message to {name, node} is lost or *)
+(* not), Node.list/0 and what makes or takes a link, monitors,             *)
+(* cancel_timer (the timer may fire), spawn and start (the order of the    *)
+(* pids), alive?, every send, and the first step of a callback (it takes   *)
+(* the message).                                                           *)
+(*                                                                         *)
+(* A row of such steps that came back to a state would keep every other    *)
+(* process from running for ever. A return ends a row (the server takes   *)
+(* its next message with all others), a new reference, unique integer or   *)
+(* timer is new in every state of a row, and a sleep under the clock ends  *)
+(* when time has passed, which is no such step. What can go round: reads   *)
+(* and writes of persistent terms, names and flags, and sleeps with no     *)
+(* clock (GlaRound). gla_turn counts those in a row, and after GlaMaxTurn  *)
+(* of them one state is taken with all its steps.                          *)
+GlaMaxTurn == 16
+GlaLocalOps == {"make_ref", "unique_int", "pt_get", "pt_put", "pt_erase", "whereis_a", "whereis_g",
+                "flag", "group_leader", "send_after", "start_timer"}
+GlaRound(o) == \/ o.tag = "sys" /\ o.op \notin {"make_ref", "unique_int", "send_after", "start_timer"}
+               \/ o.tag = "recv" /\ ~GlaClock
+GlaWakes(p) ==
+  /\ Alive(p) /\ Calm(p) /\ Receiving(p) /\ MailboxReady(p)
+  /\ frame[p].pc \in GlaSleepSegs /\ IsInt(frame[p].wait.after)
+  /\ GlaClock => frame[p].wait.at <= sys.now
+  /\ \A a \in sys.als : a.ref[1] # p
+GlaLocalEnd(p, o, ctx) ==
+  /\ "h" \in DOMAIN o /\ o.h.out = <<>>
+  /\ \/ /\ o.tag = "sys" /\ o.op \in GlaLocalOps
+        /\ o.op = "whereis_g" => (Len(o.args) >= 1 /\ (IsAtom(o.args[1]) \/ IsPid(o.args[1])))
+        /\ LET r == SysCall(p, o.op, o.args, mbox, o.loc)
+           IN r.kind = "ok" /\ r.born = NoProc /\ ~r.hold /\ r.over = <<>>
+     \/ o.tag = "recv" /\ o.k \in GlaSleepSegs
+     \/ /\ o.tag = "ret" /\ ctx.k \in {"call", "cast", "info", "cont"}
+        /\ \/ IsTagged(o.val, 2, "noreply")
+           \/ IsTagged(o.val, 3, "noreply") /\ ExtraOk(Elem(o.val, 3))
+\* 0: p has no step that goes first; 1: it has one; 2: one that can go round
+GlaKindOf(p, gla_s) ==
+  IF Len(gla_s.stk) <= MaxStack /\ GlaLocalEnd(p, gla_s.o, frame[p].ctx)
+  THEN (IF GlaRound(gla_s.o) THEN 2 ELSE 1) ELSE 0
+GlaKind(p) ==
+  IF GlaWakes(p) THEN (IF GlaClock THEN 1 ELSE 2)
+  ELSE IF /\ Alive(p) /\ Calm(p) /\ ~frame[p].wait.w
+          /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
+          /\ GlaAlone(p)
+  \* (the step is worked out once: a set of one element holds its value)
+  THEN CHOOSE k \in {GlaKindOf(p, gla_s) :
+                       gla_s \in {Settle(p, Via5(Step, p, frame[p].pc, frame[p].env,
+                                                 IF "timedout" \in DOMAIN frame[p].wait
+                                                 THEN TAtom("$timeout") ELSE TAtom("ok"),
+                                                 HeapOf(p)), StackOf(frame[p].ctx))}} : TRUE
+  ELSE 0
+GlaFirst == {x \in {<<p, GlaKind(p)>> : p \in Procs} : x[2] > 0}
+
+GlaAllSteps ==
   \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
                          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
                          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
@@ -2917,6 +3107,13 @@ KernelStep ==
   \/ CallStall
   \/ Stutter
 
+KernelStep ==
+  \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst ELSE {}} :
+    IF gla_c # {}
+    THEN \E x \in {CHOOSE y \in gla_c : TRUE} :
+           /\ Run(x[1]) \/ Recv(x[1])
+           /\ gla_turn' = IF x[2] = 2 THEN gla_turn + 1 ELSE gla_turn
+    ELSE GlaAllSteps /\ gla_turn' = 0
 
 PgDeliver(q) ==
   /\ halt = <<>>
@@ -2924,6 +3121,7 @@ PgDeliver(q) ==
        pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, Head(pgNet[q].pending[n]), {x \in Procs : sys.place[x] = n}),
                               ![q].pending[n] = Tail(@)]
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ gla_turn' = 0
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle>>
 
 LocalStep ==
@@ -2946,6 +3144,7 @@ Next ==
      THEN LET q == CHOOSE q \in full : TRUE
           IN /\ Halt(<<"overflow", "mailbox", q>>,
                      [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
+             /\ gla_turn' = 0
              /\ UNCHANGED <<pgNet, lifecycle, heap, sys>>
      ELSE LocalStep \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 

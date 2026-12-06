@@ -1394,6 +1394,12 @@ gives its shards their integers by hand (1 and 1); with this the code's
 own call would give the old b and the new b the same integer too, as
 on the real nodes.
 
+Run with the code's own call (step 101, `generation: :own`, the stub of
+`new_generation/0` taken out): `again` passes with its one outcome
+(the old b and the new b have the same integer without anyone saying
+so), and the copy that keeps a node's generation after `nodedown` is
+found by it (20 477 generated, 5 437 distinct, 20 s).
+
 A law that calls a helper written as process code. A law (`finally:`,
 `invariants:`, `observe:`) is compiled like a callback and its value is
 read from the operator. Three kinds of helper are written as process

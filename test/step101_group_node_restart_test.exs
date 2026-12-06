@@ -529,6 +529,41 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     end
   end
 
+  # Step 103: `WireProtocol.new_generation/0` as it is in the checkout,
+  # `{System.unique_integer([:monotonic, :positive]), make_ref()}`, with
+  # the model's unique integers (one count for each node, from the start
+  # when the node starts again). The tests above give the integers by
+  # hand (1 and 1); here nothing says what they are.
+  describe "the generation is the code's own" do
+    @tag scenario: :again
+    @tag generation: :own
+    test "a node that starts again: one outcome", %{ebin: ebin} do
+      r = model(:again, ebin, stubs: own_generation(), tag: "_own")
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert r.terminals == [@props.expected(:again)]
+    end
+
+    @tag mutant: :keeps_authority
+    @tag generation: :own
+    test "the generation of a node that is gone is kept: found by the restart", _ctx do
+      r =
+        model(:again, keeps_authority(),
+          stubs: own_generation(),
+          tag: "_own_mutant",
+          observe: false
+        )
+
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.GroupNodeRestartProps.again/1"
+    end
+  end
+
+  defp own_generation do
+    Fix.GroupEts.stubs()
+    |> Map.merge(Fix.GroupRestart.stubs())
+    |> Map.delete({Group.Replica.WireProtocol, :new_generation, 0})
+  end
+
   defp keeps_rows do
     mutant(
       "mutant-nodedown-keeps-rows",

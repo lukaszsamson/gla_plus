@@ -714,8 +714,14 @@ defmodule GlaPlus.Check do
                  else:
                    "(GlaPV#{i}.tag = \"ret\" /\\ GlaPV#{i}.val \\in {TAtom(\"true\"), TAtom(\"false\")})"
 
+             # (Settle: a helper the compiler wrote as process code called
+             # through a return frame returns into the function here, as it
+             # does in a step of a process; without it the helper's value
+             # was taken for the function's)
              """
-             GlaPV#{i} == GlaProp#{i}(CHOOSE p \\in Procs : TRUE, GlaView)
+             GlaPV#{i} == LET gla_p == CHOOSE p \\in Procs : TRUE
+                              gla_s == Settle(gla_p, GlaProp#{i}(gla_p, GlaView), <<>>)
+                          IN IF gla_s.stk = <<>> THEN gla_s.o ELSE [tag |-> "frames"]
              GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
              GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")
              """
@@ -988,6 +994,9 @@ defmodule GlaPlus.Check do
         diag = Enum.find(compiled.diagnostics, &(&1.id == id))
 
         "the property function #{name} reaches code that is not translated: #{unsupported_text(diag)}"
+
+      [{{:rec, %{"tag" => "frames"}}, _} | _] ->
+        "the property function #{name} makes calls deeper than the bound max_stack"
 
       [{{:rec, %{"tag" => tag}}, _} | _] ->
         "the property function #{name} has an effect (#{tag}): a property is a function of the view and nothing else"

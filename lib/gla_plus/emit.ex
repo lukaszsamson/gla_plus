@@ -201,8 +201,9 @@ defmodule GlaPlus.Emit do
     InitFrame(p) ==
       CASE #{Enum.map_join(server_parts ++ statem_parts ++ client_parts, "\n    [] ", &"p = #{&1.name} -> #{&1.init}")}
 
-    \\* the scenario's properties that are Elixir functions, of the view
-    #{props |> Enum.with_index(1) |> Enum.map_join("\n", fn {op, i} -> "GlaProp#{i}(self, v) == #{op}(self, v, EmptyHeap)" end)}
+    \\* the scenario's properties that are Elixir functions, of the view (the
+    \\* heap: no table, and the fields a step counts in, see Settle)
+    #{props |> Enum.with_index(1) |> Enum.map_join("\n", fn {op, i} -> "GlaProp#{i}(self, v) == #{op}(self, v, [next |-> 0, tabs |-> <<>>, pd |-> <<>>, out |-> <<>>, uses |-> 0])" end)}
 
     HandleCall(p, req, from, s, h) ==
       #{dispatch(server_parts ++ started, :call, "req, from, s, h")}

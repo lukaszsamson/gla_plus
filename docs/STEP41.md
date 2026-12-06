@@ -1393,3 +1393,21 @@ Group's `WireProtocol.new_generation/0` is such an integer. Step 101
 gives its shards their integers by hand (1 and 1); with this the code's
 own call would give the old b and the new b the same integer too, as
 on the real nodes.
+
+A law that calls a helper written as process code. A law (`finally:`,
+`invariants:`, `observe:`) is compiled like a callback and its value is
+read from the operator. Three kinds of helper are written as process
+code of their own and called through a return frame: a function with
+steps that is not small, a loop with steps called from a place that is
+not a last call (step 95), and a function of a library given a closure
+with steps. "With steps" is a property of the text: a `send` on a path
+the law never takes is enough (a function a program and its law share).
+Nobody took the return for a law, so the value of the helper was read
+as the value of the law: `observe:` gave the helper's value (3 where
+the function returns a tuple of five), a law was reported as "returned
+3, which is not true or false", and a law whose helper returns `false`
+was a counterexample though the law is true. The value of a law now
+goes through the return frames as a step of a process does (`Settle`).
+More calls inside each other than `max_stack` stop the check and say
+so. test/step103_law_helpers_test.exs: eleven checks, ten of them
+failed before.

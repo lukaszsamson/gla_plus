@@ -1,0 +1,158 @@
+# Stubs
+
+A stub replaces a function, for the model only, by one written in
+Elixir. It is how a scenario gets past code the model does not have
+(the wall clock, the network, a library that is not translated) and
+how it cuts away code that is not the point of the check. A stub is
+also a claim about the replaced function that the checker does not
+verify, and it can hide behaviour: see "What a stub can cost".
+
+## When a stub is needed
+
+A run that reaches a function the model neither translates nor knows
+stops the check:
+
+```
+UNSUPPORTED  call to :telemetry.execute/3 at lib/my_app/worker.ex:14 (in MyApp.Worker.done/1)
+```
+
+The line names the function as it is called in the compiled code,
+which is not always what the source says: `System.monotonic_time()`
+is reported as `:erlang.monotonic_time/0`, because Elixir inlines it.
+Stub the function the line names.
+
+## The syntax
+
+```elixir
+stubs: %{
+  {:telemetry, :execute, 3} => {MyStubs, :execute},
+  {System, :system_time, 1} => {MyStubs, :system_time}
+}
+```
+
+The key is the function replaced, `{module, name, arity}`; the value is
+`{module, name}` of a function with the same arity. The stub module has
+to be compiled for the scenario like the rest of its code: in `files:`
+or in the project. Every replacement is listed in the result's
+assumptions ("System.system_time/1 is replaced by the scenario's stub
+MyStubs.system_time/1").
+
+```elixir
+defmodule MyStubs do
+  def execute(_event, _measurements, _metadata), do: :ok
+  def system_time(:millisecond), do: GlaPlus.Model.choose([0, 1000])
+end
+```
+
+A stub is translated like any other code, so it can do what that code
+can: send, call, receive, raise. It can also leave a value to the
+checker: `GlaPlus.Model.choose(options)` makes one run for each option.
+
+Private functions can be replaced too: `{MyApp.Worker, :fresh_id, 0}`
+replaces the private `fresh_id/0` wherever the module calls it
+(`test/step12_stubs_test.exs` in the repository).
+
+## Logging, telemetry and the clock
+
+What these do without a stub, as observed with GLA+ 0.1.0 on Elixir 1.21
+and OTP 28, one client that makes the call and returns:
+
+| Call | Without a stub | Stub to write |
+|---|---|---|
+| `Logger.info/1`, `debug`, `warning`, `error` (the macros) | Skipped: the macro's "is this level enabled?" is answered no, so the message is not built, and the call returns `:ok`. The result lists "Logger calls are skipped". | none |
+| `:logger.info/1` and the other level functions of `:logger` | Skipped: the call returns `:ok` (its arguments are computed as usual). Erlang's `?LOG_*` macros are answered "not allowed". | none |
+| `Logger.metadata/1` | `UNSUPPORTED call to Logger.metadata/1` | `def metadata(_), do: :ok` |
+| `:telemetry.execute/3` | `UNSUPPORTED call to :telemetry.execute/3` | `def execute(_, _, _), do: :ok` |
+| `:telemetry.span/3` | `UNSUPPORTED call to :telemetry.span/3` | `def span(_event, _meta, fun), do: elem(fun.(), 0)` (runs the function, returns its result) |
+| `System.monotonic_time/0,1` without `clock:` | `UNSUPPORTED call to :erlang.monotonic_time/0` (or `System.monotonic_time/1`) | a stub, or a `clock:` in the scenario |
+| `System.monotonic_time/0,1` with `clock: :quiet` or `clock: true` | Reads the model's clock in milliseconds, which is also the native unit; 0 at the start. Two reads with no step between them give the same value. | none |
+| `System.system_time/0,1`, `:os.system_time/1`, `DateTime.utc_now/0` | Unsupported, with any `clock:` | a stub; `System.system_time/0` is reported as `:erlang.system_time/0` |
+| `IO.puts/1` | `UNSUPPORTED call to IO.puts/1` | `def puts(_), do: :ok` |
+
+The stubs in the last column were run: each check then passes, with the
+stub among the assumptions. A stub that drops a telemetry event or a
+log line also drops whatever a handler attached to it would do; a
+handler that sends a message or writes a table is behaviour the model
+then does not have.
+
+## What a stub can cost
+
+A stub decides where the model's steps are. The checker interleaves
+processes only between steps: a step is one process running until its
+next send, receive, call or other effect that another process could
+see. A stub that turns a call to another process into a call of a
+function in the same process removes a step, and with it every
+interleaving that would have come in between.
+
+This was measured on a published issue
+([phoenixframework/group#32](https://github.com/phoenixframework/group/issues/32);
+`test/step104_group_published_issues_test.exs` in the repository). A
+shard handles a peer's message with two requests to another process,
+`Group.Replica.Data`; a shard killed between them leaves Data with the
+first and not the second, and the shard started in its place never
+sends the peer what it should. The scenarios of the earlier steps
+stubbed `GenServer.call/3` to Data by calling `Data.handle_call/3` in
+the shard itself (the shard owned the tables). An ETS operation of a
+table's owner is no step, so both requests, and everything up to the
+shard's next send, were one step:
+
+- With that stub, a search in which another process kills the shard at
+  any moment passes. The kill cannot come between the two requests.
+- With a stub that makes the answer of Data a step of its own, the
+  same search fails the law, and the trace is the issue's: the shard
+  has Data's answer to the first request and is dead.
+
+The second stub is the first one followed by a step:
+
+```elixir
+def data_call_then_a_step(server, request, timeout) do
+  reply = data_call(server, request, timeout)
+  :answered = GlaPlus.Model.choose([:answered])
+  reply
+end
+```
+
+`GlaPlus.Model.choose/1` is an effect, so it ends a step even with one
+option. Nothing in the passes of the earlier steps said that a kill
+between two requests was not among the runs; the notes listed "a shard
+that ends in the middle of a write" as not checked, and its weight was
+not known until somebody else's finding fell in it.
+
+So: when a stub replaces a call to another process, or a sequence of
+operations another process could observe, ask whether something could
+happen in between on the BEAM, and if it matters, put a step there.
+
+## Timers: `timer_budgets`
+
+A timer may fire at any moment, at most `max_timer_fires` times in a
+run (by default 2). `timer_budgets` gives a timer its own budget:
+
+```elixir
+timer_budgets: %{idle: 0, "replica.ex:3599" => 0}
+```
+
+`:idle` is the timeout a callback returns; `"file.ex:LINE"` is a timer
+started at that line (the base name of the file). `0` holds the timer:
+it never fires. Holding a periodic timer (an anti-entropy turn, a
+heartbeat) is a common way to keep a search finite. A timer held at 0
+is an assumption of the scenario, listed in the result ("timers started
+at replica.ex:3599 never fire"), and a pass can still be exhaustive. A
+timer whose budget (`max_timer_fires`, or a budget above 0) is used up
+while it can still fire makes a pass `not exhaustive`, and the result
+says so: the runs in which it fires again were not explored.
+
+## Choices: `GlaPlus.Model.choose/1`
+
+```elixir
+def get(_url), do: GlaPlus.Model.choose([{:ok, 200}, {:error, :timeout}])
+```
+
+The checker makes one successor for each option, so every option is
+explored in every place the stub is called. A choice is a step. On the
+BEAM, outside the checker, `choose/1` takes its values from the process
+dictionary key `:gla_choices` (a list, taken from the front) and
+raises without one.
+
+Scenarios with stubs are not replayed on the BEAM: `mix gla.check
+--replay` does not write the script for them, because the script runs
+the real modules.

@@ -554,6 +554,11 @@ defmodule GlaPlus.Scenario do
 
   @random_defaults [runs: 1000, depth: 100, seed: nil]
 
+  @spec refuse_random(String.t(), String.t()) :: no_return()
+  defp refuse_random(what, why) do
+    raise ArgumentError, "search: {:random, ...} cannot be used with #{what}: #{why}"
+  end
+
   @doc """
   Checks `search:` and returns the scenario with it in its full form.
 
@@ -590,27 +595,23 @@ defmodule GlaPlus.Scenario do
             "search: {:random, ...} seed: is a non-negative integer, got #{inspect(opts[:seed])}"
     end
 
-    refuse = fn what, why ->
-      raise ArgumentError, "search: {:random, ...} cannot be used with #{what}: #{why}"
-    end
-
     if :one_outcome in s.checks,
       do:
-        refuse.(
+        refuse_random(
           "checks: [:one_outcome]",
           "that every finished run ends with the same observation is a statement about all runs, which a random search does not see; check it with search: :exhaustive"
         )
 
     if s.properties != [],
       do:
-        refuse.(
+        refuse_random(
           "properties: (temporal formulas)",
           "how TLC's simulation mode checks a temporal formula on a run that is cut at its depth has not been established for GLA+; check them with search: :exhaustive"
         )
 
     if s.refines != [],
       do:
-        refuse.(
+        refuse_random(
           "refines:",
           "a refinement is a temporal formula, and how TLC's simulation mode checks one on a run that is cut at its depth has not been established for GLA+; check it with search: :exhaustive"
         )

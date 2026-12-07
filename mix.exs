@@ -42,6 +42,7 @@ defmodule GlaPlus.MixProject do
             GlaPlus.Scenario,
             GlaPlus.Laws,
             GlaPlus.Laws.Error,
+            GlaPlus.Laws.Distributed,
             GlaPlus.Model,
             GlaPlus.Node
           ],

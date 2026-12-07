@@ -1120,12 +1120,44 @@ defmodule GlaPlus.Check do
       "#{d.what} at #{d.loc}" <>
         if(d.stack == [], do: "", else: " (in #{Enum.join(d.stack, " <- ")})")
 
+  defp delivery(%{nodes: []}),
+    do:
+      "delivery: one node; one mailbox per receiver, a message is in it when it is sent (on-heap queues); off_heap queues and distribution are not covered"
+
+  defp delivery(scenario) do
+    names = Keyword.keys(scenario.nodes)
+
+    links =
+      case scenario.links do
+        nil ->
+          "every two of them linked at the start"
+
+        [] ->
+          "none of them linked at the start"
+
+        links ->
+          "linked at the start: " <> Enum.map_join(links, ", ", fn {a, b} -> "#{a} - #{b}" end)
+      end
+
+    "delivery: #{length(names)} nodes (#{Enum.join(names, ", ")}), #{links}" <>
+      if(scenario.auto_connect == false,
+        do: ", a link is made only by Node.connect/1 (dist_auto_connect never)",
+        else: ""
+      ) <>
+      "; on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); nodes other than these, and a link that fails on its own, are not covered"
+  end
+
   defp assumptions(scenario, compiled) do
     [
-      "delivery: one mailbox per receiver, enqueue at send time (on-heap queues, one node); off_heap queues and distribution are not covered",
-      "no crash injection: a process dies only by its own code or by an exit signal from another process of the scenario",
+      delivery(scenario),
+      "no crash injection: a process dies only by its own code, by an exit signal from another process of the scenario" <>
+        if(scenario.nodes == [],
+          do: "",
+          else:
+            ", or when a process of the scenario stops its node (GlaPlus.Node.stop/1: a halt, not a shutdown)"
+        ),
       "bounds: integers #{scenario.bounds.min_int}..#{scenario.bounds.max_int}, mailbox length #{scenario.bounds.max_mailbox}, #{Map.get(scenario.bounds, :max_stack, 16)} return frames per process, #{Map.get(scenario.bounds, :max_spawns, 3)} processes started during the run; exceeding one is inconclusive",
-      "properties may observe committed server state, client results and completion only"
+      "properties observe, in the states between steps: the state of a server as of its last return, results of clients, which processes are alive or have ended and why, mailboxes, links, monitors, the processes started during the run and what the scenario's view functions read; not a callback that is half done"
     ] ++
       if(Scenario.node_steps?(scenario),
         do: [

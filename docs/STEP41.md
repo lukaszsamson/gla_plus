@@ -1560,3 +1560,38 @@ not touch.
 So the default stays `:apart`. Nothing was found against the option,
 but it buys a tenth of the states where it was wanted, and a pass
 would rest on an argument that only tests stand for.
+
+## After a review: a node that stops, the options of unique_integer, what a result says it covers
+
+Three things a reviewer found, each run before it was changed.
+
+`node_steps: :together` with a node that stops lost an end of a run. A
+server of b sends `:armed` to a client of a, sets `trap_exit` and
+returns `{:noreply, :after}`; the client, told, stops b; the law reads
+the server's last state. Apart: `:before` and `:after`, 31 states, a
+counterexample of `:one_outcome`. Together: `:after` only, 23 states,
+an exhaustive pass. The return was a step taken before all others, so
+the stop could not come before it; and the notes of step 105 said a
+stop "is compared, not commuted", which is wrong for a server's
+committed state. Now `GlaNodeStepsOk` has no node that stops or has
+stopped, and such a scenario is checked again with the steps apart
+(both give the two ends; `test/step105_node_steps_test.exs`). The
+on/off comparison of step 105 had restart scenarios in it and did not
+find this: none of them had a law that reads a server of the node
+that stops.
+
+`:erlang.unique_integer/1` did not look at its options. On the BEAM
+`unique_integer([:bogus])` is an ArgumentError and
+`unique_integer([:monotonic]) > 0` is false; the model gave `true` for
+both. Now the options are a list of `:positive` and `:monotonic` or
+badarg, and without `:positive` the integers begin above the scenario's
+least integer (negative, in the order of the calls). Nine statements
+against the BEAM in `test/step103_node_identity_test.exs`. Still not in
+the model: which numbers, and that the integers without `:monotonic`
+are in no order.
+
+Every result said "one node; distribution is not covered" and
+"properties may observe committed server state, client results and
+completion only". The first line is now made from the scenario (the
+nodes, the links at the start, `auto_connect`, what moves a link), and
+the second says what the view has.

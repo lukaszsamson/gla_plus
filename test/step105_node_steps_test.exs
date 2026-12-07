@@ -168,4 +168,38 @@ defmodule GlaPlus.Step105NodeStepsTest do
       end
     end
   end
+
+  # A server of b tells alice (on a) that it is armed, and returns with
+  # another state; alice, told, stops b. What the server is left with
+  # is the state of its last return: :before if the stop came first.
+  # A return with :noreply is a step taken before all others, and with
+  # it the stop could not come first: the steps are left apart where a
+  # node stops (GlaNodeStepsOk), and both ends are found.
+  test "a node that stops: checked with the steps apart, both ends found" do
+    run = fn name, opts ->
+      Check.run(
+        Map.merge(
+          %{
+            name: "node_steps_halt_" <> name,
+            files: ["test/fixtures/node_steps_halt.ex"],
+            servers: [srv: {Fix.NodeStepsHalt, []}],
+            clients: [alice: {Fix.NodeStepsHalt, :client, [{:pid, :srv}]}],
+            nodes: [a: [:alice], b: [:srv]],
+            clock: :quiet,
+            observe: {Fix.NodeStepsHalt, :seen},
+            checks: [:one_outcome]
+          },
+          Map.new(opts)
+        )
+      )
+    end
+
+    apart = run.("apart", [])
+    together = run.("together", node_steps: :together)
+    assert apart.kind == :counterexample, Check.format(apart)
+    assert Enum.sort(apart.terminals) == [:after, :before]
+    same(apart, together)
+    refute together?(together)
+    assert together.stats.node_steps_first
+  end
 end

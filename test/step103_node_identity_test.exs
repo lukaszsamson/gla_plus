@@ -169,6 +169,30 @@ defmodule GlaPlus.Step103NodeIdentityTest do
       })
 
     assert r.kind == :pass, Check.format(r)
-    assert [%{alice: {:ok, {[1, 2], 3, 4}}}] = r.terminals
+    # (without :positive they are negative, and count on: -7 and -5 with
+    # the scenario's least integer -8; with it they are 2 and 4)
+    assert [%{alice: {:ok, {[first, 2], third, 4}}}] = r.terminals
+    assert first < 0 and third < 0 and third == first + 2
+  end
+
+  # The options of unique_integer/1 against the BEAM: without :positive
+  # the integers are negative, and anything but :positive and :monotonic
+  # is an ArgumentError.
+  test "the options of unique_integer/1" do
+    statements = [
+      ~S|:erlang.unique_integer([:monotonic]) > 0|,
+      ~S|:erlang.unique_integer() > 0|,
+      ~S|:erlang.unique_integer([]) > 0|,
+      ~S|:erlang.unique_integer([:positive]) > 0|,
+      ~S|System.unique_integer([:positive, :monotonic]) > 0|,
+      ~S|a = :erlang.unique_integer([:monotonic]); a < :erlang.unique_integer([:monotonic])|,
+      ~S|try do :erlang.unique_integer([:bogus]) > 0 rescue ArgumentError -> :badarg end|,
+      ~S|try do :erlang.unique_integer(:positive) > 0 rescue ArgumentError -> :badarg end|,
+      ~S"try do :erlang.unique_integer([:positive | :monotonic]) > 0 rescue ArgumentError -> :badarg end"
+    ]
+
+    for statement <- statements do
+      assert GlaPlus.Fuzz.compare([statement]) == [:same], statement
+    end
   end
 end

@@ -42,7 +42,7 @@ defmodule GlaPlus.Step1CounterTest do
     assert manifest["bounds"]["max_int"] == 2
     assert is_binary(manifest["inputs"]["test/fixtures/counter_fixed.ex"])
     assert manifest["toolchain"]["otp"] == System.otp_release()
-    assert Enum.any?(manifest["assumptions"], &(&1 =~ "enqueue at send time"))
+    assert Enum.any?(manifest["assumptions"], &(&1 =~ "a message is in it when it is sent"))
     assert Enum.any?(manifest["assumptions"], &(&1 =~ "timeouts are not modelled"))
   end
 

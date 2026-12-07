@@ -992,8 +992,20 @@ SysCall(p, op, g2, mb, loc) ==
     \* was, and is not greater because it was made later. Not in the model:
     \* that the integers without monotonic are in no order (here they are
     \* in the order of the calls), the negative ones, and which numbers.
+    \* The options: a list of positive and monotonic, anything else is
+    \* badarg. Without positive the BEAM's integers begin at the least one
+    \* it has and are negative for longer than a run lasts: here they
+    \* begin above MinInt (so a comparison with 0 says what it says on the
+    \* BEAM, as long as MinInt is negative).
     [] op = "unique_int" ->
-         SysOk(TInt(sys.uniq[NodeAt(p)] + 1), [sys EXCEPT !.uniq[NodeAt(p)] = @ + 1], mb)
+         LET gla_opts == IF Len(g2) = 0 THEN TList(<<>>) ELSE g2[1]
+             gla_n == sys.uniq[NodeAt(p)] + 1
+         IN IF ~IsList(gla_opts)
+               \/ \E i \in 1..Len(gla_opts.l) : gla_opts.l[i] \notin {TAtom("positive"), TAtom("monotonic")}
+            THEN SysBad
+            ELSE SysOk(TInt(IF \E i \in 1..Len(gla_opts.l) : gla_opts.l[i] = TAtom("positive")
+                            THEN gla_n ELSE MinInt + gla_n),
+                       [sys EXCEPT !.uniq[NodeAt(p)] = @ + 1], mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
                 "rg_meta", "rg_put_meta", "rg_whereis"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
@@ -1895,8 +1907,9 @@ BatchProbe(o) ==
 (* GlaNodeStepsOk (an invariant, checked in every state) needs: no :global *)
 (* name, lock or write, no link between processes of two nodes, and no     *)
 (* exit signal from one node to another (the kernel has none today: such   *)
-(* a signal stops the check as unsupported). Then nothing ends a process   *)
-(* of the node between two uses except a stop of the node, and nothing     *)
+(* a signal stops the check as unsupported), and no node that stops or    *)
+(* has stopped. Then nothing ends a process                                *)
+(* of the node between two uses, and nothing                               *)
 (* another node does changes what p reads there: the runner takes a        *)
 (* violation of GlaNodeStepsOk as "not for this scenario" and checks again *)
 (* with the steps apart. (Until the first global name or such link in a    *)
@@ -1919,13 +1932,12 @@ BatchProbe(o) ==
 (* accepts, which a message put behind it does not change. So x can be     *)
 (* moved to before H, and a run with x in between has the same steps in    *)
 (* the same order for every process, and the same state at the end, as a   *)
-(* run that is here. Two things are not a commutation: a stop of p's node  *)
-(* between H and E leaves the state it leaves when it comes before H (p's  *)
-(* frame, mailbox and timers and the node's tables are gone either way;    *)
-(* a reference in sys.late that only p's reply could use may differ, and   *)
-(* so may the count of the references p has made, which names those a      *)
-(* process of the node makes when it has started again and nothing else);  *)
-(* and                                                                     *)
+(* run that is here. Two things are not a commutation. A stop of p's node  *)
+(* between H and E is not the stop before H: a server is left with the     *)
+(* state of its last return, which a law reads after the stop, and that    *)
+(* differs (found by a server that says so to another node and returns:    *)
+(* test/step105_node_steps_test.exs). So GlaNodeStepsOk has no stop of a   *)
+(* node, and a scenario with one is checked with the steps apart. And      *)
 (* a message that fills p's mailbox to the bound before H where there was  *)
 (* room after it stops the check as inconclusive (that run is one of the   *)
 (* model with the steps apart too).                                        *)
@@ -1959,6 +1971,10 @@ GlaAlone(p) ==
 GlaNodeStepsOk ==
   GlaNodeSteps =>
     /\ sys.gn = {} /\ sys.gnWrites = {} /\ sys.gl = {} /\ sys.gnResolver.worker = NoProc
+    \* (a node that stops: what its servers are left with, which a law can
+    \* read after the stop, depends on how far each had come, and a step
+    \* taken before all others is one the stop can no longer come before)
+    /\ sys.down = {} /\ \A q \in Procs : ~(NodeWait(q) /\ frame[q].wait.gn = "node_stop")
     /\ \A l \in sys.links : \A q \in l : \A r \in l : sys.place[q] = sys.place[r]
     /\ \A d \in sys.doomed : (d[4] \in {"link", "exit"} /\ d[1] \in Procs /\ d[3] \in Procs)
                                 => sys.place[d[1]] = sys.place[d[3]]
@@ -3030,9 +3046,8 @@ NodeUp(p) ==
 (* p's node or change what C reads (a process that has died and whose      *)
 (* tables, links and monitors are not dealt with yet keeps every process   *)
 (* from running, Calm, so Bury comes first as it does with the steps       *)
-(* apart). A stop of p's node is the exception, as above: it leaves the    *)
-(* same state before the step and after it but for the counts of p's       *)
-(* references. Not in the list, because another node                       *)
+(* apart; and no node stops, GlaNodeStepsOk). Not in the list, because    *)
+(* another node                                                            *)
 (* can tell: register and unregister (a message to {name, node} is lost or *)
 (* not), Node.list/0 and what makes or takes a link, monitors,             *)
 (* cancel_timer (the timer may fire), spawn and start (the order of the    *)

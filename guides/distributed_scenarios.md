@@ -1,0 +1,354 @@
+# Distributed scenarios
+
+A scenario can place its processes on two or three nodes. The checker
+then explores, besides every order of the processes' steps, messages
+that are on their way between nodes, links between nodes that the
+scenario's code takes away and makes again, and nodes that stop and
+start again when the scenario's code says so.
+
+The models of two and three nodes are younger than the single-node
+model. Each feature below was compared with real `:peer` nodes (see
+"How the model was compared with real nodes"), but fewer programs have
+run through them. A pass is a bounded check of the scenario under the
+assumptions the result lists, as on one node.
+
+## An example: two instances that each believe they hold
+
+`examples/single_holder/holder.ex` has one instance of a GenServer on
+each of two nodes. An instance is the holder when its node's name is
+the least of the nodes it can see, and it decides again when it starts
+and whenever `:net_kernel.monitor_nodes/1` tells it that a node went or
+came:
+
+```elixir
+defmodule Example.Holder do
+  use GenServer
+
+  def init(mode) do
+    :ok = :net_kernel.monitor_nodes(true)
+    {:ok, {mode, holder?()}}
+  end
+
+  def handle_info({:nodedown, _node}, {mode, _}), do: {:noreply, {mode, holder?()}}
+  def handle_info({:nodeup, _node}, {:recheck, _}), do: {:noreply, {:recheck, holder?()}}
+  def handle_info({:nodeup, _node}, {:keep, holder}), do: {:noreply, {:keep, holder}}
+
+  defp holder?, do: node() == Enum.min([node() | Node.list()])
+end
+
+defmodule Example.Operator do
+  # takes the link to the other node away, and makes it again
+  def partition(other) do
+    true = Node.disconnect(node(other))
+    true = Node.connect(node(other))
+    :ok
+  end
+end
+```
+
+Two laws, as Elixir functions of the view (`view.state` has what each
+server last returned, `nil` before `init/1` has returned):
+
+```elixir
+defmodule Example.HolderLaws do
+  # in every state: never two holders
+  def at_most_one(view), do: not (holder?(view.state.alpha) and holder?(view.state.beta))
+
+  # when a run has ended: exactly one holder
+  def exactly_one(view), do: holder?(view.state.alpha) != holder?(view.state.beta)
+
+  defp holder?({_mode, holder}), do: holder
+  defp holder?(nil), do: false
+end
+```
+
+`examples/single_holder/split_brain.exs` puts `alpha` on the node
+`left`, `beta` and the operator on `right`, and asks for the first law
+in every state:
+
+```elixir
+%{
+  name: "example_split_brain",
+  files: ["holder.ex"],
+  nodes: [left: [:alpha], right: [:beta, :operator]],
+  servers: [alpha: {Example.Holder, :recheck}, beta: {Example.Holder, :recheck}],
+  clients: [operator: {Example.Operator, :partition, [{:pid, :alpha}]}],
+  invariants: [{Example.HolderLaws, :at_most_one}]
+}
+```
+
+    mix gla.check examples/single_holder/split_brain.exs
+
+```
+COUNTEREXAMPLE  Example.HolderLaws.at_most_one/1: the function is false in a state that is reached
+    1 [alpha   ] GlaPlus.Node.monitor(true)    (examples/single_holder/holder.ex:12)
+    2 [alpha   ] nodes()    (examples/single_holder/holder.ex:20)
+    3 [alpha   ] returns {:ok, {:recheck, true}}    (examples/single_holder/holder.ex:13)
+    4 [beta    ] GlaPlus.Node.monitor(true)    (examples/single_holder/holder.ex:12)
+    5 [operator] disconnect(:left)    (examples/single_holder/holder.ex:26)
+    6 [beta    ] nodes()    (examples/single_holder/holder.ex:20)
+    7 [beta    ] returns {:ok, {:recheck, true}}    (examples/single_holder/holder.ex:13)
+states: 2084 generated, 558 distinct, depth 8
+```
+
+While the nodes are apart each instance sees only its own node and
+holds. That is what a decision made from the nodes in sight gives; the
+question is what happens when the link is back. `after_heal.exs` is the
+same scenario with the second law only, checked when a run has ended
+(`finally:`):
+
+    mix gla.check examples/single_holder/after_heal.exs
+
+```
+PASS  (exhaustive for this scenario and these bounds)
+states: 35396 generated, 4368 distinct, depth 17
+```
+
+Every run, whatever the order of the disconnect, the connect, the two
+`init/1` calls and the `nodedown` and `nodeup` messages, ends with one
+holder. `keep_after_heal.exs` starts the instances with `:keep`, which
+do not decide again on `nodeup`:
+
+    mix gla.check examples/single_holder/keep_after_heal.exs
+
+```
+COUNTEREXAMPLE  Example.HolderLaws.exactly_one/1: the function is false for a run that has ended
+    1 [operator] disconnect(:left)    (examples/single_holder/holder.ex:26)
+    2 [beta    ] GlaPlus.Node.monitor(true)    (examples/single_holder/holder.ex:12)
+    3 [beta    ] nodes()    (examples/single_holder/holder.ex:20)
+    4 [beta    ] returns {:ok, {:keep, true}}    (examples/single_holder/holder.ex:13)
+    5 [operator] connect(:left)    (examples/single_holder/holder.ex:27)
+    ...
+   11 [beta    ] handle_info({:nodeup, :left}), returns {:noreply, {:keep, true}}    (examples/single_holder/holder.ex:18)
+```
+
+(The numbers of states are those of one run on Elixir 1.21 and OTP 28;
+they can differ elsewhere.) `test/examples_distributed_test.exs` in the
+repository runs the three files. These scenarios cannot be replayed on
+the BEAM by `--replay`, which is for one node.
+
+## Placing processes: `nodes:`
+
+```elixir
+nodes: [left: [:alpha], right: [:beta, :operator]]
+```
+
+Every process of `servers`, `statems` and `clients` is on exactly one
+node; two or three nodes. A process started during the run is on its
+creator's node. `node/0` and `node/1` give the node's name as the
+scenario writes it (`:left`), `Node.list/0` the other nodes it has a
+link to, in the order of the terms. Names, ETS tables and persistent
+terms belong to a node: a name registered on `left` is not seen on
+`right`.
+
+What the model has between nodes:
+
+- A send to a pid or to `{name, node}`. Between two nodes a message is
+  on its way for any number of steps; messages of one sender to one
+  receiver arrive in the order they were sent; a message can be on its
+  way when the link goes, and is then lost.
+- Monitors of a process of another node; a link goes and they end with
+  `:noconnection`.
+- Links between processes of two nodes (`:noconnection` when the link
+  between the nodes goes, `:noproc` for a process that is gone).
+- `Node.monitor/2` (one `{:nodedown, node}`) and
+  `:net_kernel.monitor_nodes/1` (`{:nodedown, node}` and
+  `{:nodeup, node}`, on their way like messages).
+- `:pg`: a scope on each node, started on each node that takes part.
+  A scope has its own members and those of the scopes of the nodes it
+  has a link to; `get_members` and `which_groups` can lag behind a
+  join, leave, death or disconnect on the other node. On three nodes a
+  scope does not pass on what it knows of a third node's members.
+- `:global` names and locks, on two nodes only (below).
+
+`view.connected` is `true` while every node sees every other (always,
+on one node); `view.links` lists the links that are there, as pairs of
+nodes in the order of their names.
+
+## Links between nodes: `links:`, `auto_connect:`, `Node.connect/1`, `Node.disconnect/1`
+
+By default every two nodes are linked at the start. `links: [{:a, :b},
+{:b, :c}]` says which links there are at the start (here none between
+`a` and `c`).
+
+A link goes and comes only where the scenario's code says so:
+`Node.disconnect(node)` takes the link between the caller's node and
+the one named, `Node.connect(node)` makes it; a link does not fail by
+itself. To explore a partition at any moment, give a client the
+disconnect; the checker places it among the other steps in every
+order.
+
+With `auto_connect: true` (the default) a send, a monitor or a link
+over a link that is not there makes it, as on the BEAM. With
+`auto_connect: false` it does not (the nodes of `-kernel
+dist_auto_connect never`): the message is lost, the monitor and the
+link end with `:noconnection`, and only `Node.connect/1` makes the
+link.
+
+Three nodes are those of `-connect_all false`: no node is connected
+because a third one knows it, and none is disconnected to keep
+partitions from overlapping. So a - b and b - c without a - c can last.
+On real nodes with the default settings it does not:
+`prevent_overlapping_partitions` (the default since OTP 25) makes
+`:global` disconnect such nodes within about 100 ms.
+
+## Nodes that stop and start: `restart:` and `GlaPlus.Node`
+
+A process of another node stops a node and starts it again:
+
+```elixir
+:ok = GlaPlus.Node.stop(node(bob))
+:ok = GlaPlus.Node.start(node(bob))
+```
+
+Both return `:ok` when it has happened. `restart:` says which
+processes the node has when it starts again, written like clients; an
+entry is one start, so a node that starts twice has two entries. From
+`test/step99_node_restart_test.exs`:
+
+```elixir
+nodes: [left: [:alice], right: [:bob]],
+clients: [
+  alice: {Fix.NodeRestart, :news, [{:pid, :bob}]},
+  bob: {Fix.NodeRestart, :idle, [{:pid, :alice}]}
+],
+restart: [right: [bob2: {Fix.NodeRestart, :greets, [{:pid, :alice}]}]],
+keep_alive: [:alice, :bob, :bob2]
+```
+
+The stop is a halt, not a shutdown: the node's processes end (the view
+has `{:exit, :"$nodedown"}` for one that had not returned) and no
+`terminate/2` runs; its names, tables, persistent terms, timers,
+aliases and `:pg` scopes are gone; monitors and links from other nodes
+end with `:noconnection`; node monitors and `monitor_nodes`
+subscribers of the nodes it was linked to are told `nodedown`. While it
+is down a message to it is lost and `Node.connect/1` returns `false`.
+After the start no link is there until a send or `Node.connect/1`
+makes it; the pids of the old processes name nobody (a monitor says
+`:noproc`); `{name, node}` reaches the new process once it has
+registered. Unique integers start again on a node that starts again,
+so an integer of the new node can equal one of the old node, as on
+real nodes.
+
+A stop happens only where a process of the scenario asks for it: the
+checker does not inject node failures by itself.
+
+## `:global`
+
+`:global` names (also `{:global, name}` names of a GenServer), locks
+(`set_lock`, `del_lock`) and `trans` are modelled on two nodes that are
+linked at the start, with `auto_connect: true` and no node that stops.
+Each node decides a lock request for itself; a failed request rolls
+back the nodes that granted it. After a partition each node can
+register the same name; when the nodes find each other the name
+servers resolve the conflict (the default resolver, or the program's
+own, which runs as a process). The guide "Scenarios and properties"
+has the details.
+
+`:global` stops the check as `unsupported` on three nodes, with
+`auto_connect: false`, with `links:` that leave the two nodes without
+their link at the start, and after a node has stopped (or when a node
+stops while `:global` has names or locks). Also unsupported: a
+disconnect while a resolver of a name conflict runs, and a conflict
+between two processes of one node.
+
+## What is not modelled
+
+Each of these stops the check as `unsupported` and names what was
+reached:
+
+- more than three nodes;
+- `GenServer.call` and every synchronous call to a process of another
+  node ("remote synchronous calls are not modelled");
+- `Process.exit/2` to a process of another node, and stop requests
+  across nodes ("remote links, exit signals and stop requests are not
+  modelled");
+- `:erpc`, `:rpc` and `Node.spawn` (as calls the model does not have);
+- `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
+  by one process;
+- `:net_kernel.monitor_nodes/2` with options, a second
+  `monitor_nodes(true)` or `Node.monitor(node, true)` of one process,
+  and the two together in one process;
+- a distributed `Registry`;
+- a process that stops or starts its own node; a node started more
+  often than `restart:` has entries for it; a node that stops with
+  `async_signals` or `lifecycle`;
+- the `:global` cases above.
+
+Simplifications that do not stop the check (they are in the result's
+assumptions or in the notes): without `async_signals` a death and its
+`DOWN` and `EXIT` on another node are one moment; a message sent to a
+node that has just taken the link down makes the link again and
+arrives, where a real node can still lose it; a message on its way from
+a node that stops is lost or has arrived before, never after.
+
+Replay (`mix gla.check --replay`) is for one node: for a scenario with
+`nodes:` the script is not written.
+
+## `node_steps: :together` (experimental)
+
+```elixir
+nodes: [...], node_steps: :together
+```
+
+Fewer states for what one node does by itself. What a process does
+between two uses of a shared ETS table becomes one step where no other
+process of its node can run before it has gone on, and a step that only
+the process or its node can tell (a new reference, a unique integer, a
+persistent term, a look-up of a name of the node, a new timer, the
+start of a sleep, a GenServer callback that returns `:noreply`) is
+taken before all other steps instead of in every order with them. The
+states in between are not visited, and the result lists this among its
+assumptions.
+
+It is opt-in; the default is `:apart`. Its soundness, that the runs
+and what they end with are the same, rests on an argument written in
+`priv/tla/GlaKernel.tla` (at `GlaAlone` and `GlaFirst`) and on tests
+that compare the two settings (`test/step105_node_steps_test.exs`, and
+the 66 of 116 checks of the two- and three-node tests to which the
+option applies, run both ways with the same verdicts and the same ends
+of runs); it has not been proved. One
+defect was found in review after the option was added (an end of a run
+lost when a node stops) and fixed by leaving such scenarios apart.
+
+The option is ignored, and the steps stay apart, for a scenario with a
+property of every state (`invariants:`, `props:`, `refines:`,
+`properties:`, a check by name that is not about the end of a run),
+with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
+clock that is not `:quiet`. When a run reaches a `:global` name or
+lock, a link between processes of two nodes, or a node that stops, the
+check falls back: it is done again with the steps apart (the result
+has the first attempt's states in `stats.node_steps_first`). What is
+read at the end of a run (`finally:`, `observe:`, the outcomes, a
+deadlock, a crash) is found as with the steps apart. In the
+measurements so far the gain was small for code that mostly sends and
+receives, and largest where a node has table work of its own between
+messages.
+
+## How the model was compared with real nodes
+
+The repository's tests run the same programs in the model and on real
+nodes started with `:peer` (the test support modules
+`GlaPlus.TwoNodes`, `GlaPlus.ThreeNodes` and `GlaPlus.NodeRestarts`,
+which are not in the Hex package), usually three times each, and
+require that what the nodes show is one of the model's outcomes; most
+programs have one outcome in the model, which makes this an equality.
+
+- Two nodes (steps 83 and 88): a generator of two-node programs with
+  `:pg`, `:global` names and locks and a partition in the middle; 106
+  generated programs of four seeds agreed.
+- `monitor_nodes/1` and `:global.trans` (step 91): four programs.
+- Three nodes (step 96): fifteen programs (rings, partial links,
+  reconnects, monitors and links over a missing link, `:pg`), each with
+  one outcome in the model, shown by the nodes.
+- Nodes that stop and start (step 99), and unique integers across a
+  restart (step 103): what real nodes do was looked at first, then
+  compared program by program.
+
+Not compared with real nodes, among others: the order of `Node.list/0`
+and of `:pg` members on different nodes (the tests sort them), a `:pg`
+member seen from a third node across a restart, timers of a stopped
+node, and a node that stops while a link to it is being made. The
+development notes
+([docs/STEP41.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+steps 83 to 105) list what was compared and what was not.

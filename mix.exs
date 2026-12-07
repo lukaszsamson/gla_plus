@@ -45,6 +45,11 @@ defmodule GlaPlus.MixProject do
             GlaPlus.Model,
             GlaPlus.Node
           ],
+          "Comparing with real nodes": [
+            GlaPlus.TwoNodes,
+            GlaPlus.ThreeNodes,
+            GlaPlus.NodeRestarts
+          ],
           "Mix tasks": [
             Mix.Tasks.Gla.Check,
             Mix.Tasks.Gla.Core,

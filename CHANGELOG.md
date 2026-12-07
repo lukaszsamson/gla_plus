@@ -38,6 +38,8 @@ proof.
   `:net_kernel.monitor_nodes/1`, `Node.monitor/2`, `:pg` across nodes,
   `:global` on two nodes, and nodes that stop and start again
   (`restart:`, `GlaPlus.Node`).
+- The same client code on real `:peer` nodes, to compare with what
+  the model says (`GlaPlus.TwoNodes`, `GlaPlus.ThreeNodes`).
 - Stubs (`stubs:`) for functions the model cannot run, including
   private functions; `GlaPlus.Model.choose/1` for choices the checker
   explores; `timer_budgets`; `floats: :fractions`.

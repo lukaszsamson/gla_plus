@@ -328,9 +328,10 @@ messages.
 ## How the model was compared with real nodes
 
 The repository's tests run the same programs in the model and on real
-nodes started with `:peer` (the test support modules
-`GlaPlus.TwoNodes`, `GlaPlus.ThreeNodes` and `GlaPlus.NodeRestarts`,
-which are not in the Hex package), usually three times each, and
+nodes started with `:peer` (`GlaPlus.TwoNodes` and
+`GlaPlus.ThreeNodes`, which are part of the library: see "Comparing
+with real nodes" in "Scenarios and properties"), usually three times
+each, and
 require that what the nodes show is one of the model's outcomes; most
 programs have one outcome in the model, which makes this an equality.
 

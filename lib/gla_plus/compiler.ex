@@ -4812,7 +4812,7 @@ defmodule GlaPlus.Compiler do
         assume(
           if(Process.get(:gla_shared_ets),
             do:
-              "ETS: tables may be used by any process the BEAM would allow, and each use of a table is a step of its own, except several uses inside one closure or one try, which stay one step",
+              "ETS: tables may be used by any process the BEAM would allow, and each use of a table that others can see is a step of its own, except in code that is not cut into steps (a closure that a library function calls from an expression): uses there stay one step, and a pass that met them says it is not exhaustive",
             else:
               "ETS: tables are used by their owner only (use by another process stops the check; set shared_ets: true for it)"
           ) <>

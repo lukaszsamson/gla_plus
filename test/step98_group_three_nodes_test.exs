@@ -166,7 +166,7 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
   takes a second run of TLC for the outcomes.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ThreeNodes, Upstream}
+  alias GlaPlus.{Check, Laws, Loader, ThreeNodes, Upstream}
 
   @moduletag :tlc
   @moduletag :upstream
@@ -343,6 +343,24 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
     # (No test of `:connected_conflict`, every client registering "k"
     # at the same moment with all links: the search did not end in 23
     # minutes. The steps and the law are in the fixtures.)
+  end
+
+  # `:withdrawn` passes above because its law is what the code does: a's
+  # registration is ended by one that b had taken back. Under a law that
+  # is not written for the scenario, `GlaPlus.Laws.live_owner_kept/4`
+  # (step 107), the same run is a counterexample: a registered "k", was
+  # answered :ok and lives, and at the end "k" is nobody's on a and on b.
+  # (c has no link and no part: the law is about a and b.)
+  describe "a live owner is kept" do
+    @tag scenario: :withdrawn_law
+    test "withdrawn: a's registration is lost while a lives", %{ebin: ebin} do
+      law =
+        Laws.live_owner_kept({@props, :a_registered}, {@props, :owner_read}, a: :acl, b: :bcl)
+
+      r = three(:withdrawn, ebin, tag: "_law", finally: [law], observe: false)
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "GlaPlus.Laws.Distributed.live_owner_kept/5"
+    end
   end
 
   # That the laws can fail: copies of the checkout with one change.

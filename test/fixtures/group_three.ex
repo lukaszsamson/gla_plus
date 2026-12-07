@@ -264,6 +264,36 @@ defmodule Fix.GroupThreeProps do
 
   defp conflict_signal, do: {:signal, {:group_registry_conflict, "k", %{}}}
 
+  ## For `GlaPlus.Laws.live_owner_kept/4` (step 107), of `:withdrawn`.
+
+  # What the run saw of who has "k": a's registration was answered :ok,
+  # and a's client goes on living. (b's was answered :ok too, and b gave
+  # it back: no claim.)
+  def a_registered(view) do
+    case Map.get(view.result, :acl) do
+      {:ok, [:ok | _]} -> [{"k", :acl}]
+      _ -> []
+    end
+  end
+
+  # Who has "k" on the node of a client, as the client read it last (the
+  # read names a client by its node).
+  def owner_read(view, client, _key) do
+    case Map.get(view.result, client) do
+      {:ok, answers} ->
+        case List.last(answers) do
+          {_members, :a} -> :acl
+          {_members, :b} -> :bcl
+          {_members, :c} -> :ccl
+          {_members, other} -> other
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
   for name <-
         [:found, :join, :leave, :link_goes, :cut, :line_join, :line_link_goes] ++
           [:line_conflict, :apart_conflict, :apart_tie_a, :withdrawn] do

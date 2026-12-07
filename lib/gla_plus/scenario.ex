@@ -171,6 +171,15 @@ defmodule GlaPlus.Scenario do
   """
   @type arg :: term()
 
+  @typedoc """
+  A property as an Elixir function: `{Module, :function}` is called with
+  the view, `{Module, :function, args}` with the view and then `args`
+  (terms as a process of the scenario is given them, `{:pid, name}`
+  included). So one function can be the law of several scenarios, and a
+  law can be told which processes it is about (`GlaPlus.Laws`).
+  """
+  @type law :: {module(), atom()} | {module(), atom(), [arg()]}
+
   @type t :: %__MODULE__{
           name: String.t() | nil,
           files: [Path.t()],
@@ -199,14 +208,14 @@ defmodule GlaPlus.Scenario do
           replay: keyword(),
           bounds: %{optional(atom()) => integer()},
           props: Path.t() | nil,
-          invariants: [String.t() | {module(), atom()}],
-          finally: [{module(), atom()}],
+          invariants: [String.t() | law()],
+          finally: [law()],
           checks: [atom()],
           refines: [{module() | Path.t(), keyword()}],
           properties: [String.t()],
           allow_crash: boolean(),
           skip_generic: [String.t()],
-          observe: boolean() | {module(), atom()},
+          observe: boolean() | law(),
           timeout: pos_integer(),
           search:
             :exhaustive
@@ -244,6 +253,8 @@ defmodule GlaPlus.Scenario do
     :no_leftover_timers,
     :no_leftover_locks,
     :no_dead_pids_in_state,
+    :no_dead_pids_in_tables,
+    :no_stale_incarnation,
     :permanent_children_alive,
     :restart_intensity,
     :supervisors_alive,
@@ -290,23 +301,35 @@ defmodule GlaPlus.Scenario do
 
   @doc """
   The scenario's properties that are Elixir functions, in the order in
-  which they are compiled: `{:always | :finally | :map | :observe, Mod, fun}` (`:map`: the value of
-  a variable of an abstract specification, see `refines:`).
+  which they are compiled: `{:always | :finally | :map | :observe, Mod,
+  fun, args}` (`:map`: the value of a variable of an abstract
+  specification, see `refines:`). The function is called with the view
+  and then `args`.
   """
-  @spec elixir_props(t()) :: [{:always | :finally | :map | :observe, module(), atom()}]
+  @spec elixir_props(t()) ::
+          [{:always | :finally | :map | :observe, module(), atom(), [arg()]}]
   def elixir_props(%__MODULE__{} = s) do
-    for({m, f} <- s.invariants, do: {:always, m, f}) ++
-      for({m, f} <- s.finally, do: {:finally, m, f}) ++
+    for(inv <- s.invariants, not is_binary(inv), do: prop(:always, inv)) ++
+      for(law <- s.finally, do: prop(:finally, law)) ++
       for(
         {_spec, opts} <- s.refines,
         {_var, {m, f}} <- Enum.sort(opts[:variables]),
-        do: {:map, m, f}
+        do: {:map, m, f, []}
       ) ++
       case s.observe do
-        {m, f} -> [{:observe, m, f}]
+        law when is_tuple(law) -> [prop(:observe, law)]
         _ -> []
       end
   end
+
+  defp prop(kind, {m, f}), do: {kind, m, f, []}
+  defp prop(kind, {m, f, args}), do: {kind, m, f, args}
+
+  @doc "Whether `term` is a property as an Elixir function (`t:law/0`)."
+  @spec law?(term()) :: boolean()
+  def law?({m, f}), do: is_atom(m) and is_atom(f)
+  def law?({m, f, args}), do: is_atom(m) and is_atom(f) and is_list(args)
+  def law?(_), do: false
 
   @default_bounds %{
     max_mailbox: 4,
@@ -413,20 +436,29 @@ defmodule GlaPlus.Scenario do
               "unknown bounds #{inspect(unknown)}; the bounds are #{inspect(Map.keys(@default_bounds))}"
     end
 
-    for inv <- s.invariants,
-        not (is_binary(inv) or match?({m, f} when is_atom(m) and is_atom(f), inv)) do
+    for inv <- s.invariants, not (is_binary(inv) or law?(inv)) do
       raise ArgumentError,
-            "invariants: takes names of TLA+ predicates (strings) and Elixir functions ({Module, :function}), got #{inspect(inv)}"
+            "invariants: takes names of TLA+ predicates (strings) and Elixir functions ({Module, :function} or {Module, :function, args}), got #{inspect(inv)}"
     end
 
-    for f <- s.finally, not match?({m, f} when is_atom(m) and is_atom(f), f) do
+    for f <- s.finally, not law?(f) do
       raise ArgumentError,
-            "finally: takes Elixir functions ({Module, :function}), got #{inspect(f)}"
+            "finally: takes Elixir functions ({Module, :function} or {Module, :function, args}), got #{inspect(f)}"
     end
 
-    unless is_boolean(s.observe) or match?({m, f} when is_atom(m) and is_atom(f), s.observe) do
+    unless is_boolean(s.observe) or law?(s.observe) do
       raise ArgumentError,
-            "observe: is true, false or an Elixir function ({Module, :function}), got #{inspect(s.observe)}"
+            "observe: is true, false or an Elixir function ({Module, :function} or {Module, :function, args}), got #{inspect(s.observe)}"
+    end
+
+    # (a closure cannot be written into the model: a function a law is to
+    # call is named, as {Module, :function})
+    for law <- Enum.reject(s.invariants, &is_binary/1) ++ s.finally ++ [s.observe],
+        match?({_, _, _}, law),
+        {m, f, args} = law,
+        not plain?(args) do
+      raise ArgumentError,
+            "#{inspect(m)}.#{f} is given #{inspect(args)}: the arguments of a law are terms without functions, pids, ports and references ({:pid, name} for the pid of a process of the scenario, {Module, :function} for a function)"
     end
 
     for entry <- s.refines do
@@ -637,6 +669,12 @@ defmodule GlaPlus.Scenario do
 
     %{s | clients: s.clients ++ born, nodes: nodes}
   end
+
+  defp plain?(t) when is_function(t) or is_pid(t) or is_port(t) or is_reference(t), do: false
+  defp plain?(t) when is_tuple(t), do: plain?(Tuple.to_list(t))
+  defp plain?([h | t]), do: plain?(h) and plain?(t)
+  defp plain?(%{} = map), do: plain?(Map.to_list(map))
+  defp plain?(_), do: true
 
   defp mentions?(term, what) when term == what, do: true
   defp mentions?(term, what) when is_tuple(term), do: mentions?(Tuple.to_list(term), what)

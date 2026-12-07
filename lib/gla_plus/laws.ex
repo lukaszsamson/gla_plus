@@ -37,6 +37,39 @@ defmodule GlaPlus.Laws do
   The modules are read from the compiled code of the project and its
   dependencies. See the guide "Scenarios and properties" for what a
   scenario and a property function are.
+
+  ## Laws for programs on several nodes
+
+  Some laws are the same for every program that runs on more than one
+  node, and need only be told what to look at. They are given here as
+  entries for `finally:`, `invariants:` and `observe:`:
+
+      %{...,
+        nodes: [left: [:lshard, :lcl], right: [:rshard, :rcl]],
+        invariants: [GlaPlus.Laws.at_most_one({MyProps, :leader?}, left: :lshard, right: :rshard)],
+        finally: [
+          GlaPlus.Laws.ends_linked([:left, :right]),
+          GlaPlus.Laws.converges({MyProps, :members}, left: :lshard, right: :rshard)
+        ]}
+
+    * `converges/3`: at the end, every instance is observed the same;
+    * `at_most_one/3`, `exactly_one/3`: a predicate of the instances;
+    * `ends_linked/1`: the run ends with the nodes linked;
+    * `live_owner_kept/4`, `owners/3`: a key a living process was seen
+      to hold is still one such process's on every instance;
+    * `partition_heals/3`: the scenario with a process that takes a link
+      and makes it again.
+
+  An entry is `{GlaPlus.Laws.Distributed, :function, arguments}`: a
+  property function that is called with the view and the arguments. A
+  counterexample has that function as its `property`
+  (`"GlaPlus.Laws.Distributed.converges/4"`) and what it was given in
+  its `reason`. The checks by name `:no_stale_incarnation` and
+  `:no_dead_pids_in_tables` (`checks:`) go with them.
+
+  Every one of them looks at the view, which is one state. None says
+  "eventually": a law of the end of a run is about runs that end, with
+  what the scenario made happen before.
   """
 
   alias GlaPlus.Check
@@ -80,5 +113,255 @@ defmodule GlaPlus.Laws do
     end
 
     results
+  end
+
+  ## Laws for programs on several nodes
+
+  alias GlaPlus.Laws.Distributed
+
+  @typedoc """
+  The instances a law is about, one for each node: `[left: :lshard,
+  right: :rshard]`. The instance is what the law's function is called
+  with, most often the name of a process of the scenario. A node can
+  have several entries. An instance of a node that is stopped
+  (`GlaPlus.Node.stop/1`) is left out, as long as the node is down. In a
+  scenario without `nodes:` write `nil` for the node (`[nil: :one, nil:
+  :two]`).
+  """
+  @type instances :: [{node() | nil, term()}]
+
+  @typedoc """
+  How one instance is observed: `{Module, :function}`, called as
+  `Module.function(view, instance)`; `:state` for `view.state[instance]`
+  and `:result` for `view.result[instance]`.
+  """
+  @type observer :: {module(), atom()} | :state | :result
+
+  @typedoc """
+  `when:` of a law. `:linked` (the default): the law says nothing about a
+  state in which two of the nodes of its instances that are up have no
+  link (`view.links`). `:always`: it is about every state it is asked in.
+  """
+  @type law_option :: {:when, :linked | :always}
+
+  @doc """
+  Agreement at the end: an entry for `finally:` that holds when every
+  instance is observed with the same value.
+
+      finally: [GlaPlus.Laws.converges({MyProps, :members}, left: :lshard, right: :rshard)]
+
+      def members(view, shard), do: Enum.sort(view.state[shard].members)
+
+  It is about the end of a run and nothing before it. With `when:
+  :linked` (the default) a run that ends with two of the nodes apart
+  passes, whatever they hold; `ends_linked/1` beside it says that no run
+  ends so. Instances of a node that is down are not observed.
+
+  That the nodes are linked at the end does not make a program agree:
+  what has to have happened before the end (the exchange after a heal, a
+  turn of an anti-entropy timer, a read by a client) is for the scenario
+  to drive, with its clients' steps and `timer_budgets:`. A run in which
+  it did not happen and the instances differ is a counterexample, and it
+  says which exchange the agreement depends on.
+
+  What is compared is what the observer returns: return what should be
+  equal (a sorted list of members, not a state with the node's own pids
+  and counters in it).
+  """
+  @spec converges(observer(), instances(), [law_option()]) :: GlaPlus.Scenario.law()
+  def converges(observe, instances, opts \\ []) do
+    {Distributed, :converges, [observer!(observe), instances!(instances), mode!(opts)]}
+  end
+
+  @doc """
+  At most one: an entry that holds when `Module.function(view,
+  instance)` is `true` for at most one instance.
+
+      invariants: [GlaPlus.Laws.at_most_one({MyProps, :leader?}, left: :la, right: :lb)]
+
+      def leader?(view, name), do: match?({:leader, _}, view.state[name])
+
+  In `invariants:` it is about every state, in `finally:` about the end
+  of a run. The default `when: :linked` leaves out the states in which
+  the nodes of the instances do not all see each other; `when: :always`
+  takes every state. Mind what `:linked` does not excuse: after a heal
+  the nodes have their link before the program has done anything about
+  it, so an invariant fails there for a program that has two while
+  parted, however fast it repairs. For "one again after the heal" use
+  the entry in `finally:`, or `exactly_one/3`.
+  """
+  @spec at_most_one({module(), atom()}, instances(), [law_option()]) :: GlaPlus.Scenario.law()
+  def at_most_one(pred, instances, opts \\ []) do
+    {Distributed, :at_most_one, [function!(pred), instances!(instances), mode!(opts)]}
+  end
+
+  @doc """
+  One and no other: as `at_most_one/3`, and the predicate is `true` for
+  one instance. In `finally:` it is "one again": after everything the
+  scenario did, a leader there is.
+  """
+  @spec exactly_one({module(), atom()}, instances(), [law_option()]) :: GlaPlus.Scenario.law()
+  def exactly_one(pred, instances, opts \\ []) do
+    {Distributed, :exactly_one, [function!(pred), instances!(instances), mode!(opts)]}
+  end
+
+  @doc """
+  An entry for `finally:` that holds when every two of `nodes` that are
+  up have a link at the end of the run. It makes the condition of a law
+  with `when: :linked` a law of its own: with it, no run passes because
+  it ended apart.
+  """
+  @spec ends_linked([node()]) :: GlaPlus.Scenario.law()
+  def ends_linked(nodes) when is_list(nodes) do
+    unless nodes != [] and Enum.all?(nodes, &is_atom/1),
+      do: raise(ArgumentError, "ends_linked: takes the names of nodes, got #{inspect(nodes)}")
+
+    {Distributed, :ends_linked, [nodes]}
+  end
+
+  @doc """
+  A live owner is kept: an entry for `finally:`.
+
+      finally: [
+        GlaPlus.Laws.live_owner_kept({MyProps, :registered}, {MyProps, :owner}, a: :areg, b: :breg)
+      ]
+
+      # what the run saw: the registrations that were answered :ok
+      def registered(view) do
+        for {name, {:ok, {:registered, key}}} <- Map.to_list(view.result), do: {key, name}
+      end
+
+      # who holds the key on an instance, at the end
+      def owner(view, registry, key), do: Map.get(view.state[registry].names, key)
+
+  `claims` is `Module.function(view)`: a list of `{key, owner}`, the
+  holdings that the run recorded. `holder` is `Module.function(view,
+  instance, key)`: who holds the key on that instance at the end, or
+  `nil`. An owner is a pid or the name of a process of the scenario.
+
+  The law: for every key with a claim of a process that is alive at the
+  end, every instance names one of the processes that claimed it and are
+  alive. A key that is nobody's, or somebody else's, while its owner
+  lives is a counterexample; `owners/3` as `observe:` shows who has it.
+
+  What it rests on, and cannot see:
+
+    * the view is one state, the last. That a process held a key at an
+      earlier moment is known only from what a process of the scenario
+      kept and returned (an answer `:ok` to a registration); `claims`
+      reads it from `view.result` or a server's state. A holding nobody
+      recorded is not protected;
+    * a claim that was given up on purpose is for `claims` to leave out;
+    * of two live processes that claimed one key (a conflict that was
+      decided) either may hold it: the law does not say which, only that
+      it is one of them, the same or not on each instance (`converges/3`
+      says the same);
+    * a claimant that ended is no claimant: a client has to be in
+      `keep_alive` to stay one after it returned.
+  """
+  @spec live_owner_kept({module(), atom()}, {module(), atom()}, instances(), [law_option()]) ::
+          GlaPlus.Scenario.law()
+  def live_owner_kept(claims, holder, instances, opts \\ []) do
+    {Distributed, :live_owner_kept,
+     [function!(claims), function!(holder), instances!(instances), mode!(opts)]}
+  end
+
+  @doc """
+  For `observe:`, what `live_owner_kept/4` compares, so that the ends of
+  the runs (`terminals`) say who held what: `[{key, live claimants,
+  [{instance, holder}]}]`.
+  """
+  @spec owners({module(), atom()}, {module(), atom()}, instances()) :: GlaPlus.Scenario.law()
+  def owners(claims, holder, instances) do
+    {Distributed, :owners, [function!(claims), function!(holder), instances!(instances)]}
+  end
+
+  @doc """
+  The scenario with a partition that heals: a process more, on the node
+  `from`, that calls `Node.disconnect/1` for each of `to` and then
+  `Node.connect/1` for each, at any moment of the run.
+
+      scenario
+      |> GlaPlus.Laws.partition_heals({:left, :right})
+      |> GlaPlus.Check.run()
+
+  `cut` is `{from, to}` with `to` a node or a list of nodes (`{:a, [:b,
+  :c]}` leaves a alone and b and c linked). Options: `name:` the name of
+  the process (default `:netsplit`), `pause:` milliseconds it sleeps
+  between the cut and the heal (default 0: the heal can follow at once;
+  under `clock: :quiet` a pause lets everything else come to rest while
+  the nodes are apart).
+
+  It is a client like one the scenario could list itself, and nothing
+  else: the links go and come as `Node.disconnect/1` and
+  `Node.connect/1` make them in the model. So with `auto_connect: true`
+  (the default) a message sent while apart makes the link again before
+  the process does; a cut that lasts needs `auto_connect: false`. The
+  cut comes at every moment the other processes leave it, which
+  multiplies the states. What the program does to repair itself after
+  the heal, and that it gets the time to (a timer's turn), stays the
+  scenario's to drive.
+  """
+  @spec partition_heals(map(), {node(), node() | [node()]}, keyword()) :: map()
+  def partition_heals(scenario, {from, to}, opts \\ []) when is_map(scenario) do
+    to = List.wrap(to)
+    name = Keyword.get(opts, :name, :netsplit)
+    pause = Keyword.get(opts, :pause, 0)
+    nodes = Map.get(scenario, :nodes, [])
+
+    case Keyword.keys(opts) -- [:name, :pause] do
+      [] -> :ok
+      unknown -> raise ArgumentError, "partition_heals: unknown options #{inspect(unknown)}"
+    end
+
+    unless is_integer(pause) and pause >= 0,
+      do: raise(ArgumentError, "partition_heals: pause: is milliseconds, got #{inspect(pause)}")
+
+    unless Keyword.keyword?(nodes) and to != [] and from not in to and
+             Enum.all?([from | to], &Keyword.has_key?(nodes, &1)) do
+      raise ArgumentError,
+            "partition_heals: {from, to} names different nodes of the scenario's nodes: #{inspect(Keyword.keys(nodes))}, got #{inspect({from, to})}"
+    end
+
+    clients = Map.get(scenario, :clients, [])
+
+    if Keyword.has_key?(clients, name),
+      do: raise(ArgumentError, "partition_heals: the scenario has a client #{inspect(name)}")
+
+    scenario
+    |> Map.put(:clients, clients ++ [{name, {Distributed, :cut_and_heal, [to, pause]}}])
+    |> Map.put(:nodes, Keyword.update!(nodes, from, &(&1 ++ [name])))
+    |> Map.put(:modules, Enum.uniq(Map.get(scenario, :modules, []) ++ [Distributed]))
+  end
+
+  defp function!({m, f} = fun) when is_atom(m) and is_atom(f), do: fun
+
+  defp function!(other),
+    do:
+      raise(ArgumentError, "a law takes a function as {Module, :function}, got #{inspect(other)}")
+
+  defp observer!(how) when how in [:state, :result], do: how
+  defp observer!(other), do: function!(other)
+
+  defp instances!(instances) do
+    unless is_list(instances) and instances != [] and
+             Enum.all?(instances, &match?({node, _} when is_atom(node), &1)) do
+      raise ArgumentError,
+            "a law takes its instances as [node: instance, ...] (nil for no node), got #{inspect(instances)}"
+    end
+
+    instances
+  end
+
+  defp mode!(opts) do
+    case Keyword.keys(opts) -- [:when] do
+      [] -> :ok
+      unknown -> raise ArgumentError, "unknown options #{inspect(unknown)} of a law"
+    end
+
+    case Keyword.get(opts, :when, :linked) do
+      mode when mode in [:linked, :always] -> mode
+      other -> raise ArgumentError, "when: is :linked or :always, got #{inspect(other)}"
+    end
   end
 end

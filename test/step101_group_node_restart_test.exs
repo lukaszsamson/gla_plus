@@ -371,11 +371,14 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
   end
 
   # {name, the options of model/3}: seconds of TLC, the default set
+  # (`:no_stale_incarnation`, step 107: at the end no shard has, in its
+  # state or in a row of its tables, the pid of a process of the node as
+  # it was before it stopped. The same states as without the check.)
   @quick [
-    stops: [],
-    again: [],
-    registers_on_a: [],
-    held: []
+    stops: [checks: [:no_stale_incarnation]],
+    again: [checks: [:no_stale_incarnation]],
+    registers_on_a: [checks: [:no_stale_incarnation]],
+    held: [checks: [:no_stale_incarnation]]
   ]
   # ... and minutes
   @slow [
@@ -464,6 +467,21 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
       r = model(:stops, keeps_rows(), tag: "_mutant", observe: false)
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GroupNodeRestartProps.stops/1"
+    end
+
+    # The same copy with no law of the scenario at all: the rows that are
+    # kept are rows with the pids of b's processes, and b has stopped
+    # (`checks: [:no_stale_incarnation]`, step 107). The tables are the
+    # shard's own ETS tables, which `:no_dead_pids_in_state` does not
+    # look at.
+    @tag mutant: :no_purge_check
+    test "... and by the check :no_stale_incarnation, with no law", _ctx do
+      opts = [tag: "_mutant_check", law: nil, observe: false]
+      r = model(:stops, keeps_rows(), opts ++ [checks: [:no_stale_incarnation]])
+      assert {r.kind, r.property} == {:counterexample, "no_stale_incarnation"}, Check.format(r)
+
+      r = model(:stops, keeps_rows(), opts ++ [checks: [:no_dead_pids_in_state]])
+      assert r.kind == :pass, Check.format(r)
     end
 
     # replica.ex:1404, the last thing a shard does when a node is gone:

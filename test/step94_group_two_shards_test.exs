@@ -19,7 +19,9 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
 
   What was checked, each exhaustively within the bounds (a mailbox of 8),
   with two laws on every run that ends. One says that at the end both
-  shards read the same (`Fix.GroupTwoProps.both_read_the_same/1`). It
+  shards read the same (`GlaPlus.Laws.converges/3` of what each client
+  read last, see `pair/5`; `Fix.GroupTwoProps.both_read_the_same/1` where a
+  scenario gives its own laws). It
   holds when both shards lost a member, so the other, one for each
   scenario (`join/1`, `join_and_leave/1`, ...), says what every client
   was answered and what it read each time, the reads before the end
@@ -315,7 +317,7 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
     test "a join while the shards find each other: there after anti-entropy", %{ebin: ebin} do
       r = pair("join_early_held", ebin, [{:join, "room"}, :quiet, :read], nil, [])
       assert r.kind == :counterexample, Check.format(r)
-      assert r.property == "Fix.GroupTwoProps.both_read_the_same/1"
+      assert r.property == "GlaPlus.Laws.Distributed.converges/4"
 
       r =
         pair("join_early", ebin, [{:join, "room"}, {:sleep, 1500}, :read], nil,
@@ -901,6 +903,20 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
   # `order: :right_first` declares :rcl before :lcl: the model orders
   # pids by the order of declaration (`PidRank`), so :lcl is then the
   # greater pid.
+  #
+  # The two shards agree at the end: `GlaPlus.Laws.converges/3` (step
+  # 107) of what each client read last of the left shard and of the
+  # right one. It was `Fix.GroupTwoProps.both_read_the_same/1`, which
+  # the scenarios that give their own `finally:` still use.
+  defp read_the_same do
+    for client <- [:lcl, :rcl] do
+      GlaPlus.Laws.converges({@props, :last_read_of},
+        left: {client, :left},
+        right: {client, :right}
+      )
+    end
+  end
+
   defp pair(name, ebin, left_steps, right_steps, opts \\ []) do
     {law, opts} = Keyword.pop(opts, :law)
     {order, opts} = Keyword.pop(opts, :order, :left_first)
@@ -934,7 +950,7 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
       [
         left: if(left_steps, do: [:lcl], else: []),
         right: if(right_steps, do: [:rcl], else: []),
-        finally: [{@props, :both_read_the_same}],
+        finally: read_the_same(),
         observe: {@props, :answers}
       ]
       |> Keyword.merge(opts)

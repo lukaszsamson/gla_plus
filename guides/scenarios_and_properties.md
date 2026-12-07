@@ -96,9 +96,9 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 
 | Key | Meaning |
 |---|---|
-| `invariants` | What must hold in every state: `{Module, :function}` for an Elixir function of the view (below), or the name of a state predicate of the TLA+ module `props`. |
-| `finally` | `[{Module, :function}]`: Elixir functions of the view that must hold whenever a run has ended. |
-| `observe` | `{Module, :function}`: what a finished run is reported with (`terminals`), an Elixir function of the view. `true`: the TLA+ module defines `TerminalObs`. |
+| `invariants` | What must hold in every state: `{Module, :function}` for an Elixir function of the view (below), `{Module, :function, args}` for one that is given arguments after the view ("A law with arguments"), or the name of a state predicate of the TLA+ module `props`. |
+| `finally` | `[{Module, :function}]` (or `{Module, :function, args}`): Elixir functions of the view that must hold whenever a run has ended. |
+| `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
 | `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. |
@@ -144,6 +144,8 @@ The view:
 | `messages` | `%{name => [message]}`: the mailbox. A cast is `{:cast, request}`, a call `{:call, request}`. |
 | `connected` | `true` while the two nodes of `nodes:` see each other (always, on one node); with three nodes, while every node sees every other. |
 | `links` | The links that are there, as pairs of nodes in the order of their names: `[{:a, :b}, {:b, :c}]`. |
+| `down` | The nodes that are stopped (`GlaPlus.Node.stop/1`) and have not started again, in the order of their names. `[]` on one node. |
+| `pids` | `%{name => pid}` for every process of the scenario: the pid a message or a state holds, to tell whose it is. |
 | `finished` | `true` when the run has ended: nothing is left to do and no timer can still fire (one whose budget is used up cannot). |
 | `history` | With `lifecycle: true`, lists `{:start, pid, creator_pid}` for processes started during the run and `{:exit, pid, reason}` for processes that exit, in transition order. |
 | `started` | `[{pid, alive?}]`: the processes started during the run, in the order they were started. A pid here is the pid a message or a state holds. |
@@ -172,35 +174,137 @@ pass. A counterexample names the function (`MyProps.nothing_lost/1`).
 | `:permanent_children_alive` | At the end of a run, a live OTP or DynamicSupervisor still records an active permanent child that is dead or awaiting restart. Intentionally stopped children and starts that returned `:ignore` may have no pid. |
 | `:restart_intensity` | At the end of a run, a live supervisor records more restarts within its restart period than its configured maximum. OTP's own supervisors end before that; this is for a supervisor of one's own. |
 | `:supervisors_alive` | a run has ended and a supervisor is dead: it gave up after too many restarts (it ends with `:shutdown`, which is no crash), or it was stopped. One that is meant to end goes in `expect_exit`. |
-| `:no_dead_pids_in_state` | a run has ended and the state of a living server still holds the pid of a process that is dead (a client that was never monitored, a worker that was not cleaned up). |
+| `:no_dead_pids_in_state` | a run has ended and the state of a living server still holds the pid of a process that is dead (a client that was never monitored, a worker that was not cleaned up). The state only: not the rows of its ETS tables. |
+| `:no_dead_pids_in_tables` | a run has ended and a row of an ETS table that a living process owns holds the pid of a process that is dead. |
+| `:no_stale_incarnation` | a run has ended and the state of a living server, or a row of an ETS table that a living process owns, holds the pid of a process that ended because its node was stopped (`GlaPlus.Node.stop/1`): a pid of the node as it was, which names nobody when the node has started again. A process that ended for another reason is not meant; the two checks above are about those. |
 | `:no_unexpected_messages` | a GenServer is sent a message that only the `handle_info/2` of `use GenServer` takes, the one that logs "received unexpected message". |
+
+The three that look for pids search a term all the way down: tuples,
+lists, maps (keys and values) and what a closure has captured. They do
+not look at references (a monitor's or a timer's reference names no
+process in the model's terms), at mailboxes, at process dictionaries,
+at persistent terms, at what a process that is not a server has in its
+variables, or at the tables of `Registry`, `:pg` and `:global`, which
+the model keeps itself. Tables that the scenario's stubs turn into
+state are state.
 
 They are not on by default: a server may keep a monitor for good
 reasons, and a tree keeps its workers. `:one_outcome` is the one to try
 first: for the counter of "Getting started" it finds the lost update
 with no property written at all.
 
-## Laws on two nodes
+## Laws on several nodes
 
 A law is about the scenario's own processes; that `:global` and `:pg`
 do what OTP's do is a matter of the comparison with real nodes (steps
 83 and 88), not of a property.
 
-- **At most one.** An invariant over the states of the instances, one
-  on each node: never two leaders, never two users of a resource
-  (`test/step89_node_laws_test.exs`, `test/step87_oban_peer_test.exs`).
-  It holds while the nodes see each other. Put a `Node.disconnect/1`
-  into a client and it fails, and `view.connected` does not save it:
-  the nodes find each other again with both still in. Whether the
-  program then repairs itself is the next law.
-- **One again.** `finally:` after a heal and whatever the program does
-  about it: exactly one instance. For Oban's `Peers.Global` this fails
-  when both hold their next election at the same time: both resign.
-- **Nothing left.** `checks: [:no_leftover_locks]`.
-- **The same on both sides.** `finally:` with `view.connected`: what
-  the instance on one node holds equals what the other holds
-  (`test/step86_tracker_search_test.exs` has it for replicas of one
-  process).
+The laws that are the same for every program are in `GlaPlus.Laws`,
+as entries for `finally:`, `invariants:` and `observe:`. Each is told
+what to look at: the instances, one for each node (`[left: :lshard,
+right: :rshard]`: the name of a process, or whatever your function
+takes), and a function of yours that looks at one instance.
+
+```elixir
+alias GlaPlus.Laws
+
+%{...,
+  nodes: [left: [:lshard, :lcl], right: [:rshard, :rcl]],
+  invariants: [Laws.at_most_one({MyProps, :leader?}, left: :lshard, right: :rshard)],
+  finally: [
+    Laws.ends_linked([:left, :right]),
+    Laws.converges({MyProps, :members}, left: :lshard, right: :rshard)
+  ],
+  checks: [:no_stale_incarnation]}
+
+defmodule MyProps do
+  def leader?(view, shard), do: view.state[shard].role == :leader
+  def members(view, shard), do: Enum.sort(view.state[shard].members)
+end
+```
+
+| Law | Holds when |
+|---|---|
+| `Laws.converges(observe, instances)` | (`finally:`) every instance is observed with the same value. `observe` is `{Module, :function}`, called with the view and the instance, or `:state`, or `:result`. |
+| `Laws.at_most_one(pred, instances)` | (`invariants:` or `finally:`) `pred`, called with the view and the instance, is `true` for at most one instance. |
+| `Laws.exactly_one(pred, instances)` | ... for one and no other. In `finally:`, "one again". |
+| `Laws.ends_linked(nodes)` | (`finally:`) every two of the nodes that are up have a link. |
+| `Laws.live_owner_kept(claims, holder, instances)` | (`finally:`) a key that a process still alive was seen to hold is, on every instance, held by such a process. `claims` is called with the view and returns `[{key, owner}]`; `holder` with the view, the instance and the key. |
+| `Laws.owners(claims, holder, instances)` | (`observe:`) what `live_owner_kept` compares, for `terminals`. |
+
+What all of them assume, and none of them hides:
+
+- **The view is one state.** No law here says "eventually". A law in
+  `finally:` is about the runs that end, with what the scenario made
+  happen before the end: the exchange after a heal, a turn of an
+  anti-entropy timer (`timer_budgets:`), a client's last read. A run in
+  which that did not happen and the nodes differ is a counterexample,
+  and shows what the agreement depends on.
+- **`when: :linked`** (the default) makes a law say nothing about a
+  state in which two of the nodes of its instances that are up have no
+  link (`view.links`); `when: :always` takes every state. A run that
+  ends apart therefore passes `converges`: put `ends_linked` beside it
+  to have that run reported. Only the nodes of the instances count:
+  with `[a: ..., b: ...]` a third node may be apart.
+- **A node that is stopped** (`view.down`) has no instance while it is
+  down: its instances are not observed, not counted, and need no link.
+- **`:linked` does not mean "has repaired".** After a heal the link is
+  there before the program has done anything about it. `at_most_one`
+  in `invariants:` fails for a program that has two leaders while
+  apart, also with `:linked`: the nodes find each other again with both
+  still in (`test/step89_node_laws_test.exs`). Whether there is one
+  again afterwards is `exactly_one` in `finally:`. For Oban's
+  `Peers.Global` that fails when both hold their next election at the
+  same time: both resign (`test/step87_oban_peer_test.exs`).
+- **`live_owner_kept` knows the past from what a process kept.** That a
+  process held a key before the end is not in the view; `claims` reads
+  it from what a client returned (`view.result`) or a server recorded.
+  A holding nobody recorded is not protected, one that was given up on
+  purpose is for `claims` to leave out, and an owner is a pid or the
+  name of a process of the scenario that is alive at the end (a client
+  in `keep_alive`). Of two live processes that claimed one key either
+  may hold it.
+
+Two checks by name go with them (`checks:`, above):
+`:no_stale_incarnation` for the pids of a node that stopped, and
+`:no_dead_pids_in_tables`. And `checks: [:no_leftover_locks]` for a
+`:global` lock that is not given back.
+
+### A partition that heals
+
+```elixir
+scenario |> Laws.partition_heals({:left, :right}) |> GlaPlus.Check.run()
+```
+
+adds a process on the node `left` that calls `Node.disconnect(:right)`
+and then `Node.connect(:right)`, at any moment the other processes
+leave it (`{:a, [:b, :c]}` cuts a off from two nodes; `pause:` is a
+sleep between the cut and the heal, `name:` the name of the process).
+It is a client like one you could list yourself, and what the links do
+is what the model does for those two calls: with `auto_connect: true` a
+message sent while apart makes the link again, so a cut that lasts
+needs `auto_connect: false`. It multiplies the states: a cut at every
+moment is cheap for two servers and not for three that all react to it
+(two leaders that watch their nodes: 4 368 distinct states; three with
+one link cut: 9 184; three with one node cut off from both others:
+245 957).
+
+### A law with arguments
+
+An entry of `finally:`, `invariants:` or `observe:` is `{Module,
+:function}`, called with the view, or `{Module, :function, args}`,
+called with the view and then the arguments: terms as a process of the
+scenario is given them, `{:pid, name}` included. The laws above are
+such entries (`{GlaPlus.Laws.Distributed, :converges, [...]}`), and
+your own can be: one function for the scenarios of a suite, told which
+processes it is about. A counterexample names the function with its
+arity, the view counted (`GlaPlus.Laws.Distributed.converges/4`), and
+its `reason` says what it was given.
+
+A function that an entry names in its arguments as `{Module,
+:function}` is called by the law with a computed call. The module is
+read like the scenario's other modules, and the function has to be
+exported.
 
 ## Comparing with real nodes
 

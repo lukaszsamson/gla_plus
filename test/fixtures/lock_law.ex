@@ -48,11 +48,9 @@ defmodule Fix.LockLaw do
     got
   end
 
-  @doc "The law: the two users are never in at once."
-  def exclusive(view) do
-    not (match?({:in, _}, view.state.ua) and match?({:in, _}, view.state.ub))
-  end
-
-  @doc "The same, of the states in which the nodes see each other."
-  def exclusive_while_connected(view), do: not view.connected or exclusive(view)
+  @doc """
+  Whether a user is in. The law, that the two users are never in at
+  once, is `GlaPlus.Laws.at_most_one/3` of this.
+  """
+  def in?(view, user), do: match?({:in, _}, view.state[user])
 end

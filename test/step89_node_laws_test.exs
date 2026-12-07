@@ -18,14 +18,25 @@ defmodule GlaPlus.Step89NodeLawsTest do
     * a user that leaves without `del_lock/2` fails
       `:no_leftover_locks`.
 
-  The view of a property has `connected` for this.
+  The law is `GlaPlus.Laws.at_most_one/3` (step 107) of
+  `Fix.LockLaw.in?/2`, with `when: :always` for every state and with
+  the default `when: :linked` for the states in which the nodes see
+  each other. Before step 107 it was two functions of the fixture,
+  `exclusive/1` and `exclusive_while_connected/1` (the second with
+  `view.connected`); the verdicts and the numbers of states are the
+  same (docs/STEP41.md, step 107).
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.Check
+  alias GlaPlus.{Check, Laws}
 
   @moduletag :tlc
   @moduletag :capture_log
   @moduletag timeout: 900_000
+
+  # never two users in at once: in every state, or in those in which the
+  # nodes see each other
+  defp exclusive(opts \\ [when: :always]),
+    do: Laws.at_most_one({Fix.LockLaw, :in?}, [left: :ua, right: :ub], opts)
 
   defp run(name, mode, clients, opts) do
     Check.run(
@@ -36,7 +47,7 @@ defmodule GlaPlus.Step89NodeLawsTest do
           nodes: [left: [:ua, :ca], right: [:ub, :cb]],
           servers: [ua: {Fix.LockLaw.User, mode}, ub: {Fix.LockLaw.User, mode}],
           clients: clients,
-          invariants: [{Fix.LockLaw, :exclusive}]
+          invariants: [exclusive()]
         },
         Map.new(opts)
       )
@@ -61,15 +72,12 @@ defmodule GlaPlus.Step89NodeLawsTest do
     ]
 
     r = run("apart", :careful, clients, [])
-    assert r.kind == :counterexample and r.property =~ "exclusive/1", Check.format(r)
+    assert r.kind == :counterexample and r.property =~ "at_most_one/4", Check.format(r)
+    assert r.reason =~ ":always"
 
-    r =
-      run("apart_connected", :careful, clients,
-        invariants: [{Fix.LockLaw, :exclusive_while_connected}]
-      )
-
-    assert r.kind == :counterexample and r.property =~ "exclusive_while_connected/1",
-           Check.format(r)
+    r = run("apart_connected", :careful, clients, invariants: [exclusive(when: :linked)])
+    assert r.kind == :counterexample and r.property =~ "at_most_one/4", Check.format(r)
+    assert r.reason =~ ":linked"
   end
 
   test "a lock that is not given back is left over" do

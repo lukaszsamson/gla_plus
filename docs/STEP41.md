@@ -1643,3 +1643,190 @@ Not measured: a mutant that few schedules show, and the searches that
 do not end (three shards at once, the connected conflict). Not tested:
 a trace with a stutter step in it, a time limit in this mode, more than
 one worker beyond that the runs differ.
+
+## Step 107: laws for distributed programs
+
+Steps 86 to 102 each wrote their laws by hand: "never two", "the same
+on both sides", "one again", each a function of a fixture with the
+names of that scenario's processes in it. Step 107 gives the ones that
+do not depend on the program as entries of `GlaPlus.Laws`, told what to
+look at (the guide, "Laws on several nodes").
+
+What made that possible is one extension: an entry of `finally:`,
+`invariants:` or `observe:` can be `{Module, :function, args}`, a
+function of the view and of arguments that the scenario writes out as
+it writes a process's (`{:pid, name}` included). Before, a property
+function took the view and nothing else, so a law could not be told
+which processes it is about. A closure in a scenario is still not
+possible (a scenario is data that becomes TLA+ text); a function that a
+law is to call is named, `{Module, :function}`, and the law calls it
+with a computed call, which the compiler turns into a choice among the
+exported functions of that name and arity in the scenario's modules.
+The view has two keys more: `down` (the nodes that are stopped) and
+`pids` (the pid of every process of the scenario, by name).
+
+The laws (`GlaPlus.Laws.Distributed` has the functions; a
+counterexample names them, with what they were given in its reason):
+
+  * `converges(observe, instances)`, `finally:`. Every instance of a
+    node that is up is observed with the same value. Precondition
+    (`when: :linked`, the default): every two of the instances' nodes
+    that are up have a link in the last state; otherwise the law says
+    nothing, and `ends_linked(nodes)` beside it reports the run that
+    ended apart. It cannot see anything before the last state: whether
+    the repair exchange ran, whether an anti-entropy timer had its turn.
+    That is the scenario's to drive, and a run where it did not happen
+    is a counterexample, not an excuse. It compares what the observer
+    returns and nothing else.
+  * `at_most_one(pred, instances)` and `exactly_one`, `invariants:` or
+    `finally:`. The predicate is true of at most one (of one) instance
+    of a node that is up. `when: :linked` leaves out the states where
+    the instances' nodes do not all have their links; `when: :always`
+    takes all. It cannot tell "linked" from "has repaired": the link is
+    back before the program has acted on it, so the invariant fails
+    there for a program with two while apart (step 89 found that for
+    `view.connected`; it is the same here).
+  * `live_owner_kept(claims, holder, instances)`, `finally:`. For every
+    key that a process alive at the end was seen to hold, every
+    instance names such a process as its holder. This is not the law as
+    one would say it ("who held it and lives still holds it"): the view
+    has no history, so "held" is what `claims` reads from what a client
+    returned or a server recorded, and of two live claimants of one key
+    the law takes either (a conflict that was decided leaves a live
+    loser). A holding nobody recorded is not protected; a claimant that
+    ended, or a client that is not in `keep_alive`, is no claimant; a
+    claim given up on purpose has to be left out by `claims`. The law
+    returns true or false; who has the key instead is in the trace, or
+    in `terminals` with `observe: Laws.owners(...)`.
+  * `checks: [:no_stale_incarnation]`. At the end, neither the state of
+    a living server nor a row of an ETS table that a living process
+    owns holds the pid of a process that ended when its node was
+    stopped. Its sibling `:no_dead_pids_in_tables` is the same search of
+    the rows for any dead pid. `:no_dead_pids_in_state` was read first:
+    it searches the state only (tuples, lists, improper lists, maps
+    with their keys, closures' environments), never the tables, and it
+    is unchanged. None of the three looks at references, mailboxes,
+    process dictionaries, persistent terms, the variables of a process
+    that is no server, or the tables the model keeps itself for
+    `Registry`, `:pg` and `:global`. These two are kernel state (the
+    heap of tables, the reason a process ended with), so they are
+    checks by name and not functions of the view.
+  * `partition_heals(scenario, {from, to})`. The scenario with a client
+    more on `from` that calls `Node.disconnect/1` and `Node.connect/1`
+    for `to`. Nothing is invented: it is what steps 89, 94 and 98 put
+    into their clients, as a process of its own, so the cut comes at
+    every moment. With `auto_connect: true` a send makes the link again
+    by itself. It costs states: two leaders that watch their nodes,
+    4 368 distinct states; three with one link cut, 9 184; three with one
+    node cut off from both others, 245 957 (not in the default tests).
+
+test/step107_distributed_laws_test.exs has each on a small program
+that keeps it and on one that breaks it (test/fixtures/dist_laws.ex),
+27 tests; every law has a counterexample with its name:
+
+                                              verdict        distinct
+    a law with arguments (finally, observe)   pass                168
+      ... false                               answered/3          168
+    converges: additions sent to the peer     pass                168
+      what arrives replaces what is there     converges/4         198
+      the states, the peer's pid in them      converges/4         168
+      ends apart, when: :linked               pass                 69
+      ends apart, when: :always               converges/4          59
+      ends apart, with ends_linked            ends_linked/2        59
+    at_most_one: the least name leads         pass                 16
+      both lead                               at_most_one/4         9
+      ... in finally, exactly_one             exactly_one/4         9
+      apart for good, when: :always           at_most_one/4       224
+      apart for good, when: :linked           pass                432
+    a pid of a stopped node, monitored        pass                 23
+      kept in the state                       no_stale_incarnation 15
+      kept in a row of a table                no_stale_incarnation 15
+      ... :no_dead_pids_in_state              pass                 15
+      ... :no_dead_pids_in_tables             no_dead_pids_in_tables 15
+      a process that ended by itself, a row:
+        :no_stale_incarnation                 pass                 30
+        :no_dead_pids_in_tables               no_dead_pids_in_tables 30
+    live_owner_kept: only the owner gives back  pass              168
+      anybody gives back                      live_owner_kept/5   198
+      ... observed with owners/3              pass, several ends  200
+      ... the owner not kept alive            pass                200
+    partition_heals, the set: no repair       converges/4       1 617
+      the whole set sent on nodeup            pass             14 049
+    partition_heals, two leaders: :always     at_most_one/4       558
+      invariant, when: :linked                at_most_one/4     1 052
+      finally: exactly_one, ends_linked       pass              4 368
+    three leaders, a - b cut: finally         pass              9 184
+      invariant, when: :always                at_most_one/4       788
+
+(For a counterexample the number is the states found when the search
+stopped.) Two of the passes are passes because the law says nothing:
+the run that ends apart under `:linked`, and the owner that is not kept
+alive. They are in the tests as what the law does not cover.
+
+The same laws on code that was not written for them, with the verdict
+and the states (generated, distinct) before and after:
+
+                                              before              after
+    step 89, `exclusive/1` and `exclusive_while_connected/1`
+      -> at_most_one, :always and :linked
+      lock_law_connected       pass          1 225     620     1 225     620
+      lock_law_used            pass          6 357   2 616     6 357   2 616
+      lock_law_forgetful       no_leftover_locks
+                                             1 124     581     1 124     581
+      lock_law_apart           counterex.      403     216       403     216
+      lock_law_apart_connected counterex.      552     283       552     283
+    step 94, `both_read_the_same/1` -> converges (pair/5)
+      group_two_join           pass         17 793   4 391    17 793   4 391
+      group_two_join_original  pass         17 793   4 391    17 793   4 391
+      group_two_leave          pass         19 854   5 222    19 854   5 222
+      group_two_death          pass         21 453   5 624    21 453   5 624
+      ..._mutant_join_agree    pass         17 793   4 391    17 793   4 391
+      ..._mutant_join          join/1       17 790   4 391    17 790   4 391
+      ..._mutant_leave_agree   pass         19 854   5 222    19 854   5 222
+      ..._mutant_leave         join_and_leave/1
+                                            19 851   5 222    19 851   5 222
+    step 101, `checks: [:no_stale_incarnation]` added
+      group_node_restart_stops pass          2 698   1 064     2 698   1 064
+      ..._again                pass         74 621  16 914    74 621  16 914
+      ..._again_own            pass         74 630  16 920    74 630  16 920
+      ..._registers_on_a       pass         72 385  15 866    72 385  15 866
+      ..._held                 pass         80 899  17 922    80 899  17 922
+    step 98, group_three_withdrawn (its own law, unchanged)
+                               pass        188 597  35 542   188 597  35 542
+
+"Before" is commit c0a595f in a copy of its own, "after" this step;
+`GLA_STATES` wrote the numbers. (Step 94's two mutants agree and read
+the wrong thing: the agreement holds for them as it did, and the law
+of the scenario finds them.) The two
+counterexamples of step 89 are now `at_most_one/4` instead of the
+fixture's functions, found after the same states.
+
+New with the laws, on Group:
+
+  * step 101's copy that keeps the rows of a node that is gone was
+    found by the scenario's own law (2 690 generated, 1 061 distinct).
+    With no law at all and `checks: [:no_stale_incarnation]` it is
+    found after the same states: the rows are rows of the shard's ETS
+    tables with the pids of b's processes in them. With
+    `:no_dead_pids_in_state` it passes (2 692, 1 061): that check does
+    not look at tables.
+  * step 98's `withdrawn` passes with a law that says what the code
+    does. With `live_owner_kept` (a registered "k", was answered :ok and
+    lives; the holder is what a's and b's clients read last) the same
+    run is a counterexample, 188 594 generated and 35 542 distinct: the
+    law that is not written for the scenario reports the registration
+    that is lost (step 98's reproduction on two real nodes is of this).
+
+
+What was not done. No law says "eventually" or "after the repair": a
+temporal form was not tried (the model is run from `INIT` and `NEXT`
+with no fairness condition). `live_owner_kept` has no pass on Group's
+code, only on the fixture: Group's scenarios with a conflict that is
+decided are minutes of TLC. Step 94's scenarios that give their own
+`finally:` (the conflicts, all `:slow`) and step 98's on three nodes
+keep their hand-written laws. A scenario with one of the two new checks
+does not take the steps of a node together (`node_steps: :together`):
+they are about the end of a run and could be among the checks that
+allow it, which was not looked into. Of the tests tagged `:slow`, one
+was run after the change (step 94's join while the shards find each
+other, whose counterexample is now `converges/4`).

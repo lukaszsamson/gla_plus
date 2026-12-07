@@ -329,6 +329,31 @@ defmodule Fix.GroupTwoProps do
     do:
       same_at_the_end(Map.get(view.result, :lcl)) and same_at_the_end(Map.get(view.result, :rcl))
 
+  # The same law as an observation for `GlaPlus.Laws.converges/3`: what a
+  # client read last of the shard on one side. A client that is not
+  # there, or that ended with an exit, read nothing, the same nothing of
+  # both sides; one that did not come to its end, or whose last answer
+  # is no read, has another nothing for each side (and so fails the law,
+  # as it fails `both_read_the_same/1`).
+  def last_read_of(view, {client, side}) do
+    case Map.get(view.result, client) do
+      {:ok, answers} ->
+        case List.last(answers) do
+          {left, right} -> if side == :left, do: left, else: right
+          _ -> {:no_read, side}
+        end
+
+      nil ->
+        nil
+
+      {:exit, _} ->
+        nil
+
+      _ ->
+        {:no_read, side}
+    end
+  end
+
   ## What is read, scenario by scenario: every answer of every client.
   ## (`both_read_the_same/1` says that the two shards agree at the end,
   ## which two shards that both lost a member do.)

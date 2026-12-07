@@ -60,9 +60,13 @@ defmodule GlaPlus.Emit do
 
           # properties written in Elixir: a function of the view, compiled
           # like a callback (GlaPlus.Check writes the view)
+          # ({Mod, :fun, args}: the view and then the arguments, written
+          # out as a process's are)
           props =
-            for {_kind, mod, fun} <- GlaPlus.Scenario.elixir_props(scenario),
-                do: Compiler.entry_operator(mod, fun, 1, frames: false)
+            for {_kind, mod, fun, args} <- GlaPlus.Scenario.elixir_props(scenario) do
+              {Compiler.entry_operator(mod, fun, 1 + length(args), frames: false),
+               Enum.map(args, &term/1)}
+            end
 
           # (the atoms of the view, so that they have a place in the order)
           for a <- GlaPlus.Check.view_atoms(scenario) ++ Keyword.keys(scenario.nodes),
@@ -82,7 +86,10 @@ defmodule GlaPlus.Emit do
         hof_dynamic: hof_dynamic,
         # (atoms in the arguments the scenario gives its processes can be
         # the names of functions that computed calls mean)
-        named: {scenario.servers, scenario.statems, scenario.clients}
+        # (and in what a law is given: the function it is to call)
+        named:
+          {scenario.servers, scenario.statems, scenario.clients,
+           for({_, _, _, args} <- GlaPlus.Scenario.elixir_props(scenario), do: args)}
       )
     end
 
@@ -207,7 +214,7 @@ defmodule GlaPlus.Emit do
 
     \\* the scenario's properties that are Elixir functions, of the view (the
     \\* heap: no table, and the fields a step counts in, see Settle)
-    #{props |> Enum.with_index(1) |> Enum.map_join("\n", fn {op, i} -> "GlaProp#{i}(self, v) == #{op}(self, v, [next |-> 0, tabs |-> <<>>, pd |-> <<>>, out |-> <<>>, uses |-> 0])" end)}
+    #{props |> Enum.with_index(1) |> Enum.map_join("\n", fn {{op, args}, i} -> "GlaProp#{i}(self, v) == #{op}(#{Enum.join(["self", "v"] ++ args, ", ")}, [next |-> 0, tabs |-> <<>>, pd |-> <<>>, out |-> <<>>, uses |-> 0])" end)}
 
     HandleCall(p, req, from, s, h) ==
       #{dispatch(server_parts ++ started, :call, "req, from, s, h")}

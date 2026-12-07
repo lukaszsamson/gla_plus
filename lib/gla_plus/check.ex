@@ -208,7 +208,12 @@ defmodule GlaPlus.Check do
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 
     stub_mods = for {_original, {mod, _fun}} <- scenario.stubs, do: mod
-    prop_mods = for {_kind, mod, _fun} <- Scenario.elixir_props(scenario), do: mod
+    # (and the modules a law is given by name, as in {Mod, :fun}: the
+    # functions it calls)
+    prop_mods =
+      Enum.flat_map(Scenario.elixir_props(scenario), fn {_kind, mod, _fun, args} ->
+        [mod | named_mods(args, scenario.ebin)]
+      end)
 
     scenario = %{
       scenario
@@ -603,27 +608,28 @@ defmodule GlaPlus.Check do
         %{result | kind: :node_steps_apart}
 
       {:invariant, "GlaPropOk" <> i} ->
-        {_kind, mod, fun} = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
+        prop = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
 
         %{
           result
           | kind: :unsupported,
-            reason: prop_failure("#{inspect(mod)}.#{fun}/1", out.raw, compiled),
+            reason: prop_failure(prop_name(prop), out.raw, compiled),
             trace: render(out.trace)
         }
 
       {:invariant, "GlaElixir" <> i} ->
-        {kind, mod, fun} = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
+        {kind, _mod, _fun, args} =
+          prop = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
 
         %{
           result
           | kind: :counterexample,
-            property: "#{inspect(mod)}.#{fun}/1",
+            property: prop_name(prop),
             reason:
               if(kind == :finally,
                 do: "the function is false for a run that has ended",
                 else: "the function is false in a state that is reached"
-              ),
+              ) <> if(args == [], do: "", else: "; it was given #{inspect(args)}"),
             trace: render(out.trace)
         }
 
@@ -838,6 +844,8 @@ defmodule GlaPlus.Check do
           :finished,
           :connected,
           :links,
+          :down,
+          :pids,
           :started,
           :history,
           :start,
@@ -849,6 +857,20 @@ defmodule GlaPlus.Check do
         ] ++
           [:system, true, false, nil] ++ named(scenario)
   end
+
+  # A law as it is reported: the function and its arity, the view counted.
+  defp prop_name({_kind, mod, fun, args}), do: "#{inspect(mod)}.#{fun}/#{1 + length(args)}"
+
+  # The modules in what a law is given: the M of every {M, :function}
+  # whose module there is.
+  defp named_mods({m, f}, ebin)
+       when is_atom(m) and is_atom(f) and m not in [nil, true, false, :pid] do
+    if Loader.beam(m, ebin) != :error, do: [m], else: []
+  end
+
+  defp named_mods(t, ebin) when is_tuple(t), do: named_mods(Tuple.to_list(t), ebin)
+  defp named_mods([h | t], ebin), do: named_mods(h, ebin) ++ named_mods(t, ebin)
+  defp named_mods(_, _ebin), do: []
 
   defp named(scenario),
     do:
@@ -865,6 +887,15 @@ defmodule GlaPlus.Check do
       do: "Nil",
       else:
         "TList(SelectSeq(<<#{Enum.join(pairs, ", ")}>>, LAMBDA x : {Elem(x, 1), Elem(x, 2)} \\in sys.conn))"
+  end
+
+  defp down_view(scenario) do
+    names = Enum.sort(Keyword.keys(scenario.nodes))
+
+    if names == [],
+      do: "Nil",
+      else:
+        "TList(SelectSeq(<<#{Enum.map_join(names, ", ", &atom/1)}>>, LAMBDA x : x \\in sys.down))"
   end
 
   defp tla_map([], _value), do: "EmptyMap"
@@ -898,6 +929,10 @@ defmodule GlaPlus.Check do
             connected: "GlaBool(FullyLinked(sys))",
             # the links that are there, as pairs of nodes
             links: links_view(scenario),
+            # the nodes that are stopped
+            down: down_view(scenario),
+            # the pid of every process of the scenario
+            pids: tla_map(all, &"TPid(#{&1})"),
             # the processes started during the run, in the order they were
             # started: {pid, alive?}
             started: "GlaStarted"
@@ -912,7 +947,7 @@ defmodule GlaPlus.Check do
         """ <>
           (props
            |> Enum.with_index(1)
-           |> Enum.map_join("", fn {{kind, _mod, _fun}, i} ->
+           |> Enum.map_join("", fn {{kind, _mod, _fun, _args}, i} ->
              at =
                if kind in [:always, :map],
                  do: "halt # <<>>",
@@ -1014,6 +1049,13 @@ defmodule GlaPlus.Check do
       GlaDeadPid(v) == (IsPid(v) /\\ PidOf(v) \\in Procs /\\ ~Alive(PidOf(v))) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaDeadPid(v.t[i])) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaDeadPid(v.l[i])) \\/ (IsImp(v) /\\ (GlaDeadPid(v.it) \\/ \\E i \\in 1..Len(v.il) : GlaDeadPid(v.il[i]))) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaDeadPid(k) \\/ GlaDeadPid(v.m[k])) \\/ (IsFun(v) /\\ \\E i \\in 1..Len(v.f[3]) : GlaDeadPid(v.f[3][i]))
       #{supervision_checks(scenario, ended)}
       GlaCheck_no_dead_pids_in_state == #{ended} \\A p \\in Procs : (Alive(p) /\\ st[p] # NoneT) => ~GlaDeadPid(st[p])
+      \\* (the same search for the pids of a given set of processes; the rows
+      \\* of the ETS tables a process owns)
+      RECURSIVE GlaHoldsPid(_, _)
+      GlaHoldsPid(v, gla_ps) == (IsPid(v) /\\ PidOf(v) \\in gla_ps) \\/ (IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : GlaHoldsPid(v.t[i], gla_ps)) \\/ (IsList(v) /\\ \\E i \\in 1..Len(v.l) : GlaHoldsPid(v.l[i], gla_ps)) \\/ (IsImp(v) /\\ (GlaHoldsPid(v.it, gla_ps) \\/ \\E i \\in 1..Len(v.il) : GlaHoldsPid(v.il[i], gla_ps))) \\/ (IsMap(v) /\\ \\E k \\in DOMAIN v.m : GlaHoldsPid(k, gla_ps) \\/ GlaHoldsPid(v.m[k], gla_ps)) \\/ (IsFun(v) /\\ \\E i \\in 1..Len(v.f[3]) : GlaHoldsPid(v.f[3][i], gla_ps))
+      GlaRowHoldsPid(p, gla_ps) == \\E t \\in DOMAIN heap[p].tabs : \\E i \\in 1..Len(heap[p].tabs[t].objs) : GlaHoldsPid(heap[p].tabs[t].objs[i], gla_ps)
+      GlaCheck_no_dead_pids_in_tables == #{ended} LET gla_dead == {q \\in Procs : ~Alive(q)} IN \\A p \\in Procs : Alive(p) => ~GlaRowHoldsPid(p, gla_dead)
+      GlaCheck_no_stale_incarnation == #{ended} LET gla_gone == {q \\in Procs : Downed(q)} IN \\A p \\in Procs : Alive(p) => (~GlaRowHoldsPid(p, gla_gone) /\\ (st[p] = NoneT \\/ ~GlaHoldsPid(st[p], gla_gone)))
       """
   end
 
@@ -1143,7 +1185,7 @@ defmodule GlaPlus.Check do
       props
       |> Enum.with_index(1)
       |> Enum.flat_map(fn
-        {{kind, _, _}, i} when kind in [:observe, :map] -> ["GlaPropOk#{i}"]
+        {{kind, _, _, _}, i} when kind in [:observe, :map] -> ["GlaPropOk#{i}"]
         {_, i} -> ["GlaPropOk#{i}", "GlaElixir#{i}"]
       end)
 
@@ -1183,6 +1225,14 @@ defmodule GlaPlus.Check do
   defp check_text("no_dead_pids_in_state"),
     do:
       "a run has ended and the state of a living server still holds the pid of a process that is dead"
+
+  defp check_text("no_dead_pids_in_tables"),
+    do:
+      "a run has ended and a row of an ETS table of a living process still holds the pid of a process that is dead"
+
+  defp check_text("no_stale_incarnation"),
+    do:
+      "a run has ended and the state of a living server, or a row of an ETS table of a living process, still holds the pid of a process that ended when its node stopped"
 
   defp check_text("no_unexpected_messages"),
     do:

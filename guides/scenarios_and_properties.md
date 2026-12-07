@@ -106,6 +106,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `allow_crash` | Drops the generic `NoCrash`. |
 | `skip_generic` | Drops generic checks by name. |
 | `timeout`, `translate_timeout`, `workers` | Seconds for TLC, seconds for the translation, TLC worker threads. |
+| `search` | `:exhaustive` (the default): every run within the bounds. `{:random, runs: N, depth: D, seed: S}`: TLC's simulation mode, N runs of at most D steps each, every step chosen at random among those that can be taken (defaults 1000 runs, depth 100, a seed chosen and printed; the same seed makes the same runs with `workers: 1`). For a scenario whose exhaustive search does not end. A violation it finds is a counterexample like any other; finding none is `NO VIOLATION FOUND`, which is not a pass (see "What a result means"). Refused (`ArgumentError`) with `checks: [:one_outcome]`, `properties` and `refines`; no terminal observations are collected, and the steps of a node are taken apart (`node_steps`). `mix gla.check --random N [--depth D] [--seed S]` sets it. |
 
 Checked without being asked: no process ends with an exit that is not
 expected (`NoCrash`), no cycle of processes waiting for each other

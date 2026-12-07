@@ -13,6 +13,9 @@ defmodule GlaPlus.Check do
     * `:unsupported`    reachable code that cannot be translated
     * `:inconclusive`   a bound was exceeded, TLC timed out or failed, or
                         the pass would have been vacuous
+    * `:no_violation_found` a random search (`search: {:random, ...}`) ran
+                        its runs and none violated a property: not a pass,
+                        always `exhaustive: false`
   """
 
   alias GlaPlus.{Compiler, Emit, Loader, RunDir, Scenario, TLC}
@@ -29,6 +32,10 @@ defmodule GlaPlus.Check do
             # false when the run was cut short somewhere without that being
             # an error: what lies beyond was not explored
             exhaustive: true,
+            # :exhaustive, or {:random, runs: n, depth: d, seed: s}: how the
+            # runs were searched (a counterexample of a random search is a
+            # real run all the same)
+            search: :exhaustive,
             limits: [],
             stats: %{},
             diagnostics: [],
@@ -39,8 +46,11 @@ defmodule GlaPlus.Check do
   The result of a check.
 
     * `kind` - `:pass`, `:counterexample`, `:unsupported` (a run reached
-      something the model does not have) or `:inconclusive` (a bound or a
-      time limit was exceeded, or a pass would have been vacuous)
+      something the model does not have), `:inconclusive` (a bound or a
+      time limit was exceeded, or a pass would have been vacuous) or
+      `:no_violation_found` (a random search found nothing: not a pass)
+    * `search` - `:exhaustive`, or `{:random, runs: n, depth: d, seed: s}`
+      for a random search (TLC's simulation mode)
     * `property` - for a counterexample, the invariant or property
     * `reason` - for the other two, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
@@ -54,13 +64,21 @@ defmodule GlaPlus.Check do
     * `dir` - the run's directory under `_gla/runs`
   """
   @type t :: %__MODULE__{
-          kind: :pass | :counterexample | :unsupported | :inconclusive | nil,
+          kind:
+            :pass
+            | :counterexample
+            | :unsupported
+            | :inconclusive
+            | :no_violation_found
+            | :node_steps_apart
+            | nil,
           property: String.t() | nil,
           reason: String.t() | nil,
           trace: [map()] | nil,
           terminals: [term()] | nil,
           elixir_terminals: boolean(),
           exhaustive: boolean(),
+          search: :exhaustive | {:random, keyword()},
           limits: [term()],
           stats: map(),
           diagnostics: [map()],
@@ -78,13 +96,23 @@ defmodule GlaPlus.Check do
   ]
 
   defp generic(scenario) do
-    @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
+    if Scenario.random?(scenario) do
+      # A random search: no terminal observations (the probe would print
+      # one at every step of a finished run, which stutters until the
+      # depth), and the probe of a successful end always, for vacuity.
+      ["GlaSimNormalize"] ++
+        ((@generic -- ["GlaTerminalProbe"]) --
+           ((scenario.skip_generic -- ["GlaSuccessProbe"]) ++
+              if(scenario.allow_crash, do: ["NoCrash"], else: [])))
+    else
+      @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
+    end
   end
 
   @spec run(Scenario.t() | map()) :: t()
   def run(scenario) do
     started = System.monotonic_time(:millisecond)
-    scenario = Scenario.new(scenario)
+    scenario = scenario |> Scenario.new() |> Scenario.check_search!() |> with_seed()
 
     # node_steps: :together -- a run with a :global name or a link between
     # two nodes is none the steps of a node can be taken together in (the
@@ -109,6 +137,19 @@ defmodule GlaPlus.Check do
     log_timing(scenario, result, System.monotonic_time(:millisecond) - started)
     result
   end
+
+  # A random search without a seed of its own gets one here; the result
+  # says which, so that the same runs can be made again.
+  defp with_seed(%{search: {:random, opts}} = scenario) do
+    if opts[:seed],
+      do: scenario,
+      else: %{
+        scenario
+        | search: {:random, Keyword.put(opts, :seed, :rand.uniform(2_147_483_648) - 1)}
+      }
+  end
+
+  defp with_seed(scenario), do: scenario
 
   # GLA_TIMING=FILE: one line per check (name, kind, whole time,
   # translation, TLC, runs of TLC, all in ms), to see where a suite's
@@ -280,7 +321,12 @@ defmodule GlaPlus.Check do
         Map.merge(Map.new(abstract_specs(scenario), fn a -> {a.module <> ".tla", a.text} end), %{
           "GlaCode.tla" => code,
           "MC.tla" =>
-            RunDir.root(extends, observation(scenario), scenario.bounds, extra(scenario)),
+            RunDir.root(
+              extends,
+              observation(scenario),
+              scenario.bounds,
+              extra(scenario) <> sim_normalize(scenario)
+            ),
           "MC.cfg" =>
             RunDir.cfg(
               constants,
@@ -300,14 +346,20 @@ defmodule GlaPlus.Check do
         })
       )
 
-    result = %__MODULE__{dir: dir, assumptions: assumptions(scenario, compiled)}
+    result = %__MODULE__{
+      dir: dir,
+      assumptions: assumptions(scenario, compiled),
+      search: scenario.search
+    }
+
     Process.put(:gla_tlc_runs, [])
     result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
 
     result =
-      if observation(scenario) && result.kind == :counterexample,
-        do: add_terminals(result, dir, scenario),
-        else: result
+      if observation(scenario) && result.kind == :counterexample &&
+           not Scenario.random?(scenario),
+         do: add_terminals(result, dir, scenario),
+         else: result
 
     result = one_outcome(result, dir, scenario, constants, extends)
 
@@ -352,10 +404,17 @@ defmodule GlaPlus.Check do
     t = System.monotonic_time(:millisecond)
 
     out =
-      case TLC.run(dir, config: config, timeout: scenario.timeout, workers: scenario.workers) do
+      case TLC.run(dir,
+             config: config,
+             timeout: scenario.timeout,
+             workers: scenario.workers,
+             simulate: random_opts(scenario)
+           ) do
         {:finished, raw} -> Output.parse(raw)
-        {:timeout, raw} -> %Output{outcome: :timeout, raw: raw}
+        {:timeout, raw} -> %Output{outcome: :timeout, raw: raw, stats: Output.parse(raw).stats}
       end
+
+    out = if random_opts(scenario), do: %{out | trace: drop_stutters(out.trace)}, else: out
 
     Process.put(:gla_tlc_runs, [
       {Path.rootname(config), System.monotonic_time(:millisecond) - t}
@@ -365,8 +424,37 @@ defmodule GlaPlus.Check do
     out
   end
 
+  # TLC's simulation mode (1.7.4) does not normalize the states of a run:
+  # a function built with EXCEPT stays a closure over the state before,
+  # so every step of a run made the next one slower (a scenario of three
+  # nodes did 38 states in 20 minutes). Comparing every variable with
+  # itself, an invariant that is always true and is checked first, makes
+  # TLC turn each function into a table, which it keeps.
+  defp sim_normalize(scenario) do
+    if Scenario.random?(scenario),
+      do: "GlaSimNormalize == <<view, last>> = <<view, last>>\n",
+      else: ""
+  end
+
+  defp random_opts(%{search: {:random, opts}}), do: opts
+  defp random_opts(_scenario), do: nil
+
+  # A run of the simulation may stutter (a finished run, or one that
+  # waits for a timer, may take the step that changes nothing) before
+  # the state that violates a property: a step that left every variable
+  # as it was is not a step of the trace.
+  defp drop_stutters(trace) do
+    same = fn a, b -> Map.delete(a.vars, "gla_turn") == Map.delete(b.vars, "gla_turn") end
+
+    trace
+    |> Enum.zip([nil | trace])
+    |> Enum.reject(fn {s, prev} -> prev != nil and same.(s, prev) end)
+    |> Enum.with_index(1)
+    |> Enum.map(fn {{s, _}, n} -> %{s | n: n} end)
+  end
+
   defp classify(result, %Output{} = out, compiled, dir, scenario) do
-    result = %{result | stats: out.stats}
+    result = %{result | stats: Map.merge(out.stats, random_stats(scenario))}
 
     case out.outcome do
       {:invariant, "GlaNoHalt"} ->
@@ -581,10 +669,23 @@ defmodule GlaPlus.Check do
         %{result | kind: :unsupported, reason: message, trace: render(out.trace)}
 
       :timeout ->
-        %{result | kind: :inconclusive, reason: "TLC did not finish within #{scenario.timeout} s"}
+        %{
+          result
+          | kind: :inconclusive,
+            reason:
+              "TLC did not finish within #{scenario.timeout} s" <>
+                if(Scenario.random?(scenario),
+                  do:
+                    " (a random search of #{random_text(scenario)}: it was stopped before its runs were done)",
+                  else: ""
+                )
+        }
 
       {:error, message} ->
         %{result | kind: :inconclusive, reason: "TLC failed: " <> message}
+
+      :no_error when result.search != :exhaustive ->
+        no_violation_found(result, out, scenario)
 
       :no_error ->
         # A pass only counts if a successful run exists at all. The run
@@ -637,6 +738,66 @@ defmodule GlaPlus.Check do
                 "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"
           }
         end
+    end
+  end
+
+  defp random_stats(%{search: {:random, opts}}), do: Map.new(opts)
+  defp random_stats(_scenario), do: %{}
+
+  defp random_text(%{search: {:random, opts}}),
+    do: "#{opts[:runs]} random runs of at most #{opts[:depth]} steps (seed #{opts[:seed]})"
+
+  # A random search that ran all its runs without a violation: never a
+  # pass. Vacuous, as for a pass, when no run reached a successful end
+  # (GlaSuccessProbe, which a random search always has, prints it).
+  defp no_violation_found(result, out, scenario) do
+    lines = String.split(out.raw, ~r/\r?\n/)
+
+    if ~s("GLA_SUCCESS_REACHED") in lines do
+      cut = ~s("GLA_TIMER_CUT") in lines
+      batch = ~s("GLA_ETS_BATCH") in lines
+      calls = ~s("GLA_CALL_CUT") in lines
+
+      %{
+        result
+        | kind: :no_violation_found,
+          exhaustive: false,
+          limits:
+            [
+              "a random search sees only the runs it made: a violation in any other run is not excluded"
+            ] ++
+              if(cut, do: [timer_text(scenario, scenario.bounds.max_timer_fires)], else: []) ++
+              if(batch,
+                do: [
+                  "several uses of shared tables ran as one step (inside a closure a library function calls): what other processes could do between them was not explored"
+                ],
+                else: []
+              ) ++
+              if(calls,
+                do: [
+                  "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
+                ],
+                else: []
+              ) ++
+              if(observation(scenario),
+                do: ["terminal observations are not collected by a random search"],
+                else: []
+              ) ++
+              if(scenario.workers != 1,
+                do: [
+                  "with #{scenario.workers} TLC workers the runs depend on the timing of the threads: the seed alone does not make them again"
+                ],
+                else: []
+              )
+      }
+    else
+      %{
+        result
+        | kind: :inconclusive,
+          exhaustive: false,
+          reason:
+            "vacuous: none of the #{random_text(scenario)} reached a successful terminal state (a larger depth: may let the runs finish)"
+      }
     end
   end
 
@@ -1375,6 +1536,28 @@ defmodule GlaPlus.Check do
 
         :inconclusive ->
           "INCONCLUSIVE  #{r.reason}"
+
+        :no_violation_found ->
+          {:random, opts} = r.search
+
+          "NO VIOLATION FOUND in #{opts[:runs]} random runs of depth ≤ #{opts[:depth]} (seed #{opts[:seed]}): not a pass" <>
+            Enum.map_join(r.limits, "", &("\n  " <> &1))
+      end
+
+    head =
+      case r.search do
+        {:random, opts} when r.kind != :no_violation_found ->
+          search =
+            "a random search (TLC simulation mode, #{opts[:runs]} runs of depth ≤ #{opts[:depth]}, seed #{opts[:seed]})"
+
+          head <>
+            if(r.kind == :counterexample,
+              do: "\n  found by #{search}: the trace is a run of the model like any other",
+              else: "\n  in #{search}"
+            )
+
+        _ ->
+          head
       end
 
     head =
@@ -1404,6 +1587,8 @@ defmodule GlaPlus.Check do
         r.stats[:distinct] &&
           "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <>
             if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),
+        r.search != :exhaustive && r.stats[:checked] &&
+          "states: #{r.stats[:checked]} checked in the random runs (not distinct states)",
         r.stats[:tlc_ms] &&
           "time: translation #{secs(r.stats[:translate_ms])}, TLC #{secs(r.stats[:tlc_ms])}#{runs_text(r.stats[:tlc_runs])} (generated module #{div(r.stats[:code_bytes], 1024)} KB)",
         r.dir && "model: #{Path.relative_to_cwd(r.dir)}"
@@ -1453,6 +1638,11 @@ defmodule GlaPlus.Check do
             {Atom.to_string(k), v}
         end),
       exhaustive: result.exhaustive,
+      search:
+        case result.search do
+          {:random, opts} -> Map.new(opts, fn {k, v} -> {Atom.to_string(k), v} end)
+          other -> Atom.to_string(other)
+        end,
       toolchain: %{
         elixir: System.version(),
         otp: System.otp_release(),

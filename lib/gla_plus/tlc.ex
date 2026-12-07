@@ -191,6 +191,7 @@ defmodule GlaPlus.TLC do
 
   @doc """
   Runs TLC on `MC.tla` in `dir` with the given config file name.
+  `simulate: [runs: n, depth: d, seed: s]` runs it in simulation mode.
 
   Returns `{status, output}` where status is `:finished` or `:timeout`.
   """
@@ -227,6 +228,7 @@ defmodule GlaPlus.TLC do
           "tlc2.TLC"
         ] ++
         no_spec_te() ++
+        simulate(Keyword.get(opts, :simulate)) ++
         [
           "-workers",
           to_string(workers),
@@ -257,6 +259,21 @@ defmodule GlaPlus.TLC do
     File.rm_rf!(meta)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)
     {if(code == :timeout, do: :timeout, else: :finished), out}
+  end
+
+  # TLC's simulation mode: `runs` random behaviours (num=, the total over
+  # all workers), each of at most `depth` steps, from `seed`.
+  defp simulate(nil), do: []
+
+  defp simulate(opts) do
+    [
+      "-simulate",
+      "num=#{Keyword.fetch!(opts, :runs)}",
+      "-depth",
+      to_string(Keyword.fetch!(opts, :depth)),
+      "-seed",
+      to_string(Keyword.fetch!(opts, :seed))
+    ]
   end
 
   defp collect(port, os_pid, deadline, acc) do

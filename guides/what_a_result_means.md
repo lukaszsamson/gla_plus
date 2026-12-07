@@ -10,6 +10,7 @@ your program without a condition attached.
 | `PASS (not exhaustive: ...)` | The same for the schedules that were explored; the line says what cut the exploration (a timer budget, a call-timeout budget, table uses that ran as one step). | 0 |
 | `UNSUPPORTED text` | A run reached code or a library feature the model does not have. Nothing is said about the program. | 2 |
 | `INCONCLUSIVE text` | A bound was exceeded, TLC or the translation ran out of time or memory, or no run finishes (a pass would have been vacuous). | 2 |
+| `NO VIOLATION FOUND in N random runs of depth ≤ D (seed S): not a pass` | A random search (`search: {:random, ...}`, `--random`) made its N runs and none of them violated a property. Nothing is said about the runs it did not make: it is not a pass, and `GlaPlus.Laws.check!/2` does not take it (with `exhaustive: false` neither). A counterexample found by a random search is reported as `COUNTEREXAMPLE`, says so, and is as real as any other; with no run that reaches a successful end it is `INCONCLUSIVE` (vacuous). | 2 |
 
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
 inconclusive.

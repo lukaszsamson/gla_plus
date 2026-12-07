@@ -58,7 +58,9 @@ defmodule GlaPlus.Laws do
   @doc """
   Runs every scenario and raises `GlaPlus.Laws.Error` unless each one
   passes. A pass counts only if every state within the bounds was
-  explored; `exhaustive: false` takes any pass.
+  explored; `exhaustive: false` takes any pass. What a random search
+  (`search: {:random, ...}`) found nothing in is `:no_violation_found`,
+  not a pass, and does not hold either way.
   """
   @spec check!([map()], keyword()) :: [{String.t(), Check.t()}]
   def check!(scenarios, opts \\ []) do

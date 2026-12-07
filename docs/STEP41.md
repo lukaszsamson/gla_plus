@@ -1595,3 +1595,51 @@ Every result said "one node; distribution is not covered" and
 completion only". The first line is now made from the scenario (the
 nodes, the links at the start, `auto_connect`, what moves a link), and
 the second says what the view has.
+## Step 106: random search
+
+`search: {:random, runs: N, depth: D, seed: S}` (and `mix gla.check
+--random N [--depth D] [--seed S]`) runs TLC's simulation mode: N runs
+of at most D steps, each taking one enabled step at random. For a
+scenario whose states do not end in the time there is.
+
+What it reports. A violation is a counterexample like any other (the
+trace is a run of the model; the result says it was found by a random
+search, and with which seed). No violation is a kind of its own,
+`:no_violation_found`: never a pass, `exhaustive: false`, exit status 2
+from `mix gla.check`, and `GlaPlus.Laws.check!/2` does not take it, with
+`exhaustive: false` either. When no run reaches the end of the scenario
+within the depth the result is inconclusive (vacuous). Overflow and
+unsupported code are reported as in the full search.
+
+Refused, with an ArgumentError: `checks: [:one_outcome]` (a claim about
+every run), `properties:` and `refines:` (what simulation does with a
+temporal formula on a run cut at its depth is not established).
+`observe:` is taken, and no ends of runs are collected. `node_steps` is
+always apart.
+
+What was learned of TLC's simulation mode (2.19), by running it:
+`num=N` is the number of runs in all; a run cut at the depth is silent;
+invariants are checked on every successor of a state that is visited;
+a clean end prints no "Model checking completed"; a finished run keeps
+taking the stutter step to the depth; with one worker a seed gives the
+same runs again, with more it does not.
+
+Simulation never normalizes a state, and a function made with EXCEPT
+stays a closure over the state before it: on Group with three nodes it
+made 42 states in 22 minutes. An invariant that is always true and
+compares the state with itself (`GlaSimNormalize`) makes TLC write the
+functions out: 767 -> 15 676 states a minute at depth 20. (The cause is
+inferred from the stacks; the effect is measured.)
+
+Measured on step 98's mutant "a node that goes takes every other
+node's members" (`line_link_goes`): the full search finds it in 74 s
+(17 848 distinct states, depth 370); 20 runs of depth 500 with seeds 1,
+2 and 3 find it in the first run, 37 to 46 s, about 2 200 states. This
+mutant breaks the law in nearly every schedule: it says the mode works,
+not that it finds rare schedules. A run of 370 steps takes 10 to 15 s
+here, so 1 000 runs are hours on one worker.
+
+Not measured: a mutant that few schedules show, and the searches that
+do not end (three shards at once, the connected conflict). Not tested:
+a trace with a stutter step in it, a time limit in this mode, more than
+one worker beyond that the runs differ.

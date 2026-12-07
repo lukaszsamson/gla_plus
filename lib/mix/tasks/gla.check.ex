@@ -20,12 +20,20 @@ defmodule Mix.Tasks.Gla.Check do
       timeout outside its budget) is reported and exits with 2.
     * `--timeout SECONDS` - the time TLC may take, per run
     * `--workers N` - TLC worker threads (`auto` for one per core)
+    * `--random RUNS` - search at random instead of exhaustively: RUNS
+      runs of TLC's simulation mode (the scenario's `search:` becomes
+      `{:random, runs: RUNS, ...}`); with `--depth D` (steps per run,
+      default 100) and `--seed S` (default: one is chosen and printed).
+      Finding nothing is "NO VIOLATION FOUND", which is not a pass.
 
   ## Exit status
 
     * 0 - every scenario passed
     * 1 - a counterexample was found
-    * 2 - no counterexample, but a scenario was unsupported or inconclusive
+    * 2 - no counterexample, but a scenario was unsupported or inconclusive,
+      or a random search (`--random`, or `search: {:random, ...}` in the
+      scenario) found no violation: that is not a pass, so it does not
+      exit with 0
 
   A pass with `floats: :fractions`, or one that says "not exhaustive",
   is a pass for what the result line says and exits with 0, unless
@@ -41,12 +49,21 @@ defmodule Mix.Tasks.Gla.Check do
   def run(args) do
     {opts, paths, invalid} =
       OptionParser.parse(args,
-        strict: [replay: :boolean, timeout: :integer, workers: :string, exhaustive: :boolean]
+        strict: [
+          replay: :boolean,
+          timeout: :integer,
+          workers: :string,
+          exhaustive: :boolean,
+          random: :integer,
+          depth: :integer,
+          seed: :integer
+        ]
       )
 
-    if invalid != [] or paths == [] do
+    if invalid != [] or paths == [] or
+         ((opts[:depth] || opts[:seed]) && !opts[:random]) do
       Mix.raise(
-        "usage: mix gla.check SCENARIO.exs [...] [--replay] [--exhaustive] [--timeout S] [--workers N]"
+        "usage: mix gla.check SCENARIO.exs [...] [--replay] [--exhaustive] [--timeout S] [--workers N] [--random RUNS [--depth D] [--seed S]]"
       )
     end
 
@@ -60,6 +77,7 @@ defmodule Mix.Tasks.Gla.Check do
           scenario
           |> then(&if(opts[:timeout], do: %{&1 | timeout: opts[:timeout]}, else: &1))
           |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
+          |> random(opts)
 
         result = GlaPlus.Check.run(scenario)
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
@@ -77,6 +95,18 @@ defmodule Mix.Tasks.Gla.Check do
       Enum.all?(kinds, &(&1 == :pass)) -> :ok
       :counterexample in kinds -> exit({:shutdown, 1})
       true -> exit({:shutdown, 2})
+    end
+  end
+
+  defp random(scenario, opts) do
+    if opts[:random] do
+      search =
+        [runs: opts[:random], depth: opts[:depth], seed: opts[:seed]]
+        |> Enum.reject(fn {_, v} -> is_nil(v) end)
+
+      GlaPlus.Scenario.check_search!(%{scenario | search: {:random, search}})
+    else
+      scenario
     end
   end
 

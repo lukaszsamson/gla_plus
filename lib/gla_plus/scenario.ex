@@ -65,7 +65,8 @@ defmodule GlaPlus.Scenario do
   `:apart`. The option is experimental: that it keeps the ends of runs
   rests on a written argument (in `GlaKernel.tla`) and on tests, not on
   a proof.
-  `GLA_NODE_STEPS=1` and `=0` say it for every scenario.
+  `GLA_NODE_STEPS=1` and `=0` say it for every scenario. A random search
+  (`search: {:random, ...}`) always takes the steps apart.
 
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
@@ -151,6 +152,11 @@ defmodule GlaPlus.Scenario do
             skip_generic: [],
             observe: false,
             timeout: 300,
+            # :exhaustive (every run within the bounds), or {:random, runs:
+            # N, depth: D, seed: S}: TLC's simulation mode, N random runs of
+            # at most D steps; finding nothing is not a pass (see
+            # check_search!/1)
+            search: :exhaustive,
             # seconds the translation to TLA+ may take, before TLC starts
             translate_timeout: 300,
             # TLC worker threads; a number or "auto"
@@ -202,6 +208,10 @@ defmodule GlaPlus.Scenario do
           skip_generic: [String.t()],
           observe: boolean() | {module(), atom()},
           timeout: pos_integer(),
+          search:
+            :exhaustive
+            | {:random,
+               [runs: pos_integer(), depth: pos_integer(), seed: non_neg_integer() | nil]},
           translate_timeout: pos_integer(),
           workers: pos_integer() | String.t()
         }
@@ -274,7 +284,8 @@ defmodule GlaPlus.Scenario do
       not s.lifecycle and
       s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and
       s.refines == [] and s.properties == [] and s.replay == [] and
-      s.registry == :model and s.checks -- @end_checks == []
+      s.registry == :model and s.checks -- @end_checks == [] and
+      not random?(s)
   end
 
   @doc """
@@ -506,8 +517,83 @@ defmodule GlaPlus.Scenario do
           "registry: :source needs shared_ets: true (a registry is ETS tables that every process reads)"
         )
 
-    %{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)}
+    check_search!(%{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)})
   end
+
+  @random_defaults [runs: 1000, depth: 100, seed: nil]
+
+  @doc """
+  Checks `search:` and returns the scenario with it in its full form.
+
+  `search: {:random, runs: N, depth: D, seed: S}` runs TLC in its
+  simulation mode: N runs, each of at most D steps, each step chosen at
+  random among the steps that can be taken. Defaults: 1000 runs, depth
+  100, and a seed chosen when the check starts (the result says which;
+  give it to have the same runs again, with `workers: 1`).
+
+  Finding no violation that way is not a pass (the result is
+  `:no_violation_found`). What needs every run is refused with an
+  `ArgumentError`: `checks: [:one_outcome]` (that all finished runs end
+  alike), temporal `properties:` and `refines:` (GLA+ has not checked
+  how TLC's simulation mode treats a temporal formula).
+  """
+  @spec check_search!(t()) :: t()
+  def check_search!(%__MODULE__{search: :exhaustive} = s), do: s
+
+  def check_search!(%__MODULE__{search: {:random, opts}} = s) when is_list(opts) do
+    unless Keyword.keyword?(opts) and Keyword.keys(opts) -- [:runs, :depth, :seed] == [] do
+      raise ArgumentError,
+            "search: {:random, opts} takes runs:, depth: and seed:, got #{inspect(opts)}"
+    end
+
+    opts = Keyword.merge(@random_defaults, opts)
+
+    for key <- [:runs, :depth], not (is_integer(opts[key]) and opts[key] > 0) do
+      raise ArgumentError,
+            "search: {:random, ...} #{key}: is a positive integer, got #{inspect(opts[key])}"
+    end
+
+    unless is_nil(opts[:seed]) or (is_integer(opts[:seed]) and opts[:seed] >= 0) do
+      raise ArgumentError,
+            "search: {:random, ...} seed: is a non-negative integer, got #{inspect(opts[:seed])}"
+    end
+
+    refuse = fn what, why ->
+      raise ArgumentError, "search: {:random, ...} cannot be used with #{what}: #{why}"
+    end
+
+    if :one_outcome in s.checks,
+      do:
+        refuse.(
+          "checks: [:one_outcome]",
+          "that every finished run ends with the same observation is a statement about all runs, which a random search does not see; check it with search: :exhaustive"
+        )
+
+    if s.properties != [],
+      do:
+        refuse.(
+          "properties: (temporal formulas)",
+          "how TLC's simulation mode checks a temporal formula on a run that is cut at its depth has not been established for GLA+; check them with search: :exhaustive"
+        )
+
+    if s.refines != [],
+      do:
+        refuse.(
+          "refines:",
+          "a refinement is a temporal formula, and how TLC's simulation mode checks one on a run that is cut at its depth has not been established for GLA+; check it with search: :exhaustive"
+        )
+
+    %{s | search: {:random, Keyword.take(opts, [:runs, :depth, :seed])}}
+  end
+
+  def check_search!(%__MODULE__{search: other}) do
+    raise ArgumentError,
+          "search: is :exhaustive or {:random, runs: N, depth: D, seed: S}, got #{inspect(other)}"
+  end
+
+  @doc "Whether the scenario is searched at random (`search: {:random, ...}`)."
+  @spec random?(t()) :: boolean()
+  def random?(%__MODULE__{search: search}), do: match?({:random, _}, search)
 
   # The processes of a node that starts again are clients that are not
   # there at the start, on that node.

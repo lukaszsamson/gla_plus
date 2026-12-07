@@ -50,6 +50,12 @@ defmodule GlaPlus.TLC.Output do
       raw =~ "Model checking completed. No error has been found." ->
         :no_error
 
+      # (simulation mode says nothing like that: it has done its runs and
+      # ends, with no "Error:" line)
+      Regex.match?(~r/^Running Random Simulation/m, raw) and
+        Regex.match?(~r/^Finished in /m, raw) and not Regex.match?(~r/^Error:/m, raw) ->
+        :no_error
+
       true ->
         message =
           case Regex.run(~r/(?:Error:|\*\*\* Errors?:)[\s\S]{0,600}/, raw) do
@@ -64,6 +70,12 @@ defmodule GlaPlus.TLC.Output do
   # "State 3: <Run(a) line 1, col 2 to ... of module GlaKernel>" followed by
   # "/\ var = value" lines; a value may continue on the following lines.
   defp trace(raw) do
+    # (a worker goes on while the trace is printed -- in simulation mode
+    # even with one worker -- and what a probe prints the first time can
+    # land between its lines)
+    raw =
+      String.replace(raw, ~r/^"GLA_(?:SUCCESS_REACHED|TIMER_CUT|ETS_BATCH|CALL_CUT)"\r?\n/m, "")
+
     ~r/^State (\d+): <?([^\n>]*)>?\n((?:(?!^State \d+:)(?!^\s*$).*\n?)*)/m
     |> Regex.scan(raw)
     |> Enum.map(fn [_, n, action, body] ->
@@ -133,9 +145,21 @@ defmodule GlaPlus.TLC.Output do
         _ -> %{}
       end
 
-    case Regex.run(~r/depth of the complete state graph search is (\d+)/, raw) do
-      [_, d] -> Map.put(counts, :depth, String.to_integer(d))
-      _ -> counts
+    counts =
+      case Regex.run(~r/depth of the complete state graph search is (\d+)/, raw) do
+        [_, d] -> Map.put(counts, :depth, String.to_integer(d))
+        _ -> counts
+      end
+
+    # simulation mode: "Progress: N states checked." now and then, the
+    # last one when it ends
+    case Regex.scan(~r/^Progress: ([\d,]+) states checked/m, raw) do
+      [] ->
+        counts
+
+      found ->
+        n = found |> List.last() |> Enum.at(1) |> String.replace(",", "")
+        Map.put(counts, :checked, String.to_integer(n))
     end
   end
 end

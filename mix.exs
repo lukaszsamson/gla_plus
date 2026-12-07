@@ -27,7 +27,48 @@ defmodule GlaPlus.MixProject do
           "README.md",
           "guides/getting_started.md",
           "guides/scenarios_and_properties.md",
-          "guides/what_a_result_means.md"
+          "guides/distributed_scenarios.md",
+          "guides/stubs.md",
+          "guides/what_a_result_means.md",
+          "CHANGELOG.md"
+        ],
+        groups_for_extras: [
+          Guides: ~r"guides/"
+        ],
+        groups_for_modules: [
+          "Writing and running checks": [
+            GlaPlus,
+            GlaPlus.Check,
+            GlaPlus.Scenario,
+            GlaPlus.Laws,
+            GlaPlus.Laws.Error,
+            GlaPlus.Model,
+            GlaPlus.Node
+          ],
+          "Mix tasks": [
+            Mix.Tasks.Gla.Check,
+            Mix.Tasks.Gla.Core,
+            Mix.Tasks.Gla.Census,
+            Mix.Tasks.Gla.Survey
+          ],
+          Internals: [
+            GlaPlus.Census,
+            GlaPlus.Compiler,
+            GlaPlus.Emit,
+            GlaPlus.Loader,
+            GlaPlus.Prelude,
+            GlaPlus.Replay,
+            GlaPlus.RunDir,
+            GlaPlus.Survey,
+            GlaPlus.TLC,
+            GlaPlus.TLC.Output,
+            GlaPlus.TLC.Value,
+            GlaPlus.Models.Global,
+            GlaPlus.Models.Pg,
+            GlaPlus.Models.Regex,
+            GlaPlus.Models.Registry,
+            GlaPlus.Models.TaskStream
+          ]
         ]
       ]
     ]
@@ -38,7 +79,7 @@ defmodule GlaPlus.MixProject do
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => "https://github.com/lukaszsamson/gla_plus"},
       files:
-        ~w(lib priv guides examples scenarios/results_props.tla mix.exs README.md LICENSE .formatter.exs)
+        ~w(lib priv guides examples scenarios/results_props.tla mix.exs README.md CHANGELOG.md LICENSE .formatter.exs)
     ]
   end
 

@@ -5,8 +5,11 @@ defmodule GlaPlus.Check do
   A result is one of
 
     * `:counterexample` a schedule that violates a property
-    * `:pass`           exhaustive for this scenario and these bounds, and
-                        the successful terminal state is reachable
+    * `:pass`           every explored schedule of this scenario, within
+                        its bounds, satisfies the properties, and a
+                        successful terminal state is reachable;
+                        `exhaustive` is `false` when the exploration was
+                        cut short (see `limits`)
     * `:unsupported`    reachable code that cannot be translated
     * `:inconclusive`   a bound was exceeded, TLC timed out or failed, or
                         the pass would have been vacuous

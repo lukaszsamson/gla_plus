@@ -104,6 +104,11 @@ counter ends at 1 in some runs and at 2 in others.
 
 ## The same schedule on the BEAM
 
+Replay is for scenarios on one node and without stubs: the script runs
+the real modules on one node, so for a scenario with `nodes:` or
+`stubs:` it is not written (`mix gla.check` prints `replay: not
+written` and why). This one qualifies.
+
 `--replay` wrote `_gla/runs/example_lost_update/replay.exs`: a script
 that starts the same processes for real and lets them run one at a time
 in the order of the trace.
@@ -200,9 +205,10 @@ is copied and nothing of the application is started:
   Runs are written to `_gla/` of the directory you run from.
 - `replay.exs` puts the project's compiled code on the code path itself:
   `elixir _gla/runs/NAME/replay.exs`.
-- A process name is lower case, at least two characters, and not a word
-  the model's own TLA+ uses (`first`, `to`, `self`, ...); the error
-  says so.
+- A process name starts with a lower-case letter, has at least two
+  characters, letters and digits only (`callerA`, not `caller_a`), and
+  is not a word the model's own TLA+ uses (`first`, `to`, `self`, ...);
+  the error says so.
 
 ## Code that cannot run in a model
 
@@ -220,4 +226,7 @@ several things may happen, and the checker tries each:
 def get(_url), do: GlaPlus.Model.choose([{:ok, 200}, {:error, :timeout}])
 ```
 
-Every stub is listed among the result's assumptions.
+Every stub is listed among the result's assumptions. The guide "Stubs"
+has when one is needed and what it can cost; "Distributed scenarios"
+has the same kind of walk-through for two nodes
+(`examples/single_holder`).

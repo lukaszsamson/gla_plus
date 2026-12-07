@@ -3,7 +3,8 @@
 Model checks how Elixir/OTP processes interact. The modules under test
 are ordinary, unmodified Elixir or Erlang: their Core Erlang is compiled
 to TLA+, and the TLC model checker explores every order in which the
-processes can take their steps.
+processes can take their steps, on one node or on two or three nodes
+that can lose and regain their connections, stop and start again.
 
     mix gla.check examples/counter/lost_update.exs --replay
 
@@ -19,35 +20,46 @@ COUNTEREXAMPLE  NoLostIncrement
 terminal observations: 1, 2
 ```
 
-A scenario says which processes exist, what the clients run, the
-bounds, and what to check: a property written as an Elixir function,
-a generic check by name (`checks: [:one_outcome]` finds the lost update
-above with no property at all), a small specification the code has to
-refine (written with TLX or in TLA+), or a predicate in TLA+. The result
-is a counterexample with its trace, a pass, `unsupported` (a run
-reached something the model does not have) or `inconclusive` (a bound
-or a time limit was exceeded). A counterexample can be written out as a
-script that runs the same schedule on the BEAM.
+A scenario says which processes exist (and on which node), what the
+clients run, the bounds, and what to check: a property written as an
+Elixir function, a generic check by name (`checks: [:one_outcome]`
+finds the lost update above with no property at all), a small
+specification the code has to refine (written with TLX or in TLA+), or
+a predicate in TLA+. The result is a counterexample with its trace, a
+pass, `unsupported` (a run reached something the model does not have)
+or `inconclusive` (a bound or a time limit was exceeded). A
+counterexample of a single-node scenario without stubs can be written
+out as a script that runs the same schedule on the BEAM.
 
-Status: a research prototype. A pass is a bounded check under stated
-assumptions, not a proof.
+Status: a research prototype, released as a 0.1 beta. A pass is a
+bounded check of one scenario under stated assumptions, not a proof.
 
 ## Guides
 
-- `guides/getting_started.md`: the counter example from scenario to
-  replay to repair; GLA+ as a dependency of your project, in an
-  umbrella.
-- `guides/scenarios_and_properties.md`: every scenario option, the
-  bounds, properties as Elixir functions, the checks by name,
-  refinement, and properties in TLA+.
-- `guides/what_a_result_means.md`: what a pass covers and what it does
-  not, the assumptions, and the libraries that have actually been
-  checked.
+- [Getting started](guides/getting_started.md): the counter example
+  from scenario to replay to repair; GLA+ as a dependency of your
+  project, in an umbrella.
+- [Scenarios and properties](guides/scenarios_and_properties.md): every
+  scenario option, the bounds, properties as Elixir functions, the
+  checks by name, refinement, and properties in TLA+.
+- [Distributed scenarios](guides/distributed_scenarios.md): two and
+  three nodes, partitions, nodes that stop and start again, `:pg`,
+  `:global`, and how the model was compared with real nodes.
+- [Stubs](guides/stubs.md): replacing what the model cannot run, and
+  what a stub can cost.
+- [What a result means](guides/what_a_result_means.md): what a pass
+  covers and what it does not, the assumptions, and the libraries that
+  have actually been checked.
 
-Design and roadmap: `docs/design/HLD_DRAFT_MERGED.txt` (the plan is its last
-section). Development notes, one per step, with measurements:
-`docs/STEP0.md` to `docs/STEP40.md`. Census of
-process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
+The repository has more than the Hex package: the design and roadmap
+([docs/design/HLD_DRAFT_MERGED.txt](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt),
+the plan is its last section), development notes with measurements, one
+per step ([docs/STEP0.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
+to [docs/STEP41.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md);
+STEP41 covers steps 41 to 105), the census of process code in 144
+open-source applications
+([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
+the scenarios under `scenarios/` and the tests under `test/`.
 
 ## How it works
 
@@ -59,12 +71,15 @@ process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
    in Elixir (`stubs:` in the scenario).
 3. `priv/tla/GlaKernel.tla` is the hand-written runtime: mailboxes, the
    GenServer and gen_statem loops, call/reply, `receive`, links, exit
-   signals, monitors and timers.
+   signals, monitors, timers, and the nodes with their links.
 4. TLC explores every interleaving. The result is a counterexample, a pass,
    `unsupported` (reachable code that cannot be translated) or `inconclusive`
    (a bound was exceeded, or a pass would have been vacuous).
 
-## Scenarios in this repository
+## Scenarios in the repository
+
+These are in the repository's `scenarios/` directory, not in the Hex
+package.
 
 | Scenario | Expected |
 |---|---|
@@ -75,34 +90,48 @@ process code in 144 open-source applications: `docs/SURVEY_OSS.md`.
 | `relay_race.exs` | counterexample: a call overtakes a relayed cast |
 | `busy_cast.exs` | pass |
 | `tracker_t1.exs` | counterexample in unmodified `Phoenix.Tracker.State` (phoenix_pubsub 79d97f0): a live presence is lost depending on the order of two transfer acks. Needs the pinned checkout, which the tests fetch into `_gla/upstream` |
-| `tracker_lossy.exs` | counterexample: the same code with the heartbeat losses chosen by the checker (256 patterns). Passes with two changes to `State.merge/3`, see `docs/STEP9.md` |
-| `shard_t1.exs` | counterexample on three unmodified `Phoenix.Tracker.Shard` processes, with a model of Phoenix.PubSub written in Elixir. `docs/STEP10.md` |
+| `tracker_lossy.exs` | counterexample: the same code with the heartbeat losses chosen by the checker (256 patterns). Passes with two changes to `State.merge/3`, see [docs/STEP9.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP9.md) |
+| `shard_t1.exs` | counterexample on three unmodified `Phoenix.Tracker.Shard` processes, with a model of Phoenix.PubSub written in Elixir. [docs/STEP10.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP10.md) |
+
+The examples under `examples/` are in the package: `examples/counter`
+(one node, the getting-started guide) and `examples/single_holder` (two
+nodes, the distributed guide).
 
 The checkout protocol of db_connection (`DBConnection.Ownership.Proxy` and
 `DBConnection.Holder`, unmodified) is checked by
 `test/step23_db_connection_test.exs`: it passes on the current code and
 finds the late deadline timeout that db_connection #355 fixed on the code
-before the fix. `docs/STEP14.md`.
+before the fix. See
+[docs/STEP14.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP14.md).
+Later libraries (NimblePool, Finch, cowboy, Oban's `Peers.Global`,
+Highlander, phoenixframework/group) are listed in "What a result means".
 
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.
 
 ## Requirements
 
-Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29 (`docs/STEP38.md` has
-what was run on which pair). A JDK 11 or newer: `GLA_JAVA`, or Homebrew's OpenJDK, or
-`java` on the path. Nothing else: `tla2tools.jar` (TLC 1.7.4) is fetched
-on first use into the user's cache directory and installed only when
-its SHA-256 is the pinned one; `GLA_TLA2TOOLS` names a jar of your own.
-`GLA_JAVA_OPTS` gives the JVM more options (`-Xmx8g` where a large
-model runs out of the default heap).
+Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29
+([docs/STEP38.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP38.md)
+has what was run on which pair). A JDK 11 or newer: `GLA_JAVA`, or
+Homebrew's OpenJDK, or `java` on the path. Nothing else:
+`tla2tools.jar` (TLC 1.7.4) is fetched on first use into the user's
+cache directory and installed only when its SHA-256 is the pinned one;
+`GLA_TLA2TOOLS` names a jar of your own. `GLA_JAVA_OPTS` gives the JVM
+more options (`-Xmx8g` where a large model runs out of the default
+heap).
 
-    mix test                  # includes TLC runs; about 30 min
-    mix test --only slow      # the large explorations; about 40 min
+In the repository:
+
+    mix test                  # includes TLC runs; the last full run: 1199 tests, about 125 min
+    mix test --only slow      # the large explorations
     mix dialyzer
 
     # generated programs against the BEAM, with a seed of your own
     GLA_FUZZ_PROGRAMS=40 GLA_FUZZ_SEED=7 mix test test/step60_fuzz_test.exs
+
+Some tests start real nodes with `:peer` to compare the model with
+them.
 
 ## What is translated
 
@@ -125,7 +154,12 @@ specifications (shared between processes with `shared_ets: true`),
 `persistent_term`, `counters`, `atomics`, group leaders
 (`group_leader/0,2`; the one a run starts with can be read and handed
 on, not written to). Processes started during a run: `spawn`,
-`GenServer.start_link`, `:gen_statem.start_link`.
+`GenServer.start_link`, `:gen_statem.start_link`. A start with
+`timeout:` and `GenServer.stop/3` with a finite timeout: with
+`clock: :quiet` the timeout happens when its time has come; without a
+clock it may happen at any moment while the caller waits (a start's
+only as often as `max_call_timeouts` allows). Logger calls are skipped
+(see the guide "Stubs").
 
 Libraries from their own source: `supervisor` (all strategies, children
 added and removed while it runs), `DynamicSupervisor`, `Task`,
@@ -135,38 +169,56 @@ a matcher of the model's underneath, compared with `:re.run/3` on
 450,000 generated cases; what the matcher does not have (lookbehind,
 `\p{..}`, text that is not ASCII with `u`) stops the check, and so
 does a pattern that it is not sure PCRE accepts. `gen_server`'s call in
-two halves (`send_request/2`, `wait_response/2`, `check_response/2`).
-As models written for the checker: `Registry`
-(also as `{:via, Registry, _}` names), `:pg`, the locks of `:global`.
+two halves (`send_request/2`, `wait_response/2`, `receive_response/2`,
+`check_response/2`), with timeouts: after the timeout of
+`receive_response/2` a late reply is dropped, after that of
+`wait_response/2` it is kept, as on the BEAM. As models written for the
+checker: `Registry` (also as `{:via, Registry, _}` names), `:pg`, the
+locks and names of `:global`.
+
+Nodes (`nodes:`, two or three): sends to a pid or to `{name, node}`,
+monitors and links between processes of two nodes, `Node.list/0`,
+`Node.connect/1`, `Node.disconnect/1`, `Node.monitor/2`,
+`:net_kernel.monitor_nodes/1`, `:pg` scopes on several nodes, `:global`
+on two nodes, links between nodes that are there or not at the start
+(`links:`, `auto_connect: false`), a node that stops and starts again
+(`GlaPlus.Node`, `restart:`). See the guide "Distributed scenarios".
 
 ## What is not
 
-- More than three nodes, and `:global` on three; on two or three
-  (`nodes:`), exit signals to a process of another node, `:erpc` and
-  remote calls, `Node.spawn`, `:pg.monitor`,
-  `:net_kernel.monitor_nodes/2` with options. A node stops and starts
-  again when a process of another node says so (`GlaPlus.Node.stop/1`,
-  `start/1`, with `restart:` for what it has then); a stop is a halt,
-  not a shutdown, and `:global` with it stops the check.
-  Three nodes are those of `-connect_all false`. The models of two and
-  three nodes are younger than the rest: see "Scenarios and
-  properties".
+- More than three nodes. `:global` on three nodes, with
+  `auto_connect: false`, on nodes that start without their link, and
+  after a node has stopped. `GenServer.call` (and every synchronous
+  call) to a process of another node; `Process.exit/2` to a process of
+  another node; `:erpc`, `:rpc`, `Node.spawn`; `:pg.monitor` and
+  `:pg.monitor_scope`; `:net_kernel.monitor_nodes/2` with options; a
+  distributed `Registry`. A node stops and starts again only when a
+  process of another node says so (`GlaPlus.Node.stop/1`, `start/1`);
+  a stop is a halt, not a shutdown; a process that stops its own node
+  stops the check. Three nodes are those of `-connect_all false`. The
+  models of two and three nodes are younger than the rest: see
+  "Distributed scenarios".
 - Floats, unless the scenario asks for them as exact fractions
   (`floats: :fractions`).
 - A stream of tasks (`Task.async_stream`) that is zipped with another.
 - Bitstrings that do not end at a whole byte.
-- A start or a stop with a finite timeout; `sys` requests other than
-  `get_state` and `terminate`.
-- `erlang:md5/1` and the other hashes, I/O (a message to the group
-  leader), a URI with an IPv6 address in `URI.new/1`; the functions of
-  `String` that count graphemes, for text that is not plain ASCII.
-- A `gen_server:receive_response/2` that times out (the BEAM drops the
-  late reply); collections of requests.
+- `sys` requests other than `get_state` and `terminate`.
+- `erlang:md5/1` and the other hashes, I/O (`IO.puts/1`, a message to
+  the group leader), a URI with an IPv6 address in `URI.new/1`; the
+  functions of `String` that count graphemes, for text that is not
+  plain ASCII.
+- The clock without `clock:` in the scenario (`System.monotonic_time`
+  stops the check), and the wall clock in any case
+  (`System.system_time`, `DateTime.utc_now`): a stub is needed.
+- Collections of requests (`:gen_server.reqids_new/0` and the other
+  `reqids_*` functions).
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code.
 
 Reaching one of these stops the check as `unsupported`; it does not
-pass.
+pass. A call to a function of a module that is neither translated nor
+stubbed (`:telemetry.execute/3`, for example) does the same, and names
+the function.
 
 ## Licence
 

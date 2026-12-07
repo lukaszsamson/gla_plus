@@ -11,19 +11,26 @@ your program without a condition attached.
 | `UNSUPPORTED text` | A run reached code or a library feature the model does not have. Nothing is said about the program. | 2 |
 | `INCONCLUSIVE text` | A bound was exceeded, TLC or the translation ran out of time or memory, or no run finishes (a pass would have been vacuous). | 2 |
 
+`mix gla.check --exhaustive` counts a pass that is not exhaustive as
+inconclusive.
+
 ## A counterexample
 
 The trace is a sequence of steps of the model. Each step is one process
 running until its next effect: a send, a call, a receive, a process
 start. A counterexample is a witness in the model. It is a witness on
-the BEAM when the model's assumptions hold for the run, which is what
-`mix gla.check --replay` is for: it writes a script that runs the same
-processes on the BEAM in the order of the trace.
+the BEAM when the model's assumptions hold for the run.
+
+For a scenario on one node and without stubs, `mix gla.check --replay`
+writes a script that runs the same processes on the BEAM in the order
+of the trace. It is not written for a scenario with `nodes:` or with
+`stubs:` (the task prints `replay: not written` and the reason):
+`GlaPlus.Replay` runs the real modules on one node.
 
 Replay is coarser than the model: a turn lasts until the process waits,
-timers fire by the real clock, and scenarios with stubs are not
-replayed. When the script cannot follow the trace it says
-`COULD NOT REPLAY`; it never reports a reproduction it did not see.
+and timers fire by the real clock. When the script cannot follow the
+trace it says `COULD NOT REPLAY`; it never reports a reproduction it
+did not see.
 
 ## A pass
 
@@ -39,16 +46,19 @@ A pass is a bounded check, not a proof. It covers:
 
 | Assumption | What it leaves out |
 |---|---|
-| One node, a message is in the receiver's mailbox when it is sent | Distribution, delays between nodes, off-heap queues. |
-| A process dies only by its own code or by an exit signal from a process of the scenario | Crashes injected from outside, the VM running out of memory. |
+| Delivery. The line is made from the scenario. One node: one mailbox per receiver, a message is in it when it is sent (on-heap queues). With `nodes:`: the nodes and which of them are linked at the start (and `auto_connect: false` if set); on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (`Node.disconnect/1`, `Node.connect/1`, a node that stops). | Off-heap queues; on one node, distribution; with `nodes:`, nodes other than the scenario's and a link that fails on its own. |
+| A process dies only by its own code or by an exit signal from a process of the scenario; with `nodes:` also when a process of the scenario stops its node (`GlaPlus.Node.stop/1`, a halt) | Crashes injected from outside, the VM running out of memory. |
 | Time: by default not modelled; a timer may fire at any moment, a bounded number of times | With `clock: :quiet` code takes no time; with `clock: true` time may pass anywhere, which is expensive. |
 | A call with a finite timeout waits, unless `max_call_timeouts` allows timeouts | Timeouts of `GenServer.call` by default. |
-| Stubs | Whatever the real function does that the stub does not. |
+| Properties see the states between steps: the state of a server as of its last return, results of clients, which processes are alive or have ended and why, mailboxes, links, monitors, the processes started during the run, and what the scenario's view functions read | A callback that is half done. |
+| Stubs | Whatever the real function does that the stub does not. See the guide "Stubs". |
+| Logger calls are skipped | Whatever a log handler would do. |
 | Task streams use a model struct that implements Enumerable | Code that inspects the representation of the stream before enumerating it. |
 | Stacktraces are partial | Failed map lookups and replacements retain their BIF arguments so a rescued `KeyError.term` contains the map. A program that inspects caller frames, source locations, or the module, function and arity of a `FunctionClauseError` can observe missing information; so can one that reads the message of the `ArgumentError` of a failed BIF, which is "argument error" in the model and the BEAM's longer text ("errors were found at the given arguments: ...") on the BEAM. |
 | A message sent through an alias is lost if the alias ends before the receiver gets to a receive, or kept if it gets there first | Nothing: both happen on the BEAM. |
 | Enumeration order depends on the keys | Maps with more than 32 integer keys use traversal ranks from the running BEAM. The rank table covers integer literals and up to 4096 consecutive integers within the scenario bounds. A computed key outside the table stops the check. Other maps use key order. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
-| Without `shared_ets`, a table is used by its owner only | With it, uses inside one closure or one `try` are one step. |
+| Without `shared_ets`, a table is used by its owner only (a use by another process stops the check) | With it every use of a table that others can see is a step of its own, also inside a `try` and inside a closure the code calls. Where uses of tables run inside code that is not cut into steps (a closure that a library function calls from an expression), they stay one step; a pass that met such a step is `not exhaustive` and says "several uses of shared tables ran as one step". |
+| `node_steps: :together` (only when the scenario asks for it) | The states between the steps a process of a node takes together are not visited. See "Distributed scenarios". |
 
 ## Models of libraries
 
@@ -57,7 +67,8 @@ OTP and Elixir behaviours run from their own source: `supervisor`,
 model instead, because their own code is built on machinery the model
 has no use for: `Registry`, `:pg` and the locks and names of `:global`
 (`lib/gla_plus/models`). They are compared with the BEAM case by case
-in the tests; what they leave out stops a check as unsupported.
+in the tests, and the ones that work across nodes with real `:peer`
+nodes; what they leave out stops a check as unsupported.
 `persistent_term`, `counters` and `atomics` are kernel state.
 
 ## Floats
@@ -72,24 +83,44 @@ use it to check code whose behaviour depends on rounding.
 ## What has been run
 
 The census of open-source applications says how much process code the
-compiler translates. It is a static count, and it has two readings:
+compiler translates. It is a static count, and it has two readings. The
+figures are from the census run of 2026-11-25
+([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md));
+it has not been run again since.
 
-| 35 infrastructure applications | entry points | whole modules |
+| 35 infrastructure applications (2026-11-25) | entry points | whole modules |
 |---|---|---|
 | a module, with what it calls elsewhere in its application stubbed | 96% | 116 of 129 |
 | calls followed through the application, nothing stubbed | 83% | 99 of 129 |
 
 Floats are counted as not translated in both. These are the protocols
-that have actually been checked, each unmodified:
+that have actually been checked, each unmodified. Every pass in the
+table is a bounded check of the scenarios named in the tests, under the
+assumptions they list; "real nodes" means the same steps were run on
+`:peer` nodes and showed the model's outcome. The step numbers refer to
+the development notes
+([docs/STEP41.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md)
+for steps 41 to 105) and to the tests `test/stepN_*_test.exs`, whose
+moduledocs have the scenarios, the replacements and the numbers.
 
-| Library | What runs | Property | Replaced by the scenario |
+| Library | What runs | What was checked or found | Replaced by the scenario |
 |---|---|---|---|
 | Phoenix.Tracker (phoenix_pubsub 79d97f0) | `State`, three `Shard` processes | a live presence is never lost; counterexample, reproduced on the BEAM | Phoenix.PubSub (a model in Elixir), the clock |
+| Phoenix.Tracker.State (step 86) | replicas whose merges the checker orders | phoenix_pubsub #148 and #214 as searches: the crash of a leave, the lost presence, two replicas that disagree; each schedule found runs on the BEAM with the same end | nothing of `State` |
 | db_connection | `Ownership.Proxy`, `Holder`, `ConnectionPool`, `Connection`, and the tree: `Watcher`, `DynamicSupervisor`, the pool's supervisor | no grant after the deadline (#357), late deadline timeout (#355); a connection killed while held is replaced; the pool's death cleans up | telemetry, the clock, the database callback module |
 | NimblePool 1.1.0 | the pool | a client killed at any moment never costs the others the worker; a mutant deadlocks, replayed on the BEAM | nothing |
 | cowboy 2.14.0 | `cowboy_loop` with OTP's `sys` | suspend, resume, get_state, terminate | the transport |
 | Finch 0.21.0 | `HTTP1.Pool` over NimblePool, with its metrics | a client killed with the connection: the next is served and the count of connections in use is right; a mutant is caught | the connection (Mint), telemetry, the clock |
 | Phoenix.PubSub (79d97f0) | `Supervisor`, `PG2`, `PG2Worker` on one node | subscribe, broadcast, broadcast_from; a broadcast racing a subscription | `Module.concat/2`, `phash2/2` (one broadcast group) |
+| Oban 2.22.1, `Oban.Peers.Global` (step 87) | a peer on each of two nodes, with `:global` locks | never two leaders while connected; two after a partition; after a heal both go on leading until the next election, and two elections at the same moment both resign. Real nodes do the same | telemetry, `Oban.Notifier`, the random part of the election interval |
+| Highlander e35ad71 (step 92) | a Highlander on each of two nodes, with `:global` names and its supervisor | connected, a stopped owner, and a partition that heals with a child without a name: one child at the end. With a child that has a `:global` name: a run that ends with no child and no Highlander after a heal, and a crash of the Highlander that takes over from a killed owner; with no name a killed owner gives two children at once. Two real nodes show all three | nothing of Highlander |
+| phoenixframework/group 054b6cc, `Group.Replica.Data` (step 90) | one process, every request chosen by the checker | three properties of the project's own TLA+ models (counts and reverse index equal the rows; nothing unapplied is pruned and no gap is left; a lane is enabled only with the newest authority), for small bounds; each fails on a copy with one guard removed. No fault was found | nothing of Data |
+| group 054b6cc, `Group.Replica` on two nodes (steps 94, 95, 97) | a shard on each node; joins, leaves, deaths, registrations of one key on both sides, partitions and heals, a shard started again, a node's tables and generation started again | the passes listed in the tests' moduledocs; one run ends with the sides apart: a join made before the peer has the shard's hello is dropped and arrives with the next anti-entropy turn, and two real nodes show the same delay. Copies with one change are found | the anti-entropy timer held, the clock (`System.monotonic_time/1` is 0, so no lease ends), snapshots and named clusters by stubs that raise when reached, `GenServer.call` to `Data` done in the shard |
+| group 054b6cc on three nodes (step 98) | a shard on each of three nodes, links made one after the other | joins, leaves and registrations with one outcome each, shown on three real nodes. Observed: two nodes register "k" while apart, the later one unregisters it, then the link comes; the earlier registrant is sent `{:group_registry_conflict, "k", meta}` and "k" is nobody's on both nodes. Real nodes do the same ([withdrawn_registration.exs](https://github.com/lukaszsamson/gla_plus/blob/main/docs/upstream_repro/group/withdrawn_registration.exs)). Whether this is intended is for the maintainers; nothing has been reported | as for two nodes |
+| group 054b6cc with a node that starts again (steps 101 to 103) | a shard on each node, b stopped and started under its name, on two and three nodes | the new generation has the same integer as the old one (as on real nodes, step 103), and `nodedown` keeps the two apart; members and registrations as the moduledocs list, each with one outcome, shown on real nodes. No fault was found in Group. Step 102, observed: when a shard of a ends with the `nodedown` of b unread and is started again, a shows the old b's member and registration and not the new ones; on real nodes this lasted the lease timeout (15 s by default) counted from the shard's start, and then healed by itself ([shard_restart_while_peer_restarts.exs](https://github.com/lukaszsamson/gla_plus/blob/main/docs/upstream_repro/group/shard_restart_while_peer_restarts.exs)). The model shows the same state; in it no lease ends, except in one scenario that moves the shards' clocks by hand for one order of anti-entropy turns, where it heals. The 15 s are the real nodes' figure, not the model's. Whether this is intended is for the maintainers; nothing has been reported | as above; in step 102 one scenario moves the shard's clock by hand |
+| group 054b6cc, two published issues (step 104) | as above | Issue [#32](https://github.com/phoenixframework/group/issues/32): with the answer of `Data` a step of its own, killing the shard at any moment after the peer's connect finds the issue's outcome (a law fails); with the two requests to `Data` in one step, as in steps 94 to 101, the same search passes, so a pass there did not cover a kill between them. Two real nodes with a copy that stops the shard between the two requests show the same. Issue [#33](https://github.com/phoenixframework/group/issues/33): the model has one shard a node and is given the row of the second shard's lane by hand; with it the translated code reproduces the issue's sequence, without it the law holds. Not a model of two shards | as above, plus the second lane's row for #33 |
 
-One node means the PG2 adapter has nothing to forward: that path is not
-checked.
+On one node the PG2 adapter of Phoenix.PubSub has nothing to forward:
+that path is not checked. Several of the Group scenarios need many
+minutes of TLC each; some searches that were tried did not end and are
+listed as such in the notes.

@@ -1,17 +1,19 @@
 defmodule GlaPlus.Scenario do
   @moduledoc """
   A finite scenario: which processes exist, what the clients do, the bounds
-  and the property. Plain data; see `scenarios/*.exs`.
+  and the property. Plain data; see `examples/` and the guide "Scenarios
+  and properties", which lists every key.
 
       %{
-        name: "two_increments",
-        files: ["test/fixtures/counter.ex"],
-        servers: [srv: {Fix.Counter, 0}],
-        clients: [a: {Fix.CounterClient, :increment, [{:pid, :srv}]}],
-        bounds: %{max_mailbox: 2, min_int: 0, max_int: 2},
-        props: "scenarios/counter_props.tla",
-        invariants: ["NoLostIncrement"],
-        observe: true
+        name: "example_lost_update",
+        files: ["examples/counter/counter.ex"],
+        servers: [counter: {Example.Counter, 0}],
+        clients: [
+          alice: {Example.Client, :increment, [{:pid, :counter}]},
+          bob: {Example.Client, :increment, [{:pid, :counter}]}
+        ],
+        bounds: %{max_int: 2},
+        checks: [:one_outcome]
       }
 
   `ebin` lists directories of already compiled code to load `modules` from
@@ -58,8 +60,11 @@ defmodule GlaPlus.Scenario do
   `refines:`, `properties:`, a check by name that is not about the end of
   a run), with `async_signals`, `lifecycle`, `replay:`, `registry:
   :source` or a clock that is not quiet, and the check is done again with
-  the steps apart when the run has a `:global` name or lock or a link
-  between processes of two nodes. The default is `:apart`.
+  the steps apart when the run has a `:global` name or lock, a link
+  between processes of two nodes, or a node that stops. The default is
+  `:apart`. The option is experimental: that it keeps the ends of runs
+  rests on a written argument (in `GlaKernel.tla`) and on tests, not on
+  a proof.
   `GLA_NODE_STEPS=1` and `=0` say it for every scenario.
 
   `{:pid, name}` in arguments stands for that process's pid. Names listed in

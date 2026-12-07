@@ -1,7 +1,7 @@
 # Step 40: review round 10; the windows the kernel did not have; a law of a supervision tree
 
 Two reviews of 2884eb4. Every finding was run on the BEAM first. The
-plan that came of it is `HLD_DRAFT_MERGED.txt`, section 21.
+plan that came of it is `docs/design/HLD_DRAFT_MERGED.txt`, section 21.
 
 ## Verdicts that were wrong
 

@@ -156,7 +156,7 @@ not walk (it starts from callbacks).
 
 ## Order of work
 
-The order is in the roadmap (`HLD_DRAFT_MERGED.txt`, section 9). It is
+The order is in the roadmap (`docs/design/HLD_DRAFT_MERGED.txt`, section 9). It is
 driven by a target protocol taken through the checker (next: the checkout
 protocol of db_connection), and uses this census to choose between
 features of similar cost. Priced for that target with

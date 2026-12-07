@@ -2,7 +2,7 @@
 
 Two reviews of steps 13 and 14 and of the db_connection drafts. What they
 found in the checker is fixed here; what they said about the plan is in
-`HLD_DRAFT_MERGED.txt`, sections 9 (roadmap, revision 4) and 15.
+`docs/design/HLD_DRAFT_MERGED.txt`, sections 9 (roadmap, revision 4) and 15.
 
 ## Checker fixes
 

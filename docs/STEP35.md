@@ -1,7 +1,7 @@
 # Step 35: review round 8, a first run that works, two Elixir versions, generated programs
 
 Two reviews of `1960a66` (GPT, Gemini). The plan they led to is section
-19 of `HLD_DRAFT_MERGED.txt`.
+19 of `docs/design/HLD_DRAFT_MERGED.txt`.
 
 ## The findings, each run on the BEAM first
 

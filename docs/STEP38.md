@@ -1,7 +1,7 @@
 # Step 38: review round 9; properties without TLA+; GLA+ as a dependency; the versions
 
 Two reviews of 07d1617 and the owner's questions. What was decided is
-in `HLD_DRAFT_MERGED.txt`, section 20; this is what was found and
+in `docs/design/HLD_DRAFT_MERGED.txt`, section 20; this is what was found and
 measured.
 
 ## Findings that held

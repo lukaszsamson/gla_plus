@@ -2,7 +2,7 @@
 
 Two reviews of steps 9 to 12 and of the census found errors in what a
 result means. They are fixed first; then the first items of the new
-roadmap (`HLD_DRAFT_MERGED.txt`, section 9) are in.
+roadmap (`docs/design/HLD_DRAFT_MERGED.txt`, section 9) are in.
 
 ## Checker fixes
 

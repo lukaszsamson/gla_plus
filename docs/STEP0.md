@@ -1,6 +1,6 @@
 # Step 0 results
 
-Step 0 of `HLD_DRAFT_MERGED.txt` section 8: validate the kernel design with
+Step 0 of `docs/design/HLD_DRAFT_MERGED.txt` section 8: validate the kernel design with
 hand-written models before writing a compiler.
 
 Environment of these runs: Elixir 1.21.0-dev on OTP 28, OpenJDK 21.0.13.1

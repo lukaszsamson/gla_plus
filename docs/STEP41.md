@@ -1837,3 +1837,127 @@ they are about the end of a run and could be among the checks that
 allow it, which was not looked into. Of the tests tagged `:slow`, one
 was run after the change (step 94's join while the shards find each
 other, whose counterexample is now `converges/4`).
+
+## Step 108: crash points
+
+Step 104 found a blind spot: a process is killed between two of its
+steps, and a callback that writes two rows of its own table is one
+step. A write of a table by its owner ends no step (nobody else sees
+the table) and neither does a call of a function, so "killed between
+the two writes" and "killed between two requests that a stub does in
+the calling process" were not among the runs. Issue 32 of Group was
+found only after a fixture put a step there by hand.
+
+Three scenario options, all off by default
+(test/step108_crash_points_test.exs, test/fixtures/crash_points.ex):
+
+  * `ets_steps: :owner`. A write of a table by its owner ends a step
+    when the table has an heir (insert, delete, update, `new` with an
+    heir, `setopts`, `give_away`). Why only with an heir: a table
+    without one is gone with its owner, so a kill between two writes
+    of it leaves exactly what a kill at the end of the step before
+    leaves, and that is already a run. The heir is who can tell.
+    (Tables that other processes read are `shared_ets`, where every
+    use is a step already.) Reads are no steps.
+  * `yield_after: [{Mod, :fun, arity}]`. The return of each of these
+    functions ends a step. This is for a server whose requests a stub
+    does in the calling process, as Group's Data since step 90: the
+    place where the caller can be killed is between two requests, not
+    between two writes of one request, which the server would finish.
+    The function is named as the code calls it; with a stub in its
+    place the stub's return is the step. A function that the code of
+    the scenario never calls is an error (a misspelt name would be a
+    check without the steps asked for).
+  * `extra_steps_in: [names]`. The processes that get these steps; the
+    default is all. The steps cost states, and only a process that can
+    be killed needs them.
+
+How it is done. The translator already cuts code after every use of a
+table when `shared_ets` is on (`OYield`), and the kernel's `Settle`
+takes such an end of a step back when the step used no table that
+another process can see (`h.uses = 0`). `ets_steps: :owner` has the
+code cut at the same places and makes a write of a table with an heir
+count as a use (`TabUsed` in GlaLib.inc); `yield_after:` adds an
+`OYield` after the call with the heap marked as used
+(`GlaStepMark`). GlaKernel.tla is not changed; GlaLib.inc has the two
+operators and the generated module two constants (`GlaOwnerEtsSteps`,
+`GlaStepProcs`). A function of `yield_after:` counts as one with an
+effect, so a closure that calls it is process code, as with any
+effect; reached where code was written without steps it stops the
+check as unsupported, it is not skipped.
+
+Where the translator cuts. Two writes written one after the other, two
+writes of one closure (`Enum.each/2`, `Map.new/2`, `Enum.sort_by/2`,
+`:lists.foldl/3`, a fun called directly, `Map.get_lazy/3` were tried)
+and two writes in the protected part of a `try` are all steps of
+their own. Code that is written as one operator is not cut; a step
+that wrote twice says so (`GLA_ETS_BATCH`) and the result is "not
+exhaustive", as with `shared_ets`.
+
+With `node_steps: :together` the new ends of steps are joined like
+those of a shared table: where no other process of the node can take a
+step before the writer has gone on (`GlaAlone`). A process that could
+send the exit signal is not asleep, so nothing is joined over a crash
+point that matters; an exit signal from another node is unsupported in
+the kernel as before, and a stop of the node takes the tables with it.
+The tests run the same scenario apart and together and compare the
+ends of runs.
+
+The scenario of the tests: a server whose table has an heir writes two
+rows in one callback (or does two requests to a store, each a row and
+its index); another process asks for the write and kills the server at
+any moment after; the heir reads what is left. Distinct states:
+
+    two rows, as it was                      46   both or none
+    two rows, ets_steps: :owner              90   and one row without the other
+    two requests, as it was                  46   both or none
+    two requests, yield_after: the store     82   and the first without the second;
+                                                  never a row without its index
+    two requests, ets_steps: :owner         130   and a row without its index
+    on two nodes, ets_steps, apart          296
+                             together       296   the same ends of runs
+    on two nodes, yield_after, apart        164
+                               together     164   the same ends of runs
+
+(Together nothing is joined here: the heir waits in a receive, so the
+writer is never alone on its node. With a killer that sleeps first,
+both give the one end "both requests", 108 states each.)
+
+`extra_steps_in: [:writer]` gives the same as all processes, and
+`[:heir]` the same as no option. On the BEAM: the server stopped
+between its two writes and killed there leaves the first row (and
+its index) to the heir, which is the end the options add.
+
+Issue 32 again, with step 104's scenario and no step written in the
+fixture (the requests to Data are step 97's again, done by the shard
+in one step):
+
+  * `yield_after: [{GenServer, :call, 3}], extra_steps_in: [:lshard]`:
+    the law is false, and TLC's run is the issue's: the left shard
+    takes the `replica_cluster_open`, has Data's answer to
+    `put_remote_cluster_epochs` (data.ex:388) and is dead.
+    393 100 distinct states (1 975 142 generated), depth 285, 637 s
+    (the fixture's step: 393 019 and 723 s).
+  * `ets_steps: :owner, extra_steps_in: [:lshard]` (the left shard's
+    tables have an heir, the right shard's have none): the law is
+    false, with the shard killed among the writes of
+    `put_remote_cluster_epochs`. 772 039 distinct states (3 622 427
+    generated), depth 343, 1 374 s, with 32 return frames: at the
+    default bound of 16 the search stopped as inconclusive ("stack
+    bound exceeded") after 761 711 states and 1 790 s. Code that is
+    cut at every use of a table is called through return frames, so
+    the option needs a deeper stack than the same code without it.
+  * The control, no option: step 104's "the two requests in one step"
+    passes as before (159 384 distinct states).
+
+Defaults. The options change nothing when they are not given: the
+state counts of 65 checks (steps 23, 56, 83 and 99, `GLA_STATES`:
+name, verdict, generated, distinct) are the same line for line before
+and after.
+
+Not covered: a kill between two writes of a table without an heir is
+not a run of its own (argued above, not checked against a model that
+has it); writes in code written as one operator; a process killed
+inside a kernel call. `yield_after:` takes functions of the scenario's
+modules and stubs; one that the translator handles itself (a call of
+the kernel, an ETS function) is refused as "not called".

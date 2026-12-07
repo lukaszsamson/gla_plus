@@ -654,7 +654,25 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_stubs, stubs)
     # tables may be used by processes other than their owner: every use
     # of a table then ends the step
-    Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false))
+    # (ets_steps: :owner -- a write of a table by its owner ends a step:
+    # the code is cut at the same places, and which uses count is the
+    # kernel's, TabUsed)
+    owner_steps = Keyword.get(opts, :ets_steps) == :owner
+    Process.put(:gla_owner_ets_steps, owner_steps)
+    Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false) or owner_steps)
+    # yield_after: the return of these functions ends a step. A function
+    # is named as the code calls it; where a stub is in its place the
+    # stub's return is meant.
+    Process.put(
+      :gla_yield_after,
+      for {m, f, a} = mfa <- Keyword.get(opts, :yield_after, []), into: %{} do
+        case Map.get(stubs, mfa) do
+          nil -> {mfa, mfa}
+          {sm, sf} -> {{sm, sf, a}, {m, f, a}}
+        end
+      end
+    )
+
     Process.put(:gla_floats, Keyword.get(opts, :floats))
     Process.put(:gla_registry, Keyword.get(opts, :registry, :model))
     Process.put(:gla_source_stream, Keyword.get(opts, :task_stream) == :source)
@@ -4292,6 +4310,10 @@ defmodule GlaPlus.Compiler do
       mfa in @effects ->
         true
 
+      # yield_after: its return ends a step
+      is_map_key(Process.get(:gla_yield_after, %{}), mfa) ->
+        true
+
       mod == :ets and Process.get(:gla_ets_steps) == true and is_map_key(@ets, {fun, a}) ->
         true
 
@@ -4809,8 +4831,14 @@ defmodule GlaPlus.Compiler do
         hbif(op, args, ctx, k)
 
       mod == :ets and is_map_key(@ets, {fun, arity}) ->
+        if Process.get(:gla_owner_ets_steps) do
+          assume(
+            "ets_steps: :owner -- a write of a table that has an heir, by its owner, ends a step (in the processes of extra_steps_in:), so that an exit signal can come between two writes; writes in code that could not be cut stay one step, and the result then says that it is not exhaustive"
+          )
+        end
+
         assume(
-          if(Process.get(:gla_shared_ets),
+          if(Process.get(:gla_shared_ets) and not Process.get(:gla_owner_ets_steps),
             do:
               "ETS: tables may be used by any process the BEAM would allow, and each use of a table that others can see is a step of its own, except in code that is not cut into steps (a closure that a library function calls from an expression): uses there stay one step, and a pass that met them says it is not exhaustive",
             else:
@@ -5585,7 +5613,36 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  defp inline(mod, fun, arity, vs, ctx, k) do
+  # yield_after: the step ends when the function has returned, like after
+  # a use of a shared table (OYield), with the heap marked so that the
+  # kernel does not take what follows into the same step (GlaStepMark).
+  # An effect like any other: reached inside a closure or a recursive
+  # function that was written without steps, it is unsupported.
+  defp inline(mod, fun, arity, vs, ctx, {_, kf} = k) do
+    case Process.get(:gla_yield_after, %{}) do
+      %{{^mod, ^fun, ^arity} => {m, f, a}} ->
+        assume("yield_after: the return of #{inspect(m)}.#{f}/#{a} ends a step")
+
+        inline1(
+          mod,
+          fun,
+          arity,
+          vs,
+          ctx,
+          {:big,
+           fn v ->
+             with_heap("GlaStepMark(self, #{heap()})", fn ->
+               effect("OYield", [], ctx, {:small, kf}, v)
+             end)
+           end}
+        )
+
+      _ ->
+        inline1(mod, fun, arity, vs, ctx, k)
+    end
+  end
+
+  defp inline1(mod, fun, arity, vs, ctx, k) do
     mfa = {mod, fun, arity}
 
     cond do

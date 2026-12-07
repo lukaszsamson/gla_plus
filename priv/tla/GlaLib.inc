@@ -656,6 +656,10 @@ TabKey(h, id) ==
 HasTab(h, t) == t \in DOMAIN h.tabs
 SetTab(h, t, tab) == [h EXCEPT !.tabs = HeapPut(@, t, tab)]
 
+\* crash points: see TabUsed
+GlaWriteStep(self) == GlaOwnerEtsSteps /\ self \in GlaStepProcs
+GlaStepMark(self, h) == IF self \in GlaStepProcs /\ h.uses = 0 THEN [h EXCEPT !.uses = 1] ELSE h
+
 LocalHeir(o, h) == ~IsHeirOpt(o) \/ PidOf(Elem(o, 2)) \notin DOMAIN h.sites
                    \/ h.sites[PidOf(Elem(o, 2))] = h.site
 
@@ -668,7 +672,8 @@ EtsNew(self, name, opts, h) ==
                    prot |-> EtsProt(opts.l),
                    heir |-> EtsHeir(opts.l), fixed |-> <<>>]
        IN  IF HasTab(h, tid) THEN BadArg   \* the name is taken
-           ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab)])
+           ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab),
+                                   !.uses = IF GlaWriteStep(self) /\ tab.heir # NoHeir THEN @ + 1 ELSE @])
 
 \* Runs Op on the table, or fails the way the BEAM would. WithTab is for
 \* reading (the owner, or anybody unless the table is private), WithTabW
@@ -676,21 +681,35 @@ EtsNew(self, name, opts, h) ==
 \* for what only the owner may do.
 \* h.uses counts the uses, in one step, of tables that other processes can
 \* see (a look at a table that is gone included).
-TabUsed(tab, r) == IF GlaSharedEts /\ tab.prot # "private" /\ "h" \in DOMAIN r
-                   THEN [r EXCEPT !.h.uses = @ + 1] ELSE r
-TabAccess(self, t, h, ok(_), Op(_)) ==
+\*
+\* Crash points (ets_steps: :owner; generated: GlaOwnerEtsSteps, GlaStepProcs,
+\* the processes of extra_steps_in:). A write of a table nobody else can
+\* see is not counted above, so two of them are one step and no exit
+\* signal comes between them. With the option a write (w) counts when the
+\* table has an heir, before or after it: the heir is who can tell that
+\* the owner was killed between two writes. A table without an heir is
+\* gone with its owner, and a kill between two writes of it leaves what a
+\* kill before the first leaves.
+\* GlaStepMark (yield_after:): the step ends here, whatever was used.
+TabUsed(self, t, w, tab, r) ==
+  IF "h" \in DOMAIN r
+     /\ \/ GlaSharedEts /\ tab.prot # "private"
+        \/ /\ w /\ GlaWriteStep(self)
+           /\ tab.heir # NoHeir \/ (t \in DOMAIN r.h.tabs /\ r.h.tabs[t].heir # NoHeir)
+  THEN [r EXCEPT !.h.uses = @ + 1] ELSE r
+TabAccess(self, t, h, w, ok(_), Op(_)) ==
   IF ~HasTab(h, t)
   THEN IF GlaSharedEts THEN ErrC(TAtom("error"), TAtom("badarg"), [h EXCEPT !.uses = @ + 1])
        ELSE BadArg
   ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
   ELSE IF ~ok(h.tabs[t]) THEN BadArg
-  ELSE TabUsed(h.tabs[t], Op(h.tabs[t]))
+  ELSE TabUsed(self, t, w, h.tabs[t], Op(h.tabs[t]))
 WithTab(self, t, h, Op(_)) ==
-  TabAccess(self, t, h, LAMBDA tab : tab.owner = self \/ tab.prot # "private", Op)
+  TabAccess(self, t, h, FALSE, LAMBDA tab : tab.owner = self \/ tab.prot # "private", Op)
 WithTabW(self, t, h, Op(_)) ==
-  TabAccess(self, t, h, LAMBDA tab : tab.owner = self \/ tab.prot = "public", Op)
+  TabAccess(self, t, h, TRUE, LAMBDA tab : tab.owner = self \/ tab.prot = "public", Op)
 WithOwned(self, t, h, Op(_)) ==
-  TabAccess(self, t, h, LAMBDA tab : tab.owner = self, Op)
+  TabAccess(self, t, h, TRUE, LAMBDA tab : tab.owner = self, Op)
 
 KeyOf(tab, o) == o.t[tab.keypos]
 IsObj(tab, o) == IsTuple(o) /\ Len(o.t) >= tab.keypos

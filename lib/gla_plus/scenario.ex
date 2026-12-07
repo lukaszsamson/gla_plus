@@ -38,6 +38,27 @@ defmodule GlaPlus.Scenario do
   then a step of its own, which costs states; without it a table used by
   a process that does not own it stops the check.
 
+  `ets_steps: :owner` and `yield_after: [{Mod, :fun, arity}]` put ends
+  of steps where a process could be killed and there is none by itself
+  (crash points). A write of a table by its owner is no step (nobody
+  else sees the table), and neither is a call of a function, so a
+  callback that writes two rows is one step and no exit signal comes
+  between the rows. With `ets_steps: :owner` every write of a table
+  that has an heir (insert, delete, update, a new table, `setopts`,
+  `give_away`) ends the step of the process that did it. The heir is
+  who can tell: a table without one is gone with its owner, and a kill
+  between two writes of it leaves what a kill before the first leaves,
+  so it gets no steps. With `yield_after:` the return of each listed
+  function ends a step (named as the code calls it: with a stub in its
+  place, the return of the stub), which is for a server whose requests
+  a stub does in the calling process: the boundary is the request, not
+  each write. `extra_steps_in: [names]` limits both to those processes
+  of the scenario (the default is all of them, with the processes
+  started during the run): the steps cost states, and only a process
+  that can be killed needs them. Reads are no steps. Writes in code
+  that the translator could not cut stay one step, and the result then
+  says that it is not exhaustive, as with `shared_ets`.
+
   `nodes: [a: [:alice], b: [:bob]]` puts the processes on two or three
   nodes. A process of one node can stop another node and start it again
   (`GlaPlus.Node.stop/1`, `start/1`); `restart: [b: [bob2: {Mod, :fun,
@@ -100,6 +121,12 @@ defmodule GlaPlus.Scenario do
             clock: false,
             # ETS tables are used by processes other than their owner
             shared_ets: false,
+            # crash points (see the @moduledoc): :owner -- a write of a
+            # table by its owner ends a step; the return of each of these
+            # functions ends a step; in these processes only (:all, or names)
+            ets_steps: nil,
+            yield_after: [],
+            extra_steps_in: :all,
             # processes go on while the EXIT and DOWN messages of a death
             # are still on their way (by default a death and its
             # consequences are one moment)
@@ -194,6 +221,9 @@ defmodule GlaPlus.Scenario do
           timer_budgets: %{optional(:idle | String.t()) => non_neg_integer()},
           clock: boolean() | :quiet,
           shared_ets: boolean(),
+          ets_steps: nil | :owner,
+          yield_after: [{module(), atom(), arity()}],
+          extra_steps_in: :all | [name()],
           async_signals: boolean(),
           node_steps: :together | :apart | :forced_apart,
           task_stream: :model | :source,
@@ -535,6 +565,20 @@ defmodule GlaPlus.Scenario do
 
     unless s.node_steps in [:together, :apart],
       do: raise(ArgumentError, "node_steps: expects :together or :apart")
+
+    unless s.ets_steps in [nil, :owner],
+      do: raise(ArgumentError, "ets_steps: is nil or :owner, got #{inspect(s.ets_steps)}")
+
+    unless is_list(s.yield_after) and
+             Enum.all?(
+               s.yield_after,
+               &match?({m, f, a} when is_atom(m) and is_atom(f) and a in 0..255, &1)
+             ),
+           do: raise(ArgumentError, "yield_after: expects a list of {Module, :function, arity}")
+
+    unless s.extra_steps_in == :all or
+             (is_list(s.extra_steps_in) and Enum.all?(s.extra_steps_in, &is_atom/1)),
+           do: raise(ArgumentError, "extra_steps_in: expects :all or a list of process names")
 
     unless s.floats in [nil, :fractions],
       do: raise(ArgumentError, "floats: is nil or :fractions, got #{inspect(s.floats)}")

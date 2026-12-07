@@ -77,6 +77,8 @@ defmodule GlaPlus.Emit do
         scenario.ebin,
         scenario.stubs,
         shared_ets: scenario.shared_ets,
+        ets_steps: scenario.ets_steps,
+        yield_after: scenario.yield_after,
         floats: scenario.floats,
         task_stream: scenario.task_stream,
         async_signals: scenario.async_signals,
@@ -103,6 +105,16 @@ defmodule GlaPlus.Emit do
       end
 
     {server_parts, client_parts, statem_parts, {started, started_sm}, props} = parts
+
+    # (a misspelt function, or the stub named where the function it
+    # replaces is meant, would be a check without the steps asked for)
+    for {m, f, a} <- scenario.yield_after,
+        "yield_after: the return of #{inspect(m)}.#{f}/#{a} ends a step" not in compiled.assumptions do
+      raise ArgumentError,
+            "yield_after: #{inspect(m)}.#{f}/#{a} is not called by the code of the scenario " <>
+              "(name the function as the code calls it; where a stub replaces it, not the stub)"
+    end
+
     kinds = timer_kinds(scenario, compiled)
     spares = spares(scenario, compiled)
 
@@ -124,6 +136,9 @@ defmodule GlaPlus.Emit do
     Spares == <<#{Enum.join(spares, ", ")}>>
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
+    \\* crash points (ets_steps:, yield_after:, extra_steps_in:; see TabUsed)
+    GlaOwnerEtsSteps == #{if scenario.ets_steps == :owner, do: "TRUE", else: "FALSE"}
+    GlaStepProcs == #{step_procs(scenario, names)}
     GlaClock == #{if scenario.clock, do: "TRUE", else: "FALSE"}
     GlobalRetryDelays(attempt) ==
       LET limit == IF GlaClock THEN <<250, 500, 1000, 2000, 4000, 8000>>[attempt.i] ELSE 1
@@ -242,6 +257,20 @@ defmodule GlaPlus.Emit do
     """
 
     {text, compiled}
+  end
+
+  # the processes that have the steps of ets_steps: and yield_after:
+  defp step_procs(%{extra_steps_in: :all}, _names), do: "Procs"
+
+  defp step_procs(%{extra_steps_in: only}, names) do
+    case only -- names do
+      [] ->
+        "{#{Enum.join(only, ", ")}}"
+
+      unknown ->
+        raise ArgumentError,
+              "extra_steps_in: #{inspect(unknown)} are not processes of the scenario (#{inspect(names)})"
+    end
   end
 
   @doc """

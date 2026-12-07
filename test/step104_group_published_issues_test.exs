@@ -155,6 +155,8 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
       issue 32, killed at any moment      393 019   1 974 933    723 s
       the same, two outcomes allowed      393 186   1 975 407    604 s
       the same, requests in one step      159 384     806 356    286 s
+      the same, yield_after: (step 108)   393 100   1 975 142    637 s
+      the same, ets_steps: :owner         772 039   3 622 427  1 374 s
       issue 33, two lanes                  39 745     190 690     80 s
       issue 33, one lane                   27 279     111 130     51 s
 
@@ -305,6 +307,61 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
           expect_exit: [lshard: :killed],
           law: :read_on_the_peer,
           observe: false
+        )
+
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.GroupIssue32Props.read_on_the_peer/1"
+    end
+
+    # Step 108: the same search without the fixture's step. The requests
+    # to Data are step 97's (done by the shard, no step of their own), and
+    # the scenario says where a step ends: `yield_after:` at the return
+    # of a request to Data (`GenServer.call/3`, which a stub replaces),
+    # in the shard that is killed.
+    @tag :slow
+    test "the same with yield_after: and no step of the fixture's: found", %{ebin: ebin} do
+      r =
+        run32("kill_yield_after", ebin, @left32, @right32 ++ [:now],
+          kill: :told,
+          data_call: :inline,
+          yield_after: [{GenServer, :call, 3}],
+          extra_steps_in: [:lshard],
+          expect_exit: [lshard: :killed],
+          law: :read_on_the_peer,
+          observe: false
+        )
+
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.GroupIssue32Props.read_on_the_peer/1"
+    end
+
+    # ... and with `ets_steps: :owner`: every write of a table that has
+    # an heir ends a step (the left shard's tables have one, the right
+    # shard's have none), so the kill can also come inside a request.
+    # (`max_stack: 32`: code that is cut at every use of a table is
+    # called through return frames, and with the default of 16 the
+    # search stops as inconclusive. 23 minutes of TLC.)
+    @tag :slow
+    @tag timeout: 2_900_000
+    test "the same with ets_steps: :owner: found", %{ebin: ebin} do
+      r =
+        run32("kill_ets_steps", ebin, @left32, @right32 ++ [:now],
+          kill: :told,
+          data_call: :inline,
+          ets_steps: :owner,
+          extra_steps_in: [:lshard],
+          expect_exit: [lshard: :killed],
+          law: :read_on_the_peer,
+          observe: false,
+          bounds: %{
+            max_mailbox: 24,
+            min_int: -10_000_000,
+            max_int: 10_000_000,
+            max_spawns: 2,
+            max_timer_fires: 8,
+            max_stack: 32
+          },
+          timeout: 2700
         )
 
       assert r.kind == :counterexample, Check.format(r)

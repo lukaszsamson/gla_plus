@@ -4,8 +4,37 @@ defmodule GlaPlus.TwoNodes do
   nodes that are connected and whose `:global` is in sync, a function
   of a module on each, given the pid of the other.
 
-  (The nodes are started with their output as the connection, so that
-  the test's own node is no third node of the cluster.)
+  It runs the code of a scenario on real nodes, so that what the nodes
+  show can be compared with the outcomes of the model
+  (`GlaPlus.Check.run/1` with a scenario of two nodes): whatever the
+  nodes return has to be one of the model's terminals.
+
+  ## How the nodes are started
+
+  Each node is a `:peer` (part of `stdlib`) started with long names on
+  host `127.0.0.1`, the code path of the calling VM and the cookie
+  `gla_two_nodes`, and with `:standard_io` as the connection: the
+  calling VM does not have to be distributed and is no third node of
+  the cluster. Elixir is started on each. The harness connects the two
+  with `Node.connect/1` and syncs `:global` before the functions run.
+  The nodes are stopped when `run/5` returns.
+
+  ## Requirements
+
+  An `erl` that `:peer` can find, a `127.0.0.1` that resolves, and
+  `epmd` (the nodes are distributed among themselves). The modules to
+  run are compiled to .beam files with `compile/2` first; they must
+  need nothing that is not on the code path of the calling VM.
+
+  ## Example
+
+      dir = Path.join(System.tmp_dir!(), "gla_two_nodes_\#{System.unique_integer([:positive])}")
+      :ok = GlaPlus.TwoNodes.compile(dir, ["test/fixtures/plan.ex"])
+      result = GlaPlus.TwoNodes.run(dir, Fix.Plan, :node_client, :node_worker)
+      File.rm_rf!(dir)
+
+  `Fix.Plan.node_client/1` runs on the first node and is given the pid
+  of `node_worker/1` on the other. `result` is `{left, right}`.
   """
 
   @runner """
@@ -31,7 +60,12 @@ defmodule GlaPlus.TwoNodes do
   end
   """
 
-  @doc "Writes the runner's and the files' modules as .beam files to `dir`, for the peers' code path."
+  @doc """
+  Writes the runner's modules and the modules of the Elixir `files` as
+  .beam files to `dir` (created if needed), for the peers' code path.
+  Pass the same `dir` to `run/5`. Returns `:ok`.
+  """
+  @spec compile(Path.t(), [Path.t()]) :: :ok
   def compile(dir, files) do
     File.mkdir_p!(dir)
     Code.put_compiler_option(:ignore_module_conflict, true)
@@ -50,7 +84,12 @@ defmodule GlaPlus.TwoNodes do
   `restart: [right: :fun]`: what runs on a node that a process stops
   and starts again (`GlaPlus.Node`), an entry for each start; its
   results follow the two (see `GlaPlus.NodeRestarts`).
+
+  `dir` is the directory given to `compile/2`; `mod` the module that
+  has the two functions, each of arity 1. A function that raises, exits
+  or throws has `{kind, reason}` as its result instead of `{:ok, value}`.
   """
+  @spec run(Path.t(), module(), atom(), atom(), keyword()) :: term()
   def run(dir, mod, left, right, opts \\ []) do
     id = System.unique_integer([:positive])
     [{pl, nl}, {pr, nr}] = started = for side <- [:left, :right], do: peer(dir, id, side)
@@ -107,6 +146,7 @@ defmodule GlaPlus.TwoNodes do
   on both sides ({:pid, 1}, {:pid, 2}, ...): which pids are the same one
   and which differ is compared, not who they are.
   """
+  @spec norm(term(), %{optional(atom()) => atom()}) :: term()
   def norm(term, names \\ %{}) do
     {out, _} = norm(term, names, %{})
     out

@@ -15,8 +15,27 @@ defmodule GlaPlus.ThreeNodes do
   never` as well: a link that is not there is not made by a send, a
   monitor or a link, only by `Node.connect/1`.
 
-  (The nodes are started with their output as the connection, so that
-  the test's own node is no fourth node of the cluster.)
+  Use it to compare what real nodes show with the outcomes of the model
+  (`GlaPlus.Check.run/1` with a scenario of three nodes).
+
+  The nodes are `:peer` nodes (part of `stdlib`) with long names on
+  `127.0.0.1`, the code path of the calling VM and the cookie
+  `gla_three_nodes`. Their connection to the calling VM is
+  `:standard_io`: the calling VM does not have to be distributed and is
+  no fourth node of the cluster. They are stopped when `run/3` returns.
+  `erl`, a resolving `127.0.0.1` and `epmd` are needed, as for
+  `GlaPlus.TwoNodes`.
+
+  ## Example
+
+      dir = Path.join(System.tmp_dir!(), "gla_three_nodes_\#{System.unique_integer([:positive])}")
+      :ok = GlaPlus.ThreeNodes.compile(dir, ["test/fixtures/three_nodes.ex"])
+
+      {ra, rb, rc} =
+        GlaPlus.ThreeNodes.run(dir, Fix.ThreeNodes, [:fun_a, :fun_b, :fun_c],
+          links: [{:a, :b}, {:b, :c}],
+          auto_connect: false
+        )
   """
 
   @runner """
@@ -44,7 +63,12 @@ defmodule GlaPlus.ThreeNodes do
 
   @sides [:a, :b, :c]
 
-  @doc "Writes the runner's and the files' modules as .beam files to `dir`, for the peers' code path."
+  @doc """
+  Writes the runner's modules and the modules of the Elixir `files` as
+  .beam files to `dir` (created if needed), for the peers' code path.
+  Pass the same `dir` to `run/3`. Returns `:ok`.
+  """
+  @spec compile(Path.t(), [Path.t()]) :: :ok
   def compile(dir, files) do
     File.mkdir_p!(dir)
     Code.put_compiler_option(:ignore_module_conflict, true)
@@ -67,7 +91,12 @@ defmodule GlaPlus.ThreeNodes do
   node that a process stops and starts again (`GlaPlus.Node`), an entry
   for each start, as in `[b: :fun]`: its results follow the three (see
   `GlaPlus.NodeRestarts`).
+
+  Each function has arity 2 and is given the pids of the two other
+  processes. `dir` is the directory given to `compile/2`. Raises if the
+  nodes do not have the links asked for.
   """
+  @spec run(Path.t(), module(), [atom(), ...], keyword()) :: term()
   def run(dir, mod, [_, _, _] = funs, opts \\ []) do
     auto = Keyword.get(opts, :auto_connect, true)
     links = Keyword.get(opts, :links, [{:a, :b}, {:a, :c}, {:b, :c}])

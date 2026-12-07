@@ -20,8 +20,8 @@ defmodule GlaPlus.Node do
 
   On real nodes somebody has to own the nodes to stop and start them.
   Here that is a harness that polls: a call waits until the harness has
-  taken it (`take/0`), done it and said so (`answer/2`). The test
-  support modules `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` do that
+  taken it (`take/0`), done it and said so (`answer/2`). The
+  modules `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` do that
   with `:peer` nodes. With no harness a call waits for ever.
   """
 

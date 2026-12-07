@@ -200,6 +200,35 @@ do what OTP's do is a matter of the comparison with real nodes (steps
   (`test/step86_tracker_search_test.exs` has it for replicas of one
   process).
 
+## Comparing with real nodes
+
+A model is a claim about what real nodes do; `GlaPlus.TwoNodes` and
+`GlaPlus.ThreeNodes` let you test it. They start `:peer` nodes (the
+calling VM need not be distributed), run one function of your module on
+each, and return the results, which you compare with the model's
+terminals. Compile the module's file for the peers first.
+
+```elixir
+dir = Path.join(System.tmp_dir!(), "gla_nodes_#{System.unique_integer([:positive])}")
+:ok = GlaPlus.TwoNodes.compile(dir, ["test/fixtures/plan.ex"])
+
+# model_result: the result of GlaPlus.Check.run/1 for a scenario whose
+# clients are alice (on :left) and bob (on :right)
+outcomes = for t <- model_result.terminals, do: GlaPlus.TwoNodes.norm({t.alice, t.bob})
+
+seen = for _ <- 1..5, do: GlaPlus.TwoNodes.run(dir, Fix.Plan, :node_client, :node_worker)
+
+[] = Enum.uniq(seen) -- outcomes
+File.rm_rf!(dir)
+```
+
+Pids are numbered by where they first appear, so what is compared is
+which pids are the same, not who they are. `ThreeNodes.run/3` starts
+the nodes with `-connect_all false` (`auto_connect: false` adds
+`dist_auto_connect never`) and takes `links:`, `await:` and `restart:`.
+`test/step83_two_nodes_beam_test.exs` and
+`test/step96_three_nodes_test.exs` are complete examples.
+
 ## Refinement of an abstract specification
 
 `refines:` says that every step of the model is a step of a small

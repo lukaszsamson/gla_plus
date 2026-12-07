@@ -15,6 +15,10 @@ defmodule GlaPlus.NodeRestarts do
   was stopped before it had a result has `{:exit, :"$nodedown"}`, as in
   the model; one of a node that was not started again `{:exit,
   :"$unborn"}`.
+
+  This is the machinery behind the `restart:` option of
+  `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3`; their users
+  do not call it.
   """
 
   @doc """
@@ -23,6 +27,7 @@ defmodule GlaPlus.NodeRestarts do
   (side to the message that starts a runner), `await` (the sides whose
   first result is waited for), `restart`, `names` (for `norm/2`).
   """
+  @spec await(map(), non_neg_integer()) :: term()
   def await(h, tries) do
     slots =
       for(side <- h.sides, do: if(side in h.await, do: {:live, side}, else: :not_awaited)) ++
@@ -32,10 +37,12 @@ defmodule GlaPlus.NodeRestarts do
   end
 
   @doc "Remembers a node that was started, for `stop_all/0`."
+  @spec track(pid()) :: term()
   def track(peer),
     do: Process.put(:gla_node_restarts, [peer | Process.get(:gla_node_restarts, [])])
 
   @doc "Stops every node that was started by this process and is still there."
+  @spec stop_all() :: :ok
   def stop_all do
     for peer <- Process.delete(:gla_node_restarts) || [] do
       try do
@@ -53,9 +60,15 @@ defmodule GlaPlus.NodeRestarts do
     results = Enum.map(h.slots, &read(h, &1))
 
     cond do
-      :none not in results -> GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)
-      tries == 0 -> {:not_finished, GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)}
-      true -> Process.sleep(50) && loop(h, tries - 1)
+      :none not in results ->
+        GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)
+
+      tries == 0 ->
+        {:not_finished, GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)}
+
+      true ->
+        Process.sleep(50)
+        loop(h, tries - 1)
     end
   end
 

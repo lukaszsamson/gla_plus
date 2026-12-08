@@ -576,6 +576,41 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     end
   end
 
+  # Step 106: the same two with a random search (40 runs of at most 600
+  # steps, one worker, a seed). The copy is found; the code as it is
+  # gives "no violation found", which is no pass.
+  describe "a random search" do
+    @tag :slow
+    @tag random: :mutant
+    test "finds the generation that is kept", _ctx do
+      r =
+        model(:again, keeps_authority(),
+          search: {:random, runs: 40, depth: 600, seed: 1},
+          workers: 1,
+          tag: "_random_mutant",
+          observe: false
+        )
+
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.GroupNodeRestartProps.again/1"
+    end
+
+    @tag :slow
+    @tag random: :code
+    test "finds nothing in the code as it is, and does not call that a pass", %{ebin: ebin} do
+      r =
+        model(:again, ebin,
+          search: {:random, runs: 40, depth: 600, seed: 1},
+          workers: 1,
+          tag: "_random",
+          observe: false
+        )
+
+      assert r.kind == :no_violation_found, Check.format(r)
+      refute r.exhaustive
+    end
+  end
+
   defp own_generation do
     Fix.GroupEts.stubs()
     |> Map.merge(Fix.GroupRestart.stubs())

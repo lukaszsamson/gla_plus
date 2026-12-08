@@ -1639,6 +1639,13 @@ mutant breaks the law in nearly every schedule: it says the mode works,
 not that it finds rare schedules. A run of 370 steps takes 10 to 15 s
 here, so 1 000 runs are hours on one worker.
 
+Step 101's copy that keeps a node's generation after `nodedown` (the
+full search: 5 437 distinct states, 20 s): 40 runs of depth 600, seed
+1, find it after 1 824 states, 17 s. The code as it is, the same
+search: no violation in 40 runs, 44 655 states, 89 s
+(`test/step101_group_node_restart_test.exs`, `random:`). Both mutants
+tried so far show in the first run or nearly; neither is a rare one.
+
 Not measured: a mutant that few schedules show, and the searches that
 do not end (three shards at once, the connected conflict). Not tested:
 a trace with a stutter step in it, a time limit in this mode, more than

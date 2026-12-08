@@ -55,7 +55,11 @@ proof.
   other node can observe are taken together. Off by default. Its
   soundness rests on a written argument and on tests, not on a proof;
   it falls back to the steps apart when a run reaches `:global`, a link
-  between two nodes or a node that stops.
+  between two nodes or a node that stops. With it a receive with
+  `after 0` that has nothing to take gives up at once, and a sleep
+  begins before all other steps even beside an idle server of the node
+  (what its step read is looked at again; the check falls back if it
+  would have differed).
 - The models of two and three nodes are younger than the single-node
   model and have run through fewer programs.
 

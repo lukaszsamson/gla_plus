@@ -297,17 +297,23 @@ process of its node can run before it has gone on, and a step that only
 the process or its node can tell (a new reference, a unique integer, a
 persistent term, a look-up of a name of the node, a new timer, the
 start of a sleep, a GenServer callback that returns `:noreply`) is
-taken before all other steps instead of in every order with them. The
-states in between are not visited, and the result lists this among its
-assumptions.
+taken before all other steps instead of in every order with them. So
+is the giving up of a receive with `after 0` that has nothing to take.
+A sleep begins before all other steps even beside a process of the
+node that can run (an idle server): what the step that ends in the
+sleep read of its node is worked out again in every state until the
+clock moves, and if it would have come to something else the check
+falls back (below). The states in between are not visited, and the
+result lists this among its assumptions.
 
 It is opt-in; the default is `:apart`. Its soundness, that the runs
 and what they end with are the same, rests on an argument written in
 `priv/tla/GlaKernel.tla` (at `GlaAlone` and `GlaFirst`) and on tests
-that compare the two settings (`test/step105_node_steps_test.exs`, and
-the 66 of 116 checks of the two- and three-node tests to which the
-option applies, run both ways with the same verdicts and the same ends
-of runs); it has not been proved. One
+that compare the two settings (`test/step105_node_steps_test.exs`,
+`test/step110_node_steps_test.exs`, and the 151 checks of the two- and
+three-node tests, run both ways with the same verdicts and the same
+ends of runs: 61 of them are taken together, 49 fall back and 41 do
+not qualify); it has not been proved. One
 defect was found in review after the option was added (an end of a run
 lost when a node stops) and fixed by leaving such scenarios apart.
 
@@ -316,14 +322,19 @@ property of every state (`invariants:`, `props:`, `refines:`,
 `properties:`, a check by name that is not about the end of a run),
 with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
 clock that is not `:quiet`. When a run reaches a `:global` name or
-lock, a link between processes of two nodes, or a node that stops, the
+lock, a link between processes of two nodes, a node that stops, or a
+sleep begun first whose step would have come to something else, the
 check falls back: it is done again with the steps apart (the result
-has the first attempt's states in `stats.node_steps_first`). What is
+has the first attempt's states, and in `why` the invariant that
+failed, in `stats.node_steps_first`). What is
 read at the end of a run (`finally:`, `observe:`, the outcomes, a
 deadlock, a crash) is found as with the steps apart. In the
-measurements so far the gain was small for code that mostly sends and
-receives, and largest where a node has table work of its own between
-messages.
+measurements so far the gain is largest where the clients of a node
+sleep and poll beside a server (Group's scenarios on two and three
+nodes: 14 to 51 % of the states) and where a node has table work of
+its own between messages; it is small for code that only sends and
+receives, and two searches of three shards that did not end without
+it do not end with it (docs/STEP41.md, "Step 110").
 
 ## How the model was compared with real nodes
 

@@ -2082,3 +2082,329 @@ started at the same moment in the scenarios with a kill or two shards
 after a restart, and everything the stub sets of steps 94 to 104
 replace (their lists stand). The small stubbed scenarios of steps 94
 to 104 are unchanged and stay the fast controls.
+
+## Step 110: fewer states between nodes
+
+Step 105's option took a tenth off the searches it was made for, and
+the two that did not end still did not. A reviewer named three causes
+it might have: `GlaAsleep` is too narrow (a client that waits for the
+shard of its own node counts as able to run); a receive with `after 0`
+costs steps of its own, and the calls that only the node can tell are
+more than `GlaLocalOps` has; the messages on their way are delivered
+in every order. None of the three had been measured. So the searches
+were profiled first. What was built is one half of the second, and one
+thing that was not among them.
+
+### The profile
+
+A copy of the model with an action constraint that prints a line for
+every transition (the action, what the step ended with, whether
+`GlaAlone` held for the process, and if not which process of its node
+could run), and an invariant that prints, for every distinct state,
+how many messages are on their way and to how many receivers. Steps
+together as of step 105. The three searches that take long were
+stopped after ten minutes ("+").
+
+                              join  line_conflict  apart_conflict  at_once  connected_conflict
+    transitions            94 288        432 198       735 853+  692 094+     881 634+
+    distinct states        26 826         94 696       174 932+  226 572+     193 600+
+    share of the transitions, %
+    a message is delivered   23.9           29.5           39.1      44.5         19.9
+    an exit signal is
+      delivered                 -           24.2           14.0         -            -
+    a receive with `after 0`
+      gives up                8.5            9.6            8.7         -          2.4
+    a client begins a sleep  15.2            7.0            8.4         -          0.8
+    a client begins a wait
+      without a time            -            0.1              -         -         14.8
+    GlaAlone held for        38.8           56.5           60.8      82.7      under 4
+    states with messages on
+      their way to two or
+      more receivers, %       4.8            9.0           13.4      24.2          5.1
+
+("-": none, or under half a percent.)
+
+What keeps `GlaAlone` from holding, where it does not: in join a
+process of the node that has just come out of a sleep or a receive
+(19 % of the transitions), one that is running (24 %), the shard, idle
+with nothing to take (9 %). In the two conflicts a client that is
+running (27 % and 29 %; in line_conflict more often than not with an
+exit signal on its way to it). In connected_conflict the three
+clients, all in `Group.Replica.local_request/3` at once, and their
+shards: a running process of the node 56 %, in 20 % with an alias; the
+idle shard 15 %. In at_once nearly everything is alone already; a fifth
+of its transitions are `Node.list/0`, `monitor_nodes` and
+`Process.register/2`, which are not among the calls that go first.
+
+Two lines of the table had no hypothesis. A client that begins a sleep
+is never alone (0 % of those transitions): its shard is on the node,
+idle, and an idle server can be sent a message by another node at any
+moment, so it is no `GlaAsleep`. And the exit signal that Group sends a
+client whose registration lost is a quarter of line_conflict: it is on
+its way to a client that sleeps and traps exits, and is delivered in
+every order with everything else.
+
+### The hypotheses, as switches
+
+Each was tried as a switch on a copy of the kernel before anything was
+argued. Most are not sound as written: they are ceilings, to see what
+there would be to gain. Distinct states of join and line_conflict
+(26 826 and 94 696 with the steps together as of step 105):
+
+    1  a receive with `after 0` gives up first, alone        25 482    74 951
+    2  more calls go first: nodes, node_monitor, register,
+       alias, unalias, monitor, demonitor (not sound)        26 962    98 515
+    3  a receive without a time and with an empty mailbox
+       counts as asleep, aliases ignored (not sound)         26 832    94 739
+    4  no message is delivered to a process that is
+       running (not sound)                                   26 074    89 321
+    5  an idle server with an empty mailbox counts as
+       asleep (not sound)                                     8 685    49 256
+    6  the start of a sleep goes first whatever the others
+       of its node do (not sound)                             8 556    49 547
+    7  an exit signal to a process that sleeps and traps
+       exits is delivered first (not sound)                  26 826    89 592
+       1 and 6                                                7 365    36 113
+       1, 6 and 7                                             7 365    23 263
+
+  * `GlaAsleep` too narrow (3). True of connected_conflict as a
+    description, and not something the kernel can act on: Group's wait
+    is a monitor, an alias and a receive whose predicate is compiled
+    code; the alias has been sent to the shard; whether a message of
+    another node could be taken is not in the state. The switch that
+    assumes it gained nothing on the two searches that end. Dropped. It
+    was not tried on connected_conflict itself.
+  * `after 0` (1). A tenth of the transitions where clients poll.
+    Built: `GlaTimesOut`.
+  * More local calls (2). Nothing on the two searches (the counts went
+    up a little). Not built: a name given on a node is told by a
+    message that another node sends to that name, and `Node.list/0` and
+    `monitor_nodes` by any link that changes. For at_once, where they
+    are a fifth of the transitions, see "The two searches".
+  * The order of deliveries. Not sound as proposed: a tells b and c, b
+    tells c, and c must see b's message before, between and after a's
+    two, and never a's two the other way round; two senders to one
+    mailbox are two orders; a message on its way when the link goes
+    arrives or is lost. All three are controls now. And there is little
+    of it: with clients, 5 to 13 % of the states have messages for two
+    receivers at all. The one part that could be argued, no delivery to
+    a process in the middle of its code (4), gained 3 and 6 %. Dropped.
+
+What was not a hypothesis: the sleep beside the idle shard (5 and 6,
+the same thing from two sides) is two thirds of join and half of
+line_conflict. Built, in the form of 6, with what makes it sound:
+`GlaDozes`. The exit signal (7) is 5 % by itself and a third of what is
+left once the sleeps are out of the way. Not built: delivered first it
+would put the EXIT in front of a message that in another run arrives
+before it, so it needs a second thing looked for (a message behind an
+EXIT in the mailbox of a sleeper), and what it buys is on searches
+that end anyway.
+
+### What was built
+
+Both are behind `node_steps: :together`. The default is `:apart`, and
+with it the model has the states it had ("Off and on").
+
+`GlaTimesOut(p)`: a receive with `after 0` that has no message to take
+gives up before all other steps, where `GlaAlone(p)`. This is no
+commutation: a message that arrives before the receive gives up is
+taken instead. The argument (at `GlaFirst` in the kernel) is that the
+state "waits with `after 0`, nothing to take" is entered by one step G
+of p only, G commutes with every step of another node, and so a run in
+which the message arrives between G and the timeout is the run in
+which it arrives before G, where G ends in a receive that takes it.
+Not taken first: a receive with any other time, one that has a message
+to take, a process that is not alone on its node.
+
+`GlaDozes`: the step of a process that ends in a sleep (a receive that
+takes no message, for a time that has not come) goes first also where
+another process of the node can run. The step writes the frame of the
+process and nothing else, and nothing reads another process's frame
+but the clock. What the kernel cannot see is what the code before the
+sleep read: who is alive, the names, the links, which tables there
+are. That is not assumed. The process is noted (a new variable,
+`gla_doze`: the frame it had and what the step came to) until the
+clock moves, and an invariant, `GlaDozeOk`, works the step out again
+from the noted frame in every state: where it comes to anything else,
+or the process has ended, the check is done again with the steps
+apart, as for `GlaNodeStepsOk` (`stats.node_steps_first.why` says
+which of the two it was). While a process is noted, a step that would
+change which tables there are does not go first, so that no step that
+goes first changes what another process's code reads. It needs the
+quiet clock, tables that are not shared, and a step that leaves the
+dictionary and the tables of the process as they were. The noting
+costs no states here: the built kernel and switches 1 and 6 without it
+visit the same 7 365 and 36 113.
+
+### Controls
+
+`test/step110_node_steps_test.exs`, each scenario with the steps apart
+and together: the same verdict and the same ends of runs, and the ends
+are written in the test.
+
+    race         two senders on two nodes, one mailbox, a look without
+                 waiting in between: four ends
+    cut          a message on its way when the link goes: got, lost
+    stop         a message on its way when the receiver's node stops:
+                 four ends (checked again apart: a node stops)
+    timeout      an answer that races two receives with `after 0`
+    triangle     a tells b and c, b tells c: three orders, not six
+    down,        a client's wait for a server of its node that the
+    call_down    server's end ends (a monitor and a receive; a call)
+    beside       a receive with `after 0` beside a process of its node
+                 that links itself to it and then sends: four ends
+    late         a message sent at the moment a receive's time comes
+    doze_server  a sleep beside an idle server that another node tells
+                 something when the sleep ends: both answers
+    doze         a sleep whose step read the links of the process,
+                 beside a process that links itself to it: both ends,
+                 found by `GlaDozeOk` failing and the check done apart
+
+That the conditions matter: five copies of the kernel, each with one
+condition taken out, and the eleven scenarios run on each (by script,
+not in the suite). Each copy loses an end in one scenario, and in the
+other ten finds what the model with the steps apart finds:
+
+    GlaTimesOut without GlaAlone            beside: {false, :beside} is not found
+    GlaTimesOut for any time that has come  late: {:got, :a} is not found
+    GlaDozeOk always true                   doze: true is not found
+    gla_doze forgotten after one step       doze: true is not found
+    GlaDozeOk looks only at "is alive"      doze: true is not found
+
+The last four turn a counterexample of `:one_outcome` into an
+exhaustive pass. Conditions that no scenario here needs, which are
+caution: that the sleep's time has not come, that the step left the
+dictionary and the tables alone, that a noted process is alive, the
+table names in `GlaKindOf`, and `RecvIdx(p) = 0` in `GlaTimesOut`
+(without it the step taken first is the one that takes the message).
+
+Two things about writing the controls. `Process.whereis/1` is a step of
+its own wherever the compiler can cut, also in a function that is
+passed to `Enum.any?/2` and in a recursive one, so a control that read
+a name "in the step that ends in the sleep" read it a step earlier;
+`Process.info(self(), :links)` is read in the step. And the first doze
+control passed on every copy of the kernel for that reason: it was the
+copies that showed it tested nothing.
+
+### Off and on
+
+The tests of steps 83, 87, 89, 91, 92, 94, 96, 97, 98, 99, 101 and 107
+with the default tags, without those that only start real nodes: 151
+checks.
+
+The kernel of before (87962bc) and the new one, both with
+`GLA_NODE_STEPS=0`, by `GLA_STATES`: 147 checks have the same states
+generated and the same distinct states. The four that do not are
+counterexamples of Highlander (step 92) that several workers find at
+once, where the count is where TLC happened to stop: two runs of the
+old kernel differ in the same four (`highlander_kill_named` 7 867 and
+6 666 distinct on the old kernel, 6 719 on the new). With the switch
+off `gla_turn` is 0 and `gla_doze` is empty in every state: both are
+written only where `GlaFirst` is not empty.
+
+The new kernel with `GLA_NODE_STEPS=0` and `=1`, by `GLA_OUTCOMES`: in
+none of the 151 does the verdict, the property of the counterexample,
+or the number and the hash of the ends of runs differ. 61 are taken
+together, 14 of them with a counterexample; 49 fall back, all for
+`GlaNodeStepsOk` (a `:global` name, a node that stops) and none for
+`GlaDozeOk`; 41 do not qualify. (Of all 151: 91 passes, 43
+counterexamples, 17 unsupported, as the tests expect.)
+
+### What it buys
+
+Distinct states; seconds of TLC with four workers on a machine that
+was running a second search and the suite (they say little).
+
+                                apart   step 105   step 110       s      s
+    step 98, join              51 815     26 826      7 365     126     26
+             line_conflict    102 419     94 696     36 113     257     76
+             apart_conflict   607 336    558 010    216 530   1 223    491
+    step 101, held             17 922          -          -      39     33
+    the 38 passes among the
+      61 taken together       362 887               277 832     600    498
+      of them three_nodes_pg  146 464    145 282    145 282     147    169
+          group_three_withdrawn 35 542    34 120     14 531      57     29
+          group_three_line_join 30 789    27 393     11 512      57     25
+          group_three_found    11 411      9 564      4 179      27     15
+          group_two_join        4 391      3 840      1 880      15     12
+
+(apart_conflict together took 196 s when less else was running.)
+Step 101's held does not qualify any more: its check,
+`:no_stale_incarnation`, is not one of those that are about the end of
+a run only, and its node stops. No pass has more states with the
+option on.
+
+So Group's scenarios with clients are at 14 to 51 % of their states,
+where step 105 had them at 52 to 96 %. Where no client sleeps or polls
+beside a server (`three_nodes_pg`) nothing changes.
+
+### The two searches
+
+Thirty minutes of TLC each, four workers, the option on.
+
+    three shards that start at once, all links
+        1 771 018 distinct, 373 675 still to visit   (step 105: 1 011 026, 209 712)
+    step 98's connected_conflict
+        1 039 938 distinct, 146 300 still to visit   (step 105: 1 002 208, 148 490)
+
+Neither ended, and in neither is the queue falling. That more states
+were visited in at_once says the machine was less loaded, not that the
+search is nearer its end. Nothing built here touches them: in at_once
+no client sleeps or polls, and in connected_conflict what is not alone
+is the three clients waiting for their shards, which is the first
+hypothesis and could not be built.
+
+For at_once the switch that was not built was tried as a ceiling:
+`Node.list/0`, `monitor_nodes`, `Process.register/2` and the calls for
+aliases and monitors taken first where a process is alone, sound or
+not, on the kernel of step 105. Thirty minutes, four workers:
+1 557 351 distinct states and 425 505 still to visit, the queue
+rising. So the fifth of at_once's transitions that those calls are is
+not what keeps it from ending. 44 % are deliveries, four fifths of
+them to a process that is in the middle of its code: three shards
+starting, in every order of what they send each other.
+
+### connected_conflict from a settled start
+
+Asked: is it the discovery that makes connected_conflict large? The
+shards are started one after the other, a second apart, with every
+link there from the start, so each has found the others before the
+next starts; the three clients register "k" at the same moment a
+second after the last. The law is connected_conflict's. Thirty minutes
+each, four workers:
+
+    steps apart      1 123 237 distinct, 155 242 still to visit
+    steps together   1 037 190 distinct, 152 339 still to visit
+
+It does not end either way, so no test was added. The size is in the
+three claims at one moment and what the three shards do about them,
+not in how the shards find each other.
+
+A smaller one was tried as well: the same start, a and b register at
+the same moment and c registers nothing, with a law of its own (of
+those answered :ok the later keeps the key on all three shards, the
+other was sent the signal, c was sent nothing). Apart: 865 222
+distinct and 62 752 still to visit after thirty minutes. Together:
+751 823 and 64 629. No end, and no test.
+
+### What the argument does not prove
+
+  * That `HeapOf` is all that pure code reads. The generated `Step` is
+    an operator of the process, its frame and that record, and a read
+    of a variable of the kernel from generated code would not be seen
+    by `GlaDozeOk`. There is none in the generated module of step 98's
+    join (looked for by name); nothing in the kernel enforces it.
+  * `GlaDozeOk` is looked at in the states that are visited. That a
+    state in which the noted step comes to something else is among
+    them rests on the steps that go first changing nothing that
+    `HeapOf` shows another process. That is argued in the kernel, call
+    by call, and has no scenario of its own.
+  * `GlaTimesOut` rests on `GlaAlone` staying true from the step into
+    the receive to the timeout, as step 105's joined steps do, and on
+    only p taking from p's mailbox.
+  * As in step 105: nothing here is proved, the states in between are
+    not visited, and a property of every state keeps the steps apart.
+    The comparison is of verdicts and ends of runs of the scenarios the
+    repository has, most of them Group's, and of eleven controls.
+
+The default stays `:apart`.

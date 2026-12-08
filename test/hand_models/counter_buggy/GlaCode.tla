@@ -69,6 +69,7 @@ GlaSleepSegs == {}
 GlaNodeSteps == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE
+GlaSharedEts == FALSE
 GlaOtp == 28
 GlaAsyncSignals == FALSE
 GlaLifecycle == FALSE

@@ -1961,3 +1961,124 @@ has it); writes in code written as one operator; a process killed
 inside a kernel call. `yield_after:` takes functions of the scenario's
 modules and stubs; one that the translator handles itself (a call of
 the kernel, an ETS function) is refused as "not called".
+
+## Step 109: Group's Data as a process
+
+Since step 90 a shard of a scenario did the requests to
+`Group.Replica.Data` itself and owned the tables. Two things followed,
+both met in step 104: no kill between two requests (step 108 gives
+that as an option), and one shard a node, because two shards would
+share Data's tables. Here Data is what it is on a node: a GenServer
+of its own, registered as `:g_data`, that owns every table; the
+shards read the tables and call it (`shared_ets: true`;
+test/step109_group_data_process_test.exs,
+test/fixtures/group_data_proc.ex). The stub of `GenServer.call/3` is
+gone and nothing was added: Fix.GroupDataServer is `Data.init/1` and
+`Data.handle_call/3` behind the registration of the name, and
+Fix.GroupProcShard is `Group.Replica.init/1` behind the registration
+of the shard's name.
+
+What it cost to translate: nothing. No construct was unsupported, in
+Data as a server or in the shards with tables they do not own, and no
+step wrote a table twice (the passes without a timer are exhaustive
+by the checker's account, where step 97's passes with tables that
+changed hands were not). The generated module is 10 MB as before, the
+translation 6 to 18 s.
+
+What it costs to search. Every use of a table is a step, a request to
+Data is a call and an answer, and the steps of the two nodes are taken
+in every order. Distinct states and TLC's time, four workers, beside
+other searches:
+
+                                             stubbed     Data a process
+    step 94's join, nodes started together     4 391           68 984    78 s
+      the right node started after the left                     1 990    15 s
+    issue 32, no kill, together               11 075          159 730   336 s
+      one after the other                                       7 245    27 s
+    issue 32, killed at any moment           393 019          196 362   489 s
+      (stubbed: with the fixture's step and the nodes together;
+       here: one after the other)
+
+Almost all of the cost is the start: two nodes that make 18 tables
+each and whose shards find each other, every step of one in every
+order with the steps of the other. With the right node started
+100 ms after the left one (the quiet clock: the left node has done
+all it can before the right one starts) the join has 1 990 states
+where step 94's stubbed scenario has 4 391. `node_steps: :together`
+joins nothing here (68 984 states for the join with it as without):
+an idle server is not asleep, and Data is idle whenever a shard
+works.
+
+Issue 32, with no step written for it and no option. Two nodes, one
+shard each, the right node started after the left. Both connect
+"blue"; a process of the left node kills the left shard at any moment
+after the right node's connect has answered; the left client starts a
+shard as the supervisor does (the tables are Data's and stay), joins
+"room" in "blue" and reads both nodes. The law "both have the member
+and both route "blue" to both nodes" is false: 196 362 distinct states
+(842 429 generated), depth 774, 489 s. TLC's run: the left shard takes
+the `replica_cluster_open` and calls Data with
+`put_remote_cluster_epochs`; while Data does the request the shard is
+killed; Data finishes and its answer goes to nobody; `add_cluster_node`
+is never asked. The new shard's probe is answered with a hello of the
+revision Data already has. At the end the left node has the member
+and routes "blue" to itself, the right one routes to both and has no
+member. This is the issue's sequence at the place the issue names,
+across a real request boundary. Without the kill the law holds with
+one outcome, exhaustively (7 245 states; 159 730 with the nodes
+started together).
+
+Issue 33, two shards a node. Two nodes, each with Data and two shards
+(six servers and two clients), started one after the other. Only the
+left shard 0 has an anti-entropy timer within the scenario (1000 ms,
+two turns); `Group.get_config/1` is replaced for that, and the clock
+of the leases is what a shard was told, as in step 104. The sequence
+is the one of step 104's real nodes: the right client's member joins;
+the left shard 0 is told a time beyond the lease and takes no message
+from 500 to 1200 (a sleep in a callback for `:sys.suspend/1`); its
+timer fires at 1000; at 1100 the left client calls what
+`Group.connect/2` calls. No row is written by a fixture: the row of
+lane 1 is the one the left shard 1 wrote when it found the right
+shard 1.
+
+                                              distinct   generated
+    one shard a node: the member is back         8 890      26 221    25 s
+    two shards, the shards 1 held from 400/500:
+      the lease ends, nobody connects: back     20 946      72 981    38 s
+      the issue's sequence: stays away          66 148     299 805   128 s
+    two shards, all four free: stays away    1 413 085   7 838 134  3 044 s
+
+With the shards 1 held (each takes no message from the moment both
+have found each other until after the reads, as shard 0 does for a
+while) the law "the member is on the left node at the end" is false
+and the run is the issue's: the timer's turn ends the lease of lane 0,
+and the node is not retired, because Data has the row of lane 1; the
+probe of epoch 1 carries revision 1; the right shard 0 answers "not
+ready"; the `cluster_connect` behind the turn sends the
+`replica_cluster_open`; the right shard 0 takes it (and tells its
+shard 1, which is held); the next turn repeats the probe with the same
+epoch, the answer is "ready", no heads are sent; the discovery is over
+(epoch 1, nothing pending) and the left shard 0 has no member. The
+control beside it, the same with nobody connecting, has the member
+back, so the held shards are not what keeps it away; and with one
+shard a node the same sequence has it back, as on real nodes. With all four shards free the law is false too, and the run is the
+same one with the right shard 1 taking what its shard 0 tells it of
+the `replica_cluster_open`: 1 413 085 distinct states, depth 904,
+51 minutes for the law and 33 more for the ends of all runs (the test
+is tagged slow, with a limit of 90 minutes for TLC). The two with the
+shards 1 held are the quick form of it. With only the left shard 1
+held the search did not end in 45 minutes (885 807 states, depth 732
+of about 900) and is not kept as a test.
+
+What is and is not covered. In the model now: Data's own process and
+mailbox, a shard killed while Data works for it, the tables outliving
+a shard, clients that read Data's tables and call Data as
+`Group.connect/2` and `Group.join/4` do, two shards of a node with
+Data's tables between them, and their cross-shard messages. Not: a
+kill of Data (the supervisor would stop the shards with it), Group's
+supervisors themselves (the client starts the shard again), nodes
+started at the same moment in the scenarios with a kill or two shards
+(only in the two without), more than one kill, the anti-entropy turns
+after a restart, and everything the stub sets of steps 94 to 104
+replace (their lists stand). The small stubbed scenarios of steps 94
+to 104 are unchanged and stay the fast controls.

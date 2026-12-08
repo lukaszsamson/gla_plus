@@ -44,10 +44,11 @@ VARIABLES
   pgNet,     \* per-scope membership view and incoming updates, per node they come from
   lifecycle, \* optional start and exit events
   gla_turn,  \* node_steps: how many steps in a row were taken before all others
+  gla_doze,  \* node_steps: the sleeps begun before all others, to be looked at again (GlaDozeOk)
   last      \* what the last action did; for traces only, not in the VIEW
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
-view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, gla_turn>>
+view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, gla_turn, gla_doze>>
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -2121,7 +2122,7 @@ Init ==
   /\ heap   = [p \in Procs |-> EmptyHeap]
   /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
   /\ lifecycle = <<>>
-  /\ gla_turn = 0
+  /\ gla_turn = 0 /\ gla_doze = {}
   /\ sys    = SysInit
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
@@ -3062,6 +3063,40 @@ NodeUp(p) ==
 (* and writes of persistent terms, names and flags, and sleeps with no     *)
 (* clock (GlaRound). gla_turn counts those in a row, and after GlaMaxTurn  *)
 (* of them one state is taken with all its steps.                          *)
+(*                                                                         *)
+(* GlaTimesOut(p) (step 110): a receive with `after 0` that has no message *)
+(* to take gives up, with GlaAlone(p). This step does NOT commute with     *)
+(* every other: a message the receive accepts, arriving before it gives    *)
+(* up, is taken instead. What stands for it is another argument. p came to *)
+(* this state by the step G that ends in the receive, and by no other (a   *)
+(* process that waits with something to take does not lose it: only p      *)
+(* takes from p's mailbox). With GlaAlone(p) every step x between G and    *)
+(* the end of the wait is a step of another node or of the kernel (the     *)
+(* processes of p's node are asleep, and stay so while p can take a step), *)
+(* and G commutes with it as H and the Li of a joined step do (see         *)
+(* GlaAlone): G is a step H L1 .. Lk whose end writes p's frame only.      *)
+(*   - A run G x1 .. xk timeout is the run G timeout x1 .. xk: the timeout *)
+(*     writes p's frame only, no x reads it, and no x brought a message    *)
+(*     the receive accepts (it would not have given up).                   *)
+(*   - A run G x1 .. xk take(m), where xj is the arrival of m, is the run  *)
+(*     x1 .. xj G xj+1 .. xk take(m): there G ends in a receive that has m *)
+(*     to take, which is not a state of this kind, and that run is here    *)
+(*     (x1 was a step of the state before G, where G is one step among     *)
+(*     all: a step that ends in a receive is not in the list above).       *)
+(*   - Nothing ends p during the wait: no signal is on its way to p's node *)
+(*     and no process of it can run (GlaAlone), no node stops              *)
+(*     (GlaNodeStepsOk).                                                   *)
+(* So what is left out is the state "waits with `after 0`, nothing to      *)
+(* take" as one in which other things happen: the receive looks at the     *)
+(* mailbox at the moment it is entered. NOT taken first: a receive with    *)
+(* any other time (under the clock its time comes long after G, when       *)
+(* nobody can take a step, and what arrives in between cannot be put       *)
+(* before G); a receive that has a message to take; the code after the     *)
+(* timeout (the next step: Elixir #16114 is found as before, see Recv); a  *)
+(* process that is not alone on its node (another process of the node      *)
+(* could change what G read and then send p the message: that run has no   *)
+(* reordering, test/step110_node_steps_test.exs has it). As above, a       *)
+(* message put before G finds p's mailbox one longer where G took one.     *)
 GlaMaxTurn == 16
 GlaLocalOps == {"make_ref", "unique_int", "pt_get", "pt_put", "pt_erase", "whereis_a", "whereis_g",
                 "flag", "group_leader", "send_after", "start_timer"}
@@ -3072,6 +3107,10 @@ GlaWakes(p) ==
   /\ frame[p].pc \in GlaSleepSegs /\ IsInt(frame[p].wait.after)
   /\ GlaClock => frame[p].wait.at <= sys.now
   /\ \A a \in sys.als : a.ref[1] # p
+GlaTimesOut(p) ==
+  /\ Alive(p) /\ Calm(p) /\ Receiving(p) /\ MailboxReady(p)
+  /\ frame[p].pc \notin GlaSleepSegs /\ frame[p].wait.after = TInt(0)
+  /\ RecvIdx(p) = 0 /\ GlaAlone(p)
 GlaLocalEnd(p, o, ctx) ==
   /\ "h" \in DOMAIN o /\ o.h.out = <<>>
   /\ \/ /\ o.tag = "sys" /\ o.op \in GlaLocalOps
@@ -3082,15 +3121,78 @@ GlaLocalEnd(p, o, ctx) ==
      \/ /\ o.tag = "ret" /\ ctx.k \in {"call", "cast", "info", "cont"}
         /\ \/ IsTagged(o.val, 2, "noreply")
            \/ IsTagged(o.val, 3, "noreply") /\ ExtraOk(Elem(o.val, 3))
-\* 0: p has no step that goes first; 1: it has one; 2: one that can go round
+(* GlaDozes (step 110): the start of a sleep goes first also where another *)
+(* process of p's node can run (an idle server is no GlaAsleep, and with   *)
+(* one on the node a client that goes to sleep is never alone). The step t *)
+(* is H C E: p goes on (it takes no message), C is code that sends nothing *)
+(* and leaves p's dictionary and tables as they are, E is the receive that *)
+(* takes no message, for a time that has not come. t writes p's frame and  *)
+(* nothing else, and nothing reads the frame of another process but the    *)
+(* clock, which waits for p (CanStep), and the predicates here. What is    *)
+(* not known from the state is what C read: pure code reads HeapOf (who is *)
+(* alive, the names, the registries, which tables there are and whose,     *)
+(* which nodes are linked), and a step x of any process taken before t in  *)
+(* the model with the steps apart can change that: there t is another step *)
+(* than the one taken here. That is not assumed away; it is looked for.    *)
+(* gla_doze notes p with the frame it had and what the step came to, until *)
+(* the clock moves (t is before that in every run: time passes only when   *)
+(* nobody can take a step). GlaDozeOk, an invariant like GlaNodeStepsOk,   *)
+(* works the step out again from the noted frame in every state: where it  *)
+(* comes to something else, or p has ended, the check is done again with   *)
+(* the steps apart.                                                        *)
+(*   - A run x1 .. xk t with the steps apart, where the step from the      *)
+(*     noted frame comes to the same after every xi, is t x1 .. xk: no xi  *)
+(*     reads p's frame, and t gives what it gave.                          *)
+(*   - A run in which it comes to something else after xi (i the least):   *)
+(*     x1 .. xi can be taken after t (they do not read what t wrote). The  *)
+(*     search after t leaves out no order of them but for the steps z that *)
+(*     go first, and those change nothing HeapOf shows another process (a  *)
+(*     z that would change which tables there are is not first while a     *)
+(*     process is noted: GlaKindOf). So the state after xi that is visited *)
+(*     has what xi changed, the step from the noted frame comes to         *)
+(*     something else there, and GlaDozeOk fails.                          *)
+(* NOT taken first this way: a step that ends in anything but such a sleep *)
+(* (what a call of the kernel writes, another process of the node can      *)
+(* read, and a read leaves nothing in the state to tell it by); a step     *)
+(* that wrote the dictionary or a table; a sleep whose time has come;      *)
+(* GlaTimesOut (it reads the mailbox, which a process of the node can      *)
+(* send to); anything with tables that are shared, or no quiet clock.      *)
+(* What the argument rests on beside the above: that HeapOf is all that    *)
+(* pure code reads (the generated Step is a function of the process, its   *)
+(* frame and that heap, and of no variable).                               *)
+GlaAloneBut(p) ==
+  /\ GlaNodeSteps /\ p \in DOMAIN sys.place
+  /\ GlaClock /\ GlaClockQuiet /\ ~GlaSharedEts
+GlaTabNames(gla_tabs) == {<<t, gla_tabs[t].owner>> : t \in DOMAIN gla_tabs}
+GlaDozeEnd(p, o) ==
+  /\ "h" \in DOMAIN o /\ o.h.out = <<>> /\ o.h.uses = 0
+  /\ o.tag = "recv" /\ o.k \in GlaSleepSegs
+  /\ o.after = TAtom("infinity") \/ (IsInt(o.after) /\ o.after.i > 0)
+  /\ Filed(p, o.h) = heap
+\* what the step of p from the frame f comes to, if it is such a sleep
+GlaDozeSeen(p, f) ==
+  CHOOSE v \in {IF Len(gla_s.stk) <= MaxStack /\ GlaDozeEnd(p, gla_s.o)
+                THEN <<[x \in DOMAIN gla_s.o \ {"h"} |-> gla_s.o[x]], gla_s.stk>> ELSE <<>> :
+                  gla_s \in {Settle(p, Via5(Step, p, f.pc, f.env,
+                                            IF "timedout" \in DOMAIN f.wait
+                                            THEN TAtom("$timeout") ELSE TAtom("ok"),
+                                            HeapOf(p)), StackOf(f.ctx))}} : TRUE
+GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
+\* 0: p has no step that goes first; 1: it has one; 2: one that can go
+\* round; 3: the start of a sleep beside a process that can run (GlaDozes)
 GlaKindOf(p, gla_s) ==
-  IF Len(gla_s.stk) <= MaxStack /\ GlaLocalEnd(p, gla_s.o, frame[p].ctx)
-  THEN (IF GlaRound(gla_s.o) THEN 2 ELSE 1) ELSE 0
+  IF Len(gla_s.stk) > MaxStack THEN 0
+  ELSE IF GlaAlone(p)
+  THEN (IF /\ GlaLocalEnd(p, gla_s.o, frame[p].ctx)
+           /\ gla_doze = {} \/ GlaTabNames(gla_s.o.h.tabs) = GlaTabNames(HeapOf(p).tabs)
+        THEN (IF GlaRound(gla_s.o) THEN 2 ELSE 1) ELSE 0)
+  ELSE IF GlaAloneBut(p) /\ GlaDozeEnd(p, gla_s.o) THEN 3 ELSE 0
 GlaKind(p) ==
   IF GlaWakes(p) THEN (IF GlaClock THEN 1 ELSE 2)
+  ELSE IF GlaTimesOut(p) THEN 1
   ELSE IF /\ Alive(p) /\ Calm(p) /\ ~frame[p].wait.w
           /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
-          /\ GlaAlone(p)
+          /\ GlaAlone(p) \/ GlaAloneBut(p)
   \* (the step is worked out once: a set of one element holds its value)
   THEN CHOOSE k \in {GlaKindOf(p, gla_s) :
                        gla_s \in {Settle(p, Via5(Step, p, frame[p].pc, frame[p].env,
@@ -3128,7 +3230,10 @@ KernelStep ==
     THEN \E x \in {CHOOSE y \in gla_c : TRUE} :
            /\ Run(x[1]) \/ Recv(x[1])
            /\ gla_turn' = IF x[2] = 2 THEN gla_turn + 1 ELSE gla_turn
-    ELSE GlaAllSteps /\ gla_turn' = 0
+           /\ gla_doze' = IF x[2] = 3
+                          THEN gla_doze \cup {<<x[1], frame[x[1]], GlaDozeSeen(x[1], frame[x[1]])>>}
+                          ELSE gla_doze
+    ELSE GlaAllSteps /\ gla_turn' = 0 /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
 
 PgDeliver(q) ==
   /\ halt = <<>>
@@ -3137,7 +3242,7 @@ PgDeliver(q) ==
                               ![q].pending[n] = Tail(@)]
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
-  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle>>
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle, gla_doze>>
 
 LocalStep ==
   /\ KernelStep
@@ -3160,7 +3265,7 @@ Next ==
           IN /\ Halt(<<"overflow", "mailbox", q>>,
                      [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
              /\ gla_turn' = 0
-             /\ UNCHANGED <<pgNet, lifecycle, heap, sys>>
+             /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze>>
      ELSE LocalStep \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
 (* For the runner: the budget is used up and a timer could still reach a   *)

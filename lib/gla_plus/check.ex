@@ -116,19 +116,21 @@ defmodule GlaPlus.Check do
 
     # node_steps: :together -- a run with a :global name or a link between
     # two nodes is none the steps of a node can be taken together in (the
-    # invariant GlaNodeStepsOk says so): the check is done with them apart.
+    # invariant GlaNodeStepsOk says so), and so is one in which a sleep
+    # begun before all others would have begun otherwise later (GlaDozeOk):
+    # the check is done with them apart.
     result =
       case run_scenario(scenario) do
         %__MODULE__{kind: :node_steps_apart} = first ->
           again = run_scenario(%{scenario | node_steps: :forced_apart})
 
-          %{
-            again
-            | stats:
-                Map.merge(again.stats, %{
-                  node_steps_first: Map.take(first.stats, [:generated, :distinct, :tlc_ms])
-                })
-          }
+          # (why: the invariant that failed in the first attempt)
+          tried =
+            first.stats
+            |> Map.take([:generated, :distinct, :tlc_ms])
+            |> Map.put(:why, first.property)
+
+          %{again | stats: Map.put(again.stats, :node_steps_first, tried)}
 
         result ->
           result
@@ -152,8 +154,9 @@ defmodule GlaPlus.Check do
   defp with_seed(scenario), do: scenario
 
   # GLA_TIMING=FILE: one line per check (name, kind, whole time,
-  # translation, TLC, runs of TLC, all in ms), to see where a suite's
-  # time goes.
+  # translation, TLC, runs of TLC, all in ms, and the invariant for
+  # which node_steps: :together was given up, if it was), to see where a
+  # suite's time goes.
   defp log_timing(scenario, result, wall) do
     if path = System.get_env("GLA_TIMING") do
       stats = result.stats
@@ -166,7 +169,8 @@ defmodule GlaPlus.Check do
             wall,
             stats[:translate_ms] || 0,
             stats[:tlc_ms] || 0,
-            length(stats[:tlc_runs] || [])
+            length(stats[:tlc_runs] || []),
+            stats[:node_steps_first][:why]
           ],
           ","
         )
@@ -337,7 +341,7 @@ defmodule GlaPlus.Check do
               constants,
               generic(scenario) ++
                 invariants(scenario) ++
-                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk"], else: []),
+                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk", "GlaDozeOk"], else: []),
               scenario.properties ++
                 for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}")
             ),
@@ -345,7 +349,7 @@ defmodule GlaPlus.Check do
             RunDir.cfg(
               constants,
               generic(scenario) ++
-                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk"], else: [])
+                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk", "GlaDozeOk"], else: [])
             ),
           "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
         })
@@ -449,7 +453,8 @@ defmodule GlaPlus.Check do
   # the state that violates a property: a step that left every variable
   # as it was is not a step of the trace.
   defp drop_stutters(trace) do
-    same = fn a, b -> Map.delete(a.vars, "gla_turn") == Map.delete(b.vars, "gla_turn") end
+    own = ["gla_turn", "gla_doze"]
+    same = fn a, b -> Map.drop(a.vars, own) == Map.drop(b.vars, own) end
 
     trace
     |> Enum.zip([nil | trace])
@@ -604,8 +609,8 @@ defmodule GlaPlus.Check do
             trace: render(out.trace)
         }
 
-      {:invariant, "GlaNodeStepsOk"} ->
-        %{result | kind: :node_steps_apart}
+      {:invariant, inv} when inv in ["GlaNodeStepsOk", "GlaDozeOk"] ->
+        %{result | kind: :node_steps_apart, property: inv}
 
       {:invariant, "GlaPropOk" <> i} ->
         prop = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
@@ -1320,10 +1325,15 @@ defmodule GlaPlus.Check do
     out = tlc(dir, "outcomes.cfg", scenario)
 
     case out.outcome do
-      :no_error -> %{result | terminals: out.terminals}
+      :no_error ->
+        %{result | terminals: out.terminals}
+
       # (further on than the counterexample: see run/1)
-      {:invariant, "GlaNodeStepsOk"} -> %{result | kind: :node_steps_apart}
-      _ -> result
+      {:invariant, inv} when inv in ["GlaNodeStepsOk", "GlaDozeOk"] ->
+        %{result | kind: :node_steps_apart, property: inv}
+
+      _ ->
+        result
     end
   end
 
@@ -1375,7 +1385,7 @@ defmodule GlaPlus.Check do
     ] ++
       if(Scenario.node_steps?(scenario),
         do: [
-          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others; the states in between are not visited"
+          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others (a receive with `after 0` that finds nothing to take gives up at once there, and a sleep begins before all others also beside a process of the node that can run); the states in between are not visited"
         ],
         else: []
       ) ++

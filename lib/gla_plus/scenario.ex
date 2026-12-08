@@ -74,7 +74,11 @@ defmodule GlaPlus.Scenario do
   the process or its node can tell (a new reference, a unique integer, a
   persistent term, a look for a name of the node, a new timer, the start
   of a sleep, a callback of a GenServer that returns `:noreply`) is taken
-  before all other steps instead of in every order with them. Other nodes
+  before all other steps instead of in every order with them. So is the
+  giving up of a receive with `after 0` that has nothing to take, and the
+  start of a sleep also beside a process of the node that can run (an
+  idle server): what the step that ends in the sleep read is looked at
+  again in the states that follow. Other nodes
   cannot see either, so the runs and what they end with are the same; the
   states in between are not visited. It is left `:apart` by itself for a
   scenario with a property of every state (`invariants:`, `props:`,
@@ -82,7 +86,9 @@ defmodule GlaPlus.Scenario do
   a run), with `async_signals`, `lifecycle`, `replay:`, `registry:
   :source` or a clock that is not quiet, and the check is done again with
   the steps apart when the run has a `:global` name or lock, a link
-  between processes of two nodes, or a node that stops. The default is
+  between processes of two nodes, a node that stops, or a sleep begun
+  before all others whose step would have come to something else later.
+  The default is
   `:apart`. The option is experimental: that it keeps the ends of runs
   rests on a written argument (in `GlaKernel.tla`) and on tests, not on
   a proof.

@@ -57,6 +57,8 @@ defmodule GlaPlus.Laws do
     * `ends_linked/1`: the run ends with the nodes linked;
     * `live_owner_kept/4`, `owners/3`: a key a living process was seen
       to hold is still one such process's on every instance;
+    * `holders_alive/3`: no instance names a process that has ended as
+      a holder (a fence between the incarnations of a node);
     * `partition_heals/3`: the scenario with a process that takes a link
       and makes it again.
 
@@ -264,6 +266,31 @@ defmodule GlaPlus.Laws do
   def live_owner_kept(claims, holder, instances, opts \\ []) do
     {Distributed, :live_owner_kept,
      [function!(claims), function!(holder), instances!(instances), mode!(opts)]}
+  end
+
+  @doc """
+  Holders are alive: an entry for `finally:` (or `invariants:`).
+
+      finally: [GlaPlus.Laws.holders_alive({MyProps, :holders}, a: :acl, b: :bcl3)]
+
+      # the pids the instance has as owners and claimants
+      def holders(view, client), do: ...
+
+  `holders` is `Module.function(view, instance)`: a list of pids (or
+  names of processes of the scenario) that the instance has as holders
+  of something. The law: each of them is alive. A process of a node
+  that was stopped has ended, so after a node halts and starts again
+  this says that nothing an earlier incarnation's processes held is
+  still held for them on the instances.
+
+  It sees what `holders` returns and nothing else: a holder in a table
+  the function does not read is not looked at. `checks:
+  [:no_stale_incarnation]` searches every row of the tables of living
+  processes for a pid of a stopped node without being told where.
+  """
+  @spec holders_alive({module(), atom()}, instances(), [law_option()]) :: GlaPlus.Scenario.law()
+  def holders_alive(holders, instances, opts \\ []) do
+    {Distributed, :holders_alive, [function!(holders), instances!(instances), mode!(opts)]}
   end
 
   @doc """

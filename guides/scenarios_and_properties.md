@@ -234,6 +234,7 @@ end
 | `Laws.ends_linked(nodes)` | (`finally:`) every two of the nodes that are up have a link. |
 | `Laws.live_owner_kept(claims, holder, instances)` | (`finally:`) a key that a process still alive was seen to hold is, on every instance, held by such a process. `claims` is called with the view and returns `[{key, owner}]`; `holder` with the view, the instance and the key. |
 | `Laws.owners(claims, holder, instances)` | (`observe:`) what `live_owner_kept` compares, for `terminals`. |
+| `Laws.holders_alive(holders, instances)` | (`finally:` or `invariants:`) every pid that `holders` (called with the view and the instance) returns is alive: no instance holds anything for a process that ended, such as a process of an earlier incarnation of a node. It sees what `holders` reads; `:no_stale_incarnation` searches every table without being told where. |
 
 What all of them assume, and none of them hides:
 

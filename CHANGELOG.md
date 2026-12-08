@@ -23,6 +23,11 @@ proof.
   and others), refinement of an abstract specification written with
   TLX or in TLA+ (`refines:`), and predicates in TLA+ (`props:`).
 - Laws a library ships for its users' code (`GlaPlus.Laws`).
+- `GlaPlus.Laws.holders_alive/3`: no instance names a process that has
+  ended as a holder (the fence between the incarnations of a node);
+  used in step 111's checks of Group across two halts of a node, a
+  journal or snapshot repair, and a shard killed and started again
+  (docs/STEP41.md).
 - The language: pattern matching, maps, binaries, closures with
   effects, recursion with effects, `try` around effects, the
   `Enumerable` protocol and streams with effects.

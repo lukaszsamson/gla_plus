@@ -2477,3 +2477,222 @@ What it says, and what it does not.
     run number at which a violation was found (TLC does not print it),
     depth below the trace length (a violation needs a run at least as
     long as its trace; 450 for A's 304 was enough).
+
+## Step 111: Group across restarts and repairs
+
+Four laws on Group (054b6cc, unmodified), each on a scenario of its
+own and on a copy with one change that the law finds
+(test/step111_group_laws_test.exs; fixtures group_two_halts.ex,
+group_repair_paths.ex, group_ack_crash.ex). One law is new in
+`GlaPlus.Laws`: `holders_alive/3` (`GlaPlus.Laws.Distributed.holders_alive/4`),
+"every process an instance names as a holder is alive". The others are
+`live_owner_kept/4` and a property of the fixture. Nothing in the
+kernel, the compiler or `check.ex` was changed. Every pass below but
+the one marked * is exhaustive within its bounds; the clock is `:quiet` and the
+anti-entropy timer is held unless it says otherwise. TLC ran with four
+workers on a machine whose load average was 60 to 670 from other
+searches, so the seconds say little.
+
+No fault was found in Group: the code as it is passes all four.
+
+                                                    distinct   generated     TLC
+    1. two halts, the code                            43 973     195 374    524 s
+       ... a copy that keeps a gone node's rows       43 952     195 297    613 s  holders_alive/4
+    2. journal path, the code                         98 488     534 022    898 s
+       snapshot path, the code                       289 773   1 741 626  1 098 s
+       ... a copy that does not reconcile a
+           snapshot's contended claim, snapshot path 221 732   1 203 127    798 s  repaired_alike/1
+           the same copy, journal path                98 488     534 022    154 s  pass
+    3. one node, killed at any moment, the code       11 449      23 449     63 s
+       ... a copy whose start drops the claims        10 797      22 310    177 s  live_owner_kept/5
+    4. two nodes, killed and started, the code       122 645     501 464    263 s
+       ... a copy whose new shard sends no probe         934       2 284     14 s  live_owner_kept/5
+           the same, two anti-entropy turns a shard  868 824   2 983 221  1 060 s  pass*
+       (two copies the law did not find, below)
+
+(For a counterexample the numbers are those at which the search
+stopped.)
+
+### 1. Two halts of one node
+
+Step 101 had "a node that stops twice" in what it did not check. The
+scenario language has it already: `restart:` takes an entry for each
+start, in their order (step 99 tested a node that starts twice on a
+small program). Nothing was added for it.
+
+The scenario (Fix.GroupTwoHalts, step 101's shards and clients): a and
+b find each other; b's first client joins "room" and registers "k" at
+1000; a stops b at 2000, starts it at 3000 and makes the link at 3500;
+b2 starts its shard, joins and registers "k" at 4000; a reads at 4500
+(b2 is the member and owns "k": what the second incarnation did reached
+a); a stops b at 5000, starts it at 6000, links at 6500; b3 starts its
+shard; a reads at 7500 and b3 at 7600. Every shard's generation has the
+integer 1 (the case where the integer does not tell the incarnations
+apart, step 101). A mailbox of 8, 8 timer fires, 4 spawns, 32 return
+frames.
+
+The law: `GlaPlus.Laws.holders_alive({Fix.GroupTwoHaltsProps, :holders},
+a: :acl, b: :bcl3)`, the pids that a and b3 have as members of "room",
+owner of "k" and claimants of "k" at the end are all alive; with
+`checks: [:no_stale_incarnation]` (no pid of a stopped node in the
+state or the tables of a living process) and the outcome. One outcome:
+after the second halt neither node has anything for b or b2.
+
+Teeth: step 101's copy that keeps the rows of a node that is gone
+(replica.ex:1368), with this law alone (no outcome, no check by name):
+counterexample. A first version of the scenario had no join; there the
+same copy passed with the same states as the code (43 973 / 41 313):
+the registration of the gone node is dropped anyway, because its claim
+is purged and the projection is reconciled from the claims; only the
+member of "room" stays. So the law sees what the holders function
+reads, and the join is what makes this copy visible. The copy is not
+specific to a second halt (step 101 found it with one); no change was
+found that only a second halt shows, and none was looked for further.
+
+### 2. Journal repair and snapshot repair as one law
+
+Step 94's conflict across a partition (two shards, step 94's stubs):
+the left client parts the nodes at 1000, registers "k" and joins
+"room"; the right one does the same at 2000; the left one heals at
+3000; both read at 4000. Each stream has two records made while apart.
+After the heal each shard's cursor of the other's stream is gone (it
+went with `nodedown`), so it asks for the stream from record 1. With
+the default journal the records are sent from the journal; with
+`replicated_oplog_max_entries: 1` the first record is pruned and a
+snapshot is sent (`replica_repair/4`). The two scenarios differ in that
+value only. The snapshot code is the code's own, as in step 97's
+snapshot scenario (Fix.GroupRestartSnapshot.unstub/0; the worker of a
+snapshot runs in the shard; snapshot.ex's `@max_frame_counter` is
+1_000_000 in the copy both paths run on). A mailbox of 8, 32 return
+frames, 1 spawn.
+
+Which path was taken is counted, not inferred: two functions of Data
+are replaced by the original with a count in the shard's process
+dictionary, `Data.replica_records/5` (called only by `replica_repair/4`;
+a run that is not empty is a journal repair sent) and
+`Data.begin_replica_snapshot_install/4` (called only by
+`commit_snapshot_transfer/5`). The left client reads both shards'
+counts at the end. Journal scenario: each shard sent one journal run
+and installed no snapshot, `{{0, 1}, {0, 1}}`. Snapshot scenario: each
+installed one snapshot and sent no journal run, `{{1, 0}, {1, 0}}`. In
+every run that ends (one outcome each).
+
+The law (Fix.GroupRepairPathsProps.repaired_alike/1), with nothing in it
+about the path: both clients came to their end; both shards have the
+same claims of "k" and name the same owner, and each client read the
+same; a client that was answered :ok was sent
+`{:group_registry_conflict, "k", _}` if and only if it does not own "k"
+("who was told it lost"); and "k" has an owner (both claimants are alive
+and neither gave it up). Both paths pass, and end with the same answers
+(the test compares them with one expected value): the right client, the
+later time, owns "k" on both nodes, the left one was told.
+
+This is not step 102's case. There the right node registered and then
+unregistered "k", and the left process was sent the signal on the
+journal path and kept "k" on the snapshot path (real nodes). The
+scenario here has no unregistration; step 102's sequence was not put in
+a model in this step.
+
+Teeth: replica.ex:6153, in `reconcile_registry_snapshot_batch_rows/6`,
+the contended claim of a snapshot is staged and its key not
+reconciled: counterexample on the snapshot path. The same copy on the
+journal path passes with the code's outcome and the code's numbers of
+states (98 488 / 534 022): the change is on the snapshot path only, and
+the law does not need to be told which path it is on.
+
+### 3. An acknowledged registration survives a shard crash
+
+One node, step 109's Data as a process of its own (registered
+`:g_data`, owner of every table, `shared_ets: true`) and shard 0. The
+client watches the shard, tells a killer it may kill, registers "k" and
+then "j" (an exit of the call is caught and is the answer), waits for
+the shard's end and starts one as the supervisor does, and reads the
+owners when all is quiet. The killer kills the shard at any moment
+after it was told: before either request, inside one (every use of a
+table by the shard is a step, so between two writes of one request), or
+after both. The stubs are step 109's issue-32 set with the shard's
+start-up the code's own (journal repair and replay, projections and
+monitors rebuilt). A mailbox of 12, 2 spawns, 32 return frames.
+
+`ets_steps: :owner` is given, as asked, and adds nothing here: Data's
+tables have no heir, so a write by their owner is no step of its own;
+the kill between two writes of the shard is there through
+`shared_ets` (step 108 says the same). Not measured without it.
+
+The law: `live_owner_kept({Fix.GroupAckCrashProps, :acked},
+{Fix.GroupAckCrashProps, :owner}, nil: {:cl, :here})`: every key whose
+`register` was answered :ok is owned by the client at the end. Five
+ends. A register answered with an exit can still be on the node (the
+kill came after the writes and before the answer); one answered :ok is
+there in every run.
+
+Teeth: data.ex:745, in `repair_primary_replica_rows/2` (run at a shard's
+start), every claim row is taken for one of an inactive cluster and
+deleted; the rebuilt projection has no claim for "k" and drops it:
+counterexample. This copy loses the registration at every start,
+whatever the moment of the kill; it shows the law can fail, not that
+the kill points matter.
+
+### 4. After a shard restart replication comes back
+
+Two nodes, each with its Data and shard 0, the right node started
+100 ms after the left (step 109's `one_after_the_other`). At 1000 the
+left client kills its shard, starts one at once and registers "k" as
+soon as the new shard is there, while the new shard and the right one
+find each other again (the new shard's `peer_connect`, the right one's
+answer with "ready" false and its hello, the new shard's hello). At
+3000 it reads the owner of "k" on both nodes. The anti-entropy timer is
+held (`timer_budgets` 0), so no probe is repeated: what is checked is
+that the handshake after a restart restores replication without a
+retry, not the retry itself. A mailbox of 12, 2 spawns, 32 return
+frames.
+
+The law: `live_owner_kept` over both nodes, `left: {:lcl, :here},
+right: {:lcl, :there}`: "k", answered :ok, is the client's on both. One
+outcome.
+
+Teeth: replica.ex:451, at the end of `init/1`, a shard that starts
+sends no `peer_connect` to the nodes it is connected to. At the first
+start nothing changes (the right shard, started later, is the one that
+probes); the shard started again is the one that has to probe:
+counterexample, the right node never has "k". With the anti-entropy
+timer given four fires (two turns a shard; then it is started again
+and the search is not exhaustive) the turn's `probe_replica_peers/1`
+is the retry: the law holds (marked * in the table: a pass that is not
+exhaustive, the runs past the fourth fire are cut). So the law reads
+what the retry restores, and the code as it is does not need the retry
+in this scenario: its new shard probes at its start. The code itself
+was not run with turns (the search of the copy took 18 minutes; the
+code's has not been tried).
+
+Two copies tried first did not make the law fail, and are not tests:
+
+  * replica.ex:1191, a probe with an epoch the shard has seen is a
+    repeat whatever pid sent it: passes with the code's numbers
+    (122 645 / 501 464). The right shard had never been probed by the
+    left one (at the left shard's first start the right shard was not
+    there), so it has no epoch of the left node to compare with.
+  * replica.ex:1227, the hello answering a new probe is not forced (it
+    goes only when none went to that node within 5 s): passes, with
+    other states (27 994 distinct, 97 801 generated). Replication came
+    back by the new shard's own hello and what the right shard answers
+    it with; why the outcome is the same was not traced.
+
+Did not finish: the same scenario with a right client that registers
+"j" at 1000 and reads at 3000. TLC was stopped by its limit of 1300 s
+at 299 498 distinct states (1 372 221 generated, depth 405, 15 309 on
+the queue and growing). It is not a test; the scenario above is that
+one without the right client.
+
+### What was run and what was argued
+
+Run: every number in the table, each once, on the machine as it was.
+Argued from the source, not traced: that `Data.replica_records/5` and
+`Data.begin_replica_snapshot_install/4` are called only where it says
+(grep of replica.ex), that the cursor of a stream goes with `nodedown`
+(step 101), that `ets_steps: :owner` adds no step to Data's tables (no
+heir in data.ex), why the first version of item 1 did not find the
+copy, and what each copy breaks. Nothing here ran on real nodes. Not
+checked: step 102's withdrawn registration in a model, anti-entropy
+turns after a restart (item 4's retry proper), a kill of Data, two
+shards a node, the "ready" retry when a hello is lost.

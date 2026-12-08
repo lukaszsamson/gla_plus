@@ -3,7 +3,8 @@ defmodule GlaPlus.Laws.Distributed do
   The functions behind the laws for programs on several nodes that
   `GlaPlus.Laws` gives as entries of `finally:`, `invariants:` and
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
-  `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`), and
+  `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
+  `holders_alive/3`), and
   the process of `GlaPlus.Laws.partition_heals/3`.
 
   They are functions of the view like any property function, and are
@@ -60,6 +61,29 @@ defmodule GlaPlus.Laws.Distributed do
   end
 
   defp owned?(view, live, holder, seen), do: kept?(view, live, live, holder, seen)
+
+  @doc """
+  Every process that an instance names as a holder (of a name, a lock,
+  a claim) is alive: no instance of a node that is up holds anything for
+  a process that has ended.
+  """
+  @spec holders_alive(view(), term(), instances(), mode()) :: boolean()
+  def holders_alive(view, holders, instances, mode) do
+    seen = up(view, instances)
+    not applies?(view, seen, mode) or all_alive?(view, holders, seen)
+  end
+
+  defp all_alive?(_view, _holders, []), do: true
+
+  defp all_alive?(view, {mod, fun} = holders, [{_node, instance} | rest]),
+    do:
+      each_alive?(view, apply(mod, fun, [view, instance])) and
+        all_alive?(view, holders, rest)
+
+  defp each_alive?(_view, []), do: true
+
+  defp each_alive?(view, [holder | rest]),
+    do: alive?(view, pid_of(view, holder)) and each_alive?(view, rest)
 
   @doc """
   For `observe:`, what `live_owner_kept/5` compares: for every key that

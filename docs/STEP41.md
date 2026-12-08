@@ -2408,3 +2408,72 @@ distinct and 62 752 still to visit after thirty minutes. Together:
     repository has, most of them Group's, and of eleven controls.
 
 The default stays `:apart`.
+
+## Step 112: random search on rare violations
+
+Step 106 measured the random search only on violations that show in
+the first run. Here it is run on three counterexamples whose full
+search is long and whose trace is long, with five seeds each, one
+worker, `observe: false`, every run under `perl -e 'alarm 900'` and a
+TLC limit of 800 s. The scenarios are the existing tests, unchanged
+except for `search:` (scratch copies of the test files, not kept).
+Measurement only; nothing in `lib/` or the kernel was changed.
+
+Caveat that applies to every time below: the machine was shared (three
+other agents' matrix runs were going, and up to ten of these TLC
+processes ran at once), so the seconds are slower than the notes of
+steps 101 and 109 (58 s and 128 s for A and C there; 110 s and 595 s
+here, the same state counts). Wall seconds include 10 to 15 s of
+translation. "checked" is TLC's count of states of the random runs up
+to the counterexample.
+
+    case                              exhaustive (this machine)             trace
+    A  step 101, copy that takes a    23 636 distinct, 110 s TLC            304
+       stream of any generation,
+       `held`
+    B  step 109, issue 32, left       196 362 distinct, 679 s TLC           706
+       shard killed at any moment
+    C  step 109, issue 33, two        66 148 distinct, 595 s TLC            920
+       shards, shards 1 held
+
+    case  runs / depth   seeds that found it   wall seconds (found)       states checked
+    A     100 / 450      5 of 5                43, 49, 52, 59, 67         1 506 to 2 359
+    A     1000 / 900     5 of 5                39, 53, 73, 88, 421        1 327 to 3 800
+    B     100 / 1060     5 of 5                711, 722, 733, 735, 735    3 464 to 4 179
+    C     100 / 1400     0 of 5                (none; stopped at 800 s)   about 1 350 (one seed that printed it)
+
+(Depth is 1.5 times the trace length for A at 450 and B at 1060, 3
+times for A at 900; C was run at 1.5 times only, 1400.)
+
+What it says, and what it does not.
+
+  * A is not a rare violation: every seed finds it in the first one to
+    three runs of a search of 100 or 1000, with 1 300 to 3 800 states,
+    against 23 636 for the full search. The wall time is 40 to 90 s,
+    which is not cheaper than the full search by much (110 s on this
+    machine), because the translation and TLC's start are most of it.
+    One seed with depth 900 took 421 s with a similar count of states
+    (3 800): the machine, not the seed, is the likely cause, not
+    established.
+  * B was found by all five seeds, but the numbers do not say how
+    often: each took 690 to 715 s of TLC for 3 500 to 4 200 states,
+    about the time of the full search (679 s), and TLC's output does not
+    say in which run the violation was. A run of about 1 000 steps made
+    of requests to Data in this scenario costs seconds a step on a
+    loaded machine; the states checked say it was the third or fourth
+    run at the most (about 1 000 states a run), so the hit rate is at
+    least one in four, but this is inferred from the count, not
+    printed. For B the random search is no cheaper than the full one.
+  * C was not found: 0 of 5 seeds in 800 s of TLC. This is the case
+    where random search failed to find a known violation. It is not
+    evidence about the hit rate: the runs did not get far. One seed
+    printed 1 350 states checked in the 800 s, i.e. about one run of
+    1 400 steps; nothing is known of how many runs the others made. The
+    full search finds it in 66 148 states and 595 s. The one outcome
+    that can be said is that 100 runs of depth 1400 do not end in 800 s
+    here, and that "no violation found" from such a search would have
+    said nothing.
+  * Not measured: 10 000 runs (no case finished 100 in the time), a
+    run number at which a violation was found (TLC does not print it),
+    depth below the trace length (a violation needs a run at least as
+    long as its trace; 450 for A's 304 was enough).

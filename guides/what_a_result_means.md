@@ -15,6 +15,18 @@ your program without a condition attached.
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
 inconclusive.
 
+How many random runs to ask for. Measured on three known violations of
+traces of 300 to 900 steps (docs/STEP41.md, step 112): ask for a depth
+of at least the length of the trace you are looking for (1.5 times was
+enough), and for a scenario whose full search is minutes, expect the
+random search to cost minutes too: one run of a thousand steps takes
+seconds, so 100 runs may not end in the time you give it, and a
+violation was found in the first few runs where it was found at all.
+A search that is stopped by its time limit found nothing and says so
+as inconclusive; one that ends with `NO VIOLATION FOUND` is no
+evidence of absence, and for a violation that needs one schedule in
+many it has not been shown to find it.
+
 ## A counterexample
 
 The trace is a sequence of steps of the model. Each step is one process

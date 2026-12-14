@@ -1719,7 +1719,17 @@ defmodule GlaPlus.Check do
 
         {where, n} ->
           "timers started at #{where} fire at most #{n} times in a run (timer_budgets)"
-      end) ++ compiled.assumptions
+      end) ++ remote_calls(scenario, compiled) ++ compiled.assumptions
+  end
+
+  # (listed when the scenario has nodes and its code a call)
+  defp remote_calls(scenario, compiled) do
+    if scenario.nodes != [] and
+         Enum.any?(compiled.assumptions, &String.starts_with?(&1, "GenServer.call timeouts")),
+       do: [
+         "GenServer.call, :gen_server.call and :gen_statem.call to a server on another node (a pid, {name, node}, a :global name) are three steps, as gen:call makes them: the request is on its way with a monitor of the server, the server handles it, the reply is on its way; a link that goes or a node that stops loses what is on its way and the caller exits with {{:nodedown, node}, _}, also when the server has handled the request; a server that is gone gives :noproc; a reply after nodedown or after a timeout is dropped. Not modelled: a name of another node is looked up when the call is made, not when the request arrives; without async_signals the monitor is there at once; the links fail only where the scenario's code says; a gen_statem's reply action to a caller on another node stops the check"
+       ],
+       else: []
   end
 
   # ------------------------------------------------------------------
@@ -1792,6 +1802,11 @@ defmodule GlaPlus.Check do
 
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
   defp describe_in("down", _), do: "callee is dead"
+
+  defp describe_in("fardown", _),
+    do: "the monitor of its call says that the server or the link is gone:"
+
+  defp describe_in("fartimeout", _), do: "its call to another node times out:"
   defp describe_in("started", {:rec, m}), do: "the start returned #{short(m["val"])}"
 
   defp describe_in("event", {:rec, %{"type" => type, "content" => content}}),
@@ -1819,6 +1834,7 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["ret", v]), do: "returns #{short(v)}"
   defp describe_out(["exit", r]), do: "EXITS with #{short(r)}"
+  defp describe_out(["callexit", r]), do: "the call exits with #{short(r, 120)}"
   defp describe_out(["call", to, req]), do: "calls #{target(to)} with #{short(req)}"
   defp describe_out(["cast", to, req]), do: "casts #{short(req)} to #{target(to)}"
   defp describe_out(["send", to, msg]), do: "sends #{short(msg)} to #{target(to)}"

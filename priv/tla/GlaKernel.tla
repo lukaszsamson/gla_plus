@@ -334,6 +334,35 @@ AliasOf(r) == IF \E a \in sys.als : a.ref = r THEN r[1] ELSE NoProc
 IsDownFor(m, ref) ==
   m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 1) = TAtom("DOWN") /\ Elem(m.msg, 2) = ref
 
+(* A call to a server on another node (step 117), as gen:do_call/4 makes   *)
+(* it: a monitor of the server whose reference is an alias of the caller   *)
+(* too ([alias: :demonitor]), the request as a message on its way, and the *)
+(* caller waits for the reply, sent to the alias, or for the monitor's     *)
+(* DOWN message. (far: the node the call went to, for {nodedown, Node}.)   *)
+FarWait(p)    == Calling(p) /\ "far" \in DOMAIN frame[p].wait
+FarRef(p)     == TRef(frame[p].wait.ref[1], frame[p].wait.ref[2])
+FarDownIdx(p) == FirstMatchIdx(mbox[p], LAMBDA m : IsDownFor(m, FarRef(p)))
+\* the DOWN message of the call's monitor is on its way to the caller
+FarDownDue(p) == \E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], FarRef(p))
+\* The server of a call is gone: it is dead (a call on one node), or the
+\* DOWN message of the call's monitor has arrived (between nodes: nothing
+\* else is known of the other node).
+CallGone(p)   == IF FarWait(p) THEN FarDownIdx(p) > 0 ELSE ~Alive(frame[p].wait.to)
+\* A reply that arrives from another node is the caller's if the call's
+\* alias is still one: the DOWN message of the monitor ends it (Reap,
+\* Bury, LateDown), and so do the reply itself and the timeout
+\* (sys.late). A reply to an alias that has ended is dropped.
+FarReplyLands(q, ref) ==
+  /\ ReplyLive(q, ref)
+  /\ (FarWait(q) /\ frame[q].wait.ref = ref) => \E a \in sys.als : a.ref = ref
+\* the monitor of a call to another node and its alias are taken away
+FarUnmon(s, ref) == [s EXCEPT !.mons = {m \in @ : m.ref # ref}, !.als = {a \in @ : a.ref # ref}]
+\* the place of a new signal of p to q among those on their way, in s
+PosIn(s, p, q) ==
+  LET gla_earlier == {d \in s.doomed : d[3] = p /\ d[1] = q}
+  IN IF gla_earlier = {} THEN 0
+     ELSE 1 + (CHOOSE d \in gla_earlier : \A e \in gla_earlier : d[5] >= e[5])[5]
+
 (* A dead process whose death still has consequences to deliver. *)
 Unburied(p) ==
   /\ ~Alive(p)
@@ -1302,6 +1331,11 @@ SmResult(p, v, ctx, mb) ==
                        IN [i \in 1..Len(rp) |-> <<ReplyDest(PidOf(Elem(Elem(rp[i], 2), 1)), TagRef(Elem(Elem(rp[i], 2), 2))),
                              [k |-> "reply", ref |-> TagRef(Elem(Elem(rp[i], 2), 2)), val |-> Elem(rp[i], 3)]>>]
   IN  IF f.kind \in {"bad", "unsup"} THEN f
+      \* (replies between nodes are messages on their way; those of a
+      \* gen_statem's actions are put into the mailbox here)
+      ELSE IF \E i \in 1..Len(f.acts) : ActReply(f.acts[i]) /\
+                Remote(p, ReplyDest(PidOf(Elem(Elem(f.acts[i], 2), 1)), TagRef(Elem(Elem(f.acts[i], 2), 2))))
+      THEN SmUnsup("a reply action of a gen_statem to a caller on another node is not modelled")
       \* (gen_statem makes the enter call again, and again)
       ELSE IF "enter" \in DOMAIN ctx /\ SmRepeats(v)
       THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
@@ -1431,7 +1465,7 @@ DoExit(p, reason, mb, lst) ==
 \* the end of terminate/2: the reply of {stop, Reason, Reply, State}, if
 \* one waited for it, goes out with the exit
 TermExit(p, reason, mb, ctx, lst) ==
-  IF "rep" \in DOMAIN ctx /\ ReplyLive(ctx.rep.to, ctx.rep.ref)
+  IF "rep" \in DOMAIN ctx /\ ~Remote(p, ctx.rep.to) /\ ReplyLive(ctx.rep.to, ctx.rep.ref)
   THEN IF Len(mb[ctx.rep.to]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", ctx.rep.to>>, lst)
        ELSE DoExit(p, reason,
                    [mb EXCEPT ![ctx.rep.to] =
@@ -1634,7 +1668,8 @@ Return(p, v, mb, ctx, lst) ==
          LET to == ReplyDest(ctx.from, ctx.ref) IN
          IF IsTagged(v, 3, "reply") \/ (IsTagged(v, 4, "reply") /\ ExtraOk(Elem(v, 4)))
          THEN LET fr == IF Len(v.t) = 4 THEN FrameAfter(Elem(v, 4)) ELSE IdleFrame
-              IN  IF ReplyLive(to, ctx.ref)
+              \* (to another node: on its way, see FarReplies)
+              IN  IF ~Remote(p, to) /\ ReplyLive(to, ctx.ref)
                   THEN EnqThen(p, to,
                                [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 2)],
                                mb, fr, Elem(v, 3), lst)
@@ -1643,12 +1678,13 @@ Return(p, v, mb, ctx, lst) ==
          ELSE IF IsTagged(v, 3, "noreply") /\ ExtraOk(Elem(v, 3))
          THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
          ELSE IF IsTagged(v, 4, "stop")   \* {:stop, reason, reply, state}
-         THEN IF ~ReplyLive(to, ctx.ref) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
-              ELSE IF Len(mb[to]) >= MaxMailbox
+         THEN IF ~Remote(p, to) /\ ~ReplyLive(to, ctx.ref) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
+              ELSE IF ~Remote(p, to) /\ Len(mb[to]) >= MaxMailbox
               THEN Halt(<<"overflow", "mailbox", to>>, lst)
               \* (terminate/2 first, then the reply)
               ELSE IF HasTerm(p)
               THEN Local(p, mb, TermFrameR(Elem(v, 2), to, ctx.ref, Elem(v, 3)), Elem(v, 4), lst)
+              ELSE IF Remote(p, to) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
               ELSE DoStop(p, Elem(v, 2), Elem(v, 4),
                           [mb EXCEPT ![to] =
                              Append(@, [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 3)])],
@@ -1700,6 +1736,72 @@ WaitMail(p, o) == o.tag \in {"send", "cast"} /\ (Between(p, MailDest(p, o)) # {}
 MailOf(o) == IF o.tag = "cast" THEN [k |-> "cast", req |-> o.req]
              ELSE IF IsRef(o.to) THEN [k |-> "info", msg |-> o.msg, al |-> RefOf(o.to)]
              ELSE Info(o.msg)
+
+(* A call to a server on another node (step 117).                          *)
+(*                                                                         *)
+(* The address says so: a pid of another node, {Name, Node} with another   *)
+(* node, or a :global name whose process is on another node (GenServer.    *)
+(* whereis/1 gives that pid).                                              *)
+FarTarget(p, to) ==
+  IF GlaNodes = {} THEN NoneT
+  ELSE IF GlobalName(to)
+  THEN (IF Remote(p, GnOwner(p, Elem(to, 2))) THEN TPid(GnOwner(p, Elem(to, 2))) ELSE NoneT)
+  ELSE IF IsPid(to) THEN (IF Remote(p, PidOf(to)) THEN to ELSE NoneT)
+  ELSE IF IsTup(to, 2) /\ IsAtom(Elem(to, 1)) /\ Elem(to, 2) \in GlaNodes /\ Elem(to, 2) # NodeAt(p) THEN to
+  ELSE NoneT
+FarNode(p, to) == IF GlobalName(to) THEN NodeAt(GnOwner(p, Elem(to, 2))) ELSE AddrNode(p, to)
+(* What the call does to sys, as gen:do_call/4 does it:                    *)
+(*   Mref = monitor(process, Server, [{alias, demonitor}])                 *)
+(*   erlang:send(Server, {'$gen_call', {self(), [alias | Mref]}, Request}, *)
+(*               [noconnect])                                              *)
+(* The monitor is the kernel's own (SysCall): it makes the link when there *)
+(* is none and auto_connect allows it, and gives noconnection when it does *)
+(* not, or noproc (LateDown) for a server that is gone. The request is a   *)
+(* message on its way like any other between nodes (Reap delivers it; a    *)
+(* link that goes, or a node that stops, loses it). Sent with noconnect it *)
+(* makes no link of its own: with no link and none made it is not sent.    *)
+(* A name of another node is looked up here, when the call is made, as for *)
+(* a send and a monitor (on the BEAM: when the request arrives).           *)
+FarCall(p, o, mb) ==
+  LET q   == ServerAt(p, o.to)
+      ref == <<p, refc[p]>>
+      r   == SysCall(p, "monitor", <<TAtom("process"), FarTarget(p, o.to), AliasOpt("demonitor")>>, mb, o.loc)
+      s   == [r.sys EXCEPT !.atag = @ \cup {ref}]
+  IN  IF q = NoProc \/ ~Alive(q) \/ Apart(p, FarNode(p, o.to)) THEN s
+      ELSE [s EXCEPT !.doomed = @ \cup {<<q, [k |-> "call", from |-> p, ref |-> ref, req |-> o.req],
+                                          p, "mail", PosIn(s, p, q)>>}]
+(* The reply of a step to a caller on another node: a message on its way   *)
+(* (gen:reply/2 is a send, which makes the link when there is none). The   *)
+(* places that put a reply into a mailbox leave these out: a reply of      *)
+(* handle_call/3, the reply of {stop, Reason, Reply, State} (after         *)
+(* terminate/2 when there is one), GenServer.reply/2.                      *)
+FarReplies(p, o, ctx) ==
+  LET v == IF o.tag = "ret" THEN o.val
+           ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
+                   /\ o.reason # IntOverflow /\ ~IsUnsupported(o.reason) THEN o.raw
+           ELSE NoneT
+      one(to, ref, val) == IF Remote(p, to) THEN {<<to, [k |-> "reply", ref |-> ref, val |-> val]>>} ELSE {}
+  IN  IF ctx.k = "call" /\ v # NoneT
+      THEN LET to == ReplyDest(ctx.from, ctx.ref)
+           IN  IF IsTagged(v, 3, "reply") \/ (IsTagged(v, 4, "reply") /\ ExtraOk(Elem(v, 4)))
+               THEN one(to, ctx.ref, Elem(v, 2))
+               ELSE IF IsTagged(v, 4, "stop") /\ ~HasTerm(p) THEN one(to, ctx.ref, Elem(v, 3))
+               ELSE {}
+      ELSE IF ctx.k = "term" /\ "rep" \in DOMAIN ctx /\ ~status'[p].alive
+              /\ (o.tag = "ret" \/ (o.tag = "exit" /\ "class" \in DOMAIN o))
+      THEN one(ctx.rep.to, ctx.rep.ref, ctx.rep.val)
+      ELSE IF o.tag = "reply" /\ IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
+      THEN LET tag == Elem(o.from, 2)
+               q == IF IsImp(tag) /\ RefOf(tag.it) \notin sys.atag THEN AliasOf(RefOf(tag.it)) ELSE ResAt(p, Elem(o.from, 1))
+           IN  IF q = NoProc THEN {} ELSE one(q, TagRef(tag), o.val)
+      ELSE {}
+FarReplied(p, o, ctx, s) ==
+  LET reps == FarReplies(p, o, ctx)
+  IN  IF reps = {} THEN s
+      ELSE LET x == CHOOSE y \in reps : TRUE
+           IN  IF Apart(p, NodeAt(x[1])) THEN s
+               ELSE [Dial(s, NodeAt(p), NodeAt(x[1])) EXCEPT
+                       !.doomed = @ \cup {<<x[1], x[2], p, "mail", PosIn(s, p, x[1])>>}]
 
 ApplyOutcome(p, o, mb, ctx, lst) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
@@ -1768,8 +1870,8 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                                  at |-> IF IsInt(o.after) THEN sys.now + o.after.i ELSE 0]],
                st[p], lst)
     [] o.tag = "call" ->
-         IF Remote(p, ServerAt(p, o.to)) THEN Halt(<<"unsupported", "remote synchronous calls are not modelled">>, lst)
-         ELSE LET q   == ServerAt(p, o.to)
+         LET q   == ServerAt(p, o.to)
+             far == FarTarget(p, o.to) # NoneT
              ref == <<p, refc[p]>>
              why(r) == TTup(<<r, o.mfa>>)     \* the exit reason of a failed call
              \* gen_statem: {clean_timeout, T} and {dirty_timeout, T}
@@ -1784,6 +1886,21 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
              THEN Raise(p, o, TAtom("error"), TAtom("function_clause"), mb, ctx, lst)
              ELSE IF ~(tmo = TAtom("infinity") \/ (IsInt(tmo) /\ tmo.i >= 0))
              THEN Halt(<<"unsupported", "a call with a timeout that is neither a time nor infinity">>, lst)
+             \* To another node (gen_statem:call is gen:call as well): the monitor and the request go out (FarCall,
+             \* in Apply) and the caller waits. Nothing is known here of the
+             \* server: a server that is gone is a DOWN message later.
+             ELSE IF far
+             THEN /\ mbox'  = mb
+                  /\ refc'  = [refc EXCEPT ![p] = @ + 1]
+                  /\ frame' = [frame EXCEPT ![p] =
+                                 [pc |-> o.k, env |-> o.env, ctx |-> ctx,
+                                  wait |-> [w |-> TRUE, ref |-> ref, to |-> q,
+                                            tmo |-> IsInt(tmo), mfa |-> o.mfa,
+                                            at |-> IF IsInt(tmo) THEN sys.now + tmo.i
+                                                   ELSE 0,
+                                            far |-> FarNode(p, o.to)]]]
+                  /\ last'  = lst
+                  /\ UNCHANGED <<status, st, result, halt>>
              \* (a via name of a registry that is not there: ArgumentError)
              ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
@@ -1832,7 +1949,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
          THEN LET tag == Elem(o.from, 2)
                   q == IF IsImp(tag) /\ RefOf(tag.it) \notin sys.atag THEN AliasOf(RefOf(tag.it)) ELSE ResAt(p, Elem(o.from, 1))
-              IN  SendOrDrop(p, IF q # NoProc /\ ReplyLive(q, TagRef(Elem(o.from, 2)))
+              IN  SendOrDrop(p, IF q # NoProc /\ ~Remote(p, q) /\ ReplyLive(q, TagRef(Elem(o.from, 2)))
                                 THEN q ELSE NoProc,
                              [k |-> "reply", ref |-> TagRef(Elem(o.from, 2)), val |-> o.val],
                              mb, Continue(o, ctx), lst)
@@ -1986,6 +2103,11 @@ GlaNodeStepsOk ==
     \* taken before all others is one the stop can no longer come before)
     /\ sys.down = {} /\ \A q \in Procs : ~(NodeWait(q) /\ frame[q].wait.gn = "node_stop")
     /\ \A l \in sys.links : \A q \in l : \A r \in l : sys.place[q] = sys.place[r]
+    \* (a call to another node: the caller waits for a reply or for the
+    \* DOWN message of a monitor between nodes, whichever is first in its
+    \* mailbox, and the argument for steps that go first has no part for
+    \* that; every such call leaves the caller in this state)
+    /\ \A q \in Procs : ~FarWait(q)
     /\ \A d \in sys.doomed : (d[4] \in {"link", "exit"} /\ d[1] \in Procs /\ d[3] \in Procs)
                                 => sys.place[d[1]] = sys.place[d[3]]
 
@@ -2059,7 +2181,9 @@ Apply(p, o0, mb, ctx0, lst0) ==
           IN Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
           THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
-     ELSE IF o.tag = "call" THEN Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
+     \* (a call to another node is a signal after those on their way: it
+     \* does not wait for them, and one link that goes can take them all)
+     ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
   \* messages the step sent on the side (a table given away) go first
   /\ LET sent == IF "h" \in DOMAIN o
                  THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
@@ -2073,13 +2197,16 @@ Apply(p, o0, mb, ctx0, lst0) ==
               IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
                   THEN HeapIns(base, r.ins)
                   ELSE IF GlaRegistrySource /\ FailedVia(ctx, o) THEN UnregisterVia(base, p, Elem(ctx.name, 3)) ELSE base
-  /\ LET sysA == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name)
+  /\ LET sysA0 == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name)
                THEN [sys EXCEPT !.gn = GnWithout(@, GnSites(p), Elem(ctx.name, 2))]
                ELSE IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
                THEN LET via == Elem(ctx.name, 3)
                         gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
                     IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
                ELSE IF halt' # <<>> \/ ~status'[p].alive THEN sys
+               \* (a call to another node: its monitor and its request)
+               ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
+               THEN FarCall(p, o, mb)
                \* (to another node with no link and none made: lost)
                ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
                ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
@@ -2107,8 +2234,13 @@ Apply(p, o0, mb, ctx0, lst0) ==
                  ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
                  THEN IdleOf(o.raw, ctx)
                  ELSE NoneT
-         gla_afterCall == IF lst.act = "resume" /\ frame[p].wait.ref \in sys.atag
-                      THEN [sysA EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sysA
+         \* (a reply for a caller on another node goes on its way)
+         sysA == IF halt' # <<>> THEN sysA0 ELSE FarReplied(p, o, ctx, sysA0)
+         gla_resumed == IF lst.act = "resume" /\ frame[p].wait.ref \in sys.atag
+                        THEN [sysA EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sysA
+         \* (the reply of a call to another node: demonitor(Mref, [flush]))
+         gla_afterCall == IF lst.act = "resume" /\ "far" \in DOMAIN frame[p].wait
+                          THEN FarUnmon(gla_resumed, frame[p].wait.ref) ELSE gla_resumed
      IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN gla_afterCall
                 ELSE [gla_afterCall EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
                                             (IF idle = NoneT \/ ~status'[p].alive THEN {}
@@ -2280,25 +2412,43 @@ Receive(p) ==
 Resume(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
   /\ Calling(p)
+  \* (of a call to another node: the monitor goes with the reply, and a
+  \* DOWN message of it that has arrived; one on its way arrives first)
+  /\ FarWait(p) => ~FarDownDue(p)
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
+                rest == IF FarWait(p) THEN SelectSeq(RemoveAt(mbox[p], i), LAMBDA x : ~IsDownFor(x, FarRef(p)))
+                        ELSE RemoveAt(mbox[p], i)
             IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, m.val, HeapOf(p))} :
-                  Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(RemoveAt(@, i))], frame[p].ctx,
+                  Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(rest)], frame[p].ctx,
                         [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
 (* The callee died before replying: the caller exits with its reason, or  *)
 (* a try around the call catches that exit.                                *)
+(* Of a call to another node the caller knows by the DOWN message of the   *)
+(* call's monitor, which it takes when no reply is before it: the reason   *)
+(* is the message's, and {nodedown, Node} for noconnection (the link went, *)
+(* the node stopped, or there was no link and none was made). The server   *)
+(* may have handled the request all the same.                              *)
 CallerDown(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Calling(p)
-  /\ ~Alive(frame[p].wait.to)
+  /\ CallGone(p)
   /\ ReplyIdx(p) = 0
-  /\ LET r   == TTup(<<status[frame[p].wait.to].reason, frame[p].wait.mfa>>)
-         lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
+  /\ LET far == FarWait(p)
+         i   == IF far THEN FarDownIdx(p) ELSE 0
+         why == IF far
+                THEN (IF Elem(mbox[p][i].msg, 5) = TAtom("noconnection")
+                      THEN TTup(<<TAtom("nodedown"), frame[p].wait.far>>)
+                      ELSE Elem(mbox[p][i].msg, 5))
+                ELSE status[frame[p].wait.to].reason
+         r   == TTup(<<why, frame[p].wait.mfa>>)
+         lst == [act |-> IF far THEN "fardown" ELSE "down", p |-> p, in |-> <<>>,
+                 out |-> <<IF far THEN "callexit" ELSE "exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
-     IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx, lst)
-  /\ sys' = IF frame[p].wait.tmo THEN [sys EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sys
+     IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(IF far THEN RemoveAt(@, i) ELSE @)], frame[p].ctx, lst)
+  /\ sys' = IF frame[p].wait.tmo \/ FarWait(p) THEN [sys EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sys
   /\ UNCHANGED heap
 
 (* GenServer.start / start_link returns: with what the started process    *)
@@ -2367,11 +2517,18 @@ CallTimeout(p) ==
   /\ Calling(p) /\ frame[p].wait.tmo /\ ReplyIdx(p) = 0
   /\ sys.ctmo < MaxCallTimeouts
   /\ GlaClock => frame[p].wait.at <= sys.now
+  \* (of a call to another node: demonitor(Mref, [flush]) takes the monitor
+  \* and its alias away, and a DOWN message that has arrived; one that is
+  \* on its way arrives first)
+  /\ FarWait(p) => ~FarDownDue(p)
   /\ LET r   == TTup(<<TAtom("timeout"), frame[p].wait.mfa>>)
-         lst == [act |-> "down", p |-> p, in |-> <<>>, out |-> <<"exit", r>>, loc |-> ""]
+         lst == [act |-> IF FarWait(p) THEN "fartimeout" ELSE "down", p |-> p, in |-> <<>>,
+                 out |-> <<IF FarWait(p) THEN "callexit" ELSE "exit", r>>, loc |-> ""]
          o   == [k |-> frame[p].pc, env |-> frame[p].env]
-     IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(@)], frame[p].ctx, lst)
-  /\ sys' = [sys EXCEPT !.ctmo = @ + 1, !.late = @ \cup {frame[p].wait.ref}]
+         rest == IF FarWait(p) THEN SelectSeq(mbox[p], LAMBDA x : ~IsDownFor(x, FarRef(p))) ELSE mbox[p]
+     IN  Raise(p, o, TAtom("exit"), r, [mbox EXCEPT ![p] = AliasSeen(rest)], frame[p].ctx, lst)
+  /\ sys' = LET s == [sys EXCEPT !.ctmo = @ + 1, !.late = @ \cup {frame[p].wait.ref}]
+            IN  IF FarWait(p) THEN FarUnmon(s, frame[p].wait.ref) ELSE s
   /\ UNCHANGED heap
 
 (* handle_continue: the next thing the server does, before its mailbox. *)
@@ -2499,8 +2656,10 @@ Reap(d) ==
          closed == {a.ref : a \in {a \in sys.als : d[4] = "down" /\ a.mode = "demonitor"
                                /\ IsDownFor(d[2], TRef(a.ref[1], a.ref[2]))}}
          seen(m) == IF "al" \in DOMAIN m /\ m.al \in closed THEN Info(m.msg) ELSE m
-         gla_mail == d[4] \in {"mail", "down"} \/ (d[4] # "monitor" /\ q \in sys.trap /\ ~(d[4] = "exit" /\ d[2] = TAtom("kill")))
-         gla_kill == d[4] # "monitor" /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
+         \* (a reply from another node whose alias has ended is dropped)
+         gla_stale == d[4] = "mail" /\ d[2].k = "reply" /\ ~FarReplyLands(q, d[2].ref)
+         gla_mail == (d[4] \in {"mail", "down"} /\ ~gla_stale) \/ (d[4] # "monitor" /\ d[4] \notin {"mail", "down"} /\ q \in sys.trap /\ ~(d[4] = "exit" /\ d[2] = TAtom("kill")))
+         gla_kill == d[4] \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
          lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
                  out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signal", d[4]>>, loc |-> ""]
      IN IF Alive(q) /\ gla_mail /\ Len(mbox[q]) >= MaxMailbox
@@ -2798,7 +2957,7 @@ CanStep(p) ==
      \/ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
      \/ GnRunnable(p) \/ NodeWait(p)
      \/ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
-     \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ ~Alive(frame[p].wait.to))
+     \/ Calling(p) /\ (ReplyIdx(p) > 0 \/ CallGone(p))
      \/ Calling(p) /\ frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts
         /\ (GlaClock => frame[p].wait.at <= sys.now)
      \/ Starting(p) /\ frame[p].wait.stmo /\ StartIdx(p) = 0 /\ Alive(frame[p].wait.to)
@@ -3349,6 +3508,8 @@ WaitsOn(p) ==
   IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      \* (a call whose timeout the budget still allows gets out by itself)
      /\ ~(frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts)
+     \* (a call to another node gets out when the link goes)
+     /\ ~FarWait(p)
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
   THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)

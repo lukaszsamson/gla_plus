@@ -89,8 +89,9 @@ for g in $chosen; do
   status=$?
   took=$(( $(date +%s) - started ))
 
-  # (ExUnit's last count: "N tests, M failures" or "Result: X/N passed")
-  counts=$(grep -E '[0-9]+ tests?, [0-9]+ failures?|Result: [0-9]+/[0-9]+ passed' "$log" | tail -1)
+  # (ExUnit's last count: "N tests, M failures", or "Result: N passed, ..."
+  # and "Result: X/N passed" of Elixir 1.20 and later)
+  counts=$(grep -E '[0-9]+ tests?, [0-9]+ failures?|Result: [0-9]+(/[0-9]+)? passed' "$log" | tail -1)
 
   case $status in
     0) verdict=ok ;;

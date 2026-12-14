@@ -334,6 +334,35 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert List.last(r.trace).text =~ "receives a mail signal"
   end
 
+  # (in the model only: on real nodes this is a race)
+  test "three nodes: a link that goes takes one caller's call, not the other's" do
+    r =
+      Check.run(%{
+        name: "remote_call_three_nodes",
+        files: [@fixture],
+        nodes: [a: [:alice, :carol], b: [:bob], c: [:counter]],
+        servers: [counter: {Fix.RemoteCall.Counter, 0}],
+        clients: [
+          alice: {Fix.RemoteCall, :asks_once, [{:pid, :counter}]},
+          bob: {Fix.RemoteCall, :asks_once, [{:pid, :counter}]},
+          carol: {Fix.RemoteCall, :cuts, [{:pid, :counter}]}
+        ],
+        checks: [:one_outcome]
+      })
+
+    assert {r.kind, r.property} == {:counterexample, "one_outcome"}, Check.format(r)
+    down = {:ok, {:exit, {:nodedown, :c}}}
+
+    # bob always has his reply; alice's request was lost (bob has 1) or
+    # was handled before the link went (bob has 1 or 2)
+    assert Enum.sort(Enum.uniq(for t <- r.terminals, do: {t.alice, t.bob})) == [
+             {down, {:ok, {:ok, 1}}},
+             {down, {:ok, {:ok, 2}}},
+             {{:ok, {:ok, 1}}, {:ok, {:ok, 2}}},
+             {{:ok, {:ok, 2}}, {:ok, {:ok, 1}}}
+           ]
+  end
+
   describe "a gen_statem with reply actions, and a link that goes" do
     defp door(name, asks) do
       Check.run(%{

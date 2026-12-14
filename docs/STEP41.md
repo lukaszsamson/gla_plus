@@ -3701,3 +3701,18 @@ ever.
 
 Also: since step 116 every formatted result without `cover:` had a
 line `false` (two for an exhaustive check). Fixed, with a test.
+
+A call between nodes on three nodes (step 117 had none): two callers
+on two nodes, a server on the third, and a link that goes between one
+caller and the server. The model has the four outcomes argued for, in
+724 states; not run on real nodes, where it is a race.
+
+The delivery assumption of a scenario with nodes now says what was said
+of calls only: `{name, node}` is looked up when a message is sent or a
+monitor is made, not when it arrives. A run where the name is
+registered while the message is on its way is missing from the model.
+On two nodes that needs the message to be overtaken by a later one of
+its sender to the same node (allowed, not expected); on three nodes a
+relay through the third node is enough. Not fixed: the signals on their
+way are addressed to a process, and a name as an address is a change of
+its own.

@@ -415,7 +415,11 @@ assumptions or in the notes): without `async_signals` a death and its
 `DOWN` and `EXIT` on another node are one moment; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
-a node that stops is lost or has arrived before, never after.
+a node that stops is lost or has arrived before, never after; a name of
+another node (`{name, node}`) is looked up when the message is sent,
+the monitor is made or the call is made, and not when it arrives -- a
+process that registers the name while the message is on its way gets it
+on real nodes and does not in the model.
 
 Replay (`mix gla.check --replay`) is for one node: for a scenario with
 `nodes:` the script is not written.

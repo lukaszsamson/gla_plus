@@ -1680,7 +1680,7 @@ defmodule GlaPlus.Check do
         do: ", a link is made only by Node.connect/1 (dist_auto_connect never)",
         else: ""
       ) <>
-      "; on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); nodes other than these, and a link that fails on its own, are not covered"
+      "; on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); a name of another node ({name, node}) is looked up when the message is sent or the monitor is made, not when it arrives; nodes other than these, and a link that fails on its own, are not covered"
   end
 
   defp assumptions(scenario, compiled) do

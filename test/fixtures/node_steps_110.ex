@@ -253,6 +253,39 @@ defmodule Fix.NodeSteps110 do
     :sent
   end
 
+  # ---- a receive that does not wait, whose process read its links in
+  # the step before: Bob (of Alice's node) links himself to her, tells
+  # her and ends; Carol (of another node) hears of his end and tells
+  # Alice. "The link and the message" is one of the ends: Alice read
+  # while Bob was there, and Carol's message came before Alice looked.
+  # With the receive's giving up before all others (step 110, withdrawn)
+  # that end was lost: Bob was no more when the receive began, so Alice
+  # was alone on her node, but she had not been when she read.
+  def polls_linked(_b, _c) do
+    receive do
+      :ready -> :ok
+    end
+
+    linked = linked?()
+    {linked, poll()}
+  end
+
+  def links_and_ends(a, _c) do
+    Process.link(a)
+    send(a, :ready)
+    :ok
+  end
+
+  def relays_end(a, b) do
+    ref = Process.monitor(b)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> send(a, {:put, :c})
+    end
+
+    :ok
+  end
+
   def idle(_a, _b), do: :idle
 end
 

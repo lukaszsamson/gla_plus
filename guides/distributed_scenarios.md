@@ -297,8 +297,7 @@ process of its node can run before it has gone on, and a step that only
 the process or its node can tell (a new reference, a unique integer, a
 persistent term, a look-up of a name of the node, a new timer, the
 start of a sleep, a GenServer callback that returns `:noreply`) is
-taken before all other steps instead of in every order with them. So
-is the giving up of a receive with `after 0` that has nothing to take.
+taken before all other steps instead of in every order with them.
 A sleep begins before all other steps even beside a process of the
 node that can run (an idle server): what the step that ends in the
 sleep read of its node is worked out again in every state until the

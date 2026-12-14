@@ -75,7 +75,6 @@ defmodule GlaPlus.Scenario do
   persistent term, a look for a name of the node, a new timer, the start
   of a sleep, a callback of a GenServer that returns `:noreply`) is taken
   before all other steps instead of in every order with them. So is the
-  giving up of a receive with `after 0` that has nothing to take, and the
   start of a sleep also beside a process of the node that can run (an
   idle server): what the step that ends in the sleep read is looked at
   again in the states that follow. Other nodes

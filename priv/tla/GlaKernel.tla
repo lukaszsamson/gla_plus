@@ -90,7 +90,9 @@ Alive(p) == status[p].alive
 (* first one that is left; a process that has ended is never used again,   *)
 (* so a pid names one process for the whole run.                           *)
 SpareSet  == {Spares[i] : i \in 1..Len(Spares)}
-Unborn(p) == ~status[p].alive /\ status[p].reason = TAtom("$unborn")
+\* (lc: written by the kernel alone, so a process that ends with the reason
+\* '$unborn' or '$nodedown' of its own is not taken for one of these)
+Unborn(p) == ~status[p].alive /\ "lc" \in DOMAIN status[p] /\ status[p].reason = TAtom("$unborn")
 \* A GenServer started during the run: its module (sys.dyn), else NoneT.
 DynMod(p)   == IF p \in SpareSet THEN sys.dyn[p] ELSE TAtom("$none")
 IsServer(p) == p \in Servers \/ DynMod(p) \in StartMods
@@ -1004,9 +1006,15 @@ SysCall(p, op, g2, mb, loc) ==
          IN IF ~IsList(gla_opts)
                \/ \E i \in 1..Len(gla_opts.l) : gla_opts.l[i] \notin {TAtom("positive"), TAtom("monotonic")}
             THEN SysBad
-            ELSE SysOk(TInt(IF \E i \in 1..Len(gla_opts.l) : gla_opts.l[i] = TAtom("positive")
-                            THEN gla_n ELSE MinInt + gla_n),
-                       [sys EXCEPT !.uniq[NodeAt(p)] = @ + 1], mb)
+            \* (an integer that is no longer what the BEAM's would be -- one
+            \* without positive that is not negative, which is also one a
+            \* call with positive gave, or one above MaxInt -- stops the run
+            \* at the bound of integers)
+            ELSE LET gla_pos == \E i \in 1..Len(gla_opts.l) : gla_opts.l[i] = TAtom("positive")
+                     gla_v   == IF gla_pos THEN gla_n ELSE MinInt + gla_n
+                 IN IF (gla_pos /\ gla_v > MaxInt) \/ (~gla_pos /\ gla_v >= 0)
+                    THEN [kind |-> "intover"]
+                    ELSE SysOk(TInt(gla_v), [sys EXCEPT !.uniq[NodeAt(p)] = @ + 1], mb)
     [] op \in {"rg_register", "rg_unregister", "rg_lookup", "rg_keys", "rg_count", "rg_own", "rg_set",
                 "rg_meta", "rg_put_meta", "rg_whereis"} ->
          LET known == {e \in sys.rgk : e.name = g2[1] /\ Alive(e.owner)}
@@ -1727,6 +1735,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
              THEN Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                                 wait |-> [w |-> TRUE, gn |-> o.op, args |-> o.args, loc |-> o.loc]], st[p], lst)
              ELSE IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
+             ELSE IF r.kind = "intover" THEN Halt(<<"overflow", "integer", p>>, lst)
              ELSE IF r.kind = "exit" THEN DoExit(p, r.reason, mb, lst)
              ELSE IF r.kind = "raise" THEN Raise(p, o, r.class, r.reason, mb, ctx, lst)
              \* no spare process is left for the one to start
@@ -2112,7 +2121,7 @@ Init ==
   /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE) /\ TLCSet(3, FALSE)   \* "said already", per probe
   /\ TLCSet(4, FALSE)
   /\ status = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet
-                                 THEN [alive |-> FALSE, reason |-> TAtom("$unborn")]
+                                 THEN [alive |-> FALSE, reason |-> TAtom("$unborn"), lc |-> TRUE]
                                  ELSE [alive |-> TRUE]]
   /\ st     = [p \in Procs |-> NoneT]
   /\ frame  = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet THEN DeadFrame ELSE InitFrame(p)]
@@ -2968,7 +2977,7 @@ NodeDown(p) ==
                  out |-> <<"node_down", gla_n, TList(NodeSeq({TPid(q) : q \in gla_ended}))>>, loc |-> ""]
      IN IF sys.gn # {} \/ sys.gl # {} \/ sys.gnWrites # {} \/ sys.glCalls # {} \/ sys.gnResolver.worker # NoProc
         THEN Halt(<<"unsupported", "a node that stops while :global has names or locks is not modelled">>, lst) /\ UNCHANGED <<heap, sys>>
-        ELSE /\ status' = [q \in Procs |-> IF q \in gla_ended THEN [alive |-> FALSE, reason |-> TAtom("$nodedown")] ELSE status[q]]
+        ELSE /\ status' = [q \in Procs |-> IF q \in gla_ended THEN [alive |-> FALSE, reason |-> TAtom("$nodedown"), lc |-> TRUE] ELSE status[q]]
              \* (what a process that had finished returned is still known)
              /\ frame' = [q \in Procs |-> IF q \in gla_ended /\ frame[q].pc # "done" THEN DeadFrame ELSE frame[q]]
              /\ mbox' = [q \in Procs |-> IF q \in gla_gone THEN <<>> ELSE mbox[q]]
@@ -3064,39 +3073,17 @@ NodeUp(p) ==
 (* clock (GlaRound). gla_turn counts those in a row, and after GlaMaxTurn  *)
 (* of them one state is taken with all its steps.                          *)
 (*                                                                         *)
-(* GlaTimesOut(p) (step 110): a receive with `after 0` that has no message *)
-(* to take gives up, with GlaAlone(p). This step does NOT commute with     *)
-(* every other: a message the receive accepts, arriving before it gives    *)
-(* up, is taken instead. What stands for it is another argument. p came to *)
-(* this state by the step G that ends in the receive, and by no other (a   *)
-(* process that waits with something to take does not lose it: only p      *)
-(* takes from p's mailbox). With GlaAlone(p) every step x between G and    *)
-(* the end of the wait is a step of another node or of the kernel (the     *)
-(* processes of p's node are asleep, and stay so while p can take a step), *)
-(* and G commutes with it as H and the Li of a joined step do (see         *)
-(* GlaAlone): G is a step H L1 .. Lk whose end writes p's frame only.      *)
-(*   - A run G x1 .. xk timeout is the run G timeout x1 .. xk: the timeout *)
-(*     writes p's frame only, no x reads it, and no x brought a message    *)
-(*     the receive accepts (it would not have given up).                   *)
-(*   - A run G x1 .. xk take(m), where xj is the arrival of m, is the run  *)
-(*     x1 .. xj G xj+1 .. xk take(m): there G ends in a receive that has m *)
-(*     to take, which is not a state of this kind, and that run is here    *)
-(*     (x1 was a step of the state before G, where G is one step among     *)
-(*     all: a step that ends in a receive is not in the list above).       *)
-(*   - Nothing ends p during the wait: no signal is on its way to p's node *)
-(*     and no process of it can run (GlaAlone), no node stops              *)
-(*     (GlaNodeStepsOk).                                                   *)
-(* So what is left out is the state "waits with `after 0`, nothing to      *)
-(* take" as one in which other things happen: the receive looks at the     *)
-(* mailbox at the moment it is entered. NOT taken first: a receive with    *)
-(* any other time (under the clock its time comes long after G, when       *)
-(* nobody can take a step, and what arrives in between cannot be put       *)
-(* before G); a receive that has a message to take; the code after the     *)
-(* timeout (the next step: Elixir #16114 is found as before, see Recv); a  *)
-(* process that is not alone on its node (another process of the node      *)
-(* could change what G read and then send p the message: that run has no   *)
-(* reordering, test/step110_node_steps_test.exs has it). As above, a       *)
-(* message put before G finds p's mailbox one longer where G took one.     *)
+(* NOT taken first: a receive with `after 0` that has nothing to take      *)
+(* (step 110 had it so, as GlaTimesOut, with GlaAlone(p); withdrawn). It   *)
+(* does not commute with the arrival of a message the receive accepts, and *)
+(* the argument given for it was that the arrival can be put before the    *)
+(* step G that ends in the receive. It cannot where G read something that  *)
+(* a process of p's node changed after the read and before it went quiet:  *)
+(* GlaAlone holds now and did not hold while G ran. Alice reads her links  *)
+(* and waits with `after 0`; Bob, linked to her, ends; Carol on another    *)
+(* node hears of Bob's end and sends to Alice. Alice with the link and the *)
+(* message is a run, and with the timeout first it was not one             *)
+(* (test/step110_node_steps_test.exs, "linked").                           *)
 GlaMaxTurn == 16
 GlaLocalOps == {"make_ref", "unique_int", "pt_get", "pt_put", "pt_erase", "whereis_a", "whereis_g",
                 "flag", "group_leader", "send_after", "start_timer"}
@@ -3107,10 +3094,6 @@ GlaWakes(p) ==
   /\ frame[p].pc \in GlaSleepSegs /\ IsInt(frame[p].wait.after)
   /\ GlaClock => frame[p].wait.at <= sys.now
   /\ \A a \in sys.als : a.ref[1] # p
-GlaTimesOut(p) ==
-  /\ Alive(p) /\ Calm(p) /\ Receiving(p) /\ MailboxReady(p)
-  /\ frame[p].pc \notin GlaSleepSegs /\ frame[p].wait.after = TInt(0)
-  /\ RecvIdx(p) = 0 /\ GlaAlone(p)
 GlaLocalEnd(p, o, ctx) ==
   /\ "h" \in DOMAIN o /\ o.h.out = <<>>
   /\ \/ /\ o.tag = "sys" /\ o.op \in GlaLocalOps
@@ -3155,8 +3138,8 @@ GlaLocalEnd(p, o, ctx) ==
 (* (what a call of the kernel writes, another process of the node can      *)
 (* read, and a read leaves nothing in the state to tell it by); a step     *)
 (* that wrote the dictionary or a table; a sleep whose time has come;      *)
-(* GlaTimesOut (it reads the mailbox, which a process of the node can      *)
-(* send to); anything with tables that are shared, or no quiet clock.      *)
+(* a receive with `after 0` (it reads the mailbox, which a process of the  *)
+(* node can send to); anything with tables that are shared, or no quiet clock.      *)
 (* What the argument rests on beside the above: that HeapOf is all that    *)
 (* pure code reads (the generated Step is a function of the process, its   *)
 (* frame and that heap, and of no variable).                               *)
@@ -3189,7 +3172,6 @@ GlaKindOf(p, gla_s) ==
   ELSE IF GlaAloneBut(p) /\ GlaDozeEnd(p, gla_s.o) THEN 3 ELSE 0
 GlaKind(p) ==
   IF GlaWakes(p) THEN (IF GlaClock THEN 1 ELSE 2)
-  ELSE IF GlaTimesOut(p) THEN 1
   ELSE IF /\ Alive(p) /\ Calm(p) /\ ~frame[p].wait.w
           /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
           /\ GlaAlone(p) \/ GlaAloneBut(p)
@@ -3293,7 +3275,7 @@ NormalExit(r) == \/ r = TAtom("normal") \/ r = TAtom("shutdown")
 (* A scenario may declare that a process ends with a given reason.        *)
 Expected(p) == ~Alive(p) /\ <<p, status[p].reason>> \in ExpectExit
 \* (ended with its node, which the scenario stopped: NodeDown)
-Downed(p) == ~Alive(p) /\ status[p].reason = TAtom("$nodedown")
+Downed(p) == ~Alive(p) /\ "lc" \in DOMAIN status[p] /\ status[p].reason = TAtom("$nodedown")
 NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p)
 
 (* p is blocked on q: p waits, its reply has not arrived, and q still owes *)

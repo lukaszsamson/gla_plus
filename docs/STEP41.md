@@ -2085,6 +2085,11 @@ to 104 are unchanged and stay the fast controls.
 
 ## Step 110: fewer states between nodes
 
+(Of the two things built here, the first -- `GlaTimesOut`, a receive
+with `after 0` that gives up before all others -- lost an end of a run
+and was taken out in step 115. What is said of it below is the record
+of what was built, not of what is there.)
+
 Step 105's option took a tenth off the searches it was made for, and
 the two that did not end still did not. A reviewer named three causes
 it might have: `GlaAsleep` is too narrow (a client that waits for the
@@ -2696,3 +2701,96 @@ copy, and what each copy breaks. Nothing here ran on real nodes. Not
 checked: step 102's withdrawn registration in a model, anti-entropy
 turns after a restart (item 4's retry proper), a kill of Data, two
 shards a node, the "ready" retry when a hello is lost.
+
+## Step 115: three findings of a review in the kernel
+
+A review of `babb484` (GPT) gave four ways to a wrong pass, each with a
+script. All four were run here first and all four held. Three are in
+the kernel and are below; the fourth, a law that does not apply because
+a node's name is misspelt, is step 113.
+
+### A receive with `after 0` gave up before all others: an end of a run was lost
+
+Step 110's `GlaTimesOut` took the giving up of a receive with `after 0`
+that has nothing to take before all other steps, where the process is
+alone on its node (`GlaAlone`). It was the one reduction of step 110
+that rested on an argument only ("the arrival can be put before the
+step G that ends in the receive"), and the argument is wrong where G
+read something that a process of the node changed after the read and
+before it went quiet: `GlaAlone` holds when the receive is looked at,
+and did not hold while G ran.
+
+    alice (node a):  receive :ready; linked = links != []; poll with after 0
+    bob   (node a):  link(alice); send(alice, :ready); ends
+    carol (node b):  monitor(bob); on DOWN send(alice, {:put, :c})
+
+    steps apart        136 distinct   4 ends   {true, :c} among them
+    together, before   126 distinct   3 ends   {true, :c} missing: a law that forbids it passed
+    together, now      136 distinct   4 ends
+
+`GlaTimesOut` is taken out (the comment at `GlaFirst` says why, so it
+is not built again the same way). The scenario is a control in
+`test/step110_node_steps_test.exs` ("linked"). The other controls for
+the receive that does not wait ("timeout", "beside", "late") stay: they
+are controls of the steps together as a whole.
+
+What this says about the rest of `node_steps: :together`: the steps
+that are still taken first either read nothing another process writes
+(a sleep that wakes, a local call of the kernel with `GlaAlone`), or
+have what they read worked out again afterwards (`GlaDozes` with
+`GlaDozeOk`). None of them reads the mailbox. It stays opt-in and
+experimental; this was the second wrong pass found in it by a review
+and not by its own tests.
+
+The gain of step 110 without it is measured again below.
+
+### `unique_integer` without `:positive` turned positive
+
+Since step 103's repair the integers without `:positive` were `MinInt +
+n`. With the default `min_int: -8` the ninth is `1`: positive, where
+the BEAM's are negative for longer than a run lasts, and equal to one a
+call with `:positive` gave. A program that asks for the sign got
+another answer than on the BEAM in a check that passed.
+
+Now a call whose integer would not be negative (without `:positive`),
+or would be above `MaxInt` (with it), stops the run at the bound of
+integers: `:inconclusive`, "integer bound exceeded at alice", as an
+addition that leaves the bounds does. `test/step115_review_test.exs`;
+step 103's "counts", which makes forty-nine integers, got `min_int:
+-1000`.
+
+Not done: integers of their own kind that are not numbers. They are
+compared with numbers and counted with in programs (Group's
+timestamps), so they stay integers with a bound that says when it is
+left.
+
+### A reason of the program's own taken for the kernel's
+
+`Downed(p)` and `Unborn(p)` told a process that ended with its node, or
+was not started, by its reason alone (`'$nodedown'`, `'$unborn'`).
+`exit(:"$nodedown")` in a program was therefore no crash, on one node
+without any stop of a node too. The kernel's two writes of these
+reasons now carry a field of their own (`lc`), and the two predicates
+ask for it. What a result shows is unchanged (`{:exit, :"$nodedown"}`).
+
+The same pattern, looked at and left: `'$gla_int_overflow'` and
+`'$gla_unsupported'` as reasons stop the run as inconclusive or
+unsupported, so a program that raises them itself gets no pass from it.
+
+### What step 110 buys without it
+
+Distinct states with the steps together, run again on three of Group's
+passes (the non-slow ones of `test/step98_group_three_nodes_test.exs`):
+
+                              apart   step 105   step 110    now
+    group_three_withdrawn    35 542     34 120     14 531   17 113
+    group_three_line_join    30 789     27 393     11 512   13 328
+    group_three_found        11 411      9 564      4 179    4 614
+
+Not run again: join, line_conflict and apart_conflict. For the first
+two, step 110's table of switches has the sleep's start alone at 8 556
+and 49 547 (with `after 0`: 7 365 and 36 113); that switch was the
+unsound ceiling of what is built, and the built one equalled its
+ceiling in the one row where both were measured, so these are what to
+expect and not what was seen. The numbers of "What it buys" in step 110
+are those of the kernel before this step.

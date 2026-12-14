@@ -55,7 +55,9 @@ defmodule GlaPlus.Step103NodeIdentityTest do
         restart:
           if(again, do: [right: [bob2: {Fix.NodeIdentity, again, [{:pid, :alice}]}]], else: []),
         keep_alive: [:alice, :bob] ++ if(again, do: [:bob2], else: []),
-        bounds: %{max_int: 1000},
+        # (unique integers without :positive begin above min_int and stop
+        # the run where they would not be negative)
+        bounds: %{max_int: 1000, min_int: -1000},
         checks: [:one_outcome]
       },
       Map.new(opts)
@@ -164,7 +166,9 @@ defmodule GlaPlus.Step103NodeIdentityTest do
         name: "node_identity_one",
         files: [@fixture],
         clients: [alice: {Fix.NodeIdentityOne, :main, []}],
-        bounds: %{max_int: 1000},
+        # (unique integers without :positive begin above min_int and stop
+        # the run where they would not be negative)
+        bounds: %{max_int: 1000, min_int: -1000},
         checks: [:one_outcome]
       })
 

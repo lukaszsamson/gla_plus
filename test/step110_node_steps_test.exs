@@ -2,9 +2,10 @@ defmodule GlaPlus.Step110NodeStepsTest do
   @moduledoc """
   `node_steps: :together`, what step 110 added (GlaKernel.tla):
 
-    * `GlaTimesOut`: a receive that does not wait (`after 0`) and finds
-      nothing to take gives up before all other steps, where no other
-      process of its node can run;
+    * (withdrawn: `GlaTimesOut`, a receive that does not wait (`after 0`)
+      and finds nothing to take giving up before all other steps where no
+      other process of its node can run. It lost an end of a run, the
+      scenario "linked" below; found by a review.)
     * `GlaDozes`: a sleep begins before all other steps also beside a
       process of its node that can run (an idle server). What the step
       that ends in the sleep read is looked at again in every state
@@ -30,6 +31,9 @@ defmodule GlaPlus.Step110NodeStepsTest do
     * a receive that does not wait, beside a process of its own node
       that links itself to it and then sends;
     * a message sent at the moment a receive's time has come;
+    * a receive that does not wait, after a read of the links, where
+      the process of its node that was linked has ended since and a
+      process of another node sends because of that end;
     * a sleep beside an idle server that another node tells something
       at the moment the sleep ends;
     * a sleep whose step read the links of the process, beside a
@@ -168,6 +172,21 @@ defmodule GlaPlus.Step110NodeStepsTest do
   test "a receive whose time has come at the moment a message is sent: taken, or given up" do
     {_apart, together} = both("late", [:sends_late, :cut_off, :idle])
     assert ends(together, :bob) == [{:ok, :lost}, {:ok, {:got, :a}}]
+    assert together?(together)
+  end
+
+  test "a receive that does not wait, after a read that a process of its node changed since" do
+    {apart, together} =
+      both("linked", [:polls_linked, :links_and_ends, :relays_end],
+        nodes: [a: [:alice, :bob], b: [:carol]]
+      )
+
+    assert apart.kind == :counterexample and apart.property == "one_outcome"
+
+    # the link and the message: lost while the receive gave up first
+    assert ends(together, :alice) ==
+             for(linked <- [false, true], got <- [:c, :none], do: {:ok, {linked, got}})
+
     assert together?(together)
   end
 

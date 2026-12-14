@@ -1385,7 +1385,7 @@ defmodule GlaPlus.Check do
     ] ++
       if(Scenario.node_steps?(scenario),
         do: [
-          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others (a receive with `after 0` that finds nothing to take gives up at once there, and a sleep begins before all others also beside a process of the node that can run); the states in between are not visited"
+          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others (a sleep begins before all others also beside a process of the node that can run); the states in between are not visited"
         ],
         else: []
       ) ++

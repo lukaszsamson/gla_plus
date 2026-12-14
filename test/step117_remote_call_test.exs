@@ -26,15 +26,15 @@ defmodule GlaPlus.Step117RemoteCallTest do
       (with a clock; and with no clock, where the call gives up at any
       moment: the nodes showed the reply only);
     * `:gen_statem.call` to a `gen_statem` that answers with
-      `:gen_statem.reply/2`;
+      `:gen_statem.reply/2`, with a reply action, and with two of them
+      (the second is a stray message or is dropped);
     * a cast to a pid and to `{name, node}`;
     * a link that goes at any moment of the call (a race on real nodes:
       whatever they show is one of the model's three outcomes).
 
   In the model only: `auto_connect: false`, where the request is never
   sent (the nodes of the harness connect by themselves), and
-  `async_signals`. A `gen_statem` that answers a caller on another node
-  with a reply action stops the check.
+  `async_signals`.
 
   Every check is exhaustive within its bounds (the default ones:
   mailboxes of 4, 3 processes started during a run; `asks_late` with
@@ -291,20 +291,78 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert Enum.uniq(seen) == outcomes
   end
 
-  describe "what is not modelled stops the check" do
-    test "a gen_statem that replies with an action to a caller on another node" do
-      r =
-        Check.run(%{
-          name: "remote_call_statem_reply",
-          files: [@fixture],
-          nodes: [left: [:alice], right: [:door]],
-          statems: [door: {Fix.RemoteCall.Door, :closed}],
-          clients: [alice: {Fix.RemoteCall, :asks_once, [{:pid, :door}]}]
-        })
+  test "a gen_statem that answers a caller on another node with a reply action", %{dir: dir} do
+    {r, outcomes} = in_model("door", :asks_gate, :serves_door, [])
 
-      assert r.kind == :unsupported and
-               r.reason =~ "a reply action of a gen_statem to a caller on another node",
-             Check.format(r)
+    assert outcomes == [
+             {{:ok,
+               {1, {:exit, {:noproc, {:gen_statem, :call, [{:nobody, :right}, :inc, 1000]}}}}},
+              {:ok, :served}}
+           ]
+
+    # (the lines of a result are lines: none says false)
+    refute Check.format(r) =~ ~r/^false$/m
+
+    seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.RemoteCall, :asks_gate, :serves_door)
+    assert Enum.uniq(seen) == outcomes
+  end
+
+  # The call's alias ends when the call returns (demonitor): a second
+  # reply that is already in the mailbox stays there as a message
+  # {[:alias | ref], reply}; one that arrives later is dropped.
+  test "two reply actions to one call: the second is a stray message or is dropped",
+       %{dir: dir} do
+    stray? = fn x -> x == :nothing or match?({[:alias | _], :again}, x) end
+
+    r = Check.run(scenario("twice", :asks_twice, :serves_twice, []))
+    assert {r.kind, r.property} == {:counterexample, "one_outcome"}, Check.format(r)
+    thirds = for %{alice: {:ok, {1, 2, third}}} <- r.terminals, do: third
+    assert length(thirds) == length(r.terminals)
+    assert :nothing in thirds and Enum.any?(thirds, &(&1 != :nothing))
+    assert Enum.all?(thirds, stray?)
+
+    for _ <- 1..@trials do
+      assert {{:ok, {1, 2, third}}, {:ok, :served}} =
+               TwoNodes.run(dir, Fix.RemoteCall, :asks_twice, :serves_twice)
+
+      assert stray?.(third)
+    end
+
+    # ... so a caller that waits for the second reply may wait for ever
+    r = Check.run(scenario("waits", :asks_waits, :serves_twice, keep_alive: [:bob], checks: []))
+    assert r.kind == :counterexample and r.property =~ "Deadlock", Check.format(r)
+    assert List.last(r.trace).text =~ "receives a mail signal"
+  end
+
+  describe "a gen_statem with reply actions, and a link that goes" do
+    defp door(name, asks) do
+      Check.run(%{
+        name: "remote_call_door_" <> name,
+        files: [@fixture],
+        nodes: [left: [:alice, :carol], right: [:door]],
+        statems: [door: {Fix.RemoteCall.Door, :closed}],
+        clients: [
+          alice: {Fix.RemoteCall, asks, [{:pid, :door}]},
+          carol: {Fix.RemoteCall, :cuts, [{:pid, :door}]}
+        ],
+        checks: [:one_outcome]
+      })
+    end
+
+    test "the reply is lost with the link: nodedown, or the reply" do
+      r = door("once", :asks_once)
+      assert {r.kind, r.property} == {:counterexample, "one_outcome"}, Check.format(r)
+
+      assert Enum.sort(Enum.uniq(for t <- r.terminals, do: t.alice)) ==
+               [{:ok, {:exit, {:nodedown, :right}}}, {:ok, {:ok, 1}}]
+    end
+
+    test "a caller that asks again after nodedown is counted twice" do
+      r = door("insists", :insists)
+      assert {r.kind, r.property} == {:counterexample, "one_outcome"}, Check.format(r)
+
+      assert Enum.sort(Enum.uniq(for t <- r.terminals, do: t.alice)) ==
+               [{:ok, {:ok, 1}}, {:ok, {:ok, 2}}]
     end
   end
 end

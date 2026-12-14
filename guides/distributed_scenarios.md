@@ -392,8 +392,6 @@ Each of these stops the check as `unsupported` and names what was
 reached:
 
 - more than three nodes;
-- a `gen_statem` that answers a caller on another node with a
-  `{:reply, from, value}` action (`:gen_statem.reply/2` is modelled);
 - `GenServer.multi_call` and `GenServer.abcast`, `:erpc`, `:rpc` and
   `Node.spawn` (as calls the model does not have), and
   `GenServer.start` or `start_link` of a process on another node (a

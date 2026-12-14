@@ -1331,11 +1331,6 @@ SmResult(p, v, ctx, mb) ==
                        IN [i \in 1..Len(rp) |-> <<ReplyDest(PidOf(Elem(Elem(rp[i], 2), 1)), TagRef(Elem(Elem(rp[i], 2), 2))),
                              [k |-> "reply", ref |-> TagRef(Elem(Elem(rp[i], 2), 2)), val |-> Elem(rp[i], 3)]>>]
   IN  IF f.kind \in {"bad", "unsup"} THEN f
-      \* (replies between nodes are messages on their way; those of a
-      \* gen_statem's actions are put into the mailbox here)
-      ELSE IF \E i \in 1..Len(f.acts) : ActReply(f.acts[i]) /\
-                Remote(p, ReplyDest(PidOf(Elem(Elem(f.acts[i], 2), 1)), TagRef(Elem(Elem(f.acts[i], 2), 2))))
-      THEN SmUnsup("a reply action of a gen_statem to a caller on another node is not modelled")
       \* (gen_statem makes the enter call again, and again)
       ELSE IF "enter" \in DOMAIN ctx /\ SmRepeats(v)
       THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
@@ -1425,6 +1420,35 @@ SmResult(p, v, ctx, mb) ==
 
 \* (a result that is no result changes nothing)
 SmSys(r) == IF "sys" \in DOMAIN r THEN r.sys ELSE sys
+
+\* Replies of a gen_statem's actions, s a sequence of <<receiver, message>>:
+\* those to this node go into the mailbox (Near, EnqSeq), those to another
+\* node go on their way (FarSent), as the reply of a GenServer does
+\* (FarReplied); one that finds the nodes apart is lost.
+Near(p, s) == IF GlaNodes = {} THEN s ELSE SelectSeq(s, LAMBDA x : ~Remote(p, x[1]))
+RECURSIVE FarSent(_, _, _)
+FarSent(s, p, seq) ==
+  IF GlaNodes = {} \/ seq = <<>> THEN s
+  ELSE LET x == Head(seq)
+       IN  IF ~Remote(p, x[1]) \/ Apart(p, NodeAt(x[1])) THEN FarSent(s, p, Tail(seq))
+           ELSE FarSent([Dial(s, NodeAt(p), NodeAt(x[1])) EXCEPT
+                           !.doomed = @ \cup {<<x[1], x[2], p, "mail", PosIn(s, p, x[1])>>}],
+                        p, Tail(seq))
+\* what a gen_statem sends with a callback's return (r: SmResult): the
+\* answer to the process that started it, and the first reply
+SmAck(ctx, val) == <<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> val]>>
+SmTold(ctx) == ctx.k = "sminit" /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter) /\ ctx.sref \notin sys.late
+SmReps(p, v, ctx, r) ==
+  IF SmTold(ctx) /\ r.kind = "go" THEN <<SmAck(ctx, TTup(<<TAtom("ok"), TPid(p)>>))>> \o r.replies
+  ELSE IF SmTold(ctx) /\ (v = TAtom("ignore") \/ IsTagged(v, 2, "error")) THEN <<SmAck(ctx, v)>>
+  ELSE r.replies
+\* ... and of these, what goes out in that step
+SmFirst(p, v, ctx, r) ==
+  IF r.kind = "unsup" THEN <<>>
+  ELSE IF r.kind = "bad" THEN (IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>)
+  ELSE LET reps == SmReps(p, v, ctx, r) IN IF reps = <<>> THEN <<>> ELSE <<Head(reps)>>
+SmSysFar(p, v, ctx, mb) ==
+  LET r == SmResult(p, v, ctx, mb) IN FarSent(SmSys(r), p, SmFirst(p, v, ctx, r))
 
 RECURSIVE EnqSeq(_, _)
 EnqSeq(mb, s) ==      \* s: sequence of <<receiver, message>>; the dead get nothing
@@ -1587,7 +1611,7 @@ Return(p, v, mb, ctx, lst) ==
              THEN LET ack == IF ctx.k = "sminit" /\ "starter" \in DOMAIN ctx
                              THEN <<<<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> TTup(<<TAtom("ok"), TPid(p)>>)]>>>>
                              ELSE <<>>
-                      sent == EnqSeq(mb, ack \o (IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>))
+                      sent == EnqSeq(mb, ack \o Near(p, IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>))
                       reason == ExitReason(TAtom("error"), r.why)
                   IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
                       ELSE IF HasTerm(p) /\ "state" \in DOMAIN r
@@ -1613,14 +1637,9 @@ Return(p, v, mb, ctx, lst) ==
                       \* ones in steps of their own (SmFlush)
                       \* a gen_statem started during the run tells the process
                       \* that waits in start_link, as a GenServer does
-                      told == ctx.k = "sminit" /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
-                              /\ ctx.sref \notin sys.late
-                      ack(val) == <<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> val]>>
-                      reps == IF told /\ r.kind = "go"
-                              THEN <<ack(TTup(<<TAtom("ok"), TPid(p)>>))>> \o r.replies
-                              ELSE IF told /\ (v = TAtom("ignore") \/ IsTagged(v, 2, "error")) THEN <<ack(v)>>
-                              ELSE r.replies
-                      e   == EnqSeq(mb1, IF reps = <<>> THEN <<>> ELSE <<Head(reps)>>)
+                      reps == SmReps(p, v, ctx, r)
+                      \* (a reply to another node goes on its way: SmSysFar)
+                      e   == EnqSeq(mb1, IF reps = <<>> THEN <<>> ELSE Near(p, <<Head(reps)>>))
                       more == IF reps = <<>> THEN <<>> ELSE Tail(reps)
                       \* With state enter calls: after init/1 and after every
                       \* change of state the callback is called with enter and
@@ -2223,10 +2242,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
                THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
                \* (a result that was thrown is a result)
                ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "ret"
-               THEN SmSys(SmResult(p, o.val, ctx, mb))
+               THEN SmSysFar(p, o.val, ctx, mb)
                ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "exit" /\ "class" \in DOMAIN o
                        /\ o.class = TAtom("throw")
-               THEN SmSys(SmResult(p, o.raw, ctx, mb))
+               THEN SmSysFar(p, o.raw, ctx, mb)
                ELSE sys
          \* a GenServer taking a message stops its idle timeout; a return
          \* with a timeout starts one
@@ -2236,7 +2255,9 @@ Apply(p, o0, mb, ctx0, lst0) ==
                  ELSE NoneT
          \* (a reply for a caller on another node goes on its way)
          sysA == IF halt' # <<>> THEN sysA0 ELSE FarReplied(p, o, ctx, sysA0)
-         gla_resumed == IF lst.act = "resume" /\ frame[p].wait.ref \in sys.atag
+         \* (... and its alias ends with that: a further reply that arrives
+         \* later is dropped, one that is already in the mailbox stays)
+         gla_resumed == IF lst.act = "resume" /\ (frame[p].wait.ref \in sys.atag \/ "far" \in DOMAIN frame[p].wait)
                         THEN [sysA EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sysA
          \* (the reply of a call to another node: demonitor(Mref, [flush]))
          gla_afterCall == IF lst.act = "resume" /\ "far" \in DOMAIN frame[p].wait
@@ -2620,16 +2641,17 @@ SmFlush(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc = "smflush"
   /\ LET e    == frame[p].env
-         e1   == EnqSeq(mbox, <<Head(e.rest)>>)
+         e1   == EnqSeq(mbox, Near(p, <<Head(e.rest)>>))
+         far  == FarSent(sys, p, <<Head(e.rest)>>)
          more == Tail(e.rest)
          lst  == [act |-> "reply", p |-> p, in |-> <<>>,
                   out |-> <<"reply", Head(e.rest)[1], Head(e.rest)[2].val>>, loc |-> ""]
      IN  IF e1.over # <<>> THEN Halt(<<"overflow", "mailbox", e1.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
          ELSE IF more # <<>>
-         THEN Local(p, e1.mb, [frame[p] EXCEPT !.env.rest = more], st[p], lst) /\ UNCHANGED <<heap, sys>>
+         THEN Local(p, e1.mb, [frame[p] EXCEPT !.env.rest = more], st[p], lst) /\ sys' = far /\ UNCHANGED heap
          ELSE IF e.stop
-         THEN DoStop(p, e.reason, st[p], e1.mb, lst) /\ UNCHANGED <<heap, sys>>
-         ELSE Local(p, e1.mb, e.next, st[p], lst) /\ UNCHANGED <<heap, sys>>
+         THEN DoStop(p, e.reason, st[p], e1.mb, lst) /\ sys' = far /\ UNCHANGED heap
+         ELSE Local(p, e1.mb, e.next, st[p], lst) /\ sys' = far /\ UNCHANGED heap
 
 (* A state enter call: the callback with enter and the state it comes from. *)
 SmEnter(p) ==

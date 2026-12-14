@@ -51,6 +51,18 @@ defmodule Fix.RemoteCall.Door do
     do: {:keep_state, n + 1, [{:reply, from, n + 1}]}
 end
 
+# ... one whose actions answer twice (the caller's alias ends with the
+# first reply; the second is dropped)
+defmodule Fix.RemoteCall.Twice do
+  @behaviour :gen_statem
+
+  def callback_mode, do: :handle_event_function
+  def init(n), do: {:ok, :open, n}
+
+  def handle_event({:call, from}, _request, :open, n),
+    do: {:keep_state, n + 1, [{:reply, from, n + 1}, {:reply, from, :again}]}
+end
+
 # ... and one that answers with :gen_statem.reply/2
 defmodule Fix.RemoteCall.Gate do
   @behaviour :gen_statem
@@ -296,6 +308,44 @@ defmodule Fix.RemoteCall do
     {:ok, gate} = :gen_statem.start(Fix.RemoteCall.Gate, 0, [])
     send(alice, {:server, gate})
     :served
+  end
+
+  # ... and to one that answers with a reply action, or with two
+  def serves_door(alice) do
+    {:ok, door} = :gen_statem.start(Fix.RemoteCall.Door, :closed, [])
+    send(alice, {:server, door})
+    :served
+  end
+
+  def serves_twice(alice) do
+    {:ok, door} = :gen_statem.start(Fix.RemoteCall.Twice, 0, [])
+    send(alice, {:server, door})
+    :served
+  end
+
+  def asks_twice(_bob) do
+    door = server()
+    first = :gen_statem.call(door, :inc)
+    second = :gen_statem.call(door, :inc)
+
+    stray =
+      receive do
+        m -> m
+      after
+        200 -> :nothing
+      end
+
+    {first, second, stray}
+  end
+
+  # (the second answer, for as long as it takes)
+  def asks_waits(_bob) do
+    door = server()
+    first = :gen_statem.call(door, :inc)
+
+    receive do
+      m -> {first, m}
+    end
   end
 
   # ---- a call with a time, and no clock: it gives up at any moment, and

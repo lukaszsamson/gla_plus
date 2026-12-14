@@ -189,9 +189,7 @@ on two nodes, links between nodes that are there or not at the start
 
 - More than three nodes. `:global` on three nodes, with
   `auto_connect: false`, on nodes that start without their link, and
-  after a node has stopped. A `gen_statem`'s reply actions to a caller
-  on another node;
-  `GenServer.multi_call`; `Process.exit/2` to a process of
+  after a node has stopped. `GenServer.multi_call`; `Process.exit/2` to a process of
   another node; `:erpc`, `:rpc`, `Node.spawn`; `:pg.monitor` and
   `:pg.monitor_scope`; `:net_kernel.monitor_nodes/2` with options; a
   distributed `Registry`. A node stops and starts again only when a

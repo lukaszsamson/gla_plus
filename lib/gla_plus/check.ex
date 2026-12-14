@@ -1727,7 +1727,7 @@ defmodule GlaPlus.Check do
     if scenario.nodes != [] and
          Enum.any?(compiled.assumptions, &String.starts_with?(&1, "GenServer.call timeouts")),
        do: [
-         "GenServer.call, :gen_server.call and :gen_statem.call to a server on another node (a pid, {name, node}, a :global name) are three steps, as gen:call makes them: the request is on its way with a monitor of the server, the server handles it, the reply is on its way; a link that goes or a node that stops loses what is on its way and the caller exits with {{:nodedown, node}, _}, also when the server has handled the request; a server that is gone gives :noproc; a reply after nodedown or after a timeout is dropped. Not modelled: a name of another node is looked up when the call is made, not when the request arrives; without async_signals the monitor is there at once; the links fail only where the scenario's code says; a gen_statem's reply action to a caller on another node stops the check"
+         "GenServer.call, :gen_server.call and :gen_statem.call to a server on another node (a pid, {name, node}, a :global name) are three steps, as gen:call makes them: the request is on its way with a monitor of the server, the server handles it, the reply is on its way; a link that goes or a node that stops loses what is on its way and the caller exits with {{:nodedown, node}, _}, also when the server has handled the request; a server that is gone gives :noproc; a reply after nodedown or after a timeout is dropped. Not modelled: a name of another node is looked up when the call is made, not when the request arrives; without async_signals the monitor is there at once; the links fail only where the scenario's code says"
        ],
        else: []
   end
@@ -1989,7 +1989,7 @@ defmodule GlaPlus.Check do
           "time: translation #{secs(r.stats[:translate_ms])}, TLC #{secs(r.stats[:tlc_ms])}#{runs_text(r.stats[:tlc_runs])} (generated module #{div(r.stats[:code_bytes], 1024)} KB)",
         r.dir && "model: #{Path.relative_to_cwd(r.dir)}"
       ]
-      |> Enum.reject(&is_nil/1)
+      |> Enum.filter(& &1)
 
     Enum.join([head] ++ steps ++ tail, "\n")
   end

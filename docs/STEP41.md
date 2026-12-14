@@ -3669,3 +3669,35 @@ which is false. Not measured: time.
   on real nodes all gave `noconnection` with `:m1` arrived. A call to
   another node does not wait (above), so the request and what was sent
   before it can be lost together.
+
+## Step 118: a gen_statem's reply actions to a caller on another node
+
+Step 117 stopped the check there. Now a reply of a `{:reply, from, v}`
+action to a caller on another node goes on its way like the reply of a
+GenServer (`FarSent`, a `"mail"` signal in `sys.doomed`): the first
+with the callback's return, further ones in the steps of their own they
+already had (`SmFlush`), and those before a bad action with the step
+that ends the process. A reply that finds the nodes apart is lost.
+Nothing changes on one node (`Near` and `FarSent` do nothing without
+nodes; `SmReps` is the code that was in `ApplyOutcome`, moved).
+
+Found on the way, and wrong since step 117: a further reply to a call
+that had already returned landed in the caller's mailbox. The call's
+alias ends with the call (`demonitor(Mref, [flush])`, alias mode
+`demonitor`), so the BEAM drops it; only a reply that was in the
+mailbox before that stays, as the message `{[:alias | Ref], Reply}`.
+The reference of a call to another node is now in `sys.late` from the
+moment the call returns. This could be reached before this step with
+two `GenServer.reply/2` to one caller of another node.
+
+Seen on two real nodes: the reply of an action (3 of 3 runs the
+model's one outcome); two reply actions to one call, where every
+run looked at (about 30) had the second as a stray message -- the model has that outcome
+and the one where it is dropped, which the nodes did not show (argued
+from the alias, not seen). In the model only: the reply lost with the
+link (nodedown with the state changed), the caller that asks again and
+is counted twice, and the caller that waits for the second reply for
+ever.
+
+Also: since step 116 every formatted result without `cover:` had a
+line `false` (two for an exhaustive check). Fixed, with a test.

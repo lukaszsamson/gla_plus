@@ -121,8 +121,7 @@ proof.
 ### Known limits
 
 - More than three nodes; `:global` on three nodes, with
-  `auto_connect: false`, or after a node has stopped; a `gen_statem`'s
-  reply actions to a caller on another node, `GenServer.multi_call`;
+  `auto_connect: false`, or after a node has stopped; `GenServer.multi_call`;
   `Process.exit/2` across nodes; `:erpc`,
   `:rpc`, `Node.spawn`; a distributed `Registry`.
 - Replay is single-node and not for scenarios with stubs.

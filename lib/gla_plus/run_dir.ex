@@ -197,8 +197,12 @@ defmodule GlaPlus.RunDir do
           MaxCallTimeouts: "<- GlaMaxCallTimeouts"
         ]
 
-  @doc "A TLC config. `constants` is a keyword list of name to text."
-  def cfg(constants, invariants, properties \\ []) do
+  @doc """
+  A TLC config. `constants` is a keyword list of name to text. `opts`:
+  `next:` the next-state relation (default `Next`), `constraint:` a
+  state constraint.
+  """
+  def cfg(constants, invariants, properties \\ [], opts \\ []) do
     """
     CONSTANTS
     #{Enum.map_join(constants, "\n", fn
@@ -206,7 +210,8 @@ defmodule GlaPlus.RunDir do
       {k, v} -> "  #{k} = #{v}"
     end)}
     INIT Init
-    NEXT Next
+    NEXT #{Keyword.get(opts, :next, "Next")}
+    #{if c = opts[:constraint], do: "CONSTRAINT #{c}", else: ""}
     VIEW view
     CHECK_DEADLOCK TRUE
     INVARIANTS

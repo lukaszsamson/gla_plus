@@ -3226,8 +3226,9 @@ PgDeliver(q) ==
   /\ gla_turn' = 0
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle, gla_doze>>
 
-LocalStep ==
-  /\ KernelStep
+\* (what every step of LocalStep writes after the kernel's step: pg's view
+\* of the nodes, the starts and ends of processes)
+GlaStepAfter ==
   /\ pgNet' = IF GlaNodes = {} \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn)
               THEN pgNet ELSE [q \in PgOwners(sys') |-> PgNext(sys', q)]
   /\ lifecycle' =
@@ -3239,6 +3240,7 @@ LocalStep ==
                ELSE IF died # {} THEN LET q == CHOOSE x \in died : TRUE
                                       IN Append(lifecycle, TTup(<<TAtom("exit"), TPid(q), status'[q].reason>>))
                ELSE lifecycle
+LocalStep == KernelStep /\ GlaStepAfter
 
 Next ==
   LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
@@ -3249,6 +3251,61 @@ Next ==
              /\ gla_turn' = 0
              /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze>>
      ELSE LocalStep \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
+
+(* Random search (step 114): Next written as a disjunction at the top, so  *)
+(* that TLC's simulation takes it apart into actions (one for each process *)
+(* of Procs, one for each kind of step of the system, the overflow), picks *)
+(* one at random and works out the successors of that one only (another    *)
+(* if it has none; a run ends as deadlocked only when none has one). It is *)
+(* Next with the IF and LocalStep's /\ distributed over GlaAllSteps' \/:   *)
+(* the same steps, from every state; only the chances of a step differ.    *)
+(* Steps of a node are always apart here (GlaNodeSteps is FALSE in a      *)
+(* random search, and MC assumes it), and KernelStep is then GlaAllSteps  *)
+(* with gla_turn and gla_doze as below. The list of steps is GlaAllSteps'  *)
+(* own (test/step114_random_speed_test.exs compares the two).             *)
+GlaSimFull == halt = <<>> /\ \E q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox
+GlaSimAfter ==
+  /\ gla_turn' = 0
+  /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+  /\ GlaStepAfter
+GlaSimNext ==
+  \/ /\ GlaSimFull
+     /\ LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
+            q == CHOOSE q \in full : TRUE
+        IN /\ Halt(<<"overflow", "mailbox", q>>,
+                   [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
+           /\ gla_turn' = 0
+           /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze>>
+  \/ \E p \in Procs :
+       /\ ~GlaSimFull
+       /\ \/ Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
+          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
+          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
+          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
+          \/ NodeDown(p) \/ NodeUp(p)
+       /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E e \in sys.pg : PgForget(e)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E e \in sys.gl : GlForget(e)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E e \in sys.rgp : RgForget(e)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ ConnectPending /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E w \in sys.gnWrites : GnDeliver(w)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ GnExchange /\ GlaSimAfter
+  \/ ~GlaSimFull /\ GnResolved /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E e \in sys.gn : GnDown(e)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ Tick /\ GlaSimAfter
+  \/ ~GlaSimFull /\ TimerStall /\ GlaSimAfter
+  \/ ~GlaSimFull /\ CallStall /\ GlaSimAfter
+  \/ ~GlaSimFull /\ Stutter /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E q \in DOMAIN pgNet : PgDeliver(q))
+(* The constraint of a random search: false in a state whose only step is  *)
+(* the stutter (a finished run, a halt), so that TLC ends the run there    *)
+(* instead of stuttering to the depth. TLC checks the invariants on a      *)
+(* state before it looks at the constraint, and a state with no step at    *)
+(* all (a deadlock) has no stutter either: there it is true.               *)
+GlaSimGoOn == ~((Terminal /\ Settled) \/ halt # <<>>) \/ ENABLED (Next /\ vars' # vars)
 
 (* For the runner: the budget is used up and a timer could still reach a   *)
 (* live process (one cancelled asynchronously included). The behaviours in *)

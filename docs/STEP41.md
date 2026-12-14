@@ -3031,3 +3031,220 @@ pause removes the race in `three` and `three_line` (no failure of them
 was seen to reproduce); what made the two observed failures of step
 101 (the new failure text will say whether the timeline was kept); the
 issue 33 margin. Not run: the slow suite, other Elixir/OTP pairs.
+
+## Step 114: a faster random search
+
+Step 112 found the random search as slow as the full one (B: 711 to
+735 s; C: nothing in 800 s, about 1 350 states). A review named three
+causes in TLC's `SimulationWorker`. Each was taken as a hypothesis,
+checked against the bytecode of TLC 2.19 (`javap -c` on the pinned
+jar) and measured; two were built.
+
+### How it was measured, and the machine
+
+Run directories of the three cases were made once by `Check.run`
+(scratch copies of the tests with `search:` added, as in step 112) and
+TLC was then run on copies of them directly, one at a time, with the
+project's JVM and flags (`/opt/homebrew/opt/openjdk@21`, `-Xss1g`,
+`-XX:+UseParallelGC`, default heap), one worker unless said, the same
+seeds. Before each run the 1-minute load was read and the run waited
+(at most 3 to 10 minutes) for it to be below 8; the load is in the raw
+log of every number below and was 5 to 9.5 for all of them but three
+(C seed 2 of the first baseline at 12.8, C h12 seed 1 at 11.5, a
+throughput run at 10.3: within the spread of the others). The machine
+is shared: other agents' TLC runs were going throughout, and swap was
+34.2 of 34.8 GB used at the start. "TLC s" is the wall time of the JVM,
+including its start (parsing and the initial state): 8.1 s for A, 9.0
+s for B, 10.7 s for C, measured with one run of depth 1.
+
+Cases as in step 112: A step 101's copy that takes a stream of any
+generation, `held` (trace 304, depth 450); B step 109 issue 32, the
+left shard killed at any moment (trace 706, depth 1060); C step 109
+issue 33, two shards, shards 1 held (trace 920, depth 1400); 100 runs.
+For throughput the same scenarios without the violation (scratch, not
+kept): A step 101 `held` with the code as it is, B issue 32 with no
+kill, C issue 33 with the shards 1 held and the lease that ends
+(`back_after_expiry`); all three pass exhaustively in their tests.
+
+### First: step 112's times were the machine
+
+Alone on the machine, with the settings of step 112, the three are
+found in seconds:
+
+    case   TLC s to the violation (seeds 1, 2, 3)   states checked    step 112
+    A      10.2  12.6  13.7                         1 442 - 2 359     43 - 67 s wall
+    B      14.2  15.0  15.8                         2 877 - 3 225     711 - 735 s TLC
+    C      18.8  23.5  20.0                         4 794 - 5 435     not in 800 s
+
+A second set at another hour (seeds 1 to 5, with TLC writing every
+finished run to a file to count them): A 9.4 to 11.8 s, B 12.2 to
+13.4 s, C 14.8 to 22.6 s; the violation was in the first run for 4 of
+5 seeds of A, 4 of 5 of B and 5 of 5 of C, in the second for the rest.
+So for these three, one worker and 100 runs, the search itself is 2
+to 12 s; the rest is TLC's start. In step 112 up to ten of these JVMs
+ran at once, each with a default heap of 7.3 GB on a machine of 32 GB:
+that the slowness was the swapping that follows is inferred (the swap
+was full when this step began), not measured. The first measurement
+the step 112 numbers needed was this one.
+
+### H1: one action, all successors computed, invariants on all
+
+Held as a description of TLC, by the bytecode:
+`SimulationWorker.randomNextStates` picks an action at random among
+`tool.getActions()` and calls `getNextStates` for that action only;
+if it has no successor it tries the others, stepping through the
+array by a random prime, and returns null (a deadlock, if
+`CHECK_DEADLOCK`) only when none has one. `simulateRandomTrace` then
+checks `isGoodState`, every invariant and every implied action on
+**every** successor of that action, and keeps one at random. And
+`Tool.getActionsAppl` splits the next-state relation only at
+`\/`, at `\E` over a set that can be evaluated without a state, and
+through definitions and LET; `IF` is not split. GlaKernel's `Next` is
+`LET ... IN IF ... THEN ... ELSE ...`: one action (every step of a
+trace is labelled `<Next line 3263 ...>`). So a disabled pick does not
+end the trace: the proposal is not wrong on that account.
+
+What it costs was smaller than the reviewer expected: the states have
+few successors. Two runs of the full depth (no violation, no
+constraint; 900, 2 120 and 2 800 steps) checked 1.9, 1.2 and 1.3
+successors a step with `Next`, and 1.5, 1.0 and 1.0 with the actions
+apart. In the violating runs of B and C there are 4 to 5 a step either
+way (the killer's choice, timers: inside one action). A profile (JFR,
+C's control, 10 runs) has 82 % of the samples in the simulation loop:
+74 % in `getNextStates`, 8 % in the invariants.
+
+Built: `GlaSimNext` in GlaKernel.tla, after `Next`: the same relation
+with the IF and LocalStep's conjunction distributed over GlaAllSteps'
+disjunction (the overflow of pg's mailboxes; one action for each
+process of Procs, with all of its kinds of step; one for each kind of
+step of the system: Reap, LateDown, timers, PgForget, GlForget,
+RgForget, ConnectPending, GnDeliver, GnExchange, GnResolved, GnDown,
+Tick, TimerStall, CallStall, Stutter, PgDeliver). Every step of `Next`
+is a step of `GlaSimNext` from the same state and the other way round:
+by distribution, with `KernelStep` = `GlaAllSteps /\ gla_turn' = 0 /\
+gla_doze' = ...` because `GlaNodeSteps` is FALSE in a random search
+(`Scenario.node_steps?/1` is false for one; MC now has `ASSUME
+~GlaNodeSteps` as well, so a model that broke that would not run).
+`node_steps: :together` stays as it was: taken apart in a random
+search. LocalStep's writes of pgNet and lifecycle became `GlaStepAfter`
+so that the two use one text; the list of steps is GlaAllSteps' own,
+which `test/step114_random_speed_test.exs` compares. What changes is
+the chance of a schedule: uniform over the actions that have a step
+(about), then over that action's successors, where it was uniform over
+all successors.
+
+    the same 2 runs of full depth, TLC's search s / states checked
+    case   Next                         GlaSimNext
+    A      4  6  5 / 1 703 - 1 720      3  4  5 / 1 364 - 1 369
+    B      6  5  6 / 2 459 - 2 502      4  5  4 / 2 169
+    C      8  7  7 / 3 664 - 3 731      5  5  5 / 2 909 - 2 912
+
+(seconds from TLC's "Starting" to its "Finished", whole seconds.)
+How often a run finds the violation: for A it went down (runs before
+the one that found it, seeds 1 to 5: 0 1 0 0 0 with `Next`, 1 0 1 2 1
+apart); for B (0 0 1 0 0 against 0 0 0 1 0) and C (all in the first
+run both ways) it did not change.
+
+### H2: a finished run stutters to the depth
+
+Held. `Stutter` (Terminal and Settled, or a halt) stays enabled, and
+TLC takes a step until the depth: every one evaluates Next and every
+invariant, the `finally:` laws among them, on the same state. The
+order the fix needs is in the bytecode: the successors of the chosen
+action are checked (invariants, implied actions) at offsets 151 to
+507 of `simulateRandomTrace`; the one kept is then tested with
+`isInModel` (the constraints) and `isInActions`, and a false ends the
+trace after it has been added to it (offsets 510 to 584, and 93 to 97
+on the next turn). A state that fails the constraint has had its
+invariants checked; a state with no successor is found deadlocked only
+when it is expanded, so the constraint must be true there.
+
+Built: `GlaSimGoOn`, the constraint of a random search:
+`~((Terminal /\ Settled) \/ halt # <<>>) \/ ENABLED (Next /\ vars' #
+vars)`: false only where the stutter is enabled and nothing else is
+(a timer that can still fire, or anything else, keeps the run going).
+A deadlocked state has no stutter, so it is true there. ENABLED is
+evaluated only in states that are Terminal and Settled or halted.
+
+Tests (`test/step114_random_speed_test.exs`, all with both fixes, the
+default now): the lost update of step 65 as a `finally:` law, which
+only the end state of a run violates, is found with seeds 1, 2 and 3
+(and the trace is formatted, steps numbered without gaps); the
+repaired client is `:no_violation_found` with seeds 1, 2 and 3 and its
+30 runs of depth 300 check fewer than a quarter of 9 000 states; a
+deadlock (step 106's `random_stuck`, depth 400) is reported as one.
+Step 106's tests pass unchanged (the trace that replays on the BEAM,
+the same seed giving the same trace, overflow inconclusive, the
+refusals).
+
+### Both: 10 runs of full depth, the scenarios without the violation
+
+    TLC s (seeds 1, 2, 3)          states checked
+    case   Next      + GlaSimGoOn    + GlaSimNext (both)
+    A      16.7 18.9 19.6   15.5 16.9 16.2   14.3 11.0 13.6     8 553 -> 5 405 -> 3 669
+    B      22.9 24.3 20.8   19.5 18.2 19.6   13.8 13.8 17.4    12 460 -> 7 616 -> 6 005
+    C      31.1 31.0 30.9   25.1 25.8 25.9   18.1 18.2 18.4    18 462 -> 13 394 -> 9 424
+
+Without TLC's start (8 to 11 s) the search of C went from about 20 s
+to about 7.5 s, B from about 14 to 6, A from about 10 to 4: 2 to 2.7
+times. The JFR samples in the simulation loop of C went from 1 354 to
+598.
+
+On the three violations, found in the first run or nearly, nothing
+changes that the start does not hide (paired runs at one hour, TLC s,
+seeds 1 to 3): A 9.7 10.6 10.6 before, 10.6 9.4 10.1 after; B 12.6
+13.0 12.9 / 12.3 12.1 12.7; C 15.9 18.1 16.7 / 14.6 19.1 18.1.
+
+### H3: deep comparison in GlaSimNormalize; TLCEval in Filed
+
+Not held. Measured on C's control with both fixes, 10 runs of 1400:
+
+    GlaSimNormalize   TLCEval around Filed's maps   TLC s (seeds 1, 2, 3)
+    yes               no  (as it is)                18.1 18.2 18.4
+    yes               yes                           23.2 22.2 20.3
+    no                yes                           25.5 20.7 20.0
+    no                no                            23 states in 300 s (stopped)
+
+TLCEval around `Filed` alone is enough to keep the runs from slowing
+down (step 106's closures), but it is not faster than the comparison,
+and the two together are slower. In the profile the comparison
+(`equals` under an invariant) is 3 % of the samples. Dropped: the
+kernel's Filed is unchanged, so the full search is untouched by this
+step but for LocalStep's text (`GlaStepAfter`, the same conjuncts).
+That was checked: the 49 checks of `test/step105_node_steps_test.exs`
+and `test/step107_distributed_laws_test.exs` give the same verdicts and
+the same generated and distinct states (GLA_STATES) with the kernel of
+before (GLA_PRIV) and after; their TLC time was 146.7 s before and
+153.8 s after, at loads of 8 to 10, which is within what the machine
+varies by (not shown to be equal).
+
+### Workers
+
+Four workers instead of one, with both fixes, 100 runs: A 10.4 9.7
+10.0, B 13.7 13.3 12.8, C 15.9 15.3 14.9 TLC s, with four times the
+states checked. Where the first run finds the violation more workers
+only do more of the same; where a violation needs many runs they
+would help, but none of these does and it was not measured. The
+default stays one worker, the one with which a seed gives the same
+runs again.
+
+### What was run and what was argued
+
+Run: everything in the tables, once per seed. End to end through
+`Check.run` with the change: the three controls give
+`:no_violation_found` with 20 runs of depth 1400 for seeds 1, 2 and 3
+(no pass, no violation); the three cases give their counterexample,
+formatted as before ("found by a random search ..."), seed 1, 100
+runs: A 1 672 states checked, B 2 735, C 4 355. Their whole times
+(GLA_TIMING) were 21.7, 34.2 and 53.1 s, of which TLC as `Check` counts
+it 17.2, 28.8 and 47.5 s, against 10 to 19 s of the JVM alone: the rest
+is reading and parsing TLC's output, which for C is a trace of 920
+states of about 2 000 lines each. That is now the largest part of a
+random search that finds its violation in the first run; where in the
+reading it goes was not measured and nothing was changed there. Read from the bytecode: the action choice, the order of
+the checks and the constraint, the splitting of Next. Argued, not
+checked by a tool: that GlaSimNext and Next have the same steps (by
+distribution, and the test that compares the lists of actions);
+that the cause of step 112's times was swapping. Not measured: a
+violation that needs many runs (none of the three does, here), more
+seeds than three or five, `node_steps: :together` (refused as before).

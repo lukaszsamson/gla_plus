@@ -17,12 +17,16 @@ them is a statement about your program without a condition attached.
 inconclusive.
 
 How many random runs to ask for. Measured on three known violations of
-traces of 300 to 900 steps (docs/STEP41.md, step 112): ask for a depth
-of at least the length of the trace you are looking for (1.5 times was
-enough), and for a scenario whose full search is minutes, expect the
-random search to cost minutes too: one run of a thousand steps takes
-seconds, so 100 runs may not end in the time you give it, and a
-violation was found in the first few runs where it was found at all.
+traces of 300 to 900 steps (docs/STEP41.md, steps 112 and 114): ask
+for a depth of at least the length of the trace you are looking for
+(1.5 times was enough). With one TLC on the machine each was found in
+the first or second run, in 10 to 25 s of TLC, most of it TLC's start,
+and a run of a thousand steps took a second or two; with many TLC
+processes at once on the same machine the same searches took minutes
+(step 112), so give a random search the machine. A run ends where
+nothing but the stutter is left, so a depth larger than needed costs
+little. More workers did not find these sooner, and with more than
+one the seed no longer gives the same runs.
 A search that is stopped by its time limit found nothing and says so
 as inconclusive; one that ends with `NO VIOLATION FOUND` is no
 evidence of absence, and for a violation that needs one schedule in

@@ -78,6 +78,11 @@ proof.
 - Stubs (`stubs:`) for functions the model cannot run, including
   private functions; `GlaPlus.Model.choose/1` for choices the checker
   explores; `timer_budgets`; `floats: :fractions`.
+- Random search (`search: {:random, runs:, depth:, seed:}`, TLC's
+  simulation mode): a run ends where only the stutter is left, and
+  each step works out the successors of one process or one kind of
+  step of the system instead of all (step 114: 2 to 2.7 times faster
+  runs, over the same steps).
 - `mix gla.check --replay` writes, for a counterexample of a
   single-node scenario without stubs, a script that runs the same
   schedule on the BEAM.

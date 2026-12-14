@@ -94,8 +94,8 @@ package.
 | `shard_t1.exs` | counterexample on three unmodified `Phoenix.Tracker.Shard` processes, with a model of Phoenix.PubSub written in Elixir. [docs/STEP10.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP10.md) |
 
 The examples under `examples/` are in the package: `examples/counter`
-(one node, the getting-started guide) and `examples/single_holder` (two
-nodes, the distributed guide).
+(one node, the getting-started guide), `examples/single_holder` and
+`examples/retry` (two nodes, the distributed guide).
 
 The checkout protocol of db_connection (`DBConnection.Ownership.Proxy` and
 `DBConnection.Holder`, unmodified) is checked by
@@ -177,6 +177,7 @@ checker: `Registry` (also as `{:via, Registry, _}` names), `:pg`, the
 locks and names of `:global`.
 
 Nodes (`nodes:`, two or three): sends to a pid or to `{name, node}`,
+`GenServer.call` and `GenServer.cast` to a server on another node,
 monitors and links between processes of two nodes, `Node.list/0`,
 `Node.connect/1`, `Node.disconnect/1`, `Node.monitor/2`,
 `:net_kernel.monitor_nodes/1`, `:pg` scopes on several nodes, `:global`
@@ -188,8 +189,9 @@ on two nodes, links between nodes that are there or not at the start
 
 - More than three nodes. `:global` on three nodes, with
   `auto_connect: false`, on nodes that start without their link, and
-  after a node has stopped. `GenServer.call` (and every synchronous
-  call) to a process of another node; `Process.exit/2` to a process of
+  after a node has stopped. A `gen_statem`'s reply actions to a caller
+  on another node;
+  `GenServer.multi_call`; `Process.exit/2` to a process of
   another node; `:erpc`, `:rpc`, `Node.spawn`; `:pg.monitor` and
   `:pg.monitor_scope`; `:net_kernel.monitor_nodes/2` with options; a
   distributed `Registry`. A node stops and starts again only when a

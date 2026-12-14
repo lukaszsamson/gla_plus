@@ -81,7 +81,11 @@ proof.
   own source; models of `Registry`, `:pg` and `:global`.
 - Two and three nodes (`nodes:`, `links:`, `auto_connect:`):
   `Node.connect/1` and `Node.disconnect/1`, messages on their way
-  between nodes, monitors and links across nodes,
+  between nodes, monitors and links across nodes, `GenServer.call`
+  and `GenServer.cast` to a server on another node (step 117: the
+  request on its way, the server's step and the reply on its way are
+  three steps, so a caller can be told `nodedown` for a request the
+  server has handled),
   `:net_kernel.monitor_nodes/1`, `Node.monitor/2`, `:pg` across nodes,
   `:global` on two nodes, and nodes that stop and start again
   (`restart:`, `GlaPlus.Node`).
@@ -117,8 +121,9 @@ proof.
 ### Known limits
 
 - More than three nodes; `:global` on three nodes, with
-  `auto_connect: false`, or after a node has stopped; synchronous calls
-  to a process of another node; `Process.exit/2` across nodes; `:erpc`,
+  `auto_connect: false`, or after a node has stopped; a `gen_statem`'s
+  reply actions to a caller on another node, `GenServer.multi_call`;
+  `Process.exit/2` across nodes; `:erpc`,
   `:rpc`, `Node.spawn`; a distributed `Registry`.
 - Replay is single-node and not for scenarios with stubs.
 - Floats only as exact fractions; bitstrings that do not end at a whole

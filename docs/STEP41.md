@@ -3424,3 +3424,248 @@ trace comes back). Not run: the slow tests, other Elixir/OTP pairs.
 specced `covers/1` on a struct it had not checked yet, so Dialyzer took
 its fields for checked and called the checks after it dead; new/1 uses
 a private function now).
+
+## Step 117: GenServer.call to another node
+
+A call to a process of another node stopped a check ("remote
+synchronous calls are not modelled"). It is modelled now, with the
+monitors and the messages on their way that the kernel had.
+
+### The BEAM, as read
+
+`gen.erl` of stdlib 7.3 (OTP 28.5.0.1), `do_call/4`, the clause for a
+process that is not local or a call with a time:
+
+    Mref = erlang:monitor(process, Process, [{alias, demonitor}]),
+    Tag = [alias | Mref],
+    erlang:send(Process, {Label, {self(), Tag}, Request}, [noconnect]),
+    receive
+        {[alias | Mref], Reply} -> erlang:demonitor(Mref, [flush]), {ok, Reply};
+        {'DOWN', Mref, _, _, noconnection} -> exit({nodedown, get_node(Process)});
+        {'DOWN', Mref, _, _, Reason} -> exit(Reason)
+    after Timeout ->
+        erlang:demonitor(Mref, [flush]),
+        receive {[alias | Mref], Reply} -> {ok, Reply}
+        after 0 -> exit(timeout)
+        end
+    end.
+
+- The monitor makes the link when there is none (auto-connect); the
+  request is sent with `noconnect`, over that link or not at all.
+- The reference of the monitor is an alias of the caller for as long as
+  the monitor is there: the `DOWN` message ends it, and so does
+  `demonitor`. `gen:reply/2` sends to the alias, with an ordinary send
+  (which makes a link). A reply to an alias that has ended is dropped by
+  the caller's node.
+- `GenServer.call/3` (Elixir 1.21.0-rc.0) looks the server up first:
+  `{name, node}` of another node is left as it is, a `:global` name
+  becomes its pid; and wraps the exit: `{reason, {GenServer, :call,
+  [server, request, timeout]}}`. So: `{{:nodedown, node}, _}`,
+  `{:noproc, _}`, `{:timeout, _}`, `{reason_of_the_server, _}`.
+- The request is not taken back by anything: after `nodedown` and after
+  a timeout the server handles it if it has arrived.
+
+### The model
+
+All in `priv/tla/GlaKernel.tla`; no new variable, no new field of
+`sys`, nothing new in the generated code (the hand-written models of
+`test/hand_models` are unchanged).
+
+- **The call** (`FarTarget`, `FarCall`, the clause of `ApplyOutcome`
+  for a call): the address says that it goes to another node (a pid of
+  another node, `{Name, Node}` with another node, a `:global` name
+  whose process is on another node). The caller's step makes the
+  monitor by the kernel's own `monitor` (`SysCall`, with `[alias:
+  :demonitor]`: `sys.mons`, `sys.als`, the dial, `noconnection` when
+  there is no link and none is made, `noproc` by `LateDown` for a
+  server that is gone) and puts the request into `sys.doomed` as a
+  `"mail"` signal after those of the caller to the server that are on
+  their way. The caller waits (`wait.far` has the node). Nothing of the
+  server's node is read except what a send and a monitor read already.
+- **The request arrives** (`Reap`, unchanged): the `[k |-> "call"]`
+  entry goes into the server's mailbox; `Disconnect` and `NodeDown`
+  take it away with the other mail between the two nodes.
+- **The server's step** (`Receive`, unchanged): `handle_call/3` with
+  `from = {pid, [alias | ref]}`.
+- **The reply** (`FarReplies`, `FarReplied` in `Apply`): a reply for a
+  caller on another node is a `"mail"` signal, with a dial, after the
+  signals of the server to the caller that are on their way (a `DOWN`
+  that `Disconnect` made is one of them, so it arrives first). The
+  places that put a reply into a mailbox leave such a reply out: the
+  return of `handle_call/3`, `{stop, Reason, Reply, State}` (after
+  `terminate/2` when there is one), `GenServer.reply/2`.
+- **The reply arrives** (`Reap`, `FarReplyLands`): it is the caller's
+  if the call's alias is still in `sys.als`; else it is dropped. The
+  alias ends where the kernel ended a `[alias: :demonitor]` already:
+  when the `DOWN` arrives (`Reap`, `Bury`, `LateDown`), and with the
+  node (`NodeDown`).
+- **The caller goes on**: `Resume` takes the reply (and takes the
+  monitor, its alias and a `DOWN` that has arrived away: `demonitor(Mref,
+  [flush])`); `CallerDown` takes the `DOWN` message when no reply is in
+  the mailbox (`CallGone`) and the call exits with the message's reason,
+  `{nodedown, Node}` for `noconnection`; `CallTimeout` as before, and
+  takes the monitor away. `Resume` and `CallTimeout` wait while a `DOWN`
+  of the call is on its way to the caller (as the kernel's `demonitor`
+  does), so that none arrives after the monitor is gone.
+
+Three things are schedulable apart: the request's arrival, the
+server's step, the reply's arrival (and, before the first, the link
+being made). `GenServer.cast` to another node was modelled already (a
+message on its way); it is in the tests now.
+
+A consequence for a call written out by hand (`send(pid,
+{:"$gen_call", {self(), ref}, request})`, which the kernel takes for a
+call: `AsCall`) to a server on another node: its reply was put into the
+caller's mailbox in the server's step; it is a message on its way now.
+
+A call to another node does not wait for the caller's earlier messages
+to the server to arrive (a call on one node does, `Between`): it is a
+signal behind them, and one link that goes can take them all.
+
+### Each outcome, and whether real nodes showed it
+
+`test/step117_remote_call_test.exs`, fixture
+`test/fixtures/remote_call.ex`: alice on the left node, bob on the
+right; bob starts the counter and sends alice its pid; the same
+functions run in the model and on two `:peer` nodes
+(`GlaPlus.TwoNodes`), three times each in the test. "One outcome": the
+model has exactly this one and the nodes showed it every time.
+
+| program | outcome | model | real nodes |
+|---|---|---|---|
+| `asks` (pid), `asks_name` (`{:counter, node}`), `asks_global` (`{:global, :counter}`) | `{:ok, 1}`, counter 1 | one outcome | yes |
+| `asks_nobody`: `{:nobody, node}`; `:boom` (`{:stop, :boom, n}`); the pid again | `:noproc`, `:boom`, `:noproc` | one outcome | yes |
+| `asks_gate`: `:gen_statem.call` to a `gen_statem` that answers with `:gen_statem.reply/2`; then to `{:nobody, node}` | `1`, then `{:noproc, {:gen_statem, :call, _}}` | one outcome | yes |
+| `asks_cut`: `handle_call` takes the link away and replies | `{:nodedown, :right}`, counter 1, no reply in the mailbox afterwards | one outcome | yes |
+| `asks_again`: the same, and the caller asks again | `{:nodedown, :right}`, then `{:ok, 2}`, counter 2 | one outcome | yes |
+| `asks_halt`: `handle_call` has a process of the caller's node stop the server's node; then a call to the pid and one to the name while it is down | three times `{:nodedown, :right}` | one outcome | yes |
+| `asks_late`: timeout 10, the server replies at 100 (`clock: :quiet`) | `:timeout`, nothing in the mailbox at 300, counter 1 | one outcome | yes |
+| `casts`: to the pid and to `{name, node}` | counter 2 | one outcome | yes |
+| `asks_race`, `asks_raced`: the link goes at any moment of the call | `{:ok, 1}`/1; `nodedown`/0; `nodedown`/1 | exactly these three | a race, see below |
+| `asks_soon`: timeout 50, no clock | `{:ok, 1}`/1; `:timeout`/0; `:timeout`/1; never a reply in the mailbox | exactly these three | only `{:ok, 1}` (the time never ran out) |
+| `asks_apart` with `auto_connect: false` | `nodedown`, counter 0 | one outcome | model only |
+| the same with `async_signals: true` (`asks`, `asks_nobody`, `asks_cut`) | as above | one outcome | model only (the option has no counterpart to switch on) |
+
+The race, on real nodes, outside the test (`TwoNodes.run`, 70 runs):
+`asks_raced` as it is in the fixture, 40 runs: 36 `{:ok, 1}`/1 and 4
+`nodedown`/0. An earlier version of the program (without the
+acknowledgement before the disconnect), 30 runs: 18 `{:ok, 1}`/1, 1
+`nodedown`/0, 2 `nodedown`/1, and 9 in which neither side finished
+(in that version the message with the server's pid is on its way when
+the link goes; it was not run in the model, and the acknowledgement is
+there since). `asks_race` (the caller's node takes the link away): 33
+of 33 `{:ok, 1}`/1; the disconnect was always first there. So each of the
+three outcomes was seen on real nodes, `nodedown` with nothing counted
+five times; it cannot be told from outside whether the request was
+lost on its way or not sent.
+
+The scenario asked for, with a property of its own in the test: a
+counter on the right node, a caller that asks again after `nodedown`, a
+process that takes the link away at any moment, and the invariant "the
+counter is at most 1": a counterexample. A caller that does not ask
+again: a pass (exhaustive, default bounds). `examples/retry` is the
+same with a ledger, and is in the guide: a counterexample of
+`at_most_once/1` with a trace of 11 steps (524 states generated, 180
+distinct), and
+a pass with a request id (719, 207).
+
+### `node_steps: :together`
+
+No new rule for a step that goes first. `GlaNodeStepsOk` has one more
+conjunct: no process waits in a call to another node. Every such call
+leaves the caller in that state (also when there is no link, or no
+server: the caller waits for the `DOWN`), so a run with one fails the
+invariant and the check is done again with the steps apart, as for a
+link between processes of two nodes. The test compares the two for
+`asks_race`: the first attempt is given up for `GlaNodeStepsOk`, and
+the verdict, the ends of runs and the number of distinct states are
+those of the check with the steps apart.
+
+### Controls
+
+The kernel of before (`GLA_PRIV`, the files of `97ecfd3`) and the one
+of this step, the same tests, `GLA_STATES` compared line by line (the
+checks of generated programs, whose names are random, as a multiset):
+
+- One node, ten test files with calls (steps 1, 2, 3, 15, 26, 28, 37,
+  66, 76, 95; 111 tests): 130 checks, the same verdict and the same
+  generated and distinct states in every one (42 135 and 17 855 in
+  all; 86 passes, 18 counterexamples, 24 inconclusive, 2 unsupported).
+- Two and three nodes (steps 83, 96, 99, 105, 107, 110; 105 tests):
+  129 checks, the same in every one (1 293 088 and 249 357 in all; 56
+  passes, 59 counterexamples, 14 unsupported). Step 96's check that a
+  call to another node stops the check is taken out of the test (in
+  both runs). None of these programs has a call to another node or a
+  reply to one, so this says that nothing else moved, and no more.
+
+On one node nothing of the change is reached: `FarTarget` is none
+without nodes, and the places that send a reply ask `Remote` first,
+which is false. Not measured: time.
+
+### What is argued only
+
+- **The monitor is there at once** (without `async_signals`), where on
+  the BEAM it is a signal that arrives. The difference could show as
+  `noproc` instead of the server's reason, when the server ends after
+  the call was made and before the monitor arrived. Such an end is not
+  caused by the call (the monitor is before the request among the
+  caller's signals to the server, and the caller does nothing else
+  while it waits), so the run in which the server ended before the call
+  was made has the same steps of every process, and there the model
+  gives `noproc`. With `async_signals` the monitor is a signal (three
+  programs run that way, model only).
+- **A name of another node is looked up when the call is made**, as for
+  a send and a monitor since step 83; on the BEAM, when the request
+  arrives. A server that takes the name while the request is on its
+  way is found on the BEAM and not in the model (`noproc`). This is a
+  behaviour the model does not have; the result lists it among its
+  assumptions. Not changed here: it is the kernel's rule for every
+  address by name between nodes.
+- **After a link went, the caller's `DOWN` is before a reply that comes
+  over a new link.** The model has it by the order of the server's
+  signals to the caller. On real nodes `asks_cut` and `asks_again`
+  showed it every time (the caller's node has to give up the old link
+  before it takes the new one); it was not forced the other way round.
+- **`Resume` and `CallTimeout` wait for a `DOWN` that is on its way.**
+  No outcome is lost: the `DOWN` arrives without any other step (the
+  link is made first if one is being made), behind the reply, and
+  `Resume` takes the reply then; a timeout before the link went is
+  another order of the same steps.
+- **`noconnect`**: that the request is not sent when the monitor found
+  no link was read in `gen.erl`, and is in the model for `auto_connect:
+  false` only, which the harness's nodes do not have.
+- `nodedown` with nothing counted, on real nodes: seen, but which of
+  "lost on its way" and "not sent" it was is not known.
+
+### What is still unsupported, or not looked at
+
+- A `gen_statem` that answers a caller on another node with a `{:reply,
+  from, value}` action: stops the check (the kernel puts those replies
+  into mailboxes in `Return` and `SmFlush`; making them messages on
+  their way is the same change at three more places and was not done).
+  `:gen_statem.reply/2` and `GenServer.reply/2` are modelled, and so is
+  `:gen_statem.call` (in stdlib 5.2 to 7.3 it is `gen:call` and
+  nothing else).
+- `GenServer.multi_call`, `abcast`, `:erpc`, `:rpc`, `Node.spawn`,
+  `GenServer.start` on another node: as before, calls the model does
+  not have.
+- `GenServer.stop/1` and `Process.exit/2` across nodes: as before.
+- `:gen_server.send_request/2` to another node: Elixir code of the
+  prelude over the kernel's monitor and send; its reply is a message
+  on its way now. Not run here, in the model or on real nodes.
+- Three nodes: nothing in the change depends on the number of nodes,
+  and step 96's check that a call stops the check there is taken out;
+  no program with a call was run on three nodes, in the model or on
+  real ones.
+- Found while reading, and not changed: a `monitor` (and `link`,
+  `exit`) of a process of another node waits until the caller's earlier
+  messages to that process have arrived (`Between(p, q) = {}` in
+  `Apply`). A program that sends `:m1` to a process of the other node
+  and then monitors it, while a third process takes the link away, has
+  three ends in the model: the monitor says nothing and `:m1` arrived or
+  not, or it says `noconnection` and `:m1` arrived. "`noconnection` and
+  `:m1` lost" (both on their way when the link goes) has no run, though
+  the BEAM's signals allow it. That is argued and not seen: twenty runs
+  on real nodes all gave `noconnection` with `:m1` arrived. A call to
+  another node does not wait (above), so the request and what was sent
+  before it can be lost together.

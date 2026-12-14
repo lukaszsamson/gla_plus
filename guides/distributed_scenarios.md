@@ -147,6 +147,8 @@ What the model has between nodes:
   on its way for any number of steps; messages of one sender to one
   receiver arrive in the order they were sent; a message can be on its
   way when the link goes, and is then lost.
+- `GenServer.call` and `GenServer.cast` to a server on another node
+  ("A call to another node", below).
 - Monitors of a process of another node; a link goes and they end with
   `:noconnection`.
 - Links between processes of two nodes (`:noconnection` when the link
@@ -164,6 +166,138 @@ What the model has between nodes:
 `view.connected` is `true` while every node sees every other (always,
 on one node); `view.links` lists the links that are there, as pairs of
 nodes in the order of their names.
+
+## A call to another node
+
+`GenServer.call/2,3`, `:gen_server.call/2,3` and `:gen_statem.call/2,3`
+to a pid of another
+node, to `{name, node}` or to a `:global` name whose process is on
+another node are modelled as `gen` makes them, in three steps that the
+checker places among all others:
+
+1. the caller monitors the server and sends the request, which is on
+   its way like any message between nodes (with `auto_connect: true`
+   the monitor makes a link that is not there);
+2. the server takes the request and its callback returns: its state has
+   the change;
+3. the reply is on its way to the caller.
+
+The caller waits for the reply or for the `DOWN` message of its
+monitor, whichever comes first, and what it gets is what `gen` gives:
+
+| what happens | the call |
+|---|---|
+| the reply arrives | returns it |
+| the link goes, or the server's node stops, before the reply has arrived | exits with `{{:nodedown, node}, {GenServer, :call, [...]}}` |
+| no link and none is made (`auto_connect: false`, a node that is down) | the same, and nothing was sent |
+| no process has the name on that node, or the pid's process is gone | exits with `{:noproc, _}` |
+| the server ends before it replies | exits with `{reason, _}` |
+| the time is over (with the bound `max_call_timeouts`) | exits with `{:timeout, _}` |
+
+`nodedown` says nothing about the request: it was lost on its way, or
+the server handled it and the reply was lost. A reply that is sent
+after the caller was told `nodedown`, or after its timeout, is dropped
+(it goes to an alias that has ended), also when the nodes have a link
+again. `GenServer.cast` is a message on its way and nothing else.
+
+### An example: asking again after `nodedown`
+
+`examples/retry/ledger.ex` has a ledger on the node `bank` and a payer
+on the node `shop` that asks again when the node was lost:
+
+```elixir
+defmodule Example.Ledger do
+  use GenServer
+
+  def init(entries), do: {:ok, entries}
+
+  def handle_call({:add, amount}, _from, entries), do: {:reply, :ok, [amount | entries]}
+
+  def handle_call({:add, id, amount}, _from, entries) do
+    if List.keymember?(entries, id, 0),
+      do: {:reply, :ok, entries},
+      else: {:reply, :ok, [{id, amount} | entries]}
+  end
+end
+
+defmodule Example.Payer do
+  def pay(ledger, request) do
+    GenServer.call(ledger, request)
+  catch
+    :exit, {{:nodedown, _node}, _call} -> GenServer.call(ledger, request)
+  end
+end
+
+defmodule Example.Network do
+  # takes the link to the ledger's node away
+  def cut(ledger) do
+    true = Node.disconnect(node(ledger))
+    :ok
+  end
+end
+
+defmodule Example.LedgerLaws do
+  # in every state: the one payment is in the ledger at most once
+  # (the state is nil before init/1 has returned)
+  def at_most_once(view), do: length(view.state.ledger || []) <= 1
+end
+```
+
+`retry.exs` lets the link go at any moment of the payment:
+
+```elixir
+%{
+  name: "example_retry",
+  files: ["ledger.ex"],
+  nodes: [bank: [:ledger], shop: [:payer, :network]],
+  servers: [ledger: {Example.Ledger, []}],
+  clients: [
+    payer: {Example.Payer, :pay, [{:pid, :ledger}, {:add, 10}]},
+    network: {Example.Network, :cut, [{:pid, :ledger}]}
+  ],
+  invariants: [{Example.LedgerLaws, :at_most_once}]
+}
+```
+
+    mix gla.check examples/retry/retry.exs
+
+```
+COUNTEREXAMPLE  Example.LedgerLaws.at_most_once/1: the function is false in a state that is reached
+    1 [ledger  ] returns {:ok, []}    (examples/retry/ledger.ex:4)
+    2 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:22)
+    3 [ledger  ] receives a mail signal
+    4 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10]}    (examples/retry/ledger.ex:7)
+    5 [network ] disconnect(:bank)    (examples/retry/ledger.ex:31)
+    6 [payer   ] receives a down signal
+    7 [payer   ] the monitor of its call says that the server or the link is gone:, the call exits with {{:nodedown, :bank}, {GenServer, :call, [#PID<ledger>, {:add, 10}, 5000]}}
+    8 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:24)
+    9 ["noproc"] the nodes reconnect
+   10 [ledger  ] receives a mail signal
+   11 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10, 10]}    (examples/retry/ledger.ex:7)
+states: 524 generated, 180 distinct, depth 12
+```
+
+The ledger had added the entry when the link went (step 4; "receives a
+mail signal" is a message from the other node that arrives); the reply
+was lost with the link, the payer was told `nodedown` and asked again
+over a new link. `retry_with_id.exs` sends `{:add, :r1, 10}`, which the ledger
+adds once for the id `:r1`:
+
+    mix gla.check examples/retry/retry_with_id.exs
+
+```
+PASS  (exhaustive for this scenario and these bounds)
+states: 719 generated, 207 distinct, depth 15
+```
+
+Both are bounded checks of this scenario (one payment, one disconnect,
+the default bounds); `test/step117_remote_call_test.exs` runs them.
+
+What is not modelled of a call between nodes (the result lists it among
+its assumptions): a name of another node is looked up when the call is
+made, not when the request arrives; without `async_signals` the monitor
+of the call is there at once, not after a message of its own; and a
+link goes only where the scenario's code takes it away.
 
 ## Links between nodes: `links:`, `auto_connect:`, `Node.connect/1`, `Node.disconnect/1`
 
@@ -258,12 +392,15 @@ Each of these stops the check as `unsupported` and names what was
 reached:
 
 - more than three nodes;
-- `GenServer.call` and every synchronous call to a process of another
-  node ("remote synchronous calls are not modelled");
+- a `gen_statem` that answers a caller on another node with a
+  `{:reply, from, value}` action (`:gen_statem.reply/2` is modelled);
+- `GenServer.multi_call` and `GenServer.abcast`, `:erpc`, `:rpc` and
+  `Node.spawn` (as calls the model does not have), and
+  `GenServer.start` or `start_link` of a process on another node (a
+  process started during the run is on its creator's node);
 - `Process.exit/2` to a process of another node, and stop requests
   across nodes ("remote links, exit signals and stop requests are not
   modelled");
-- `:erpc`, `:rpc` and `Node.spawn` (as calls the model does not have);
 - `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
   by one process;
 - `:net_kernel.monitor_nodes/2` with options, a second
@@ -348,6 +485,12 @@ programs have one outcome in the model, which makes this an equality.
 - Two nodes (steps 83 and 88): a generator of two-node programs with
   `:pg`, `:global` names and locks and a partition in the middle; 106
   generated programs of four seeds agreed.
+- A call to another node (step 117): thirteen programs, among them a
+  server that commits, takes the link away and replies (the caller has
+  `nodedown`, the state has the change), a node that stops while the
+  caller waits, a call that times out and its late reply, and a link
+  that goes while the call is made, where real nodes showed each of
+  the model's three outcomes.
 - `monitor_nodes/1` and `:global.trans` (step 91): four programs.
 - Three nodes (step 96): fifteen programs (rings, partial links,
   reconnects, monitors and links over a missing link, `:pg`), each with

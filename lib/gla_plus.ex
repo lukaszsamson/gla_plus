@@ -56,7 +56,10 @@ defmodule GlaPlus do
     * `:unsupported` - a run reached code or a library feature the model
       does not have; nothing is said about the program;
     * `:inconclusive` - a bound or a time limit was exceeded, or no run
-      finishes, so a pass would have been vacuous.
+      finishes, so a pass would have been vacuous;
+    * `:no_violation_found` - a random search (`search: {:random, ...}`)
+      made its runs and none violated a property; nothing is said about
+      the runs it did not make, so it is not a pass.
 
   ## Where to go next
 

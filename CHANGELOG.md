@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (beta)
+## 0.1.0-beta.1
 
 The first release. GLA+ is a research prototype: a pass is a bounded
 check of one scenario under the assumptions the result lists, not a
@@ -14,20 +14,50 @@ proof.
   processes' steps. `tla2tools.jar` is fetched on first use and checked
   against a pinned SHA-256; a JDK 11 or newer is needed.
 - Scenarios are plain data (`GlaPlus.Scenario`), run with
-  `GlaPlus.Check.run/1` or `mix gla.check`. Four results:
+  `GlaPlus.Check.run/1` or `mix gla.check`. Five results:
   counterexample (with a trace), pass (exhaustive or not, and why
-  not), unsupported, inconclusive. Each result lists its assumptions.
+  not), unsupported, inconclusive, and no violation found (a random
+  search found nothing: not a pass). Each result lists its
+  assumptions.
 - Properties as Elixir functions of a view of the state (`invariants:`,
   `finally:`, `observe:`), generic checks by name (`:one_outcome`,
   `:no_stray_messages`, `:no_leftover_processes`, `:no_leftover_locks`,
   and others), refinement of an abstract specification written with
   TLX or in TLA+ (`refines:`), and predicates in TLA+ (`props:`).
 - Laws a library ships for its users' code (`GlaPlus.Laws`).
+- Random search (`search: {:random, runs: N, depth: D, seed: S}`, `mix
+  gla.check --random N [--depth D] [--seed S]`): TLC's simulation mode
+  for a scenario whose states do not end in the time there is. A
+  violation is a counterexample like any other; finding none is
+  `:no_violation_found`, never a pass. `checks: [:one_outcome]`,
+  `properties:` and `refines:` are refused with it. How many runs and
+  how deep, as measured on three known violations: the guide "What a
+  result means" (steps 106 and 112).
+- Laws for programs on several nodes (step 107): property entries
+  `{Module, :function, args}`, and `GlaPlus.Laws.converges/3`,
+  `at_most_one/3`, `exactly_one/3`, `ends_linked/1`,
+  `live_owner_kept/4`, `owners/3`, `partition_heals/3`; the view has
+  `down` and `pids`; the checks `:no_stale_incarnation` and
+  `:no_dead_pids_in_tables`.
 - `GlaPlus.Laws.holders_alive/3`: no instance names a process that has
   ended as a holder (the fence between the incarnations of a node);
   used in step 111's checks of Group across two halts of a node, a
   journal or snapshot repair, and a shard killed and started again
   (docs/STEP41.md).
+- Crash points (step 108): `ets_steps: :owner` (a write of a table
+  with an heir by its owner ends a step), `yield_after:` (the return of
+  the listed functions ends a step) and `extra_steps_in:` (only these
+  processes get them), for a kill between two writes or two requests.
+- Names a scenario gives are checked (step 113): every node and
+  process a law of `GlaPlus.Laws` is given is one of the scenario's
+  (and a process is on the node it is listed under), so a misspelt
+  name is an `ArgumentError`, not a law that passes because it found
+  nothing to look at; a predicate of `at_most_one/3` or
+  `exactly_one/3` that returns no boolean stops the check as
+  unsupported; a stub of a function that does not exist is refused.
+- Each run has a directory of its own (`_gla/runs/NAME.OSPID-N`, and
+  `_gla/runs/NAME` a link to the latest), so two checks of one name at
+  once do not overwrite or delete each other's model (step 113).
 - The language: pattern matching, maps, binaries, closures with
   effects, recursion with effects, `try` around effects, the
   `Enumerable` protocol and streams with effects.
@@ -63,7 +93,7 @@ proof.
   between two nodes or a node that stops. With it a sleep
   begins before all other steps even beside an idle server of the node
   (what its step read is looked at again; the check falls back if it
-  would have differed).
+  would have differed). Steps 105 and 110.
 - The models of two and three nodes are younger than the single-node
   model and have run through fewer programs.
 
@@ -84,5 +114,5 @@ proof.
 - A large callback module can produce a generated module that TLC
   needs minutes and gigabytes for; some searches in the notes did not
   end.
-- The full test suite of the repository runs TLC and takes about two
-  hours.
+- The test suite of the repository runs TLC and takes hours; the slow
+  tests run apart, in named groups (`scripts/slow.sh`).

@@ -123,8 +123,8 @@ heap).
 
 In the repository:
 
-    mix test                  # includes TLC runs; the last full run: 1199 tests, about 125 min
-    mix test --only slow      # the large explorations
+    mix test                  # everything but the tests tagged :slow; runs TLC, takes hours
+    scripts/slow.sh           # the slow tests, in named groups (scripts/slow.sh --list)
     mix dialyzer
 
     # generated programs against the BEAM, with a seed of your own

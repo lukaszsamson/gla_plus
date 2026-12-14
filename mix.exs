@@ -4,7 +4,7 @@ defmodule GlaPlus.MixProject do
   def project do
     [
       app: :gla_plus,
-      version: "0.1.0",
+      version: "0.1.0-beta.1",
       elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
@@ -48,8 +48,7 @@ defmodule GlaPlus.MixProject do
           ],
           "Comparing with real nodes": [
             GlaPlus.TwoNodes,
-            GlaPlus.ThreeNodes,
-            GlaPlus.NodeRestarts
+            GlaPlus.ThreeNodes
           ],
           "Mix tasks": [
             Mix.Tasks.Gla.Check,
@@ -90,9 +89,11 @@ defmodule GlaPlus.MixProject do
   end
 
   # Run "mix help compile.app" to learn about applications.
+  # (:compiler: GlaPlus.Compiler works on Core Erlang with :cerl and
+  # :cerl_trees, which are OTP's compiler application's)
   def application do
     [
-      extra_applications: [:logger, :crypto, :inets, :ssl, :public_key]
+      extra_applications: [:logger, :crypto, :inets, :ssl, :public_key, :compiler]
     ]
   end
 

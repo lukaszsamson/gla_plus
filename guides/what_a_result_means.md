@@ -1,7 +1,8 @@
 # What a result means
 
-A check ends in one of four ways. Only one of them is a statement about
-your program without a condition attached.
+A check ends in one of five ways (`kind`: `:counterexample`, `:pass`,
+`:unsupported`, `:inconclusive`, `:no_violation_found`). Only one of
+them is a statement about your program without a condition attached.
 
 | Result | Means | Exit status of `mix gla.check` |
 |---|---|---|

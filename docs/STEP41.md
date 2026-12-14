@@ -2794,3 +2794,240 @@ unsound ceiling of what is built, and the built one equalled its
 ceiling in the one row where both were measured, so these are what to
 expect and not what was seen. The numbers of "What it buys" in step 110
 are those of the kernel before this step.
+
+## Step 113: properties that cannot pass by a typo, and other hardening
+
+A review named five problems. Each was first reproduced (or found not
+to hold), then fixed with a test: test/step113_law_names_test.exs,
+test/step113_harness_test.exs, and the real-node tests of step 101.
+
+### A. A misspelt name in a law
+
+Held. With `test/fixtures/dist_laws.ex` (two replicas that keep the
+last set they were sent, so an addition can be lost), `finally:
+[ends_linked([:left, :right]), converges({Fix.DistLaws, :items},
+[{:left, :ra}, {:right, :rb}])]` is a counterexample, and with
+`{:rigth, :rb}` it was an exhaustive pass: `:rigth` is no node, so it
+has no link, the default `when: :linked` took the nodes for apart, and
+the law said nothing. The same for a misspelt instance: with `:state`
+every instance that is no server is `nil`, and nils agree.
+
+Now `GlaPlus.Scenario.new/1` (so every check) goes through every entry
+of `finally:`, `invariants:` and `observe:` that is a function of
+`GlaPlus.Laws.Distributed` (whether written with `GlaPlus.Laws` or as
+the tuple) and raises an `ArgumentError` that names the law, the bad
+value and the names there are:
+
+  * `ends_linked/1`: every node is a node of `nodes:`;
+  * `converges/3`, `at_most_one/3`, `exactly_one/3`,
+    `live_owner_kept/4`, `owners/3`, `holders_alive/3`: the node of
+    every instance is a node of `nodes:` (in a scenario without
+    `nodes:`, `nil`); an instance of `:state` is a server or a
+    gen_statem (a client has no state in the view), one of `:result` is
+    a process, and either is on the node it is listed under; an
+    instance given to a function of the user that is an atom is taken
+    for a process and checked the same way;
+  * `partition_heals/3` already checked its nodes.
+
+Custom instances. The review asked to "preserve custom instance
+identifiers for custom observers". They were not lost: the instances
+are arguments of the law and reach the function as they were written
+(a tuple `{:replica, :ra}` is given as is; tested in the model, a pass
+for the `:union` replicas and a counterexample for `:last`). What the
+remark is about is the new check: an instance that is not an atom
+(`{client, :left}` in step 94, `{:lcl, :there}` in step 111) is the
+function's own identifier and is not checked; only atoms are taken for
+names of processes. A function of the user that takes an atom that is
+not a process (`left: :primary`) is refused now; none of the tests had
+one.
+
+A predicate that returns no boolean. Held: `at_most_one/3` counted an
+instance only for `true`, so a predicate that returned `:leader` (the
+role, not whether it is the leader) counted nothing, and two leaders
+passed (exhaustive, reproduced with `Fix.DistLaws.role/2`). The choice:
+the count raises (`:erlang.error({:not_a_boolean, pred, instance,
+value})`) for anything but `true` or `false`. A law function that
+raises is what the kernel already reports through `GlaPropOk`: the
+check ends `:unsupported`, "the property function
+GlaPlus.Laws.Distributed.at_most_one/4 raised: {:not_a_boolean,
+{Fix.DistLaws, :role}, :la, :starting}", in `invariants:` and in
+`finally:`. Returning a non-boolean from the law would have had the
+same effect; the raise says which predicate and instance. The other
+laws that take a function of the user either compare what it returns
+(`converges/3`, the holder of `live_owner_kept/4`, any term is
+meaningful) or take it apart (a list of claims, a list of holders: a
+non-list ends in a function clause error, which is the same
+`:unsupported`).
+
+Keys outside the laws that name something, gone through one by one:
+
+  * checked before: `keep_alive:`, `registered:`, `links:`, `bounds:`,
+    `checks:`, `restart:` (its node; its processes are named like any
+    other), `nodes:` (every process once), `replay:` (in
+    `GlaPlus.Replay`); at the translation: `extra_steps_in:` (names
+    that are no process), `timer_budgets:` (a place where no timer is
+    started), `yield_after:` (a function the code does not call);
+  * `stubs:` was not: a stub keyed by a function that does not exist
+    (`{Mod, :fecth, 1}`, a wrong arity) replaced nothing, and the code
+    ran the real function, without the failures or choices the stub
+    was to bring, which can turn a counterexample into a pass. Now
+    `GlaPlus.Check.run/1` refuses it before the translation, with the
+    arities the function has. A stub of a function that exists and
+    that this scenario's code does not call is still allowed (one map
+    of stubs serves many scenarios in the tests);
+  * `expect_exit:` is not checked by name: a misspelt name is written
+    into the TLA+ as an undefined constant and TLC stops with an error,
+    not a pass (run: `expect_exit: [alicee: :normal]` on the counter
+    example is `:inconclusive`, "Unknown operator: `alicee'");
+  * `skip_generic:` with a misspelt name skips nothing: stricter, not
+    a pass;
+  * `{:pid, name}` with an unknown name, and an invariant in TLA+ by a
+    name that is not defined, stop TLC with an error, not a pass;
+  * a misspelt function in a law (`{MyProps, :leadr?}`) reaches a
+    function that is not defined: `:unsupported`.
+
+### B. The real-node harness
+
+Held, both. `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3`
+started their peers before the `try` whose `after` stops them, so a
+second or third peer that did not start left the first ones running
+(until the caller ended: a `:peer` is linked to it). Now both start
+their nodes in `GlaPlus.NodeRestarts.with_nodes/3`, which starts each
+inside the cleanup; tested by that seam with a real peer and a second
+start that raises (the first peer is no longer alive), and with two
+that start (both stopped when the function returns). That `run/5` and
+`run/3` use it is read, not tested by a peer that fails to start.
+
+`GlaPlus.TwoNodes.norm/2` went through tuples and lists but not maps:
+a pid in a map, a map key or a struct kept its real value, so a
+real-node result with one could not equal the model's. Now maps are
+gone through, keys and values, in the map's own order (structs are
+maps). Improper lists and keyword lists were already handled (the tail
+of a list goes through the same function). Tested with unit tests. A
+map whose keys are pids is numbered in the order of the keys, which is
+the order of the real pids: for such a map the numbering is not
+necessarily the model's.
+
+`GlaPlus.NodeRestarts` is named by nothing a user writes: it is
+`@moduledoc false` now and out of the docs' groups; what it said about
+`restart:` results is in the doc of `GlaPlus.TwoNodes.run/5`.
+
+### C. Two checks with one name at once
+
+Held. Reproduced with two tasks: the first prepares
+`_gla/runs/NAME`, the second prepares the same name, and the first
+reads the second's `MC.cfg` (`{"first", "second"}` written,
+`{"second", "second"}` read). With two `Check.run/1` of the counter
+example under one name, one of them did not even start: the two
+compiled `examples/counter/counter.ex` at the same moment ("cannot
+define module Example.Counter because it is currently being defined").
+
+Now each run has a directory of its own, `_gla/runs/NAME.OSPID-N`, and
+`_gla/runs/NAME` is a link to the latest (replaced by a rename, so it
+is never missing); `GlaPlus.RunDir.latest/1` gives the link for a run
+that is the latest, and `mix gla.check --replay` prints that path
+(`_gla/runs/example_lost_update/replay.exs`, as before). The
+directories of earlier runs of the name are deleted when a run
+prepares, except those of a process of this VM that is alive and is
+not the caller, and those of another OS process that is running
+(`kill -0`): a process that checks one scenario again and again keeps
+one directory, as it did. `GlaPlus.Loader.compile_file/1` compiles one
+file at a time in the VM (a `:global` lock), since the compiler options
+it sets are the VM's and two compilations of one file at once fail.
+Tested: the two tasks, a process that prepares again, a run of a live
+process kept and deleted after it ended, an OS pid that has ended, a
+directory from before the links, and two checks of the counter example
+at once under one name (a counterexample and a pass).
+
+There was no `GLA_KEEP` or similar: a run's directory is kept until a
+later run of the same name deletes it, as before, and found by
+`_gla/runs/NAME` or the result's `dir`.
+
+### D. The flaky real-node tests of step 101
+
+The claim: the length of a stop or a start of a node is written to the
+pauses file only when `:peer.stop`/`:peer.start` has returned, so a
+client of another node whose moment comes during the stop goes on as
+if the clocks had not stood still. That holds for the code, and it
+matters where a client of a third node waits through a stop: in
+`three` and `three_line`, c reads at 1600 and a stops b at 1000; if
+the stop took more than 600 ms, c read while b was still being
+stopped, before the stop on the model's timeline. Fixed: the pause is
+written when it begins (`{began, :open}`, which counts as lasting until
+now) and again when it ends, so a waiter whose moment comes during it
+waits for the end.
+
+It is not what made the two observed failures. Both are scenarios of
+two nodes, where no client waits through a pause on another node: the
+client that stops b is the one that pauses (and writes the pause before
+its next wait), b's client ends with its node, and b2 starts its clock
+after the start (a pause that began before a client started does not
+count for it). And `parted` has no stop at all: its failure (a's first
+read `{[:a], 1, nil, []}` where `{[:a, :b], 2, nil, []}` was due) is
+b's join (1100 on b's clock) not on a by 1500 on a's. What can make
+that under load is a step that takes longer than the time to the next
+moment (b's start of Group at 100, which then pushes the join late),
+or the two clocks starting apart (each client starts its clock when it
+is sent `:go`, one after the other). Neither could be established from
+the report. So instead of a longer sleep the run now says when it did
+not follow the timeline: every client writes when its clock started,
+and every moment that came more than 150 ms after it was due, to a
+file beside the modules; when the real outcome is not the model's, the
+test fails with those (which clock started when, which moments were
+late) under the two outcomes. A failure under load then says whether
+the run kept the scenario's timeline.
+
+Step 104's issue 33 tests on real nodes do not have this pattern:
+there is no pauses file and no client clock; the test process sleeps
+fixed times against the lease (3000 ms) and the anti-entropy interval
+(500 ms), and its holds must begin before the lease ends with about
+one interval to spare. Under load, a peer that is late by more than
+that ends the lease before the hold, which is a margin, not the race
+above. Not changed.
+
+### E. Docs and packaging
+
+  * Results: `lib/gla_plus.ex`, `CHANGELOG.md` and the opening of the
+    guide "What a result means" said four kinds; there are five with
+    `:no_violation_found`. All say five now, and the changelog lists
+    random search, the laws for several nodes, crash points and what
+    this step adds (steps 105 to 113).
+  * README: no test count (it was 1199; the non-slow suite was 1278 at
+    babb484, and grows); `scripts/slow.sh` in its place.
+  * `mix.exs`: `:compiler` in `extra_applications` (GlaPlus.Compiler,
+    Loader, Census and Survey call `:cerl`, `:cerl_trees` and
+    `:compile`); `Application.spec(:gla_plus, :applications)` lists it.
+    `mix compile --warnings-as-errors`, `mix docs` and `mix hex.build`
+    have no warnings (nothing was published).
+  * Version `0.1.0-beta.1` in `mix.exs`, the changelog and the stubs
+    guide.
+  * `scripts/slow.sh`: the slow tests run as named groups (a file in
+    one group), one after the other, each with its own limit (one to
+    four hours, `SLOW_LIMIT` for all) and its own log under
+    `_gla/slow/`, and one summary line a group (`ok`, `TIMEOUT`,
+    `FAILED`, ExUnit's count, the log) on the terminal and in
+    `_gla/slow/summary.log`. `scripts/slow.sh group97` runs a group
+    again, `--from group98` resumes, `--list` shows them; a file with
+    slow tests that is in no group is named on start. The slow suite
+    was not run.
+
+### What was run and what was argued
+
+Run (Elixir 1.21-rc, OTP 28, the machine shared with other agents'
+matrix runs): the two new test files (11 and 9 tests); the reproductions
+above, each against the code before the change; the non-slow tests of
+steps 0, 1, 4, 12, 23, 34, 36, 43, 45, 47, 49, 54, 56, 59, 64, 65, 70,
+83, 87, 89, 90, 92, 94, 97, 98, 101, 102, 104, 106, 107, 108, 109, 111
+and examples_distributed (366 tests, all passing: no existing scenario
+is refused by the new checks, and every stub map of the tests names
+functions that exist); step 101's real-node tests again after the
+fixture's last change (15, passing). `mix compile --warnings-as-errors`,
+`mix format --check-formatted`, `mix docs`, `mix hex.build`.
+
+Argued, not tested: that `TwoNodes.run/5` and `ThreeNodes.run/3` stop
+their first nodes when a later one fails to start (the seam
+`with_nodes/3` is tested, the two callers are read); that the open
+pause removes the race in `three` and `three_line` (no failure of them
+was seen to reproduce); what made the two observed failures of step
+101 (the new failure text will say whether the timeline was kept); the
+issue 33 margin. Not run: the slow suite, other Elixir/OTP pairs.

@@ -166,10 +166,15 @@ defmodule GlaPlus.Laws.Distributed do
 
   defp count(_view, _pred, []), do: 0
 
+  # (a predicate that returns anything but true or false is an error of
+  # the law, not a false: it raises, and the check stops with the property
+  # function's error instead of counting it)
   defp count(view, {mod, fun} = pred, [{_node, instance} | rest]) do
-    if apply(mod, fun, [view, instance]) == true,
-      do: 1 + count(view, pred, rest),
-      else: count(view, pred, rest)
+    case apply(mod, fun, [view, instance]) do
+      true -> 1 + count(view, pred, rest)
+      false -> count(view, pred, rest)
+      other -> :erlang.error({:not_a_boolean, {mod, fun}, instance, other})
+    end
   end
 
   ## who holds a key

@@ -179,6 +179,19 @@ defmodule Fix.DistLaws do
 
   def leader?(view, name), do: match?({:leader, _mode}, view.state[name])
 
+  # a predicate written wrong: the role, not whether it is :leader
+  # (test/step113_law_names_test.exs)
+  def role(view, name) do
+    case view.state[name] do
+      {role, _mode} -> role
+      nil -> :starting
+    end
+  end
+
+  # an instance that is not the name of a process: the function is given
+  # it as the law was
+  def items_of(view, {:replica, name}), do: view.state[name].items
+
   # the registrations that were answered :ok, as {name, process}
   def registered(view), do: claims(Map.to_list(view.result))
 

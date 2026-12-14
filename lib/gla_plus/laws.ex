@@ -129,6 +129,16 @@ defmodule GlaPlus.Laws do
   (`GlaPlus.Node.stop/1`) is left out, as long as the node is down. In a
   scenario without `nodes:` write `nil` for the node (`[nil: :one, nil:
   :two]`).
+
+  The names are checked when the scenario is made
+  (`GlaPlus.Scenario.new/1`), since a misspelt one would make the law
+  pass: a node that is not one of `nodes:` has no link, and a law of
+  linked nodes says nothing about it. Every node must be one of the
+  scenario's; an instance of `:state` must be a server or a gen_statem,
+  one of `:result` a process, and an atom given to a function a process
+  too, on the node it is listed under. An instance that is not an atom
+  (`{:shard, :left}`) is the function's own and is given to it as it
+  is.
   """
   @type instances :: [{node() | nil, term()}]
 
@@ -182,6 +192,10 @@ defmodule GlaPlus.Laws do
       invariants: [GlaPlus.Laws.at_most_one({MyProps, :leader?}, left: :la, right: :lb)]
 
       def leader?(view, name), do: match?({:leader, _}, view.state[name])
+
+  The predicate returns `true` or `false`; anything else stops the
+  check with an error of the law (`:unsupported`), rather than counting
+  as `false`.
 
   In `invariants:` it is about every state, in `finally:` about the end
   of a run. The default `when: :linked` leaves out the states in which

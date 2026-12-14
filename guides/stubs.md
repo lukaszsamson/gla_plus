@@ -35,7 +35,10 @@ The key is the function replaced, `{module, name, arity}`; the value is
 to be compiled for the scenario like the rest of its code: in `files:`
 or in the project. Every replacement is listed in the result's
 assumptions ("System.system_time/1 is replaced by the scenario's stub
-MyStubs.system_time/1").
+MyStubs.system_time/1"). A key that names no function of its module (a
+misspelt name, a wrong arity) would replace nothing, so the check
+refuses it with an `ArgumentError`; a stub of a function that the
+scenario's code does not call is allowed and is not listed.
 
 ```elixir
 defmodule MyStubs do
@@ -54,7 +57,7 @@ replaces the private `fresh_id/0` wherever the module calls it
 
 ## Logging, telemetry and the clock
 
-What these do without a stub, as observed with GLA+ 0.1.0 on Elixir 1.21
+What these do without a stub, as observed with GLA+ 0.1.0-beta.1 on Elixir 1.21
 and OTP 28, one client that makes the call and returns:
 
 | Call | Without a stub | Stub to write |

@@ -52,7 +52,7 @@ defmodule GlaPlus.Check do
     * `search` - `:exhaustive`, or `{:random, runs: n, depth: d, seed: s}`
       for a random search (TLC's simulation mode)
     * `property` - for a counterexample, the invariant or property
-    * `reason` - for the other two, why
+    * `reason` - for the others, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
     * `terminals` - with `observe:` (or `checks: [:one_outcome]`), what
       the finished runs ended with; `elixir_terminals` says that they are
@@ -61,7 +61,9 @@ defmodule GlaPlus.Check do
       that being an error: what lies beyond was not explored
     * `assumptions` - what the model assumed about the code it ran
     * `stats` - states, depth and times
-    * `dir` - the run's directory under `_gla/runs`
+    * `dir` - the run's directory under `_gla/runs`, one of its own
+      (`_gla/runs/NAME.OSPID-N`; `_gla/runs/NAME` is a link to the latest
+      run of the name)
   """
   @type t :: %__MODULE__{
           kind:
@@ -225,12 +227,52 @@ defmodule GlaPlus.Check do
     }
 
     t0 = System.monotonic_time(:millisecond)
+    stubs_defined!(scenario)
 
     case unreadable(scenario) do
       nil -> translated(scenario, t0)
       reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
     end
   end
+
+  # A stub of a function that is not there (a misspelt name, a wrong
+  # arity) replaces nothing: the code runs the function it calls, and the
+  # check is one without what the stub was to bring (a failure, a choice).
+  # (A stub of a function that is there and that this scenario's code
+  # does not call is allowed: a map of stubs can serve several scenarios.)
+  defp stubs_defined!(scenario) do
+    for {{m, f, a}, _stub} <- scenario.stubs,
+        functions = functions(m, scenario.ebin),
+        functions != :unknown,
+        {f, a} not in functions do
+      arities = for {^f, n} <- functions, do: n
+
+      hint =
+        if arities == [],
+          do: "",
+          else: "; #{inspect(m)}.#{f} has the arities #{inspect(Enum.sort(arities))}"
+
+      raise ArgumentError,
+            "stubs: #{inspect(m)}.#{f}/#{a} is not a function of #{inspect(m)}, so the stub would replace nothing" <>
+              hint
+    end
+
+    :ok
+  end
+
+  # the functions of a module, exported and local, or :unknown when its
+  # compiled code cannot be read (unreadable/1 says so)
+  defp functions(module, ebin) when is_atom(module) do
+    with {:ok, bin} <- Loader.beam(module, ebin),
+         {:ok, {_, [exports: exports, locals: locals]}} <-
+           :beam_lib.chunks(bin, [:exports, :locals]) do
+      exports ++ locals
+    else
+      _ -> :unknown
+    end
+  end
+
+  defp functions(_module, _ebin), do: :unknown
 
   # A module the scenario names whose compiled code cannot be read. Said
   # before anything is translated: otherwise the first call into it is

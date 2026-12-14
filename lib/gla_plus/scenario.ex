@@ -454,8 +454,8 @@ defmodule GlaPlus.Scenario do
       raise ArgumentError, "keep_alive: #{inspect(name)} is not a client"
     end
 
-    # The name becomes a directory under _gla/runs that is deleted and
-    # recreated for each run.
+    # The name becomes the directory _gla/runs/NAME.OSPID-N of each run
+    # and the link _gla/runs/NAME to the latest (GlaPlus.RunDir).
     unless to_string(s.name) =~ ~r/^[A-Za-z0-9][A-Za-z0-9_-]*$/ do
       raise ArgumentError,
             "scenario name #{inspect(s.name)} must match [A-Za-z0-9][A-Za-z0-9_-]*"
@@ -598,8 +598,116 @@ defmodule GlaPlus.Scenario do
           "registry: :source needs shared_ets: true (a registry is ETS tables that every process reads)"
         )
 
+    check_law_names!(s)
+
     check_search!(%{s | bounds: Map.merge(@default_bounds, s.bounds), name: to_string(s.name)})
   end
+
+  # The laws of GlaPlus.Laws are told nodes and processes by name. One
+  # that is misspelt is a node without a link (a law of linked nodes then
+  # says nothing) or a process without a state (every instance is nil,
+  # and nils agree): the check would pass for it. So every name a law is
+  # given is one of the scenario, and an instance that is a process is
+  # on the node it is listed under.
+  @instance_laws %{
+    converges: 1,
+    at_most_one: 1,
+    exactly_one: 1,
+    live_owner_kept: 2,
+    owners: 2,
+    holders_alive: 1
+  }
+
+  defp check_law_names!(s) do
+    for {_kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s) do
+      case {fun, args} do
+        {:ends_linked, [nodes]} ->
+          for node <- List.wrap(nodes), do: law_node!(s, fun, node)
+
+        {fun, args} when is_map_key(@instance_laws, fun) and is_list(args) ->
+          case Enum.at(args, @instance_laws[fun]) do
+            instances when is_list(instances) ->
+              observe = if fun == :converges, do: hd(args), else: :function
+              for entry <- instances, do: law_instance!(s, fun, observe, entry)
+
+            _ ->
+              :ok
+          end
+
+        _ ->
+          :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp law_node!(s, fun, node) do
+    known = Keyword.keys(s.nodes)
+
+    cond do
+      known == [] ->
+        raise ArgumentError,
+              "GlaPlus.Laws.#{fun}: #{inspect(node)} is no node: the scenario has no nodes:"
+
+      node not in known ->
+        raise ArgumentError,
+              "GlaPlus.Laws.#{fun}: #{inspect(node)} is not a node of the scenario; its nodes are #{inspect(known)}"
+
+      true ->
+        :ok
+    end
+  end
+
+  defp law_instance!(s, fun, observe, {node, instance}) do
+    if s.nodes == [] do
+      unless is_nil(node) do
+        raise ArgumentError,
+              "GlaPlus.Laws.#{fun}: the node #{inspect(node)} of #{inspect(instance)}: the scenario has no nodes:, write nil for the node"
+      end
+    else
+      law_node!(s, fun, node)
+    end
+
+    with_state = Keyword.keys(s.servers) ++ Keyword.keys(s.statems)
+    all = with_state ++ Keyword.keys(s.clients)
+
+    # :state and :result look the instance up in the view by its name; a
+    # function is given it as it is: a name of a process (an atom) is
+    # checked, anything else ({client, :left}, a number) is the function's
+    known =
+      case observe do
+        :state -> with_state
+        :result -> all
+        _ when is_atom(instance) -> all
+        _ -> nil
+      end
+
+    cond do
+      known == nil ->
+        :ok
+
+      instance not in known ->
+        what =
+          if observe == :state,
+            do: "a process with a state (a server or a gen_statem)",
+            else: "a process"
+
+        raise ArgumentError,
+              "GlaPlus.Laws.#{fun}: the instance #{inspect(instance)} is not #{what} of the scenario; they are #{inspect(known)}"
+
+      s.nodes != [] and instance not in Keyword.fetch!(s.nodes, node) ->
+        {on, _} = Enum.find(s.nodes, fn {_node, ps} -> instance in ps end)
+
+        raise ArgumentError,
+              "GlaPlus.Laws.#{fun}: #{inspect(instance)} is on the node #{inspect(on)}, not #{inspect(node)}"
+
+      true ->
+        :ok
+    end
+  end
+
+  defp law_instance!(_s, _fun, _observe, _other), do: :ok
 
   @random_defaults [runs: 1000, depth: 100, seed: nil]
 

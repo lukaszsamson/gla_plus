@@ -35,7 +35,7 @@ order they are started.
 | `stubs` | `%{{Mod, :fun, arity} => {StubMod, :fun}}`: replaces a function by one written for the model. Private functions too. See the guide "Stubs". |
 | `shared_ets` | `true`: ETS tables are used by processes other than their owner, and every use of a table that others can see is a step. Costs states. |
 | `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. A send to the peer can return while its implicit connection is still pending. Scopes of `:pg` on the two nodes exchange membership updates. `:global` locks and transactions can cover one or both nodes. `:net_kernel.monitor_nodes(true)` tells a process `{:nodedown, node}` and `{:nodeup, node}`. Remote synchronous calls and multi-node replay remain outside this model. Three nodes (`[a: [...], b: [...], c: [...]]`): every two of them have a link that is there or not; `Node.disconnect/1` and `Node.connect/1` take and make the link between the caller's node and the one named, and no other. The nodes are those of `-connect_all false`: no node is connected because a third one knows it, none is disconnected to keep partitions from overlapping. `:global` stops the check on three nodes. See the guide "Distributed scenarios". |
-| `node_steps` | `:together` (with `nodes`): what a process does between two uses of a shared table is one step where no other process of its node can run before it has gone on, and a step that only the process or its node can tell (a new reference, a persistent term, a `:noreply` return, ...) goes before all others. So does the start of a sleep even beside a process of the node that can run (an idle server); what the step into the sleep read is looked at again afterwards. Fewer states, the same ends of runs; the states in between are not visited. Left apart by itself where a property looks at every state (`invariants`, `props`, `refines`, `properties`), with `async_signals`, `lifecycle`, `replay`, `registry: :source` or a clock that is not `:quiet`; done again apart when a run has a `:global` name, a link between two nodes, a node that stops, or a sleep begun first whose step would have come to something else later. Default `:apart`. |
+| `node_steps` | `:together` (with `nodes`): what a process does between two uses of a shared table is one step where no other process of its node can run before it has gone on, and a step that only the process or its node can tell (a new reference, a persistent term, a `:noreply` return, ...) goes before all others. So does the start of a sleep even beside a process of the node that can run (an idle server); what the step into the sleep read is looked at again afterwards. Fewer states, the same ends of runs; the states in between are not visited. Left apart by itself where a property looks at every state (`invariants`, `cover`, `props`, `refines`, `properties`), with `async_signals`, `lifecycle`, `replay`, `registry: :source` or a clock that is not `:quiet`; done again apart when a run has a `:global` name, a link between two nodes, a node that stops, or a sleep begun first whose step would have come to something else later. Default `:apart`. |
 | `ets_steps` | `:owner`: a write of an ETS table by its owner ends a step when the table has an heir (insert, delete, update, `new`, `setopts`, `give_away`). By default such a write is no step, because no other process sees the table; a callback that writes two rows is then one step, and a process that is killed is never killed between the two rows. The heir is who can tell, so tables without an heir get no steps (they are gone with their owner). Costs states. With `shared_ets` the tables others can see have these steps already. |
 | `yield_after` | `[{Mod, :fun, arity}, ...]`: the return of each of these functions ends a step, in process code (reached inside a closure that was written without steps it stops the check as unsupported). For a server whose requests a stub does in the calling process: the place a caller can be killed is between two requests, not between two writes of one. Name the function as the code calls it; with a stub in its place the stub's return is meant. A function that is never called is an error. |
 | `extra_steps_in` | `:all` (default) or a list of process names: the processes that get the steps of `ets_steps` and `yield_after`. Only a process that can be killed needs them. |
@@ -101,6 +101,8 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 |---|---|
 | `invariants` | What must hold in every state: `{Module, :function}` for an Elixir function of the view (below), `{Module, :function, args}` for one that is given arguments after the view ("A law with arguments"), or the name of a state predicate of the TLA+ module `props`. |
 | `finally` | `[{Module, :function}]` (or `{Module, :function, args}`): Elixir functions of the view that must hold whenever a run has ended. |
+| `cover` | Predicates of the view (as for `invariants`), each maybe with a name (`[{MyProps, :retried}, partition: Laws.covers_partition(:a, :b)]`): for each, some reachable state must make it true. A check that would pass with an entry no run reached is `NOT COVERED`, not a pass. See "What the runs must reach". |
+| `cover_finally` | The same for the ends of runs: some run must end in a state that makes it true. |
 | `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
@@ -161,6 +163,55 @@ The function has to return `true` or `false` and nothing else. One that
 raises, sends, or returns another value stops the check as
 `unsupported`, with what it did: it is neither a counterexample nor a
 pass. A counterexample names the function (`MyProps.nothing_lost/1`).
+
+## What the runs must reach
+
+A property that holds can hold because the situation it is about never
+came: the retry was never made, the partition never happened, the kill
+never landed between the two writes. `cover:` names what the runs must
+reach, as predicates of the view; the check reports each as reached or
+not.
+
+```elixir
+%{...,
+  finally: [Laws.converges({MyProps, :members}, left: :ls, right: :rs)],
+  cover: [
+    Laws.covers_partition(:left, :right),        # some state
+    {MyProps, :snapshot_installed, [:left]},     # with arguments
+    retry: {MyProps, :retried}                   # a name for the report
+  ],
+  cover_finally: [healed: {MyProps, :healed}]}   # some end of a run
+```
+
+- `cover:` is reached when some reachable state makes the predicate
+  `true`; `cover_finally:` when some end of a run does (a state where
+  `finally:` would be asked). An entry is named by the name it is given,
+  else by its function and arguments (`"MyProps.snapshot_installed(:left)"`).
+- `result.cover` has, for each entry, `:reached`, `:not_reached` (an
+  exhaustive search: no state of any run), `:not_reached_within_bounds`
+  (the search was cut by a bound, see `limits`) or `:not_known` (the
+  search stopped at a counterexample or a limit before it was done, or
+  it was a random search, whose runs say nothing of the runs it did not
+  make; an entry a random run reached is reached all the same).
+- A check that would have passed, exhaustive or not, with an entry not
+  reached is `:not_covered` (`NOT COVERED`), which is not a pass. A
+  counterexample, an unsupported or inconclusive result and `NO
+  VIOLATION FOUND` stay what they are, and list what is known.
+- The predicate returns `true` or `false`, in every state it is asked
+  in: anything else, or a raise, stops the check as unsupported (also
+  after the entry was reached). A function that does not exist with that
+  arity is an `ArgumentError`.
+- It costs no run of TLC: the run that checks the properties evaluates
+  the predicate in each state (on a scenario of 14 049 states, 2 entries
+  added about 5 % to TLC's time). A run to a state that makes it true is
+  made on demand, `GlaPlus.Check.cover_witness(result, name)`, while the
+  run's directory is there (a later run of the same name deletes it).
+- `cover:` looks at every state, so with it the steps of a node are not
+  taken together (`node_steps`); `cover_finally:` looks at the ends of
+  runs, which `node_steps: :together` keeps, and does not change it.
+- `GlaPlus.Laws.covers_partition(a, b)` (both nodes up and without a
+  link) and `GlaPlus.Laws.covers_node_down(node)` (the node is stopped)
+  are ready-made entries.
 
 ## Checks by name
 
@@ -234,6 +285,7 @@ end
 | `Laws.ends_linked(nodes)` | (`finally:`) every two of the nodes that are up have a link. |
 | `Laws.live_owner_kept(claims, holder, instances)` | (`finally:`) a key that a process still alive was seen to hold is, on every instance, held by such a process. `claims` is called with the view and returns `[{key, owner}]`; `holder` with the view, the instance and the key. |
 | `Laws.owners(claims, holder, instances)` | (`observe:`) what `live_owner_kept` compares, for `terminals`. |
+| `Laws.covers_partition(a, b)`, `Laws.covers_node_down(node)` | (`cover:`) a state in which the two nodes are up and have no link; in which the node is stopped. See "What the runs must reach". |
 | `Laws.holders_alive(holders, instances)` | (`finally:` or `invariants:`) every pid that `holders` (called with the view and the instance) returns is alive: no instance holds anything for a process that ended, such as a process of an earlier incarnation of a node. It sees what `holders` reads; `:no_stale_incarnation` searches every table without being told where. |
 
 What all of them assume, and none of them hides:
@@ -287,7 +339,9 @@ sleep between the cut and the heal, `name:` the name of the process).
 It is a client like one you could list yourself, and what the links do
 is what the model does for those two calls: with `auto_connect: true` a
 message sent while apart makes the link again, so a cut that lasts
-needs `auto_connect: false`. It multiplies the states: a cut at every
+needs `auto_connect: false`. `cover: [Laws.covers_partition(:left,
+:right)]` beside it says that the runs did have the partition. It
+multiplies the states: a cut at every
 moment is cheap for two servers and not for three that all react to it
 (two leaders that watch their nodes: 4 368 distinct states; three with
 one link cut: 9 184; three with one node cut off from both others:

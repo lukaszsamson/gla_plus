@@ -16,6 +16,10 @@ defmodule GlaPlus.Check do
     * `:no_violation_found` a random search (`search: {:random, ...}`) ran
                         its runs and none violated a property: not a pass,
                         always `exhaustive: false`
+    * `:not_covered`    what would have been a pass, but an entry of
+                        `cover:` or `cover_finally:` was reached in no
+                        run: the properties hold, and not in the
+                        situation the scenario is about
   """
 
   alias GlaPlus.{Compiler, Emit, Loader, RunDir, Scenario, TLC}
@@ -40,6 +44,8 @@ defmodule GlaPlus.Check do
             stats: %{},
             diagnostics: [],
             assumptions: [],
+            # an entry for each of cover: and cover_finally:, see the type
+            cover: [],
             dir: nil
 
   @typedoc """
@@ -49,6 +55,8 @@ defmodule GlaPlus.Check do
       something the model does not have), `:inconclusive` (a bound or a
       time limit was exceeded, or a pass would have been vacuous) or
       `:no_violation_found` (a random search found nothing: not a pass)
+      or `:not_covered` (it would have been a pass, but an entry of
+      `cover:` or `cover_finally:` was reached in no run: not a pass)
     * `search` - `:exhaustive`, or `{:random, runs: n, depth: d, seed: s}`
       for a random search (TLC's simulation mode)
     * `property` - for a counterexample, the invariant or property
@@ -61,6 +69,16 @@ defmodule GlaPlus.Check do
       that being an error: what lies beyond was not explored
     * `assumptions` - what the model assumed about the code it ran
     * `stats` - states, depth and times
+    * `cover` - for each entry of `cover:` and then of `cover_finally:`,
+      `%{name, at, status, config}`: `at` is `:any` (some state) or
+      `:end` (some end of a run); `status` is `:reached` (a state of a
+      run made the predicate true), `:not_reached` (no state of any run
+      did: the search was exhaustive), `:not_reached_within_bounds` (no
+      state of the runs explored did, and the exploration was cut by a
+      bound, see `limits`), or `:not_known` (the search stopped before
+      it was done, at a counterexample or a limit, or it was a random
+      search: what its runs did not reach says nothing). `config` is the
+      TLC config of its witness run (`cover_witness/3`)
     * `dir` - the run's directory under `_gla/runs`, one of its own
       (`_gla/runs/NAME.OSPID-N`; `_gla/runs/NAME` is a link to the latest
       run of the name)
@@ -72,6 +90,7 @@ defmodule GlaPlus.Check do
             | :unsupported
             | :inconclusive
             | :no_violation_found
+            | :not_covered
             | :node_steps_apart
             | nil,
           property: String.t() | nil,
@@ -85,7 +104,16 @@ defmodule GlaPlus.Check do
           stats: map(),
           diagnostics: [map()],
           assumptions: [String.t()],
+          cover: [cover()],
           dir: Path.t() | nil
+        }
+
+  @typedoc "What a check says of an entry of `cover:` or `cover_finally:`."
+  @type cover :: %{
+          name: atom() | String.t(),
+          at: :any | :end,
+          status: :reached | :not_reached | :not_reached_within_bounds | :not_known,
+          config: String.t()
         }
 
   @generic [
@@ -137,6 +165,12 @@ defmodule GlaPlus.Check do
         result ->
           result
       end
+
+    # (a result made before TLC ran says nothing of what was reached)
+    result =
+      if result.cover == [] and Scenario.covers(scenario) != [],
+        do: %{result | cover: cover_entries(scenario, fn _i -> :not_known end)},
+        else: result
 
     log_timing(scenario, result, System.monotonic_time(:millisecond) - started)
     result
@@ -228,6 +262,7 @@ defmodule GlaPlus.Check do
 
     t0 = System.monotonic_time(:millisecond)
     stubs_defined!(scenario)
+    covers_defined!(scenario)
 
     case unreadable(scenario) do
       nil -> translated(scenario, t0)
@@ -254,6 +289,29 @@ defmodule GlaPlus.Check do
 
       raise ArgumentError,
             "stubs: #{inspect(m)}.#{f}/#{a} is not a function of #{inspect(m)}, so the stub would replace nothing" <>
+              hint
+    end
+
+    :ok
+  end
+
+  # An entry of cover: whose function is not there would never be true:
+  # the scenario would be reported as not covered, or the function's
+  # call as unsupported, for a typo. Said before anything is translated.
+  defp covers_defined!(scenario) do
+    for {name, _at, m, f, args} <- Scenario.covers(scenario),
+        functions = functions(m, scenario.ebin),
+        functions != :unknown,
+        {f, 1 + length(args)} not in functions do
+      arities = for {^f, n} <- functions, do: n
+
+      hint =
+        if arities == [],
+          do: "",
+          else: "; #{inspect(m)}.#{f} has the arities #{inspect(Enum.sort(arities))}"
+
+      raise ArgumentError,
+            "cover: #{inspect(name)}: #{inspect(m)}.#{f}/#{1 + length(args)} is not a function of #{inspect(m)} (it is called with the view and #{length(args)} argument(s))" <>
               hint
     end
 
@@ -369,33 +427,44 @@ defmodule GlaPlus.Check do
       RunDir.prepare(
         scenario.name,
         tla_files(scenario),
-        Map.merge(Map.new(abstract_specs(scenario), fn a -> {a.module <> ".tla", a.text} end), %{
-          "GlaCode.tla" => code,
-          "MC.tla" =>
-            RunDir.root(
-              extends,
-              observation(scenario),
-              scenario.bounds,
-              extra(scenario) <> sim_normalize(scenario)
-            ),
-          "MC.cfg" =>
-            RunDir.cfg(
-              constants,
-              generic(scenario) ++
-                invariants(scenario) ++
-                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk", "GlaDozeOk"], else: []),
-              scenario.properties ++
-                for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}"),
-              sim_next(scenario)
-            ),
-          "outcomes.cfg" =>
-            RunDir.cfg(
-              constants,
-              generic(scenario) ++
-                if(Scenario.node_steps?(scenario), do: ["GlaNodeStepsOk", "GlaDozeOk"], else: [])
-            ),
-          "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
-        })
+        Map.merge(
+          Map.new(abstract_specs(scenario), fn a -> {a.module <> ".tla", a.text} end),
+          %{
+            "GlaCode.tla" => code,
+            "MC.tla" =>
+              RunDir.root(
+                extends,
+                observation(scenario),
+                scenario.bounds,
+                extra(scenario) <> sim_normalize(scenario)
+              ),
+            "MC.cfg" =>
+              RunDir.cfg(
+                constants,
+                generic(scenario) ++
+                  invariants(scenario) ++
+                  if(Scenario.node_steps?(scenario),
+                    do: ["GlaNodeStepsOk", "GlaDozeOk"],
+                    else: []
+                  ),
+                scenario.properties ++
+                  for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}"),
+                sim_next(scenario) ++
+                  if(cover_indices(scenario) == [], do: [], else: [init: "GlaCoverInit"])
+              ),
+            "outcomes.cfg" =>
+              RunDir.cfg(
+                constants,
+                generic(scenario) ++
+                  if(Scenario.node_steps?(scenario),
+                    do: ["GlaNodeStepsOk", "GlaDozeOk"],
+                    else: []
+                  )
+              ),
+            "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
+          }
+          |> Map.merge(cover_configs(scenario, constants))
+        )
       )
 
     result = %__MODULE__{
@@ -405,7 +474,8 @@ defmodule GlaPlus.Check do
     }
 
     Process.put(:gla_tlc_runs, [])
-    result = classify(result, tlc(dir, "MC.cfg", scenario), compiled, dir, scenario)
+    out = tlc(dir, "MC.cfg", scenario)
+    result = classify(result, out, compiled, dir, scenario) |> covered(out, scenario)
 
     result =
       if observation(scenario) && result.kind == :counterexample &&
@@ -413,7 +483,7 @@ defmodule GlaPlus.Check do
          do: add_terminals(result, dir, scenario),
          else: result
 
-    result = one_outcome(result, dir, scenario, constants, extends)
+    result = one_outcome(result, dir, scenario, constants, extends) |> not_covered()
 
     # (what an Elixir function observed is given as Elixir terms)
     result =
@@ -1006,29 +1076,27 @@ defmodule GlaPlus.Check do
         """ <>
           (props
            |> Enum.with_index(1)
-           |> Enum.map_join("", fn {{kind, _mod, _fun, _args}, i} ->
-             at =
-               if kind in [:always, :map],
-                 do: "halt # <<>>",
-                 else: "halt # <<>> \\/ ~Ended"
+           |> Enum.map_join("", fn
+             {{kind, _mod, _fun, _args}, i} when kind in [:cover, :cover_finally] ->
+               cover_text(kind, i)
 
-             good =
-               if kind in [:observe, :map],
-                 do: "GlaPV#{i}.tag = \"ret\"",
-                 else:
-                   "(GlaPV#{i}.tag = \"ret\" /\\ GlaPV#{i}.val \\in {TAtom(\"true\"), TAtom(\"false\")})"
+             {{kind, _mod, _fun, _args}, i} ->
+               at =
+                 if kind in [:always, :map],
+                   do: "halt # <<>>",
+                   else: "halt # <<>> \\/ ~Ended"
 
-             # (Settle: a helper the compiler wrote as process code called
-             # through a return frame returns into the function here, as it
-             # does in a step of a process; without it the helper's value
-             # was taken for the function's)
-             """
-             GlaPV#{i} == LET gla_p == CHOOSE p \\in Procs : TRUE
-                              gla_s == Settle(gla_p, GlaProp#{i}(gla_p, GlaView), <<>>)
-                          IN IF gla_s.stk = <<>> THEN gla_s.o ELSE [tag |-> "frames"]
-             GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
-             GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")
-             """
+               good =
+                 if kind in [:observe, :map],
+                   do: "GlaPV#{i}.tag = \"ret\"",
+                   else:
+                     "(GlaPV#{i}.tag = \"ret\" /\\ GlaPV#{i}.val \\in {TAtom(\"true\"), TAtom(\"false\")})"
+
+               pv_def(i) <>
+                 """
+                 GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
+                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")
+                 """
            end))
       end
 
@@ -1094,6 +1162,7 @@ defmodule GlaPlus.Check do
     GlaResultOf(p) == IF Done(p) THEN TTup(<<TAtom("ok"), Result(p)>>) ELSE IF Alive(p) THEN TAtom("running") ELSE TTup(<<TAtom("exit"), status[p].reason>>)
     """ <>
       view <>
+      cover_init(scenario) <>
       plain <>
       refinements <>
       """
@@ -1116,6 +1185,192 @@ defmodule GlaPlus.Check do
       GlaCheck_no_dead_pids_in_tables == #{ended} LET gla_dead == {q \\in Procs : ~Alive(q)} IN \\A p \\in Procs : Alive(p) => ~GlaRowHoldsPid(p, gla_dead)
       GlaCheck_no_stale_incarnation == #{ended} LET gla_gone == {q \\in Procs : Downed(q)} IN \\A p \\in Procs : Alive(p) => (~GlaRowHoldsPid(p, gla_gone) /\\ (st[p] = NoneT \\/ ~GlaHoldsPid(st[p], gla_gone)))
       """
+  end
+
+  # The value of the i-th Elixir function of the view.
+  # (Settle: a helper the compiler wrote as process code called through a
+  # return frame returns into the function here, as it does in a step of
+  # a process; without it the helper's value was taken for the function's)
+  defp pv_def(i) do
+    """
+    GlaPV#{i} == LET gla_p == CHOOSE p \\in Procs : TRUE
+                     gla_s == Settle(gla_p, GlaProp#{i}(gla_p, GlaView), <<>>)
+                 IN IF gla_s.stk = <<>> THEN gla_s.o ELSE [tag |-> "frames"]
+    """
+  end
+
+  # An entry of cover: (any state) or cover_finally: (an end of a run).
+  # GlaPropOk: as for a law, anything but true or false stops the check
+  # (GLA_PROP says what it was), in every state it is asked in, also
+  # after the entry was reached; the first state in which it is true
+  # prints GLA_COVER_i, once (the TLC register 10 + i says it was
+  # printed, GlaCoverInit sets it). GlaCoverNot: violated in a state
+  # where it is true, for the witness run (cover_witness/3).
+  defp cover_text(kind, i) do
+    at = if kind == :cover, do: "halt # <<>>", else: "halt # <<>> \\/ ~Ended"
+
+    pv_def(i) <>
+      """
+      GlaPropOk#{i} == #{at} \\/ LET gla_v == GlaPV#{i} IN IF gla_v.tag = "ret" /\\ gla_v.val \\in {TAtom("true"), TAtom("false")} THEN (TLCGet(#{10 + i}) \\/ gla_v.val = TAtom("false") \\/ (PrintT("GLA_COVER_#{i}") /\\ TLCSet(#{10 + i}, TRUE))) ELSE ~PrintT(<<"GLA_PROP", gla_v>>)
+      GlaCoverNot#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val # TAtom("true")
+      """
+  end
+
+  defp cover_init(scenario) do
+    case cover_indices(scenario) do
+      [] ->
+        ""
+
+      covers ->
+        "GlaCoverInit == Init" <>
+          Enum.map_join(covers, "", fn {_name, _at, i} -> " /\\ TLCSet(#{10 + i}, FALSE)" end) <>
+          "\n"
+    end
+  end
+
+  # The entries of cover: and cover_finally:, with the index of each among
+  # the Elixir functions of the view.
+  defp cover_indices(scenario) do
+    props = Scenario.elixir_props(scenario)
+    first = Enum.find_index(props, &(elem(&1, 0) in [:cover, :cover_finally]))
+
+    Scenario.covers(scenario)
+    |> Enum.with_index(fn {name, at, _m, _f, _args}, k -> {name, at, first + k + 1} end)
+  end
+
+  defp cover_entries(scenario, status) do
+    for {name, at, i} <- cover_indices(scenario),
+        do: %{name: name, at: at, status: status.(i), config: "cover_#{i}.cfg"}
+  end
+
+  # The config of the run that finds a state in which an entry is true: as
+  # a violation of GlaCoverNot (a random search: its runs, again). A
+  # deadlock on the way is no reason to stop there.
+  defp cover_configs(scenario, constants) do
+    first = if Scenario.random?(scenario), do: ["GlaSimNormalize"], else: []
+
+    Map.new(cover_indices(scenario), fn {_name, _at, i} ->
+      {"cover_#{i}.cfg",
+       RunDir.cfg(
+         constants,
+         first ++ ["GlaCoverNot#{i}"],
+         [],
+         sim_next(scenario) ++ [deadlock: false]
+       )}
+    end)
+  end
+
+  # What the run that checked the properties says of each entry.
+  defp covered(result, out, scenario) do
+    lines = String.split(out.raw, ~r/\r?\n/)
+    complete = out.outcome == :no_error and not Scenario.random?(scenario)
+    cut = Enum.any?(~w(GLA_TIMER_CUT GLA_ETS_BATCH GLA_CALL_CUT), &(~s("#{&1}") in lines))
+
+    cover =
+      cover_entries(scenario, fn i ->
+        cond do
+          ~s("GLA_COVER_#{i}") in lines -> :reached
+          complete and cut -> :not_reached_within_bounds
+          complete -> :not_reached
+          true -> :not_known
+        end
+      end)
+
+    missing = for %{status: s, name: name} <- cover, s != :reached, do: name
+
+    limits =
+      if result.kind == :no_violation_found and missing != [],
+        do: [
+          "cover: #{Enum.map_join(missing, ", ", &to_string/1)} not reached in these random runs, which says nothing of the runs that were not made"
+        ],
+        else: []
+
+    %{result | cover: cover, limits: result.limits ++ limits}
+  end
+
+  # A pass in which an entry was reached in no run is no pass.
+  defp not_covered(%{kind: :pass, cover: cover} = result) do
+    case Enum.reject(cover, &(&1.status == :reached)) do
+      [] ->
+        result
+
+      missing ->
+        bounds = Enum.any?(missing, &(&1.status == :not_reached_within_bounds))
+
+        %{
+          result
+          | kind: :not_covered,
+            reason:
+              "no run reached " <>
+                Enum.map_join(missing, ", ", &cover_label/1) <>
+                if(bounds,
+                  do:
+                    " within the bounds (the exploration was cut: #{Enum.join(result.limits, "; ")})",
+                  else: ""
+                ) <>
+                ": every property holds, but the runs never came to what the scenario is about"
+        }
+    end
+  end
+
+  defp not_covered(result), do: result
+
+  defp cover_label(%{name: name, at: :any}), do: "#{name} (cover:, in any state)"
+  defp cover_label(%{name: name, at: :end}), do: "#{name} (cover_finally:, at an end of a run)"
+
+  @doc """
+  A run of the model to a state in which the entry `name` of `cover:` or
+  `cover_finally:` is true: `{:ok, trace}`, the trace as in a
+  counterexample (`t:t/0`), or `{:error, reason}`.
+
+  The check itself says which entries were reached without a trace; a
+  trace costs a run of TLC more (as a search for a violation of the
+  entry's negation, which stops at the first state that has it, the
+  nearest one), so it is made when asked for. It needs the run's
+  directory (`dir`), which a later run of the same name deletes. For a
+  random search the run is TLC's simulation with the same seed.
+  Options: `timeout:` (seconds, default 300) and `workers:` (default 1).
+  """
+  @spec cover_witness(t(), atom() | String.t(), keyword()) ::
+          {:ok, [map()]} | {:error, String.t()}
+  def cover_witness(%__MODULE__{} = result, name, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout, 300)
+
+    case Enum.find(result.cover, &(&1.name == name)) do
+      nil ->
+        {:error,
+         "no entry #{inspect(name)} of cover: or cover_finally:; there are #{inspect(Enum.map(result.cover, & &1.name))}"}
+
+      %{status: status} when status != :reached ->
+        {:error, "#{inspect(name)} was not reached (#{status}): there is no state to show"}
+
+      %{config: config} ->
+        if result.dir && File.exists?(Path.join(result.dir, config)) do
+          sim = random_opts(%{search: result.search})
+
+          case TLC.run(result.dir,
+                 config: config,
+                 timeout: timeout,
+                 workers: Keyword.get(opts, :workers, 1),
+                 simulate: sim
+               ) do
+            {:finished, raw} ->
+              case Output.parse(raw) do
+                %Output{outcome: {:invariant, "GlaCoverNot" <> _}, trace: trace} ->
+                  {:ok, render(if(sim, do: drop_stutters(trace), else: trace))}
+
+                %Output{outcome: other} ->
+                  {:error, "TLC did not find the state: #{inspect(other)}"}
+              end
+
+            {:timeout, _raw} ->
+              {:error, "TLC did not find the state within #{timeout} s"}
+          end
+        else
+          {:error,
+           "the run's directory is gone (a later run of the same name deletes it): check again, and ask before the next run of the name"}
+        end
+    end
   end
 
   # The abstract specifications of `refines:`: the module's text (a TLX
@@ -1244,8 +1499,11 @@ defmodule GlaPlus.Check do
       props
       |> Enum.with_index(1)
       |> Enum.flat_map(fn
-        {{kind, _, _, _}, i} when kind in [:observe, :map] -> ["GlaPropOk#{i}"]
-        {_, i} -> ["GlaPropOk#{i}", "GlaElixir#{i}"]
+        {{kind, _, _, _}, i} when kind in [:observe, :map, :cover, :cover_finally] ->
+          ["GlaPropOk#{i}"]
+
+        {_, i} ->
+          ["GlaPropOk#{i}", "GlaElixir#{i}"]
       end)
 
     abstract =
@@ -1651,6 +1909,12 @@ defmodule GlaPlus.Check do
         :inconclusive ->
           "INCONCLUSIVE  #{r.reason}"
 
+        :not_covered when r.exhaustive ->
+          "NOT COVERED  #{r.reason}: not a pass"
+
+        :not_covered ->
+          "NOT COVERED  #{r.reason}: not a pass (not exhaustive)"
+
         :no_violation_found ->
           {:random, opts} = r.search
 
@@ -1691,6 +1955,8 @@ defmodule GlaPlus.Check do
 
     tail =
       [
+        r.cover != [] &&
+          "cover: " <> Enum.map_join(r.cover, "; ", &cover_line(&1, r)),
         r.terminals &&
           "terminal observations: " <>
             Enum.map_join(
@@ -1710,6 +1976,30 @@ defmodule GlaPlus.Check do
       |> Enum.reject(&is_nil/1)
 
     Enum.join([head] ++ steps ++ tail, "\n")
+  end
+
+  defp cover_line(c, r) do
+    where = if c.at == :end, do: " (at an end)", else: ""
+
+    status =
+      case c.status do
+        :reached ->
+          "reached"
+
+        :not_reached ->
+          "NOT REACHED in any run"
+
+        :not_reached_within_bounds ->
+          "NOT REACHED within the bounds"
+
+        :not_known when r.search != :exhaustive and r.kind == :no_violation_found ->
+          "not reached in these random runs (says nothing)"
+
+        :not_known ->
+          "not known (the search stopped before it was done)"
+      end
+
+    "#{c.name}#{where} #{status}"
   end
 
   # more than one run of TLC: what each was for
@@ -1752,6 +2042,10 @@ defmodule GlaPlus.Check do
             {Atom.to_string(k), v}
         end),
       exhaustive: result.exhaustive,
+      cover:
+        Enum.map(result.cover, fn c ->
+          %{name: to_string(c.name), at: Atom.to_string(c.at), status: Atom.to_string(c.status)}
+        end),
       search:
         case result.search do
           {:random, opts} -> Map.new(opts, fn {k, v} -> {Atom.to_string(k), v} end)

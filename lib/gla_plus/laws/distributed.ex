@@ -4,8 +4,9 @@ defmodule GlaPlus.Laws.Distributed do
   `GlaPlus.Laws` gives as entries of `finally:`, `invariants:` and
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
-  `holders_alive/3`), and
-  the process of `GlaPlus.Laws.partition_heals/3`.
+  `holders_alive/3`), the predicates of `cover:` that it gives
+  (`covers_partition/2`, `covers_node_down/1`), and the process of
+  `GlaPlus.Laws.partition_heals/3`.
 
   They are functions of the view like any property function, and are
   translated with the scenario's code; a counterexample names them
@@ -47,6 +48,17 @@ defmodule GlaPlus.Laws.Distributed do
   @doc "Every two of the nodes that are up have a link."
   @spec ends_linked(view(), [node()]) :: boolean()
   def ends_linked(view, nodes), do: linked?(view, up(view, pairs(nodes)))
+
+  @doc "For `cover:`: both nodes are up and have no link (`GlaPlus.Laws.covers_partition/2`)."
+  @spec covers_partition(view(), node(), node()) :: boolean()
+  def covers_partition(view, a, b) do
+    not :lists.member(a, view.down) and not :lists.member(b, view.down) and
+      not :lists.member({a, b}, view.links) and not :lists.member({b, a}, view.links)
+  end
+
+  @doc "For `cover:`: the node is stopped (`GlaPlus.Laws.covers_node_down/1`)."
+  @spec covers_node_down(view(), node()) :: boolean()
+  def covers_node_down(view, node), do: :lists.member(node, view.down)
 
   @doc """
   A key that processes still alive were seen to hold is held by one of

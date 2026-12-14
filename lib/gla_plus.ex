@@ -59,7 +59,10 @@ defmodule GlaPlus do
       finishes, so a pass would have been vacuous;
     * `:no_violation_found` - a random search (`search: {:random, ...}`)
       made its runs and none violated a property; nothing is said about
-      the runs it did not make, so it is not a pass.
+      the runs it did not make, so it is not a pass;
+    * `:not_covered` - it would have been a pass, but an entry of
+      `cover:` or `cover_finally:` (what the runs must reach: a retry, a
+      partition) was reached by no run; not a pass.
 
   ## Where to go next
 

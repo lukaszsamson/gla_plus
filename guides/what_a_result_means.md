@@ -1,8 +1,9 @@
 # What a result means
 
-A check ends in one of five ways (`kind`: `:counterexample`, `:pass`,
-`:unsupported`, `:inconclusive`, `:no_violation_found`). Only one of
-them is a statement about your program without a condition attached.
+A check ends in one of six ways (`kind`: `:counterexample`, `:pass`,
+`:unsupported`, `:inconclusive`, `:no_violation_found`,
+`:not_covered`). Only one of them is a statement about your program
+without a condition attached.
 
 | Result | Means | Exit status of `mix gla.check` |
 |---|---|---|
@@ -12,6 +13,7 @@ them is a statement about your program without a condition attached.
 | `UNSUPPORTED text` | A run reached code or a library feature the model does not have. Nothing is said about the program. | 2 |
 | `INCONCLUSIVE text` | A bound was exceeded, TLC or the translation ran out of time or memory, or no run finishes (a pass would have been vacuous). | 2 |
 | `NO VIOLATION FOUND in N random runs of depth ≤ D (seed S): not a pass` | A random search (`search: {:random, ...}`, `--random`) made its N runs and none of them violated a property. Nothing is said about the runs it did not make: it is not a pass, and `GlaPlus.Laws.check!/2` does not take it (with `exhaustive: false` neither). A counterexample found by a random search is reported as `COUNTEREXAMPLE`, says so, and is as real as any other; with no run that reaches a successful end it is `INCONCLUSIVE` (vacuous). | 2 |
+| `NOT COVERED text: not a pass` | It would have been a pass, but an entry of `cover:` or `cover_finally:` (what the runs must reach) was reached by no run: the properties hold, and not in the situation the scenario is about. `text` names the entries; `(not exhaustive)` and "within the bounds" say that a bound cut the search. Not a pass, and `GlaPlus.Laws.check!/2` does not take it. With a counterexample, or any other result, the entries are listed as far as they are known (`result.cover`) and do not change it. | 2 |
 
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
 inconclusive.

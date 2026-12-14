@@ -179,6 +179,10 @@ defmodule Fix.DistLaws do
 
   def leader?(view, name), do: match?({:leader, _mode}, view.state[name])
 
+  # for cover_finally: the process of GlaPlus.Laws.partition_heals/3 has
+  # taken the link and made it again (test/step107, step 116)
+  def cut_and_healed(view), do: Map.get(view.result, :netsplit) == {:ok, :ok}
+
   # a predicate written wrong: the role, not whether it is :leader
   # (test/step113_law_names_test.exs)
   def role(view, name) do

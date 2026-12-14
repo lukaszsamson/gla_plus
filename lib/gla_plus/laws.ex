@@ -60,7 +60,11 @@ defmodule GlaPlus.Laws do
     * `holders_alive/3`: no instance names a process that has ended as
       a holder (a fence between the incarnations of a node);
     * `partition_heals/3`: the scenario with a process that takes a link
-      and makes it again.
+      and makes it again;
+    * `covers_partition/2`, `covers_node_down/1`: entries for `cover:`,
+      what some state of the runs must have been (a partition, a node
+      that is stopped), so that a law does not pass because the
+      situation it is about never came.
 
   An entry is `{GlaPlus.Laws.Distributed, :function, arguments}`: a
   property function that is called with the view and the arguments. A
@@ -95,7 +99,8 @@ defmodule GlaPlus.Laws do
   passes. A pass counts only if every state within the bounds was
   explored; `exhaustive: false` takes any pass. What a random search
   (`search: {:random, ...}`) found nothing in is `:no_violation_found`,
-  not a pass, and does not hold either way.
+  not a pass, and does not hold either way; nor does `:not_covered` (an
+  entry of `cover:` or `cover_finally:` that no run reached).
   """
   @spec check!([map()], keyword()) :: [{String.t(), Check.t()}]
   def check!(scenarios, opts \\ []) do
@@ -306,6 +311,41 @@ defmodule GlaPlus.Laws do
   def holders_alive(holders, instances, opts \\ []) do
     {Distributed, :holders_alive, [function!(holders), instances!(instances), mode!(opts)]}
   end
+
+  @doc """
+  For `cover:`: a state in which the nodes `a` and `b` are both up and
+  have no link (`view.links`).
+
+      cover: [GlaPlus.Laws.covers_partition(:left, :right)]
+
+  With it, a law that is about what a partition does cannot pass
+  because no run had one: such a check is `:not_covered`. It sees the
+  link and nothing else; that the program noticed is for a predicate
+  of its own.
+  """
+  @spec covers_partition(node(), node()) :: GlaPlus.Scenario.law()
+  def covers_partition(a, b) when is_atom(a) and is_atom(b) and a != b,
+    do: {Distributed, :covers_partition, [a, b]}
+
+  def covers_partition(a, b),
+    do:
+      raise(
+        ArgumentError,
+        "covers_partition: takes two different nodes, got #{inspect(a)} and #{inspect(b)}"
+      )
+
+  @doc """
+  For `cover:`: a state in which `node` is stopped (`view.down`,
+  `GlaPlus.Node.stop/1`).
+
+      cover: [GlaPlus.Laws.covers_node_down(:right)]
+
+  That a node started again is not in the view (`view.down` is about
+  one state); a predicate of your own of the processes of `restart:`
+  (`view.alive`, `view.result`) says it.
+  """
+  @spec covers_node_down(node()) :: GlaPlus.Scenario.law()
+  def covers_node_down(node) when is_atom(node), do: {Distributed, :covers_node_down, [node]}
 
   @doc """
   For `observe:`, what `live_owner_kept/4` compares, so that the ends of

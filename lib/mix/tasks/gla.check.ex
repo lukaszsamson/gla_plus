@@ -4,8 +4,8 @@ defmodule Mix.Tasks.Gla.Check do
       mix gla.check SCENARIO.exs [SCENARIO.exs ...] [options]
 
   Compiles the scenario's modules to TLA+, runs TLC and prints the result
-  of each scenario: a pass, a counterexample with its trace, `unsupported`
-  or `inconclusive`. See the guide "What a result means".
+  of each scenario: a pass, a counterexample with its trace, `unsupported`,
+  `inconclusive`, `no violation found` or `not covered`. See the guide "What a result means".
 
   ## Options
 
@@ -32,8 +32,9 @@ defmodule Mix.Tasks.Gla.Check do
     * 1 - a counterexample was found
     * 2 - no counterexample, but a scenario was unsupported or inconclusive,
       or a random search (`--random`, or `search: {:random, ...}` in the
-      scenario) found no violation: that is not a pass, so it does not
-      exit with 0
+      scenario) found no violation, or an entry of `cover:` or
+      `cover_finally:` was reached by no run (`NOT COVERED`): none of
+      these is a pass, so it does not exit with 0
 
   A pass with `floats: :fractions`, or one that says "not exhaustive",
   is a pass for what the result line says and exits with 0, unless

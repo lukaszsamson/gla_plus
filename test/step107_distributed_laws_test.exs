@@ -363,12 +363,29 @@ defmodule GlaPlus.Step107DistributedLawsTest do
           nodes: [left: [:ra, :ca], right: [:rb]],
           clients: [ca: {@fix, :add, [{:pid, :ra}, 1]}],
           bounds: %{max_mailbox: 8},
-          finally: [Laws.ends_linked([:left, :right]), same_items()]
+          finally: [Laws.ends_linked([:left, :right]), same_items()],
+          # (step 116: the runs did have the partition, and it healed)
+          cover: [partition: Laws.covers_partition(:left, :right)],
+          cover_finally: [healed: {@fix, :cut_and_healed}]
         )
         |> Laws.partition_heals({:left, :right})
         |> then(&run("heals_repair", &1))
 
       passes(r)
+      assert Enum.map(r.cover, &{&1.name, &1.status}) == [partition: :reached, healed: :reached]
+    end
+
+    # (step 116) The law of the test above the last, without the process
+    # that cuts: the sets agree, because no link went. cover: says so.
+    test "without the cut the union passes, and cover: says that no partition happened" do
+      scenario = replicas(:union, finally: [Laws.ends_linked([:left, :right]), same_items()])
+      passes(run("no_cut", scenario))
+
+      r = run("no_cut_cover", Map.put(scenario, :cover, [Laws.covers_partition(:left, :right)]))
+      assert r.kind == :not_covered, Check.format(r)
+      assert r.reason =~ "GlaPlus.Laws.Distributed.covers_partition(:left, :right)"
+
+      assert [%{status: :not_reached}] = r.cover
     end
 
     test "leaders: two while apart, two in a state that is linked again, one at the end" do

@@ -80,7 +80,7 @@ defmodule GlaPlus.Scenario do
   again in the states that follow. Other nodes
   cannot see either, so the runs and what they end with are the same; the
   states in between are not visited. It is left `:apart` by itself for a
-  scenario with a property of every state (`invariants:`, `props:`,
+  scenario with a property of every state (`invariants:`, `cover:`, `props:`,
   `refines:`, `properties:`, a check by name that is not about the end of
   a run), with `async_signals`, `lifecycle`, `replay:`, `registry:
   :source` or a clock that is not quiet, and the check is done again with
@@ -100,6 +100,11 @@ defmodule GlaPlus.Scenario do
   NoCrash invariant, for scenarios where an exit is an expected outcome;
   `skip_generic` drops other generic invariants by name. `observe: true` requires the
   property module to define `TerminalObs`.
+
+  `cover:` and `cover_finally:` name what the runs must reach: Elixir
+  functions of the view (`t:cover_entry/0`) of which some reachable
+  state, or some end of a run, must make each true. A check that would
+  pass without that is `:not_covered` (see `GlaPlus.Check`).
   """
 
   defstruct name: nil,
@@ -173,6 +178,12 @@ defmodule GlaPlus.Scenario do
             # properties as Elixir functions that must hold when a run has
             # ended: [{Mod, :fun}]
             finally: [],
+            # what the runs must reach (step 116): predicates of the view of
+            # which some reachable state (cover) or some end of a run
+            # (cover_finally) must make one true; an entry is a law or
+            # {name, law}
+            cover: [],
+            cover_finally: [],
             # generic checks that are asked for by name, see @checks
             checks: [],
             # abstract specifications the model has to refine:
@@ -212,6 +223,13 @@ defmodule GlaPlus.Scenario do
   """
   @type law :: {module(), atom()} | {module(), atom(), [arg()]}
 
+  @typedoc """
+  An entry of `cover:` or `cover_finally:`: a predicate of the view (a
+  `t:law/0`), with a name for the report if it is given as `{name,
+  law}` (`retry: {MyProps, :retried}` in a keyword list).
+  """
+  @type cover_entry :: law() | {atom() | String.t(), law()}
+
   @type t :: %__MODULE__{
           name: String.t() | nil,
           files: [Path.t()],
@@ -245,6 +263,8 @@ defmodule GlaPlus.Scenario do
           props: Path.t() | nil,
           invariants: [String.t() | law()],
           finally: [law()],
+          cover: [cover_entry()],
+          cover_finally: [cover_entry()],
           checks: [atom()],
           refines: [{module() | Path.t(), keyword()}],
           properties: [String.t()],
@@ -328,7 +348,7 @@ defmodule GlaPlus.Scenario do
 
     asked and s.node_steps != :forced_apart and s.nodes != [] and not s.async_signals and
       not s.lifecycle and
-      s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and
+      s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and s.cover == [] and
       s.refines == [] and s.properties == [] and s.replay == [] and
       s.registry == :model and s.checks -- @end_checks == [] and
       not random?(s)
@@ -336,13 +356,18 @@ defmodule GlaPlus.Scenario do
 
   @doc """
   The scenario's properties that are Elixir functions, in the order in
-  which they are compiled: `{:always | :finally | :map | :observe, Mod,
-  fun, args}` (`:map`: the value of a variable of an abstract
-  specification, see `refines:`). The function is called with the view
-  and then `args`.
+  which they are compiled: `{:always | :finally | :map | :cover |
+  :cover_finally | :observe, Mod, fun, args}` (`:map`: the value of a
+  variable of an abstract specification, see `refines:`; `:cover` and
+  `:cover_finally`: the entries of `cover:` and `cover_finally:`, in the
+  order of `covers/1`). The function is called with the view and then
+  `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
-          [{:always | :finally | :map | :observe, module(), atom(), [arg()]}]
+          [
+            {:always | :finally | :map | :cover | :cover_finally | :observe, module(), atom(),
+             [arg()]}
+          ]
   def elixir_props(%__MODULE__{} = s) do
     for(inv <- s.invariants, not is_binary(inv), do: prop(:always, inv)) ++
       for(law <- s.finally, do: prop(:finally, law)) ++
@@ -351,11 +376,45 @@ defmodule GlaPlus.Scenario do
         {_var, {m, f}} <- Enum.sort(opts[:variables]),
         do: {:map, m, f, []}
       ) ++
+      for(
+        {_name, at, m, f, args} <- covers(s),
+        do: {if(at == :any, do: :cover, else: :cover_finally), m, f, args}
+      ) ++
       case s.observe do
         law when is_tuple(law) -> [prop(:observe, law)]
         _ -> []
       end
   end
+
+  @doc """
+  The entries of `cover:` and then of `cover_finally:`, as `{name, at,
+  Mod, fun, args}`: `at` is `:any` (some reachable state) or `:end` (some
+  end of a run). The name is the one given (`retry: law`), else the
+  function and its arguments as text (`"MyProps.retried"`,
+  `"MyProps.installed(:left)"`).
+  """
+  @spec covers(t()) :: [{atom() | String.t(), :any | :end, module(), atom(), [arg()]}]
+  def covers(%__MODULE__{} = s), do: cover_list(s)
+
+  # (without the spec of covers/1: new/1 calls it on a struct whose
+  # fields it has not checked yet)
+  defp cover_list(s) do
+    for {at, entries} <- [any: s.cover, end: s.cover_finally], entry <- entries do
+      {name, law} = cover_entry(entry)
+      {_kind, m, f, args} = prop(at, law)
+      {name, at, m, f, args}
+    end
+  end
+
+  defp cover_entry({name, law}) when (is_atom(name) or is_binary(name)) and is_tuple(law),
+    do: {name, law}
+
+  defp cover_entry(law), do: {law_text(prop(:any, law)), law}
+
+  defp law_text({_kind, m, f, []}), do: "#{inspect(m)}.#{f}"
+
+  defp law_text({_kind, m, f, args}),
+    do: "#{inspect(m)}.#{f}(#{Enum.map_join(args, ", ", &inspect/1)})"
 
   defp prop(kind, {m, f}), do: {kind, m, f, []}
   defp prop(kind, {m, f, args}), do: {kind, m, f, args}
@@ -481,6 +540,29 @@ defmodule GlaPlus.Scenario do
             "finally: takes Elixir functions ({Module, :function} or {Module, :function, args}), got #{inspect(f)}"
     end
 
+    for {key, entries} <- [cover: s.cover, cover_finally: s.cover_finally] do
+      unless is_list(entries) and
+               Enum.all?(entries, fn
+                 {name, law} when is_atom(name) or is_binary(name) ->
+                   law?({name, law}) or law?(law)
+
+                 law ->
+                   law?(law)
+               end) do
+        raise ArgumentError,
+              "#{key}: takes Elixir functions of the view ({Module, :function} or {Module, :function, args}), each maybe with a name for the report ({name, law}, as in [retry: {MyProps, :retried}]), got #{inspect(entries)}"
+      end
+    end
+
+    cover_names = for {name, _, _, _, _} <- cover_list(s), do: to_string(name)
+
+    if cover_names != Enum.uniq(cover_names),
+      do:
+        raise(
+          ArgumentError,
+          "cover: and cover_finally: name their entries twice: #{inspect(Enum.uniq(cover_names -- Enum.uniq(cover_names)))}; give one a name of its own ({name, law})"
+        )
+
     unless is_boolean(s.observe) or law?(s.observe) do
       raise ArgumentError,
             "observe: is true, false or an Elixir function ({Module, :function} or {Module, :function, args}), got #{inspect(s.observe)}"
@@ -488,7 +570,9 @@ defmodule GlaPlus.Scenario do
 
     # (a closure cannot be written into the model: a function a law is to
     # call is named, as {Module, :function})
-    for law <- Enum.reject(s.invariants, &is_binary/1) ++ s.finally ++ [s.observe],
+    for law <-
+          Enum.reject(s.invariants, &is_binary/1) ++
+            s.finally ++ [s.observe] ++ for({_, _, m, f, a} <- cover_list(s), do: {m, f, a}),
         match?({_, _, _}, law),
         {m, f, args} = law,
         not plain?(args) do
@@ -623,6 +707,9 @@ defmodule GlaPlus.Scenario do
       case {fun, args} do
         {:ends_linked, [nodes]} ->
           for node <- List.wrap(nodes), do: law_node!(s, fun, node)
+
+        {fun, nodes} when fun in [:covers_partition, :covers_node_down] and is_list(nodes) ->
+          for node <- nodes, do: law_node!(s, fun, node)
 
         {fun, args} when is_map_key(@instance_laws, fun) and is_list(args) ->
           case Enum.at(args, @instance_laws[fun]) do

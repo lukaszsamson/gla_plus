@@ -14,10 +14,11 @@ proof.
   processes' steps. `tla2tools.jar` is fetched on first use and checked
   against a pinned SHA-256; a JDK 11 or newer is needed.
 - Scenarios are plain data (`GlaPlus.Scenario`), run with
-  `GlaPlus.Check.run/1` or `mix gla.check`. Five results:
+  `GlaPlus.Check.run/1` or `mix gla.check`. Six results:
   counterexample (with a trace), pass (exhaustive or not, and why
-  not), unsupported, inconclusive, and no violation found (a random
-  search found nothing: not a pass). Each result lists its
+  not), unsupported, inconclusive, no violation found (a random
+  search found nothing: not a pass), and not covered (an entry of
+  `cover:` that no run reached: not a pass). Each result lists its
   assumptions.
 - Properties as Elixir functions of a view of the state (`invariants:`,
   `finally:`, `observe:`), generic checks by name (`:one_outcome`,
@@ -55,6 +56,17 @@ proof.
   nothing to look at; a predicate of `at_most_one/3` or
   `exactly_one/3` that returns no boolean stops the check as
   unsupported; a stub of a function that does not exist is refused.
+- `cover:` and `cover_finally:` (step 116): predicates of the view that
+  some reachable state (some end of a run) must make true, so that a
+  law cannot pass because the situation it is about never came. Every
+  result lists each entry as reached, not reached, not reached within
+  the bounds or not known; a check that would have passed with an entry
+  not reached is the sixth result, `:not_covered` (`NOT COVERED`, exit
+  status 2, not taken by `GlaPlus.Laws.check!/2`). A predicate that
+  raises or returns no boolean stops the check as unsupported, and one
+  that does not exist is an `ArgumentError`. `GlaPlus.Check.cover_witness/3`
+  runs TLC to a state that makes an entry true. Ready-made entries:
+  `GlaPlus.Laws.covers_partition/2`, `GlaPlus.Laws.covers_node_down/1`.
 - Each run has a directory of its own (`_gla/runs/NAME.OSPID-N`, and
   `_gla/runs/NAME` a link to the latest), so two checks of one name at
   once do not overwrite or delete each other's model (step 113).

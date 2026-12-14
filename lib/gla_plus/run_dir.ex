@@ -200,7 +200,8 @@ defmodule GlaPlus.RunDir do
   @doc """
   A TLC config. `constants` is a keyword list of name to text. `opts`:
   `next:` the next-state relation (default `Next`), `constraint:` a
-  state constraint.
+  state constraint, `init:` the initial predicate (default `Init`),
+  `deadlock: false` not to look for deadlocks.
   """
   def cfg(constants, invariants, properties \\ [], opts \\ []) do
     """
@@ -209,11 +210,11 @@ defmodule GlaPlus.RunDir do
       {k, "<- " <> _ = v} -> "  #{k} #{v}"
       {k, v} -> "  #{k} = #{v}"
     end)}
-    INIT Init
+    INIT #{Keyword.get(opts, :init, "Init")}
     NEXT #{Keyword.get(opts, :next, "Next")}
     #{if c = opts[:constraint], do: "CONSTRAINT #{c}", else: ""}
     VIEW view
-    CHECK_DEADLOCK TRUE
+    CHECK_DEADLOCK #{if Keyword.get(opts, :deadlock, true), do: "TRUE", else: "FALSE"}
     INVARIANTS
     #{Enum.map_join(invariants, "\n", &("  " <> &1))}
     #{if properties == [], do: "", else: "PROPERTIES\n" <> Enum.map_join(properties, "\n", &("  " <> &1))}

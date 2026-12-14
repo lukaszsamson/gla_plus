@@ -3248,3 +3248,179 @@ distribution, and the test that compares the lists of actions);
 that the cause of step 112's times was swapping. Not measured: a
 violation that needs many runs (none of the three does, here), more
 seeds than three or five, `node_steps: :together` (refused as before).
+
+## Step 116: cover, what a scenario must reach
+
+A law can pass because what it is about never happened in any run:
+the retry was never made, the partition never came, the kill never
+landed between two writes. Step 111 had one (a "ready" retry law on a
+scenario whose new shard probes at its start and needs no retry) and
+counted the repair paths by hand with counters in the process
+dictionary. `cover:` says it in the scenario.
+
+    cover: [
+      Laws.covers_partition(:left, :right),        # some state
+      {Props, :snapshot_installed, [:left]},       # with arguments
+      retry: {Props, :retried}                     # a name for the report
+    ],
+    cover_finally: [healed: {Props, :healed}]      # some end of a run
+
+### The design as built
+
+  * An entry is a predicate of the view, written as an entry of
+    `invariants:` or `finally:` is (`{M, :f}` or `{M, :f, args}`), or
+    `{name, law}` for a name of its own (so a keyword list works). The
+    name is otherwise the function and its arguments as text
+    (`"Props.snapshot_installed(:left)"`). Two entries of one name are
+    an `ArgumentError`.
+  * Both forms were cheap, so both are there: `cover:` needs some
+    reachable state in which the predicate is true, `cover_finally:`
+    some end of a run (the states where `finally:` is asked: no halt,
+    `Ended`). One key with an option was the other choice; two keys say
+    it as `invariants:` and `finally:` do.
+  * Compiled like the other Elixir functions of the view: one more
+    `GlaPV<i>`, among `Scenario.elixir_props/1` after the functions of
+    `refines:` and before `observe:` (which has to stay last). For each
+    entry one invariant, `GlaPropOk<i>`: anything but `true` or `false`
+    is a violation that prints `GLA_PROP` (the error of a law, step
+    113's path: `:unsupported` with what it returned or raised), and
+    the first state that makes it true prints `GLA_COVER_<i>`, once, as
+    the success probe does: a TLC register (10 + i) says it was printed.
+    TLC stops at `TLCGet` of a register nobody set, so the run that
+    checks the properties starts from `GlaCoverInit == Init /\
+    TLCSet(10 + i, FALSE) ...` (`INIT` of `MC.cfg`; the kernel's `Init`
+    sets 1 to 4). Nothing in `GlaKernel.tla` changed; `RunDir.cfg` takes
+    `init:` and `deadlock: false`.
+  * The predicate is evaluated in every state it is asked in, also
+    after the entry was reached: a predicate that raises after it was
+    true stops the check as unsupported (tested). Asking `TLCGet` first
+    would have made a reached entry free and left a raise later unseen;
+    as for laws, a predicate that cannot be evaluated is an error
+    wherever it is.
+  * The result: `cover`, for each entry `%{name, at, status, config}`.
+    The status comes from the run that checked the properties: printed
+    `GLA_COVER_<i>` is `:reached`; else, when that run went through
+    every state (`:no_error`, exhaustive search), `:not_reached`, or
+    `:not_reached_within_bounds` when a bound cut it (the same three
+    signals as a pass that is not exhaustive); else `:not_known` (it
+    stopped at a counterexample, an unsupported step, a bound, a time
+    limit, or it was a random search).
+  * The outcome: a result that would have been `:pass` (exhaustive or
+    not) with an entry not reached is `:not_covered`, `NOT COVERED
+    <which, and where>: not a pass`. Every other kind stays: a
+    counterexample is reported with the entries as far as they are
+    known, and does not become anything else. It is applied after
+    `:one_outcome` has had its turn, so two outcomes are still a
+    counterexample (tested: the lost update of the counter example, an
+    entry that is never true, `one_outcome` with the entry
+    `:not_reached`). Every place that lists the kinds says six now:
+    `Check`'s moduledoc and type, `lib/gla_plus.ex`, the guide "What a
+    result means", `mix gla.check` (exit status 2, as the other results
+    that are no pass and no counterexample), `Laws.check!/2` (takes
+    `:pass` only, as before: its doc names it), the changelog.
+  * A random search: an entry a run reached is `:reached`; one no run
+    reached is `:not_known`, and the result's `limits` say that it
+    says nothing about the runs not made. The kind stays
+    `:no_violation_found`.
+  * A misspelt function: `Check.run/1` raises before the translation,
+    with the arities the function has, as for a stub (step 113). Without
+    it a misspelt function was `:unsupported` (the call reaches no
+    function), which is no pass either, but says less.
+  * `node_steps: :together`: `cover:` is a property of every state, so
+    `Scenario.node_steps?/1` is false with it, as for `invariants:`.
+    `cover_finally:` looks at the ends of runs, which `:together` keeps
+    (the argument in GlaKernel.tla), and leaves it on (tested: the
+    assumption is there and the entry is reached).
+  * A witness for a reached entry: the check writes `cover_<i>.cfg` in
+    the run's directory (its only invariant `GlaCoverNot<i>`, violated
+    in a state where the predicate is true; no deadlock check) and
+    `GlaPlus.Check.cover_witness(result, name)` runs TLC on it when
+    asked, a BFS that stops at the first such state, so the trace is a
+    shortest one. For a random search it is the simulation again with
+    the seed of the result. It is not made by the check: on the
+    scenario measured below, a witness for an entry reached at an end of
+    a run cost two thirds of the check itself. A later run of the same
+    name deletes the directory; the function says so.
+  * In `GlaPlus.Laws`: `covers_partition(a, b)` (both nodes up, no link
+    between them in `view.links`) and `covers_node_down(node)`
+    (`view.down`). Their nodes are checked as step 113 checks the
+    laws'. A `covers_restart(node)` was not given: the view has no
+    history, and that a node started again is not in one state (a
+    predicate of the processes of `restart:` can say it; their names
+    are the scenario's, not the law's).
+
+### Departures from the target
+
+None in the form of an entry. Added: `cover_finally:` beside `cover:`
+(the target allowed either); the status `:not_known`, needed for a
+counterexample and for a random search beside the reached and the two
+"not reached"; the witness on demand rather than in every check (the
+cost below). `covers_restart` is not there (above).
+
+### Cost
+
+The partition scenario of step 107 that passes (`:repair` replicas, one
+addition, `partition_heals`; 14 049 distinct states, 102 811
+generated), three times each, one worker, on a machine with a load
+average of 10 to 22 from other work:
+
+                                         TLC (s)
+    no cover                             8.9   9.0   9.5
+    cover: partition, cover_finally:     9.3   9.6   9.8
+      healed (both reached)
+    cover: one entry never true          9.0   9.3   9.6
+      (NOT COVERED)
+    cover_witness partition (1 step)     2.2   2.2   2.5
+    cover_witness healed (14 steps)      6.2   6.6   6.8
+
+One run of TLC in each case (the cover rides on the run that checks the
+properties), the same states, and about 5 % more time: within the
+noise of this machine for one entry. The witness of an entry reached
+early is TLC's start; one reached at an end of a run is most of a BFS.
+
+### Tests
+
+test/step116_cover_test.exs (14 tests; fixture test/fixtures/cover.ex,
+a counter that is busy between a bump and the rest after it): reached,
+with a witness; not reached on what would be a pass (`:not_covered`,
+and the same scenario without the entry passes, and `Laws.check!`
+raises); true only in a state between (`cover:` reached, the same
+predicate in `cover_finally:` not); a pass cut by a bound (a timer
+that may not fire) with an entry not reached (`:not_covered`, not
+exhaustive, `:not_reached_within_bounds`); with a counterexample (the reached
+entry reached, the other not known); with `:one_outcome`; a predicate
+that raises after it was reached; a non-boolean; a misspelt function
+and a wrong arity (`ArgumentError`); entries that are no functions and
+two of one name; the nodes of the Laws entries; a random search (the
+reached entry reached, the other not known, the witness from the
+seed); `node_steps: :together` with `cover:` (taken apart) and with
+`cover_finally:` (kept together).
+
+test/step107_distributed_laws_test.exs: the passing partition scenario
+covers `covers_partition(:left, :right)` and `cover_finally: healed`
+(the process of `partition_heals` returned: it cut and healed), both
+reached; and a new test: the law that finds the lost addition with a
+partition passes without the cutting process (no link went, the sets
+agree), and with `cover: [covers_partition(:left, :right)]` the same
+check is `:not_covered`. The scenarios of step 111 are unchanged (their
+tests are slow).
+
+### What was run and what was argued
+
+Run (Elixir 1.21-rc, OTP 28): the new tests; steps 0, 106, 107 and
+113's tests (73 with the new ones, passing); the cost table;
+`mix format --check-formatted`, `mix compile --warnings-as-errors`,
+`mix dialyzer`.
+Argued, not tested: that a TLC register set in `GlaCoverInit` is seen
+by every worker (tried by hand on a small module with four workers, as
+the kernel's own probes already rely on it); that `cover_finally:`
+under `node_steps: :together` sees every end the steps apart would
+(the argument for `finally:`); that the witness of a random search
+finds the same run (the same seed and the same steps, but the
+invariants checked differ, which TLC does not draw random numbers
+for: not established for every TLC; the test checks only that a
+trace comes back). Not run: the slow tests, other Elixir/OTP pairs.
+`mix dialyzer` passes (it did not at first: `Scenario.new/1` called the
+specced `covers/1` on a struct it had not checked yet, so Dialyzer took
+its fields for checked and called the checks after it dead; new/1 uses
+a private function now).

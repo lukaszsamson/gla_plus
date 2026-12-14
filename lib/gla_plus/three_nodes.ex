@@ -89,8 +89,8 @@ defmodule GlaPlus.ThreeNodes do
   whose results are waited for (the others are `:not_awaited`: a
   process that is meant to end without one); `restart:` what runs on a
   node that a process stops and starts again (`GlaPlus.Node`), an entry
-  for each start, as in `[b: :fun]`: its results follow the three (see
-  `GlaPlus.NodeRestarts`).
+  for each start, as in `[b: :fun]`: its results follow the three (as
+  with `GlaPlus.TwoNodes.run/5`).
 
   Each function has arity 2 and is given the pids of the two other
   processes. `dir` is the directory given to `compile/2`. Raises if the
@@ -102,11 +102,13 @@ defmodule GlaPlus.ThreeNodes do
     links = Keyword.get(opts, :links, [{:a, :b}, {:a, :c}, {:b, :c}])
     await = Keyword.get(opts, :await, @sides)
     id = System.unique_integer([:positive])
-    started = for side <- @sides, do: peer(dir, auto, id, side)
-    peer = Map.new(Enum.zip(@sides, started))
-    names = Map.new(Enum.zip(Enum.map(started, &elem(&1, 1)), @sides))
 
-    try do
+    # (the nodes are started inside the cleanup: if one does not start,
+    # the ones before it are stopped)
+    GlaPlus.NodeRestarts.with_nodes(@sides, &peer(dir, auto, id, &1), fn started ->
+      peer = Map.new(Enum.zip(@sides, started))
+      names = Map.new(Enum.zip(Enum.map(started, &elem(&1, 1)), @sides))
+
       for {x, y} <- links do
         {px, _} = peer[x]
         {_, ny} = peer[y]
@@ -157,9 +159,7 @@ defmodule GlaPlus.ThreeNodes do
         },
         400
       )
-    after
-      GlaPlus.NodeRestarts.stop_all()
-    end
+    end)
   end
 
   defp peer(dir, auto, id, side) do

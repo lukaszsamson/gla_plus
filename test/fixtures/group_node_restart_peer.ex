@@ -93,6 +93,7 @@ defmodule Fix.GroupNodeRestartPeer do
 
   defp run(steps, me, clients) do
     started = now()
+    timeline_note("start #{me} #{started}")
 
     {answers, _at} =
       Enum.reduce(steps, {[], 0}, fn step, {answers, at} ->
@@ -111,6 +112,9 @@ defmodule Fix.GroupNodeRestartPeer do
 
   defp now, do: System.os_time(:millisecond)
 
+  # (a moment more than this late is written down, see wait/2)
+  @late_ms 150
+
   # until the moment `at` of this client's clock, which stands still
   # while a node is stopped or started
   defp wait(started, at) do
@@ -120,9 +124,16 @@ defmodule Fix.GroupNodeRestartPeer do
       Process.sleep(min(left, 20))
       wait(started, at)
     else
+      # (a moment that came much later than it was due: a step before it
+      # took longer than the time to it, and the run is not the model's
+      # timeline; test/step101 says so when the outcome differs)
+      if -left > @late_ms, do: timeline_note("late #{node()} #{at} #{-left}")
       at
     end
   end
+
+  defp timeline_note(line),
+    do: File.write(Path.join(Path.dirname(pauses_file()), "timeline"), line <> "\n", [:append])
 
   defp pauses_file, do: Path.join(Path.dirname(:code.which(__MODULE__)), "pauses")
 
@@ -133,17 +144,35 @@ defmodule Fix.GroupNodeRestartPeer do
     end
   end
 
-  # the pauses that began after this client had started
-  defp stood_still(started),
-    do: Enum.sum(for {began, ms} <- pauses(), began >= started, do: ms)
+  # the pauses that began after this client had started; one that has
+  # not ended yet (`:open`) has lasted until now
+  defp stood_still(started) do
+    Enum.sum(
+      for {began, ms} <- pauses(),
+          began >= started,
+          do: if(ms == :open, do: max(now() - began, 0), else: ms)
+    )
+  end
 
+  # A stop or a start of a node takes real time and none in the model:
+  # the clocks of the clients stand still for it. The pause is written
+  # when it begins (open) and again when it ends. (Written only at the
+  # end, a client of another node whose moment came while the node was
+  # being stopped went on at that moment: before the stop, on the model's
+  # timeline after it.)
   defp pause(fun) do
     began = now()
+    write_pauses([{began, :open} | pauses()])
     result = fun.()
-    path = pauses_file()
-    File.write!(path <> ".new", :erlang.term_to_binary([{began, now() - began} | pauses()]))
-    File.rename!(path <> ".new", path)
+    write_pauses(List.keyreplace(pauses(), began, 0, {began, now() - began}))
     result
+  end
+
+  # (one client pauses at a time: the one that stops and starts nodes)
+  defp write_pauses(pauses) do
+    path = pauses_file()
+    File.write!(path <> ".new", :erlang.term_to_binary(pauses))
+    File.rename!(path <> ".new", path)
   end
 
   defp step({:start, _time, _counter}, _me, _clients) do

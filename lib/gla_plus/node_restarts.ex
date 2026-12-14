@@ -1,25 +1,27 @@
 defmodule GlaPlus.NodeRestarts do
-  @moduledoc """
-  The part of `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` that waits for
-  the results, and stops and starts the nodes meanwhile: a process of a
-  node that calls `GlaPlus.Node.stop/1` or `start/1` is answered here.
+  # (internal: nothing a user writes names it; what it does for them is
+  # in the docs of GlaPlus.TwoNodes.run/5 and GlaPlus.ThreeNodes.run/3)
+  @moduledoc false
 
-  A node is stopped with `:peer.stop/1` (the node is halted) and started
-  again with `:peer.start/1` under its name; nothing is connected for
-  it. `restart: [b: :fun]` says what runs on the node when it has
-  started again, an entry for each start in their order: `fun` of the
-  module, given what the node's first process was given.
-
-  The results are those of the first processes in the order of the
-  nodes, then those of the entries of `restart:`. A process whose node
-  was stopped before it had a result has `{:exit, :"$nodedown"}`, as in
-  the model; one of a node that was not started again `{:exit,
-  :"$unborn"}`.
-
-  This is the machinery behind the `restart:` option of
-  `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3`; their users
-  do not call it.
-  """
+  # The part of `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` that waits for
+  # the results, and stops and starts the nodes meanwhile: a process of a
+  # node that calls `GlaPlus.Node.stop/1` or `start/1` is answered here.
+  #
+  # A node is stopped with `:peer.stop/1` (the node is halted) and started
+  # again with `:peer.start/1` under its name; nothing is connected for
+  # it. `restart: [b: :fun]` says what runs on the node when it has
+  # started again, an entry for each start in their order: `fun` of the
+  # module, given what the node's first process was given.
+  #
+  # The results are those of the first processes in the order of the
+  # nodes, then those of the entries of `restart:`. A process whose node
+  # was stopped before it had a result has `{:exit, :"$nodedown"}`, as in
+  # the model; one of a node that was not started again `{:exit,
+  # :"$unborn"}`.
+  #
+  # This is the machinery behind the `restart:` option of
+  # `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3`; their users
+  # do not call it.
 
   @doc """
   `h`: `sides` (in order), `peer` (side to `{peer, node}`), `start` (a
@@ -34,6 +36,20 @@ defmodule GlaPlus.NodeRestarts do
         for {side, fun} <- h.restart, do: {:unborn, side, fun}
 
     loop(Map.put(h, :slots, slots), tries)
+  end
+
+  @doc """
+  Starts a node for each of `sides` with `start` (which `track/1`s it)
+  and calls `fun` with the `{peer, node}` of each, in order. Every node
+  that was started is stopped when it returns or raises, and when a
+  later node does not start: the starts are inside the cleanup.
+  """
+  @spec with_nodes([atom()], (atom() -> {pid(), node()}), ([{pid(), node()}] -> term())) ::
+          term()
+  def with_nodes(sides, start, fun) do
+    fun.(Enum.map(sides, start))
+  after
+    stop_all()
   end
 
   @doc "Remembers a node that was started, for `stop_all/0`."

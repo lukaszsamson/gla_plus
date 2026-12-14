@@ -117,7 +117,9 @@ defmodule Mix.Tasks.Gla.Check do
     path = Path.join(dir, "replay.exs")
     File.write!(path, GlaPlus.Replay.script(result, scenario))
 
-    Mix.shell().info("replay: elixir #{Path.relative_to_cwd(path)}\n")
+    # (_gla/runs/NAME/replay.exs while this is the latest run of the name)
+    shown = Path.join(GlaPlus.RunDir.latest(dir), "replay.exs")
+    Mix.shell().info("replay: elixir #{Path.relative_to_cwd(shown)}\n")
   rescue
     e in ArgumentError -> Mix.shell().info("replay: not written (#{Exception.message(e)})\n")
   end

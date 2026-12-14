@@ -17,6 +17,35 @@ defmodule GlaPlus.Loader do
 
     case :persistent_term.get(key, nil) do
       nil ->
+        # (one compilation at a time in the VM: two checks at once that
+        # compile one file would define its modules twice at once, and the
+        # compiler options set here are the VM's, not the caller's)
+        # ({resource, requester}: the requester is the caller, so a file
+        # that compiles another while it is compiled is not kept waiting)
+        :global.trans(
+          {{__MODULE__, :compile}, self()},
+          fn -> compile_once(path, key) end,
+          [node()]
+        )
+
+      mods ->
+        # The file may have been changed and changed back in between: make
+        # this version the current one again, both for extraction and in
+        # the VM.
+        for {mod, bin} <- mods do
+          if :persistent_term.get({__MODULE__, :beam, mod}, nil) != bin do
+            :persistent_term.put({__MODULE__, :beam, mod}, bin)
+            :code.load_binary(mod, to_charlist(path), bin)
+          end
+        end
+
+        mods
+    end
+  end
+
+  defp compile_once(path, key) do
+    case :persistent_term.get(key, nil) do
+      nil ->
         # `mix test` switches debug info off; extraction needs it.
         previous = Code.get_compiler_option(:debug_info)
         conflict = Code.get_compiler_option(:ignore_module_conflict)
@@ -36,17 +65,8 @@ defmodule GlaPlus.Loader do
         for {mod, bin} <- mods, do: :persistent_term.put({__MODULE__, :beam, mod}, bin)
         mods
 
+      # (compiled by a check beside this one while this one waited)
       mods ->
-        # The file may have been changed and changed back in between: make
-        # this version the current one again, both for extraction and in
-        # the VM.
-        for {mod, bin} <- mods do
-          if :persistent_term.get({__MODULE__, :beam, mod}, nil) != bin do
-            :persistent_term.put({__MODULE__, :beam, mod}, bin)
-            :code.load_binary(mod, to_charlist(path), bin)
-          end
-        end
-
         mods
     end
   end

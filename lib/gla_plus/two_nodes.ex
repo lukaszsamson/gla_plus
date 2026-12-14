@@ -83,7 +83,12 @@ defmodule GlaPlus.TwoNodes do
 
   `restart: [right: :fun]`: what runs on a node that a process stops
   and starts again (`GlaPlus.Node`), an entry for each start; its
-  results follow the two (see `GlaPlus.NodeRestarts`).
+  results follow the two. A node is stopped with `:peer.stop/1` and
+  started again under its name, with nothing connected for it; the
+  function is given what the node's first function was given. A
+  function whose node was stopped before it had a result has `{:exit,
+  :"$nodedown"}`, as in the model; one of a node that was not started
+  again `{:exit, :"$unborn"}`.
 
   `dir` is the directory given to `compile/2`; `mod` the module that
   has the two functions, each of arity 1. A function that raises, exits
@@ -92,10 +97,13 @@ defmodule GlaPlus.TwoNodes do
   @spec run(Path.t(), module(), atom(), atom(), keyword()) :: term()
   def run(dir, mod, left, right, opts \\ []) do
     id = System.unique_integer([:positive])
-    [{pl, nl}, {pr, nr}] = started = for side <- [:left, :right], do: peer(dir, id, side)
-    names = %{nl => :left, nr => :right}
 
-    try do
+    # (the nodes are started inside the cleanup: if the second does not
+    # start, the first is stopped)
+    GlaPlus.NodeRestarts.with_nodes([:left, :right], &peer(dir, id, &1), fn started ->
+      [{pl, nl}, {pr, nr}] = started
+      names = %{nl => :left, nr => :right}
+
       true = :peer.call(pl, Node, :connect, [nr])
       :ok = :peer.call(pl, :global, :sync, [])
       :ok = :peer.call(pr, :global, :sync, [])
@@ -118,9 +126,7 @@ defmodule GlaPlus.TwoNodes do
         },
         400
       )
-    after
-      GlaPlus.NodeRestarts.stop_all()
-    end
+    end)
   end
 
   defp peer(dir, id, side) do
@@ -144,7 +150,9 @@ defmodule GlaPlus.TwoNodes do
   Node names as the model has them (`names`: the real node's name to the
   model's). A pid is numbered by where it first appears in the result,
   on both sides ({:pid, 1}, {:pid, 2}, ...): which pids are the same one
-  and which differ is compared, not who they are.
+  and which differ is compared, not who they are. Tuples, lists (improper
+  ones too) and maps (structs too, keys and values) are gone through; a
+  map's entries in the map's own order.
   """
   @spec norm(term(), %{optional(atom()) => atom()}) :: term()
   def norm(term, names \\ %{}) do
@@ -162,6 +170,11 @@ defmodule GlaPlus.TwoNodes do
 
       {:pid, name} when is_binary(name) ->
         number(name, seen)
+
+      # (a map, a struct among them: keys and values, in the map's order)
+      %{} = map ->
+        {pairs, seen} = norm(Map.to_list(map), names, seen)
+        {Map.new(pairs), seen}
 
       t when is_tuple(t) ->
         {l, seen} = norm(Tuple.to_list(t), names, seen)

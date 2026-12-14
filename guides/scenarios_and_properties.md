@@ -7,7 +7,7 @@ A scenario is a map (in an `.exs` file for `mix gla.check`, or passed to
 
 | Key | Meaning |
 |---|---|
-| `name` | Names the run directory `_gla/runs/NAME`. Letters, digits, `_`, `-`. |
+| `name` | Names the run directory: each run has its own, `_gla/runs/NAME.OSPID-N`, and `_gla/runs/NAME` is a link to the latest. Letters, digits, `_`, `-`. |
 | `files` | Elixir source files to compile for the scenario. |
 | `modules`, `ebin` | Modules that are already compiled, and the directories to load them from (a dependency, unmodified). |
 | `servers` | `[name: {Module, init_arg}]`: GenServers that exist from the start. |

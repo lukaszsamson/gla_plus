@@ -657,6 +657,8 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
 
   # two real nodes do the steps of the scenario
   defp nodes(name, dir) do
+    File.rm(Path.join(dir, "timeline"))
+
     TwoNodes.run(dir, Fix.GroupNodeRestartPeer, :"#{name}_a", :"#{name}_b",
       restart: [right: :"#{name}_b2"]
     )
@@ -665,6 +667,7 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
   # three real nodes
   defp nodes3(name, dir) do
     {links, auto, _steps} = Fix.GroupNodeRestartSteps.steps(name)
+    File.rm(Path.join(dir, "timeline"))
 
     ThreeNodes.run(dir, Fix.GroupNodeRestartPeer, [:"#{name}_a", :"#{name}_b", :"#{name}_c"],
       links: links,
@@ -673,26 +676,66 @@ defmodule GlaPlus.Step101GroupNodeRestartTest do
     )
   end
 
+  # The outcome of the real nodes is one the model has. If it is not,
+  # the failure says when each client started its clock and every moment
+  # of a client that came more than 150 ms after it was due (a step
+  # before it took longer than the time to it, as under load): with
+  # those, the real run did not follow the scenario's timeline, and the
+  # difference is about that run, not about the model.
+  defp real_outcome(dir, result, ok?, expected) do
+    unless ok? do
+      notes =
+        case File.read(Path.join(dir, "timeline")) do
+          {:ok, text} -> text
+          _ -> ""
+        end
+
+      late = for "late " <> _ = line <- String.split(notes, "\n"), do: line
+
+      starts =
+        for "start " <> rest <- String.split(notes, "\n"),
+            [who, at] = String.split(rest),
+            do: {who, String.to_integer(at)}
+
+      first = starts |> Enum.map(&elem(&1, 1)) |> Enum.min(fn -> 0 end)
+
+      flunk("""
+      the real nodes ended with
+        #{inspect(result)}
+      the model with
+        #{inspect(expected)}
+      clocks started (ms after the first): #{inspect(for {who, at} <- starts, do: {who, at - first})}
+      #{if late == [], do: "every moment came when it was due", else: "moments that came late (node, moment, ms late): " <> Enum.join(late, "; ") <> "\n(the run did not follow the scenario's timeline)"}
+      """)
+    end
+  end
+
   describe "real nodes show the model's outcome" do
     for name <-
           [:stops, :again, :registers_again, :registers_on_a, :apart, :apart_registers] ++
             [:joins_at_once, :held, :held_registers, :parted] do
       @tag real: name
       test "#{name}", %{dir: dir} do
-        assert nodes(unquote(name), dir) == @props.expected(unquote(name))
+        expected = @props.expected(unquote(name))
+        result = nodes(unquote(name), dir)
+        real_outcome(dir, result, result == expected, expected)
       end
     end
 
     for name <- [:three, :three_line] do
       @tag real: name
       test "#{name}", %{dir: dir} do
-        assert nodes3(unquote(name), dir) == @props.expected(unquote(name))
+        expected = @props.expected(unquote(name))
+        result = nodes3(unquote(name), dir)
+        real_outcome(dir, result, result == expected, expected)
       end
     end
 
     @tag real: :joins_before_shard
     test "joins_before_shard: one of the two", %{dir: dir} do
-      assert nodes(:joins_before_shard, dir) in @props.outcomes(:joins_before_shard)
+      outcomes = @props.outcomes(:joins_before_shard)
+      result = nodes(:joins_before_shard, dir)
+      real_outcome(dir, result, result in outcomes, {:one_of, outcomes})
     end
 
     # `WireProtocol.new_generation/0` is `{System.unique_integer([:monotonic,

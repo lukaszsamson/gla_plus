@@ -1680,7 +1680,7 @@ defmodule GlaPlus.Check do
         do: ", a link is made only by Node.connect/1 (dist_auto_connect never)",
         else: ""
       ) <>
-      "; on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); a name of another node ({name, node}) is looked up by that node when the signal arrives (a message, a cast, a monitor; the monitor and the request of a call each when it arrives): the process that has the name then gets it, and with nobody a message is dropped and a monitor says noproc; such a signal keeps its place among all the messages and monitor requests of its sender to that node (the order of one connection); the noproc of a monitor on its way back has no place among the messages of a process that took the name later, where one connection has the noproc first; without async_signals what is on its way arrives before a death is told, so a process that ends and another that takes its name while a signal is on its way is a run with async_signals only; nodes other than these, and a link that fails on its own, are not covered"
+      "; on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); a name of another node ({name, node}) is looked up by that node when the signal arrives (a message, a cast, a monitor; the monitor and the request of a call each when it arrives): the process that has the name then gets it, and with nobody a message is dropped and a monitor says noproc; such a signal keeps its place among all the messages and monitor requests of its sender to that node (the order of one connection); a monitor of a pid of another node whose process is gone is such a signal too: the request goes to that node, noproc comes back, and a link that goes or a node that stops before it is back makes it noconnection; the noproc of a monitor on its way back has no place among the messages of the processes of that node (one that took the name later, or one that answers a later message), where one connection has the noproc first; without async_signals what is on its way arrives before a death is told, so a process that ends and another that takes its name while a signal is on its way is a run with async_signals only; nodes other than these, and a link that fails on its own, are not covered"
   end
 
   defp assumptions(scenario, compiled) do
@@ -1727,7 +1727,7 @@ defmodule GlaPlus.Check do
     if scenario.nodes != [] and
          Enum.any?(compiled.assumptions, &String.starts_with?(&1, "GenServer.call timeouts")),
        do: [
-         "GenServer.call, :gen_server.call and :gen_statem.call to a server on another node (a pid, {name, node}, a :global name) are three steps, as gen:call makes them: the request is on its way with a monitor of the server, the server handles it, the reply is on its way; a link that goes or a node that stops loses what is on its way and the caller exits with {{:nodedown, node}, _}, also when the server has handled the request; a server that is gone gives :noproc; a reply after nodedown or after a timeout is dropped; a name of another node is looked up when the monitor arrives and again when the request arrives (a server that takes the name between the two handles a request whose caller has :noproc; one that gives it up between the two leaves the caller waiting for its timeout). Not modelled: without async_signals the monitor of a pid or of a :global name is there at once; the links fail only where the scenario's code says"
+         "GenServer.call, :gen_server.call and :gen_statem.call to a server on another node (a pid, {name, node}, a :global name) are three steps, as gen:call makes them: the request is on its way with a monitor of the server, the server handles it, the reply is on its way; a link that goes or a node that stops loses what is on its way and the caller exits with {{:nodedown, node}, _}, also when the server has handled the request; a server that is gone gives :noproc (between nodes when the answer of the server's node is back: a link that goes before that gives nodedown); a reply after nodedown or after a timeout is dropped; a name of another node is looked up when the monitor arrives and again when the request arrives (a server that takes the name between the two handles a request whose caller has :noproc; one that gives it up between the two leaves the caller waiting for its timeout). Not modelled: without async_signals the monitor of a pid whose process is alive, or of a :global name, is there at once; the links fail only where the scenario's code says"
        ],
        else: []
   end
@@ -1887,6 +1887,11 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["named_nobody", "monitor", to]),
     do: "its monitor of #{short(to)} arrives: nobody has the name, noproc is on its way back"
+
+  # (a monitor of a pid of another node whose process is gone)
+  defp describe_out(["named_gone", "monitor", to]),
+    do:
+      "its monitor of #{short(to)} arrives at that node: the process is gone, noproc is on its way back"
 
   defp describe_out(["signals", n]),
     do: "#{n} exit or monitor notification(s)"

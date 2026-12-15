@@ -107,7 +107,9 @@ proof.
   three steps, so a caller can be told `nodedown` for a request the
   server has handled; step 119: a name of another node, `{name, node}`,
   is looked up by that node when the message, the monitor or the
-  request arrives),
+  request arrives; step 120: a monitor of a pid of another node whose
+  process is gone says `noproc` when that node's answer is back, and
+  `noconnection` when the link goes before),
   `:net_kernel.monitor_nodes/1`, `Node.monitor/2`, `:pg` across nodes,
   `:global` on two nodes, and nodes that stop and start again
   (`restart:`, `GlaPlus.Node`).

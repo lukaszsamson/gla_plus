@@ -150,7 +150,10 @@ What the model has between nodes:
 - `GenServer.call` and `GenServer.cast` to a server on another node
   ("A call to another node", below).
 - Monitors of a process of another node; a link goes and they end with
-  `:noconnection`.
+  `:noconnection`. Of a process that is gone: the request goes to its
+  node and `:noproc` comes back; a link that goes, or a node that
+  stops, before it is back gives `:noconnection` instead
+  (`test/step120_dead_monitor_test.exs`).
 - Links between processes of two nodes (`:noconnection` when the link
   between the nodes goes, `:noproc` for a process that is gone).
 - `Node.monitor/2` (one `{:nodedown, node}`) and
@@ -190,7 +193,7 @@ monitor, whichever comes first, and what it gets is what `gen` gives:
 | the reply arrives | returns it |
 | the link goes, or the server's node stops, before the reply has arrived | exits with `{{:nodedown, node}, {GenServer, :call, [...]}}` |
 | no link and none is made (`auto_connect: false`, a node that is down) | the same, and nothing was sent |
-| no process has the name on that node, or the pid's process is gone | exits with `{:noproc, _}` |
+| no process has the name on that node, or the pid's process is gone | exits with `{:noproc, _}` (with `{{:nodedown, node}, _}` when the link goes before the node's answer is back) |
 | the server ends before it replies | exits with `{reason, _}` |
 | the time is over (with the bound `max_call_timeouts`) | exits with `{:timeout, _}` |
 
@@ -457,11 +460,13 @@ to know:
   order of the one connection between two nodes. Messages of one sender
   to two processes of a node by pid have no order between them, as
   before.
-- What the node sends back for a monitor that found nobody (`:noproc`)
-  has no place among the messages of a process that takes the name
-  later. A call whose monitor finds nobody and whose request finds the
-  server can so return the reply in the model, where one connection has
-  the `:noproc` first; the result is the one of a server that took the
+- What the node sends back for a monitor that found nobody (`:noproc`;
+  also for a monitor of a pid whose process is gone) has no place among
+  the messages of that node's processes: of one that takes the name
+  later, or of one that answers a message sent after the monitor. A
+  call whose monitor finds nobody and whose request finds the server
+  can so return the reply in the model, where one connection has the
+  `:noproc` first; the result is the one of a server that took the
   name a little earlier.
 - Without `async_signals`, what is on its way arrives before a death is
   told (the kernel's rule for exit signals). A server that ends and

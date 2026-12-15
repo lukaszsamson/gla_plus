@@ -392,19 +392,31 @@ PosIn(s, p, q) ==
 (* that is not listed were all sent after it). Passed keeps k in step with *)
 (* the positions when an entry of the line leaves, and drops a pair that   *)
 (* has nothing before it any more.                                         *)
+(*                                                                         *)
+(* A monitor of a pid of another node whose process is gone (step 120) is  *)
+(* such an entry too: the request goes to that node (MONITOR_P), which     *)
+(* answers noproc, and a link that goes before the answer is back makes it *)
+(* noconnection. Its address is the pid and its carrier the process the    *)
+(* pid names, which is of that node and stays gone: ReapNamed finds        *)
+(* nobody.                                                                 *)
 FarName(p, t) == /\ GlaNodes # {} /\ IsTup(t, 2) /\ IsAtom(Elem(t, 1))
                  /\ Elem(t, 2) \in GlaNodes /\ Elem(t, 2) # NodeAt(p)
+\* a pid of another node whose process is gone
+FarGone(p, t) == /\ GlaNodes # {} /\ IsPid(t) /\ Remote(p, PidOf(t)) /\ ~Alive(PidOf(t))
+\* the node a signal that is looked up on arrival goes to
+SignalNode(s, t) == IF IsPid(t) THEN s.place[PidOf(t)] ELSE Elem(t, 2)
 NameCarrier(s, p, t) ==
   LET h    == ResAt(p, t)
       base == {c \in Procs \ SpareSet : s.place[c] = Elem(t, 2)}
-  IN  IF h # NoProc /\ Alive(h) THEN h
+  IN  IF IsPid(t) THEN PidOf(t)
+      ELSE IF h # NoProc /\ Alive(h) THEN h
       ELSE IF base # {} THEN CHOOSE c \in base : TRUE
       ELSE NoProc
 \* what a process sends: messages and monitor requests
 Sent(d) == d[4] \in {"mail", "monitor"}
 NamedSignal(s, p, t, gla_payload, kind) ==
   LET c == NameCarrier(s, p, t)
-      rest == {e \in s.doomed : e[3] = p /\ e[1] # c /\ Sent(e) /\ e[1] \in Procs /\ s.place[e[1]] = Elem(t, 2)}
+      rest == {e \in s.doomed : e[3] = p /\ e[1] # c /\ Sent(e) /\ e[1] \in Procs /\ s.place[e[1]] = SignalNode(s, t)}
       line(q) == {e \in rest : e[1] = q}
       top(q) == (CHOOSE e \in line(q) : \A x \in line(q) : e[5] >= x[5])[5]
   IN  <<c, gla_payload, p, kind, PosIn(s, p, c), t, {<<q, top(q)>> : q \in {e[1] : e \in rest}}>>
@@ -601,6 +613,8 @@ Disconnect(p, site, mb) ==
   \* (only the link between the two nodes goes: what the caller's node and
   \* a third one have, and the other node and a third one, stays)
   ELSE LET gla_lk == {NodeAt(p), site}
+           \* (a monitor of a pid of the other node whose process was gone
+           \* is not in sys.mons: it is in gla_pend or gla_back, step 120)
            mons == {m \in sys.mons : Across(gla_lk, m.by, m.of)}
            links == {l \in sys.links : \E a, b \in l : Across(gla_lk, a, b)}
            \* (a monitor of a name that is on its way, or whose noproc is on
@@ -786,7 +800,9 @@ SysCall(p, op, g2, mb, loc) ==
                                        {<<p, DownMsg(ref, obj, TAtom("noconnection")), p, "down", SignalPos(p, p)>>}], mb))
                   \* a name of another node: the request is on its way, and
                   \* that node looks the name up when it arrives (ReapNamed)
-                  ELSE IF FarName(p, g2[2]) /\ NameCarrier(sys, p, g2[2]) # NoProc
+                  \* (and a pid of another node whose process is gone: that
+                  \* node says noproc when the request arrives)
+                  ELSE IF (FarName(p, g2[2]) \/ FarGone(p, g2[2])) /\ NameCarrier(sys, p, g2[2]) # NoProc
                   THEN OneRef(SysOk(TRef(p, refc[p]),
                                     [sysA EXCEPT !.doomed = @ \cup
                                        {NamedSignal(sys, p, g2[2], TRef(p, refc[p]), "monitor")}], mb))
@@ -1862,7 +1878,8 @@ FarNode(p, to) == IF GlobalName(to) THEN NodeAt(GnOwner(p, Elem(to, 2))) ELSE Ad
 (*               [noconnect])                                              *)
 (* The monitor is the kernel's own (SysCall): it makes the link when there *)
 (* is none and auto_connect allows it, and gives noconnection when it does *)
-(* not, or noproc (LateDown) for a server that is gone. The request is a   *)
+(* not, or noproc for a server that is gone (step 120: when the answer of  *)
+(* its node is back). The request is a                                     *)
 (* message on its way like any other between nodes (Reap delivers it; a    *)
 (* link that goes, or a node that stops, loses it). Sent with noconnect it *)
 (* makes no link of its own: with no link and none made it is not sent.    *)
@@ -2291,9 +2308,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
   /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
      THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
               q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
-          IN \* (a monitor of a name of another node is a signal behind
+          IN \* (a monitor of a name of another node, and of a pid of
+             \* another node whose process is gone, is a signal behind
              \* those on their way)
-             IF o.op = "monitor" /\ FarName(p, gla_dst) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
+             IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarGone(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
              ELSE Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
           THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
@@ -2787,7 +2805,7 @@ ReapNamed(d) ==
          \* (the trace says it of the receiver, or of the sender when
          \* there is none)
          lst  == [act |-> "signal", p |-> IF q = NoProc THEN d[3] ELSE q, in |-> <<>>,
-                  out |-> <<IF q = NoProc THEN "named_nobody" ELSE "named", d[4], d[6]>>, loc |-> ""]
+                  out |-> <<IF q # NoProc THEN "named" ELSE IF IsPid(d[6]) THEN "named_gone" ELSE "named_nobody", d[4], d[6]>>, loc |-> ""]
      IN IF d[4] = "mail" /\ q # NoProc /\ Len(mbox[q]) >= MaxMailbox
         THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
         ELSE /\ mbox' = IF d[4] = "mail" /\ q # NoProc THEN [mbox EXCEPT ![q] = Append(@, d[2])] ELSE mbox
@@ -2998,6 +3016,8 @@ Land(t) ==
 (*   r = monitor(process, Dead), receive {'DOWN', r, ...} after 0 -> none  *)
 (* gives none nearly always, and demonitor(r, [info]) right after the      *)
 (* call is true. It arrives before time passes.                            *)
+(* (A pid of another node is not here: its request is a signal to that     *)
+(* node and the noproc one on its way back, step 120, FarGone.)            *)
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
   /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE HardDoom = {})

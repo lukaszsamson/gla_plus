@@ -4298,3 +4298,205 @@ expressions, and building the values.
 Tests after the change: `test/trace_reading_test.exs`,
 the files of steps 0, 1, 2, 4, 16 and 117 (81 tests), and the tests
 on real nodes of steps 90 and 94 (10; the slow ones of step 94 not).
+
+## Step 120: a monitor of a pid of another node whose process is gone
+
+Step 119 found it and left it: `Process.monitor(pid)` of a process of
+the other node that has ended, then `Node.disconnect/1`, gave
+`noconnection` on real nodes every time, and the kernel had `noproc`
+only. The monitor was an entry of `sys.mons` with nobody behind it
+(`of = NoProc`), `LateDown` said `noproc` some time later, and
+`Disconnect` left it alone (`NodeDown` did not).
+
+### The BEAM
+
+As in step 119, the emulator's source was not read. What is documented
+of the protocol (from memory): `monitor(process, Pid)` of a pid of
+another node goes out as `MONITOR_P`; the other node answers
+`MONITOR_P_EXIT` with `noproc` when the process is gone. Until the
+answer is in, the monitor is one of the caller's node like any other
+monitor of a remote process, and the connection that ends ends it with
+`noconnection`. What the nodes showed is below.
+
+### The model
+
+`priv/tla/GlaKernel.tla`; no new variable, no new field of `sys`,
+nothing new read from the generated module (the hand models are
+unchanged).
+
+- **The request is a signal** (`FarGone`: a pid of another node whose
+  process is not alive; in the kernel's `monitor`, so also in
+  `FarCall`, the monitor of `GenServer.call`, and in
+  `:gen_server.send_request`). It is step 119's entry of seven
+  elements, kind `"monitor"`, with the pid as its address and the
+  process the pid names as its carrier (`NameCarrier`; that process is
+  of the node the request goes to, and it stays gone). Nothing is put
+  into `sys.mons`.
+- **It arrives** with `ReapNamed`, unchanged: nobody is found, and the
+  `DOWN` message with `noproc` goes on its way back as the entry of six
+  elements.
+- **The link goes, the node stops**: `Disconnect` and `NodeDown` turn
+  the request that is on its way (`gla_pend`, `gla_named`) and the
+  answer that is on its way back (`gla_back`) into `noconnection`, as
+  they did for a name. No line of them is changed for this.
+- **The order**: the request has its place among everything its sender
+  sent to that node (`before`, `NotBefore`), as a monitor of a name
+  has. The step that makes it does not wait for the sender's earlier
+  messages to that process to arrive any more (it did: a monitor of a
+  pid is otherwise there at once, so it had to); it is a signal behind
+  them.
+- **`demonitor`, a call that times out, `give_up_request`**: `DropMon`
+  takes the request away while it is on its way (`demonitor(ref,
+  [:info])` is true). While the answer is on its way back these steps
+  wait for it to arrive, as they wait for every `DOWN` that is on its
+  way (the kernel's rule since before this step). On the BEAM a
+  monitor can be taken away in that window too, and no `DOWN` comes
+  then; for the caller that run is the one in which the monitor was
+  taken away before the request arrived (true, no `DOWN`), and nobody
+  else can tell when a request that finds nobody arrives. Argued.
+- **Nothing else is left in `sys.mons` with nobody behind it and an
+  address on another node**: every node of a scenario has a process
+  (`GlaPlus.Scenario`), so a name of another node always has a carrier,
+  and a pid is its own. The change sketched in step 119 (`Disconnect`
+  ends such entries of `sys.mons`) is therefore not made: there is no
+  such entry.
+
+A monitor of a process of the caller's own node that is gone is as it
+was (`sys.mons`, `LateDown`).
+
+So both outcomes are runs: `noproc` when the request and its answer
+have arrived before the link goes, `noconnection` otherwise; without
+`async_signals` and with it.
+
+### What is more than the BEAM has, and what is less
+
+More (runs no connection has; nothing is lost by them):
+
+1. The answer on its way back has no place among the messages of the
+   processes of that node (step 119's first additional run, here for a
+   pid). `watches_dead_asks_cut`: monitor, then a ping to bob and his
+   pong, then `Node.disconnect/1`. On one connection the node's
+   `noproc` is ahead of bob's pong; the model also has the run in
+   which the pong is first and the link goes: `noconnection`. The nodes
+   showed `noproc` 20 of 20.
+
+Less (as before this step, and listed in the result's assumptions):
+
+2. Without `async_signals` a death waits for everything that is on its
+   way (`Bury`, `HardDoom = {}`): the request and its answer arrive
+   before any death is told. With `async_signals` not.
+3. `node_steps: :together`: a scenario with such a monitor falls back
+   to steps apart (`GlaNodeStepsOk`: every entry has five elements).
+   The test compares the two.
+
+### Seen on real nodes
+
+`test/step120_dead_monitor_test.exs`, fixture
+`test/fixtures/late_lookup.ex` (its "step 120" functions and step
+119's `watches_dead_cut`, `sends_dead`); the same functions in the
+model and on two `:peer` nodes (`GlaPlus.TwoNodes`). bob starts a
+process, waits for its `DOWN` and sends alice the pid. In the test each
+program runs three times on the nodes; the counts are from 20 runs each
+outside the test (OTP 28, one machine).
+
+| program | kernel before | model now (the same with `async_signals` where checked) | real nodes |
+|---|---|---|---|
+| `watches_dead_cut`: monitor, `Node.disconnect/1` | `noproc` | `noproc`; `noconnection` | 20 of 20 `noconnection` |
+| `watches_dead`: monitor | `noproc` | `noproc` | 20 of 20 `noproc` |
+| `watches_dead_asks_cut`: monitor, ping and pong, `Node.disconnect/1` | `noproc` | `noproc`; `noconnection` | 20 of 20 `noproc` |
+| `unwatches_dead`: monitor, `demonitor(ref, [:flush])`, ping and pong, a `DOWN` in the mailbox? | none | none | 20 of 20 none |
+| `watches_dead_halt`: monitor, the node stops | `noproc`; `noconnection` | the same | 20 of 20 `noproc` |
+| `asks_dead` / `sends_dead_waits`: `GenServer.call(pid, :inc)` | `noproc` | `noproc` | 20 of 20 `noproc` |
+| `asks_dead` / `sends_dead_cuts`: the call, and bob takes the link away | `noproc` | `noproc`; `{:nodedown, node}` | 20 of 20 `noproc` |
+
+So on real nodes both outcomes of a monitor and a link that goes were
+seen: `noconnection` when the link goes right after the monitor,
+`noproc` when a round trip is in between. The kernel before had the
+second only, for both programs.
+
+### Argued only
+
+- `{:nodedown, node}` for a call to a pid whose process is gone: not
+  seen (bob's `Node.disconnect/1` never came before the answer). It is
+  what `gen` makes of `noconnection`, which was seen for the monitor.
+- `noconnection` when the node stops (`watches_dead_halt`): not seen,
+  the stop is slow. Both kernels have it.
+- `noconnection` in `watches_dead_asks_cut` is a run the BEAM is argued
+  not to have (above, 1).
+- The window of `demonitor` (above).
+- `async_signals` has no counterpart to switch on; those checks are
+  model only.
+
+### Controls
+
+The kernel of before (`GLA_PRIV`, the files of `2f0fb9b`) and this one,
+the same test files one after the other, `GLA_STATES` compared line by
+line. (The comparison was made before the last edits of the kernel,
+which change comments and the word of one trace line, `named_gone`; the
+test files named at the end were run again after them.)
+
+28 test files as `mix test` runs them (no `:slow`). With nodes, 25:
+steps 83, 88, 89, 90, 91, 92, 94 (both), 96, 97, 98, 99, 101, 102, 103
+(node identity), 104, 105, 107, 108, 109, 110, 111, 116, 117, 119. On
+one node, 3: steps 16 (receive), 36 (spawn, with monitors of processes
+that are gone) and 95.
+
+Every test passes with the kernel of before. With this one every test
+passes but one of step 110 (below). 348 checks with each kernel; 323
+lines are the same (name, kind, generated, distinct). The 25 others,
+all with the same kind:
+
+- 16 are fuzz modules of steps 94, 95 and 103, whose names are drawn
+  anew each run; their counts are the same.
+- 4 are step 92's (Highlander: `kill_named`, `part_named`, `part_two`,
+  `solo_kill_two`), the four whose counts are not the same from run to
+  run (step 119, 4 TLC workers). They cannot be compared. Highlander
+  does monitor a pid that can be of the other node and gone
+  (`highlander.ex:78`), so a difference is to be expected there too;
+  which part of these four it is was not looked into. The 8 other
+  checks of the file are the same.
+- 2 are step 117's `noproc` and `async_noproc`: `asks_nobody` ends
+  with a call to the pid of a server that has ended (48 to 50 and 52
+  to 54 distinct states). Same outcomes.
+- 1 is step 99's `node_restart_server`: a monitor of a pid of the node
+  as it was before it stopped (140 to 148 distinct). Same outcome
+  (`noproc`).
+- 2 are step 110's `linked_apart` and `linked_together` (136 to 152
+  distinct): carol monitors bob, of another node, who may have ended.
+
+The 33 checks of the three files on one node are the same (step 95's
+six under new names). On one node nothing of the change is reached:
+`FarGone` is false without nodes. A monitor of a process of the
+caller's own node is not `FarGone` either.
+
+### An expectation that is changed
+
+`test/step110_node_steps_test.exs`, "a receive that does not wait,
+after a read that a process of its node changed since": it asserted
+that the scenario is checked with the steps together. Carol's monitor
+of bob (another node) can find him gone; that is a signal with seven
+elements now, `GlaNodeStepsOk` fails, and the check is done with the
+steps apart. The test now asserts that (the reason, and the same
+number of distinct states as apart). Its ends of runs are asserted as
+before and are the same. So that the case the test is there for (the
+end "the link and the message" with the steps together) is still
+checked together, it has a second scenario in which carol's monitor is
+made while bob is there (`links_and_ends_watched`,
+`relays_end_watching`): together, the four ends.
+
+No other expectation of a test that was there is changed.
+
+### Found on the way, not changed
+
+- **The `DOWN` of a death that is on its way when the link goes.** A
+  monitor of a living process of another node; the process ends, the
+  other side waits for its own `DOWN` and takes the link away. On the
+  BEAM the monitor is the caller's until the `DOWN` is in, so
+  `noconnection` should be possible. The model has `normal` only
+  without `async_signals` (a death and its `DOWN` on another node are
+  one moment, an assumption the guide names), and `normal` and `noproc`
+  with it (`Disconnect` leaves a `DOWN` of five elements that is on its
+  way alone). Real nodes: 30 of 30 `normal` (a program outside the
+  repository). So `noconnection` there is argued and was not seen;
+  nothing was changed.
+- Step 119's sketch for `Disconnect` is not needed (above).

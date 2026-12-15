@@ -286,6 +286,30 @@ defmodule Fix.NodeSteps110 do
     :ok
   end
 
+  # (step 120) the same with Carol's monitor made while Bob is there: a
+  # monitor of a process of another node that is gone is a signal to
+  # that node, and with one the steps are checked apart
+  def links_and_ends_watched(a, _c) do
+    receive do
+      :watching -> :ok
+    end
+
+    Process.link(a)
+    send(a, :ready)
+    :ok
+  end
+
+  def relays_end_watching(a, b) do
+    ref = Process.monitor(b)
+    send(b, :watching)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> send(a, {:put, :c})
+    end
+
+    :ok
+  end
+
   def idle(_a, _b), do: :idle
 end
 

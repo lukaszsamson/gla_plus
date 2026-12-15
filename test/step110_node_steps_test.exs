@@ -187,6 +187,26 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert ends(together, :alice) ==
              for(linked <- [false, true], got <- [:c, :none], do: {:ok, {linked, got}})
 
+    # Step 120: Carol's monitor can find Bob gone, and such a monitor is
+    # a signal to Bob's node (its noproc comes back): the steps are
+    # checked apart (until step 120 this scenario was checked together).
+    assert together.stats.node_steps_first.why == "GlaNodeStepsOk"
+    refute together?(together)
+    assert together.stats.distinct == apart.stats.distinct
+
+    # With the monitor made while Bob is there the steps stay together,
+    # and the end is there.
+    {apart, together} =
+      both("linked_watched", [:polls_linked, :links_and_ends_watched, :relays_end_watching],
+        nodes: [a: [:alice, :bob], b: [:carol]]
+      )
+
+    assert apart.kind == :counterexample and apart.property == "one_outcome"
+
+    assert ends(together, :alice) ==
+             for(linked <- [false, true], got <- [:c, :none], do: {:ok, {linked, got}})
+
+    assert ends(apart, :alice) == ends(together, :alice)
     assert together?(together)
   end
 

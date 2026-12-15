@@ -277,6 +277,86 @@ defmodule Fix.LateLookup do
     :sent
   end
 
+  # (step 120, test/step120_dead_monitor_test.exs) no link goes: noproc
+  def watches_dead(_bob) do
+    pid = receive(do: ({:dead, pid} -> pid))
+    {_pid, why} = down(Process.monitor(pid))
+    why
+  end
+
+  # a round trip behind the monitor, then the link goes: the node's noproc
+  # is ahead of bob's pong on the connection
+  def watches_dead_asks_cut(bob) do
+    pid = receive(do: ({:dead, pid} -> pid))
+    ref = Process.monitor(pid)
+    send(bob, {:ping, self()})
+    receive do: (:pong -> :ok)
+    true = Node.disconnect(node(bob))
+    {_pid, why} = down(ref)
+    why
+  end
+
+  def sends_dead_pongs(alice) do
+    {pid, ref} = spawn_monitor(fn -> :ok end)
+    receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
+    send(alice, {:dead, pid})
+    receive do: ({:ping, from} -> send(from, :pong))
+    :sent
+  end
+
+  # the monitor is taken away at once: no DOWN message comes later
+  def unwatches_dead(bob) do
+    pid = receive(do: ({:dead, pid} -> pid))
+    ref = Process.monitor(pid)
+    true = Process.demonitor(ref, [:flush])
+    send(bob, {:ping, self()})
+    receive do: (:pong -> :ok)
+
+    receive do
+      {:DOWN, _, _, _, _} = m -> m
+    after
+      0 -> :nothing
+    end
+  end
+
+  # the node stops
+  def watches_dead_halt(bob) do
+    pid = receive(do: ({:dead, pid} -> pid))
+    right = node(bob)
+    ref = Process.monitor(pid)
+    :ok = GlaPlus.Node.stop(right)
+    {_pid, why} = down(ref)
+    why
+  end
+
+  # GenServer.call to the pid, and bob takes the link away
+  def asks_dead(bob) do
+    pid = receive(do: ({:dead, pid} -> pid))
+    send(bob, :got)
+
+    case call(pid, :inc) do
+      {:exit, {:nodedown, _}} -> {:exit, :nodedown}
+      other -> other
+    end
+  end
+
+  def sends_dead_cuts(alice) do
+    {pid, ref} = spawn_monitor(fn -> :ok end)
+    receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
+    send(alice, {:dead, pid})
+    receive do: (:got -> :ok)
+    true = Node.disconnect(node(alice))
+    :cut
+  end
+
+  def sends_dead_waits(alice) do
+    {pid, ref} = spawn_monitor(fn -> :ok end)
+    receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
+    send(alice, {:dead, pid})
+    receive do: (:got -> :ok)
+    :sent
+  end
+
   # ---- the node stops
   def watches_halt(bob) do
     receive do: (:ready -> :ok)

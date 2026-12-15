@@ -307,14 +307,17 @@ defmodule GlaPlus.Step119LateLookupTest do
     end
   end
 
-  test "node_steps: :together falls back to apart when a signal goes to a name of another node" do
+  # Until step 123 such a run failed GlaNodeStepsOk and was checked again
+  # with the steps apart (test/step123_named_together_test.exs has more).
+  test "node_steps: :together with a signal to a name of another node: the ends of the steps apart" do
     {apart, _} = two("steps_apart", :sends_now, :takes_name_now, [])
     {r, _} = two("steps_together", :sends_now, :takes_name_now, node_steps: :together)
 
-    assert r.stats.node_steps_first.why == "GlaNodeStepsOk", Check.format(r)
+    assert r.stats[:node_steps_first] == nil, Check.format(r)
+    assert Enum.any?(r.assumptions, &String.starts_with?(&1, "node_steps: :together"))
     assert {r.kind, r.property} == {apart.kind, apart.property}
     assert Enum.sort(r.terminals) == Enum.sort(apart.terminals)
-    assert r.stats.distinct == apart.stats.distinct
+    assert r.stats.distinct <= apart.stats.distinct
   end
 
   test "the result says when a name of another node is looked up" do

@@ -138,14 +138,17 @@ defmodule GlaPlus.Step120DeadMonitorTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
-  test "node_steps: :together falls back to apart" do
+  # Until step 123 such a run failed GlaNodeStepsOk and was checked again
+  # with the steps apart.
+  test "node_steps: :together: the ends of the steps apart" do
     {apart, _} = two("steps_apart", :watches_dead_cut, :sends_dead)
     {r, _} = two("steps_together", :watches_dead_cut, :sends_dead, node_steps: :together)
 
-    assert r.stats.node_steps_first.why == "GlaNodeStepsOk", Check.format(r)
+    assert r.stats[:node_steps_first] == nil, Check.format(r)
+    assert Enum.any?(r.assumptions, &String.starts_with?(&1, "node_steps: :together"))
     assert {r.kind, r.property} == {apart.kind, apart.property}
     assert Enum.sort(r.terminals) == Enum.sort(apart.terminals)
-    assert r.stats.distinct == apart.stats.distinct
+    assert r.stats.distinct <= apart.stats.distinct
   end
 
   test "the result says it" do

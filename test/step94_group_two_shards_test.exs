@@ -337,6 +337,30 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
       assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
 
+    # Step 123. The shards send to `{shard, node}`, a signal that the
+    # other node looks up when it arrives; from step 119 to step 122 a
+    # run with one was checked again with the steps apart. The steps of
+    # a node together (`node_steps: :together`): the same verdict and the
+    # same ends of runs, in fewer states (docs/STEP41.md, step 123, has
+    # the counts of the other scenarios).
+    test "a join and a leave with the steps of a node together: the same ends", %{ebin: ebin} do
+      steps = [:quiet, {:join, "room"}, :quiet, :read, {:leave, "room"}, :quiet, :read]
+      apart = pair("leave_steps_apart", ebin, steps, nil, law: :join_and_leave)
+
+      together =
+        pair("leave_steps_together", ebin, steps, nil,
+          law: :join_and_leave,
+          node_steps: :together
+        )
+
+      assert apart.kind == :pass and apart.exhaustive, Check.format(apart)
+      assert together.stats[:node_steps_first] == nil, Check.format(together)
+      assert Enum.any?(together.assumptions, &String.starts_with?(&1, "node_steps: :together"))
+      assert together.kind == :pass and together.exhaustive, Check.format(together)
+      assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)
+      assert together.stats.distinct * 4 < apart.stats.distinct * 3
+    end
+
     # (minutes of TLC)
     @tag :slow
     test "a join on each side at once", %{ebin: ebin} do

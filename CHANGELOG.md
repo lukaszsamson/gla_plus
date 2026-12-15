@@ -11,6 +11,16 @@
   `{:nodedown, node}`. Without `async_signals` nothing changes: a
   death and its `DOWN` on another node are still one moment, and that
   run is still missing there; the result's assumptions say so.
+- `node_steps: :together` stays on for a scenario that sends to or
+  monitors a name of another node (`{name, node}`) or monitors a pid
+  of another node whose process is gone. Since such a signal is looked
+  up when it arrives, a run with one was checked again with the steps
+  apart, and Group's scenarios (the shards send to `{shard, node}`)
+  had lost what the option saved. The steps taken together or first
+  change no name and end no process, so the look-up reads the same;
+  argued in `GlaKernel.tla`, and compared on the two- and three-node
+  tests (same verdicts, same ends of runs). A call to another node
+  still falls back.
 - `GlaPlus.Laws.agreed_owner/4`: every instance names the same owner
   for a key, that owner is a living process, and it is one of the
   processes that may own (`converges/3` of the owner and "the agreed

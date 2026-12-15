@@ -524,9 +524,7 @@ property of every state (`invariants:`, `props:`, `refines:`,
 with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
 clock that is not `:quiet`. When a run reaches a `:global` name or
 lock, a link between processes of two nodes, a node that stops, a call
-to another node, a message or a monitor to a name of another node
-(`{name, node}`: who gets it is read from that node's names when it
-arrives, and the argument has no part for that yet), or a
+to another node, or a
 sleep begun first whose step would have come to something else, the
 check falls back: it is done again with the steps apart (the result
 has the first attempt's states, and in `why` the invariant that
@@ -539,6 +537,16 @@ nodes: 14 to 51 % of the states) and where a node has table work of
 its own between messages; it is small for code that only sends and
 receives, and two searches of three shards that did not end without
 it do not end with it (docs/STEP41.md, "Step 110").
+
+A message, a cast or a monitor to a name of another node (`{name,
+node}`) and a monitor of a pid of another node whose process is gone
+do not make the check fall back (from step 119 to step 122 they did,
+and Group's scenarios, whose shards send to `{shard, node}`, were
+checked apart): the node looks the name up in names that no step
+taken together or first changes. That is argued in the kernel beside
+the rest, and `test/step123_named_together_test.exs` and the two- and
+three-node tests run both ways compare the ends of runs
+(docs/STEP41.md, "Step 123", has the counts).
 
 ## How the model was compared with real nodes
 

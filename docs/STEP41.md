@@ -4752,3 +4752,135 @@ No expectation of a test that was there before this step is changed.
 - With `async_signals` a monitor request for a pid is not ordered with
   its sender's messages to other processes of that node (above; older
   than this step).
+
+## Step 123: the steps of a node together with signals looked up on arrival
+
+Step 119 made every run with a signal to `{name, node}` fail
+`GlaNodeStepsOk` (`\A d \in sys.doomed : Len(d) = 5`), step 120 the same
+for a monitor of a pid of another node whose process is gone: the
+scenario was checked again with the steps apart. That conjunct is
+taken out, with nothing in its place. The others stay, so a call to
+another node, a link between nodes, `:global` and a node that stops
+still fall back. `priv/tla/GlaKernel.tla`: one line, and the comment
+above `GlaAlone`.
+
+### The argument
+
+As in step 105: a step of p with the steps apart is H L1 .. Lk E, and a
+step x that comes between H and E is moved to before H. So x must
+commute with H and every Li. What the new kinds of x read and write:
+
+| step | reads | writes |
+|---|---|---|
+| the sender's, that makes the entry of seven (an E) | names and lives of the other node (`NameCarrier`, `FarGone`), `sys.place`, the sender's own entries of `sys.doomed` | `sys.doomed` |
+| `ReapNamed` | `sys.doomed`, `sys.connecting`, names and lives of the node it arrives at, the length of the receiver's mailbox | the end of that mailbox, `sys.mons`, `sys.doomed` |
+| `Reap` of the answer of six | as a `DOWN` of five, which the argument had | the end of the asker's mailbox, `sys.doomed`, `sys.als` (with an alias on the node `GlaAlone` is false there) |
+| the monitor of a dead pid | the first row with `~Alive(pid)`; nobody is found when it arrives | as the first row |
+
+H and the Li write p's frame, dictionary and state and its node's
+tables, and take one message out of p's mailbox. They write no name, no
+life and nothing of `sys.doomed`, `sys.mons` or `sys.connecting`.
+
+Looked for, as a way it could fail:
+
+- **Names read inside a step taken together.** `Process.whereis/1` is a
+  call of the kernel that can go first; it reads names, and none of the
+  steps above writes one. `alive?`, `register` and `unregister` end a
+  step and never go first.
+- **Names written without a call.** An `init/1` that fails gives its
+  name up where its step ends. That is an E. Registries and `:via` names
+  are kept in tables, which an Li does write, but `FarName` asks for an
+  atom, and that is looked up in `sys.reg`.
+- **The bound of the mailbox.** `ReapNamed` stops the check where `Reap`
+  does: a message that came after H, put before it, can find the mailbox
+  full. The check is then inconclusive, as before for any message.
+- **The order.** `NotBefore`, `Passed` and `PosIn` read `sys.doomed` and
+  `sys.place` only.
+- **Somebody on the node wakes up.** A named message can be for a
+  process that sleeps: a sleep takes no message.
+
+No counterexample was found.
+
+### Apart and together
+
+Every check of the two- and three-node files (27 files, no `:slow`)
+with this kernel, once with `GLA_NODE_STEPS=0` and once with `=1`
+(`GLA_OUTCOMES`, `GLA_STATES`). 330 have the same name in both; nine or
+so fuzz modules on each side have names drawn anew, and a few checks of
+step 110's and 116's tests ran on one side only, because the forced
+setting fails an assertion before them. Of those that can be compared,
+every one has the same verdict, the same property and the same ends of
+runs.
+
+48 of them fell back with the kernel before only for the conjunct (the
+same tests, `GLA_NODE_STEPS=1`, the old files). Together they have
+298 642 distinct states apart and 190 545 together.
+
+| scenario | distinct apart | distinct together |
+|---|---|---|
+| `group_two_hello` / `_hello_in_order` | 3 854 / 2 586 | 1 487 / 1 008 |
+| `group_two_join` (also `_original`, two mutants) | 4 415 | 2 003 |
+| `group_two_leave` (also two mutants) | 5 246 | 2 603 |
+| `group_two_death` | 5 648 | 2 969 |
+| `group_three_found` | 11 798 | 4 937 |
+| `group_three_line_join` | 31 176 | 13 651 |
+| `group_three_line_link_goes` / its mutant | 18 229 / 18 235 | 7 575 / 7 580 |
+| `group_three_withdrawn` / with the law that fails | 35 542 | 17 113 |
+| `group_three_line_conflict` (`:slow`, run by itself, not in the sums) | 102 806 | 49 870 |
+| `group_restart_settled` | 7 727 | 6 599 |
+| `group_ack_ready_mutant` | 934 | 874 |
+| `group_issue32_no_kill` | 11 123 | 11 118 |
+| `group_data_proc_issue32_no_kill` | 7 277 | 7 187 |
+| `group_data_proc_join_staggered` | 2 006 | 1 946 |
+| `group_data_proc_join` | 69 376 | 69 376 |
+| step 119's, 18 checks | 38 to 692 | the same |
+| step 120's, 7 checks | 36 to 84 | the same |
+| step 110's `linked` | 152 | 152 |
+| `named_together_juggle` (new, 8 ends) | 779 | 706 |
+| `named_together_beside` (new, 3 ends) | 219 | 171 |
+| `named_together_dead` (new, 2 ends) | 59 | 47 |
+
+Steps 101's and 102's Group scenarios still fall back (a node stops).
+
+What this evidence is worth. Where a count is the same, nothing was
+taken together, and equal ends say nothing about the argument: that is
+all of step 119's and 120's own scenarios. Group's have a gain, but
+nearly all have one end. The three new scenarios were written for that
+reason: several ends, and work that is taken together or first on the
+nodes that send and receive. For a mutant that a law finds
+(`withdrawn_law`, `ack_ready_mutant`) only the verdict and the law are
+compared, as no ends are collected.
+
+### That the tests can tell
+
+A copy of the kernel in which `register` and `unregister` go first too
+(added to `GlaLocalOps`), so that names do change in a step that goes
+first: `juggle` and step 119's `sends_now` both pass `one_outcome` with
+the steps together and have a counterexample with them apart. The other
+seven tests of the file pass on that copy.
+
+### Controls
+
+The kernel of before (`GLA_PRIV`, the files of `4440f06`) and this one,
+28 test files with the default tags and no setting forced,
+`GLA_STATES` compared line by line: 346 and 344 checks, 330 lines the
+same. With this kernel every test passes; with the old one the four
+fail that now say the steps stay together. The other lines, all with
+the same kind:
+
+- 9 fuzz modules on each side, names drawn anew; as a multiset their
+  counts are the same.
+- `group_two_leave_steps_together`: 5 246 distinct with the old kernel
+  (it fell back), 2 603 now. This is the change.
+- `node_steps_110_linked_watched` (two checks): with this kernel only;
+  the old one fails an assertion of the test before them.
+- Highlander's four (step 92) whose counts differ from run to run (step
+  119). They do not ask for the option, and without it the conjunct is
+  not looked at.
+
+### Argued only
+
+- The commutation itself: no proof. The searches compare ends, not runs.
+- Group's `:slow` scenarios were not compared, but for
+  `line_conflict`.
+- States between two uses are not visited, as before.

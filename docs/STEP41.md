@@ -3716,3 +3716,11 @@ its sender to the same node (allowed, not expected); on three nodes a
 relay through the third node is enough. Not fixed: the signals on their
 way are addressed to a process, and a name as an address is a change of
 its own.
+
+One failure in the full run of this head on OTP 29 (1346 of 1347), none
+on OTP 27: step 90's "registered on both sides of a partition" on real
+nodes, where the second registration was refused (`{:error, :taken}`)
+after the nodes had been disconnected. Alone the file passes. Ruled
+out: that the first registration makes the link again (40 of 40 probes
+on two nodes had no link up to 400 ms after it). The cause is not
+known; the test now prints what the two nodes list when it happens.

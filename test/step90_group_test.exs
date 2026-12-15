@@ -447,7 +447,15 @@ defmodule GlaPlus.Step90GroupTest do
       true = :peer.call(pl, Node, :disconnect, [nr])
       eventually(fn -> :peer.call(pr, Node, :list, []) == [] end)
       assert on(pl, :member, [:la, [{:register, "k"}]]) == [:ok]
-      assert on(pr, :member, [:ra, [{:register, "k"}]]) == [:ok]
+      right = on(pr, :member, [:ra, [{:register, "k"}]])
+
+      # (seen once, on a loaded machine: refused, as if the nodes had a
+      # link again. A registration alone does not make one -- 40 of 40
+      # on these nodes -- so say what the nodes list when it happens.)
+      assert right == [:ok],
+             "the right side got #{inspect(right)}; nodes it lists: " <>
+               "#{inspect(:peer.call(pr, Node, :list, []))}, the left: #{inspect(:peer.call(pl, Node, :list, []))}"
+
       assert {on(pl, :registered, ["k"]), on(pr, :registered, ["k"])} == {:la, :ra}
 
       true = :peer.call(pl, Node, :connect, [nr])

@@ -153,7 +153,12 @@ What the model has between nodes:
   `:noconnection`. Of a process that is gone: the request goes to its
   node and `:noproc` comes back; a link that goes, or a node that
   stops, before it is back gives `:noconnection` instead
-  (`test/step120_dead_monitor_test.exs`).
+  (`test/step120_dead_monitor_test.exs`). Of a process that ends while
+  it is watched: with `async_signals: true` its `DOWN` is on its way,
+  and a link that goes before it arrives makes it `:noconnection`, as
+  real nodes do (`test/step122_down_in_transit_test.exs`). Without the
+  option the `DOWN` is there when the process ends (below), and that
+  run is missing.
 - Links between processes of two nodes (`:noconnection` when the link
   between the nodes goes, `:noproc` for a process that is gone).
 - `Node.monitor/2` (one `{:nodedown, node}`) and
@@ -440,7 +445,11 @@ reached:
 
 Simplifications that do not stop the check (they are in the result's
 assumptions or in the notes): without `async_signals` a death and its
-`DOWN` and `EXIT` on another node are one moment; a message sent to a
+`DOWN` and `EXIT` on another node are one moment, so a link that goes
+right behind a death never takes them along (real nodes showed
+`:noconnection` there, for a monitor and for a link; with
+`async_signals: true` the model has it for a monitor, and a link to a
+process of another node is refused with that option); a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.

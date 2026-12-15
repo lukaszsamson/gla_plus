@@ -621,6 +621,15 @@ Disconnect(p, site, mb) ==
            \* its way back: noconnection, as for a monitor that is there)
            gla_pend == {d \in sys.doomed : Len(d) = 7 /\ d[4] = "monitor" /\ Across(gla_lk, d[3], d[1])}
            gla_back == {d \in sys.doomed : Len(d) = 6 /\ Across(gla_lk, d[3], d[1])}
+           \* (the DOWN message of a death that is on its way over the link
+           \* (Bury, with async_signals): it is lost with the connection, the
+           \* monitor is still the watcher's node's, and that node ends it
+           \* with noconnection, step 122. One that has arrived is in the
+           \* mailbox with the reason of the death. A noconnection that an
+           \* earlier end of the link made is such an entry too and stays
+           \* what it is.)
+           gla_late == {d \in sys.doomed : Len(d) = 5 /\ d[4] = "down" /\ Across(gla_lk, d[3], d[1])}
+           gla_cut(d) == [d EXCEPT ![2] = DownMsg(RefOf(Elem(@.msg, 2)), Elem(@.msg, 4), TAtom("noconnection"))]
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
                      \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "down", 1>> : d \in gla_pend}
                      \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "down", 1>> : d \in gla_back}
@@ -630,7 +639,9 @@ Disconnect(p, site, mb) ==
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
                    !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
                    !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
-                   !.doomed = {d \in @ \ gla_back : d[4] \notin {"mail", "monitor"} \/ ~Across(gla_lk, d[3], d[1])} \cup lost \cup down
+                   !.doomed = {IF d \in gla_late THEN gla_cut(d) ELSE d :
+                                 d \in {d \in @ \ gla_back : d[4] \notin {"mail", "monitor"} \/ ~Across(gla_lk, d[3], d[1])}}
+                                \cup lost \cup down
                                 \cup NodeNews("nodedown", gla_lk) \cup NodeDowns(gla_lk)], mb)
 
 GnStart(op, args) ==

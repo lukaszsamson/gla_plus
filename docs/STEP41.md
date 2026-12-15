@@ -4500,3 +4500,255 @@ No other expectation of a test that was there is changed.
   repository). So `noconnection` there is argued and was not seen;
   nothing was changed.
 - Step 119's sketch for `Disconnect` is not needed (above).
+
+## Step 122: the `DOWN` of a death that is on its way when the link goes
+
+Step 120 found it and left it: a process monitors a living process of
+another node, that process ends, and the link between the two nodes
+goes before its `DOWN` has arrived. The kernel had `normal` (the reason
+of the death) and never `noconnection`; step 120's program showed
+`normal` 30 of 30 on real nodes, so the missing outcome was argued.
+Here the emulator's source was read, the outcome was seen on real
+nodes, and the kernel has it with `async_signals`. Without the option
+nothing is changed and the outcome is still missing (below).
+
+### The BEAM
+
+Read: the emulator's source of OTP 28.5.0.1 (the installed one; a
+local checkout of erlang/otp at the tag `OTP-28.5.0.1`), files under
+`erts/emulator/beam/`.
+
+- **The watched side.** A process that ends sends `MONITOR_P_EXIT` for
+  each monitor of another node only while the connection the monitor
+  came over is there (`erl_process.c:13552`
+  `erts_proc_exit_handle_dist_monitor`: nothing is sent for
+  `ERTS_DSIG_PREP_NOT_CONNECTED`, line 13596, or for another
+  connection, line 13600; else `erts_dsig_send_m_exit`, line 13610,
+  `dist.c:1496`). What is sent is put into the connection's queue of
+  output.
+- **The connection ends** (`dist.c:920` `erts_do_net_exits`): the
+  output that was not written yet is thrown away (`dist.c:1080`
+  `clear_de_out_queues`), and the links and monitors of the connection
+  are gone through (`dist.c:1093`, `con_monitor_link_seq_cleanup`,
+  `dist.c:370`).
+- **The watcher's side.** For every monitor that the connection still
+  has, the watcher is sent a `DOWN` with `noconnection` (`dist.c:302`
+  `monitor_connection_down`, line 318). A `MONITOR_P_EXIT` that comes
+  in over the connection (`dist.c:2687`) is a signal to the watcher,
+  and only when the watcher handles it is the monitor looked up, taken
+  away and the `DOWN` message made (`erl_proc_sig_queue.c:6379`); a
+  second signal for a monitor that is gone makes no message
+  (`erl_proc_sig_queue.c:6365`, `6379`). So the monitor is the
+  watcher's node's until the watcher has handled the real `DOWN`, and
+  a connection that ends before the `MONITOR_P_EXIT` is read ends it
+  with `noconnection`. One `DOWN` in every case.
+- **A link is the same**: `EXIT` is sent by the process that ends only
+  while the connection is there (`erl_process.c:13982`, lines 14020,
+  14024, 14031); the connection that ends sends `noconnection` to the
+  other end of every link it still has (`dist.c:339`
+  `link_connection_down`, `erl_proc_sig_queue.c:2553`), and an exit
+  signal of a link that is gone is dropped
+  (`erl_proc_sig_queue.c:4677`).
+
+Nothing in it flushes the queue before the connection ends
+(`erlang:disconnect_node/1` asks `net_kernel`, which ends the
+connection's controller: `net_kernel.erl:1185`, `2124`). So the
+outcome can happen: the source says so, and the nodes showed it.
+
+### Seen on real nodes
+
+`test/step122_down_in_transit_test.exs`, fixture
+`test/fixtures/down_in_transit.ex`; the same functions in the model and
+on two `:peer` nodes (`GlaPlus.TwoNodes`; OTP 28.5.0.1, one machine).
+bob (right) starts a worker and monitors it; alice (left) monitors the
+worker (or links to it) and sends it `:watching`, which the worker
+passes on to bob, so bob knows the worker is watched. bob tells the
+worker to end, waits for his own `DOWN` of it, and takes the link away
+(`Node.disconnect/1`). alice returns the reason she is told. In the
+test each program runs three times on the nodes; the counts are from
+30 runs each outside the test.
+
+To see the outcome, the `DOWN` has to be in bob's node's queue still
+when the link goes. `backlog_cuts`: before the worker is told to end,
+bob sends alice 64 MB with `:erlang.send(alice, msg, [:nosuspend])`
+(he goes on while his node writes it out). What was tried first and
+showed `normal` only: no large message (step 120's program, and
+`ends_cuts` here); the large message sent by the worker itself (a
+plain `send` of a process holds the process until there is room, so
+the worker ends when it is written out: 5 of 5 `normal`); a third
+process that sends it (6 of 6 `normal`, it came too late).
+
+| program | what alice is told, 30 runs |
+|---|---|
+| `watches` / `backlog_cuts`: a monitor, the large message ahead, the link goes | 30 `noconnection` |
+| `watches` / `ends_cuts`: a monitor, the link goes | 30 `normal` |
+| `watches` / `ends`: a monitor, no link goes | 30 `normal` |
+| `watches_tells` / `ends_cuts_late`: the link goes when alice has the `DOWN` | 30 `normal` |
+| `links` / `backlog_cuts`: a link (alice traps exits), the large message ahead, the link goes | 29 `noconnection`, 1 `normal` |
+| `links` / `ends_cuts`: a link, the link goes | 30 `normal` |
+| `links` / `ends`: a link, no link goes | 30 `normal` |
+| `asks` / `serves_cuts`: `GenServer.call` to a server that sends the caller the large message and ends without a reply; the link goes | 28 `nodedown`, 2 `normal` |
+
+So `noconnection` for a death that came before the cut (bob had the
+`DOWN` of it) was seen, for a monitor and for a link.
+
+In the model the large message is one byte (`backlog/0` asks for the
+node's name: the model's nodes are `left` and `right`); its size makes
+no difference there.
+
+### The model
+
+`priv/tla/GlaKernel.tla`, `Disconnect` only; no new variable, no new
+field of `sys`, nothing new read from the generated module (the hand
+models are unchanged).
+
+With `async_signals` a death makes its `DOWN` messages entries of
+`sys.doomed` with five elements, kind `"down"`, from the process that
+ended to the watcher (`Bury`), and takes the monitor out of
+`sys.mons`. `Disconnect` left such an entry alone: it arrived after
+the link was gone, with the reason of the death. Now `Disconnect`
+gives every entry of five elements and kind `"down"` that is on its
+way over the link that goes (`gla_late`) the reason `noconnection`
+(`gla_cut`: the same reference and the same object, the entry keeps
+its place). That is step 119/120's way for the answer of six elements
+(`gla_back`), for the entry `Bury` makes. A `DOWN` that has arrived
+(`Reap`) is in the watcher's mailbox with the reason of the death, and
+stays.
+
+Other entries of that shape that are over the link: the `noconnection`
+that an earlier `Disconnect` or `NodeDown` made (it stays what it is),
+and the `noproc` of `Bury` for a monitor request that had not arrived
+when the process ended (it becomes `noconnection`, as on the BEAM: the
+watcher's node has the monitor until the answer is in).
+
+So with `async_signals`: `normal` when the `DOWN` has arrived before
+the link goes, `noconnection` otherwise. A call to a server of another
+node whose `DOWN` is turned so exits with `{:nodedown, node}`
+(the caller's rule for a `DOWN` with `noconnection`, step 117).
+
+**`NodeDown` is not changed.** The same holds on the BEAM for a node
+that stops. But a node that stops with `async_signals` is refused
+("a node that stops, with async_signals, is not modelled"), and
+without the option no `DOWN` of a death is on its way (below): the
+only entries of that shape `NodeDown` can meet are `noconnection`
+already. A change there could not be reached by any check.
+
+### What is still missing, and why
+
+1. **Without `async_signals` the outcome is not there**, as before:
+   `Bury` puts the `DOWN` into the watcher's mailbox in the step of
+   the death, also on another node, and nobody runs between a death
+   and its burial (`Calm`). So bob's `Node.disconnect/1` always comes
+   after alice has the `DOWN`: `normal` only, where the nodes showed
+   `noconnection` 30 of 30 with the large message ahead. This is the
+   kernel's rule "exit signals take effect when sent", which the
+   result lists, and the delivery assumption names this run now. To
+   have it without the option, `Bury` would have to put the `DOWN`s
+   (and `EXIT`s) for processes of other nodes on their way also
+   without the option: every scenario with a monitor between nodes
+   (every call to another node has one) would get more states. Not
+   done.
+2. **The exit signal of a link** in the same place. Without
+   `async_signals`: the `EXIT` message of a peer that traps exits is in
+   its mailbox in the step of the death, and an exit signal for one
+   that does not stops every other step until it has arrived (`Calm`),
+   so `Disconnect` never meets one: the reason of the death only,
+   where the nodes showed `noconnection` (29 of 30). With
+   `async_signals` a link to a process of another node is refused
+   (`remote links, exit signals and stop requests are not modelled`;
+   the kernel's comment there names this very case), so the kernel
+   says nothing wrong. To allow it, `Disconnect` would turn `"link"`
+   entries over the link as it turns `"down"` now, and the refusal of
+   `link` could go; `unlink` between nodes with the option is a matter
+   of its own. Not small, not done. The test has the three facts (the
+   model's `normal`, the refusal, and what the nodes may show).
+3. `Process.exit/2` to a process of another node is refused with and
+   without the option, so "an exit signal that was sent and is lost
+   with the link" does not come up.
+
+More than the BEAM has: nothing new. (Older, and seen again here while
+writing the programs: with `async_signals` a monitor request for a pid
+has no place among its sender's messages to OTHER processes of that
+node. A first version of the fixture had alice tell bob, not the
+worker, that she watches; the model then had `noproc` too, the worker
+ending before the request arrived, which one connection does not
+have. The fixture tells the worker, whose line the request is in.)
+
+### Argued only
+
+- That the `DOWN` was still in bob's node's queue, behind the large
+  message, when the link went (`backlog_cuts`): this is the reading of
+  the source. Seen is the outcome: bob had the worker's `DOWN`, then
+  took the link away, and alice was told `noconnection`.
+- `noconnection` with nothing ahead of the `DOWN` (`ends_cuts`): the
+  model has it, the nodes showed `normal` 30 of 30 here and 30 of 30
+  in step 120. The source does not rule it out (nothing flushes).
+- `async_signals` has no counterpart to switch on; what the nodes show
+  is compared with the outcomes of the check with the option.
+
+### The tests
+
+`test/step122_down_in_transit_test.exs`, 8 tests. What the model has:
+
+| program | without `async_signals` | with `async_signals`, kernel before | with, now |
+|---|---|---|---|
+| `watches` / `backlog_cuts` | `normal` | `normal` | `normal`; `noconnection` |
+| `watches` / `ends_cuts` | `normal` | `normal` | `normal`; `noconnection` |
+| `watches` / `ends` (no link goes) | `normal` | `normal` | `normal` |
+| `watches_tells` / `ends_cuts_late` (alice has the `DOWN`) | `normal` | `normal` | `normal` |
+| `asks` / `serves_cuts` | `normal` | `normal` | `normal`; `nodedown` |
+| `links` / `ends_cuts`, `backlog_cuts` | `normal` | refused | refused |
+
+(Distinct states with the option, before and now: 166 and 178, 104 and
+110, 99 and 99, 122 and 122, 146 and 158.)
+
+The real runs of a monitor and of the call are asserted to be among
+the outcomes with `async_signals`; the two controls to be `normal`;
+the runs of a link to be `normal` or `noconnection` (the model has the
+first only, see 2 above).
+
+### Controls
+
+The kernel of before (`GLA_PRIV`, the files of `4440f06`) and this one,
+the same test files one after the other, one at a time, `GLA_STATES`
+compared line by line. The Elixir side (with the new text of the
+delivery assumption) was the same for both.
+
+28 test files as `mix test` runs them (no `:slow`): step 0 and steps
+83, 88, 89, 90, 91, 92, 94 (both), 96, 97, 98, 99, 101, 102, 103
+(both), 104, 105, 107, 108, 109, 110, 111, 116, 117, 119, 120. Every
+test passes with both kernels (329 tests each). Step 0 writes no line
+(its hand models are not run by `Check.run`). 344 checks with each
+kernel in the 27 others; 332 lines are the same (name, kind,
+generated, distinct). The 12 others, all with the same kind:
+
+- 8 are fuzz modules whose names are drawn anew each run (7 of step
+  103's node identity, 1 of step 94's translation fixes); their counts
+  are the same.
+- 4 are step 92's (Highlander: `kill_named` 6870 and 7025 distinct,
+  `part_named` 77428 and 77417, `part_two` 248 and 251,
+  `solo_kill_two` 197 and 185), the four whose counts are not the same
+  from run to run with one kernel (steps 119 and 120; 4 TLC workers,
+  the search stops at the counterexample). The file does not use
+  `async_signals`, so the changed lines are not reached there.
+
+So no check of these files has other counts for the change. That is
+what is to be expected: without `async_signals` an entry of five
+elements and kind `"down"` that is over a link is a `noconnection`
+already, and the checks with the option in these files (steps 99,
+105, 117, 119, 120) have no death whose `DOWN` is on its way when a
+link goes. The only checks that differ between the two kernels are
+this step's own with the option (the table above).
+
+No expectation of a test that was there before this step is changed.
+
+### Found on the way, not changed
+
+- Without `async_signals` the run is missing, and real nodes show it
+  (1 above).
+- The exit signal of a link: missing without the option, refused with
+  it; real nodes show `noconnection` (2 above).
+- `NodeDown`: nothing to change that a check could reach (above).
+- With `async_signals` a monitor request for a pid is not ordered with
+  its sender's messages to other processes of that node (above; older
+  than this step).

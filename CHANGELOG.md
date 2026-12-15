@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- `GlaPlus.Laws.agreed_owner/4`: every instance names the same owner
+  for a key, that owner is a living process, and it is one of the
+  processes that may own (`converges/3` of the owner and "the agreed
+  value is alive" in one law). Modes as `exactly_one/3`.
+- Laws for calls between nodes: `GlaPlus.Laws.at_most_once/2` (what
+  the scenario counts as done is not more than the different requests
+  it makes, also when a caller asks again after `nodedown` or a
+  timeout), `answered_agrees/3` (what a caller was answered agrees
+  with the server's state; a caller without an answer is held to
+  nothing) and `covers_unanswered/4` for `cover:` (a caller without an
+  answer was seen with the request handled, or not handled).
+- An entry `{GlaPlus.Laws.Distributed, :name, args}` whose name is not
+  a law, or that has another number of arguments than the law, is an
+  `ArgumentError` when the scenario is made; so are an unknown option
+  of a law (the message lists the options it takes) and a process of
+  `agreed_owner/4`, `answered_agrees/3` or `covers_unanswered/4` that
+  the scenario does not have.
+
 ## 0.1.0-beta.1
 
 The first release. GLA+ is a research prototype: a pass is a bounded

@@ -702,9 +702,51 @@ defmodule GlaPlus.Scenario do
     holders_alive: 1
   }
 
+  # the laws there are, with the number of their arguments after the
+  # view: an entry written as the tuple with a name that is none of
+  # them would otherwise be found by the translation, or not at all
+  @laws %{
+    converges: 3,
+    at_most_one: 3,
+    exactly_one: 3,
+    ends_linked: 1,
+    covers_partition: 2,
+    covers_node_down: 1,
+    live_owner_kept: 4,
+    holders_alive: 3,
+    owners: 3,
+    agreed_owner: 5,
+    at_most_once: 2,
+    answered_agrees: 3,
+    covers_unanswered: 4
+  }
+
   defp check_law_names!(s) do
     for {_kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s) do
+      case Map.get(@laws, fun) do
+        arity when arity == length(args) ->
+          :ok
+
+        arity when is_integer(arity) ->
+          raise ArgumentError,
+                "GlaPlus.Laws.#{fun}: the entry has #{length(args)} arguments, the law takes #{arity}; make it with GlaPlus.Laws"
+
+        nil ->
+          raise ArgumentError,
+                "GlaPlus.Laws: #{inspect(fun)} is not a law; the laws are #{inspect(Enum.sort(Map.keys(@laws)))}"
+      end
+
       case {fun, args} do
+        {:agreed_owner, [_holder, _key, among, instances, _mode]} ->
+          for name <- List.wrap(among), name != :any, do: law_process!(s, fun, name)
+
+          if is_list(instances),
+            do: for(entry <- instances, do: law_instance!(s, fun, :function, entry))
+
+        {fun, [_outcome, _agrees, callers | _]}
+        when fun in [:answered_agrees, :covers_unanswered] and is_list(callers) ->
+          for name <- callers, do: law_process!(s, fun, name)
+
         {:ends_linked, [nodes]} ->
           for node <- List.wrap(nodes), do: law_node!(s, fun, node)
 
@@ -744,6 +786,17 @@ defmodule GlaPlus.Scenario do
       true ->
         :ok
     end
+  end
+
+  defp law_process!(s, fun, name) do
+    known = Keyword.keys(s.servers) ++ Keyword.keys(s.statems) ++ Keyword.keys(s.clients)
+
+    unless name in known do
+      raise ArgumentError,
+            "GlaPlus.Laws.#{fun}: #{inspect(name)} is not a process of the scenario; they are #{inspect(known)}"
+    end
+
+    :ok
   end
 
   defp law_instance!(s, fun, observe, {node, instance}) do

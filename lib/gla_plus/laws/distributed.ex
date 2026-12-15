@@ -4,9 +4,10 @@ defmodule GlaPlus.Laws.Distributed do
   `GlaPlus.Laws` gives as entries of `finally:`, `invariants:` and
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
-  `holders_alive/3`), the predicates of `cover:` that it gives
-  (`covers_partition/2`, `covers_node_down/1`), and the process of
-  `GlaPlus.Laws.partition_heals/3`.
+  `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
+  `answered_agrees/3`), the predicates of `cover:` that it gives
+  (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
+  and the process of `GlaPlus.Laws.partition_heals/3`.
 
   They are functions of the view like any property function, and are
   translated with the scenario's code; a counterexample names them
@@ -96,6 +97,114 @@ defmodule GlaPlus.Laws.Distributed do
 
   defp each_alive?(view, [holder | rest]),
     do: alive?(view, pid_of(view, holder)) and each_alive?(view, rest)
+
+  @doc """
+  Every instance of a node that is up names the same process as the
+  owner, that process is alive, and it is one of `among` (`:any`: any
+  process). `key` is `:no_key`, or `{:key, key}` for a function that is
+  called with the key too.
+  """
+  @spec agreed_owner(view(), term(), term(), term(), instances(), mode()) :: boolean()
+  def agreed_owner(view, holder, key, among, instances, mode) do
+    seen = up(view, instances)
+    not applies?(view, seen, mode) or agreed?(view, named(view, holder, key, seen), among)
+  end
+
+  # who each instance names, as pids
+  defp named(_view, _holder, _key, []), do: []
+
+  defp named(view, holder, key, [{_node, instance} | rest]),
+    do: [pid_of(view, name_of(view, holder, key, instance)) | named(view, holder, key, rest)]
+
+  defp name_of(view, {mod, fun}, :no_key, instance), do: apply(mod, fun, [view, instance])
+
+  defp name_of(view, {mod, fun}, {:key, key}, instance),
+    do: apply(mod, fun, [view, instance, key])
+
+  defp agreed?(_view, [], _among), do: true
+
+  defp agreed?(view, [first | rest], among),
+    do: same?([first | rest]) and alive?(view, first) and among?(view, first, among)
+
+  defp among?(_view, _pid, :any), do: true
+  defp among?(_view, _pid, []), do: false
+
+  defp among?(view, pid, [name | rest]),
+    do: pid_of(view, name) == pid or among?(view, pid, rest)
+
+  @doc """
+  What the scenario counts as done is not more than was asked for:
+  `effects` (a number, or a list, counted with its repetitions) is at
+  most `requests` (a number, or a function of the view that returns a
+  number or a list, counted without its repetitions).
+  """
+  @spec at_most_once(view(), term(), term()) :: boolean()
+  def at_most_once(view, {mod, fun}, requests),
+    do: size({mod, fun}, call({mod, fun}, view)) <= asked(view, requests)
+
+  defp asked(view, {mod, fun}), do: distinct({mod, fun}, call({mod, fun}, view))
+  defp asked(_view, requests), do: requests
+
+  defp size(_fun, n) when is_integer(n), do: n
+  defp size(_fun, list) when is_list(list), do: length(list)
+  defp size(fun, other), do: :erlang.error({:not_a_count, fun, other})
+
+  defp distinct(_fun, n) when is_integer(n), do: n
+  defp distinct(_fun, list) when is_list(list), do: length(keys_of(list, []))
+  defp distinct(fun, other), do: :erlang.error({:not_a_count, fun, other})
+
+  defp keys_of([], seen), do: seen
+
+  defp keys_of([one | rest], seen),
+    do: if(:lists.member(one, seen), do: keys_of(rest, seen), else: keys_of(rest, [one | seen]))
+
+  @doc """
+  What a caller was answered agrees with the server: for every caller
+  whose `outcome` is `{:answered, answer}`, `agrees` is true of the
+  view, the caller and the answer. A caller whose outcome is `:unknown`
+  or `:pending` is not looked at.
+  """
+  @spec answered_agrees(view(), term(), term(), [term()]) :: boolean()
+  def answered_agrees(_view, _outcome, _agrees, []), do: true
+
+  def answered_agrees(view, {mod, fun} = outcome, agrees, [caller | rest]) do
+    case apply(mod, fun, [view, caller]) do
+      {:answered, answer} ->
+        agrees?(view, agrees, caller, answer) and answered_agrees(view, outcome, agrees, rest)
+
+      :unknown ->
+        answered_agrees(view, outcome, agrees, rest)
+
+      :pending ->
+        answered_agrees(view, outcome, agrees, rest)
+
+      other ->
+        :erlang.error({:not_an_outcome, {mod, fun}, caller, other})
+    end
+  end
+
+  @doc """
+  For `cover:`: a caller's outcome is `:unknown` and `agrees` is true of
+  the view, that caller and `answer`
+  (`GlaPlus.Laws.covers_unanswered/4`).
+  """
+  @spec covers_unanswered(view(), term(), term(), [term()], term()) :: boolean()
+  def covers_unanswered(_view, _outcome, _agrees, [], _answer), do: false
+
+  def covers_unanswered(view, {mod, fun} = outcome, agrees, [caller | rest], answer) do
+    (apply(mod, fun, [view, caller]) == :unknown and agrees?(view, agrees, caller, answer)) or
+      covers_unanswered(view, outcome, agrees, rest, answer)
+  end
+
+  # (as a predicate of at_most_one: anything but true or false is an
+  # error of the law)
+  defp agrees?(view, {mod, fun}, caller, answer) do
+    case apply(mod, fun, [view, caller, answer]) do
+      true -> true
+      false -> false
+      other -> :erlang.error({:not_a_boolean, {mod, fun}, caller, other})
+    end
+  end
 
   @doc """
   For `observe:`, what `live_owner_kept/5` compares: for every key that

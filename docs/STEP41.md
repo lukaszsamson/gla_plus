@@ -4031,3 +4031,139 @@ seven.
   and are taken away.
 - Without `async_signals`, what is on its way arrives before a death is
   told (above). The delivery assumption says so now.
+
+## Step 121: laws ready to use: an agreed owner, at most once, an answer that agrees
+
+Three laws more in `GlaPlus.Laws` (functions of the view in
+`GlaPlus.Laws.Distributed`, as the others), and one predicate for
+`cover:`. `priv/tla/GlaKernel.tla` is not touched. Tests:
+`test/step121_laws_test.exs`, fixtures `test/fixtures/laws121.ex` with
+step 107's registries and step 117's counter.
+
+### `agreed_owner(holder, among, instances, when: ..., key: ...)`
+
+States: let S be the instances whose node is not in `view.down`. If
+the mode is `:linked` and two nodes of S have no link, true. Otherwise
+(and always with `when: :always`): S is empty, or all of
+
+- `holder(view, instance)` (with `key:`, `holder(view, instance, key)`),
+  taken as a pid (a name of a process of the scenario is replaced by
+  its pid), is the same for every instance of S;
+- that pid is alive: a process of the scenario whose `view.alive` is
+  true, or a process started during the run that has not ended;
+- with `among` a list of names: it is the pid of one of them (`:any`:
+  no such condition).
+
+Does not state: which of `among` owns; that the owner knows it; that
+there was an owner at any earlier moment. All instances naming nobody
+(`nil`) is false, so as an invariant it fails before the first
+registration: it is meant for `finally:`. With no instance up it is
+true, where `exactly_one/3` is false (it counts 0); both are kept as
+they are and the docs say so for the new one.
+
+Tests (two registries `Fix.DistLaws.Names`, `:careful`, one on each
+node; all exhaustive, default bounds):
+
+| scenario | law | result | distinct states |
+|---|---|---|---|
+| one client registers, in `keep_alive` | `ends_linked` + `agreed_owner` among `[:ca]` | pass | 23 |
+| the same | `agreed_owner` among `[:na]` (the owner is not one of them) | counterexample | 23 |
+| the client is not kept alive | `converges` of the owner, `exactly_one` asked of each registry | pass | 23 |
+| the same | `agreed_owner` | counterexample (both name the client, which has ended) | 23 |
+| a client on each node registers the same key | `exactly_one` asked of each registry | pass | 164 |
+| the same | `agreed_owner` | counterexample (each registry names its own client; both live) | 164 |
+| the same | `converges` of the owner | counterexample | 164 |
+
+So the dead owner is missed by `converges` and by `exactly_one`, and
+the two owners are missed by `exactly_one` asked of each registry
+(`converges` finds them). "exactly_one misses it" depends on how it is
+asked: with the predicate "some registry names this client" over the
+two clients it counts two and fails. The test uses the form that
+passes and says so.
+
+### `at_most_once(effects, requests)`
+
+States: `size(effects(view)) <= asked`, where the size of a number is
+the number and of a list its length (repetitions count), and `asked`
+is `requests` if it is a number, else `requests(view)` as a number or
+as the count of the different elements of a list. Anything else raises
+(the check is `:unsupported`), as a predicate that returns no boolean
+does since step 113.
+
+Does not state: that an effect is there (zero passes); which request
+an effect is of (two of one and none of another are "two of two");
+anything about retries by itself. It finds the caller that asks again
+only in a scenario that has such a caller and loses a reply.
+
+Tests:
+
+| scenario | by hand | the law | distinct |
+|---|---|---|---|
+| `examples/retry/retry.exs` (asks again, no id) | counterexample | counterexample, the same trace line for line | 180 |
+| `examples/retry/retry_with_id.exs` | pass | pass | 207 |
+| `Fix.RemoteCall.insists` + `cuts` | (step 117: counterexample) | counterexample | 180 |
+| the same, requests from the view (`[:r1, :r1]`: one) | | counterexample | 180 |
+| `Fix.RemoteCall.asks_once` + `cuts` | (step 117: pass) | pass | 139 |
+| one node, a call with a time that is asked again after the timeout | | counterexample | 13 |
+| the same, not asked again | | pass | 12 |
+
+`Example.LedgerLaws.entries/1` is new in `examples/retry/ledger.ex`
+(at the end: the lines of the guide's trace are the same); the
+scenario files keep the invariant written by hand.
+
+### `answered_agrees(outcome, agrees, callers)` and `covers_unanswered(outcome, agrees, callers, answer)`
+
+States: for every caller of `callers` with `outcome(view, caller) ==
+{:answered, answer}`: `agrees(view, caller, answer)` is `true`. For a
+caller that is `:unknown` or `:pending` nothing is asked. Another
+outcome, or an `agrees` that returns no boolean, raises.
+`covers_unanswered`: some caller is `:unknown` and `agrees(view,
+caller, answer)` is true.
+
+Does not state: what the caller believes. It sees the caller's result
+through the user's `outcome`; "a caller that got nodedown knows
+nothing" is in the law as "nothing is asked of `:unknown`", and it is
+the user's function that has to return `{:answered, conclusion}` for a
+caller that concluded something from a nodedown. Nor that any caller
+is answered, nor that an `:unknown` happens (that is the cover's). As
+an invariant it is asked in every later state too, so `agrees` has to
+be written to stay true (`>=` for a counter).
+
+Tests (a counter on the right node, a caller and a process that takes
+the link away on the left):
+
+| caller | entries | result | distinct |
+|---|---|---|---|
+| returns the nodedown as it is (`asks_once`) | the law in `finally:` and `invariants:`; `cover:` an `:unknown` with the counter at 1 or more, and one with it at 0 | pass, both covered | 139 |
+| takes nodedown for "not counted" (`Fix.Laws121.denies`) | `finally:` | counterexample: the counter handled `:inc`, the link went, the caller returned `:not_counted` | 107 |
+| asks again (`insists`) | `finally:` | pass (what it was answered is true; the second count is `at_most_once`'s to find) | 219 |
+| `asks_once`, an `outcome` that returns the result as it is | `finally:` | `:unsupported`, `not_an_outcome` | 69 |
+
+Not tried in the model: `answered_agrees` with a timeout instead of a
+nodedown (the function does not tell them apart; only `at_most_once`
+has a timeout scenario), more than one caller (on hand-written views
+only), and `agreed_owner` with `when: :always` or across a partition
+or a stopped node (hand-written views only).
+
+### Names
+
+`GlaPlus.Scenario.new/1` now refuses an entry `{GlaPlus.Laws.Distributed,
+fun, args}` whose `fun` is not a law (the message lists the laws;
+`cut_and_heal`, the process of `partition_heals/3`, is none) or whose
+number of arguments is not the law's, in `invariants:`, `finally:`,
+`cover:`, `cover_finally:` and `observe:`. For `agreed_owner` the
+nodes and instances are checked as step 113 does and each name of
+`among` is a process of the scenario; for `answered_agrees` and
+`covers_unanswered` each caller is. An unknown option of a law was an
+error already; the message now lists the options the law takes, and
+options that are no keyword list are an `ArgumentError` (before: a
+`FunctionClauseError` from `Keyword`).
+
+A typo in `among` or in the callers would make `agreed_owner` fail,
+not pass; a typo in the callers of `answered_agrees` would make it
+pass (no result: `:pending`), which is the case step 113 is about.
+
+The functions are also called directly on views written in the test
+(no TLC), case by case for the three laws and the cover: among them the
+modes, a node that is down, a process started during the run, and the
+errors.

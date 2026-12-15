@@ -282,11 +282,21 @@ end
 | `Laws.converges(observe, instances)` | (`finally:`) every instance is observed with the same value. `observe` is `{Module, :function}`, called with the view and the instance, or `:state`, or `:result`. |
 | `Laws.at_most_one(pred, instances)` | (`invariants:` or `finally:`) `pred`, called with the view and the instance, is `true` for at most one instance. |
 | `Laws.exactly_one(pred, instances)` | ... for one and no other. In `finally:`, "one again". |
+| `Laws.agreed_owner(holder, among, instances)` | (`finally:` or `invariants:`) every instance names the same owner, that owner is a living process, and it is one of `among` (names of processes, or `:any`). `holder` is called with the view and the instance (and the key, with `key:`). All naming nobody is false. |
 | `Laws.ends_linked(nodes)` | (`finally:`) every two of the nodes that are up have a link. |
 | `Laws.live_owner_kept(claims, holder, instances)` | (`finally:`) a key that a process still alive was seen to hold is, on every instance, held by such a process. `claims` is called with the view and returns `[{key, owner}]`; `holder` with the view, the instance and the key. |
 | `Laws.owners(claims, holder, instances)` | (`observe:`) what `live_owner_kept` compares, for `terminals`. |
 | `Laws.covers_partition(a, b)`, `Laws.covers_node_down(node)` | (`cover:`) a state in which the two nodes are up and have no link; in which the node is stopped. See "What the runs must reach". |
 | `Laws.holders_alive(holders, instances)` | (`finally:` or `invariants:`) every pid that `holders` (called with the view and the instance) returns is alive: no instance holds anything for a process that ended, such as a process of an earlier incarnation of a node. It sees what `holders` reads; `:no_stale_incarnation` searches every table without being told where. |
+
+Three more are about calls, and take no instances (they are not about
+a node each, so they have no `when:`):
+
+| Law | Holds when |
+|---|---|
+| `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
+| `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
+| `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 
 What all of them assume, and none of them hides:
 
@@ -320,6 +330,27 @@ What all of them assume, and none of them hides:
   name of a process of the scenario that is alive at the end (a client
   in `keep_alive`). Of two live processes that claimed one key either
   may hold it.
+
+- **`agreed_owner` is three laws in one.** Agreement alone
+  (`converges`) passes when every instance names a process that has
+  ended, and "one is named" asked of each instance (`exactly_one`)
+  passes when each names another. It does not say which process owns,
+  and "nobody" is no owner: use it where an owner has to be there
+  (`finally:`), with the owner in `keep_alive` if it is a client.
+- **`at_most_once` counts, and does not match.** It compares two
+  numbers: effects and different requests. No effect at all passes,
+  and so do two effects of one request beside none of another. It
+  finds the caller that asks again after `nodedown` or a timeout only
+  if the scenario has that caller and loses the reply (a process that
+  takes the link away, a call with a time); "An example: asking
+  again after `nodedown`" in the guide "Distributed scenarios" has one.
+- **`answered_agrees` sees what your `outcome` makes of a result.** A
+  caller that was told `nodedown` knows nothing: the request may have
+  been lost, or handled and its reply lost. Return `:unknown` for it
+  and the law asks nothing; return `{:answered, ...}` for a caller
+  that concluded something from it and the law has the run where the
+  server did the other. That both happen behind an `:unknown` is not
+  assumed if `cover:` has `covers_unanswered` for each.
 
 Two checks by name go with them (`checks:`, above):
 `:no_stale_incarnation` for the pids of a node that stopped, and

@@ -59,6 +59,13 @@ defmodule GlaPlus.Laws do
       to hold is still one such process's on every instance;
     * `holders_alive/3`: no instance names a process that has ended as
       a holder (a fence between the incarnations of a node);
+    * `agreed_owner/4`: every instance names the same owner, a living
+      process and one of those that may own;
+    * `at_most_once/2`: what the scenario counts as done is not more
+      than was asked for, also when a caller asks again;
+    * `answered_agrees/3`: what a caller was answered agrees with the
+      server; a caller that was told `nodedown` or timed out is not
+      held to anything (`covers_unanswered/4`: both happened);
     * `partition_heals/3`: the scenario with a process that takes a link
       and makes it again;
     * `covers_partition/2`, `covers_node_down/1`: entries for `cover:`,
@@ -313,6 +320,199 @@ defmodule GlaPlus.Laws do
   end
 
   @doc """
+  An agreed, living owner: an entry for `finally:` (or `invariants:`).
+
+      finally: [
+        GlaPlus.Laws.agreed_owner({MyProps, :owner}, [:ca, :cb], [left: :na, right: :nb], key: :k)
+      ]
+
+      # who the registry names as the owner of the key: a pid, the name
+      # of a process of the scenario, or nil
+      def owner(view, registry, key), do: Map.get(view.state[registry].names, key)
+
+  `holder` is `Module.function(view, instance)`, or with `key:`
+  `Module.function(view, instance, key)`: who that instance names as the
+  owner. `among` is the processes of the scenario that may be the owner,
+  by name, or `:any` for any process (one started during the run has no
+  name to list).
+
+  The law, at the moments its mode applies (`when:` as `exactly_one/3`:
+  `:linked`, the default, says nothing while two of the nodes of the
+  instances that are up have no link; `:always` takes every state):
+
+    * every instance of a node that is up names the same process;
+    * that process is alive;
+    * it is one of `among`.
+
+  It is `converges/3` of the owner together with "the agreed value is a
+  living process". Each part fails alone somewhere the others pass:
+  instances that agree on a process that has ended pass `converges/3`,
+  and instances that each name one owner, but not the same one, pass an
+  `exactly_one/3` asked of each instance.
+
+  What it does not say:
+
+    * "nobody" is no owner: instances that all return `nil` fail. The
+      law is for the moments an owner has to be there, so `finally:` is
+      its usual place; as an invariant it fails in the first state,
+      before anybody registered;
+    * with no instance on a node that is up it holds;
+    * it does not say which of `among` is the owner, nor that the owner
+      knows (ask the owner's own state with a function of yours);
+    * a client that has returned has ended: an owner that is a client
+      has to be in `keep_alive`;
+    * as every law here it is about one state. In `finally:` it is about
+      the runs that end, after what the scenario made happen.
+  """
+  @spec agreed_owner({module(), atom()}, [atom()] | :any, instances(), keyword()) ::
+          GlaPlus.Scenario.law()
+  def agreed_owner(holder, among, instances, opts \\ []) do
+    mode = mode!(opts, [:when, :key])
+    key = if Keyword.has_key?(opts, :key), do: {:key, opts[:key]}, else: :no_key
+
+    unless among == :any or (is_list(among) and among != [] and Enum.all?(among, &is_atom/1)) do
+      raise ArgumentError,
+            "agreed_owner: takes the processes that may be the owner by name ([:ca, :cb]), or :any, got #{inspect(among)}"
+    end
+
+    {Distributed, :agreed_owner, [function!(holder), key, among, instances!(instances), mode]}
+  end
+
+  @doc """
+  At most once: an entry for `invariants:` (or `finally:`).
+
+      invariants: [GlaPlus.Laws.at_most_once({MyProps, :entries}, 1)]
+
+      # what the ledger has added (nil before init/1 has returned)
+      def entries(view), do: view.state.ledger || []
+
+  `effects` is `Module.function(view)`: what was done, as a number or as
+  a list (its length counts, repetitions included: `[10, 10]` is two).
+  `requests` is how many different requests the scenario makes: a
+  number, or `Module.function(view)` that returns a number or a list
+  (the different elements count: a request that was sent twice is one).
+
+  The law: the effects are not more than the requests. Nothing else is
+  needed for the caller that asks again: after `nodedown` or a timeout a
+  caller does not know whether the server did what it asked, and a
+  second request for the same thing is a second effect unless the server
+  can tell that it is the same (a request id). The scenario has to have
+  that caller and the lost reply in it (a process that takes the link
+  away, a call with a timeout); `covers_unanswered/4` or a predicate of
+  your own in `cover:` says that it came.
+
+  What it does not say:
+
+    * that anything was done: no effect at all passes (that is "at least
+      once", a law of the end of a run, for a function of your own or
+      `answered_agrees/3`);
+    * which request an effect belongs to: two effects of one request and
+      none of another are two of two;
+    * anything about effects the function does not count.
+
+  A value that is no number and no list stops the check with an error of
+  the law (`:unsupported`).
+  """
+  @spec at_most_once({module(), atom()}, non_neg_integer() | {module(), atom()}) ::
+          GlaPlus.Scenario.law()
+  def at_most_once(effects, requests) do
+    requests =
+      case requests do
+        n when is_integer(n) and n >= 0 ->
+          n
+
+        {m, f} when is_atom(m) and is_atom(f) ->
+          {m, f}
+
+        other ->
+          raise ArgumentError,
+                "at_most_once: the requests are a number (0 or more) or {Module, :function}, got #{inspect(other)}"
+      end
+
+    {Distributed, :at_most_once, [function!(effects), requests]}
+  end
+
+  @doc """
+  An answer agrees with the server; no answer says nothing: an entry for
+  `finally:` (or `invariants:`).
+
+      finally: [GlaPlus.Laws.answered_agrees({MyProps, :outcome}, {MyProps, :agrees?}, [:alice])]
+
+      # what the caller came to know, from what it returned
+      def outcome(view, caller) do
+        case Map.get(view.result, caller) do
+          {:ok, {:ok, n}} -> {:answered, n}
+          {:ok, {:exit, _nodedown_or_timeout}} -> :unknown
+          _ -> :pending
+        end
+      end
+
+      # whether the server's state is what the answer says
+      def agrees?(view, _caller, n), do: view.state.counter >= n
+
+  `outcome` is `Module.function(view, caller)`, with one of
+
+    * `{:answered, answer}`: the caller holds something to be so (the
+      server's reply, or whatever the caller concluded and returned);
+    * `:unknown`: the caller was told `nodedown`, or its call timed out,
+      and it concluded nothing;
+    * `:pending`: it has not returned.
+
+  `agrees` is `Module.function(view, caller, answer)`: `true` when the
+  server's state is what the answer says, `false` otherwise. `callers`
+  is a list of names of processes of the scenario.
+
+  The law: for every caller that is `{:answered, answer}`, `agrees` is
+  true. A caller that is `:unknown` is held to nothing, because nothing
+  is known to it: the request may have been lost, or handled and the
+  reply lost. So a caller that turns `nodedown` into "it was not done"
+  (or "it was done") has to be `{:answered, ...}` with that conclusion
+  in your `outcome`, and the law has a counterexample for it: the run
+  where the server did the other. The law sees what `outcome` makes of
+  the caller's result and nothing else of what the caller believes.
+
+  What it does not say:
+
+    * that an `:unknown` happened, or that both things happened behind
+      it: `covers_unanswered/4` in `cover:` asks for each;
+    * that a caller is answered at all;
+    * as an invariant it is asked in every state, also after another
+      caller changed the server: `agrees` has to be something that stays
+      true (`>=` for a counter, "my id is in the ledger").
+
+  An outcome that is none of the three, and an `agrees` that returns no
+  boolean, stop the check with an error of the law (`:unsupported`).
+  """
+  @spec answered_agrees({module(), atom()}, {module(), atom()}, [atom()]) ::
+          GlaPlus.Scenario.law()
+  def answered_agrees(outcome, agrees, callers) do
+    {Distributed, :answered_agrees,
+     [function!(outcome), function!(agrees), callers!(:answered_agrees, callers)]}
+  end
+
+  @doc """
+  For `cover:`: a state in which one of `callers` is `:unknown` (as
+  `outcome` of `answered_agrees/3` says) and `agrees` is true of
+  `answer` for it.
+
+      cover: [
+        done: GlaPlus.Laws.covers_unanswered({MyProps, :outcome}, {MyProps, :agrees?}, [:alice], 1),
+        not_done: GlaPlus.Laws.covers_unanswered({MyProps, :outcome}, {MyProps, :counter_is?}, [:alice], 0)
+      ]
+
+  With the two entries the check says that a caller without an answer
+  was seen with the request handled and with it not handled: "knows
+  nothing either way" is then something the runs showed, not something
+  that is assumed. A check without one of them is `:not_covered`.
+  """
+  @spec covers_unanswered({module(), atom()}, {module(), atom()}, [atom()], term()) ::
+          GlaPlus.Scenario.law()
+  def covers_unanswered(outcome, agrees, callers, answer) do
+    {Distributed, :covers_unanswered,
+     [function!(outcome), function!(agrees), callers!(:covers_unanswered, callers), answer]}
+  end
+
+  @doc """
   For `cover:`: a state in which the nodes `a` and `b` are both up and
   have no link (`view.links`).
 
@@ -434,10 +634,26 @@ defmodule GlaPlus.Laws do
     instances
   end
 
-  defp mode!(opts) do
-    case Keyword.keys(opts) -- [:when] do
-      [] -> :ok
-      unknown -> raise ArgumentError, "unknown options #{inspect(unknown)} of a law"
+  defp callers!(law, callers) do
+    unless is_list(callers) and callers != [] and Enum.all?(callers, &is_atom/1) do
+      raise ArgumentError,
+            "#{law}: takes the callers as the names of processes ([:alice]), got #{inspect(callers)}"
+    end
+
+    callers
+  end
+
+  defp mode!(opts, known \\ [:when]) do
+    unless Keyword.keyword?(opts),
+      do: raise(ArgumentError, "the options of a law are a keyword list, got #{inspect(opts)}")
+
+    case Keyword.keys(opts) -- known do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "unknown options #{inspect(unknown)} of a law; it takes #{inspect(known)}"
     end
 
     case Keyword.get(opts, :when, :linked) do

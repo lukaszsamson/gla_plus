@@ -293,6 +293,25 @@ states: 719 generated, 207 distinct, depth 15
 Both are bounded checks of this scenario (one payment, one disconnect,
 the default bounds); `test/step117_remote_call_test.exs` runs them.
 
+`GlaPlus.Laws` has this law ready, to be told what to count and how
+many different requests the scenario makes:
+
+```elixir
+invariants: [GlaPlus.Laws.at_most_once({Example.LedgerLaws, :entries}, 1)]
+
+def entries(view), do: view.state.ledger || []
+```
+
+It gives the same two results, with the same trace
+(`test/step121_laws_test.exs`). Its companion is about what the caller
+may conclude: `GlaPlus.Laws.answered_agrees/3` holds a caller to what
+it was answered and to nothing when it was told `nodedown` or timed
+out, so a caller that takes `nodedown` for "not done" has a
+counterexample (the run of steps 4 to 7 above), and
+`GlaPlus.Laws.covers_unanswered/4` in `cover:` says that a `nodedown`
+was seen both with the request handled and with it lost. See "Laws on
+several nodes" in the guide "Scenarios and properties".
+
 A call to `{name, node}` has two look-ups of the name, as on the BEAM:
 the server's node looks it up when the call's monitor arrives and again
 when the request arrives. A server that takes the name between the two

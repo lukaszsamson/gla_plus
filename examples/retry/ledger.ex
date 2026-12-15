@@ -37,4 +37,8 @@ defmodule Example.LedgerLaws do
   # in every state: the one payment is in the ledger at most once
   # (the state is nil before init/1 has returned)
   def at_most_once(view), do: length(view.state.ledger || []) <= 1
+
+  # what the ledger has added, for GlaPlus.Laws.at_most_once/2, which
+  # says the same: GlaPlus.Laws.at_most_once({Example.LedgerLaws, :entries}, 1)
+  def entries(view), do: view.state.ledger || []
 end

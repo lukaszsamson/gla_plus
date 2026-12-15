@@ -293,11 +293,17 @@ states: 719 generated, 207 distinct, depth 15
 Both are bounded checks of this scenario (one payment, one disconnect,
 the default bounds); `test/step117_remote_call_test.exs` runs them.
 
+A call to `{name, node}` has two look-ups of the name, as on the BEAM:
+the server's node looks it up when the call's monitor arrives and again
+when the request arrives. A server that takes the name between the two
+handles a request whose caller has `:noproc`; one that gives the name
+up between the two (and lives on) leaves the caller waiting until its
+timeout.
+
 What is not modelled of a call between nodes (the result lists it among
-its assumptions): a name of another node is looked up when the call is
-made, not when the request arrives; without `async_signals` the monitor
-of the call is there at once, not after a message of its own; and a
-link goes only where the scenario's code takes it away.
+its assumptions): without `async_signals` the monitor of a call to a
+pid or to a `:global` name is there at once, not after a message of its
+own; and a link goes only where the scenario's code takes it away.
 
 ## Links between nodes: `links:`, `auto_connect:`, `Node.connect/1`, `Node.disconnect/1`
 
@@ -415,11 +421,35 @@ assumptions or in the notes): without `async_signals` a death and its
 `DOWN` and `EXIT` on another node are one moment; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
-a node that stops is lost or has arrived before, never after; a name of
-another node (`{name, node}`) is looked up when the message is sent,
-the monitor is made or the call is made, and not when it arrives -- a
-process that registers the name while the message is on its way gets it
-on real nodes and does not in the model.
+a node that stops is lost or has arrived before, never after.
+
+A name of another node (`{name, node}`) is looked up by that node when
+the signal arrives: a message of `send`, a cast, a monitor, and the
+monitor and the request of a call. The process that has the name then
+gets it; with nobody a message is dropped and a monitor says `:noproc`.
+So a process that takes the name while the message is on its way gets
+it, as on real nodes (`test/step119_late_lookup_test.exs`). Three things
+to know:
+
+- Such a signal keeps its place among all the messages and monitor
+  requests of its sender to that node: it arrives after those sent
+  before it and before those sent after it, whoever they are for (any
+  process of the node may turn out to be its receiver). That is the
+  order of the one connection between two nodes. Messages of one sender
+  to two processes of a node by pid have no order between them, as
+  before.
+- What the node sends back for a monitor that found nobody (`:noproc`)
+  has no place among the messages of a process that takes the name
+  later. A call whose monitor finds nobody and whose request finds the
+  server can so return the reply in the model, where one connection has
+  the `:noproc` first; the result is the one of a server that took the
+  name a little earlier.
+- Without `async_signals`, what is on its way arrives before a death is
+  told (the kernel's rule for exit signals). A server that ends and
+  another that takes its name while a request is on its way is
+  therefore a run with `async_signals: true` only; a name that is
+  given up and taken (`Process.unregister/1`, `Process.register/2`),
+  and a name that is taken late, need no option.
 
 Replay (`mix gla.check --replay`) is for one node: for a scenario with
 `nodes:` the script is not written.
@@ -460,7 +490,10 @@ property of every state (`invariants:`, `props:`, `refines:`,
 `properties:`, a check by name that is not about the end of a run),
 with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
 clock that is not `:quiet`. When a run reaches a `:global` name or
-lock, a link between processes of two nodes, a node that stops, or a
+lock, a link between processes of two nodes, a node that stops, a call
+to another node, a message or a monitor to a name of another node
+(`{name, node}`: who gets it is read from that node's names when it
+arrives, and the argument has no part for that yet), or a
 sleep begun first whose step would have come to something else, the
 check falls back: it is done again with the steps apart (the result
 has the first attempt's states, and in `why` the invariant that

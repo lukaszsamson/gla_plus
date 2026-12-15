@@ -3724,3 +3724,310 @@ after the nodes had been disconnected. Alone the file passes. Ruled
 out: that the first registration makes the link again (40 of 40 probes
 on two nodes had no link up to 400 ms after it). The cause is not
 known; the test now prints what the two nodes list when it happens.
+
+## Step 119: a name of another node is looked up when the signal arrives
+
+Until here a message to `{name, node}` of another node, a monitor of
+it, and the monitor and the request of a call to it were given to a
+process when they were sent (`ResAt`, `ServerAt` in the sender's step).
+On the BEAM the other node looks the name up when the signal arrives.
+The runs in which a process takes the name, gives it up or ends while
+the signal is on its way were missing. They are there now, for `send`,
+`GenServer.cast`, `GenServer.call` / `:gen_statem.call` (two look-ups:
+the monitor's and the request's) and `Process.monitor`. `{:global,
+name}` is as it was.
+
+### The BEAM
+
+The emulator's source is not in the installed OTP and was not read.
+What follows is the distribution protocol as it is documented (from
+memory, for `MONITOR_P`), as `erl_interface` of OTP 28 has it for
+`REG_SEND` (`send_reg.c`: the header is `REG_SEND, from, cookie,
+toname`, a name and no pid), and what the nodes showed (below):
+
+- `send({Name, Node}, Msg)` goes out as `REG_SEND` with the name, not a
+  pid; the receiving node looks the name up when it handles it, and
+  drops the message when nobody has it.
+- `monitor(process, {Name, Node})` goes out as `MONITOR_P` with the
+  name; the receiving node looks it up, and with nobody answers
+  `MONITOR_P_EXIT` with `noproc`. The `DOWN` message names `{Name,
+  Node}`.
+- `gen:do_call/4` to `{Name, Node}` is that monitor and then that send
+  (step 117, `gen.erl`): two look-ups, one after the other.
+- What one process sends to one node goes over one connection and is
+  handled by that node in the order it was sent. This is argued (one
+  ordered stream per pair of nodes) and nothing the nodes showed speaks
+  against it; it was not forced.
+
+### The model
+
+`priv/tla/GlaKernel.tla`; no new variable, no new field of `sys`,
+nothing new read from the generated module (the hand models are
+unchanged).
+
+- **The entry.** A signal to a name is an entry of `sys.doomed` with
+  seven elements: `<<carrier, payload, sender, kind, pos, address,
+  before>>`, kind `"mail"` or `"monitor"` (`NamedSignal`). The first
+  element is not its receiver. It is a process of the node the address
+  names (`NameCarrier`: the process that has the name when the signal
+  is sent, else a fixed process of the node that is no spare, a spare
+  being on a node only once it is started), so that `Disconnect` and
+  `NodeDown` find the entry by its node as they find every other, and
+  `PosIn`, `Between` and the renumbering work as they are. A node with
+  no process of the scenario never has a name: no entry, the message is
+  dropped as before. `before` is for the order (below).
+- **The arrival** (`ReapNamed`, an action beside `Reap`: no link is
+  being made, and everything its sender sent to the node before it has
+  arrived).
+  The name is looked up in the state of that moment (`ResAt`). A
+  message goes into the mailbox of the process that has the name, or
+  nowhere. A monitor becomes an entry of `sys.mons` of that process, as
+  a monitor of a pid is one; with nobody, the `DOWN` message with
+  `noproc` goes on its way back as a `"down"` signal from the carrier
+  to the caller (an entry of six elements, the address being the
+  sixth, so that it can be told from other `DOWN`s: below).
+- **The senders.** `send` and `cast` (`MailNamed`, in `WaitMail` and in
+  `Apply`); the kernel's `monitor` (so also `:gen_server.send_request`
+  of the prelude); `FarCall`: the monitor, then the request, both named
+  and in one line. A monitor of a name does not wait for the caller's
+  earlier messages to arrive (a monitor of a pid does, see step 117):
+  it is a signal behind them.
+- **The link goes, the node stops.** Named mail on its way is lost with
+  the other mail (the existing filters; `NodeDown` also takes what is
+  carried by a process of the node that was never started). A monitor
+  that is on its way, and a `noproc` that is on its way back, become
+  `noconnection` (`gla_pend`, `gla_back` in `Disconnect`; `gla_named`,
+  `gla_back` in `NodeDown`): the caller's node ends the monitor when
+  the connection ends, whatever was on the wire.
+- **The monitor is taken away while it is on its way** (`DropMon`):
+  `demonitor` (with `:info`: true, the monitor was there),
+  `give_up_request`, and `FarUnmon` (a call that times out; a reply
+  cannot come before the monitor has arrived, it is behind it).
+- **Who watches.** A process that has ended and has such a monitor on
+  its way: the entry arrives and does nothing.
+
+### The order, and why a carrier
+
+On the BEAM what one process sends to one node is taken in by that
+node in the order it was sent. The kernel does not have that order for
+signals to pids: it has the order of one sender's signals to one
+receiver, and none between two receivers (the BEAM's documented
+promise). For a signal to a name the receiver is not known until it
+arrives, and any process of the node may be it. So such a signal keeps
+its place among ALL the messages and monitor requests of its sender to
+that node: it arrives after those sent before it, and those sent after
+it arrive after it (`NotBefore`, in `Reap` and `ReapNamed`). Every
+such constraint is one of the connection's, so no run of the BEAM is
+lost by them; and two signals by pid to two processes stay unordered as
+they were.
+
+How it is kept. In the carrier's line the position says it, as for
+every entry. For the sender's other lines to that node the entry has
+`before`: pairs `<<receiver, k>>`, "the entries of that line at
+positions up to k were sent before this one"; a line that is not
+listed has only entries sent after it. `Passed` (what `Reap`,
+`ReapNamed` and `DropMon` leave of `sys.doomed`) moves `k` with the
+positions and drops a pair that has nothing before it any more; the
+entry arrives when `before` is empty. A link that goes and a node that
+stops take the entry and the lines it names together.
+
+An earlier version of this step ordered a named signal within its
+carrier's line only. That was sound too, and it had a run no node has:
+step 99's `asks_twice` sends a message to `{:srv, right}` while nobody
+has the name and then `:go` to the new process, which takes the name
+on `:go`; with the two unordered the message found the new process
+(the test failed with a second outcome, `{:got, {:ping, _}}`). With
+the order of the node it is lost, as on the nodes and as before.
+
+Why a carrier at all. A signal on its way has to be lost with a link
+and with a node, and it should not make new states where nothing has
+changed. A new field of `sys` for signals to names would need a twin
+of every place that takes signals away by node. With the carrier,
+where the name stays with one process (nearly every program) a message
+or a cast to it is the entry the kernel made before, at the same
+place: the runs are the old ones (step 117's cast to a name: 76
+distinct states before and now). A monitor of a name is a signal now
+where it was there at once, and a signal to a name nobody has is on
+its way where it was dropped at once: more states (step 117's call by
+name 44 to 46 distinct states, its call to a name nobody has 38 to
+52).
+
+What the model has in addition (runs one connection does not have):
+
+1. A `noproc` on its way back and a message of a process of that node
+   that is not the carrier are not ordered. `asks` on three nodes: the
+   monitor finds nobody, the server takes the name, handles the
+   request, and its reply is in the caller's mailbox before the
+   `DOWN`: the call returns the reply. On the wire the `noproc` is
+   first. The result is the one of the run in which the name was taken
+   before the monitor arrived, which the BEAM has.
+2. A `noconnection` for a monitor that found one server, and the reply
+   of another server (the name moved between the two look-ups) that
+   comes over a new link, are not ordered.
+
+Both are the kernel's rule for two senders, which a node and one of
+its processes are here.
+
+### What is still missing, and why
+
+- **Without `async_signals` a death waits for everything on its way.**
+  `Bury` waits for `HardDoom = {}`, and nobody runs while a dead
+  process is not buried (`Calm`): the kernel's rule that an exit signal
+  takes effect when it is sent (an assumption the result lists). So a
+  message that is on its way when a process dies arrives before anyone
+  hears of the death. "The server ends and a new one takes the name
+  while the request is on its way" is a run with `async_signals: true`
+  only (`restarts` in the test: the outcome `{:killed, 101}`, the
+  monitor found the first server and the request the second, is there
+  with the option and not without). A name that is given up and taken
+  again (`Process.unregister/1`, `Process.register/2`) and a name that
+  is taken late need no option. This is older than this step and for
+  pids too: on three nodes, a message of a to a process of c that is on
+  its way while another process of c dies cannot arrive after the
+  `DOWN` that a third process of c gets. Not changed.
+- **`{:global, name}`**: out of scope, as it was.
+- **`node_steps: :together`** falls back (below).
+
+### Seen on real nodes
+
+`test/step119_late_lookup_test.exs`, fixture
+`test/fixtures/late_lookup.ex`; the same functions in the model and on
+`:peer` nodes. In the test each program runs three times on the nodes;
+the counts here are from runs outside the test (`TwoNodes.run`,
+`ThreeNodes.run`; OTP 28, one machine, partly while a check was
+running).
+
+Three nodes, the programs whose result differs from the kernel before
+this step. alice (a) sends to the name on c, then tells bob (b), who
+tells carol (c), who takes the name: the name is taken because of
+something alice did after she had sent. Looked up at the send, nobody
+has it. "Line": a and c have no link at the start (`links: [{:a, :b},
+{:b, :c}]`), so the signal waits for the link to be made while the
+relay goes over links that are there.
+
+| program | kernel before | model now | nodes, every link | nodes, line |
+|---|---|---|---|---|
+| `sends`: two messages to `{:box, c}` | none arrives | none; the second; both in order | 30 of 30 none | 50: 12 none, 38 both |
+| `casts`: `GenServer.cast({:counter, c}, :inc)` | 0 | 0; 1 | 30 of 30: 0 | 50: 48 times 0, 2 times 1 |
+| `watches`: `Process.monitor({:box, c})` | `noproc` | `noproc`; `normal` (the box ends later) | 30 of 30 `noproc` | 50: 13 `noproc`, 37 `normal` |
+| `asks`: `GenServer.call({:counter, c}, :inc)`, alice tells bob first | reply/1; `noproc`/0 | these, and `noproc`/1 | 30: 25 `noproc`/0, 5 reply | 50: 49 reply, 1 `noproc`/0 |
+
+So "taken while the signal is on its way" was seen for a message (38
+runs), a cast (2) and a monitor (37), each an outcome the kernel before
+did not have. For the call the nodes showed the two outcomes both
+kernels have. Not seen: "the second message only" and `noproc` with
+the request handled (both need the name to be taken between two
+signals that follow each other on one connection).
+
+Two nodes:
+
+| program | model | real nodes |
+|---|---|---|
+| name there first, two messages; nobody has the name; a monitor of a name and `:stop` to it; a monitor of a name nobody has; `demonitor(ref, [:info])` at once | one outcome each (`[1, 2]`; `[]`; `normal`; `noproc`; `{true, :nothing}`) | 3 of 3 each (in the test) |
+| a monitor of a name, then `Node.disconnect/1` | `noconnection` | 23 of 23 |
+| the same of a name nobody has | `noproc`; `noconnection` | 23 of 23 `noconnection` |
+| a monitor of a name, then the node stops | `noconnection` | 23 of 23 |
+| `sends_now`: sent and taken at any moment | none; the second; both | 23: 12 none, 11 both |
+| `moves`: the name goes from one server to the other during a call with a time | reply of the first; reply of the second; `noproc` (nothing counted, or the second has counted); `timeout` | 23 of 23 the reply of the second |
+| `restarts`: the server is killed and a new one takes the name | reply of the first, of the second; `killed`; `noproc` with and without the count; with `async_signals` also `killed` and counted | 23 of 23 the reply of the second |
+
+`noconnection` for a monitor of a name nobody has is an outcome the
+kernel before did not have (it had `noproc` only) and the only one the
+nodes showed.
+
+### Argued only
+
+- That the order constraints are the connection's (above): not read in
+  the emulator's source and not forced on real nodes. What supports
+  it: step 99's `asks_twice` (a message to a name nobody has, then
+  `:go` to the process that takes the name on it) has the message lost
+  on real nodes every time, in that test since step 99.
+- `noproc` with the request handled (`asks`, `moves`, `restarts`); the
+  second message only; `timeout` for a monitor that found the first
+  server and a request that found nobody; `killed` and counted. None
+  was seen: each needs something to happen on the server's node
+  between two signals that arrive one after the other.
+- The two kinds of additional runs (above) were not looked for on
+  real nodes; they are argued not to be there.
+- `async_signals` has no counterpart to switch on; its checks are model
+  only (the nodes' outcomes are among them).
+
+### `node_steps: :together`
+
+`GlaNodeStepsOk` has one more conjunct: every entry of `sys.doomed`
+has five elements (no signal to a name, and no `noproc` of one on its
+way back). A run that makes a named signal fails it, and the
+check is done again with the steps apart (the test compares the two:
+same verdict, same ends, same number of distinct states). No new rule
+for steps that go first.
+
+This costs: a program that sends to `{name, node}` gains nothing from
+the option any more. Group's shards send to `{shard, node}`, so its
+scenarios, where step 110 measured 14 to 51 % of the states, fall back
+now. Sketch of why the fallback may not be needed (not checked, not
+used): `ReapNamed` reads, of the node it arrives at, the names and who
+is alive, and writes a mailbox, `sys.mons` and `sys.doomed`; names and
+lives change only in the end of a step that is a call of the kernel
+(`register`, `unregister`, a start, an exit), none of which is in
+`GlaLocalOps` or inside a step taken together; the rest is what the
+argument already says of a message that arrives. The sender's step
+reads the other node's names for the carrier, as it read them before
+for the receiver.
+
+### Controls
+
+The kernel of before (`GLA_PRIV`, the files of `59e8125`) and this one,
+the same tests, `GLA_STATES` compared line by line.
+
+25 test files, as `mix test` runs them (no `:slow`): steps 83, 88, 89,
+90, 91, 92, 94 (both), 96, 97, 98, 99, 101, 102, 103 (node identity),
+104, 105, 107, 108, 109, 110, 111, 116, 117. Every test passes with
+both kernels. 288 checks; 223 lines are the same (name, kind,
+generated, distinct). The 65 others, all with the same kind:
+
+- 10 are the fuzz modules of steps 94 and 103, whose names are drawn
+  anew each run; their counts are the same.
+- 4 are step 92's (Highlander: `kill_named`, `part_named`, `part_two`,
+  `solo_kill_two`). They have no signal to a name of another node. They
+  run with 4 TLC workers and their counts are not the same from run to
+  run: `solo_kill_two` with the kernel of before, twice: 523/191 and
+  518/192. Nothing can be said from them; the 8 other checks of the
+  file are the same.
+- 6 are step 117's with a name of the other node (`name`, `noproc`,
+  `door`, `gate`, `async_noproc`: more states, the monitor is a signal
+  now; `cast`: 76 distinct both, 216 and 200 generated).
+- 8 are step 99's; each has a `send` to or a monitor of `{:srv, node}`
+  (`ask/1`, `watch/1`, `request/1`, `asks_once/2`). Same kinds, same
+  outcomes (the tests pass unchanged), up to 30 more distinct states.
+- 37 are Group's (steps 94, 97, 98, 101, 102, 104, 109, 111): Group
+  sends to `{shard, node}`. Distinct states: the same in 3, 6 to 392
+  more in the others (of 1061 to 68984). Generated states: fewer, by up
+  to two fifths. Why fewer was not looked into to the end; what is known:
+  a message to a name keeps the place among its sender's messages to
+  the node, where before two receivers of a node had no order.
+
+So every check without a signal to a name of another node that can be
+compared has the counts of before (the 4 of Highlander cannot be
+compared).
+
+No expectation of a test that was there before this step is changed.
+
+On one node nothing of the change is reached: `FarName` is false
+without nodes, every entry has five elements, `ReapNamed` asks for
+seven, and `Passed` and `NotBefore` do nothing without an entry of
+seven.
+
+### Found on the way
+
+- **A monitor of a process of another node that is gone, and the link
+  goes**: the kernel has `noproc` only (`LateDown`; `Disconnect` leaves
+  such a monitor alone, `NodeDown` does not). Real nodes: `Process.
+  monitor(pid)` of a dead process of the other node and then
+  `Node.disconnect/1`, 20 of 20 `noconnection` (`watches_dead_cut`).
+  Not changed in this step: it is not about names, and it changes the
+  runs of scenarios with pids only. A change that was written and not
+  tried: in `Disconnect`, the monitors of `sys.mons` with `of = NoProc`
+  whose address is across the link become `DOWN` with `noconnection`
+  and are taken away.
+- Without `async_signals`, what is on its way arrives before a death is
+  told (above). The delivery assumption says so now.

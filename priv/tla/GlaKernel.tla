@@ -355,13 +355,79 @@ CallGone(p)   == IF FarWait(p) THEN FarDownIdx(p) > 0 ELSE ~Alive(frame[p].wait.
 FarReplyLands(q, ref) ==
   /\ ReplyLive(q, ref)
   /\ (FarWait(q) /\ frame[q].wait.ref = ref) => \E a \in sys.als : a.ref = ref
-\* the monitor of a call to another node and its alias are taken away
-FarUnmon(s, ref) == [s EXCEPT !.mons = {m \in @ : m.ref # ref}, !.als = {a \in @ : a.ref # ref}]
 \* the place of a new signal of p to q among those on their way, in s
 PosIn(s, p, q) ==
   LET gla_earlier == {d \in s.doomed : d[3] = p /\ d[1] = q}
   IN IF gla_earlier = {} THEN 0
      ELSE 1 + (CHOOSE d \in gla_earlier : \A e \in gla_earlier : d[5] >= e[5])[5]
+
+(* A signal to a name of another node (step 119).                          *)
+(*                                                                         *)
+(* send, GenServer.cast and GenServer.call to {Name, Node}, and a monitor  *)
+(* of it, name no process: the other node looks the name up when the       *)
+(* signal arrives (the protocol's REG_SEND and MONITOR_P with a name). Such *)
+(* an entry of sys.doomed has seven elements:                              *)
+(*   <<carrier, payload, sender, kind, position, address, before>>         *)
+(* and who gets it is decided when it arrives (ReapNamed): the process     *)
+(* that has the name on that node then; nobody: a message is dropped, a    *)
+(* monitor is answered with noproc.                                        *)
+(*                                                                         *)
+(* The carrier is not its receiver. It is a process of the node the        *)
+(* address names, so that a link that goes and a node that stops find the  *)
+(* entry as they find the others, and the entry has a place in the line of *)
+(* its sender's signals to that process: the process that has the name     *)
+(* when the signal is sent, else a fixed process of the node. (A node none *)
+(* of the scenario's processes is on never has a process, or a name:       *)
+(* NoProc, and the signal is not made. Spares are not taken for the fixed  *)
+(* process: they are on a node only once they are started.)                *)
+(*                                                                         *)
+(* The order. Any process of the node may be the receiver, so the entry    *)
+(* keeps its place among ALL the messages and monitor requests of its      *)
+(* sender to that node: it arrives after those sent before it and before   *)
+(* those sent after it (NotBefore). That is the order of the connection:   *)
+(* what one process sends to one node, that node takes in in that order.   *)
+(* The position says so for the carrier's line. For the other lines of the *)
+(* sender to the node, `before` has <<receiver, k>>: the entries of that   *)
+(* line at positions up to k were sent before this one (those of a line    *)
+(* that is not listed were all sent after it). Passed keeps k in step with *)
+(* the positions when an entry of the line leaves, and drops a pair that   *)
+(* has nothing before it any more.                                         *)
+FarName(p, t) == /\ GlaNodes # {} /\ IsTup(t, 2) /\ IsAtom(Elem(t, 1))
+                 /\ Elem(t, 2) \in GlaNodes /\ Elem(t, 2) # NodeAt(p)
+NameCarrier(s, p, t) ==
+  LET h    == ResAt(p, t)
+      base == {c \in Procs \ SpareSet : s.place[c] = Elem(t, 2)}
+  IN  IF h # NoProc /\ Alive(h) THEN h
+      ELSE IF base # {} THEN CHOOSE c \in base : TRUE
+      ELSE NoProc
+\* what a process sends: messages and monitor requests
+Sent(d) == d[4] \in {"mail", "monitor"}
+NamedSignal(s, p, t, gla_payload, kind) ==
+  LET c == NameCarrier(s, p, t)
+      rest == {e \in s.doomed : e[3] = p /\ e[1] # c /\ Sent(e) /\ e[1] \in Procs /\ s.place[e[1]] = Elem(t, 2)}
+      line(q) == {e \in rest : e[1] = q}
+      top(q) == (CHOOSE e \in line(q) : \A x \in line(q) : e[5] >= x[5])[5]
+  IN  <<c, gla_payload, p, kind, PosIn(s, p, c), t, {<<q, top(q)>> : q \in {e[1] : e \in rest}}>>
+\* an entry leaves the signals on their way: those behind it move up
+Passed(D, d) ==
+  LET moved == {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in D \ {d}}
+      step(x) == {IF x[3] = d[3] /\ a[1] = d[1] /\ a[2] >= d[5] THEN <<a[1], a[2] - 1>> ELSE a : a \in x[7]}
+      left(x) == {a \in step(x) : \E e \in moved : e[3] = x[3] /\ e[1] = a[1] /\ Sent(e) /\ e[5] <= a[2]}
+  IN  {IF Len(x) = 7 THEN [x EXCEPT ![7] = left(x)] ELSE x : x \in moved}
+\* d does not arrive before a signal to a name that its sender sent to
+\* the node earlier
+NotBefore(d) ==
+  \A x \in sys.doomed :
+    (Len(x) = 7 /\ x # d /\ x[3] = d[3] /\ x[1] # d[1] /\ d[1] \in Procs /\ NodeAt(x[1]) = NodeAt(d[1]))
+      => \E a \in x[7] : a[1] = d[1] /\ d[5] <= a[2]
+\* the monitor request with this reference that is on its way, taken away
+MonSignal(d, ref) == Len(d) = 7 /\ d[4] = "monitor" /\ RefOf(d[2]) = ref
+DropMon(D, ref) == LET ms == {d \in D : MonSignal(d, ref)}
+                   IN  IF ms = {} THEN D ELSE Passed(D, CHOOSE d \in ms : TRUE)
+\* the monitor of a call to another node and its alias are taken away
+\* (and the monitor request, when it is still on its way to a name)
+FarUnmon(s, ref) == [s EXCEPT !.mons = {m \in @ : m.ref # ref}, !.als = {a \in @ : a.ref # ref},
+                              !.doomed = DropMon(@, ref)]
 
 (* A dead process whose death still has consequences to deliver. *)
 Unburied(p) ==
@@ -537,14 +603,20 @@ Disconnect(p, site, mb) ==
   ELSE LET gla_lk == {NodeAt(p), site}
            mons == {m \in sys.mons : Across(gla_lk, m.by, m.of)}
            links == {l \in sys.links : \E a, b \in l : Across(gla_lk, a, b)}
+           \* (a monitor of a name that is on its way, or whose noproc is on
+           \* its way back: noconnection, as for a monitor that is there)
+           gla_pend == {d \in sys.doomed : Len(d) = 7 /\ d[4] = "monitor" /\ Across(gla_lk, d[3], d[1])}
+           gla_back == {d \in sys.doomed : Len(d) = 6 /\ Across(gla_lk, d[3], d[1])}
            down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "down", 1>> : m \in mons}
+                     \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "down", 1>> : d \in gla_pend}
+                     \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "down", 1>> : d \in gla_back}
            lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l} : l \in links}
        IN SysOk(True, [sys EXCEPT !.conn = @ \ {gla_lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
                    !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
                    !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
                    !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons, !.links = @ \ links,
-                   !.doomed = {d \in @ : d[4] \notin {"mail", "monitor"} \/ ~Across(gla_lk, d[3], d[1])} \cup lost \cup down
+                   !.doomed = {d \in @ \ gla_back : d[4] \notin {"mail", "monitor"} \/ ~Across(gla_lk, d[3], d[1])} \cup lost \cup down
                                 \cup NodeNews("nodedown", gla_lk) \cup NodeDowns(gla_lk)], mb)
 
 GnStart(op, args) ==
@@ -712,6 +784,12 @@ SysCall(p, op, g2, mb, loc) ==
                   THEN OneRef(SysOk(TRef(p, refc[p]),
                                     [sysA EXCEPT !.doomed = @ \cup
                                        {<<p, DownMsg(ref, obj, TAtom("noconnection")), p, "down", SignalPos(p, p)>>}], mb))
+                  \* a name of another node: the request is on its way, and
+                  \* that node looks the name up when it arrives (ReapNamed)
+                  ELSE IF FarName(p, g2[2]) /\ NameCarrier(sys, p, g2[2]) # NoProc
+                  THEN OneRef(SysOk(TRef(p, refc[p]),
+                                    [sysA EXCEPT !.doomed = @ \cup
+                                       {NamedSignal(sys, p, g2[2], TRef(p, refc[p]), "monitor")}], mb))
                   ELSE
                   OneRef(SysOk(TRef(p, refc[p]),
                                [sysA EXCEPT !.doomed = IF GlaAsyncSignals /\ ~dead THEN
@@ -736,8 +814,10 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("demonitor/2 with options other than :flush and :info is not modelled")
          \* (with :info: whether the monitor was there to be removed)
          ELSE IF Len(g2) = 2 /\ \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("info")
-         THEN SysOk(Bool(\E m \in sys.mons : m.ref = RefOf(g2[1]) /\ m.by = p),
+         THEN SysOk(Bool((\E m \in sys.mons : m.ref = RefOf(g2[1]) /\ m.by = p)
+                         \/ \E d \in sys.doomed : d[3] = p /\ MonSignal(d, RefOf(g2[1]))),
                     [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
+                                !.doomed = IF RefOf(g2[1])[1] = p THEN DropMon(@, RefOf(g2[1])) ELSE @,
                                 !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
                                                      \/ a.mode # "demonitor"}],
                     IF \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("flush")
@@ -746,6 +826,7 @@ SysCall(p, op, g2, mb, loc) ==
          \* (the monitor of another process stays: only who monitors can
          \* take a monitor away)
          ELSE SysOk(True, [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
+                                      !.doomed = IF RefOf(g2[1])[1] = p THEN DropMon(@, RefOf(g2[1])) ELSE @,
                                       !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
                                                            \/ a.mode # "demonitor"}],
                     IF Len(g2) = 2 /\ g2[2] # Nil
@@ -765,6 +846,7 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("receive_response/2 by a process that did not make the request")
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.late = @ \cup {RefOf(g2[1])},
+                                !.doomed = DropMon(@, RefOf(g2[1])),
                                 !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p}],
                     [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1])
                       /\ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>)))])
@@ -1751,7 +1833,12 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
       ELSE DieA(p, ExitReason(class, reason), RawReason(reason), mb, ctx, lst)
 
 MailDest(p, o) == IF o.tag = "cast" THEN ServerAt(p, o.to) ELSE IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
-WaitMail(p, o) == o.tag \in {"send", "cast"} /\ (Between(p, MailDest(p, o)) # {} \/ Remote(p, MailDest(p, o))) /\ Alive(MailDest(p, o))
+\* to a name of another node: on its way to whoever has the name when it
+\* arrives (step 119; {:global, Name} is a name of :global for a cast)
+MailNamed(p, o) == /\ o.tag \in {"send", "cast"} /\ FarName(p, o.to) /\ ~(o.tag = "cast" /\ GlobalName(o.to))
+                   /\ NameCarrier(sys, p, o.to) # NoProc
+MailTo(p, o) == IF MailNamed(p, o) THEN NameCarrier(sys, p, o.to) ELSE MailDest(p, o)
+WaitMail(p, o) == o.tag \in {"send", "cast"} /\ (MailNamed(p, o) \/ ((Between(p, MailDest(p, o)) # {} \/ Remote(p, MailDest(p, o))) /\ Alive(MailDest(p, o))))
 MailOf(o) == IF o.tag = "cast" THEN [k |-> "cast", req |-> o.req]
              ELSE IF IsRef(o.to) THEN [k |-> "info", msg |-> o.msg, al |-> RefOf(o.to)]
              ELSE Info(o.msg)
@@ -1779,16 +1866,20 @@ FarNode(p, to) == IF GlobalName(to) THEN NodeAt(GnOwner(p, Elem(to, 2))) ELSE Ad
 (* message on its way like any other between nodes (Reap delivers it; a    *)
 (* link that goes, or a node that stops, loses it). Sent with noconnect it *)
 (* makes no link of its own: with no link and none made it is not sent.    *)
-(* A name of another node is looked up here, when the call is made, as for *)
-(* a send and a monitor (on the BEAM: when the request arrives).           *)
+(* A name of another node is looked up by that node, when the monitor      *)
+(* arrives and again when the request arrives (step 119, ReapNamed).       *)
 FarCall(p, o, mb) ==
   LET q   == ServerAt(p, o.to)
       ref == <<p, refc[p]>>
       r   == SysCall(p, "monitor", <<TAtom("process"), FarTarget(p, o.to), AliasOpt("demonitor")>>, mb, o.loc)
       s   == [r.sys EXCEPT !.atag = @ \cup {ref}]
-  IN  IF q = NoProc \/ ~Alive(q) \/ Apart(p, FarNode(p, o.to)) THEN s
-      ELSE [s EXCEPT !.doomed = @ \cup {<<q, [k |-> "call", from |-> p, ref |-> ref, req |-> o.req],
-                                          p, "mail", PosIn(s, p, q)>>}]
+      req == [k |-> "call", from |-> p, ref |-> ref, req |-> o.req]
+  IN  IF Apart(p, FarNode(p, o.to)) THEN s
+      \* (to a name: behind the monitor, to whoever has the name then)
+      ELSE IF ~GlobalName(o.to) /\ FarName(p, o.to) /\ NameCarrier(s, p, o.to) # NoProc
+      THEN [s EXCEPT !.doomed = @ \cup {NamedSignal(s, p, o.to, req, "mail")}]
+      ELSE IF q = NoProc \/ ~Alive(q) THEN s
+      ELSE [s EXCEPT !.doomed = @ \cup {<<q, req, p, "mail", PosIn(s, p, q)>>}]
 (* The reply of a step to a caller on another node: a message on its way   *)
 (* (gen:reply/2 is a send, which makes the link when there is none). The   *)
 (* places that put a reply into a mailbox leave these out: a reply of      *)
@@ -1941,7 +2032,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
     [] WaitMail(p, o) ->
-         IF Cardinality(Between(p, MailDest(p, o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailDest(p, o)>>, lst)
+         IF Cardinality(Between(p, MailTo(p, o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailTo(p, o)>>, lst)
          ELSE Local(p, mb, Continue(o, ctx), st[p], lst)
     [] o.tag = "cast" /\ ~WaitMail(p, o) ->
          IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
@@ -2127,6 +2218,9 @@ GlaNodeStepsOk ==
     \* mailbox, and the argument for steps that go first has no part for
     \* that; every such call leaves the caller in this state)
     /\ \A q \in Procs : ~FarWait(q)
+    \* (a signal to a name of another node: who gets it is read from that
+    \* node's names when it arrives, and the argument has no part for that)
+    /\ \A d \in sys.doomed : Len(d) = 5
     /\ \A d \in sys.doomed : (d[4] \in {"link", "exit"} /\ d[1] \in Procs /\ d[3] \in Procs)
                                 => sys.place[d[1]] = sys.place[d[3]]
 
@@ -2197,7 +2291,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
   /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
      THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
               q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
-          IN Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
+          IN \* (a monitor of a name of another node is a signal behind
+             \* those on their way)
+             IF o.op = "monitor" /\ FarName(p, gla_dst) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
+             ELSE Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
           THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
      \* (a call to another node is a signal after those on their way: it
@@ -2227,6 +2324,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
                ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
                THEN FarCall(p, o, mb)
                \* (to another node with no link and none made: lost)
+               ELSE IF WaitMail(p, o) /\ MailNamed(p, o)
+               THEN (IF Apart(p, Elem(o.to, 2)) THEN sys
+                     ELSE [Dial(sys, NodeAt(p), Elem(o.to, 2))
+                             EXCEPT !.doomed = @ \cup {NamedSignal(sys, p, o.to, MailOf(o), "mail")}])
                ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
                ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
                                              EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
@@ -2664,12 +2765,52 @@ SmEnter(p) ==
            Apply(p, o, mbox, ctx,
                  [act |-> "event", p |-> p, in |-> ev, out |-> Brief(o), loc |-> o.loc])
 
+(* A signal to a name of another node arrives (step 119): that node looks  *)
+(* the name up now. A message goes to the process that has the name, or is *)
+(* dropped. A monitor is one of that process from now on (sys.mons, as a   *)
+(* monitor of a pid is), or noproc goes on its way back, in line with what *)
+(* the carrier sent to the caller (an entry of six elements, a DOWN that   *)
+(* is told from the others by its length: the link that goes turns it into *)
+(* noconnection).                                                          *)
+ReapNamed(d) ==
+  /\ Len(d) = 7
+  /\ halt = <<>>
+  /\ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting
+  /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
+  \* (what its sender sent to the node before it has arrived, and no
+  \* earlier signal to a name is still on its way)
+  /\ d[7] = {} /\ NotBefore(d)
+  /\ LET h    == ResAt(d[3], d[6])
+         q    == IF h # NoProc /\ Alive(h) THEN h ELSE NoProc
+         rest == Passed(sys.doomed, d)
+         mon  == d[4] = "monitor" /\ Alive(d[3])
+         \* (the trace says it of the receiver, or of the sender when
+         \* there is none)
+         lst  == [act |-> "signal", p |-> IF q = NoProc THEN d[3] ELSE q, in |-> <<>>,
+                  out |-> <<IF q = NoProc THEN "named_nobody" ELSE "named", d[4], d[6]>>, loc |-> ""]
+     IN IF d[4] = "mail" /\ q # NoProc /\ Len(mbox[q]) >= MaxMailbox
+        THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
+        ELSE /\ mbox' = IF d[4] = "mail" /\ q # NoProc THEN [mbox EXCEPT ![q] = Append(@, d[2])] ELSE mbox
+             /\ sys' = [sys EXCEPT
+                          !.mons = IF mon /\ q # NoProc
+                                   THEN @ \cup {[ref |-> RefOf(d[2]), by |-> d[3], of |-> q, obj |-> d[6]]} ELSE @,
+                          !.doomed = IF mon /\ q = NoProc
+                                     THEN rest \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noproc")), d[1], "down",
+                                                       PosIn([doomed |-> rest], d[1], d[3]), d[6]>>}
+                                     ELSE rest]
+             /\ last' = lst
+             /\ UNCHANGED <<status, frame, st, result, refc, halt, heap>>
+
 (* An exit signal kills a process that does not trap exits. *)
 Reap(d) ==
+  \* (not a signal to a name, which ReapNamed takes)
+  /\ Len(d) # 7
   /\ halt = <<>>
   /\ (~Remote(d[3], d[1]) \/ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting)
   /\ (d[4] # "monitor" \/ Alive(d[1]) \/ ~Unburied(d[1]))
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
+  \* (a signal to a name that the sender sent to the node earlier is first)
+  /\ Sent(d) => NotBefore(d)
   /\ LET q == d[1]
          reason == IF d[4] = "exit" /\ d[2] = TAtom("kill") THEN TAtom("killed") ELSE d[2]
          msg == IF d[4] \in {"mail", "down"} THEN d[2] ELSE ExitMsg(d[3], reason)
@@ -2690,7 +2831,7 @@ Reap(d) ==
              /\ frame' = IF gla_kill THEN [frame EXCEPT ![q] = DeadFrame] ELSE frame
              /\ mbox' = IF gla_kill THEN [mbox EXCEPT ![q] = <<>>]
                         ELSE IF Alive(q) /\ gla_mail THEN [mbox EXCEPT ![q] = Append(IF closed = {} THEN @ ELSE [i \in DOMAIN @ |-> seen(@[i])], msg)] ELSE mbox
-             /\ sys' = [sys EXCEPT !.als = {a \in @ : a.ref \notin closed}, !.doomed = {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in @ \ {d}}]
+             /\ sys' = [sys EXCEPT !.als = {a \in @ : a.ref \notin closed}, !.doomed = Passed(@, d)]
              /\ last' = lst
              /\ UNCHANGED <<st, result, refc, halt, heap>>
 
@@ -2705,7 +2846,7 @@ Bury(p) ==
          exits    == {<<q, ExitMsg(p, reason)>> : q \in trapping}
          \* The target can exit before a requested monitor reaches it.
          \* spawn_monitor installs the monitor atomically and has no marker.
-         pending  == {RefOf(d[2]) : d \in {d \in sys.doomed : d[4] = "monitor" /\ d[1] = p}}
+         pending  == {RefOf(d[2]) : d \in {d \in sys.doomed : d[4] = "monitor" /\ d[1] = p /\ Len(d) = 5}}
          downs    == {<<m.by, DownMsg(m.ref, m.obj, IF m.ref \in pending THEN TAtom("noproc") ELSE reason)>> :
                         m \in {m \in sys.mons : m.of = p /\ Alive(m.by)}}
          \* a table with a living heir goes to it, with a message; the
@@ -3150,7 +3291,14 @@ NodeDown(p) ==
          gla_mons == {m \in sys.mons : m.by \notin gla_gone /\
                         (m.of \in gla_gone \/ (m.of = NoProc /\ RemoteAddress(m.by, m.obj) /\ AddrNode(m.by, m.obj) = gla_n))}
          gla_links == {l \in sys.links : l \cap gla_gone # {}}
+         \* (what is on its way to a name of the node is lost; a monitor of
+         \* one, or its noproc on its way back, is noconnection)
+         gla_named == {d \in sys.doomed : Len(d) = 7 /\ sys.place[d[1]] = gla_n}
+         gla_back == {d \in sys.doomed : Len(d) = 6 /\ sys.place[d[3]] = gla_n}
          gla_down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), IF m.of = NoProc THEN m.by ELSE m.of, "down", 1>> : m \in gla_mons}
+                       \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "down", 1>> :
+                               d \in {e \in gla_named : e[4] = "monitor" /\ e[3] \notin gla_gone}}
+                       \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "down", 1>> : d \in gla_back}
          gla_lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l \ gla_gone} : l \in gla_links}
          gla_news == UNION {NodeNews("nodedown", e) \cup NodeDowns(e) : e \in gla_all \cap sys.conn}
                        \cup UNION {NodeDowns(e) : e \in gla_all \ sys.conn}
@@ -3182,7 +3330,7 @@ NodeDown(p) ==
                           !.atag = {r \in @ : r[1] \notin gla_gone},
                           !.cnt = {c \in @ : c.ref[1] \notin gla_gone},
                           !.sm = [q \in Procs |-> IF q \in gla_gone THEN [q |-> <<>>, post |-> <<>>] ELSE @[q]],
-                          !.doomed = {d \in @ : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ d[4] \in {"mail", "monitor"})}
+                          !.doomed = {d \in @ \ (gla_named \cup gla_back) : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ d[4] \in {"mail", "monitor"})}
                                        \cup gla_lost \cup gla_down \cup {d \in gla_news : d[1] \notin gla_gone}]
              /\ last' = lst
              /\ UNCHANGED <<st, result, refc, halt>>
@@ -3371,7 +3519,7 @@ GlaAllSteps ==
                          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
                          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
                          \/ NodeDown(p) \/ NodeUp(p)
-  \/ \E d \in sys.doomed : Reap(d)
+  \/ \E d \in sys.doomed : Reap(d) \/ ReapNamed(d)
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
   \/ \E e \in sys.pg : PgForget(e)
@@ -3465,7 +3613,7 @@ GlaSimNext ==
           \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
           \/ NodeDown(p) \/ NodeUp(p)
        /\ GlaSimAfter
-  \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d) \/ ReapNamed(d)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E e \in sys.pg : PgForget(e)) /\ GlaSimAfter

@@ -333,7 +333,7 @@ defmodule GlaPlus.Step90GroupTest do
               host: ~c"127.0.0.1",
               longnames: true,
               connection: :standard_io,
-              args: paths ++ [~c"-setcookie", ~c"gla_group"]
+              args: paths ++ [~c"-setcookie", ~c"gla_group"] ++ no_auto_connect()
             })
 
           {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
@@ -364,6 +364,20 @@ defmodule GlaPlus.Step90GroupTest do
     end
 
     defp on(peer, fun, args), do: :peer.call(peer, Fix.GroupPeerRun, fun, args)
+
+    # A link between the nodes is made by `Node.connect/1` only, so that
+    # two nodes a test has parted stay parted until the test connects
+    # them. Without this the kernel can make the link again by itself:
+    # at nodeup `:global` begins a handshake of its own, and its locker
+    # process, when the link goes before that is over, calls
+    # `global_name_server` of the other node (`set_lock` or `del_lock`,
+    # a `gen_server:multi_call/3`, whose monitor connects). Seen under
+    # load with these tests' steps, about 1 run in 25: `auto_connect`
+    # right after the locker's call, the nodes linked again within
+    # milliseconds of the `nodedown`, and then the left registration on
+    # the right node, whose own was refused (`{:error, :taken}`). Group
+    # sends with `:noconnect` and had no part in it.
+    defp no_auto_connect, do: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
 
     # both nodes answer `expected` (replication is asynchronous)
     defp both(pl, pr, fun, args, expected, tries \\ 200) do
@@ -449,9 +463,9 @@ defmodule GlaPlus.Step90GroupTest do
       assert on(pl, :member, [:la, [{:register, "k"}]]) == [:ok]
       right = on(pr, :member, [:ra, [{:register, "k"}]])
 
-      # (seen once, on a loaded machine: refused, as if the nodes had a
-      # link again. A registration alone does not make one -- 40 of 40
-      # on these nodes -- so say what the nodes list when it happens.)
+      # (refused once on a loaded machine, when the nodes could link
+      # again by themselves: see `no_auto_connect/0`. Should it be
+      # refused again, say what the nodes list.)
       assert right == [:ok],
              "the right side got #{inspect(right)}; nodes it lists: " <>
                "#{inspect(:peer.call(pr, Node, :list, []))}, the left: #{inspect(:peer.call(pl, Node, :list, []))}"

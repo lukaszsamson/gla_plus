@@ -4167,3 +4167,73 @@ The functions are also called directly on views written in the test
 (no TLC), case by case for the three laws and the cover: among them the
 modes, a node that is down, a process started during the run, and the
 errors.
+
+### Step 90's registration refused under a partition: the cause
+
+The failure of step 90's "registered on both sides of a partition" on
+a loaded machine (the right node's `register` answered `{:error,
+:taken}` after `Node.disconnect/1`) was the kernel's `:global`, not
+Group.
+
+At `nodeup` the `global_name_server` of each node begins a handshake
+with the other (`init_connect`, then its locker process sets a lock on
+both nodes, the names are exchanged, the lock is deleted). The locker
+sets and deletes its lock with `gen_server:multi_call/3`, whose
+monitor of `{global_name_server, Node}` makes a connection when there
+is none. The test parted the nodes right after `Node.connect/1`
+returned; when the link went while that handshake was not over, the
+locker's next call made the link again, within milliseconds of the
+`nodedown`. Group then did what it does at `nodeup` and sent the left
+registration to the right node.
+
+Seen, in a loop of the test's steps on two `:peer` nodes with every
+send to another node and what `net_kernel` is told traced on both
+(scripts not kept):
+
+  * under load (8 to 24 busy processes beside it), 6 of 130 runs had
+    the link again (one more in a first batch whose number of runs was
+    not counted), 4 of them with `{:error, :taken}` on the right; in
+    the other two both registrations were answered `:ok`. Without
+    load, 2 of 450.
+  * in each run of the last batch that had it (4 runs, one of them on
+    both nodes), `net_kernel` was sent `auto_connect` directly after a
+    send of `{:"$gen_call", _, {:set_lock, _}}` or `{:del_lock, _}` to
+    `{:global_name_server, other}` by the process whose current
+    function is `global:loop_the_locker/1`, itself directly after the
+    `nodedown`; the `nodeup` followed within 10 ms. Between the
+    `nodedown` and the `nodeup` those runs had 5 calls of the locker,
+    4 other sends of `:global` and none of Group (whose sends are all
+    `:noconnect`; `Group.PeerReconnect` was not involved).
+  * `Node.list/0` on the right node can be `[]` in between, which is
+    how the test went on to its registrations.
+
+Waiting for `:global.sync/0` on both nodes before the test begins had
+no link again in 104 runs under load, but it does not close the gap:
+the locker deletes its lock after the name server has told the callers
+of `sync/0` (global.erl, `cancel_resolved_locker`), and a `nodedown`
+has it cancelled, which can end in the same calls. So the peers of step 90 and of
+step 94 (the same steps, 300 ms after the link) are now started with
+`-kernel dist_auto_connect never`: a link is made by `Node.connect/1`
+only, and parted nodes stay parted until the test connects them. With
+it: no link again in 104 runs under load and 950 without. In none of
+those was a call of the locker after the `nodedown` seen, so the
+refusal itself was checked apart: after `Node.disconnect/1`, a
+`gen_server:multi_call([other], :global_name_server, {:del_lock, _})`
+linked the nodes again in 20 of 20 runs with the default and in 0 of
+20 with `never`.
+
+For a user of Group (or of anything else that is to be tested under a
+partition made with `Node.disconnect/1`): on nodes with the default
+`dist_auto_connect` a partition made less than about a second after
+the nodes were connected may not last. That is OTP's, and nothing to
+report against Group.
+
+Not the same: step 101's `parted` and `joins_before_shard` under load.
+Their nodes come from `GlaPlus.TwoNodes`, which waits for
+`:global.sync/0` on both, and their first partition or stop is 1000 ms
+later; the failure of `parted` was a read at 500 ms, before its
+partition, that did not have the other node's join yet. Their cause
+was not looked for again here and they are unchanged.
+
+(While looping: `:peer.start/1` now and then did not return for a
+minute under load. Not looked into.)

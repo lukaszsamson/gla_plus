@@ -815,7 +815,11 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
             host: ~c"127.0.0.1",
             longnames: true,
             connection: :standard_io,
-            args: paths ++ [~c"-setcookie", ~c"gla_group_two"]
+            # (no link but by `Node.connect/1`: parted nodes stay parted,
+            # see `no_auto_connect/0` in test/step90_group_test.exs)
+            args:
+              paths ++
+                [~c"-setcookie", ~c"gla_group_two", ~c"-kernel", ~c"dist_auto_connect", ~c"never"]
           })
 
         {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])

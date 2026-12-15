@@ -116,7 +116,7 @@ defmodule GlaPlus.Step102GroupShardNodeRestartTest do
   nodes) took 330 s.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, TwoNodes, Upstream}
+  alias GlaPlus.{Check, Loader, RealOutcome, TwoNodes, Upstream}
 
   @moduletag :tlc
   @moduletag :upstream
@@ -286,13 +286,19 @@ defmodule GlaPlus.Step102GroupShardNodeRestartTest do
     for name <- [:shard_told, :shard_not_told] do
       @tag real: name
       test "#{name}", %{dir: dir} do
-        assert TwoNodes.run(
-                 dir,
-                 Fix.GroupNodeRestartPeer,
-                 :"#{unquote(name)}_a",
-                 :"#{unquote(name)}_b",
-                 restart: [right: :"#{unquote(name)}_b2"]
-               ) == @props.expected(unquote(name))
+        expected = @props.expected(unquote(name))
+
+        run = fn ->
+          TwoNodes.run(
+            dir,
+            Fix.GroupNodeRestartPeer,
+            :"#{unquote(name)}_a",
+            :"#{unquote(name)}_b",
+            restart: [right: :"#{unquote(name)}_b2"]
+          )
+        end
+
+        RealOutcome.check(dir, run, &(&1 == expected), expected)
       end
     end
   end

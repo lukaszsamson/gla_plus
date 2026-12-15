@@ -4237,3 +4237,64 @@ was not looked for again here and they are unchanged.
 
 (While looping: `:peer.start/1` now and then did not return for a
 minute under load. Not looked into.)
+
+### Reading a long trace
+
+`GlaPlus.TLC.Output.parse/1` took most of its time for a long
+counterexample in `GlaPlus.TLC.Value.parse/1`, and there in the tokens:
+a `Regex.scan/3` over the text of every variable of every state, then
+`List.flatten/1` of its matches. A trace of 26.6 MB (359 states of
+three nodes) has 5026 values and 3.9 million tokens: 7.1 s for the
+scan and 0.7 s for the flatten out of 10.7 s for the values and 19.5 s
+for the whole, on the loaded machine. Of the rest: the two regular
+expressions that cut the output into states and variables 0.5 s, the
+outcome and the statistics 0.7 s; what is left of it was not
+attributed. Turning the steps into the lines of `r.trace` afterwards
+is not where the time goes (0.2 s for every `in` and `out` of the
+largest trace below, in full). Most of the text is the spaces TLC
+indents with.
+
+The tokens are now read byte by byte (binary matching, eight spaces at
+a time), and a string without a backslash is not copied character by
+character. What is read is the same, also for text that is no value
+(the regular expression passed over what matched no token; so does
+this, a quote that opens no string and a backslash before a line end
+included).
+
+Times of `Output.parse/1` on saved outputs of TLC (`MC.out` of earlier
+runs, read again; other runs were going on beside, twice each, the
+second in brackets):
+
+    output                              size     states  before          after
+    group_node_restart_again_mutant     22.4 MB  372     7.4 s (7.6)     1.9 s (1.5)
+    group_three_line_link_goes_mutant   26.6 MB  359     4.4 s (5.4)     2.0 s (1.9)
+    group_three_withdrawn_law           21.2 MB  287     7.1 s (6.8)     1.5 s (1.4)
+    tracker_lossy_update                21.2 MB  141     3.4 s (3.5)     0.9 s (0.7)
+    shard_t1                            63.7 MB  458     13.0 s (13.6)   3.5 s (3.6)
+
+With 12 to 24 busy processes beside it the first four took 15.6, 18.7,
+15.3 and 6.9 s before (which puts the largest near the 47 s that were
+seen) and 2.8, 3.8, 2.2 and 2.3 s after, under a lighter load.
+
+That the result is the same: the parsed output of the old code (the
+outcome, the trace, the terminals and the statistics) was written to
+a file with `term_to_binary/1` and compared with `===` to that of the
+new code for 13 saved outputs: the five above (Group on two and on
+three nodes, two of Phoenix.Tracker), the same restart found by a
+random search, a witness of a call between two nodes
+(`remote_call_race_server_side`), a mutant of Group's journal (one
+process), `fuzz_M75138`, `dec_review_typoright`,
+`dist_laws_heals_union`, `lock_law_apart`, and one with terminals and
+no trace (`group_mutant_authority/outcomes.out`). All the same. And 300 000 random texts made of tokens, parts of
+tokens, quotes, backslashes, line ends, bytes that are no UTF-8 and
+combining characters had the same tokens from the regular expression
+and from the new code, and every string among them was read the same.
+`test/trace_reading_test.exs` (no TLC) has what a value and a trace
+are read as; it passes on the old code too.
+
+What is left is spread: the bytes of the indentation, the two regular
+expressions, and building the values.
+
+Tests after the change: `test/trace_reading_test.exs`,
+the files of steps 0, 1, 2, 4, 16 and 117 (81 tests), and the tests
+on real nodes of steps 90 and 94 (10; the slow ones of step 94 not).

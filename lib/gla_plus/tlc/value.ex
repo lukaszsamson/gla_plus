@@ -13,9 +13,72 @@ defmodule GlaPlus.TLC.Value do
     value
   end
 
-  @token ~r/\s*(\|->|:>|@@|<<|>>|\[|\]|\{|\}|\(|\)|,|"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*)/
+  # The tokens of a value, in order: |-> :> @@ << >> [ ] { } ( ) , a
+  # string with its quotes, an integer, a name. Anything else is passed
+  # over. (This was a `Regex.scan/3` of
+  #   \s*(\|->|:>|@@|<<|>>|\[|\]|\{|\}|\(|\)|,|"(?:[^"\\]|\\.)*"|-?\d+|[A-Za-z_][A-Za-z0-9_]*)
+  # which took two thirds of the time to read a long trace; this gives
+  # the same tokens, also for text that is no value.)
+  defp tokens(text), do: tokens(text, [])
 
-  defp tokens(text), do: Regex.scan(@token, text, capture: :all_but_first) |> List.flatten()
+  # (TLC indents what it wraps: most of a long trace is spaces)
+  defp tokens(<<"        ", rest::binary>>, acc), do: tokens(rest, acc)
+  defp tokens(<<"|->", rest::binary>>, acc), do: tokens(rest, ["|->" | acc])
+  defp tokens(<<":>", rest::binary>>, acc), do: tokens(rest, [":>" | acc])
+  defp tokens(<<"@@", rest::binary>>, acc), do: tokens(rest, ["@@" | acc])
+  defp tokens(<<"<<", rest::binary>>, acc), do: tokens(rest, ["<<" | acc])
+  defp tokens(<<">>", rest::binary>>, acc), do: tokens(rest, [">>" | acc])
+  defp tokens(<<"[", rest::binary>>, acc), do: tokens(rest, ["[" | acc])
+  defp tokens(<<"]", rest::binary>>, acc), do: tokens(rest, ["]" | acc])
+  defp tokens(<<"{", rest::binary>>, acc), do: tokens(rest, ["{" | acc])
+  defp tokens(<<"}", rest::binary>>, acc), do: tokens(rest, ["}" | acc])
+  defp tokens(<<"(", rest::binary>>, acc), do: tokens(rest, ["(" | acc])
+  defp tokens(<<")", rest::binary>>, acc), do: tokens(rest, [")" | acc])
+  defp tokens(<<",", rest::binary>>, acc), do: tokens(rest, ["," | acc])
+
+  defp tokens(<<?", rest::binary>> = text, acc) do
+    case string_size(rest, 1) do
+      # (no closing quote, or a backslash before a line end: the quote
+      # is no token)
+      nil -> tokens(rest, acc)
+      size -> take(text, size, acc)
+    end
+  end
+
+  defp tokens(<<?-, d, rest::binary>> = text, acc) when d in ?0..?9,
+    do: take(text, digits(rest, 2), acc)
+
+  defp tokens(<<d, rest::binary>> = text, acc) when d in ?0..?9,
+    do: take(text, digits(rest, 1), acc)
+
+  defp tokens(<<c, rest::binary>> = text, acc) when c in ?A..?Z or c in ?a..?z or c == ?_,
+    do: take(text, name_size(rest, 1), acc)
+
+  defp tokens(<<_, rest::binary>>, acc), do: tokens(rest, acc)
+  defp tokens(<<>>, acc), do: :lists.reverse(acc)
+
+  defp take(text, size, acc) do
+    {token, rest} = :erlang.split_binary(text, size)
+    tokens(rest, [token | acc])
+  end
+
+  # The size of a string with its quotes, the opening one read; nil when
+  # it does not end.
+  defp string_size(<<?", _::binary>>, n), do: n + 1
+  defp string_size(<<?\\, ?\n, _::binary>>, _n), do: nil
+  defp string_size(<<?\\, _, rest::binary>>, n), do: string_size(rest, n + 2)
+  defp string_size(<<?\\>>, _n), do: nil
+  defp string_size(<<_, rest::binary>>, n), do: string_size(rest, n + 1)
+  defp string_size(<<>>, _n), do: nil
+
+  defp digits(<<d, rest::binary>>, n) when d in ?0..?9, do: digits(rest, n + 1)
+  defp digits(_rest, n), do: n
+
+  defp name_size(<<c, rest::binary>>, n)
+       when c in ?A..?Z or c in ?a..?z or c in ?0..?9 or c == ?_,
+       do: name_size(rest, n + 1)
+
+  defp name_size(_rest, n), do: n
 
   defp value(["<<" | rest]), do: items(rest, ">>", [])
 
@@ -29,8 +92,7 @@ defmodule GlaPlus.TLC.Value do
   defp value(["TRUE" | rest]), do: {true, rest}
   defp value(["FALSE" | rest]), do: {false, rest}
 
-  defp value([<<?", _::binary>> = s | rest]),
-    do: {s |> String.slice(1..-2//1) |> unescape(), rest}
+  defp value([<<?", _::binary>> = s | rest]), do: {s |> unquoted() |> unescape(), rest}
 
   defp value([tok | rest]) do
     case Integer.parse(tok) do
@@ -39,8 +101,22 @@ defmodule GlaPlus.TLC.Value do
     end
   end
 
+  # The string without its quotes: `String.slice(s, 1..-2//1)`, which
+  # counts graphemes. Where the quotes stand next to ASCII each is a
+  # grapheme of its own and the bytes between them are the answer.
+  defp unquoted(s) do
+    size = byte_size(s)
+
+    if size >= 2 and :binary.at(s, 1) < 128 and :binary.at(s, size - 2) < 128,
+      do: binary_part(s, 1, size - 2),
+      else: String.slice(s, 1..-2//1)
+  end
+
   # TLC writes a string as TLA+ reads it: \" \\ \n \t \r \f
-  defp unescape(s), do: unescape(s, "")
+  defp unescape(s) do
+    if :binary.match(s, "\\") == :nomatch and String.valid?(s), do: s, else: unescape(s, "")
+  end
+
   defp unescape("\\n" <> rest, acc), do: unescape(rest, acc <> "\n")
   defp unescape("\\t" <> rest, acc), do: unescape(rest, acc <> "\t")
   defp unescape("\\r" <> rest, acc), do: unescape(rest, acc <> "\r")

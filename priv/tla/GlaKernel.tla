@@ -415,8 +415,8 @@ NameCarrier(s, p, t) ==
       ELSE IF base # {} THEN CHOOSE c \in base : TRUE
       ELSE NoProc
 \* what a process sends: messages, monitor requests, and (step 128) the
-\* requests of a link and of its end
-Sent(d) == d[4] \in {"mail", "monitor", "linkreq", "unlinkreq"}
+\* requests of a link and of its end, and the signal of Process.exit/2
+Sent(d) == d[4] \in {"mail", "monitor", "linkreq", "unlinkreq", "exit"}
 NamedSignal(s, p, t, gla_payload, kind) ==
   LET c == NameCarrier(s, p, t)
       rest == {e \in s.doomed : e[3] = p /\ e[1] # c /\ Sent(e) /\ e[1] \in Procs /\ s.place[e[1]] = SignalNode(s, t)}
@@ -504,10 +504,12 @@ FarNews(d) == /\ Len(d) = 5
 (* process when a signal to it arrives. What the dead process sent stays   *)
 (* ahead of its news: in the watcher's line by the position, and a signal  *)
 (* to a name, whose receiver is not known yet, by NotBefore (LastNews).    *)
-(* A signal inside a node, and an exit signal that takes effect at once    *)
-(* ("link", "exit"), still comes before the burial.                        *)
+(* So does not for the exit signal of Process.exit/2 ("exit", step 128).   *)
+(* A signal inside a node, an exit signal that takes effect at once        *)
+(* ("link"), and :global's kill of the one that loses a name ("gnexit")    *)
+(* still come before the burial.                                           *)
 OnWire(d) == \/ FarNews(d)
-             \/ d[4] \in {"mail", "monitor", "down"} /\ d[3] \in Procs /\ Remote(d[3], d[1])
+             \/ d[4] \in {"mail", "monitor", "down", "exit"} /\ d[3] \in Procs /\ Remote(d[3], d[1])
 \* the news of a death that comes over the connection, so behind all that
 \* process sent to the node (noconnection does not: the watcher's own node
 \* says it)
@@ -577,7 +579,7 @@ LinkVoid  == TAtom("void")
 LinkedTo(p) == {q \in Procs : {p, q} \in sys.links \/ <<p, q>> \in sys.flk}
 \* what is lost with a link between two nodes (of what is on its way over
 \* it): nobody is told, but for what the end of the link itself makes
-WireOnly(d) == \/ d[4] \in {"mail", "monitor", "linkreq", "unlinkreq"}
+WireOnly(d) == \/ d[4] \in {"mail", "monitor", "linkreq", "unlinkreq", "exit"}
                \/ GlaAsyncSignals /\ d[4] = "farexit"
 \* a half of a link whose connection has gone
 HalfLost(h) == <<h[1], TAtom("noconnection"), h[2], "farexit", 0>>
@@ -815,8 +817,10 @@ SysCall(p, op, g2, mb, loc) ==
   ELSE IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
   ELSE IF GlaNodes # {} /\ op = "rg_new" THEN
     SysUnsup("distributed Registry is not modelled")
-  ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal", "stopreq"} /\
-          Remote(p, ResAt(p, g2[1])) THEN SysUnsup("remote links, exit signals and stop requests are not modelled")
+  ELSE IF GlaNodes # {} /\ op = "stopreq" /\ Remote(p, ResAt(p, g2[1]))
+  THEN SysUnsup("a stop request (GenServer.stop, :sys.terminate) to a process of another node is not modelled")
+  ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal"} /\ IsRef(g2[1]) /\ Remote(p, RefOf(g2[1])[1])
+  THEN SysUnsup("Process.exit/2 to an alias of a process of another node is not modelled")
   ELSE CASE op = "disconnect" -> Disconnect(p, g2[1], mb)
     [] op = "node_monitor" ->
          IF Len(g2) = 2 /\ g2[2] # Nil
@@ -1057,7 +1061,15 @@ SysCall(p, op, g2, mb, loc) ==
          IF ~IsPid(g2[1]) /\ ~(IsRef(g2[1]) /\ Len(g2) = 2) THEN SysBad
          ELSE LET q == IF IsPid(g2[1]) THEN PidOf(g2[1]) ELSE AliasOf(RefOf(g2[1]))
                   reason == g2[2]
-              IN IF q = NoProc \/ ~Alive(q) THEN SysOk(True, sys, mb)
+              \* (to another node: a signal among those of p to q, in both
+              \* modes. It makes the link between the nodes as a message does,
+              \* and nothing comes of it without one, or for a process that
+              \* is gone.)
+              IN IF q # NoProc /\ Remote(p, q)
+                 THEN SysOk(True, IF Apart(p, NodeAt(q)) THEN sys
+                                  ELSE [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.doomed =
+                                          IF Alive(q) THEN @ \cup {Signal(p, q, reason, "exit")} ELSE @], mb)
+                 ELSE IF q = NoProc \/ ~Alive(q) THEN SysOk(True, sys, mb)
                  ELSE IF op = "exit" /\ q = p /\ IsPid(g2[1])
                  THEN (IF reason # TAtom("kill") /\ p \in sys.trap THEN SysEnq(True, sys, mb, p, ExitMsg(p, reason))
                        ELSE SysExit(IF reason = TAtom("kill") THEN TAtom("killed") ELSE reason))
@@ -2535,8 +2547,10 @@ Apply(p, o0, mb, ctx0, lst0) ==
              \* another node whose process is gone, is a signal behind
              \* those on their way)
              IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarGone(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
-             \* (so is a link to a process of another node, with async_signals)
-             ELSE IF o.op = "link" /\ q # NoProc /\ FarLinks(p, q) THEN TRUE
+             \* (so are Process.exit/2 to another node and, with async_signals,
+             \* a link)
+             ELSE IF q # NoProc /\ \/ o.op = "link" /\ FarLinks(p, q)
+                                   \/ o.op \in {"exit", "exit_signal"} /\ Remote(p, q) THEN TRUE
              ELSE Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      \* (a call to another node is a signal after those on their way: it
      \* does not wait for them, and one link that goes can take them all)
@@ -3076,7 +3090,9 @@ Reap(d) ==
   \* (... or the noproc for a monitor of its pid)
   /\ (Sent(d) \/ LastNews(d) \/ (Len(d) = 6 /\ IsPid(d[6]))) => NotBefore(d)
   /\ LET q == d[1]
-         reason == IF d[4] = "exit" /\ d[2] = TAtom("kill") THEN TAtom("killed") ELSE d[2]
+         \* (the untrappable one; the reason kill of a link is another thing)
+         gla_killed == d[4] \in {"exit", "gnexit"} /\ d[2] = TAtom("kill")
+         reason == IF gla_killed THEN TAtom("killed") ELSE d[2]
          msg == IF d[4] \in {"mail", "down"} THEN d[2] ELSE ExitMsg(d[3], reason)
          \* A monitor alias stays active until its DOWN arrives. Messages
          \* already accepted through the alias belong to the receiver.
@@ -3089,10 +3105,10 @@ Reap(d) ==
                                         \/ ("al" \in DOMAIN d[2] /\ ~\E a \in sys.als : a.ref = d[2].al))
          \* (the exit signal of a link that q has no half of any more)
          gla_void == d[4] = "farexit" /\ GlaAsyncSignals /\ <<q, d[3]>> \notin sys.flk
-         gla_mail == (d[4] \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ d[4] # "monitor" /\ d[4] \notin {"mail", "down"} /\ q \in sys.trap /\ ~(d[4] = "exit" /\ d[2] = TAtom("kill")))
+         gla_mail == (d[4] \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ d[4] # "monitor" /\ d[4] \notin {"mail", "down"} /\ q \in sys.trap /\ ~gla_killed)
          gla_kill == ~gla_void /\ d[4] \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
          lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
-                 out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signal", d[4]>>, loc |-> ""]
+                 out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signal", IF d[4] = "gnexit" THEN "exit" ELSE d[4]>>, loc |-> ""]
      IN IF Alive(q) /\ gla_mail /\ Len(mbox[q]) >= MaxMailbox
         THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
         ELSE /\ status' = IF gla_kill THEN [status EXCEPT ![q] = [alive |-> FALSE, reason |-> reason]] ELSE status
@@ -3538,7 +3554,7 @@ GnExchange ==
                           /\ UNCHANGED <<mbox, halt>>
              ELSE IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst) /\ UNCHANGED sys
              ELSE /\ sys' = [sys EXCEPT !.gn = (@ \ rows) \cup (IF both THEN {} ELSE {win}),
-                              !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "exit")} ELSE @]
+                              !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "gnexit")} ELSE @]
                   /\ last' = lst /\ mbox' = sent.mb /\ UNCHANGED <<halt, status, frame>>
   /\ UNCHANGED <<st, result, refc, heap>>
 
@@ -3625,7 +3641,7 @@ NodeDown(p) ==
                           \* (the news of a death on the node that is on its way from it is
                           \* lost with the link, as in Disconnect: noconnection)
                           !.doomed = {IF FarNews(d) /\ d[3] \in gla_gone THEN FarCut(d) ELSE d :
-                                        d \in {d \in @ \ (gla_named \cup gla_back) : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ d[4] \in {"mail", "monitor"})}}
+                                        d \in {d \in @ \ (gla_named \cup gla_back) : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ d[4] \in {"mail", "monitor", "exit"})}}
                                        \cup gla_lost \cup gla_down \cup {d \in gla_news : d[1] \notin gla_gone}]
              /\ last' = lst
              /\ UNCHANGED <<st, result, refc, halt>>

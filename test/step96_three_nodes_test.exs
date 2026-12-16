@@ -164,7 +164,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
           {"global_name", :global_name, ":global on three nodes"},
           {"global_lock", :global_lock, ":global on three nodes"},
           {"global_lookup", :global_lookup, ":global on three nodes"},
-          {"exit_signal", :kills, "remote links, exit signals and stop requests"}
+          {"stop_request", :stops, "to a process of another node is not modelled"}
         ] do
       test "#{name}" do
         r = Check.run(scenario("odd_" <> unquote(name), [unquote(fun), :idle, :idle], []))

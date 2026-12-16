@@ -339,5 +339,6 @@ defmodule Fix.ThreeNodes do
   def global_lookup(_x, _y), do: :global.whereis_name(:one)
   def idle(_x, _y), do: :ok
   def kills(x, _y), do: Process.exit(x, :kill)
+  def stops(x, _y), do: GenServer.stop(x)
   def calls(x, _y), do: GenServer.call(x, :ping)
 end

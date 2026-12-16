@@ -2,7 +2,9 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   @moduledoc """
   Links between processes of two nodes with `async_signals: true`: each
   end has its own half of a link, and `link/1` and `unlink/1` are on
-  their way to the other end like a message. (Fixture
+  their way to the other end like a message. And `Process.exit/2` to a
+  process of another node, a signal on its way with and without the
+  option. (Fixture
   `test/fixtures/links_between_nodes.ex`; real nodes with
   `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes`.)
 
@@ -219,5 +221,86 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
       assert length(outcomes) == n, inspect({funs, outcomes})
       assert model(funs, opts ++ @async, Fix.DownOnItsWay) == outcomes
     end
+  end
+
+  # ---- Process.exit/2 to a process of another node
+
+  test "an exit signal keeps its place among its sender's messages", %{dir: dir} do
+    boom = [expect_exit: [spawned1: :boom]]
+
+    same(
+      dir,
+      [:exits_between, :takes_three],
+      [{:sent, {:shutdown, [:one, {:exit, :boom}, :two]}}],
+      boom
+    )
+
+    # (the process that has the name ends before the message to the name)
+    same(dir, [:exits_then_name_asks, :has_box], [{:ok, :shutdown}])
+    # (the last act of a process is ahead of the DOWN of its death)
+    same(dir, [:helper_exits, :hears_both], [{:normal, {:exit, :normal}}])
+  end
+
+  test "its reasons: :kill, :normal, another", %{dir: dir} do
+    killed = [expect_exit: [spawned1: :killed, spawned2: :killed]]
+    same(dir, [:exits, :traps_kill], [{:sent, :killed}], killed)
+    same(dir, [:exits, :traps_normal], [{:sent, {:shutdown, {:message, :normal}}}])
+    same(dir, [:exits, :not_normal], [{:sent, {:shutdown, :lives}}])
+    same(dir, [:exits, :not_shutdown], [{:sent, :shutdown}])
+    # (the one that is linked to the killed process is told :killed)
+    same(dir, [:kills_linked, :stopped], [{:killed, :killed}], killed)
+  end
+
+  test "it is lost with the link between the nodes", %{dir: dir} do
+    same(dir, [:exits_cuts, :stops_after], [{:cut, :shutdown}, {:cut, {:shutdown, :lives}}])
+
+    never = [auto_connect: false]
+    assert model([:exits_apart, :stopped], never) == [{:sent, {:shutdown, :lives}}]
+    assert model([:exits_apart, :stopped], never ++ @async) == [{:sent, {:shutdown, :lives}}]
+
+    assert Enum.uniq(real(dir, [:exits_apart, :stopped], never)) == [
+             {:sent, {:shutdown, :lives}}
+           ]
+  end
+
+  test "to a process that is gone: nothing", %{dir: dir} do
+    same(dir, [:exits_dead, :dead_pongs], [{:sent, :told}])
+  end
+
+  test "a death does not wait for one that is on its way", %{dir: dir} do
+    same(dir, [:exits_late, :passes_on, :hears_death], [
+      {:sent, :passed, :there},
+      {:sent, :passed, {:later, :boom}}
+    ])
+  end
+
+  test "node_steps: :together falls back, with the same ends", %{dir: dir} do
+    funs = [:works_exits, :works_until]
+    apart = check("works", Fix.LinksBetweenNodes, funs, [])
+    together = check("works_together", Fix.LinksBetweenNodes, funs, node_steps: :together)
+
+    if System.get_env("GLA_NODE_STEPS") == nil,
+      do: assert(together.stats[:node_steps_first] != nil, Check.format(together))
+
+    assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)
+    outcomes = ends(apart, 2)
+    assert outcomes == [{3, :shutdown}, {3, {:shutdown, 2}}]
+    among(real(dir, funs), outcomes)
+  end
+
+  test "to an alias of a process of another node it is not modelled" do
+    r =
+      Check.run(%{
+        name: "links_exits_alias",
+        files: [@fixture],
+        clients: [
+          alice: {Fix.LinksBetweenNodes, :exits_alias, [{:pid, :bob}]},
+          bob: {Fix.LinksBetweenNodes, :gives_alias, [{:pid, :alice}]}
+        ],
+        nodes: [left: [:alice], right: [:bob]],
+        keep_alive: [:alice, :bob]
+      })
+
+    assert r.kind == :unsupported and r.reason =~ "to an alias of a process", Check.format(r)
   end
 end

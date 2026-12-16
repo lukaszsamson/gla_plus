@@ -401,4 +401,241 @@ defmodule Fix.LinksBetweenNodes do
     send(alice, {:live, w})
     :told
   end
+
+  # ---- Process.exit/2 to a process of another node
+
+  # bob's process that runs `fun`, known to alice
+  defp runs(alice, fun) do
+    {w, r} = spawn_monitor(fun)
+    send(alice, {:live, w})
+    {w, r}
+  end
+
+  # the signal has its place among the messages of its sender
+  def exits_between(_bob) do
+    w = live()
+    receive do: (:go -> :ok)
+    send(w, :one)
+    true = Process.exit(w, :boom)
+    send(w, :two)
+    :sent
+  end
+
+  def takes_three(alice) do
+    me = self()
+
+    {_w, r} =
+      runs(alice, fn ->
+        trap()
+        send(me, :traps)
+        exit({:shutdown, for(_ <- 1..3, do: receive(do: (m -> short(m, alice))))})
+      end)
+
+    receive do: (:traps -> send(alice, :go))
+    down(r)
+  end
+
+  defp short({:EXIT, pid, why}, pid), do: {:exit, why}
+  defp short(m, _), do: m
+
+  # ... also against a message to a name of that node: the process that
+  # has the name ends before the message arrives
+  def exits_then_name(bob) do
+    w = live()
+    receive do: (:named -> :ok)
+    true = Process.exit(w, :shutdown)
+    send({:box, node(bob)}, :hello)
+    :sent
+  end
+
+  def has_box(alice) do
+    {w, r} =
+      runs(alice, fn -> receive do: (:hello -> exit({:shutdown, :got})) end)
+
+    true = Process.register(w, :box)
+    send(alice, :named)
+    why = down(r)
+    pongs(alice)
+    why
+  end
+
+  def exits_then_name_asks(bob) do
+    :sent = exits_then_name(bob)
+    asks(bob)
+  end
+
+  # the reasons: what becomes of a process that traps exits, or not
+  def exits(_bob) do
+    w = live()
+    why = receive(do: ({:why, why} -> why))
+    true = Process.exit(w, why)
+    send(w, :stop)
+    :sent
+  end
+
+  def traps_kill(alice), do: reason(alice, true, :kill)
+  def traps_normal(alice), do: reason(alice, true, :normal)
+  def not_normal(alice), do: reason(alice, false, :normal)
+  def not_shutdown(alice), do: reason(alice, false, :shutdown)
+
+  defp reason(alice, traps, why) do
+    me = self()
+
+    {_w, r} =
+      runs(alice, fn ->
+        if traps, do: trap()
+        send(me, :ready)
+
+        receive do
+          {:EXIT, ^alice, why} -> exit({:shutdown, {:message, why}})
+          :stop -> exit({:shutdown, :lives})
+        end
+      end)
+
+    receive do: (:ready -> :ok)
+    send(alice, {:why, why})
+    down(r)
+  end
+
+  # lost with the link between the nodes
+  def exits_cuts(bob) do
+    w = live()
+    asks(bob)
+    ahead(bob)
+    true = Process.exit(w, :shutdown)
+    true = Node.disconnect(node(bob))
+    send(bob, :over)
+    :cut
+  end
+
+  def stops_after(alice) do
+    {w, r} = runs(alice, fn -> receive do: (:stop -> exit({:shutdown, :lives})) end)
+    pongs(alice)
+    receive do: (:over -> :ok)
+    send(w, :stop)
+    down(r)
+  end
+
+  # to a process that is gone, and with no link that can be made
+  def exits_dead(bob) do
+    w = live()
+    true = Process.exit(w, :kill)
+    asks(bob)
+    :sent
+  end
+
+  def dead_pongs(alice) do
+    :told = dead(alice)
+    pongs(alice)
+    :told
+  end
+
+  def exits_apart(bob) do
+    w = live()
+    true = Node.disconnect(node(bob))
+    true = Process.exit(w, :shutdown)
+    true = Node.connect(node(bob))
+    send(w, :stop)
+    :sent
+  end
+
+  def stopped(alice) do
+    {_w, r} = runs(alice, fn -> receive do: (:stop -> exit({:shutdown, :lives})) end)
+    down(r)
+  end
+
+  # the last act of a process: ahead of the DOWN of its death
+  def helper_exits(bob) do
+    {h, r} =
+      spawn_monitor(fn ->
+        receive do: (:watched -> :ok)
+        true = Process.exit(bob, :boom)
+      end)
+
+    send(bob, {:live, h})
+    down(r)
+  end
+
+  def hears_both(_alice) do
+    trap()
+    h = live()
+    ref = Process.monitor(h)
+    send(h, :watched)
+
+    receive do
+      {:EXIT, ^h, :boom} -> {:exit, down(ref)}
+      {:DOWN, ^ref, _, _, why} -> {:down, why, there(h)}
+    end
+  end
+
+  # a link, and the kill: the other end is told killed
+  def kills_linked(_bob) do
+    {_h, r} =
+      helper(fn pid ->
+        true = Process.link(pid)
+        true = Process.exit(pid, :kill)
+        receive do: (:never -> :ok)
+      end)
+
+    down(r)
+  end
+
+  # a signal of a to a process of c is on its way while another process
+  # of c ends (three nodes; carol is told through b)
+  def exits_late(b, c) do
+    receive do: (:traps -> :ok)
+    ahead(c)
+    true = Process.exit(c, :boom)
+    send(b, :over)
+    :sent
+  end
+
+  def passes_on(_a, c) do
+    receive do: (:over -> :ok)
+    send(c, :over)
+    :passed
+  end
+
+  def hears_death(a, _b) do
+    trap()
+    send(a, :traps)
+    receive do: (:over -> :ok)
+    {_, r} = spawn_monitor(fn -> :ok end)
+    :normal = down(r)
+    if there(a) == :none, do: {:later, exit_of(a)}, else: :there
+  end
+
+  # (an alias of bob's: not modelled)
+  def exits_alias(_bob) do
+    a = receive(do: ({:alias, a} -> a))
+    Process.exit(a, :shutdown)
+  end
+
+  def gives_alias(alice), do: send(alice, {:alias, Process.alias()})
+
+  # ---- node_steps: :together, with uses of a table around the signal
+
+  def works_exits(_bob) do
+    :ets.new(:out, [:named_table, :public])
+    w = live()
+    :ets.insert(:out, {:n, 1})
+    :ets.insert(:out, {:n, 2})
+    true = Process.exit(w, :shutdown)
+    :ets.insert(:out, {:n, 3})
+    [{:n, n}] = :ets.lookup(:out, :n)
+    n
+  end
+
+  def works_until(alice) do
+    {_w, r} =
+      runs(alice, fn ->
+        :ets.new(:jug, [:named_table, :public])
+        :ets.insert(:jug, {:n, 1})
+        :ets.insert(:jug, {:n, 2})
+        [{:n, n}] = :ets.lookup(:jug, :n)
+        exit({:shutdown, n})
+      end)
+
+    down(r)
+  end
 end

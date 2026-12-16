@@ -19,6 +19,11 @@ defmodule GlaPlus.TwoNodes do
   with `Node.connect/1` and syncs `:global` before the functions run.
   The nodes are stopped when `run/5` returns.
 
+  `auto_connect: false` starts them with `-kernel dist_auto_connect
+  never`, as the option of that name of a scenario and of
+  `GlaPlus.ThreeNodes`: once the link is gone, a send, a monitor or a
+  link does not make it again, only `Node.connect/1`.
+
   ## Requirements
 
   An `erl` that `:peer` can find, a `127.0.0.1` that resolves, and
@@ -81,6 +86,8 @@ defmodule GlaPlus.TwoNodes do
   other (the functions' names are given) and returns the two results as
   `{left, right}`, normalised (`norm/2`), or `{:not_finished, _}`.
 
+  `auto_connect: false`: as above (default `true`).
+
   `restart: [right: :fun]`: what runs on a node that a process stops
   and starts again (`GlaPlus.Node`), an entry for each start; its
   results follow the two. A node is stopped with `:peer.stop/1` and
@@ -97,10 +104,11 @@ defmodule GlaPlus.TwoNodes do
   @spec run(Path.t(), module(), atom(), atom(), keyword()) :: term()
   def run(dir, mod, left, right, opts \\ []) do
     id = System.unique_integer([:positive])
+    auto = Keyword.get(opts, :auto_connect, true)
 
     # (the nodes are started inside the cleanup: if the second does not
     # start, the first is stopped)
-    GlaPlus.NodeRestarts.with_nodes([:left, :right], &peer(dir, id, &1), fn started ->
+    GlaPlus.NodeRestarts.with_nodes([:left, :right], &peer(dir, auto, id, &1), fn started ->
       [{pl, nl}, {pr, nr}] = started
       names = %{nl => :left, nr => :right}
 
@@ -116,7 +124,7 @@ defmodule GlaPlus.TwoNodes do
         %{
           sides: [:left, :right],
           peer: Map.new(Enum.zip([:left, :right], started)),
-          start: &peer(dir, id, &1),
+          start: &peer(dir, auto, id, &1),
           runner: GlaPlus.TwoNodes.Runner,
           mod: mod,
           go: %{left: {:go, b}, right: {:go, a}},
@@ -129,7 +137,8 @@ defmodule GlaPlus.TwoNodes do
     end)
   end
 
-  defp peer(dir, id, side) do
+  defp peer(dir, auto, id, side) do
+    never = if auto, do: [], else: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
     paths = Enum.flat_map([dir | :code.get_path()], &[~c"-pa", to_charlist(&1)])
 
     {:ok, peer, node} =
@@ -138,7 +147,7 @@ defmodule GlaPlus.TwoNodes do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: paths ++ [~c"-setcookie", ~c"gla_two_nodes"]
+        args: paths ++ [~c"-setcookie", ~c"gla_two_nodes"] ++ never
       })
 
     GlaPlus.NodeRestarts.track(peer)

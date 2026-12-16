@@ -4943,10 +4943,11 @@ and both nodes' counts. (A run before those had it too, but the test
 failed: the count of b written down first was one run of records, and
 it is two. The model said two as well. b applies a's registration, and
 then its end, which a writes when it has lost the key.)
-`TwoNodes` links the nodes itself and takes no flags for them, so each
-node sets `dist_auto_connect` to `never` at run time before the link is
-taken; the fixture then sends to the other node and checks that there
-is still no link.
+`TwoNodes` links the nodes itself; the fixture takes the link (with
+`auto_connect: false`, so that no send makes it again), sends to the
+other node and checks that there is still no link. (The seven runs were
+made before `TwoNodes` had that option, with `dist_auto_connect` set to
+`never` by each node at run time.)
 
 ### 2. A probe whose answers are lost
 

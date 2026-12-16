@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `GlaPlus.TwoNodes.run/5` takes `auto_connect: false`, as
+  `GlaPlus.ThreeNodes.run/4` and scenarios do: the nodes are started
+  with `-kernel dist_auto_connect never`, so a link that was cut is
+  made again by `Node.connect/1` only.
 - With `async_signals: true`, the `DOWN` message of a process that
   ended is lost when the link between the two nodes goes while it is
   on its way, and the watcher gets `noconnection` (step 122; before,

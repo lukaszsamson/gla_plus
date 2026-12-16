@@ -4,10 +4,8 @@
 # (test/step125_group_repair_paths_test.exs, with GlaPlus.TwoNodes).
 #
 #   * `GlaPlus.TwoNodes` links the two nodes before it calls these
-#     functions, and the scenario begins apart. Each node sets the
-#     kernel's `dist_auto_connect` to `never` (as the peers of steps 90
-#     and 94 are started with; net_kernel reads it at every attempt to
-#     connect), and the link is taken when both have. Group is started
+#     functions, and the scenario begins apart: a takes the link, which
+#     no send makes again (`auto_connect: false`). Group is started
 #     after that.
 #   * `{:start, _}` starts Group with the scenario's
 #     `replicated_oplog_max_entries`, an anti-entropy interval of five
@@ -36,19 +34,16 @@ defmodule Fix.GroupWithdrawnPeer do
   end
 
   # Each returns when the nodes have no link and can make none but by
-  # `Node.connect/1`: b says that its kernel is told, and a, whose kernel
-  # is told before, takes the link.
+  # `Node.connect/1`: b says that it is watching the link, and a takes it.
   defp apart(:a, b) do
-    :ok = :application.set_env(:kernel, :dist_auto_connect, :never)
-    receive do: (:never -> :ok)
+    receive do: (:watching -> :ok)
     true = Node.disconnect(node(b))
     still_apart(b)
   end
 
   defp apart(:b, a) do
-    :ok = :application.set_env(:kernel, :dist_auto_connect, :never)
     :ok = :net_kernel.monitor_nodes(true)
-    send(a, :never)
+    send(a, :watching)
     receive do: ({:nodedown, _node} -> :ok)
     :ok = :net_kernel.monitor_nodes(false)
     still_apart(a)

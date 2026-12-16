@@ -385,7 +385,8 @@ defmodule GlaPlus.Step125GroupRepairPathsTest do
                  dir,
                  Fix.GroupWithdrawnPeer,
                  :"#{unquote(name)}_a",
-                 :"#{unquote(name)}_b"
+                 :"#{unquote(name)}_b",
+                 auto_connect: false
                ) ==
                  Fix.GroupWithdrawnProps.expected(unquote(name))
       end

@@ -112,19 +112,15 @@ defmodule GlaPlus.Step122DownInTransitTest do
 
   # The exit signal of a link is the same case. Since step 124 it is on
   # its way without async_signals (step 122 had normal only, where the
-  # nodes show noconnection with the large message ahead); with the
-  # option a link to a process of another node is refused.
+  # nodes show noconnection with the large message ahead), and since step
+  # 128 a link to a process of another node can be made with the option.
   test "a link instead of a monitor: normal, or noconnection (what the nodes show)",
        %{dir: dir} do
-    for right <- [:ends_cuts, :backlog_cuts] do
-      {r, outcomes} = two("link_#{right}", :links, right)
+    for right <- [:ends_cuts, :backlog_cuts], opts <- [[], [async_signals: true]] do
+      {r, outcomes} = two("link_#{right}#{if opts != [], do: "_async"}", :links, right, opts)
       assert r.kind == :counterexample
       assert outcomes == ends([:normal, :noconnection], :cut)
     end
-
-    r = check("link_async", :links, :ends_cuts, async_signals: true)
-    assert r.kind == :unsupported, Check.format(r)
-    assert Check.format(r) =~ "remote links, exit signals and stop requests are not modelled"
 
     seen = real(dir, :links, :backlog_cuts) ++ real(dir, :links, :ends_cuts)
     assert Enum.uniq(seen) -- ends([:normal, :noconnection], :cut) == []

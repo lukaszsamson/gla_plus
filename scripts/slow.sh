@@ -30,6 +30,7 @@ group101 7200  test/step101_group_node_restart_test.exs test/step102_group_shard
 group104 10800 test/step104_group_published_issues_test.exs
 group109 10800 test/step109_group_data_process_test.exs
 group111 14400 test/step111_group_laws_test.exs
+group125 5400  test/step125_group_repair_paths_test.exs
 EOF
 }
 

@@ -4884,3 +4884,159 @@ the same kind:
 - Group's `:slow` scenarios were not compared, but for
   `line_conflict`.
 - States between two uses are not visited, as before.
+
+## Step 125: Group's two repair paths, and a probe whose answers are lost
+
+Two items steps 98, 102 and 111 left open. test/step125_group_repair_paths_test.exs;
+fixtures group_withdrawn_steps.ex (the steps, for the model and for real
+nodes), group_withdrawn.ex, group_withdrawn_peer.ex, group_lost_hello.ex.
+Group is 054b6cc. Nothing in the kernel or in `lib/` changed.
+
+### 1. A registration that was taken back, by the journal and by a snapshot
+
+Two nodes without a link. a registers "k" at 1000, b registers it at
+1100 and unregisters it at 1200, the link is made at 2000, both are read
+from 3000 on. Three scenarios, the cases 4 to 6 of
+docs/upstream_repro/group/withdrawn_registration.exs:
+
+| scenario | journal keeps | after the unregister | a is repaired by |
+|---|---|---|---|
+| `journal` | 2 records | nothing | b's journal (2 records) |
+| `snapshot` | 2 | another process of b joins "other" and leaves it | a snapshot |
+| `long_journal` | 65 536, the default | the same as `snapshot` | b's journal (4 records) |
+
+The path is counted in a's shard. `Data.ensure_replica_cursor/3` is
+called in one place, the line before the records of a peer's journal are
+applied (replica.ex:4735); `Data.begin_replica_snapshot_install/4` in
+one, the commit of a snapshot (replica.ex:4649). Each is replaced by the
+original with a count, and `cover_finally:` asks for the path the
+scenario is about: at least one run of journal records and no snapshot
+(`a_by_the_journal`), or the other way round (`a_by_a_snapshot`).
+
+The law is the same entry in every scenario,
+`GlaPlus.Laws.live_owner_kept/4`: who registered "k", was answered :ok,
+lives and did not give it up has it at the end, on both nodes. b gave
+its registration up, so the law is about a. It says nothing of a path.
+
+| scenario | distinct | generated | TLC | path | the law | end (one each) |
+|---|---|---|---|---|---|---|
+| `snapshot` | 18 571 | 40 220 | 27 s | snapshot, reached | holds | a has "k" on both nodes and is sent nothing |
+| `journal` | 14 577 | 36 622 | 25 s | journal, reached | false | "k" is nobody's; a is sent `{:group_registry_conflict, "k", _}` |
+| `long_journal` (`:slow`) | 14 641 | 36 717 | 30 s | journal, reached | false | as `journal` |
+
+`node_steps: :together` in all of them, and it was not given up. In a
+check that stops at the counterexample the entry of `cover_finally:` is
+"not known", so the journal scenarios are run twice: without the law (a
+pass, one end, the entry reached) and with it.
+
+So the journal path breaks the law and the snapshot path does not. The
+steps of `snapshot` and `long_journal` are the same; only the length of
+the journal differs. The counterexample is the run of step 98: the
+record of b's registration is decided against a's claim and a's is
+retired, before the next record, b's unregister, is applied.
+
+Real nodes: the same steps by `GlaPlus.TwoNodes`, the whole of Group
+through its public functions, the path by a call trace of
+`apply_received_replica_records/3` and `commit_snapshot_transfer/5`.
+7 of 7 runs of each scenario had exactly the model's end, every answer
+and both nodes' counts. (A run before those had it too, but the test
+failed: the count of b written down first was one run of records, and
+it is two. The model said two as well. b applies a's registration, and
+then its end, which a writes when it has lost the key.)
+`TwoNodes` links the nodes itself and takes no flags for them, so each
+node sets `dist_auto_connect` to `never` at run time before the link is
+taken; the fixture then sends to the other node and checks that there
+is still no link.
+
+### 2. A probe whose answers are lost
+
+When a hello or "ready" is sent again, read in replica.ex:
+
+  * the turn of the anti-entropy timer sends `peer_connect` again to a
+    node without a route or with a probe pending
+    (`probe_replica_peers/1`, :3764), with the same epoch;
+  * a `peer_connect` is answered with a hello when its epoch is new or
+    the answer is "not ready" (:1226), and always with
+    `peer_connect_ack`. A repeated probe that is answered "ready" gets
+    no hello;
+  * a "ready" that finds no route asks for the hello with
+    `replica_hello_request` (:1308), and a request with a new token is
+    answered with one (:1054);
+  * a heartbeat of a node whose authority is not known asks too (the
+    last clause at :1005). When the authority is known and only the
+    lane's view is gone it does nothing.
+
+A send is lost when `:erlang.send_nosuspend/3` answers `false`, the link
+being busy (:3259, :3271). A hello so refused is not noted as sent. A
+message that is lost with the link itself is no case: `nodedown` clears
+everything and the next `nodeup` begins again.
+
+After a first contact the heartbeat is a second way to the hello. The
+case in which only the "ready" helps is the one Group's changelog has
+for 0.3.1: a lease ends on one lane while another lane of the node
+keeps the authority. That needs two shards a node.
+
+The scenario: step 109's two nodes with Data and two shards each, the
+shards 1 held from 500. The right client joins "room" at 100. The left
+shard 0 is told at 500 that it is 20 s later (the lease is 15 s). Its
+turn at 1000 ends the lease and probes with epoch 1. The right shard 0's
+link is busy for three sends from 600 on, and these are its answers to
+that probe: hello, heads, "ready". The left shard has three turns, the
+right one two; `schedule_anti_entropy/1` is replaced by itself with a
+number of turns, so a run ends and no bound cuts it. The shards note
+what they send. The law (`member_on_both/1`): the right client, which
+joined and lives, is in "room" on both nodes at the end.
+`cover_finally:` has `lost` (the hello and the "ready" were refused) and
+`made_again` ("ready" was sent after that, the left shard asked for the
+hello, and the right one sent it).
+
+| check (all `:slow`) | distinct | generated | TLC | result |
+|---|---|---|---|---|
+| the code | 12 355 | 32 522 | 176 s | pass, exhaustive, one end; `lost` and `made_again` reached |
+| the link never busy | 21 756 | 56 596 | 175 s | `:not_covered`: the law holds, neither entry is reached |
+| copy without the request | 10 956 | 29 749 | 185 s | the law is false: the left node has no member and no route |
+| the same copy, until the right lease ends too | 18 751 | 46 742 | 113 s | pass, exhaustive |
+
+The second row is what step 111's scenario was: a law that holds while
+nothing was sent again. It is no pass now.
+
+The copy has `false and` before the condition of `route_missing?`
+(:1308), which is Group as its changelog describes it before 0.3.1. The
+probe is repeated in every turn and answered "ready" every time; the
+right shard's heartbeats arrive and change nothing.
+
+The last row bounds that. The left shard has no route and so sends no
+heartbeat, and the right shard's lease of the left node ends in its
+turn. When the right shard is told so, it probes, both send hellos, and
+the member is back at the latest one turn later. So on the copy the lane
+is gone for about a lease, not for good, in this scenario. Group's
+changelog says "never recovered"; what else was there when that was
+seen is not known here, and the copy was not run on real nodes.
+
+### What was run and what was argued
+
+Run: every number above, on a machine with other searches beside it (the
+times are only an order). The default tests of the file (three searches,
+three runs on real nodes) take 93 s; the `:slow` ones are the group
+`group125` of scripts/slow.sh.
+
+Argued only:
+
+  * that the two counted functions are called where it says (grep of
+    Group's source);
+  * that after a first contact a heartbeat brings the hello without the
+    request (read in the clause for `replica_heartbeat`, not run);
+  * that a link is busy for exactly three sends. It is one of the things
+    a busy link can do, chosen by the scenario and not searched for. The
+    time of the lease is told to the shard, as in steps 104 and 109;
+  * item 2 on real nodes: not run here. Group's own
+    test/replica_ack_test.exs ("a ready ACK without a route asks the
+    receiver for its hello") makes the same loss on real nodes by hand.
+
+Not looked at: the registrant that is killed instead of unregistering on
+the snapshot path, a conflict with requests while a snapshot is on its
+way (the worker of a snapshot runs in the shard here, as in step 97),
+the shards 1 free in item 2, and losses on lane 1.
+
+Nothing was filed. Whether an owner should lose its key to a
+registration that has ended is Group's maintainers' to say.

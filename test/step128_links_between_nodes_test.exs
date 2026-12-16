@@ -1,15 +1,16 @@
 defmodule GlaPlus.Step128LinksBetweenNodesTest do
   @moduledoc """
-  Links between processes of two nodes with `async_signals: true`: each
-  end has its own half of a link, and `link/1` and `unlink/1` are on
-  their way to the other end like a message. And `Process.exit/2` to a
-  process of another node, a signal on its way with and without the
-  option; and a node that stops, with it. (Fixture
+  Links between processes of two nodes, with and without
+  `async_signals: true`: each end has its own half of a link, and
+  `link/1` and `unlink/1` are on their way to the other end like a
+  message. And `Process.exit/2` to a process of another node, a signal
+  on its way; and a node that stops, with the option. (Fixture
   `test/fixtures/links_between_nodes.ex`; real nodes with
   `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes`.)
 
-  What the nodes show has to be one of the outcomes with the option;
-  where the model has one outcome the nodes have to show it.
+  The model has the same outcomes with and without the option. What the
+  nodes show has to be one of them; where there is one outcome the nodes
+  have to show it.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, ThreeNodes, TwoNodes}
@@ -78,7 +79,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   defp value({:ok, v}), do: v
   defp value({:exit, :"$nodedown" = v}), do: v
 
-  defp model(funs, opts \\ [], mod \\ Fix.LinksBetweenNodes),
+  defp model(funs, opts, mod \\ Fix.LinksBetweenNodes),
     do: ends(check(Enum.join(funs, "_"), mod, funs, opts), length(funs))
 
   defp real(dir, funs, opts \\ []) do
@@ -118,52 +119,51 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   test "a link made again is ended by the exit signal of the first one", %{dir: dir} do
     funs = [:relinks, :passes, :ends_behind]
 
-    later = [{{:none, :noproc}, :passed, :told}, {{:shutdown, :noproc}, :passed, :told}]
-    again = {{:none, :shutdown}, :passed, :told}
-    # (without the option unlink/1 takes the exit signal off its way)
-    assert model(funs) == later
-    outcomes = model(funs, @async)
-    assert outcomes == Enum.sort([again | later])
-    among(real(dir, funs), outcomes)
+    same(dir, funs, [
+      {{:none, :noproc}, :passed, :told},
+      {{:none, :shutdown}, :passed, :told},
+      {{:shutdown, :noproc}, :passed, :told}
+    ])
   end
 
   # ---- the link between the nodes goes
 
   test "... before bob has heard of unlink/1: he has noconnection", %{dir: dir} do
-    funs = [:unlinks_cuts, :hears]
-    assert model(funs) == [{{:none, :none}, :none}]
-    outcomes = model(funs, @async)
-    assert outcomes == [{{:none, :none}, :noconnection}, {{:none, :none}, :none}]
-    among(real(dir, funs), outcomes)
+    same(dir, [:unlinks_cuts, :hears], [{{:none, :none}, :noconnection}, {{:none, :none}, :none}])
   end
 
   test "... before bob has heard of link/1: he is told nothing", %{dir: dir} do
-    funs = [:links_cuts, :hears]
-    assert model(funs) == [{:noconnection, :noconnection}]
-    outcomes = model(funs, @async)
-    assert outcomes == [{:noconnection, :noconnection}, {:noconnection, :none}]
-    among(real(dir, funs), outcomes)
+    outcomes = [{:noconnection, :noconnection}, {:noconnection, :none}]
+    same(dir, [:links_cuts, :hears], outcomes)
+    # (a monitor of him after it does not wait for the link to be there)
+    same(dir, [:links_watches_cuts, :hears], outcomes)
   end
 
   test "... and alice unlinks, or links again, at once", %{dir: dir} do
-    funs = [:cut_unlinks, :hears]
-    assert model(funs) == [{{:noconnection, :none}, :noconnection}]
-    outcomes = model(funs, @async)
-    assert outcomes == [{{:noconnection, :none}, :noconnection}, {{:none, :none}, :noconnection}]
-    among(real(dir, funs), outcomes)
+    same(dir, [:cut_unlinks, :hears], [
+      {{:noconnection, :none}, :noconnection},
+      {{:none, :none}, :noconnection}
+    ])
 
     same(dir, [:cut_links, :hears], [{{:noconnection, :none}, :noconnection}])
   end
 
+  test "... and others of the node can be told before the noconnection is in", %{dir: dir} do
+    outcomes = [{:ok, {:shutdown, :noconnection}}, {:ok, {:shutdown, :told}}]
+    same(dir, [:has_crowd, :cuts_and_tells], outcomes, expect_exit: [spawned1: :noconnection])
+  end
+
   test "no link between the nodes and none is made", %{dir: dir} do
     never = [auto_connect: false]
-    assert model([:apart_links, :idles], never ++ @async) == [{:noconnection, :idle}]
 
-    assert Enum.uniq(real(dir, [:apart_links, :idles], never)) == [{:noconnection, :idle}]
-
-    outcomes = model([:apart_unlinks, :idles], never ++ @async)
-    assert outcomes == [{:noconnection, :idle}, {:none, :idle}]
-    among(real(dir, [:apart_unlinks, :idles], never), outcomes)
+    for {funs, outcomes} <- [
+          {[:apart_links, :idles], [{:noconnection, :idle}]},
+          {[:apart_unlinks, :idles], [{:noconnection, :idle}, {:none, :idle}]}
+        ] do
+      assert model(funs, never) == outcomes
+      assert model(funs, never ++ @async) == outcomes
+      among(real(dir, funs, never), outcomes)
+    end
   end
 
   # ---- the other end is gone
@@ -210,7 +210,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   end
 
   # (the programs of step 124 with a link; what the nodes show is there)
-  test "the news of a death is lost with the link, as without the option" do
+  test "the news of a death is lost with the link between the nodes" do
     for {funs, n} <- [
           {[:told_link, :cuts], 2},
           {[:told_link, :tells], 2},
@@ -295,17 +295,23 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   end
 
   test "node_steps: :together falls back, with the same ends", %{dir: dir} do
-    funs = [:works_exits, :works_until]
-    apart = check("works", Fix.LinksBetweenNodes, funs, [])
-    together = check("works_together", Fix.LinksBetweenNodes, funs, node_steps: :together)
+    for {funs, why, outcomes} <- [
+          {[:works_exits, :works_until], "GlaNodeStepsOk", [{3, :shutdown}, {3, {:shutdown, 2}}]},
+          # (a link between two nodes, from the step that calls link/1 on)
+          {[:works_linked, :ends_when_told], "GlaNodeLinksOk",
+           [{:shutdown, :shutdown}, {{:shutdown, 3}, :shutdown}]}
+        ] do
+      name = Enum.join(funs, "_")
+      apart = check(name, Fix.LinksBetweenNodes, funs, [])
+      together = check("#{name}_together", Fix.LinksBetweenNodes, funs, node_steps: :together)
 
-    if System.get_env("GLA_NODE_STEPS") == nil,
-      do: assert(together.stats[:node_steps_first] != nil, Check.format(together))
+      if System.get_env("GLA_NODE_STEPS") == nil,
+        do: assert(%{why: ^why} = together.stats[:node_steps_first], Check.format(together))
 
-    assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)
-    outcomes = ends(apart, 2)
-    assert outcomes == [{3, :shutdown}, {3, {:shutdown, 2}}]
-    among(real(dir, funs), outcomes)
+      assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)
+      assert ends(apart, 2) == outcomes
+      among(real(dir, funs), outcomes)
+    end
   end
 
   test "to an alias of a process of another node it is not modelled" do

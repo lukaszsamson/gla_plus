@@ -192,7 +192,8 @@ defmodule Fix.ThreeNodes do
   end
 
   # ---- a link goes: the monitors, links and node monitors over it end,
-  # those over the other link stay
+  # those over the other link stay. (c has heard of the link to it: a
+  # link between nodes that goes before that tells c nothing, step 128.)
   def cut_a(b, c) do
     Process.flag(:trap_exit, true)
     receive do: (:ready -> :ok)
@@ -202,6 +203,8 @@ defmodule Fix.ThreeNodes do
     true = Process.link(c)
     true = Node.monitor(node(b), true)
     true = Node.monitor(node(c), true)
+    send(c, :linked)
+    receive do: (:heard -> :ok)
     true = Node.disconnect(node(c))
     down = receive do: ({:DOWN, ^mc, :process, ^c, reason} -> reason)
     exit = receive do: ({:EXIT, ^c, reason} -> reason)
@@ -228,6 +231,7 @@ defmodule Fix.ThreeNodes do
     Process.flag(:trap_exit, true)
     ref = Process.monitor(a)
     send(a, :ready)
+    receive do: (:linked -> send(a, :heard))
     exit = receive do: ({:EXIT, ^a, reason} -> reason)
     down = receive do: ({:DOWN, ^ref, :process, ^a, reason} -> reason)
     {exit, down, Node.list()}

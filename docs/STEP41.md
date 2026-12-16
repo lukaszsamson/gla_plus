@@ -5588,12 +5588,14 @@ fewer states than the check with the steps apart. New here: `works` /
   comes first; that run is the BEAM's when the caller took its signals
   in before `unalias` (seen on the nodes: never, 20 of 20).
 
-## Step 128: links between nodes with `async_signals`, `Process.exit/2` to another node, a node that stops with `async_signals`
+## Step 128: links between nodes with a half at each end, `Process.exit/2` to another node, a node that stops with `async_signals`
 
 Three refusals are lifted: a link between processes of two nodes with
 `async_signals: true`; `Process.exit/2` to a process of another node, in
 both modes; a node that stops with `async_signals: true`. The first one
-protected more than step 122 said. Stop requests to another node
+protected more than step 122 said: what a link between two nodes is had
+to change. Then the same was done for the default mode, which missed
+runs that real nodes have. Stop requests to another node
 (`GenServer.stop`, `:sys.terminate`) are still refused.
 
 ### What each refusal protected
@@ -5636,10 +5638,10 @@ be added.
 ### The rules
 
 `priv/tla/GlaKernel.tla`. One new field, `sys.flk`: the halves,
-`<<p, q>>` for p's half of its link with q. It is `{}` without
-`async_signals`. `sys.links` has the links inside a node, and without
-the option those between nodes, as before. Nothing new is read from the
-generated module.
+`<<p, q>>` for p's half of its link with q. `sys.links` has the links
+inside a node. Nothing new is read from the generated module. (In the
+first commit this was so only with `async_signals`; the last one has
+made it so without the option too.)
 
 - **`link(q)`** by p: p has its half at once and a `"linkreq"` goes in
   p's line to q. With a half there: nothing. Where no link between the
@@ -5672,81 +5674,94 @@ generated module.
   and is to be waited for as before. It is a kind of its own now,
   `"gnexit"`.
 
-**Without `async_signals` links are as they were**: both ends at once.
-That was asked for (no check that was there may change), and it means
-that the runs of the table above are missing in the default mode. Real
-nodes show them (next table). The assumption and the guide say so.
+**Without `async_signals`** the rules are the same. What was needed
+besides dropping the test for the option:
+
+- The burial of a process does not wait for a `"linkreq"` or an
+  `"unlinkreq"` (`OnWire`), and does not drop those on their way to the
+  process that ended (`ForNobody`): a request to link is to be answered
+  with `noproc`.
+- The `noconnection` of a half is on its way, where it was an exit signal
+  that took effect at once and held everybody back (`Calm`). So others
+  of the node can run before it is in.
+- A monitor of a process of another node waits for what its caller has
+  on its way there, but not any more for what `link/1` and `unlink/1`
+  told (`Apply`; in both modes). Else `link`, `monitor`,
+  `Node.disconnect` would always let the link arrive.
+
+Signals inside a node take effect when they are sent, as before.
 
 ### Seen on real nodes
 
 Fixture `test/fixtures/links_between_nodes.ex`, the same functions in
-the model and on `:peer` nodes, three runs each in
-`test/step128_links_between_nodes_test.exs`; the counts are from 2 or 5
-runs each outside it (OTP 28.5.0.1, one machine, another check running).
-**The 20 runs of the earlier steps were not made.**
-"Large": 64 MB ahead on the connection; the sender has `async_dist` set,
-or `link/1` and `unlink/1` wait for room and nothing is behind it.
+the model and on `:peer` nodes: three runs each in
+`test/step128_links_between_nodes_test.exs`, and 20 runs each outside it
+(OTP 28.5.0.1, one machine, other checks running). The outcomes of the
+model are the same with and without `async_signals`. "Large": 64 MB
+ahead on the connection; the sender has `async_dist` set, or `link/1`
+and `unlink/1` wait for room and nothing is behind it.
 
-| program | without the option | with `async_signals` | real nodes |
-|---|---|---|---|
-| `unlinks_late` / `tells`: the worker is gone, alice unlinks when told | the `EXIT` was there; none | the same | 5 of 5 none |
-| `unlinks_after` / `tells`: she has taken the `EXIT`, then unlinks | the reason | the same | 5 of 5 |
-| `unlinks_first` / `hears_end`: she unlinks, then the worker ends | none | the same | 5 of 5 |
-| `unlinks_cuts` / `hears`: large, `unlink`, the link goes; what is bob told? | nothing | and `noconnection` | 5 of 5 **`noconnection`** |
-| `links_cuts` / `hears`: large, `link`, the link goes; what is bob told? | `noconnection` | and nothing | 5 of 5 **nothing** |
-| `cut_unlinks` / `hears`: the link goes, `unlink`; what is alice told? | `noconnection` | and nothing | 5 of 5 `noconnection` |
-| `cut_links` / `hears`: the link goes, `link` | `noconnection` | the same | 5 of 5 |
-| `apart_unlinks`: no link can be made, `link`, `unlink` | `noconnection` | and nothing | 2 of 2 **nothing** |
-| `links_late` / `ends_it`: large, `link`, the worker ends | `noproc`; the reason | the same | 5 of 5 `noproc` |
-| `relinks`, three nodes: the `EXIT` behind a large message, `unlink`, `link` | `noproc` | and the reason of the first | 5 of 5 **the reason** (the first version of the program, which did not look for an `EXIT` between the two; the three runs in the test are among the model's) |
-| `helper_both` / `links_too`: both link, one unlinks and ends | none; `noproc`; the reason | the same | 4 `noproc`, 1 none |
-| `helper_again` / `unlinks_too` | none; the reason | the same | 5 of 5 the reason |
-| `traps_late`: `trap_exit` set while the signal is on its way | ended; a message | the same | 5 of 5 a message |
-| `linked_to_it` / `ends_with_kill`: a link's `:kill` | ended with `:kill` | the same | 5 of 5 |
-| `exits_cuts` / `stops_after`: large, `exit/2`, the link goes | ended; lives | the same | 2 of 2 lives |
-| `exits_late`, three nodes: `exit/2` arrives after a `DOWN` of another process | there; later | the same | 2 of 2 later |
-| `kills_linked`: `link`, `exit(pid, :kill)` | both `:killed` | the same | 2 of 2 |
-| `stops_told` / `tells_waits`: the worker is gone, alice stops the node | the reason; `noconnection` | the same | 2 of 2 `noconnection` |
-| `stops_kills` / `watched_worker` | `:shutdown`; `noconnection` | the same | 2 of 2 `:shutdown` |
+| program | the model | 20 runs on real nodes |
+|---|---|---|
+| `unlinks_late` / `tells`: the worker is gone, alice unlinks when told | the `EXIT` was there; none | 20 none |
+| `unlinks_after` / `tells`: she has taken the `EXIT`, then unlinks | the reason | 20 |
+| `unlinks_first` / `hears_end`: she unlinks, then the worker ends | none | 20 |
+| `unlinks_cuts` / `hears`: large, `unlink`, the link goes; what is bob told? | nothing; **`noconnection`** | 20 `noconnection` |
+| `links_cuts` / `hears`: large, `link`, the link goes; what is bob told? | `noconnection`; **nothing** | 20 nothing |
+| `links_watches_cuts` / `hears`: the same with a monitor after `link` | `noconnection`; **nothing** | 20 nothing |
+| `cut_unlinks` / `hears`: the link goes, `unlink`; what is alice told? | `noconnection`; **nothing** | 19 `noconnection`, 1 nothing |
+| `cut_links` / `hears`: the link goes, `link` | `noconnection` once | 20 |
+| `has_crowd` / `cuts_and_tells`: the link goes, and one process tells another of its node, which is linked to the other node (one more has 200000 links there): what is first? | `noconnection`; **the message** | 6 `noconnection`, 14 the message |
+| `apart_links`: no link can be made, `link` | `noconnection` | 20 |
+| `apart_unlinks`: ... `link`, `unlink` | `noconnection`; **nothing** | 20 nothing |
+| `links_late` / `ends_it`: large, `link`, the worker ends | `noproc`; the reason | 20 `noproc` |
+| `links_dead`, `helper_dead`: a worker that is gone | `noproc` | 20, 20 |
+| `relinks`, three nodes: the `EXIT` behind a large message, `unlink`, `link` | `noproc` with and without the first `EXIT`; **the reason of the first link** | 20 the reason, and no `EXIT` before |
+| `helper_both` / `links_too`: both link, one unlinks and ends | none; `noproc`; the reason | 20 `noproc` (in 5 earlier runs once none) |
+| `helper_again` / `unlinks_too`: both link, both unlink, one links again and ends | none; the reason | 20 the reason |
+| `traps_late`: `trap_exit` set while the signal is on its way | ended; a message | 20 a message |
+| `linked_to_it`, `trapping` / `ends_with_kill`: a link's `:kill` | `:kill` | 20, 20 |
+| `stops_linked` / `two_workers` | `noconnection` | 20 |
+| `stops_told` / `tells_waits`: the worker is gone, alice stops the node | the reason; `noconnection` | 3 the reason, 17 `noconnection` |
+| `stops_kills` / `watched_worker` | `:shutdown`; `noconnection` | 20 `:shutdown` |
+| `exits_between` / `takes_three`: a message, `exit/2`, a message | in this order | 20 |
+| `exits_then_name_asks` / `has_box`: `exit/2`, then a message to the name | ended by the signal | 20 |
+| `helper_exits` / `hears_both`: `exit/2` is the last act | the `EXIT`, then the `DOWN` | 20 |
+| `exits` with `:kill`, `:normal`, `:shutdown` (four programs) | one outcome each | 20 each |
+| `kills_linked`: `link`, `exit(pid, :kill)` | both `:killed` | 20 |
+| `exits_cuts` / `stops_after`: large, `exit/2`, the link goes | ended; lives | 20 lives |
+| `exits_apart`: no link can be made | lives | 20 |
+| `exits_dead` / `dead_pongs`: the process is gone | nothing | 20 |
+| `exits_late`, three nodes: `exit/2` arrives after a `DOWN` of another process | there; later | 20 later |
+| `works_exits` / `works_until` (uses of a table around `exit/2`) | `:shutdown`; `{:shutdown, 2}` | 20 `{:shutdown, 2}` |
+| `works_linked` / `ends_when_told` (... around `link`) | `:shutdown`; `{:shutdown, 3}` | 20 `{:shutdown, 3}` |
 
-In bold: what the model has with the option only.
-
-### Seen: the same programs with and without the option
-
-Step 99's file (nodes that stop and start) was run with
-`async_signals` forced on in every scenario: all its checks have the
-same kind and the same ends of runs as without it, among them the real
-nodes' (20 of 20 names in both; 5 of them have more states). The same
-was begun for steps 96, 110, 124 and 126 and not finished. The programs
-of step 124 with a link are in this step's test, with the same outcomes
-in both modes.
+In bold: what the default mode did not have before this step. Each is
+shown by the nodes.
 
 ### Controls
 
-**The comparison of the kernel of before (`060fdac`) with this one over
-the older test files was not made**, nor were this step's tests run with
-the kernel of before. Run with this kernel (links and `exit/2`): step
-96's file passes. What is argued: without `async_signals` nothing but
-`exit/2` to another node, its refusals and the name of `:global`'s kill
-is changed, and `sys.flk` is `{}`, so the counts of older checks should
-be the same; this has to be seen.
+(Being made: the kernel of before, `060fdac`, the one of the third
+commit and this one over the older test files.)
 
 ### `node_steps: :together`
 
-Not changed, and nothing is needed there. With `async_signals` the steps
-are apart. Without it the one new thing is the `"exit"` entry between
-nodes, which can end a process of p's node between two uses of a table.
-`GlaAlone` and `GlaNodeStepsOk` name that kind already, only a call of
-the kernel that never goes first makes it, and the state it is in fails
-the invariant. So such a check is done again with the steps apart (seen:
-`works_exits` / `works_until`, the same two ends). The comment above
-`GlaAlone` says "the exit signal from one node to another (that of a
-link ...)"; `Process.exit/2` belongs in that list now. `"gnexit"` needs
-no mention: a run that has it has had a `:global` name, which fails the
-invariant.
+With `async_signals` the steps are apart. Without it two things are new:
 
-The comparison of ends with `GLA_NODE_STEPS=0` and `=1` over this step's
-tests was not made.
+- The `"exit"` entry between nodes, which can end a process of p's node
+  between two uses of a table. `GlaAlone` and `GlaNodeStepsOk` name that
+  kind already, only a call of the kernel that never goes first makes
+  it, and the state it is in fails the invariant.
+- A link between two nodes is in `sys.flk` now, and `GlaNodeStepsOk`
+  looks for it in `sys.links`. So there is an invariant beside it,
+  `GlaNodeLinksOk`: `sys.flk = {}`. `link/1` gives the caller its half in
+  the step of the call, so a run with such a link fails it from that step
+  on, as it failed the other one before.
+
+Such a check is done again with the steps apart (seen: `works_exits` /
+`works_until` and `works_linked` / `ends_when_told`, the same two ends
+each). `"gnexit"` needs no mention in the comment above `GlaAlone`: a run
+that has it has had a `:global` name, which fails the invariant.
 
 ### Argued only
 
@@ -5761,12 +5776,12 @@ tests was not made.
 
 ### Found, not changed
 
-- **The default mode misses runs of links between nodes that real nodes
-  have** (the table: `unlinks_cuts`, `links_cuts`, `relinks`,
-  `apart_unlinks`). The rules above do not depend on the option but for
-  `FarLinks`; with that true in both modes the default mode would have
-  them, and the checks with links between nodes would get more states.
-  Not tried.
+- A monitor of a process of another node that is there is made only when
+  the messages its caller has sent to that process have arrived (`Apply`,
+  with and without `async_signals`). So `send`, `monitor`, and then
+  `Node.disconnect` by one process never loses the message in the model.
+  On the BEAM it can. (A monitor of a name, or of a process that is gone,
+  does not wait since steps 119 and 120; a call does not either.)
 - A link inside a node takes effect at both ends at once with
   `async_signals` too. On the BEAM it is a signal there as well.
 - An exit signal that has come in and was not handled when the

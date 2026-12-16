@@ -2,17 +2,18 @@
 
 ## Unreleased
 
-- With `async_signals: true` a process can be linked to one of another
-  node (step 128; before, the check stopped as unsupported). Each end
-  has its own half of the link, and `Process.link/1` and
-  `Process.unlink/1` are on their way to the other end like a message.
-  Real nodes show the runs that come of it
+- A link between processes of two nodes is one half at each end, and
+  `Process.link/1` and `Process.unlink/1` are on their way to the other
+  end like a message (step 128). Before, both ends changed at once, and
+  with `async_signals: true` such a link stopped the check as
+  unsupported. Real nodes show the runs that are new
   (`test/step128_links_between_nodes_test.exs`): a process that was
   unlinked still gets `:noconnection` when the nodes part before it has
   heard of that; one that was being linked gets nothing; a link made
-  again is ended by the exit signal of the first one. Without the option
-  both ends change at once, as before, and these runs are missing; the
-  assumptions say so.
+  again is ended by the exit signal of the first one; a process hears
+  from another one that the nodes have parted before its own
+  `:noconnection` is in. A check with such a link has more states than
+  before and can have more outcomes; one without has the same.
 - `Process.exit/2` to a process of another node, with and without
   `async_signals` (step 128; before: unsupported). The signal is on its
   way in its place among the messages of its sender, and is lost when

@@ -155,6 +155,21 @@ defmodule Fix.LinksBetweenNodes do
     why
   end
 
+  # ... with a monitor of him between the two
+  def links_watches_cuts(bob) do
+    trap()
+    asks(bob)
+    ahead(bob)
+    true = Process.link(bob)
+    ref = Process.monitor(bob)
+    true = Node.disconnect(node(bob))
+    why = exit_of(bob)
+    :noconnection = down(ref)
+    send(bob, :over)
+    asks(bob)
+    why
+  end
+
   def hears(alice) do
     trap()
     pongs(alice)
@@ -186,6 +201,63 @@ defmodule Fix.LinksBetweenNodes do
     send(bob, :over)
     asks(bob)
     {first, there(bob)}
+  end
+
+  # bob takes the link between the nodes away and tells a process of his
+  # own node, which is linked to one of alice's: what does it hear first?
+  # (On real nodes a third process of bob's has 200000 links to the other
+  # node, so that telling all of them takes some milliseconds.)
+  def has_crowd(bob) do
+    w = spawn(fn -> receive do: (:never -> :ok) end)
+    send(bob, {:live, w})
+
+    unless model?() do
+      pids = for _ <- 1..200_000, do: spawn(fn -> receive do: (:never -> :ok) end)
+      send(bob, {:crowd, pids})
+    end
+
+    receive do: (:done -> :ok)
+  end
+
+  def cuts_and_tells(alice) do
+    unless model?(), do: crowd(receive(do: ({:crowd, pids} -> pids)))
+    w = live()
+    me = self()
+
+    {h, r} =
+      spawn_monitor(fn ->
+        trap()
+        true = Process.link(w)
+        send(me, :linked)
+
+        first =
+          receive do
+            :over -> :told
+            {:EXIT, ^w, why} -> why
+          end
+
+        exit({:shutdown, first})
+      end)
+
+    receive do: (:linked -> :ok)
+    true = Node.disconnect(node(alice))
+    send(h, :over)
+    first = down(r)
+    send(alice, :done)
+    first
+  end
+
+  defp crowd(pids) do
+    me = self()
+
+    spawn(fn ->
+      trap()
+      for pid <- pids, do: Process.link(pid)
+      send(me, :crowd)
+      receive do: (:never -> :ok)
+    end)
+
+    receive do: (:crowd -> :ok)
   end
 
   # no link between the nodes and none is made (auto_connect: false)
@@ -675,7 +747,41 @@ defmodule Fix.LinksBetweenNodes do
 
   def gives_alias(alice), do: send(alice, {:alias, Process.alias()})
 
-  # ---- node_steps: :together, with uses of a table around the signal
+  # ---- node_steps: :together, with uses of a table around a link and the
+  # signal it brings
+  def works_linked(_bob) do
+    {_h, r} =
+      helper(fn pid ->
+        :ets.new(:out, [:named_table, :public])
+        :ets.insert(:out, {:n, 1})
+        true = Process.link(pid)
+        send(pid, :stop)
+        :ets.insert(:out, {:n, 2})
+        :ets.insert(:out, {:n, 3})
+        [{:n, n}] = :ets.lookup(:out, :n)
+        exit({:shutdown, n})
+      end)
+
+    down(r)
+  end
+
+  def ends_when_told(alice) do
+    me = self()
+
+    # (it traps exits: alice's helper can end first)
+    {w, r} =
+      spawn_monitor(fn ->
+        trap()
+        send(me, :traps)
+        receive do: (:stop -> exit(:shutdown))
+      end)
+
+    receive do: (:traps -> send(alice, {:live, w}))
+    down(r)
+  end
+
+  # ---- node_steps: :together, with uses of a table around the signal of
+  # Process.exit/2
 
   def works_exits(_bob) do
     :ets.new(:out, [:named_table, :public])

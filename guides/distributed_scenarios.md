@@ -171,9 +171,9 @@ What the model has between nodes:
 - Links between processes of two nodes (`:noconnection` when the link
   between the nodes goes, `:noproc` for a process that is gone). The
   exit signal of a process that ends is on its way like a `DOWN`, and
-  is `:noconnection` when the link goes first. With `async_signals:
-  true` what `Process.link/1` and `Process.unlink/1` tell the other end
-  is on its way too ("Links and `async_signals`", below).
+  is `:noconnection` when the link goes first. What `Process.link/1`
+  and `Process.unlink/1` tell the other end is on its way too ("Links
+  between processes of two nodes", below).
 - `Process.exit/2` to a process of another node: a signal on its way,
   in its place among the messages of its sender, and lost when the link
   between the nodes goes first. `:kill` ends a process that traps exits
@@ -462,19 +462,18 @@ reached:
 
 Simplifications that do not stop the check (they are in the result's
 assumptions or in the notes): without `async_signals` a signal inside
-one node takes effect when it is sent, and `Process.link/1` and
-`Process.unlink/1` of a process of another node do so at both ends at
-once (below); a message sent to a
+one node takes effect when it is sent, and so does a monitor of a
+process of another node that is there; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.
 
-### Links and `async_signals`
+### Links between processes of two nodes
 
-On the BEAM each end of a link has its own half, and the other end hears
-of `Process.link/1` and `Process.unlink/1` when a signal arrives. With
-`async_signals: true` the model has that; without it both ends change at
-once, and these runs are missing, though real nodes show them
+As on the BEAM, each end of such a link has its own half, and the other
+end hears of `Process.link/1` and `Process.unlink/1` when a signal
+arrives, with and without `async_signals`. So a check has these runs,
+which real nodes show too
 (`test/step128_links_between_nodes_test.exs`):
 
 - the link between the nodes goes before the other end has heard of
@@ -484,11 +483,13 @@ once, and these runs are missing, though real nodes show them
   that called `link` gets `:noconnection`;
 - `unlink` and then `link` again while the exit signal of the first link
   is on its way: that signal ends the second link;
-- a link goes, and the process unlinks before it has taken in the
-  `:noconnection`: it gets none.
+- the link between the nodes goes, and a process unlinks before its
+  `:noconnection` has come in: it gets none;
+- the link between the nodes goes, and a process hears of that from
+  another one before its own `:noconnection` has come in.
 
-So use `async_signals: true` for a scenario that takes links between
-nodes away, or makes them, at about the time the nodes part.
+With `node_steps: :together` a check with such a link is done with the
+steps apart.
 
 ### Names of another node
 

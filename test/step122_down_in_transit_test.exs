@@ -2,9 +2,9 @@ defmodule GlaPlus.Step122DownInTransitTest do
   @moduledoc """
   The DOWN of a death that is on its way when the link goes. A process
   monitors a living process of another node; that process ends, the
-  other side has its own DOWN of it and takes the link away. With
-  `async_signals` the DOWN is on its way then, and the link that goes
-  makes it `noconnection` (fixture `test/fixtures/down_in_transit.ex`,
+  other side has its own DOWN of it and takes the link away. The DOWN is
+  on its way then, and the link that goes makes it `noconnection`: with
+  `async_signals` since step 122, without it since step 124 (fixture `test/fixtures/down_in_transit.ex`,
   real nodes with `GlaPlus.TwoNodes`).
   """
   use ExUnit.Case, async: false
@@ -79,15 +79,14 @@ defmodule GlaPlus.Step122DownInTransitTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
-  # Not changed by this step, and less than the nodes show: without the
-  # option a death and its DOWN on another node are one moment (an
-  # assumption the result lists), so no DOWN is on its way when bob
-  # takes the link away.
-  test "without async_signals: normal only" do
+  # Step 122 left this at normal only (a death and its DOWN on another
+  # node were one moment without the option). Since step 124 the DOWN is
+  # on its way, and the model has what the nodes show above.
+  test "without async_signals: the same two" do
     for right <- [:ends_cuts, :backlog_cuts] do
       {r, outcomes} = two("sync_#{right}", :watches, right)
-      assert r.kind == :pass
-      assert outcomes == ends([:normal], :cut)
+      assert r.kind == :counterexample
+      assert outcomes == ends([:normal, :noconnection], :cut)
     end
   end
 
@@ -111,18 +110,16 @@ defmodule GlaPlus.Step122DownInTransitTest do
     assert Enum.uniq(real(dir, :watches_tells, :ends_cuts_late)) == ends([:normal], :cut)
   end
 
-  # The exit signal of a link is the same case, and the model does not
-  # have it: without async_signals the death and the EXIT message are one
-  # moment (normal only), and with it a link to a process of another
-  # node is refused. The nodes show noconnection with the large message
-  # ahead. Nothing is changed for links in this step; the test says what
-  # is there.
-  test "a link instead of a monitor: the model has normal only, the nodes show noconnection too",
+  # The exit signal of a link is the same case. Since step 124 it is on
+  # its way without async_signals (step 122 had normal only, where the
+  # nodes show noconnection with the large message ahead); with the
+  # option a link to a process of another node is refused.
+  test "a link instead of a monitor: normal, or noconnection (what the nodes show)",
        %{dir: dir} do
     for right <- [:ends_cuts, :backlog_cuts] do
       {r, outcomes} = two("link_#{right}", :links, right)
-      assert r.kind == :pass
-      assert outcomes == ends([:normal], :cut)
+      assert r.kind == :counterexample
+      assert outcomes == ends([:normal, :noconnection], :cut)
     end
 
     r = check("link_async", :links, :ends_cuts, async_signals: true)
@@ -137,11 +134,11 @@ defmodule GlaPlus.Step122DownInTransitTest do
   # caller exits with nodedown where the server ended with normal.
   test "GenServer.call to a server that ends without a reply, and the link goes", %{dir: dir} do
     {r, outcomes} = two("call", :asks, :serves_cuts)
-    assert r.kind == :pass
-    assert outcomes == ends([:normal], :cut)
-
-    {_, outcomes} = two("call_async", :asks, :serves_cuts, async_signals: true)
+    assert r.kind == :counterexample
     assert outcomes == ends([:nodedown, :normal], :cut)
+
+    {_, async} = two("call_async", :asks, :serves_cuts, async_signals: true)
+    assert async == outcomes
 
     seen = real(dir, :asks, :serves_cuts)
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"

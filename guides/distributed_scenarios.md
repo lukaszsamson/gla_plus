@@ -154,13 +154,16 @@ What the model has between nodes:
   node and `:noproc` comes back; a link that goes, or a node that
   stops, before it is back gives `:noconnection` instead
   (`test/step120_dead_monitor_test.exs`). Of a process that ends while
-  it is watched: with `async_signals: true` its `DOWN` is on its way,
-  and a link that goes before it arrives makes it `:noconnection`, as
-  real nodes do (`test/step122_down_in_transit_test.exs`). Without the
-  option the `DOWN` is there when the process ends (below), and that
-  run is missing.
+  it is watched: its `DOWN` is on its way like a message, so other
+  processes can run (and tell the watcher of the death) before it is
+  there, and a link that goes, or a node that stops, before it arrives
+  makes it `:noconnection`, as real nodes do
+  (`test/step122_down_in_transit_test.exs`,
+  `test/step124_down_on_its_way_test.exs`).
 - Links between processes of two nodes (`:noconnection` when the link
-  between the nodes goes, `:noproc` for a process that is gone).
+  between the nodes goes, `:noproc` for a process that is gone). The
+  exit signal of a process that ends is on its way like a `DOWN`, and
+  is `:noconnection` when the link goes first.
 - `Node.monitor/2` (one `{:nodedown, node}`) and
   `:net_kernel.monitor_nodes/1` (`{:nodedown, node}` and
   `{:nodeup, node}`, on their way like messages).
@@ -444,12 +447,10 @@ reached:
 - the `:global` cases above.
 
 Simplifications that do not stop the check (they are in the result's
-assumptions or in the notes): without `async_signals` a death and its
-`DOWN` and `EXIT` on another node are one moment, so a link that goes
-right behind a death never takes them along (real nodes showed
-`:noconnection` there, for a monitor and for a link; with
-`async_signals: true` the model has it for a monitor, and a link to a
-process of another node is refused with that option); a message sent to a
+assumptions or in the notes): without `async_signals` the messages that
+are on their way arrive before a death is told (below; what another node
+is told of the death is on its way itself), and with `async_signals:
+true` a link to a process of another node is refused; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.
@@ -477,10 +478,12 @@ to know:
   can so return the reply in the model, where one connection has the
   `:noproc` first; the result is the one of a server that took the
   name a little earlier.
-- Without `async_signals`, what is on its way arrives before a death is
-  told (the kernel's rule for exit signals). A server that ends and
-  another that takes its name while a request is on its way is
-  therefore a run with `async_signals: true` only; a name that is
+- Without `async_signals`, the messages and requests that are on their
+  way arrive before a death is told (the kernel's rule for exit
+  signals). A server that ends and another that takes its name while a
+  request is on its way is therefore a run with `async_signals: true`
+  only, and so is a link that goes behind a death and takes the last
+  message of the process along with the `DOWN`; a name that is
   given up and taken (`Process.unregister/1`, `Process.register/2`),
   and a name that is taken late, need no option.
 

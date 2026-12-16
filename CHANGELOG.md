@@ -6,15 +6,24 @@
   `GlaPlus.ThreeNodes.run/4` and scenarios do: the nodes are started
   with `-kernel dist_auto_connect never`, so a link that was cut is
   made again by `Node.connect/1` only.
+- What another node is told of a death is on its way like a message,
+  also without `async_signals` (step 124): the `DOWN` of a monitor and
+  the exit signal of a link between processes of two nodes. A link that
+  goes, or a node that stops, before it arrives makes it
+  `noconnection` (a `GenServer.call` whose server ended exits with
+  `{:nodedown, node}`), and other processes can run, and tell the
+  watcher of the death, before it arrives. Real nodes show each of
+  these (`test/step124_down_on_its_way_test.exs`). A check that passed
+  can find a counterexample now. Signals inside one node, and
+  scenarios without `nodes:`, are as they were.
 - With `async_signals: true`, the `DOWN` message of a process that
   ended is lost when the link between the two nodes goes while it is
   on its way, and the watcher gets `noconnection` (step 122; before,
   it arrived with the reason of the death after the link was gone).
   Real nodes show it (`test/step122_down_in_transit_test.exs`). A
   `GenServer.call` to another node whose server ended can so exit with
-  `{:nodedown, node}`. Without `async_signals` nothing changes: a
-  death and its `DOWN` on another node are still one moment, and that
-  run is still missing there; the result's assumptions say so.
+  `{:nodedown, node}`. (Without `async_signals` too since step 124,
+  above.)
 - `node_steps: :together` stays on for a scenario that sends to or
   monitors a name of another node (`{name, node}`) or monitors a pid
   of another node whose process is gone. Since such a signal is looked

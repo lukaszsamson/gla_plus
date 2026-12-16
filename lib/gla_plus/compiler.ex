@@ -4484,7 +4484,11 @@ defmodule GlaPlus.Compiler do
 
         if op in ["link", "exit", "monitor", "flag"] and not Process.get(:gla_async_signals) do
           assume(
-            "exit signals take effect when sent: nothing runs between a death and the EXIT / DOWN messages and kills it causes"
+            "exit signals take effect when sent: nothing runs between a death and the EXIT / DOWN messages and kills it causes" <>
+              if(Process.get(:gla_distributed),
+                do: " on its own node (those for another node are on their way like a message)",
+                else: ""
+              )
           )
         end
 

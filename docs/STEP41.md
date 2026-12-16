@@ -5041,3 +5041,278 @@ the shards 1 free in item 2, and losses on lane 1.
 
 Nothing was filed. Whether an owner should lose its key to a
 registration that has ended is Group's maintainers' to say.
+
+## Step 124: what another node is told of a death is on its way, without `async_signals` too
+
+Step 122 gave the model the `DOWN` that is lost with the link, with
+`async_signals` only. In the default mode a death and its `DOWN` (and
+`EXIT`) on another node were one step, so the default mode could pass a
+law that real nodes break. Now the two are signals on their way in both
+modes. Signals inside a node are as they were.
+
+### The BEAM
+
+Read in the emulator's source at `OTP-28.5.0.1`, `erl_process.c`
+(beside what step 122 has). A process that ends goes through phases
+(`erts_continue_exit_process`, line 14231 on): its links, its monitors,
+and after them `DIST_LINKS` and `DIST_MONITORS`. It can be taken off
+its scheduler between any two entries. In the first phases a watcher
+of its own node is told at once, and one of another node only when the
+reason is an immediate term (an atom such as `:normal`: sent in its
+place among the others, line 13860 on); with any other reason those of
+other nodes are put aside (`dist_monitors`, line 13882) and told in the
+last phases.
+
+So there are two ways in which a process of the dead one's node can act
+on the death before the other node knows of it: the `DOWN` is in the
+connection's queue (step 122), or it has not been sent yet. In the
+second case a link that goes means that nothing is sent at all
+(`erts_proc_exit_handle_dist_monitor`, `NOT_CONNECTED`), and a message
+to the watcher is ahead of the `DOWN` also on one connection.
+
+### The model
+
+`priv/tla/GlaKernel.tla`; no new variable or field, nothing new read
+from the generated module (the hand models are unchanged).
+
+- **`Bury`**: a `DOWN` for a watcher on another node is the entry of
+  `sys.doomed` that `async_signals` makes (five elements, kind
+  `"down"`, from the process that ended, behind what it sent to that
+  watcher). The exit signal of a link to a process of another node is
+  an entry of a kind of its own, `"farexit"`, made whatever the reason
+  is. `FarNews(d)` is true of both. The others are delivered in the
+  step, as before.
+- **Others run meanwhile.** `Calm` waited only for kind `"link"` and
+  still does. `Bury` waited for everything on its way (`HardDoom = {}`)
+  and now lets `FarNews` be: a second process can end while the news of
+  the first is on its way. It still waits for messages and requests
+  (below, what is missing).
+- **`Reap`** delivers (unchanged): a `DOWN` goes into the mailbox and
+  ends the monitor's alias then, not at the death; an exit signal is an
+  `EXIT` message, or ends the process, by whether it traps exits when
+  the signal arrives.
+- **`Disconnect`** turns `FarNews` over the link into `noconnection`
+  (`FarCut`): step 122's rule, and the same for `"farexit"`. So a
+  process that does not trap exits and is linked to one that ended with
+  `:normal` can be ended by the link that goes.
+- **`NodeDown`** does the same for the news of a death on the node that
+  stops. Step 122 left it because no check could reach it; now one can.
+- **`unlink`** drops a `"farexit"` that is on its way; `link` while one
+  is on its way does nothing (the link is still the caller's).
+- What a process that is buried was to be told is dropped (nobody hears
+  it), which saves states.
+
+What it meets, and why it fits:
+
+- *A call to another node* (step 117): the `DOWN` of the call's monitor
+  was an entry already when the link or the node went, so the caller's
+  steps ask for one that is on its way (`FarDownDue`). A caller with a
+  reply waits until it is in and drops it. That loses no run: it can
+  arrive at once, and the caller drops it in any case.
+- *`demonitor`* waits for a `DOWN` on its way and then, with `:flush`,
+  takes it out of the mailbox. On the BEAM the monitor can be taken
+  away first; with `:flush` the caller cannot tell. Without `:flush` it
+  can: see the last section.
+- *Supervisors, gen_servers that monitor*: they see messages of a
+  mailbox, as before.
+- *Late names, dead pids* (steps 119, 120): entries of seven and six
+  elements are not `FarNews`; a death still waits for them.
+- *One node*: `Remote` is false without `nodes:`, every set and
+  condition is the one of before.
+
+No run of before is lost: the entry can arrive right after the burial
+(a link that is being made is made first; nothing else holds it back).
+Argued, not checked by a comparison of runs.
+
+### Why not only when a link can still go
+
+The cheaper variant asked for was: an entry only where the scenario can
+still lose the link, else deliver at once. It is not sound. The `DOWN`
+that is late matters without any cut: bob hears of the death and tells
+alice, and alice has his message before the `DOWN`. Real nodes show
+that 20 of 20 (`told` / `tells`), on two nodes and over a third one.
+The variant would have the run only where a cut is possible elsewhere
+in the program. And it is not needed: the full rule costs little
+(below). It was not built.
+
+### Seen on real nodes
+
+`test/step124_down_on_its_way_test.exs`, fixture
+`test/fixtures/down_on_its_way.ex`; the same functions in the model and
+on `:peer` nodes, three times each in the test; the counts are from 20
+runs each outside it (OTP 28.5.0.1, one machine, other checks running).
+"Slow": the worker ends with `{:shutdown, :bye}` (no atom) and has
+300000 local monitors, so telling its own node takes some milliseconds
+(14 ms between the first and the last `DOWN` in one run); in the model
+it has none. "Large": 64 MB ahead on the connection.
+
+| program | kernel before | model now | real nodes, 20 runs |
+|---|---|---|---|
+| `told` / `cuts`: slow, bob takes the link away at his `DOWN` | the reason | the reason; `noconnection` | 20 `noconnection` |
+| `told` / `tells`: slow, bob tells alice at his `DOWN` | `DOWN` first | `DOWN` first; bob's message first | 20 bob's message first |
+| the same on three nodes, told through b | `DOWN` first | both | 20 told first |
+| `watches_two` / `two_end`: large, two workers end, the link goes | both `normal` | each `normal` or `noconnection` | 20 both `noconnection` |
+| `stops` / `tells`: slow, alice stops the node when she is told | the reason | the reason; `noconnection` | 18 `noconnection`, 2 the reason |
+| `told_link` / `cuts`: a link | the reason | the reason; `noconnection` | 20 `noconnection` |
+| `told_link` / `tells`: a link | `EXIT` first | both | 20 bob's message first |
+| `helper_links` / `cuts_tells`: a link, no `trap_exit`, large, the worker ends with `:normal`, the link goes | lives | lives; ended with `noconnection` | 20 `noconnection` |
+| `helper_links` / `normal_tells`: the same, no link goes | lives | lives | 20 lives |
+| `unlinks` / `tells_pongs`: alice unlinks when she is told | the `EXIT` was there | it was there; none | 20 none |
+| `links_again` / `tells`: alice links again when she is told | first `EXIT`: the reason | the same | 20 the reason |
+| `unwatches` / `tells_pongs`: `demonitor` with `:flush` when told | no `DOWN` | no `DOWN` | 20 no `DOWN` |
+| `last_word` / `last_cuts`: the worker's last act is a large message to alice, the link goes | the message, `normal` | the message, and `normal` or `noconnection` | 20 no message, `noconnection` |
+
+The last line is what is still missing without `async_signals` (with it
+the model has the nodes' outcome).
+
+In two more programs tried first (a worker that ends with `:normal`
+and the same crowd of monitors, made after alice's) the nodes showed
+the old outcome only, 2 of 2 each: alice was told in her place in the
+line, before the crowd.
+
+### Outcomes that changed
+
+Of the checks that were there before this step, only step 122's have
+other kinds or outcomes, and each is one real nodes show (step 122's
+table):
+
+| check (no `async_signals`) | before | now | real nodes (step 122, 30 runs) |
+|---|---|---|---|
+| `watches` / `backlog_cuts` | `normal` | and `noconnection` | 30 `noconnection` |
+| `watches` / `ends_cuts` | `normal` | and `noconnection` | 30 `normal` there; `noconnection` with a slow worker, above |
+| `links` / `backlog_cuts` | `normal` | and `noconnection` | 29 `noconnection`, 1 `normal` |
+| `links` / `ends_cuts` | `normal` | and `noconnection` | 30 `normal` there; `noconnection` with a slow worker, above |
+| `asks` / `serves_cuts` | `normal` | and `nodedown` | 28 `nodedown`, 2 `normal` |
+
+Their kind goes from pass to a counterexample of `one_outcome`. Step
+122's test has the two outcomes now. No other expectation is changed.
+
+### Controls
+
+The kernel of before (`GLA_PRIV`, the files of `14afb69`) and this one,
+the same test files one after the other, one at a time, `GLA_STATES`
+compared line by line.
+
+28 test files as `mix test` runs them (no `:slow`): steps 83, 88, 89,
+90, 91, 92, 94 (both), 96, 97, 98, 99, 101, 102, 103 (both), 104, 105,
+107, 108, 109, 110, 111, 116, 117, 119, 120, 122. Every test passes with
+the kernel of before; with this one all but three of step 122's (the
+table above). All files together took 3162 s with the kernel of before
+and 3096 s with this one, with other programs running: no difference
+that can be told from the noise. 320 checks have the same kind and
+counts (fuzz modules with names drawn anew, 10 in each run, are the same
+but for the name). Of those that differ, without step 122's:
+
+| check | kind | distinct, before | now | |
+|---|---|---|---|---|
+| step 92 `stop` | pass | 1488 | 1552 | 1.04 |
+| step 92 `stop_named` | pass | 3784 | 4040 | 1.07 |
+| step 92 `kill_named`, `part_named`, `part_two`, `solo_kill_two` | counterexample | 6460, 77395, 250, 200 | 8973, 77428, 246, 195 | not comparable (4 workers, the search stops at the counterexample; steps 119, 120) |
+| step 96 `cut_plain` | pass | 136 | 142 | 1.04 |
+| step 105 `ended`, apart and together | counterexample | 176 | 198 | 1.12 |
+| step 110 `linked`, apart and together | counterexample | 152 | 168 | 1.11 |
+| step 110 `linked_watched`, apart and together | counterexample | 102 | 118 | 1.16 |
+| step 117 `noproc` | pass | 50 | 52 | 1.04 |
+| step 119 `monitor` (two checks) | counterexample; pass | 604; 68 | 612; 72 | 1.01; 1.06 |
+| step 119 `monitor_line` | counterexample | 692 | 700 | 1.01 |
+| step 119 `restart` | counterexample | 400 | 410 | 1.02 |
+
+Step 122's own: 1.07 to 1.25 without `async_signals`, the same with it.
+**Every Group check (steps 90, 94, 97, 98, 101, 102, 104, 109, 111) has
+the same counts**: no process of these scenarios that another node
+watches ends by itself, so the rule is not reached.
+
+Kinds and outcomes: the 8 files above with a difference or with
+monitors between nodes (steps 92, 96, 99, 105, 110, 117, 119, 120) were
+run again with both kernels and `GLA_OUTCOMES` (kind, property, whether
+the steps were together, the number of ends of runs and a hash of
+them): the 169 lines are the same, so the additional states lead to
+the same ends. Where a check collects no ends the line says the kind
+and the property only.
+
+The slow groups, `--seed 0`: group97 11 checks, 765 s with this kernel and
+762 s with the one of before; group94 17 checks, 1684 s and 1689 s. The passes have the same
+counts; a few counterexamples differ by at most 15 states (where the
+search stops).
+
+On one node: steps 16, 36, 67, 74 and 95 (monitors, links, tasks,
+`async_signals`), 102 checks, the same counts with both kernels.
+
+With the kernel of before 11 of the 13 tests of this step fail; the two
+that pass are "linked again" and "the monitor is taken away", which have
+one outcome with both.
+
+All of the above was before the commit was put on `main` with steps 123
+and 125. After that, steps 0, 94 (both), 105, 110, 117, 119, 120, 122,
+123, 124 and 125 pass; and for steps 94, 123 and 125 the kernel of
+`main` (`c6b7cb7`) and this one have the same counts in every check but
+step 123's `monitor_line` (692 and 700 distinct, apart and together).
+
+### What is still missing, and what is more
+
+Less than the BEAM has:
+
+1. Without `async_signals` a death still waits for the **messages and
+   requests** that are on their way (`Bury`; not for the news of other
+   deaths). So the last message of a process that is lost with the link
+   behind its death is a run with `async_signals` only; real nodes: 20
+   of 20 (`last_word`). The same rule keeps step 119's `restarts` out of
+   the default mode. `Bury` could let messages to other nodes be as it
+   lets `FarNews` be; this was not tried or measured. The assumption
+   says it.
+2. `demonitor(ref)` **without `:flush`** (and with `:info`) after the
+   caller has heard of the death some other way: on the BEAM the monitor
+   is still there, `:info` is true and no `DOWN` comes; the model lets
+   the `DOWN` arrive first, so it is in the mailbox and `:info` is
+   false. Older than this step (with `async_signals`, and step 120's
+   window). Argued, not run on nodes.
+3. With `async_signals` a link to a process of another node is refused,
+   as before. With `"farexit"` the reason step 122 gave for it
+   (`Disconnect` left the exit signal alone) is gone; what else the
+   option needs for links was not looked into.
+4. Timers and the clock wait until nothing is on its way (`Settled`), as
+   they do for messages.
+
+More: the news of a death has no place among the messages of OTHER
+processes of that node, so in the model bob's message can be first also
+where the dead process told the other node in time and the one
+connection keeps that order (reason an atom, nothing slow). The
+outcome is one the nodes have with another reason or another moment of
+the scheduler.
+
+### `node_steps: :together`
+
+Step 123 (on `main` since this step was begun) took "every entry has
+five elements" out of `GlaNodeStepsOk` and wrote the argument above
+`GlaAlone`. What this step adds to the steps x of that argument:
+
+| step | reads | writes |
+|---|---|---|
+| `Bury` of a process of another node | its status, heap, links, monitors, who of its watchers is alive, `sys.doomed` | `sys.doomed`; nothing of p's node (before this step: the end of a mailbox there) |
+| `Reap` of its `DOWN` | `sys.doomed`, the mailbox's length | the end of the mailbox, `sys.doomed`, `sys.als` (with an alias on the node `GlaAlone` is false) |
+| `Disconnect` with `DOWN`s on their way | `sys.doomed` | `sys.doomed` |
+
+None of it is written or read by an H or an Li (a step's beginning and
+its stretches between uses of tables) or by a step that goes first, and
+news on its way holds no process back. So the argument covers the
+`DOWN`, and Step 123's removal stands.
+
+It does not cover `"farexit"`: that can end a process, which no x of the
+argument does. The conjunct "no link between processes of two nodes" is
+enough for it: `Bury` makes one only from such a link, only `link` (a
+step of its own, never one that goes first) puts one into `sys.links`,
+and there is none at the start; so the state with the link, earlier in
+the same run, has failed the invariant, and the check is done with the
+steps apart. `GlaAlone` and the invariant name the kind too now; that
+changes no check. All of it argued; the comment in the kernel has it.
+
+Seen: steps 94 (both files), 120, 122, 123 and 124 with
+`GLA_NODE_STEPS=0` and `=1` (`GLA_OUTCOMES`): 79 checks with the same
+name in both, every one with the same verdict, property and ends of
+runs; none that ran on one side only but fuzz modules with names drawn
+anew. 18 of them have fewer states together. The tests that fail under
+a forced setting (11 with 0, 3 with 1) are ones that assert the setting
+itself, or fewer states than the check with the steps apart. New for
+this step: `works` / `works_cuts`, a `DOWN` on its way while both nodes
+use a table, a persistent term and a new reference: four ends, the same
+apart (190 distinct) and together (167).

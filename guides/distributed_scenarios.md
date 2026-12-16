@@ -160,6 +160,14 @@ What the model has between nodes:
   makes it `:noconnection`, as real nodes do
   (`test/step122_down_in_transit_test.exs`,
   `test/step124_down_on_its_way_test.exs`).
+- A death does not wait for what is on its way between nodes. A message
+  can arrive after the process that sent it has ended, and the link can
+  go behind that death and take the message along: the watcher has
+  `:noconnection` (or the reason, from a `DOWN` that was in) and never
+  the message. What a process sent to a node arrives there before the
+  news of its death (`test/step126_last_message_test.exs`).
+- `Process.demonitor/2` while the `DOWN` is on its way: the monitor is
+  still there (`:info` is `true`) and no `DOWN` comes.
 - Links between processes of two nodes (`:noconnection` when the link
   between the nodes goes, `:noproc` for a process that is gone). The
   exit signal of a process that ends is on its way like a `DOWN`, and
@@ -447,10 +455,9 @@ reached:
 - the `:global` cases above.
 
 Simplifications that do not stop the check (they are in the result's
-assumptions or in the notes): without `async_signals` the messages that
-are on their way arrive before a death is told (below; what another node
-is told of the death is on its way itself), and with `async_signals:
-true` a link to a process of another node is refused; a message sent to a
+assumptions or in the notes): without `async_signals` a signal inside
+one node takes effect when it is sent, and with `async_signals: true` a
+link to a process of another node is refused; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.
@@ -478,14 +485,11 @@ to know:
   can so return the reply in the model, where one connection has the
   `:noproc` first; the result is the one of a server that took the
   name a little earlier.
-- Without `async_signals`, the messages and requests that are on their
-  way arrive before a death is told (the kernel's rule for exit
-  signals). A server that ends and another that takes its name while a
-  request is on its way is therefore a run with `async_signals: true`
-  only, and so is a link that goes behind a death and takes the last
-  message of the process along with the `DOWN`; a name that is
-  given up and taken (`Process.unregister/1`, `Process.register/2`),
-  and a name that is taken late, need no option.
+- The process that had the name can end while the signal is on its way,
+  and another can take the name before it arrives: the monitor of a
+  call can so find the first server and its request the second (the
+  caller exits with the reason of the first, and the second has handled
+  the request). `async_signals` is not needed for that.
 
 Replay (`mix gla.check --replay`) is for one node: for a scenario with
 `nodes:` the script is not written.

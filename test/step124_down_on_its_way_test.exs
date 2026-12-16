@@ -257,17 +257,13 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
     assert Enum.uniq(real(dir, :unwatches, :tells_pongs, :told)) == [:none]
   end
 
-  # What the worker sent before it ended is ahead of the DOWN. Less than
-  # the nodes have: without async_signals a message that is on its way
-  # still arrives before the death is told, so the run in which the link
-  # takes both along (what the nodes show here, the message being large)
-  # is one with async_signals only.
+  # What the worker sent before it ended is ahead of the DOWN, and the
+  # link that goes can take both along, as the nodes show, the message
+  # being large. (Until step 126 that was a run with async_signals only.)
   test "the last message of the process that ends is ahead of the DOWN", %{dir: dir} do
     outcomes = two("last", :last_word, :last_cuts, :cut)
-    assert outcomes == [last: :noconnection, last: :normal]
-
-    async = two("last_async", :last_word, :last_cuts, :cut, async_signals: true)
-    assert async == [last: :noconnection, last: :normal, none: :noconnection]
-    among(real(dir, :last_word, :last_cuts, :cut), async)
+    assert outcomes == [last: :noconnection, last: :normal, none: :noconnection]
+    assert two("last_async", :last_word, :last_cuts, :cut, async_signals: true) == outcomes
+    among(real(dir, :last_word, :last_cuts, :cut), outcomes)
   end
 end

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A death does not wait any more for messages and requests that are on
+  their way between two nodes, also without `async_signals` (step 126).
+  So the last message of a process can be lost with the link behind its
+  death; a server can end, and another take its name, while a request is
+  on its way; the answer of a server that ends can be lost
+  (`{:nodedown, node}`); and a message of one node can arrive after the
+  `DOWN` of a process it has nothing to do with. Real nodes show each of
+  these (`test/step126_last_message_test.exs`). A check that passed can
+  find a counterexample now, and a scenario with nodes in which a
+  process ends with messages on their way can have more states (two of
+  Group's slow ones about three times as many). Without `nodes:` only
+  the next two points change anything, and only with `async_signals`.
+- `demonitor` while the `DOWN` is on its way: the monitor is still there
+  (`:info` is `true`) and no `DOWN` comes. Before, the `DOWN` always
+  arrived first. (On one node with `async_signals: true` too.) Nor does
+  a call to another node wait for a `DOWN` on its way before it returns.
+- Three orders the model had and the BEAM does not are gone: a message
+  sent through an alias that ended before the message arrived could be
+  received; the `DOWN` (or `EXIT`) of a process could overtake a message
+  that process had sent to a name of the watcher's node (with
+  `async_signals` only); the `:noproc` of a link to a process of
+  another node that is gone always came at once.
 - `GlaPlus.TwoNodes.run/5` takes `auto_connect: false`, as
   `GlaPlus.ThreeNodes.run/4` and scenarios do: the nodes are started
   with `-kernel dist_auto_connect never`, so a link that was cut is

@@ -343,8 +343,6 @@ IsDownFor(m, ref) ==
 FarWait(p)    == Calling(p) /\ "far" \in DOMAIN frame[p].wait
 FarRef(p)     == TRef(frame[p].wait.ref[1], frame[p].wait.ref[2])
 FarDownIdx(p) == FirstMatchIdx(mbox[p], LAMBDA m : IsDownFor(m, FarRef(p)))
-\* the DOWN message of the call's monitor is on its way to the caller
-FarDownDue(p) == \E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], FarRef(p))
 \* The server of a call is gone: it is dead (a call on one node), or the
 \* DOWN message of the call's monitor has arrived (between nodes: nothing
 \* else is known of the other node).
@@ -437,10 +435,18 @@ NotBefore(d) ==
 MonSignal(d, ref) == Len(d) = 7 /\ d[4] = "monitor" /\ RefOf(d[2]) = ref
 DropMon(D, ref) == LET ms == {d \in D : MonSignal(d, ref)}
                    IN  IF ms = {} THEN D ELSE Passed(D, CHOOSE d \in ms : TRUE)
+\* demonitor (step 126): the monitor is the caller's until the caller has
+\* taken in its DOWN message, so one that is on its way is dropped when it
+\* arrives. (The caller does not wait for it, with :flush neither: it can
+\* be behind a message that the dead process sent, which is lost or late.)
+DownOnWay(p, d, ref) == d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], ref)
+DropDown(D, p, ref) == LET ds == {d \in D : DownOnWay(p, d, ref)}
+                       IN  IF ds = {} THEN D ELSE Passed(D, CHOOSE d \in ds : TRUE)
 \* the monitor of a call to another node and its alias are taken away
-\* (and the monitor request, when it is still on its way to a name)
+\* (and the monitor request, when it is still on its way to a name, or
+\* the DOWN message, when that is)
 FarUnmon(s, ref) == [s EXCEPT !.mons = {m \in @ : m.ref # ref}, !.als = {a \in @ : a.ref # ref},
-                              !.doomed = DropMon(@, ref)]
+                              !.doomed = DropDown(DropMon(@, ref), ref[1], TRef(ref[1], ref[2]))]
 
 (* A dead process whose death still has consequences to deliver. *)
 Unburied(p) ==
@@ -478,13 +484,43 @@ Calm(p) == GlaAsyncSignals \/ ((\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.
 (* with and without async_signals for a monitor, and without it for a link *)
 (* (with it such a link is refused). Others run meanwhile: Calm does not   *)
 (* wait for a "farexit" (it does for a "link", the exit signal that takes  *)
-(* effect at once), and neither does the burial of another process. When   *)
+(* effect at once), and neither does the burial of another process. (A     *)
+(* link to a process of another node that is gone makes a "farexit" with   *)
+(* noproc: it comes from that node, behind what the process sent.) When    *)
 (* the link between the nodes goes first (Disconnect, NodeDown) the        *)
 (* watcher has noconnection: the monitor, or the link, is its node's until *)
 (* the signal is in. The noconnection of a monitor that a link that went   *)
 (* left behind (Disconnect, NodeDown) is an entry of this shape too.       *)
 FarNews(d) == /\ Len(d) = 5
               /\ d[4] = "farexit" \/ (d[4] = "down" /\ d[3] \in Procs /\ Remote(d[3], d[1]))
+(* A death does not wait for what is on its way between two nodes either   *)
+(* (step 126): messages, requests, replies, monitor requests and their     *)
+(* answers, whoever sent them (Bury). A link that goes can so lose the     *)
+(* last message of a process behind its death, and a name can have another *)
+(* process when a signal to it arrives. What the dead process sent stays   *)
+(* ahead of its news: in the watcher's line by the position, and a signal  *)
+(* to a name, whose receiver is not known yet, by NotBefore (LastNews).    *)
+(* A signal inside a node, and an exit signal that takes effect at once    *)
+(* ("link", "exit"), still comes before the burial.                        *)
+OnWire(d) == \/ FarNews(d)
+             \/ d[4] \in {"mail", "monitor", "down"} /\ d[3] \in Procs /\ Remote(d[3], d[1])
+\* the news of a death that comes over the connection, so behind all that
+\* process sent to the node (noconnection does not: the watcher's own node
+\* says it)
+LastNews(d) == /\ FarNews(d)
+               /\ (IF d[4] = "farexit" THEN d[2] ELSE Elem(d[2].msg, 5)) # TAtom("noconnection")
+\* what is on its way to q, which has ended, nobody gets, and a monitor
+\* that q asked for is nobody's: they leave with the burial of q. (An
+\* entry of seven elements that q carries stays: it is for who has the
+\* name.) The entries behind them need not wait for them any more.
+ForNobody(q, d) == \/ d[1] = q /\ Len(d) # 7 /\ OnWire(d)
+                   \/ d[3] = q /\ Len(d) = 7 /\ d[4] = "monitor"
+WithoutFor(D, q) ==
+  LET gla_left == {d \in D : ~ForNobody(q, d)}
+  IN  IF gla_left = D THEN D
+      ELSE {IF Len(x) = 7
+            THEN [x EXCEPT ![7] = {a \in @ : \E e \in gla_left : e[3] = x[3] /\ e[1] = a[1] /\ Sent(e) /\ e[5] <= a[2]}]
+            ELSE x : x \in gla_left}
 LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 
 (* Group leaders. Every process of a run starts with the same one, which  *)
@@ -790,11 +826,12 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE IF \E d \in Between(q, p) : d[4] = "farexit" THEN SysOk(True, sys, mb)
                   \* a process of another node: nothing is known of it here.
                   \* No link and none is made: the exit signal is noconnection;
-                  \* gone: noproc, when the other node has answered.
+                  \* gone: noproc, when the other node has answered (on its
+                  \* way behind what that process sent, as a "farexit").
                   ELSE IF Remote(p, q) /\ Apart(p, NodeAt(q))
                   THEN SysOk(True, [sys EXCEPT !.doomed = @ \cup {<<p, TAtom("noconnection"), q, "link", 0>>}], mb)
                   ELSE IF Remote(p, q) /\ ~Alive(q)
-                  THEN SysOk(True, [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.doomed = @ \cup {<<p, TAtom("noproc"), q, "link", 0>>}], mb)
+                  THEN SysOk(True, [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.doomed = @ \cup {Signal(q, p, TAtom("noproc"), "farexit")}], mb)
                   ELSE IF Remote(p, q)
                   THEN SysOk(True, [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.links = @ \cup {{p, q}}], mb)
                   ELSE IF ~Alive(q)
@@ -863,9 +900,9 @@ SysCall(p, op, g2, mb, loc) ==
          \* (with :info: whether the monitor was there to be removed)
          ELSE IF Len(g2) = 2 /\ \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("info")
          THEN SysOk(Bool((\E m \in sys.mons : m.ref = RefOf(g2[1]) /\ m.by = p)
-                         \/ \E d \in sys.doomed : d[3] = p /\ MonSignal(d, RefOf(g2[1]))),
+                         \/ \E d \in sys.doomed : (d[3] = p /\ MonSignal(d, RefOf(g2[1]))) \/ DownOnWay(p, d, g2[1])),
                     [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
-                                !.doomed = IF RefOf(g2[1])[1] = p THEN DropMon(@, RefOf(g2[1])) ELSE @,
+                                !.doomed = IF RefOf(g2[1])[1] = p THEN DropDown(DropMon(@, RefOf(g2[1])), p, g2[1]) ELSE @,
                                 !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
                                                      \/ a.mode # "demonitor"}],
                     IF \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("flush")
@@ -874,7 +911,7 @@ SysCall(p, op, g2, mb, loc) ==
          \* (the monitor of another process stays: only who monitors can
          \* take a monitor away)
          ELSE SysOk(True, [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
-                                      !.doomed = IF RefOf(g2[1])[1] = p THEN DropMon(@, RefOf(g2[1])) ELSE @,
+                                      !.doomed = IF RefOf(g2[1])[1] = p THEN DropDown(DropMon(@, RefOf(g2[1])), p, g2[1]) ELSE @,
                                       !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
                                                            \/ a.mode # "demonitor"}],
                     IF Len(g2) = 2 /\ g2[2] # Nil
@@ -894,7 +931,7 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("receive_response/2 by a process that did not make the request")
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.late = @ \cup {RefOf(g2[1])},
-                                !.doomed = DropMon(@, RefOf(g2[1])),
+                                !.doomed = DropDown(DropMon(@, RefOf(g2[1])), p, g2[1]),
                                 !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p}],
                     [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1])
                       /\ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>)))])
@@ -2277,30 +2314,41 @@ BatchProbe(o) ==
 (* async_signals. Its steps are such an x too:                             *)
 (*   - Bury of a process r of another node reads r's status, heap, tables, *)
 (*     links and monitors, who is alive of those that watch it, and        *)
-(*     sys.doomed (nothing but news may be on its way); of p's node it     *)
-(*     writes nothing any more: the DOWN message that it put into a        *)
-(*     mailbox of p's node is an entry of sys.doomed now.                  *)
+(*     sys.doomed (nothing inside a node may be on its way); of p's node   *)
+(*     it writes nothing any more: the DOWN message that it put into a     *)
+(*     mailbox of p's node is an entry of sys.doomed now. Since step 126   *)
+(*     it happens with messages and requests on their way between nodes    *)
+(*     too, and takes those for r out of sys.doomed (WithoutFor), those of *)
+(*     p's node among them: p's code does not read them, and only the end  *)
+(*     of a step of p (a send) looks at the places of what p has sent.     *)
 (*   - Reap of that DOWN is Reap of a DOWN of five elements, as above: the *)
 (*     end of a mailbox, sys.doomed, and sys.als where GlaAlone is false.  *)
 (*   - Disconnect, a step of a process of another node, rewrites entries   *)
 (*     of sys.doomed (FarCut), and nobody's code reads those. (NodeDown:   *)
 (*     GlaNodeStepsOk has none.)                                           *)
+(*   - Reap of a message sent through an alias asks whether the alias is   *)
+(*     still there (step 126): only a step of the process whose alias it   *)
+(*     is, or a DOWN message to it, ends one, where a step ends.           *)
+(*   - demonitor is the end of a step (none of GlaLocalOps); that it takes *)
+(*     a DOWN message off its way is a write of sys.doomed there. The same *)
+(*     of a call that returns or gives up (and a call to another node      *)
+(*     fails GlaNodeStepsOk).                                              *)
 (* An H or an Li writes none of what these read (a process's links, its    *)
 (* monitors, its status and sys.doomed are written where a step ends), and *)
 (* news on its way holds back no step of a process: Calm and MailboxReady  *)
 (* do not look at it. What does wait for it, the steps that ask for        *)
-(* Settled (the clock, a timer, RgForget, PgForget) and LateDown, waited   *)
-(* for messages in the same way, and no H, Li or step that goes first      *)
+(* Settled (the clock, a timer, RgForget, PgForget), waited for messages   *)
+(* in the same way, and no H, Li or step that goes first                   *)
 (* writes sys.doomed.                                                      *)
 (*   - The exit signal of a link ("farexit") is not such an x: it can end  *)
 (*     a process of p's node between H and E. It is made by Bury, from an  *)
 (*     entry of sys.links of two nodes, and only a call of the kernel puts *)
 (*     one there (link, never a step that goes first, and no link is there *)
-(*     at the start). So every run with a farexit has an earlier state     *)
-(*     with that link, which fails GlaNodeStepsOk, and what was taken      *)
-(*     together up to that state was sound. GlaAlone and GlaNodeStepsOk    *)
-(*     name the kind all the same, so that they say by themselves what     *)
-(*     they need.                                                          *)
+(*     at the start); or link itself makes it, for a process that is gone. *)
+(*     So every run with a farexit has an earlier state with that link, or *)
+(*     begins to have one in the state that link leads to; either fails    *)
+(*     GlaNodeStepsOk (it names the kind, and so does GlaAlone), and what  *)
+(*     was taken together up to that state was sound.                      *)
 (*                                                                         *)
 (* What is not visited: the states in which p is between two uses. They    *)
 (* differ from a state that is visited in p's frame, the node's tables,    *)
@@ -2416,8 +2464,6 @@ Apply(p, o0, mb, ctx0, lst0) ==
              \* those on their way)
              IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarGone(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
              ELSE Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
-     ELSE IF o.tag = "sys" /\ o.op \in {"demonitor", "give_up_request"}
-          THEN ~\E d \in sys.doomed : d[1] = p /\ d[4] = "down" /\ IsDownFor(d[2], o.args[1])
      \* (a call to another node is a signal after those on their way: it
      \* does not wait for them, and one link that goes can take them all)
      ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
@@ -2656,8 +2702,7 @@ Resume(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
   /\ Calling(p)
   \* (of a call to another node: the monitor goes with the reply, and a
-  \* DOWN message of it that has arrived; one on its way arrives first)
-  /\ FarWait(p) => ~FarDownDue(p)
+  \* DOWN message of it that has arrived or is on its way: FarUnmon)
   /\ LET i == ReplyIdx(p)
      IN  /\ i > 0
          /\ LET m == mbox[p][i]
@@ -2761,9 +2806,8 @@ CallTimeout(p) ==
   /\ sys.ctmo < MaxCallTimeouts
   /\ GlaClock => frame[p].wait.at <= sys.now
   \* (of a call to another node: demonitor(Mref, [flush]) takes the monitor
-  \* and its alias away, and a DOWN message that has arrived; one that is
-  \* on its way arrives first)
-  /\ FarWait(p) => ~FarDownDue(p)
+  \* and its alias away, and a DOWN message that has arrived or is on its
+  \* way: FarUnmon)
   /\ LET r   == TTup(<<TAtom("timeout"), frame[p].wait.mfa>>)
          lst == [act |-> IF FarWait(p) THEN "fartimeout" ELSE "down", p |-> p, in |-> <<>>,
                  out |-> <<IF FarWait(p) THEN "callexit" ELSE "exit", r>>, loc |-> ""]
@@ -2931,7 +2975,9 @@ Reap(d) ==
   /\ (d[4] # "monitor" \/ Alive(d[1]) \/ ~Unburied(d[1]))
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
   \* (a signal to a name that the sender sent to the node earlier is first)
-  /\ Sent(d) => NotBefore(d)
+  \* (and so is one that a process sent before it ended, whose news d is)
+  \* (... or the noproc for a monitor of its pid)
+  /\ (Sent(d) \/ LastNews(d) \/ (Len(d) = 6 /\ IsPid(d[6]))) => NotBefore(d)
   /\ LET q == d[1]
          reason == IF d[4] = "exit" /\ d[2] = TAtom("kill") THEN TAtom("killed") ELSE d[2]
          msg == IF d[4] \in {"mail", "down"} THEN d[2] ELSE ExitMsg(d[3], reason)
@@ -2941,7 +2987,9 @@ Reap(d) ==
                                /\ IsDownFor(d[2], TRef(a.ref[1], a.ref[2]))}}
          seen(m) == IF "al" \in DOMAIN m /\ m.al \in closed THEN Info(m.msg) ELSE m
          \* (a reply from another node whose alias has ended is dropped)
-         gla_stale == d[4] = "mail" /\ d[2].k = "reply" /\ ~FarReplyLands(q, d[2].ref)
+         \* (and so is a message sent through an alias that has ended)
+         gla_stale == d[4] = "mail" /\ ((d[2].k = "reply" /\ ~FarReplyLands(q, d[2].ref))
+                                        \/ ("al" \in DOMAIN d[2] /\ ~\E a \in sys.als : a.ref = d[2].al))
          gla_mail == (d[4] \in {"mail", "down"} /\ ~gla_stale) \/ (d[4] # "monitor" /\ d[4] \notin {"mail", "down"} /\ q \in sys.trap /\ ~(d[4] = "exit" /\ d[2] = TAtom("kill")))
          gla_kill == d[4] \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
          lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
@@ -2963,10 +3011,10 @@ Reap(d) ==
 (* reason is, and whether that process traps exits is asked when it        *)
 (* arrives (Reap): the link that goes can make it noconnection.            *)
 Bury(p) ==
-  \* (what others have on its way arrives first, but not what another node
-  \* is told of a death: FarNews. Nothing of p's own is on its way then
-  \* but that, so its news is behind all p has sent.)
-  /\ halt = <<>> /\ Unburied(p) /\ (GlaAsyncSignals \/ \A d \in HardDoom : FarNews(d))
+  \* (what is on its way inside a node arrives first, but not what is on
+  \* its way between two nodes: OnWire. What p itself has on its way there
+  \* stays ahead of its news: SignalPos, LastNews.)
+  /\ halt = <<>> /\ Unburied(p) /\ (GlaAsyncSignals \/ \A d \in HardDoom : OnWire(d))
   /\ LET reason   == status[p].reason
          linked   == {q \in Procs \ {p} : {p, q} \in sys.links /\ Alive(q)}
          farpeers == {q \in linked : Remote(p, q)}
@@ -3029,8 +3077,9 @@ Bury(p) ==
                                !.atag   = {r \in @ : r[1] # p},
                                !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                                !.doomed = {IF d[4] = "mail" /\ d[3] = p THEN [d EXCEPT ![2] = strip(@)] ELSE d :
-                                             \* (what p was to be told of other deaths, nobody hears)
-                                             d \in {d \in @ : ~(d[1] = p /\ FarNews(d))}} \cup
+                                             \* (what is on its way to p, nobody hears)
+                                             d \in (IF GlaAsyncSignals THEN {d \in @ : ~(d[1] = p /\ FarNews(d))}
+                                                   ELSE WithoutFor(@, p))} \cup
                                  (IF GlaAsyncSignals THEN {Signal(p, q, reason, "link") : q \in peers}
                                   ELSE IF reason = TAtom("normal") THEN {}
                                   ELSE {<<q, reason, p, "link", 0>> : q \in peers \ trapping})
@@ -3133,12 +3182,13 @@ Land(t) ==
 (* does not arrive with the call: on the BEAM                              *)
 (*   r = monitor(process, Dead), receive {'DOWN', r, ...} after 0 -> none  *)
 (* gives none nearly always, and demonitor(r, [info]) right after the      *)
-(* call is true. It arrives before time passes.                            *)
+(* call is true. It arrives before time passes, and does not wait for what *)
+(* is on its way between nodes (step 126).                                 *)
 (* (A pid of another node is not here: its request is a signal to that     *)
 (* node and the noproc one on its way back, step 120, FarGone.)            *)
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
-  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE HardDoom = {})
+  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE \A d \in HardDoom : OnWire(d))
   /\ LET lst == [act |-> "late", p |-> m.by, in |-> <<>>,
                  out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
      IN  IF Len(mbox[m.by]) >= MaxMailbox

@@ -277,28 +277,29 @@ defmodule GlaPlus.Step119LateLookupTest do
       opts = @timed ++ [expect_exit: [spawned1: :killed]]
       restarted = fn reply, count -> {{:ok, {reply, count}}, {:ok, :restarted}} end
 
-      common = [
-        restarted.({:ok, 1}, 100),
-        restarted.({:ok, 101}, 101),
-        restarted.({:exit, :killed}, 100),
-        restarted.({:exit, :noproc}, 100),
-        # (new) the monitor arrives when the first is gone and the
-        # second is not there yet, the request when it is
-        restarted.({:exit, :noproc}, 101)
-      ]
+      all =
+        Enum.sort([
+          restarted.({:ok, 1}, 100),
+          restarted.({:ok, 101}, 101),
+          restarted.({:exit, :killed}, 100),
+          restarted.({:exit, :noproc}, 100),
+          # (new) the monitor arrives when the first is gone and the
+          # second is not there yet, the request when it is
+          restarted.({:exit, :noproc}, 101),
+          # The monitor finds the first server and the request the second:
+          # the first ends while the request is on its way. (With
+          # async_signals only until step 126, whose test has it on real
+          # nodes.)
+          restarted.({:exit, :killed}, 101)
+        ])
 
       {_, outcomes} = two("restart", :asks_restarted, :restarts, opts)
-      assert outcomes == Enum.sort(common)
+      assert outcomes == all
 
-      # The monitor finds the first server and the request the second:
-      # the first has to end while the request is on its way. Without
-      # async_signals a death waits until everything on its way has
-      # arrived (the kernel's rule for exit signals, an assumption the
-      # result lists), so this run is there with async_signals only.
       {_, outcomes} =
         two("restart_async", :asks_restarted, :restarts, [async_signals: true] ++ opts)
 
-      assert outcomes == Enum.sort([restarted.({:exit, :killed}, 101) | common])
+      assert outcomes == all
 
       seen =
         for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.LateLookup, :asks_restarted, :restarts)

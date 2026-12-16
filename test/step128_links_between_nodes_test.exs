@@ -4,7 +4,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   end has its own half of a link, and `link/1` and `unlink/1` are on
   their way to the other end like a message. And `Process.exit/2` to a
   process of another node, a signal on its way with and without the
-  option. (Fixture
+  option; and a node that stops, with it. (Fixture
   `test/fixtures/links_between_nodes.ex`; real nodes with
   `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes`.)
 
@@ -66,14 +66,17 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
         for t <- r.terminals do
           List.to_tuple(
             for who <- Enum.take([:alice, :bob, :carol], n) do
-              {:ok, v} = TwoNodes.norm(t[who])
-              v
+              value(TwoNodes.norm(t[who]))
             end
           )
         end
       )
     )
   end
+
+  # (of a node that was stopped: {:exit, :"$nodedown"}, there and here)
+  defp value({:ok, v}), do: v
+  defp value({:exit, :"$nodedown" = v}), do: v
 
   defp model(funs, opts \\ [], mod \\ Fix.LinksBetweenNodes),
     do: ends(check(Enum.join(funs, "_"), mod, funs, opts), length(funs))
@@ -86,7 +89,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
           _ -> ThreeNodes.run(dir, Fix.LinksBetweenNodes, funs, opts)
         end
 
-      List.to_tuple(for {:ok, v} <- Tuple.to_list(seen), do: v)
+      List.to_tuple(for v <- Tuple.to_list(seen), do: value(v))
     end
   end
 
@@ -220,6 +223,23 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
       outcomes = model(funs, opts, Fix.DownOnItsWay)
       assert length(outcomes) == n, inspect({funs, outcomes})
       assert model(funs, opts ++ @async, Fix.DownOnItsWay) == outcomes
+    end
+  end
+
+  # ---- the node of the other end stops
+
+  test "a node that stops: noconnection, or the reason that was in", %{dir: dir} do
+    gone = :"$nodedown"
+
+    for {funs, outcomes, opts} <- [
+          {[:stops_linked, :two_workers], [{{:noconnection, :noconnection}, gone}], []},
+          {[:stops_told, :tells_waits], [{:noconnection, gone}, {@bye, gone}], []},
+          {[:stops_kills, :watched_worker], [{:noconnection, gone}, {:shutdown, gone}],
+           [expect_exit: [spawned1: :noconnection, spawned2: :noconnection]]}
+        ] do
+      assert model(funs, opts) == outcomes
+      assert model(funs, opts ++ @async) == outcomes
+      among(real(dir, funs), outcomes)
     end
   end
 

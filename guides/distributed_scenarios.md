@@ -171,7 +171,14 @@ What the model has between nodes:
 - Links between processes of two nodes (`:noconnection` when the link
   between the nodes goes, `:noproc` for a process that is gone). The
   exit signal of a process that ends is on its way like a `DOWN`, and
-  is `:noconnection` when the link goes first.
+  is `:noconnection` when the link goes first. With `async_signals:
+  true` what `Process.link/1` and `Process.unlink/1` tell the other end
+  is on its way too ("Links and `async_signals`", below).
+- `Process.exit/2` to a process of another node: a signal on its way,
+  in its place among the messages of its sender, and lost when the link
+  between the nodes goes first. `:kill` ends a process that traps exits
+  (`:killed`); the reason `:kill` of a link can be trapped
+  (`test/step128_links_between_nodes_test.exs`).
 - `Node.monitor/2` (one `{:nodedown, node}`) and
   `:net_kernel.monitor_nodes/1` (`{:nodedown, node}` and
   `{:nodeup, node}`, on their way like messages).
@@ -440,9 +447,8 @@ reached:
   `Node.spawn` (as calls the model does not have), and
   `GenServer.start` or `start_link` of a process on another node (a
   process started during the run is on its creator's node);
-- `Process.exit/2` to a process of another node, and stop requests
-  across nodes ("remote links, exit signals and stop requests are not
-  modelled");
+- a stop request (`GenServer.stop`, `:sys.terminate`) to a process of
+  another node, and `Process.exit/2` to an alias of one;
 - `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
   by one process;
 - `:net_kernel.monitor_nodes/2` with options, a second
@@ -451,16 +457,40 @@ reached:
 - a distributed `Registry`;
 - a process that stops or starts its own node; a node started more
   often than `restart:` has entries for it; a node that stops with
-  `async_signals` or `lifecycle`;
+  `lifecycle`;
 - the `:global` cases above.
 
 Simplifications that do not stop the check (they are in the result's
 assumptions or in the notes): without `async_signals` a signal inside
-one node takes effect when it is sent, and with `async_signals: true` a
-link to a process of another node is refused; a message sent to a
+one node takes effect when it is sent, and `Process.link/1` and
+`Process.unlink/1` of a process of another node do so at both ends at
+once (below); a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.
+
+### Links and `async_signals`
+
+On the BEAM each end of a link has its own half, and the other end hears
+of `Process.link/1` and `Process.unlink/1` when a signal arrives. With
+`async_signals: true` the model has that; without it both ends change at
+once, and these runs are missing, though real nodes show them
+(`test/step128_links_between_nodes_test.exs`):
+
+- the link between the nodes goes before the other end has heard of
+  `unlink`: that end still gets `:noconnection`, and ends if it does not
+  trap exits;
+- it goes before the other end has heard of `link`: only the process
+  that called `link` gets `:noconnection`;
+- `unlink` and then `link` again while the exit signal of the first link
+  is on its way: that signal ends the second link;
+- a link goes, and the process unlinks before it has taken in the
+  `:noconnection`: it gets none.
+
+So use `async_signals: true` for a scenario that takes links between
+nodes away, or makes them, at about the time the nodes part.
+
+### Names of another node
 
 A name of another node (`{name, node}`) is looked up by that node when
 the signal arrives: a message of `send`, a cast, a monitor, and the

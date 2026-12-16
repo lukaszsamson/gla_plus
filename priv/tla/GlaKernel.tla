@@ -776,7 +776,7 @@ GnUse(op, args) ==
 
 \* a process that waits for a node to be down, or up (NodeDown, NodeUp)
 NodeWait(p) == Alive(p) /\ "gn" \in DOMAIN frame[p].wait /\ frame[p].wait.gn \in {"node_stop", "node_start"}
-NodeOpOk(p, args) == Len(args) = 1 /\ args[1] \in GlaNodes /\ args[1] # NodeAt(p) /\ ~GlaAsyncSignals /\ ~GlaLifecycle
+NodeOpOk(p, args) == Len(args) = 1 /\ args[1] \in GlaNodes /\ args[1] # NodeAt(p) /\ ~GlaLifecycle
 \* a node has been down: the model has no :global for that
 NodeLost(s) == s.down # {} \/ \E gla_n \in GlaNodes : s.boots[gla_n] > 0
 
@@ -864,7 +864,6 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GlaPlus.Node.stop/1 and start/1 take one of the nodes of the scenario's nodes:")
          ELSE IF g2[1] = NodeAt(p)
          THEN SysUnsup("a process that stops or starts its own node is not modelled")
-         ELSE IF GlaAsyncSignals THEN SysUnsup("a node that stops, with async_signals, is not modelled")
          ELSE IF GlaLifecycle THEN SysUnsup("a node that stops, with lifecycle, is not modelled")
          ELSE SysOk(TAtom("ok"), sys, mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
@@ -3582,7 +3581,11 @@ GnResolved ==
 (*   - what the node had is gone: names, tables, persistent_term, timers,  *)
 (*     aliases, pg scopes and their members, node monitors, subscriptions; *)
 (*   - what was on its way to it is lost, and so are the messages and the  *)
-(*     monitor requests on their way from it.                              *)
+(*     requests on their way from it.                                      *)
+(* With async_signals one of its processes can have ended with its news    *)
+(* not sent yet (a process that is not buried): nobody hears of that       *)
+(* death, the monitors and links of other nodes end with noconnection as   *)
+(* for one that lived.                                                     *)
 (* While it is down nothing connects to it (Dial, Apart): a message is     *)
 (* lost, a monitor and a link end with noconnection, Node.connect/1 is     *)
 (* false. The start makes the processes the scenario lists for that start  *)
@@ -3607,6 +3610,8 @@ NodeDown(p) ==
                        \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "down", 1>> :
                                d \in {e \in gla_named : e[4] = "monitor" /\ e[3] \notin gla_gone}}
                        \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "down", 1>> : d \in gla_back}
+                       \* (a link with async_signals, as in Disconnect)
+                       \cup {HalfLost(h) : h \in {h \in sys.flk : h[2] \in gla_gone /\ Alive(h[1])}}
          gla_lost == UNION {{<<a, TAtom("noconnection"), (CHOOSE b \in l : b # a), "link", 0>> : a \in l \ gla_gone} : l \in gla_links}
          gla_news == UNION {NodeNews("nodedown", e) \cup NodeDowns(e) : e \in gla_all \cap sys.conn}
                        \cup UNION {NodeDowns(e) : e \in gla_all \ sys.conn}
@@ -3627,6 +3632,7 @@ NodeDown(p) ==
                           !.nodemon = {x \in @ : x[1] \notin gla_gone /\ x[2] # gla_n},
                           !.mons = {m \in @ : m \notin gla_mons /\ m.by \notin gla_gone /\ m.of \notin gla_gone},
                           !.links = @ \ gla_links,
+                          !.flk = {h \in @ : h[1] \notin gla_gone},
                           !.trap = @ \ gla_gone,
                           !.timers = {t \in @ : t.ref[1] \notin gla_gone},
                           !.reg = {e \in @ : e[2] \notin gla_gone},
@@ -3641,7 +3647,7 @@ NodeDown(p) ==
                           \* (the news of a death on the node that is on its way from it is
                           \* lost with the link, as in Disconnect: noconnection)
                           !.doomed = {IF FarNews(d) /\ d[3] \in gla_gone THEN FarCut(d) ELSE d :
-                                        d \in {d \in @ \ (gla_named \cup gla_back) : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ d[4] \in {"mail", "monitor", "exit"})}}
+                                        d \in {d \in @ \ (gla_named \cup gla_back) : d[1] \notin gla_gone /\ ~(d[3] \in gla_gone /\ WireOnly(d))}}
                                        \cup gla_lost \cup gla_down \cup {d \in gla_news : d[1] \notin gla_gone}]
              /\ last' = lst
              /\ UNCHANGED <<st, result, refc, halt>>

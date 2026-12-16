@@ -605,6 +605,68 @@ defmodule Fix.LinksBetweenNodes do
     if there(a) == :none, do: {:later, exit_of(a)}, else: :there
   end
 
+  # ---- the node of the other end stops
+
+  # alice is linked to one worker and monitors another, and stops their node
+  def stops_linked(bob) do
+    trap()
+    w1 = linked()
+    w2 = live()
+    ref = Process.monitor(w2)
+    asks(bob)
+    :ok = GlaPlus.Node.stop(node(bob))
+    {exit_of(w1), down(ref)}
+  end
+
+  def two_workers(alice) do
+    {w1, _} = worker(:shutdown)
+    {w2, _} = worker(:shutdown)
+    send(alice, {:live, w1})
+    receive do: (:watching -> :ok)
+    send(alice, {:live, w2})
+    pongs(alice)
+    receive do: (:never -> :ok)
+  end
+
+  # ... when she has heard that the worker is gone
+  def stops_told(bob) do
+    trap()
+    w = linked()
+    receive do: (:over -> :ok)
+    :ok = GlaPlus.Node.stop(node(bob))
+    exit_of(w)
+  end
+
+  def tells_waits(alice) do
+    :told = tells_only(alice)
+    receive do: (:never -> :ok)
+  end
+
+  # ... while the two of them end one another: alice's own helper, linked
+  # to the worker, does not trap exits
+  def stops_kills(bob) do
+    {_h, r} =
+      helper(fn pid ->
+        true = Process.link(pid)
+        send(pid, :watching)
+        receive do: (:never -> :ok)
+      end)
+
+    receive do: (:watched -> :ok)
+    :ok = GlaPlus.Node.stop(node(bob))
+    down(r)
+  end
+
+  def watched_worker(alice) do
+    {w, r} = worker(:shutdown)
+    send(alice, {:live, w})
+    receive do: (:watching -> :ok)
+    send(alice, :watched)
+    send(w, :stop)
+    _ = down(r)
+    receive do: (:never -> :ok)
+  end
+
   # (an alias of bob's: not modelled)
   def exits_alias(_bob) do
     a = receive(do: ({:alias, a} -> a))

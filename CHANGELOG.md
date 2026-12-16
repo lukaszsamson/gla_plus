@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- With `async_signals: true` a process can be linked to one of another
+  node (step 128; before, the check stopped as unsupported). Each end
+  has its own half of the link, and `Process.link/1` and
+  `Process.unlink/1` are on their way to the other end like a message.
+  Real nodes show the runs that come of it
+  (`test/step128_links_between_nodes_test.exs`): a process that was
+  unlinked still gets `:noconnection` when the nodes part before it has
+  heard of that; one that was being linked gets nothing; a link made
+  again is ended by the exit signal of the first one. Without the option
+  both ends change at once, as before, and these runs are missing; the
+  assumptions say so.
+- `Process.exit/2` to a process of another node, with and without
+  `async_signals` (step 128; before: unsupported). The signal is on its
+  way in its place among the messages of its sender, and is lost when
+  the link between the nodes goes first. A stop request
+  (`GenServer.stop`) to a process of another node is still unsupported.
+- A node can stop (`GlaPlus.Node.stop/1`) in a scenario with
+  `async_signals: true` (step 128).
 - A death does not wait any more for messages and requests that are on
   their way between two nodes, also without `async_signals` (step 126).
   So the last message of a process can be lost with the link behind its

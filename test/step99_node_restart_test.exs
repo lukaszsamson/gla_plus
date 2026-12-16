@@ -36,7 +36,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
 
   A process that stops its own node, a node that is no node of the
   scenario, more starts than `restart:` has entries, `:global` with a
-  node that stops, `async_signals` and `lifecycle` stop the check.
+  node that stops, and `lifecycle` stop the check.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, ThreeNodes, TwoNodes}
@@ -272,7 +272,6 @@ defmodule GlaPlus.Step99NodeRestartTest do
           {"no_entry", :news, nil, [], "more often than restart:"},
           {"global_names", :stops_with_global, nil, [], "while :global has names or locks"},
           {"global_after", :global_after, nil, [], ":global after a node has stopped"},
-          {"async", :stops, nil, [async_signals: true], "with async_signals"},
           {"lifecycle", :stops, nil, [lifecycle: true], "with lifecycle"}
         ] do
       test name do

@@ -45,10 +45,11 @@ VARIABLES
   lifecycle, \* optional start and exit events
   gla_turn,  \* node_steps: how many steps in a row were taken before all others
   gla_doze,  \* node_steps: the sleeps begun before all others, to be looked at again (GlaDozeOk)
+  gla_far,   \* node_steps: a step told other nodes something before all others (GlaFarOk)
   last      \* what the last action did; for traces only, not in the VIEW
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
-view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, gla_turn, gla_doze>>
+view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, gla_turn, gla_doze, gla_far>>
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -2409,7 +2410,8 @@ BatchProbe(o) ==
 (* do not look at it. What does wait for it, the steps that ask for        *)
 (* Settled (the clock, a timer, RgForget, PgForget), waited for messages   *)
 (* in the same way, and no H, Li or step that goes first                   *)
-(* writes sys.doomed.                                                      *)
+(* writes sys.doomed but for a send to another node (GlaFarSend, which has *)
+(* an argument of its own: GlaFarSteps).                                   *)
 (*   - The exit signal of a link ("farexit") is not such an x: it can end  *)
 (*     a process of p's node between H and E. It is made by Bury, for a    *)
 (*     half of a link between two nodes (sys.flk), by ReapLink (noproc),   *)
@@ -2617,6 +2619,7 @@ Apply(p, o0, mb, ctx0, lst0) ==
 -----------------------------------------------------------------------------
 (* Actions *)
 
+GlaNoFar == [look |-> {}, bad |-> FALSE]
 Init ==
   /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE) /\ TLCSet(3, FALSE)   \* "said already", per probe
   /\ TLCSet(4, FALSE)
@@ -2631,7 +2634,7 @@ Init ==
   /\ heap   = [p \in Procs |-> EmptyHeap]
   /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
   /\ lifecycle = <<>>
-  /\ gla_turn = 0 /\ gla_doze = {}
+  /\ gla_turn = 0 /\ gla_doze = {} /\ gla_far = GlaNoFar
   /\ sys    = SysInit
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
@@ -3697,7 +3700,7 @@ NodeUp(p) ==
 (* not), Node.list/0 and what makes or takes a link, monitors,             *)
 (* cancel_timer (the timer may fire), spawn and start (the order of the    *)
 (* pids), alive?, every send, and the first step of a callback (it takes   *)
-(* the message).                                                           *)
+(* the message). With GlaFarSteps some of these are first too: see there.  *)
 (*                                                                         *)
 (* A row of such steps that came back to a state would keep every other    *)
 (* process from running for ever. A return ends a row (the server takes   *)
@@ -3796,15 +3799,182 @@ GlaDozeSeen(p, f) ==
                                             THEN TAtom("$timeout") ELSE TAtom("ok"),
                                             HeapOf(p)), StackOf(f.ctx))}} : TRUE
 GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
+(* GlaFarSteps (step 127): more steps go first, with GlaAlone(p). Write t  *)
+(* for the step, t = H C E as above: H goes on or takes a message, C is    *)
+(* code (what GlaAlone says of it stands), E is how it ends.               *)
+(*                                                                         *)
+(*   H: p takes the oldest message as an idle GenServer (Receive; a cast   *)
+(*   or an info), or the first one its receive accepts (Recv). Others put  *)
+(*   messages behind the last one (Reap, ReapNamed, Fire, LateDown), and   *)
+(*   that changes neither which one is taken nor what is left. A message   *)
+(*   for p that is still on its way comes behind the one that is taken, in *)
+(*   every run in which that one is in the mailbox first. Not taken first: *)
+(*   the giving up of a receive (below), and messages that are requests of *)
+(*   gen_server's or sys's (GlaKindTaken).                                 *)
+(*                                                                         *)
+(*   E is one of those above, or                                           *)
+(*     recv        any receive begins (the sleeps did). p's frame is       *)
+(*                 written and nothing else: p has no alias (GlaAlone), so *)
+(*                 AliasSeen changes nothing, and the clock stands still.  *)
+(*                 What the receive then does is not taken first unless it *)
+(*                 takes a message.                                        *)
+(*     GlaFarSend  a message to a pid or a name of another node to which   *)
+(*                 there is a link. It writes p's frame and one entry of   *)
+(*                 sys.doomed (or none, for a pid that is known to be      *)
+(*                 gone). The entry can arrive at any moment from then on, *)
+(*                 as in the run in which it is sent later.                *)
+(*     GlaFarLook  Node.list/0 and monitor_nodes, with a link to every     *)
+(*                 other node: they read and write what only a link that   *)
+(*                 comes or goes reads or writes (sys.conn, sys.nmon).     *)
+(*                 Only with three nodes: on two the notes it needs        *)
+(*                 (gla_far.look) made more states than it saved.          *)
+(*                                                                         *)
+(* GlaFarSend against a step x that the model with the steps apart can     *)
+(* take before it:                                                         *)
+(*   - x makes, delivers or drops entries of other senders: another line   *)
+(*     (the positions are per sender and receiver, `before` is per sender, *)
+(*     and the sender is p, which stands still).                           *)
+(*   - x delivers an earlier entry of p: the new one has its place behind  *)
+(*     it, and Passed moves it up (and its `before`). The same entry as    *)
+(*     when it is made after x.                                            *)
+(*   - x is a step of the receiver, its death or its burial: they do not   *)
+(*     read the entry. An entry for a process that is gone has no effect   *)
+(*     when it arrives, and leaves with the burial, where a message sent   *)
+(*     later is not made or arrives for nobody.                            *)
+(*   - x gives or takes a name: that is read when the entry arrives. Only  *)
+(*     the carrier is chosen when the entry is made, and it can be another *)
+(*     process than it would be after x. It is of the same node (GlaFarSend*)
+(*     asks for one that is there from the start), and position and        *)
+(*     `before` say the same for either: behind all that p sent to that    *)
+(*     node before, ahead of all it sends later. So the states differ in   *)
+(*     how the order is written and in no step that can be taken.          *)
+(*   - x is a Bury or a LateDown: they do not wait for what is on its way  *)
+(*     between nodes (OnWire). The clock does not move before t: p can     *)
+(*     take a step.                                                        *)
+(*   - x is an arrival of something else than a message: a monitor request *)
+(*     is in p's line and in `before` like a message, also one for a pid,  *)
+(*     and reads the receiver and not the entries behind it. A request for *)
+(*     a link, the end of one, its exit signal (ReapLink, "farexit") and   *)
+(*     the signal of Process.exit/2 ("exit") are in no run that counts:    *)
+(*     link/1 gives the caller its half in the same step, and              *)
+(*     GlaNodeLinksOk fails in the state it leads to, as GlaNodeStepsOk    *)
+(*     does after Process.exit/2, and neither call goes first.             *)
+(* Two kinds of x do not commute with it.                                  *)
+(*   - A link goes (Disconnect; a node that stops is in GlaNodeStepsOk).   *)
+(*     Sent before, the message can be lost; sent after, it makes the link *)
+(*     again (also a message for a process that is gone does) or is not    *)
+(*     sent. The same for GlaFarLook.                                      *)
+(*   - x waits for Settled: a timer that is due fires, a pg scope or a     *)
+(*     registry hears of a death (GlaSettles). With the entry on its way   *)
+(*     it would have to arrive first.                                      *)
+(* So GlaFarSend is not taken first where GlaSettles holds already, and    *)
+(* GlaFarNext looks at every step for the two kinds. GlaFarOk fails        *)
+(* (gla_far.bad) after a step                                              *)
+(*   - in which a link goes that a message of another process than         *)
+(*     the one that cuts it is on its way over;                            *)
+(*   - in which any link goes while another process is in                  *)
+(*     gla_far.look: a process that has looked (GlaFarLook), or whose      *)
+(*     message made no entry or left sys.doomed in another way than        *)
+(*     by arriving (a burial), in this moment of the clock. A message      *)
+(*     sent behind that would still have made the link again, and the      *)
+(*     state no longer shows it, so it is noted;                           *)
+(*   - after which GlaSettles holds and did not before, with messages      *)
+(*     between nodes on their way. A timer does not count for the          *)
+(*     only process with such messages when that process started it:       *)
+(*     it is behind its message in every run.                              *)
+(* The runner then does the check again with GlaFarSteps FALSE. Whether a  *)
+(* message on its way was sent first is not noted (it was at first, and    *)
+(* the notes alone made a fifth more states in a scenario of two nodes):   *)
+(* so the check is also done again for some runs that were in order.       *)
+(*   Why that finds every such run: let x1 .. xk t be one, xk the first x  *)
+(* of these kinds. None of x1 .. xk needs the entry gone but for           *)
+(* GlaSettles' own, so they can be taken after t too, with every arrival   *)
+(* still open. So the state before xk with the entry on its way (or p      *)
+(* noted) is visited, and xk is taken from it. If xk can be taken only     *)
+(* after the entry has arrived, it is behind t in every run.               *)
+(*   A row of such steps ends: taking a message makes the mailbox shorter, *)
+(* a send adds an entry (over MaxMailbox of them stop the check, as with   *)
+(* the steps apart), and looks are counted (GlaRound).                     *)
+(*   What can be less than with the steps apart: a mailbox that runs over  *)
+(* because its owner is slow. Those runs stop the check as inconclusive;   *)
+(* where the owner goes first they are not visited, and the run they are   *)
+(* the beginning of is, with the same end.                                 *)
+(*   Not valid for a property of every state (the states in between are    *)
+(* not visited): like the rest of node_steps the runner leaves such a      *)
+(* scenario apart. This is an argument and not a proof;                    *)
+(* test/step127_fewer_deliveries_test.exs compares the ends of runs.       *)
+GlaSettles(S) ==
+  \/ \E t \in sys.timers :
+       /\ S # {t.ref[1]} /\ ~t.done /\ ~t.fly
+       /\ IF IsPid(t.to) /\ PidOf(t.to) \in Procs /\ ~Alive(PidOf(t.to)) THEN t.ack # NoProc
+          ELSE (GlaClock => t.at <= sys.now) /\ ~(LiveTimer(t) /\ Spent(t))
+  \/ \E e \in sys.pg : ~Alive(e[3])
+  \/ \E e \in sys.rgp : ~Alive(e.pid)
+GlaFarSend(p, o) ==
+  /\ o.tag \in {"send", "cast"} /\ ~GlaSettles({})
+  /\ \/ IsPid(o.to) /\ Remote(p, PidOf(o.to))
+     \/ /\ FarName(p, o.to) /\ ~GlobalName(o.to)
+        /\ \E q \in Procs \ SpareSet : sys.place[q] = Elem(o.to, 2)
+  /\ Linked(sys, NodeAt(p), AddrNode(p, o.to))
+GlaFarLook(p, o) ==
+  /\ ManyNodes /\ o.tag = "sys" /\ o.op \in {"nodes", "node_monitor"}
+  /\ \A gla_n \in GlaNodes : Linked(sys, NodeAt(p), gla_n)
+  /\ SysCall(p, o.op, o.args, mbox, o.loc).kind = "ok"
+GlaFarEnd(p, o) ==
+  /\ GlaFarSteps /\ "h" \in DOMAIN o /\ o.h.out = <<>>
+  /\ GlaFarSend(p, o) \/ GlaFarLook(p, o)
+GlaFarMail(gla_s) == {d \in gla_s.doomed : d[4] = "mail"}
+GlaFarOf(gla_s, q) == {d \in GlaFarMail(gla_s) : d[3] = q}
+GlaSenders(gla_s) == {d[3] : d \in GlaFarMail(gla_s)}
+\* something waits for what is on its way between nodes
+GlaHeld == GlaSettles(GlaSenders(sys))
+\* (GlaCuts: the code has a call that cuts a link. Without one nobody is
+\* noted in gla_far.look, and any link that goes after all, with a node
+\* that stops, makes GlaFarOk fail. Links leave sys.conn in Disconnect and
+\* NodeDown only.)
+GlaLost == ~(sys.conn \subseteq sys'.conn)
+\* a step of p has ended in what another node is told ("sent", "look")
+GlaFarNext(p, o) ==
+  IF ~GlaFarSteps \/ sys'.now # sys.now THEN GlaNoFar
+  ELSE [look |-> IF ~GlaCuts THEN {}
+                 ELSE gla_far.look \cup (IF o = "look" THEN {p} ELSE {})
+                      \cup (IF o = "sent" /\ Cardinality(GlaFarOf(sys', p)) <= Cardinality(GlaFarOf(sys, p)) THEN {p} ELSE {})
+                      \cup (IF last'.act = "signal" THEN {}
+                            ELSE {q \in GlaSenders(sys) : Cardinality(GlaFarOf(sys', q)) < Cardinality(GlaFarOf(sys, q))}),
+        bad  |-> \/ gla_far.bad
+                 \/ GlaLost /\ \/ ~GlaCuts \/ gla_far.look \ {last'.p} # {}
+                               \/ \E d \in GlaFarMail(sys) :
+                                    d[3] # last'.p /\ Linked(sys, NodeAt(d[3]), NodeAt(d[1])) /\ ~Linked(sys', NodeAt(d[3]), NodeAt(d[1]))
+                 \/ GlaFarMail(sys') # {} /\ ~GlaHeld /\ GlaHeld']
+GlaFarOk == ~gla_far.bad
 \* 0: p has no step that goes first; 1: it has one; 2: one that can go
-\* round; 3: the start of a sleep beside a process that can run (GlaDozes)
+\* round; 3: the start of a sleep beside a process that can run
+\* (GlaDozes); 4 and 5: as 1 and 2, and another node is told (GlaFarEnd)
+GlaKindAlone(p, gla_s, ctx) ==
+  IF Len(gla_s.stk) > MaxStack \/ ~(gla_doze = {} \/ ("h" \in DOMAIN gla_s.o /\ GlaTabNames(gla_s.o.h.tabs) = GlaTabNames(HeapOf(p).tabs))) THEN 0
+  ELSE IF \/ GlaLocalEnd(p, gla_s.o, ctx)
+          \/ GlaFarSteps /\ gla_s.o.tag = "recv" /\ "h" \in DOMAIN gla_s.o /\ gla_s.o.h.out = <<>>
+       THEN (IF GlaRound(gla_s.o) THEN 2 ELSE 1)
+  ELSE IF GlaFarEnd(p, gla_s.o) THEN (IF GlaRound(gla_s.o) THEN 5 ELSE 4)
+  ELSE 0
 GlaKindOf(p, gla_s) ==
   IF Len(gla_s.stk) > MaxStack THEN 0
-  ELSE IF GlaAlone(p)
-  THEN (IF /\ GlaLocalEnd(p, gla_s.o, frame[p].ctx)
-           /\ gla_doze = {} \/ GlaTabNames(gla_s.o.h.tabs) = GlaTabNames(HeapOf(p).tabs)
-        THEN (IF GlaRound(gla_s.o) THEN 2 ELSE 1) ELSE 0)
+  ELSE IF GlaAlone(p) THEN GlaKindAlone(p, gla_s, frame[p].ctx)
   ELSE IF GlaAloneBut(p) /\ GlaDozeEnd(p, gla_s.o) THEN 3 ELSE 0
+\* ... of an idle server whose oldest message is m0 (Receive)
+GlaKindTaken(p, m0) ==
+  LET m == AsCall(m0)
+  IN  IF FromParent(p, m0) \/ StopReq(m0) \/ SysReq(m0) \/ OddCall(m0) \/ m.k \notin {"cast", "info"} THEN 0
+      ELSE CHOOSE k \in {GlaKindAlone(p, gla_s, [k |-> m.k]) :
+                            gla_s \in {Settle(p, IF m.k = "cast" THEN Via4(HandleCast, p, m.req, st[p], HeapOf(p))
+                                                 ELSE Via4(HandleInfo, p, m.msg, st[p], HeapOf(p)), <<>>)}} : TRUE
+\* ... of a receive that takes the message at i (Recv)
+GlaKindGot(p, i) ==
+  IF i = 0 THEN 0
+  ELSE CHOOSE k \in {GlaKindAlone(p, gla_s, frame[p].ctx) :
+                        gla_s \in {Settle(p, Via5(Step, p, frame[p].pc, frame[p].env,
+                                                  TTup(<<TAtom("$msg"), AsTerm(mbox[p][i])>>), HeapOf(p)),
+                                          StackOf(frame[p].ctx))}} : TRUE
 GlaKind(p) ==
   IF GlaWakes(p) THEN (IF GlaClock THEN 1 ELSE 2)
   ELSE IF /\ Alive(p) /\ Calm(p) /\ ~frame[p].wait.w
@@ -3816,6 +3986,9 @@ GlaKind(p) ==
                                                  IF "timedout" \in DOMAIN frame[p].wait
                                                  THEN TAtom("$timeout") ELSE TAtom("ok"),
                                                  HeapOf(p)), StackOf(frame[p].ctx))}} : TRUE
+  ELSE IF GlaFarSteps /\ Alive(p) /\ mbox[p] # <<>> /\ Calm(p) /\ MailboxReady(p) /\ GlaAlone(p)
+  THEN (IF IsServer(p) /\ frame[p].pc = "idle" THEN GlaKindTaken(p, Head(mbox[p]))
+        ELSE IF Receiving(p) THEN GlaKindGot(p, RecvIdx(p)) ELSE 0)
   ELSE 0
 GlaFirst == {x \in {<<p, GlaKind(p)>> : p \in Procs} : x[2] > 0}
 
@@ -3845,12 +4018,13 @@ KernelStep ==
   \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst ELSE {}} :
     IF gla_c # {}
     THEN \E x \in {CHOOSE y \in gla_c : TRUE} :
-           /\ Run(x[1]) \/ Recv(x[1])
-           /\ gla_turn' = IF x[2] = 2 THEN gla_turn + 1 ELSE gla_turn
+           /\ Run(x[1]) \/ Recv(x[1]) \/ Receive(x[1])
+           /\ gla_far' = GlaFarNext(x[1], IF x[2] = 4 THEN "sent" ELSE IF x[2] = 5 THEN "look" ELSE "")
+           /\ gla_turn' = IF x[2] \in {2, 5} THEN gla_turn + 1 ELSE gla_turn
            /\ gla_doze' = IF x[2] = 3
                           THEN gla_doze \cup {<<x[1], frame[x[1]], GlaDozeSeen(x[1], frame[x[1]])>>}
                           ELSE gla_doze
-    ELSE GlaAllSteps /\ gla_turn' = 0 /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+    ELSE GlaAllSteps /\ gla_turn' = 0 /\ gla_far' = GlaFarNext(NoProc, "") /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
 
 PgDeliver(q) ==
   /\ halt = <<>>
@@ -3859,7 +4033,7 @@ PgDeliver(q) ==
                               ![q].pending[n] = Tail(@)]
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
-  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle, gla_doze>>
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle, gla_doze, gla_far>>
 
 \* (what every step of LocalStep writes after the kernel's step: pg's view
 \* of the nodes, the starts and ends of processes)
@@ -3884,7 +4058,7 @@ Next ==
           IN /\ Halt(<<"overflow", "mailbox", q>>,
                      [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
              /\ gla_turn' = 0
-             /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze>>
+             /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
      ELSE LocalStep \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
@@ -3902,6 +4076,7 @@ GlaSimFull == halt = <<>> /\ \E q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pe
 GlaSimAfter ==
   /\ gla_turn' = 0
   /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+  /\ gla_far' = GlaNoFar
   /\ GlaStepAfter
 GlaSimNext ==
   \/ /\ GlaSimFull
@@ -3910,7 +4085,7 @@ GlaSimNext ==
         IN /\ Halt(<<"overflow", "mailbox", q>>,
                    [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
            /\ gla_turn' = 0
-           /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze>>
+           /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
   \/ \E p \in Procs :
        /\ ~GlaSimFull
        /\ \/ Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)

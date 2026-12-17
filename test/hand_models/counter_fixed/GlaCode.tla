@@ -64,6 +64,8 @@ ExpectExit == {}
 CatchSegs == {}
 GlaSleepSegs == {}
 GlaNodeSteps == FALSE
+GlaFarSteps == FALSE
+GlaCuts == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE
 GlaSharedEts == FALSE

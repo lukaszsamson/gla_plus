@@ -77,8 +77,11 @@ defmodule GlaPlus.Scenario do
   before all other steps instead of in every order with them. So is the
   start of a sleep also beside a process of the node that can run (an
   idle server): what the step that ends in the sleep read is looked at
-  again in the states that follow. Other nodes
-  cannot see either, so the runs and what they end with are the same; the
+  again in the states that follow. Where no other process of its node
+  can run, a process also takes its next message, begins a receive, sends
+  to a process of another node and asks for the connected nodes before
+  all other steps; the message is then on its way, and arrives at any
+  moment as before. The runs and what they end with are the same; the
   states in between are not visited. It is left `:apart` by itself for a
   scenario with a property of every state (`invariants:`, `cover:`, `props:`,
   `refines:`, `properties:`, a check by name that is not about the end of
@@ -248,7 +251,7 @@ defmodule GlaPlus.Scenario do
           yield_after: [{module(), atom(), arity()}],
           extra_steps_in: :all | [name()],
           async_signals: boolean(),
-          node_steps: :together | :apart | :forced_apart,
+          node_steps: :together | :apart | :forced_apart | :forced_near,
           task_stream: :model | :source,
           lifecycle: boolean(),
           nodes: keyword([atom()]),
@@ -343,7 +346,7 @@ defmodule GlaPlus.Scenario do
       case System.get_env("GLA_NODE_STEPS") do
         "1" -> true
         "0" -> false
-        _ -> s.node_steps == :together
+        _ -> s.node_steps in [:together, :forced_near]
       end
 
     asked and s.node_steps != :forced_apart and s.nodes != [] and not s.async_signals and
@@ -353,6 +356,15 @@ defmodule GlaPlus.Scenario do
       s.registry == :model and s.checks -- @end_checks == [] and
       not random?(s)
   end
+
+  @doc """
+  Whether, with the steps of a node together, a step that tells another
+  node something is taken before all others too (`GlaFarEnd` in
+  GlaKernel.tla). Not in the second attempt of a check whose first one
+  found that it was too early (`GlaFarOk`).
+  """
+  @spec far_steps?(t()) :: boolean()
+  def far_steps?(%__MODULE__{} = s), do: node_steps?(s) and s.node_steps != :forced_near
 
   @doc """
   The scenario's properties that are Elixir functions, in the order in

@@ -127,7 +127,7 @@ defmodule GlaPlus.Check do
 
   # with node_steps: :together, the invariants that say in which run the
   # steps of a node cannot be taken together (see run/1)
-  @steps_apart ["GlaNodeStepsOk", "GlaNodeLinksOk", "GlaDozeOk"]
+  @steps_apart ["GlaNodeStepsOk", "GlaNodeLinksOk", "GlaDozeOk", "GlaFarOk"]
 
   defp generic(scenario) do
     if Scenario.random?(scenario) do
@@ -153,22 +153,7 @@ defmodule GlaPlus.Check do
     # invariants GlaNodeStepsOk and GlaNodeLinksOk say so), and so is one
     # in which a sleep begun before all others would have begun otherwise
     # later (GlaDozeOk): the check is done with them apart.
-    result =
-      case run_scenario(scenario) do
-        %__MODULE__{kind: :node_steps_apart} = first ->
-          again = run_scenario(%{scenario | node_steps: :forced_apart})
-
-          # (why: the invariant that failed in the first attempt)
-          tried =
-            first.stats
-            |> Map.take([:generated, :distinct, :tlc_ms])
-            |> Map.put(:why, first.property)
-
-          %{again | stats: Map.put(again.stats, :node_steps_first, tried)}
-
-        result ->
-          result
-      end
+    result = run_steps(scenario)
 
     # (a result made before TLC ran says nothing of what was reached)
     result =
@@ -245,6 +230,33 @@ defmodule GlaPlus.Check do
         [:append]
       )
     end
+  end
+
+  # (GlaFarOk: only a step that told another node something before all
+  # others was too early, for a link that goes or a timer that is due at
+  # the same moment; the rest of node_steps: :together stays)
+  defp run_steps(scenario) do
+    case run_scenario(scenario) do
+      %__MODULE__{kind: :node_steps_apart, property: "GlaFarOk"} = first
+      when scenario.node_steps != :forced_near ->
+        again = run_steps(%{scenario | node_steps: :forced_near})
+        %{again | stats: Map.put(again.stats, :node_steps_far, tried(first))}
+
+      %__MODULE__{kind: :node_steps_apart} = first ->
+        again = run_scenario(%{scenario | node_steps: :forced_apart})
+        %{again | stats: Map.put(again.stats, :node_steps_first, tried(first))}
+
+      result ->
+        result
+    end
+  end
+
+  # what an attempt cost that was given up, and why: the invariant that
+  # failed in it
+  defp tried(first) do
+    first.stats
+    |> Map.take([:generated, :distinct, :tlc_ms])
+    |> Map.put(:why, first.property)
   end
 
   defp run_scenario(scenario) do
@@ -1707,7 +1719,7 @@ defmodule GlaPlus.Check do
     ] ++
       if(Scenario.node_steps?(scenario),
         do: [
-          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others (a sleep begins before all others also beside a process of the node that can run); the states in between are not visited"
+          "node_steps: :together -- what a process does between two uses of a table of its node is one step where no other process of the node can run before it has gone on, and a step that only the process or its node can tell is taken before all others (a sleep begins before all others also beside a process of the node that can run; where no other process of the node can run, so do the taking of a message, the start of a receive, a send to another node over a link that is there, and Node.list/0); the states in between are not visited"
         ],
         else: []
       ) ++

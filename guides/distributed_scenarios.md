@@ -542,7 +542,11 @@ A sleep begins before all other steps even beside a process of the
 node that can run (an idle server): what the step that ends in the
 sleep read of its node is worked out again in every state until the
 clock moves, and if it would have come to something else the check
-falls back (below). The states in between are not visited, and the
+falls back (below). Where no other process of its node can run, a
+process also takes its next message, begins a receive, sends to a
+process of another node (over a link that is there) and asks for
+`Node.list/0` before all other steps; the message is on its way from
+then on and arrives at any moment as before. The states in between are not visited, and the
 result lists this among its assumptions.
 
 It is opt-in; the default is `:apart`. Its soundness, that the runs
@@ -566,7 +570,15 @@ to another node, or a
 sleep begun first whose step would have come to something else, the
 check falls back: it is done again with the steps apart (the result
 has the first attempt's states, and in `why` the invariant that
-failed, in `stats.node_steps_first`). What is
+failed, in `stats.node_steps_first`). When a link goes, or a timer of
+no time is started, while messages of other processes are on their way,
+sending them first may have been too early: the check is done again
+without the first sends and with the rest of the option
+(`stats.node_steps_far`), and the first attempt was for nothing (13 of
+187 checks of the node tests; each gave up early). What goes first this
+way helps where a node has one busy process (Group's three-node
+scenarios: 1.5 to 1.9 times fewer states) and not where a client and a
+server of the node are busy together (docs/STEP41.md, "Step 127"). What is
 read at the end of a run (`finally:`, `observe:`, the outcomes, a
 deadlock, a crash) is found as with the steps apart. In the
 measurements so far the gain is largest where the clients of a node

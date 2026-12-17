@@ -21,6 +21,18 @@
   (`GenServer.stop`) to a process of another node is still unsupported.
 - A node can stop (`GlaPlus.Node.stop/1`) in a scenario with
   `async_signals: true` (step 128).
+- `node_steps: :together` makes fewer states where a node has one
+  process that can run (step 127): it takes its next message, begins a
+  receive, sends to another node and asks for `Node.list/0` before all
+  other steps. Where a link goes, or a timer of no time is started,
+  with such a message on its way, the check is done again without this
+  part (`stats.node_steps_far`). Group's scenarios of three nodes with
+  one busy process each have 1.5 to 1.9 times fewer states than with
+  the option before, and the large ones take 1.7 to 2 times less time;
+  its scenarios of two nodes with a client beside a busy server gain
+  nothing in time. Same verdicts and same ends of runs in
+  the comparisons (`test/step127_fewer_deliveries_test.exs`); argued in
+  `GlaKernel.tla`, not proved. The default is still `:apart`.
 - A death does not wait any more for messages and requests that are on
   their way between two nodes, also without `async_signals` (step 126).
   So the last message of a process can be lost with the link behind its

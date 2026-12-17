@@ -5588,6 +5588,203 @@ fewer states than the check with the steps apart. New here: `works` /
   comes first; that run is the BEAM's when the caller took its signals
   in before `unalias` (seen on the nodes: never, 20 of 20).
 
+## Step 127: fewer deliveries between nodes
+
+Where do the states of the large scenarios with nodes come from, with
+`node_steps: :together`, and which order need not be searched? Kernel
+(`GlaFarSteps`, the part after `GlaDozeOk`), test/step127_fewer_deliveries_test.exs,
+fixtures/fewer_deliveries.ex, support/fuzz_race.ex.
+
+### Where the states come from
+
+`group_three_found` (three shards, 4937 distinct, 9642 generated, steps
+together, before this step). How many states are left when a part of the
+state is not looked at:
+
+| not looked at | distinct |
+|---|---|
+| nothing | 4937 |
+| what is on its way (`sys.doomed`) | 4257 |
+| ... only the positions in it | 4935 |
+| mailboxes | 4316 |
+| ... only their order | 4933 |
+| whether a message is in the mailbox or still on its way | 2220 |
+| mailboxes of finished processes; reference counters; what is left of dead processes; `gla_turn` and `gla_doze` | 4937 each |
+| frames | 1641 |
+| frames and messages | 153 |
+
+So no bookkeeping makes states that differ in nothing: a canonical form
+of it would merge none. The states are how far each process has come,
+against what has arrived. About 75 % of the transitions there are of a
+process that is the only one of its node that can run (`GlaAlone`), and
+most of those took their turn with everybody else's because they sent to
+another node, took a message or began a receive. In the scenarios with a
+client beside a busy shard on every node (`group_restart_in_flight`,
+`group_two_conflict`) most steps are of processes that are not alone.
+
+### The rule
+
+With `GlaAlone(p)` these go before all other steps too: the taking of
+the oldest message (an idle GenServer) or of the first that fits (a
+receive), the start of any receive, a send or cast to another node over
+a link that is there, and, with three nodes, `Node.list/0` and
+`monitor_nodes`. The message is on its way from then on and arrives at
+any moment. The argument is in GlaKernel.tla above `GlaSettles`.
+
+Two things do not commute with it, both found by generated programs
+when the rule had no guard, and both kept as small tests:
+
+- a link that goes. Sent before the cut a message can be lost; sent
+  after it, it makes the link again;
+- what waits until nothing is on its way between nodes: a timer that is
+  due, a `:pg` scope or a registry that hears of a death.
+
+No send goes first where such a timer or death is there already. Where
+the link goes, or the timer or death comes, with a message on its way,
+`GlaFarOk` fails and the check is done again without these steps
+(`stats.node_steps_far`), the rest of the option as it was.
+
+A third case came from thinking and not from the generator: a message
+for a process that ends leaves with the burial, and nothing in the state
+says any more that it was sent before a cut (`dead_cut`). Those senders
+are noted in `gla_far.look`.
+
+The first form noted every process that had sent first. The notes alone
+took `group_two_conflict` from 149 010 to 184 949 states; the form here
+looks at the step and the state instead. `Node.list/0` goes first with
+three nodes only for the same reason (two nodes: 174 170 with it,
+150 417 without).
+
+### Savings
+
+Steps together in both, the kernel of step 126 and this one one after
+the other, 4 workers, on a machine with other work (load 9 to 32).
+
+| scenario | distinct | | generated | time |
+|---|---|---|---|---|
+| `restart_settled` | 6 599 → 6 202 | 1.06x | 14 243 → 10 831 | 17 → 16 s |
+| `three_found` | 4 937 → 2 561 | 1.93x | 9 642 → 3 734 | 15 → 14 s |
+| `three_leave` | 13 010 → 8 630 | 1.51x | 25 131 → 13 091 | 23 → 19 s |
+| `three_join` | 8 879 → 5 501 | 1.61x | 17 256 → 8 282 | 18 → 17 s |
+| `three_withdrawn` | 17 113 → 11 272 | 1.52x | 42 509 → 20 906 | 28 → 24 s |
+| `three_line_join` | 13 651 → 7 313 | 1.87x | 28 511 → 10 821 | 27 → 18 s |
+| `three_line_conflict` | 49 870 → 25 656 | 1.94x | 157 335 → 54 778 | 61 → 36 s |
+| `three_apart_conflict` | 277 732 → 145 951 | 1.90x | 740 814 → 280 696 | 280 → 140 s |
+| `three_cut` | 156 380 → 81 329 | 1.92x | 327 006 → 118 901 | 142 → 85 s |
+| `two_conflict` | 149 020 → 150 417 | 0.99x | 596 023 → 581 155 | 162 → 142 s |
+| `two_death` | 2 969 → 2 735 | 1.09x | 5 835 → 4 424 | 11 → 11 s |
+| `restart_mutant_any_generation` | 778 438 → 709 171 | 1.10x | 2 335 198 → 1 522 372 | 649 → 670 s |
+| `restart_in_flight` | 730 448 → 650 578 | 1.12x | 2 215 241 → 1 407 659 | 735 → 769 s |
+
+With three nodes and one busy process on each the rule saves a third to
+a half of the states, and on the large ones 1.7 to 2 times the time. The
+small ones are mostly the start of TLC. With a client beside a busy
+shard on two nodes it saves a tenth of the states and no time: for
+`restart_mutant_any_generation` and `restart_in_flight` the second run
+had the higher load, and an earlier pair of `in_flight` (979 and 685 s)
+had it the other way round, so neither says anything of the time.
+
+Left out, as they saved no states: timers of dead processes that leave
+with the burial, a begun receive beside a process that can run.
+
+### What falls back
+
+Of the 187 checks of the node tests (default tags) that are taken
+together, 13 fail `GlaFarOk`: five of step 107 (`dist_laws_*`), one of
+step 124, two of step 126, five of step 96 (`three_nodes_hermit_*`,
+`three_nodes_news_*`). None of Group's, `three_cut` and `in_flight` with
+their cuts included. The first attempt gives up after 15 to 171 states
+and costs one start of TLC (2 to 4 s; twelve of them: 38 s with the old
+kernel, 36 + 42 s now).
+
+### Seen
+
+Apart against together, this kernel: steps 0, 83, 88 to 92, 94 (both),
+96 to 99, 101 to 105, 107 to 111, 116, 117, 119, 120 and 122 to 126 with
+`GLA_NODE_STEPS=0` and `=1`: 404 checks with the same name in both, every
+one with the same verdict, property and ends of runs. 182 of them were
+taken together, 87 of these with more than one end; the others run apart
+both ways and say nothing about the rule. (Tests that compare the two
+settings themselves fail when one is forced; without it steps 91, 94,
+105, 108, 110, 119 and 123 pass.)
+
+Generated programs (`GlaPlus.Fuzz.Race`: three processes on two or three
+nodes and a server; seed 31, six flavours): 174, all with the same
+verdict and ends, 112 with more than one end. 35 were done again for
+`GlaFarOk`, 1 for another reason. With the rule without a guard 2 of the
+first 8 lost ends. Together the 174 have 513 000 distinct states for
+587 000 apart: most of these programs cut links or have timers.
+
+The kernel of step 126 against this one, steps together: the 13
+scenarios of the table above and 12 of those that fall back, the same
+ends and the same law broken in each.
+
+The slow scenarios of the table with the steps apart, against this
+kernel with them together: the same ends (`three_join` 52 202 distinct,
+`three_leave` 57 467, `three_line_conflict` 102 806, `three_cut` 390 557,
+`three_apart_conflict` 607 336, `two_conflict` 155 631 with three ends,
+`restart_in_flight` 770 610), and the same law broken by
+`restart_mutant_any_generation` (815 032). But for `two_conflict` each
+has one end.
+
+All numbers above are of the kernel before step 128. On the kernel with step
+128: `three_found` 2 561 and `three_line_conflict` 25 656 distinct as
+above (4 937 and 49 870 without the rule), `works_together` of step 126
+falls back and has its 243 states and five ends; steps 124, 126 and 128
+with `GLA_NODE_STEPS=0` and `=1`: 131 checks, the same verdict, property
+and ends in each, 82 with more than one end; 28 were taken together, 22
+of these with more than one end.
+
+### The control
+
+Copies of the kernel with one condition taken out; each loses an end
+that the test names: `GlaFarOk` always true (three programs: a cut, the
+number of nodes seen, a timer of no time; in two of them the verdict
+turns into a pass), no `~GlaSettles` at the send, no note for a message
+that leaves with a burial, no `GlaAlone`. The first form of the control
+for the cut was no control: its program had the lost end also by another
+run. It says now how many nodes are linked at the end.
+
+`GlaCuts` (the code has a call that cuts a link) only says whether
+anybody is noted. Where it is FALSE any link that goes makes `GlaFarOk`
+fail. Links leave `sys.conn` in `Disconnect` and `NodeDown` only; a node
+that stops is in `GlaNodeStepsOk` before that, and with that conjunct
+taken out `GlaFarOk` finds it (test).
+
+### Argued only
+
+- That the rule keeps every end of a run: the argument, and not a proof.
+  Most of Group's scenarios have one end, so equal ends say little there;
+  the generated programs and the small ones have more.
+- A mailbox that runs over because its owner is slow: such a run
+  (inconclusive) may not be visited any more.
+- A signal to a name has another carrier in `sys.doomed` when it is sent
+  earlier; the order it stands for is the same.
+
+### Found, not changed
+
+- About 70 % of the states left have one step that goes first. To take
+  rows of such steps in one transition would save most of these states,
+  and the steps would be missing from a counterexample's trace.
+
+### With step 128, and a monitor that is on its way
+
+`"linkreq"`, `"unlinkreq"`, the `"farexit"` of a link and `"exit"` are
+entries of `sys.doomed` now, and `GlaFarOk` counts messages only. The
+rule needs nothing for them: a run with a link fails `GlaNodeLinksOk` in
+the state after `link/1` (the caller has its half in that step), one with
+`Process.exit/2` fails `GlaNodeStepsOk` in the state after the call, and
+neither call goes first. Such a check is done with the steps apart.
+
+If every monitor of a pid of another node becomes a signal that is
+looked up on arrival, as that of a name and of a pid that is gone are:
+the rule needs nothing for that either. The request has its place in the
+sender's line and in `before` like a message, `monitor` never goes
+first, a burial leaves it, and the next position is one more than the
+highest (`PosIn`), so one that a burial took out leaves no two alike.
+Its arrival writes `sys.mons`, which no step that goes first reads.
+Argued; to be compared again when it is there.
+
 ## Step 128: links between nodes with a half at each end, `Process.exit/2` to another node, a node that stops with `async_signals`
 
 Three refusals are lifted: a link between processes of two nodes with

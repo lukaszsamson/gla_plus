@@ -895,7 +895,7 @@ defmodule GlaPlus.Step97GroupRestartTest do
             host: ~c"127.0.0.1",
             longnames: true,
             connection: :standard_io,
-            args: paths ++ [~c"-setcookie", ~c"gla_group_restart"]
+            args: paths ++ GlaPlus.NodeRestarts.dist_args()
           })
 
         {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])

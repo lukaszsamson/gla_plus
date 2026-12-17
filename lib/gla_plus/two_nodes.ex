@@ -147,7 +147,7 @@ defmodule GlaPlus.TwoNodes do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: paths ++ [~c"-setcookie", ~c"gla_two_nodes"] ++ never
+        args: paths ++ GlaPlus.NodeRestarts.dist_args() ++ never
       })
 
     GlaPlus.NodeRestarts.track(peer)

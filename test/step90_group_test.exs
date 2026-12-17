@@ -333,7 +333,7 @@ defmodule GlaPlus.Step90GroupTest do
               host: ~c"127.0.0.1",
               longnames: true,
               connection: :standard_io,
-              args: paths ++ [~c"-setcookie", ~c"gla_group"] ++ no_auto_connect()
+              args: paths ++ GlaPlus.NodeRestarts.dist_args() ++ no_auto_connect()
             })
 
           {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])

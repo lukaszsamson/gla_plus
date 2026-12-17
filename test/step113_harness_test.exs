@@ -57,6 +57,35 @@ defmodule GlaPlus.Step113HarnessTest do
     end
   end
 
+  describe "who can connect to a node of a test run" do
+    test "it listens on this machine only, and its cookie is drawn" do
+      {:ok, peer, _} =
+        :peer.start(%{
+          name: :"gla_listen#{System.unique_integer([:positive])}",
+          host: ~c"127.0.0.1",
+          longnames: true,
+          connection: :standard_io,
+          args: NodeRestarts.dist_args()
+        })
+
+      on_exit(fn -> catch_exit(:peer.stop(peer)) end)
+
+      listens =
+        for port <- :peer.call(peer, :erlang, :ports, []),
+            {:ok, {ip, _}} <- [:peer.call(peer, :inet, :sockname, [port])],
+            {:error, :enotconn} <- [:peer.call(peer, :inet, :peername, [port])],
+            do: ip
+
+      cookie = :peer.call(peer, :erlang, :get_cookie, [])
+      :peer.stop(peer)
+
+      assert listens == [{127, 0, 0, 1}]
+      assert "gla" <> drawn = Atom.to_string(cookie)
+      assert byte_size(drawn) == 32
+      assert NodeRestarts.dist_args() == NodeRestarts.dist_args()
+    end
+  end
+
   describe "the nodes are started inside the cleanup" do
     # (the seam: with_nodes/3 is what TwoNodes.run/5 and ThreeNodes.run/3
     # start their nodes with; here the second start fails)

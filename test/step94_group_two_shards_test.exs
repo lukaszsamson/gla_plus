@@ -843,7 +843,8 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
             # see `no_auto_connect/0` in test/step90_group_test.exs)
             args:
               paths ++
-                [~c"-setcookie", ~c"gla_group_two", ~c"-kernel", ~c"dist_auto_connect", ~c"never"]
+                GlaPlus.NodeRestarts.dist_args() ++
+                [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
           })
 
         {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])

@@ -172,7 +172,7 @@ defmodule GlaPlus.ThreeNodes do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: paths ++ [~c"-setcookie", ~c"gla_three_nodes", ~c"-connect_all", ~c"false"] ++ never
+        args: paths ++ GlaPlus.NodeRestarts.dist_args() ++ [~c"-connect_all", ~c"false"] ++ never
       })
 
     GlaPlus.NodeRestarts.track(peer)

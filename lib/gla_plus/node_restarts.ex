@@ -52,6 +52,33 @@ defmodule GlaPlus.NodeRestarts do
     stop_all()
   end
 
+  @doc """
+  The arguments of a node of a test run that say who can connect to it:
+  it listens on this machine only, with a cookie drawn once for this VM
+  (the nodes of a run, one that is started again too, have the same). The
+  cookie is in the node's command line, which other users of the machine
+  can read while the node runs.
+  """
+  @spec dist_args() :: [charlist()]
+  def dist_args do
+    [~c"-setcookie", cookie(), ~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}"]
+  end
+
+  defp cookie do
+    with nil <- :persistent_term.get(:gla_node_cookie, nil) do
+      drawn = ~c"gla" ++ to_charlist(Base.encode16(:crypto.strong_rand_bytes(16)))
+
+      # (put_new/2 raises where another process was first: its cookie)
+      try do
+        :persistent_term.put_new(:gla_node_cookie, drawn)
+      rescue
+        ArgumentError -> :ok
+      end
+
+      :persistent_term.get(:gla_node_cookie)
+    end
+  end
+
   @doc "Remembers a node that was started, for `stop_all/0`."
   @spec track(pid()) :: term()
   def track(peer),

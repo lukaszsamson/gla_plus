@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The real nodes that `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` start
+  listen on this machine only (127.0.0.1), and their cookie is drawn
+  instead of fixed. Before, a node of a run listened on every interface
+  with a cookie that is in this repository, so while it ran, anyone who
+  could reach the machine could run code on it.
 - A monitor of a process of another node is on its way to that node like
   a message, also when the process is there and without `async_signals`
   (step 129); so is the monitor of a `GenServer.call` or a

@@ -6031,7 +6031,7 @@ that has it has had a `:global` name, which fails the invariant.
 
 ### Found, not changed
 
-- A monitor of a process of another node that is there is made only when
+- (Changed by step 129.) A monitor of a process of another node that is there is made only when
   the messages its caller has sent to that process have arrived (`Apply`,
   with and without `async_signals`). So `send`, `monitor`, and then
   `Node.disconnect` by one process never loses the message in the model.
@@ -6054,3 +6054,211 @@ that has it has had a `:global` name, which fails the invariant.
 - `Process.exit/2` to an alias of a process of another node was not
   refused before: the signal went to the process as one inside a node
   (seen with the kernel of before). It is refused now.
+
+## Step 129: a monitor of a process of another node is on its way
+
+A monitor of a name of another node is a signal on its way since step
+119, and one of a pid whose process is gone since step 120. One of a
+process that is there was not: without `async_signals` it was there at
+once, and in both modes the step waited until what its caller had sent to
+that process had arrived. So `send`, `monitor`, `Node.disconnect` by one
+process never lost the message, and a process that ended after the
+monitor was asked for never gave `:noproc`. Real nodes show both.
+
+### Seen on real nodes
+
+Fixture `test/fixtures/monitor_on_its_way.ex`, 20 runs each (OTP
+28.5.0.1, one machine, other checks running), and three in
+`test/step129_monitor_on_its_way_test.exs` (all but
+`works_watches`). "Large": 64 MB ahead on the
+connection, the sender with `async_dist`. The outcomes are alice's and
+the one of the other process; before: kernel `2e98284`, with
+`async_signals` the same where nothing is said. Now both modes have the
+same outcomes.
+
+| program | before | now | real nodes |
+|---|---|---|---|
+| `sends_watches_cuts`: large, `send`, `monitor`, the link goes | the message arrives | and **it is lost** | 20 lost |
+| `casts_watches_cuts`: the same with a cast | arrives | and **lost** | 7 lost, 13 arrived |
+| `watches_late`, three nodes: large, `monitor`, then the process is ended through the third node | its reason (with the option `:noproc` too) | and **`:noproc`** | 20 `:noproc` |
+| `requests_late`: the same with `:gen_server.send_request` | the reply; the reason (with the option `:noproc` too) | and **`:noproc`** | 20 `:noproc` |
+| `calls_late`: the same with `GenServer.call` | the reply; the reason; `:noproc` | the same | 20 `:noproc` |
+| `watches_stops`: large, `monitor`, then the message that ends the process | the reason | the same | 20 |
+| `stops_watches`: large, that message, then `monitor` | the reason; `:noproc` | the same | 20 the reason |
+| `unwatches_cuts`: large, `monitor`, `demonitor`, the link goes | `true`, nothing | the same | 20 |
+| `cut_unwatches`: large, `monitor`, the link goes, `demonitor` | `true`; `false`; no message | the same | 20 `false` |
+| `calls_cut`: a call while another process takes the link away | the reply; `:nodedown` with the request handled, or not | the same | 20 the reply |
+| `works_watches`: uses of a table around `monitor` | the reason; `:noproc` | the same | 20 the reason |
+| `notes_watches`, three nodes: large, a message to carol, `monitor` of carol's worker, which is told to end; after its `DOWN` news goes to carol through bob | the message first; the news first | **only the message first** | 20 the message |
+| `large_watches`: the same, and the message is the large one | the large one first; the news first | **only the large one first** | 20 the large one |
+| `watches_notes`, three nodes: large, `monitor` of carol's worker, a message to carol, who ends the worker | the reason (with the option `:noproc` too) | **only the reason** | 20 the reason |
+
+In bold: what changed. In the last three programs outcomes went away:
+see "Order" below. `GenServer.call` has no outcome that was
+missing: nobody can tell that a caller is in its call already, so a
+server that ends after the call began looks like one that ended before.
+
+### The rule
+
+No new mechanism: a monitor of any pid of another node (`FarPid`; before
+`FarGone`, only where the process is gone) is the entry of seven elements
+of step 120, in both modes. `async_signals` had its own way for a process
+that is there (an entry of five elements, and the monitor in `sys.mons`
+from the start); that is for monitors inside a node only now. The entry
+of step 120 was taken because it keeps its place among all its sender's
+signals to the node. With the other one a `:noproc` could be there while
+an earlier message of the caller to a third process of that node was
+still on its way.
+
+- **`sys.mons`** has the monitor when the request has arrived
+  (`ReapNamed`), and not before.
+- **The process ends first**: the entry stays (`ForNobody`), and gives
+  `:noproc` when it arrives, in line behind what that process sent.
+  `Bury` tells the monitors that are in `sys.mons`.
+- **`Disconnect`, `NodeDown`**: a request on its way, or its `:noproc`,
+  becomes `:noconnection` (`gla_pend`, `gla_back`), with nothing changed.
+- **`demonitor`** takes the request off its way (`DropMon`); `:info` says
+  `true` for it. As for a name.
+- **Calls** (`FarCall`) make their monitor by the same operation: the
+  request of the monitor and the message are two signals in one line, by
+  pid as by name. This goes for a `:global` name too, which is a pid for
+  the caller.
+- **Order.** The entry keeps its place among all its sender's signals to
+  that node, whoever they are for, as one to a name does (step 119: one
+  connection, one line). That takes outcomes away, the only place where
+  this step does: a `DOWN` can not be there before a message that was
+  sent to a third process of the node ahead of the monitor, and a message
+  sent after the monitor can not end the process before the request is
+  there. The nodes never showed those, also where the message ahead is
+  64 MB and goes in pieces (the last three programs above). Two messages
+  by pid to two processes still have no order.
+
+### `node_steps: :together`
+
+The argument above `GlaAlone` holds. It has this kind of entry since step
+123: making it is the end of a step, and `ReapNamed` reads who is alive
+and writes `sys.mons` and `sys.doomed`, which nothing inside a step reads.
+Before, the monitor of a process that is there wrote `sys.mons` at the
+end of a step; now `ReapNamed` does. A call to another node fails
+`GlaNodeStepsOk` as before.
+
+### Controls
+
+The old kernel is `2e98284`, taken by commit. One TLC at a time; tests
+with the tag `slow` are left out, as in every ordinary run.
+
+**The new tests on the old kernel**: 4 of 8 fail, those of the lost
+message, of `:noproc`, of the request and the call (`requests_late`), and
+of the order with other processes. The other four (the order to one
+process, `demonitor`, a call under a cut, `node_steps`) hold what was
+right before and has to stay.
+
+**Old against new** on the files of steps 90, 92, 94, 96 to 99, 101, 102,
+105, 107, 110, 117, 119, 120, 122 to 126 and 128: all tests pass with
+both. Of 409 checks with the same name in both (the names of the random
+programs of `step94_translation_fixes_test.exs` change from run to run
+and are not among them), **no verdict and no set of ends changed**. A
+check that stops at its first counterexample has only its verdict to
+compare. 94 have another number of states, distinct or generated; all
+together the distinct ones go from 925,659 to 983,562 (6 % more). Group's
+43 checks have the same counts.
+
+Distinct states, those that grew by a fifth or more:
+
+| check | old | new | new / old |
+|---|---|---|---|
+| `highlander_stop_named` | 4040 | 7730 | 1.91 |
+| `three_nodes_odd_stop_request` | 9 | 16 | 1.78 |
+| `highlander_stop` | 1552 | 2722 | 1.75 |
+| `highlander_kill_child` | 235 | 393 | 1.67 |
+| `highlander_connected_ask` | 88406 | 136674 | 1.55 |
+| `three_nodes_cut` | 1426 | 2080 | 1.46 |
+| `links_links_watches_cuts_hears` | 272 | 380 | 1.40 |
+| `links_links_watches_cuts_hears_async` | 274 | 380 | 1.39 |
+| `highlander_kill_named` | 9734 | 13027 | 1.34 |
+| `node_steps_110_linked_together` | 168 | 212 | 1.26 |
+| `node_steps_110_linked_apart` | 168 | 212 | 1.26 |
+| `dist_laws_dir_table` | 23 | 29 | 1.26 |
+| `dist_laws_dir_state` | 23 | 29 | 1.26 |
+| `highlander_connected` | 236 | 292 | 1.24 |
+| `remote_call_at_most_once` | 180 | 222 | 1.23 |
+| `example_retry` | 180 | 222 | 1.23 |
+| `three_nodes_cut_plain` | 184 | 226 | 1.23 |
+
+The largest growth on Highlander and on three nodes is 1.91 and 1.78, so
+calls were not left out. Highlander's checks that stop at a
+counterexample (`kill_named`, `part_named`, `part_two`, `solo_kill_two`)
+vary a little between runs of one kernel.
+
+Less than a fifth more:
+`remote_call_three_nodes` 724 to 862, `example_retry_with_id` 207 to 245,
+`remote_call_door_insists` 219 to 257, `down_on_way_works_together` 167 to
+195, `down_transit_stays` 77 to 89, `down_transit_assumes` 77 to 89,
+`links_helper_again_unlinks_too` 587 to 673, `down_transit_sync_ends_cuts`
+88 to 100, `down_on_way_cuts` 88 to 100, `down_transit_late` 90 to 102,
+`down_on_way_works_apart` 190 to 214, `links_helper_exits_hears_both` 100
+to 112, `down_on_way_told` 102 to 114, `last_message_unwatches_last` 956
+to 1068, `last_message_works_together` 243 to 271,
+`remote_call_asks_again` 158 to 176, `down_on_way_unwatches` 114 to 126,
+`down_on_way_stops` 116 to 128, `node_steps_110_linked_watched_together`
+118 to 130, `node_steps_110_linked_watched_apart` 118 to 130,
+`down_on_way_three` 244 to 268, `down_on_way_last` 124 to 136,
+`remote_call_twice` 106 to 116, `highlander_part_two` 246 to 268,
+`last_message_unwatches_plain` 136 to 148, `last_message_unwatches_info`
+136 to 148, `node_restart3_apart` 412 to 448, `last_message_works_apart`
+276 to 300, `last_message_unwatches_flush_info` 138 to 150,
+`links_stops_linked_two_workers` 279 to 303,
+`down_transit_sync_backlog_cuts` 142 to 154, `remote_call_cast` 76 to 82,
+`last_message_boxes_alice_0` 412 to 444, `last_message_box` 206 to 222,
+`node_restart_watch` 136 to 146, `node_restart_never_again` 136 to 146,
+`last_message_boxes_anna_0` 440 to 472, `remote_call_once` 139 to 149,
+`remote_call_door_once` 139 to 149, `down_on_way_two` 572 to 608,
+`remote_call_waits` 37 to 39, `remote_call_door` 40 to 42,
+`remote_call_dials` 82 to 86, `remote_call_reply` 44 to 46,
+`remote_call_global` 44 to 46, `remote_call_assumes` 44 to 46,
+`last_message_bye` 48 to 50, `remote_call_noproc` 52 to 54,
+`remote_call_late_reply` 53 to 55, `remote_call_halt` 110 to 114,
+`down_transit_call` 60 to 62, `remote_call_gate` 62 to 64,
+`remote_call_steps_together` 904 to 918, `remote_call_steps_apart` 904 to
+918, `remote_call_race_caller_side` 904 to 918, `remote_call_soon` 194 to
+196, `highlander_part` 7108 to 7180, `remote_call_reply_lost` 242 to 244,
+`remote_call_race_server_side` 615 to 619.
+
+Fewer, mostly with `async_signals`, which had two entries for a monitor
+(`sys.mons` and the signal) and lets less happen in between now:
+`highlander_solo_kill_two` 188 to 180, `links_helper_both_links_too` 957
+to 888, `links_stops_linked_two_workers_async` 359 to 303,
+`links_helper_again_unlinks_too_async` 1259 to 901,
+`links_helper_both_links_too_async` 1725 to 1162.
+
+The same number of distinct states, or less than half a percent more,
+with another number of generated ones:
+`highlander_part_named` 77393 to 77460, `remote_call_async_reply_lost`
+244, `remote_call_async_reply` 46, `remote_call_async_noproc` 54,
+`links_helper_exits_hears_both_async` 130, `last_message_boxes_anna_1`
+592, `last_message_boxes_alice_1` 556, `down_transit_stays_async` 99,
+`down_transit_late_async` 122, `down_transit_cut_async` 110,
+`down_transit_call_async` 158, `down_transit_backlog_async` 178,
+`down_on_way_last_async` 152.
+
+Also run, new kernel against the one of step 128: steps 81, 83, 88, 89,
+91, 103, 104, 108, 109, 111, 113, 116 and 121. All pass, with the same
+verdicts and ends; the largest growth there is 1.23.
+
+**`node_steps`**: the files of steps 92, 96, 99, 105, 110, 117, 119, 120,
+122, 124, 126 and 129 with `GLA_NODE_STEPS=1` against the runs without
+it, where a check has its steps apart unless it asks for them together:
+the same verdicts and ends in every check with the same name. Six tests
+of steps 105 (4) and 110 (2) fail with the variable, the same six on the
+old kernel: they compare the steps apart with the steps together, and the
+variable makes both the second.
+
+### Argued only, and not run
+
+- A check on one node can not change: `FarPid` is false without nodes,
+  and the exception in `Apply` that is gone was for `link` and `unlink`
+  between nodes. The one-node files were not run again.
+- `NodeDown` with the request of a living process on its way: the path of
+  step 120, whose tests pass; no new program for it.
+- The tests with the tag `slow`, and a kernel in which calls keep their
+  old monitor, were not run.

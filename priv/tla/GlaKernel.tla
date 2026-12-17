@@ -395,16 +395,17 @@ PosIn(s, p, q) ==
 (* the positions when an entry of the line leaves, and drops a pair that   *)
 (* has nothing before it any more.                                         *)
 (*                                                                         *)
-(* A monitor of a pid of another node whose process is gone (step 120) is  *)
-(* such an entry too: the request goes to that node (MONITOR_P), which     *)
-(* answers noproc, and a link that goes before the answer is back makes it *)
-(* noconnection. Its address is the pid and its carrier the process the    *)
-(* pid names, which is of that node and stays gone: ReapNamed finds        *)
-(* nobody.                                                                 *)
+(* A monitor of a pid of another node is such an entry too (step 120 for a *)
+(* process that is gone, step 129 for every one): the request goes to that *)
+(* node (MONITOR_P). Its address is the pid and its carrier the process    *)
+(* the pid names, which is of that node: ReapNamed finds it, and it is     *)
+(* monitored from then on, or it has ended, before the request was made or *)
+(* since, and noproc goes back. A link that goes before that makes it      *)
+(* noconnection.                                                           *)
 FarName(p, t) == /\ GlaNodes # {} /\ IsTup(t, 2) /\ IsAtom(Elem(t, 1))
                  /\ Elem(t, 2) \in GlaNodes /\ Elem(t, 2) # NodeAt(p)
-\* a pid of another node whose process is gone
-FarGone(p, t) == /\ GlaNodes # {} /\ IsPid(t) /\ Remote(p, PidOf(t)) /\ ~Alive(PidOf(t))
+\* a pid of another node
+FarPid(p, t) == GlaNodes # {} /\ IsPid(t) /\ Remote(p, PidOf(t))
 \* the node a signal that is looked up on arrival goes to
 SignalNode(s, t) == IF IsPid(t) THEN s.place[PidOf(t)] ELSE Elem(t, 2)
 NameCarrier(s, p, t) ==
@@ -931,9 +932,9 @@ SysCall(p, op, g2, mb, loc) ==
                                        {<<p, DownMsg(ref, obj, TAtom("noconnection")), p, "down", SignalPos(p, p)>>}], mb))
                   \* a name of another node: the request is on its way, and
                   \* that node looks the name up when it arrives (ReapNamed)
-                  \* (and a pid of another node whose process is gone: that
-                  \* node says noproc when the request arrives)
-                  ELSE IF (FarName(p, g2[2]) \/ FarGone(p, g2[2])) /\ NameCarrier(sys, p, g2[2]) # NoProc
+                  \* (and a pid of another node: that node finds the process
+                  \* when the request arrives, or says noproc)
+                  ELSE IF (FarName(p, g2[2]) \/ FarPid(p, g2[2])) /\ NameCarrier(sys, p, g2[2]) # NoProc
                   THEN OneRef(SysOk(TRef(p, refc[p]),
                                     [sysA EXCEPT !.doomed = @ \cup
                                        {NamedSignal(sys, p, g2[2], TRef(p, refc[p]), "monitor")}], mb))
@@ -2338,14 +2339,14 @@ BatchProbe(o) ==
 (* model with the steps apart too).                                        *)
 (*                                                                         *)
 (* A signal that is looked up when it arrives (step 119: to {name, node};  *)
-(* step 120: a monitor of a pid of another node whose process is gone) is  *)
+(* steps 120 and 129: a monitor of any pid of another node) is             *)
 (* such an x in each of its steps, and GlaNodeStepsOk has no conjunct for  *)
 (* it (steps 119 to 122 had one, and every such scenario was checked with  *)
 (* the steps apart). What each reads and writes:                           *)
 (*   - The step that makes the entry of seven elements is the end E of its *)
 (*     sender's step (a send, a cast, a monitor; never an H or an Li, and  *)
 (*     none of GlaLocalOps). It reads, of the node the signal goes to, the *)
-(*     names and who is alive (NameCarrier, FarGone) and sys.place, and of *)
+(*     names and who is alive (NameCarrier) and sys.place (FarPid), and of *)
 (*     sys.doomed what its sender has on its way (PosIn, `before`); it     *)
 (*     writes sys.doomed.                                                  *)
 (*   - ReapNamed reads sys.doomed and sys.connecting (may it arrive:       *)
@@ -2533,18 +2534,12 @@ Apply(p, o0, mb, ctx0, lst0) ==
   /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
      THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
               q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
-          IN \* (a monitor of a name of another node, and of a pid of
-             \* another node whose process is gone, is a signal behind
-             \* those on their way)
-             IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarGone(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
+          IN \* (a monitor of a name or of a pid of another node is a
+             \* signal behind those on their way)
+             IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarPid(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
              \* (so are Process.exit/2 to another node, and a link)
              ELSE IF o.op \in {"link", "exit", "exit_signal"} /\ q # NoProc /\ Remote(p, q) THEN TRUE
-             \* (a monitor of a process of another node that is there takes
-             \* effect at once, and what link/1 and unlink/1 told that
-             \* process before need not have arrived: the link between the
-             \* nodes can go first)
-             ELSE (\A d \in Between(p, q) : o.op = "monitor" /\ d[4] \in {"linkreq", "unlinkreq"})
-                  /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
+             ELSE Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      \* (a call to another node is a signal after those on their way: it
      \* does not wait for them, and one link that goes can take them all)
      ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
@@ -3297,7 +3292,7 @@ Land(t) ==
 (* call is true. It arrives before time passes, and does not wait for what *)
 (* is on its way between nodes (step 126).                                 *)
 (* (A pid of another node is not here: its request is a signal to that     *)
-(* node and the noproc one on its way back, step 120, FarGone.)            *)
+(* node and the noproc one on its way back, step 120, FarPid.)             *)
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
   /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE \A d \in HardDoom : OnWire(d))

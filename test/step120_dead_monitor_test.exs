@@ -154,6 +154,6 @@ defmodule GlaPlus.Step120DeadMonitorTest do
   test "the result says it" do
     {r, _} = two("assumes", :watches_dead, :sends_dead)
     delivery = Enum.find(r.assumptions, &String.starts_with?(&1, "delivery:"))
-    assert delivery =~ "a monitor of a pid of another node whose process is gone"
+    assert delivery =~ "a monitor of a pid of another node is such a signal too"
   end
 end

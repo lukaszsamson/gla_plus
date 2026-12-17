@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A monitor of a process of another node is on its way to that node like
+  a message, also when the process is there and without `async_signals`
+  (step 129); so is the monitor of a `GenServer.call` or a
+  `:gen_server.send_request` to a pid. Before, it was there at once when
+  what its caller had sent to that process had arrived. So a link
+  between the nodes that goes can take the message sent before the
+  monitor, and a process that ends before the request arrives gives
+  `:noproc`; real nodes show both
+  (`test/step129_monitor_on_its_way_test.exs`).
 - A link between processes of two nodes is one half at each end, and
   `Process.link/1` and `Process.unlink/1` are on their way to the other
   end like a message (step 128). Before, both ends changed at once, and

@@ -150,10 +150,13 @@ What the model has between nodes:
 - `GenServer.call` and `GenServer.cast` to a server on another node
   ("A call to another node", below).
 - Monitors of a process of another node; a link goes and they end with
-  `:noconnection`. Of a process that is gone: the request goes to its
-  node and `:noproc` comes back; a link that goes, or a node that
-  stops, before it is back gives `:noconnection` instead
-  (`test/step120_dead_monitor_test.exs`). Of a process that ends while
+  `:noconnection`. The request is on its way to the node like a
+  message, in its place among the messages of its sender: a link that
+  goes can take it and the messages ahead of it, and for a process that
+  has ended when it arrives `:noproc` comes back; a link that goes, or a
+  node that stops, before that is back gives `:noconnection` instead
+  (`test/step120_dead_monitor_test.exs`,
+  `test/step129_monitor_on_its_way_test.exs`). Of a process that ends while
   it is watched: its `DOWN` is on its way like a message, so other
   processes can run (and tell the watcher of the death) before it is
   there, and a link that goes, or a node that stops, before it arrives
@@ -346,9 +349,8 @@ up between the two (and lives on) leaves the caller waiting until its
 timeout.
 
 What is not modelled of a call between nodes (the result lists it among
-its assumptions): without `async_signals` the monitor of a call to a
-pid or to a `:global` name is there at once, not after a message of its
-own; and a link goes only where the scenario's code takes it away.
+its assumptions): a link goes only where the scenario's code takes it
+away.
 
 ## Links between nodes: `links:`, `auto_connect:`, `Node.connect/1`, `Node.disconnect/1`
 
@@ -462,8 +464,7 @@ reached:
 
 Simplifications that do not stop the check (they are in the result's
 assumptions or in the notes): without `async_signals` a signal inside
-one node takes effect when it is sent, and so does a monitor of a
-process of another node that is there; a message sent to a
+one node takes effect when it is sent; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.
@@ -501,7 +502,8 @@ So a process that takes the name while the message is on its way gets
 it, as on real nodes (`test/step119_late_lookup_test.exs`). Three things
 to know:
 
-- Such a signal keeps its place among all the messages and monitor
+- Such a signal, and a monitor of a pid of another node, keeps its
+  place among all the messages and monitor
   requests of its sender to that node: it arrives after those sent
   before it and before those sent after it, whoever they are for (any
   process of the node may turn out to be its receiver). That is the
@@ -589,7 +591,7 @@ receives, and two searches of three shards that did not end without
 it do not end with it (docs/STEP41.md, "Step 110").
 
 A message, a cast or a monitor to a name of another node (`{name,
-node}`) and a monitor of a pid of another node whose process is gone
+node}`) and a monitor of a pid of another node
 do not make the check fall back (from step 119 to step 122 they did,
 and Group's scenarios, whose shards send to `{shard, node}`, were
 checked apart): the node looks the name up in names that no step

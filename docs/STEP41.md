@@ -5741,8 +5741,66 @@ shown by the nodes.
 
 ### Controls
 
-(Being made: the kernel of before, `060fdac`, the one of the third
-commit and this one over the older test files.)
+Three kernels: the one of before (`060fdac`), the one of the third commit
+(`2a538a8`: halves with `async_signals` only, `exit/2`, the node stop)
+and the one with halves in both modes (`b77e7a0`). Compared by scenario
+name: the verdict, the property, a hash of the ends, and the number of
+states.
+
+**This step's tests with the kernel of before:** all 22 fail. Most
+stop as unsupported; five fail in the default mode for an outcome that
+is missing (in bold in the table above). The one about an alias fails
+because the signal was let through (found, below). With the kernel of
+the third commit 7 of 22 fail: those five, the one with no link between
+the nodes, and the one that asks for `GlaNodeLinksOk`.
+
+**The third commit against the one before**, steps 96, 99, 110, 122, 124
+and 126: 122 names with the same verdict, ends and state counts, one
+that was unsupported (a link with `async_signals`, step 122's refusal).
+One more refusal has another text (step 96, the stop request).
+
+**Halves in both modes against the kernel of before**, the same files
+and 29 other steps' (0 60 67 74 83 84 88-92 94 97 98 101-105 107-109 111
+116 117 119 120 123 125; slow ones excluded as in the suite). A check
+without a link between two nodes has the same ends and the same counts.
+Two kinds of checks cannot be compared so, and differ in the same way
+between two runs with the kernel of before: four checks of step 92 that
+stop at a counterexample (`highlander_kill_named`: 8719 and 9022 states,
+and 8589 now; the same verdict and property), and the generated programs
+of step 60, which have no fixed names and whose set is not the same in
+every run (they are compared with the BEAM, and pass). What has changed,
+all with a link between nodes:
+
+| check | distinct states | ends |
+|---|---|---|
+| `three_nodes_cut` (step 96) | 614 -> 1800 (2.9x) | **a deadlock is new**, see below |
+| `down_on_way_unlinks` (124) | 155 -> 251 (1.6x) | the same |
+| `three_nodes_cut_plain` (96) | 142 -> 184 (1.3x) | the same |
+| `node_steps_ended` (105) | 206 -> 258 (1.25x) | the same |
+| `node_restart_watch`, `_never_again` (99), `down_on_way_helper_stays`, `_links_again`, `_link_cuts`, `_link_told` (124), `down_transit_link_ends_cuts` (122) | 1.11x to 1.15x | the same |
+| `three_nodes_link_dead`, `_apart` (96), `down_on_way_helper_cuts` (124), `last_message_links_gone` (126) | 1.02x to 1.09x | the same |
+
+`three_nodes_cut` links to a process of c, disconnects c at once, and
+that process waits for its `:noconnection`. When the link between the
+nodes goes before it has heard of the link it is told nothing and waits
+for ever. That is `links_cuts` of this step, where real nodes showed it
+in 20 of 20 runs; in step 96's own program, with nothing ahead on the
+connection, real nodes have not shown it. The program now waits until the
+other end has heard of the link.
+
+This step's own programs have 1.05x to 4.7x the distinct states of the
+default mode before. Over 1.5x: `has_crowd` 4.7, `links_cuts` 2.8,
+`helper_again` 2.8, `cut_links` 2.3, `helper_both` 2.3, `cut_unlinks`
+2.2, `unlinks_late` 1.6, `relinks` 1.6, `unlinks_cuts` 1.55. So it is
+the checks in which links between nodes are made or taken away while
+something else happens that grow; the largest has 957 states.
+
+**`GLA_NODE_STEPS=0` and `=1`** over this step's tests: 22 pass with
+each, and the 87 names have the same verdict, property, ends and counts.
+Three stay together (`exits_alias`, `exits_apart`, `exits_dead`: no
+signal is on its way in them); the others with the steps together are
+done again apart. The files of steps 96, 99, 122, 124 and 126 pass with
+`=1` too, with the same verdicts and ends as without it.
 
 ### `node_steps: :together`
 
@@ -5797,5 +5855,5 @@ that has it has had a `:global` name, which fails the invariant.
   signal on its way with an answer on its way back. Not looked into
   further.
 - `Process.exit/2` to an alias of a process of another node was not
-  refused before: the signal went to the process as one inside a node.
-  It is refused now.
+  refused before: the signal went to the process as one inside a node
+  (seen with the kernel of before). It is refused now.

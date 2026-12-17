@@ -1,0 +1,1624 @@
+# The part of a replay script for nodes that is the same in every script
+# (GlaPlus.Replay.Nodes writes it in front of the steps of the trace).
+
+defmodule GlaReplay.Epmd do
+  # What a node asks instead of epmd: the port of another node is a port
+  # of the script, which passes on what the two nodes send each other.
+  # Nothing is registered outside, so no name can clash.
+  def start_link, do: :ignore
+  def listen_port_please(_name, _host), do: {:ok, 0}
+
+  def register_node(name, port, _family \\ :inet) do
+    :persistent_term.put(:gla_dist_port, port)
+    {:ok, creation(to_charlist(name))}
+  end
+
+  def address_please(name, _host, _family), do: {:ok, {127, 0, 0, 1}, port(name), 6}
+  def port_please(name, _host, _timeout \\ :infinity), do: {:port, port(name), 6}
+  def names(_host \\ nil), do: {:ok, []}
+
+  defp port(name) do
+    {:ok, ports} = :init.get_argument(:gla_ports)
+    name = to_charlist(name)
+    [port] = for [^name, port] <- ports, do: port
+    :erlang.list_to_integer(port)
+  end
+
+  defp creation(_name) do
+    {:ok, [[n]]} = :init.get_argument(:gla_creation)
+    :erlang.list_to_integer(n)
+  end
+end
+
+defmodule GlaReplay.Gate do
+  # What the script puts into the scenario's code: before a call that
+  # another process can see, and at the start and the end of a callback,
+  # the process stops until the script lets it go on. The stop is no
+  # message: the process waits for a row of a table and never looks at its
+  # mailbox. The call itself is the program's own.
+  def stop(what) do
+    k = :ets.update_counter(:gla_gates, {self(), :at}, 1, {{self(), :at}, 0})
+    send(:gla_agent, {:at, self(), k, what})
+    spin(k)
+  end
+
+  defp spin(k) do
+    :erlang.yield()
+
+    case :ets.lookup(:gla_gates, {self(), :go}) do
+      [{_, ^k, value}] -> value
+      _ -> spin(k)
+    end
+  end
+
+  # (what the harness of the nodes does, or the checker chooses: the
+  # script has the answer)
+  def effect(op, _m, _f, args, loc) when op in ["choose", "node_stop", "node_start"] do
+    {:value, value} = stop({:before, op, args, loc})
+    value
+  end
+
+  # (the caller can wait: there is no stop behind it)
+  def effect(op, m, f, args, loc) when op in ["call", "start"] do
+    stop({:before, op, args, loc})
+    apply(m, f, args)
+  end
+
+  def effect("spawn", m, f, [fun], loc) when is_function(fun, 0) do
+    stop({:before, "spawn", [fun], loc})
+    result = apply(m, f, [fn -> run(fun, false) end])
+    stop(:after)
+    result
+  end
+
+  def effect(op, m, f, args, loc) do
+    stop({:before, op, args, loc})
+    result = apply(m, f, args)
+    stop(:after)
+    result
+  end
+
+  # A server is started before all of the processes are known that its
+  # argument names, as `{:pid, name}`: they are put in when it goes on.
+  def init(arg, fun) do
+    stop({:enter, :init, [arg]})
+    [{_, pids}] = :ets.lookup(:gla_gates, :gla_given)
+    result = fun.(given(arg, pids))
+    stop({:before, "ret", [result], nil})
+    result
+  end
+
+  defp given({:pid, name}, pids) when is_map_key(pids, name), do: :erlang.map_get(name, pids)
+
+  defp given(t, pids) when is_tuple(t),
+    do: :erlang.list_to_tuple(given(:erlang.tuple_to_list(t), pids))
+
+  defp given([h | t], pids), do: [given(h, pids) | given(t, pids)]
+  defp given(%{} = m, pids), do: :maps.from_list(given(:maps.to_list(m), pids))
+  defp given(other, _pids), do: other
+
+  def callback(name, args, fun) do
+    stop({:enter, name, args})
+    result = fun.()
+    stop({:before, "ret", [result], nil})
+    result
+  end
+
+  # a client, or a process that was started with a function
+  def run(fun, keep) do
+    result = fun.()
+    stop({:before, "ret", [result], nil})
+    if keep, do: receive(do: ({:gla_never, :sent} -> :ok))
+    result
+  end
+end
+
+defmodule GlaReplay.Agent do
+  # One on each node: lets one process of the scenario run at a time and
+  # sees where it stops. The node has one scheduler and this process the
+  # highest priority.
+  def start do
+    me = self()
+
+    spawn(fn ->
+      Process.register(self(), :gla_agent)
+      Process.flag(:priority, :max)
+      :ets.new(:gla_gates, [:named_table, :public])
+      send(me, :gla_ready)
+      loop(%{pending: %{}, born: [], dead: %{}, barrier: 0, known: [], moved: false})
+    end)
+
+    receive do
+      :gla_ready -> Process.whereis(:gla_agent)
+    after
+      5000 -> exit(:gla_agent_did_not_start)
+    end
+  end
+
+  def ask(request) do
+    ref = Process.monitor(:gla_agent)
+    send(:gla_agent, {:ask, self(), ref, request})
+
+    receive do
+      {^ref, answer} -> answer
+      {:DOWN, ^ref, _, _, reason} -> {:agent_down, reason}
+    end
+  end
+
+  defp loop(s) do
+    receive do
+      {:ask, from, ref, request} ->
+        {answer, s} = handle(request, s)
+        send(from, {ref, answer})
+        loop(s)
+
+      other ->
+        loop(note(other, s))
+    end
+  end
+
+  # (what a client runs is said later: it can be given the pids of others)
+  defp handle({:client, keep}, s) do
+    pid =
+      spawn(fn ->
+        [{_, m, f, args}] = :ets.lookup(:gla_gates, {self(), :run})
+        GlaReplay.Gate.run(fn -> apply(m, f, args) end, keep)
+      end)
+
+    {pid, control(pid, s)}
+  end
+
+  defp handle({:run, pid, m, f, args}, s),
+    do: {:ets.insert(:gla_gates, {{pid, :run}, m, f, args}), s}
+
+  # GenServer.start waits for init/1: a process of its own does it
+  defp handle({:server, mod, fun, args}, s) do
+    starter = spawn(fn -> apply(mod, fun, args) end)
+    watch(starter)
+
+    receive do
+      {:trace, ^starter, :spawn, child, _} ->
+        suspend(child)
+        {child, control(child, s)}
+    after
+      5000 -> {:no_process, s}
+    end
+  end
+
+  defp handle({:given, pids}, s), do: {:ets.insert(:gla_gates, {:gla_given, pids}), s}
+  defp handle({:register, pid, name}, s), do: {Process.register(pid, name), s}
+
+  # Lets `pid` go on from where it stopped and says where it stops next:
+  # {:stop, what}, :waiting (in a receive, if `wait` says that it may), or
+  # {:dead, reason}; with the processes that were started meanwhile.
+  defp handle({:go, pid, value, wait, time}, s) do
+    s = drain(s)
+
+    if s.dead[pid] do
+      {{{:dead, elem(s.dead[pid], 0)}, []}, s}
+    else
+      if k = s.pending[pid], do: :ets.insert(:gla_gates, {{pid, :go}, k, value})
+      resume(pid)
+      until = :erlang.monotonic_time(:millisecond) + time
+      {result, s} = run(pid, wait, until, 0, %{s | pending: Map.delete(s.pending, pid)})
+      {{result, Enum.reverse(s.born)}, %{s | born: []}}
+    end
+  end
+
+  # (a process that is suspended takes in the signals that have come)
+  defp handle({:info, pid}, s) do
+    info = Process.info(pid, [:messages, :links, :monitored_by, :trap_exit])
+    s = drain(s)
+
+    case s.dead[pid] do
+      nil when info != nil -> {{:alive, Map.new(info)}, s}
+      nil -> {{:dead, :unknown}, s}
+      {reason} -> {{:dead, reason}, s}
+    end
+  end
+
+  defp handle({:barrier, n, time}, s) when s.barrier < n do
+    receive do
+      {:gla_barrier, ^n} -> {:ok, %{s | barrier: n}}
+    after
+      time -> {:timeout, s}
+    end
+  end
+
+  defp handle({:barrier, _n, _time}, s), do: {:ok, s}
+  defp handle(:nodes, s), do: {:erlang.nodes(:connected), s}
+
+  # everybody may run: for a trace that ends with processes that wait for
+  # ever
+  defp handle(:release, s) do
+    s = drain(s)
+
+    for pid <- s.known, not is_map_key(s.dead, pid) do
+      if k = s.pending[pid], do: :ets.insert(:gla_gates, {{pid, :go}, k, nil})
+      resume(pid)
+    end
+
+    {:ok, %{s | pending: %{}, moved: false}}
+  end
+
+  defp handle(:moved, s), do: {s.moved, s}
+
+  defp run(pid, wait, until, quiet, s) do
+    receive do
+      {:at, ^pid, k, what} ->
+        suspend(pid)
+        {{:stop, what}, drain(%{s | pending: Map.put(s.pending, pid, k)})}
+
+      {:DOWN, _, :process, ^pid, reason} ->
+        {{:dead, reason}, drain(%{s | dead: Map.put(s.dead, pid, {reason})})}
+
+      {:trace, _, :spawn, _, _} = message ->
+        run(pid, wait, until, 0, note(message, s))
+
+      {:gla_barrier, _} = message ->
+        run(pid, wait, until, quiet, note(message, s))
+
+      {:trace, _, _, _} ->
+        run(pid, wait, until, quiet, s)
+
+      {:trace, _, _, _, _} ->
+        run(pid, wait, until, quiet, s)
+    after
+      1 ->
+        waits? = Process.info(pid, :status) == {:status, :waiting}
+
+        cond do
+          waits? and wait and quiet >= 5 ->
+            suspend(pid)
+            {:waiting, s}
+
+          :erlang.monotonic_time(:millisecond) > until ->
+            suspend(pid)
+            {{:late, Process.info(pid, :current_stacktrace)}, s}
+
+          true ->
+            run(pid, wait, until, if(waits?, do: quiet + 1, else: 0), s)
+        end
+    end
+  end
+
+  defp drain(s) do
+    receive do
+      {:DOWN, _, :process, _, _} = message -> drain(note(message, s))
+      {:trace, _, :spawn, _, _} = message -> drain(note(message, s))
+    after
+      0 -> s
+    end
+  end
+
+  defp note({:trace, _, :spawn, child, mfa}, s) do
+    if helper?(mfa) do
+      s
+    else
+      suspend(child)
+      s = control(child, s)
+      %{s | born: [child | s.born]}
+    end
+  end
+
+  defp note({:DOWN, _, :process, pid, reason}, s),
+    do: %{s | dead: Map.put(s.dead, pid, {reason}), moved: true}
+
+  defp note({:gla_barrier, n}, s), do: %{s | barrier: n}
+
+  defp note({:at, pid, k, _what}, s) do
+    suspend(pid)
+    %{s | pending: Map.put(s.pending, pid, k), moved: true}
+  end
+
+  defp note(_, s), do: s
+
+  # the helper of proc_lib:stop/3, which is no process of the program
+  defp helper?({:erlang, :apply, [f, _]}) when is_function(f),
+    do: :erlang.fun_info(f, :module) == {:module, :proc_lib}
+
+  defp helper?(_), do: false
+
+  defp control(pid, s) do
+    suspend(pid)
+    watch(pid)
+    Process.monitor(pid)
+    %{s | known: [pid | s.known]}
+  end
+
+  defp watch(pid) do
+    :erlang.trace(pid, true, [:procs, :set_on_spawn])
+  catch
+    _, _ -> :ok
+  end
+
+  defp suspend(pid) do
+    :erlang.suspend_process(pid, [:unless_suspending])
+  catch
+    _, _ -> :ok
+  end
+
+  defp resume(pid) do
+    :erlang.resume_process(pid)
+  catch
+    _, _ -> :ok
+  end
+end
+
+defmodule GlaReplay.Instrument do
+  # Puts the stops of GlaReplay.Gate into a compiled module, in its
+  # Erlang form. `gates`: the functions before whose calls a process
+  # stops, `{module, function, arity} => operation`.
+  @servers [GenServer, :gen_server, :gen_statem]
+  @callbacks [
+    init: 1,
+    handle_call: 3,
+    handle_cast: 2,
+    handle_info: 2,
+    handle_continue: 2,
+    terminate: 2,
+    terminate: 3,
+    handle_event: 4
+  ]
+
+  def module(mod, beam, gates) do
+    {:ok, {_, [debug_info: {:debug_info_v1, backend, data}]}} =
+      :beam_lib.chunks(beam, [:debug_info])
+
+    {:ok, forms} = backend.debug_info(:erlang_v1, mod, data, [])
+
+    behaviours =
+      for {:attribute, _, key, value} <- forms, key in [:behaviour, :behavior], do: value
+
+    exported = List.flatten(for {:attribute, _, :export, list} <- forms, do: list)
+
+    callbacks =
+      cond do
+        Enum.any?(behaviours, &(&1 in @servers)) -> Enum.filter(@callbacks, &(&1 in exported))
+        true -> []
+      end
+
+    Process.put(:gla_file, "nofile")
+    forms = Enum.flat_map(forms, &form(&1, gates, callbacks))
+    {:ok, ^mod, code} = :compile.noenv_forms(forms, [:nowarn_unused_vars])
+    code
+  end
+
+  defp form({:attribute, _, :file, {file, _}} = form, _gates, _callbacks) do
+    Process.put(:gla_file, to_string(file))
+    [form]
+  end
+
+  defp form({:function, a, name, arity, clauses}, gates, callbacks) do
+    clauses = walk(clauses, gates, callbacks)
+
+    if {name, arity} in callbacks do
+      vars = for i <- 1..arity, do: {:var, a, :"GlaV#{i}"}
+      inner = {:call, a, {:atom, a, own(name)}, vars}
+      params = if name == :init, do: vars, else: []
+      fun = {:fun, a, {:clauses, [{:clause, a, params, [], [inner]}]}}
+
+      to =
+        if name == :init, do: {:init, vars}, else: {:callback, [{:atom, a, name}, list(vars, a)]}
+
+      body =
+        {:call, a, {:remote, a, {:atom, a, GlaReplay.Gate}, {:atom, a, elem(to, 0)}},
+         elem(to, 1) ++ [fun]}
+
+      [
+        {:function, a, own(name), arity, clauses},
+        {:function, a, name, arity, [{:clause, a, vars, [], [body]}]}
+      ]
+    else
+      [{:function, a, name, arity, clauses}]
+    end
+  end
+
+  defp form(form, _gates, _callbacks), do: [form]
+
+  defp own(name), do: :"gla own #{name}"
+
+  defp walk({:call, a, {:remote, _, {:atom, _, m}, {:atom, _, f}} = to, args}, gates, cbs) do
+    args = walk(args, gates, cbs)
+
+    case gates[{m, f, length(args)}] || gates[{m, :_, :_}] do
+      nil -> {:call, a, to, args}
+      op -> gate(op, m, f, args, a)
+    end
+  end
+
+  defp walk({:call, a, {:atom, b, name}, args}, gates, cbs) do
+    name = if {name, length(args)} in cbs, do: own(name), else: name
+    {:call, a, {:atom, b, name}, walk(args, gates, cbs)}
+  end
+
+  defp walk({:op, a, :!, to, message}, gates, cbs),
+    do: gate("send", :erlang, :send, walk([to, message], gates, cbs), a)
+
+  defp walk({:receive, a, clauses}, gates, cbs),
+    do: {:block, a, [stop("receive", a), {:receive, a, walk(clauses, gates, cbs)}]}
+
+  defp walk({:receive, a, clauses, time, body}, gates, cbs) do
+    receive_ =
+      {:receive, a, walk(clauses, gates, cbs), walk(time, gates, cbs),
+       [stop("timed_out", a) | walk(body, gates, cbs)]}
+
+    {:block, a, [stop("receive", a), receive_]}
+  end
+
+  defp walk(form, gates, cbs) when is_tuple(form),
+    do: form |> Tuple.to_list() |> walk(gates, cbs) |> List.to_tuple()
+
+  defp walk([h | t], gates, cbs), do: [walk(h, gates, cbs) | walk(t, gates, cbs)]
+  defp walk(other, _gates, _cbs), do: other
+
+  defp gate(op, m, f, args, a) do
+    {:call, a, {:remote, a, {:atom, a, GlaReplay.Gate}, {:atom, a, :effect}},
+     [text(op, a), {:atom, a, m}, {:atom, a, f}, list(args, a), loc(a)]}
+  end
+
+  defp stop(op, a) do
+    what = {:tuple, a, [{:atom, a, :before}, text(op, a), {nil, a}, loc(a)]}
+    {:call, a, {:remote, a, {:atom, a, GlaReplay.Gate}, {:atom, a, :stop}}, [what]}
+  end
+
+  defp loc(a), do: text("#{Process.get(:gla_file)}:#{:erl_anno.line(a)}", a)
+
+  defp text(s, a),
+    do: {:bin, a, [{:bin_element, a, {:string, a, to_charlist(s)}, :default, :default}]}
+
+  defp list(items, a), do: Enum.reduce(Enum.reverse(items), {nil, a}, &{:cons, a, &1, &2})
+end
+
+defmodule GlaReplay.Wire do
+  # The connections between the nodes go through this process. Two nodes
+  # that connect do it as ever; what they send each other afterwards is
+  # kept here, in its order, until the trace says that it arrives. What is
+  # kept when the connection ends is lost, as on a wire.
+  import Bitwise
+
+  # Asked for by each node when they connect, and taken out on the way: the
+  # cache of atoms and the cutting of large messages, which would hide what
+  # a packet is, and the signals of OTP 28 for messages with a priority.
+  @hidden 0x2000 ||| 0x800000 ||| 0x20 <<< 32
+
+  # Every program of the machine can connect to the ports of this process.
+  # So it looks into nothing before the node on the other side has accepted
+  # the connection ("a", behind the check of the cookie): what it decodes
+  # comes from two nodes that have authenticated each other. What is too
+  # long, or not what the protocol has, ends that connection and no other.
+  @longest_frame 1024
+  @longest_packet 0x20000000
+
+  def start do
+    me = self()
+
+    pid =
+      spawn_link(fn ->
+        loop(%{me: me, ports: %{}, allow: [], conns: [], pids: %{}, refs: %{}})
+      end)
+
+    Process.register(pid, __MODULE__)
+    pid
+  end
+
+  def ask(request, time \\ 30_000) do
+    ref = make_ref()
+    send(__MODULE__, {:ask, self(), ref, request})
+
+    receive do
+      {^ref, answer} -> answer
+    after
+      time -> {:error, "the script's own connections did not answer"}
+    end
+  end
+
+  # a port that the node `from` connects to when it wants `to`
+  def listen(from, to) do
+    {:ok, l} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, nodelay: true])
+    {:ok, port} = :inet.port(l)
+    wire = Process.whereis(__MODULE__)
+    pid = spawn_link(fn -> accept(l, wire, from, to) end)
+    :ok = :gen_tcp.controlling_process(l, pid)
+    port
+  end
+
+  defp accept(l, wire, from, to) do
+    with {:ok, s} <- :gen_tcp.accept(l),
+         :ok <- :gen_tcp.controlling_process(s, wire),
+         do: send(wire, {:accepted, s, from, to})
+
+    accept(l, wire, from, to)
+  end
+
+  defp loop(s) do
+    receive do
+      {:ask, from, ref, request} ->
+        {answer, s} = handle(request, s)
+        send(from, {ref, answer})
+        loop(s)
+
+      other ->
+        loop(event(other, s))
+    end
+  end
+
+  defp event({:accepted, socket, from, to}, s) do
+    conn = %{
+      id: make_ref(),
+      a: from,
+      b: to,
+      sa: socket,
+      sb: nil,
+      up: false,
+      reader: nil,
+      qa: [],
+      qb: []
+    }
+
+    start_allowed(%{s | conns: s.conns ++ [conn]})
+  end
+
+  # The node has accepted: packets of the other side are read from now on,
+  # if it has sent none before.
+  defp event({:hello, id, :b, <<"a", _::binary>> = frame}, s) do
+    with %{reader: reader} = c when reader != nil <- Enum.find(s.conns, &(&1.id == id)),
+         :ok <- go_on(reader) do
+      :gen_tcp.send(c.sa, [<<byte_size(frame)::16>>, frame])
+      update(s, id, &%{&1 | up: true})
+    else
+      _ -> event({:closed, id}, s)
+    end
+  end
+
+  # (sides: :a is the node that connects, qa what it has sent)
+  defp event({:hello, id, side, frame}, s) do
+    update(s, id, fn c ->
+      frame = plain(frame)
+      :gen_tcp.send(other(c, side), [<<byte_size(frame)::16>>, frame])
+      c
+    end)
+  end
+
+  # (the sign of life of an idle connection)
+  defp event({:packet, id, side, <<>>}, s),
+    do: update(s, id, fn c -> :gen_tcp.send(other(c, side), <<0::32>>) && c end)
+
+  defp event({:packet, id, side, bytes}, s) do
+    with %{up: true} <- Enum.find(s.conns, &(&1.id == id)),
+         {:ok, packet} <- read(bytes) do
+      s = if packet.ref, do: put_in(s.refs[packet.ref], packet.from), else: s
+
+      update(s, id, fn c ->
+        if side == :a, do: %{c | qa: c.qa ++ [packet]}, else: %{c | qb: c.qb ++ [packet]}
+      end)
+    else
+      _ -> event({:closed, id}, s)
+    end
+  end
+
+  defp event({:closed, id}, s) do
+    for c <- s.conns, c.id == id, socket <- [c.sa, c.sb], socket, do: :gen_tcp.close(socket)
+    %{s | conns: Enum.reject(s.conns, &(&1.id == id))}
+  end
+
+  defp event(_, s), do: s
+
+  defp go_on(reader) do
+    ref = Process.monitor(reader)
+    send(reader, {:up, self(), ref})
+
+    receive do
+      {^ref, :ok} -> Process.demonitor(ref, [:flush]) && :ok
+      {:DOWN, ^ref, _, _, _} -> :closed
+    end
+  end
+
+  # the port on which a node listens (after each start of it)
+  defp handle({:port, node, port}, s), do: {:ok, put_in(s.ports[node], port)}
+  defp handle({:pids, pids}, s), do: {:ok, %{s | pids: pids}}
+
+  # the two may connect now (a connection that waits to be made is made)
+  defp handle({:allow, pair}, s),
+    do: {:ok, start_allowed(%{s | allow: [Enum.sort(pair) | s.allow]})}
+
+  defp handle({:forbid, pair}, s), do: {:ok, %{s | allow: s.allow -- [Enum.sort(pair)]}}
+
+  # passes what no process of the scenario can tell from its absence
+  defp handle({:flush, flying}, s) do
+    conns =
+      for c <- s.conns do
+        %{c | qa: pass(c, :a, c.qa, flying, s), qb: pass(c, :b, c.qb, flying, s)}
+      end
+
+    {:ok, %{s | conns: conns}}
+  end
+
+  # Lets the packet `want` arrive at the node `to`, and what is ahead of
+  # it on the connection if that is nothing or in `early`; behind it a
+  # message of the script to its own process there, to tell that the node
+  # has taken it in.
+  defp handle({:arrive, from, to, want, flying, early, barrier, time}, s) do
+    until = :erlang.monotonic_time(:millisecond) + time
+    arrive(from, to, want, flying, early, barrier, until, s)
+  end
+
+  defp arrive(from, to, want, flying, early, {n, agent} = barrier, until, s) do
+    found =
+      for c <- s.conns,
+          c.up,
+          {side, ^from, ^to, queue} <- [{:a, c.a, c.b, c.qa}, {:b, c.b, c.a, c.qb}],
+          at = Enum.find_index(queue, &same?(&1, want, s)),
+          do: {c, side, queue, at}
+
+    case List.last(found) do
+      nil ->
+        left = until - :erlang.monotonic_time(:millisecond)
+
+        receive do
+          {tag, _, _, _} = e when tag in [:hello, :packet, :accepted] ->
+            again(e, from, to, want, flying, early, barrier, until, s)
+
+          {:closed, _} = e ->
+            again(e, from, to, want, flying, early, barrier, until, s)
+        after
+          max(left, 0) -> {{:error, "it is not on its way: #{inspect(show(s, from, to))}"}, s}
+        end
+
+      {c, side, queue, at} ->
+        {ahead, [packet | rest]} = Enum.split(queue, at)
+
+        case Enum.reject(
+               ahead,
+               &(silent?(&1, flying, s) or Enum.any?(early, fn e -> same?(&1, e, s) end))
+             ) do
+          [] ->
+            hello = [
+              <<112>>,
+              :erlang.term_to_binary({6, agent, :"", :gla_agent}),
+              :erlang.term_to_binary({:gla_barrier, n})
+            ]
+
+            for p <- ahead ++ [packet], do: send_packet(other(c, side), p.bytes)
+            send_packet(other(c, side), IO.iodata_to_binary(hello))
+            s = update(s, c.id, &if(side == :a, do: %{&1 | qa: rest}, else: %{&1 | qb: rest}))
+            {{:ok, for(p <- ahead, not silent?(p, flying, s), do: names(p, s))}, s}
+
+          [first | _] ->
+            {{:error, "#{inspect(names(first, s))} is ahead of it on the connection"}, s}
+        end
+    end
+  end
+
+  defp again(e, from, to, want, flying, early, barrier, until, s),
+    do: arrive(from, to, want, flying, early, barrier, until, event(e, s))
+
+  defp pass(_c, _side, [], _flying, _s), do: []
+
+  defp pass(c, side, [p | rest] = queue, flying, s) do
+    if c.up and silent?(p, flying, s) do
+      send_packet(other(c, side), p.bytes)
+      pass(c, side, rest, flying, s)
+    else
+      queue
+    end
+  end
+
+  defp send_packet(socket, bytes), do: :gen_tcp.send(socket, [<<byte_size(bytes)::32>>, bytes])
+
+  defp show(s, from, to) do
+    for c <- s.conns,
+        {^from, ^to, queue} <- [{c.a, c.b, c.qa}, {c.b, c.a, c.qb}],
+        p <- queue,
+        do: names(p, s)
+  end
+
+  defp start_allowed(s) do
+    conns =
+      Enum.map(s.conns, fn c ->
+        if c.sb == nil and Enum.sort([c.a, c.b]) in s.allow, do: connect(c, s), else: c
+      end)
+
+    %{s | conns: Enum.reject(conns, &(&1 == :gone))}
+  end
+
+  defp connect(c, s) do
+    opts = [:binary, active: false, nodelay: true]
+
+    case s.ports[c.b] && :gen_tcp.connect({127, 0, 0, 1}, s.ports[c.b], opts, 5000) do
+      {:ok, sb} ->
+        me = self()
+
+        [a, _] =
+          for {side, socket} <- [a: c.sa, b: sb],
+              do: spawn_link(fn -> reader(me, c.id, side, socket) end)
+
+        %{c | sb: sb, reader: a}
+
+      _ ->
+        :gen_tcp.close(c.sa)
+        :gone
+    end
+  end
+
+  # First the messages of the handshake (a length of two bytes), the last
+  # of which is "r" of the node that connects and "a" of the other; then
+  # packets (four bytes).
+  defp reader(wire, id, side, socket) do
+    with {:ok, <<n::16>>} when n in 1..@longest_frame <- :gen_tcp.recv(socket, 2),
+         {:ok, <<kind, _::binary>> = frame} <- :gen_tcp.recv(socket, n) do
+      send(wire, {:hello, id, side, frame})
+
+      case {side, kind} do
+        {:a, ?r} -> accepted(wire, id, side, socket)
+        {:b, ?a} -> packets(wire, id, side, socket)
+        _ -> reader(wire, id, side, socket)
+      end
+    else
+      _ -> send(wire, {:closed, id})
+    end
+  end
+
+  # (a node sends nothing before the other one has accepted)
+  defp accepted(wire, id, side, socket) do
+    receive do
+      {:up, from, ref} ->
+        send(from, {ref, :ok})
+        packets(wire, id, side, socket)
+    after
+      0 ->
+        case :gen_tcp.recv(socket, 1, 10) do
+          {:error, :timeout} -> accepted(wire, id, side, socket)
+          _ -> send(wire, {:closed, id})
+        end
+    end
+  end
+
+  defp packets(wire, id, side, socket) do
+    with {:ok, <<n::32>>} when n <= @longest_packet <- :gen_tcp.recv(socket, 4),
+         {:ok, bytes} <- bytes(socket, n, []) do
+      send(wire, {:packet, id, side, bytes})
+      packets(wire, id, side, socket)
+    else
+      _ -> send(wire, {:closed, id})
+    end
+  end
+
+  @chunk 0x1000000
+  defp bytes(_socket, 0, acc), do: {:ok, IO.iodata_to_binary(acc)}
+
+  defp bytes(socket, n, acc) do
+    with {:ok, part} <- :gen_tcp.recv(socket, min(n, @chunk)),
+         do: bytes(socket, n - byte_size(part), [acc | part])
+  end
+
+  defp plain(<<"N", flags::64, rest::binary>>),
+    do: <<"N", flags &&& bnot(@hidden)::64, rest::binary>>
+
+  defp plain(frame), do: frame
+
+  defp update(s, id, f),
+    do: %{s | conns: Enum.map(s.conns, &if(&1.id == id, do: f.(&1), else: &1))}
+
+  defp other(c, :a), do: c.sb
+  defp other(c, :b), do: c.sa
+
+  # What a packet is (the distribution protocol's control messages).
+  defp read(<<112, rest::binary>> = bytes) do
+    {control, _} = :erlang.binary_to_term(rest, [:used])
+    {kind, from, to, ref} = control(control)
+    {:ok, %{bytes: bytes, kind: kind, from: from, to: to, ref: ref}}
+  rescue
+    _ -> :error
+  end
+
+  defp read(_), do: :error
+
+  defp control({2, _, to}), do: {:mail, nil, to, nil}
+  defp control({22, from, to}), do: {:mail, from, to, nil}
+  defp control({6, from, _, to}), do: {:mail, from, {:name, to}, nil}
+  defp control({33, from, ref}), do: {:mail, from, {:alias, ref}, nil}
+  defp control({19, from, to, ref}) when is_atom(to), do: {:monitor, from, {:name, to}, ref}
+  defp control({19, from, to, ref}), do: {:monitor, from, to, ref}
+  defp control({21, from, to, _, _}), do: {:down, from, to, nil}
+  defp control({28, from, to, _}), do: {:down, from, to, nil}
+  defp control({1, from, to}), do: {:linkreq, from, to, nil}
+  defp control({35, _, from, to}), do: {:unlinkreq, from, to, nil}
+  defp control({3, from, to, _}), do: {:farexit, from, to, nil}
+  defp control({24, from, to}), do: {:farexit, from, to, nil}
+  defp control({8, from, to, _}), do: {:exit, from, to, nil}
+  defp control({26, from, to}), do: {:exit, from, to, nil}
+  defp control(other), do: {:other, elem(other, 0), nil, nil}
+
+  defp names(p, s), do: {p.kind, name(p.from, s), name(p.to, s)}
+  defp name({:name, _} = to, _s), do: to
+  defp name({:alias, ref}, s), do: name(s.refs[ref], s)
+  defp name(nil, _s), do: :unknown
+  defp name(pid, s), do: Map.get(s.pids, pid, :unknown)
+
+  # (a DOWN names what was watched, which can be a name)
+  defp same?(p, {kind, from, to}, s) do
+    {k, f, t} = names(p, s)
+
+    k == kind and
+      (f == from or f == :unknown or (k == :down and not is_pid(p.from)) or from == :any) and
+      (t == to or t == :unknown)
+  end
+
+  # Between processes that are not the scenario's; or a signal that the
+  # model has no entry for, because nobody can tell whether it has arrived:
+  # a monitor of a process that is there, the end of a monitor, an
+  # acknowledgement, an exit signal or DOWN that nobody waits for any more.
+  defp silent?(p, flying, s) do
+    {kind, from, to} = names(p, s)
+
+    cond do
+      kind == :other -> true
+      from == :unknown and to == :unknown -> true
+      kind == :mail -> not program?(from, s) and not program?(to, s)
+      true -> not Enum.any?(flying, &same?(p, &1, s))
+    end
+  end
+
+  defp program?(:unknown, _s), do: false
+  defp program?({:name, _}, _s), do: false
+  defp program?(_, _s), do: true
+end
+
+defmodule GlaReplay.Main do
+  # Starts the nodes, takes the steps of the trace one after the other and
+  # compares what the nodes do with what each step says.
+  alias GlaReplay.{Agent, Instrument, Wire}
+
+  @time 10_000
+
+  def run(c) do
+    Process.flag(:trap_exit, true)
+    dir = Path.join(System.tmp_dir!(), "gla_replay_" <> c.id)
+    File.mkdir!(dir)
+    File.chmod!(dir, 0o700)
+    limit(c.limit, dir)
+
+    # (the default for SIGTERM is an orderly stop with status 0, which says
+    # REPRODUCED here)
+    {:ok, _} =
+      System.trap_signal(:sigterm, fn ->
+        File.rm_rf(dir)
+        System.halt(143)
+      end)
+
+    status =
+      try do
+        replay(c, dir)
+      catch
+        {:cannot, n, text} ->
+          IO.puts("COULD NOT REPLAY: step #{n}: #{text}")
+          3
+
+        kind, reason ->
+          IO.puts("COULD NOT REPLAY: " <> Exception.format(kind, reason, __STACKTRACE__))
+          3
+      after
+        for peer <- Process.get(:gla_peers, []), do: stop_peer(peer)
+        File.rm_rf!(dir)
+      end
+
+    System.halt(status)
+  end
+
+  # (a node ends when this process of the operating system ends: it reads
+  # its standard input)
+  defp limit(ms, dir) do
+    spawn(fn ->
+      Process.sleep(ms)
+      IO.puts("COULD NOT REPLAY: not done after #{div(ms, 1000)} s")
+      File.rm_rf(dir)
+      System.halt(3)
+    end)
+  end
+
+  defp replay(c, dir) do
+    s = start_nodes(c, dir)
+    s = start_processes(c, s)
+    s = Enum.reduce(c.steps, s, &step/2)
+    verdict(c, s)
+  end
+
+  # ---- the nodes
+
+  defp start_nodes(c, dir) do
+    nodes = Keyword.keys(c.nodes)
+    real = Map.new(nodes, &{&1, "#{&1}-#{c.id}"})
+    Wire.start()
+
+    beams = instrumented(c)
+
+    for {mod, code} <- c.runtime,
+        mod == GlaReplay.Epmd,
+        do: File.write!(Path.join(dir, "#{mod}.beam"), code)
+
+    s = %{
+      c: c,
+      dir: dir,
+      real: real,
+      short: Map.new(real, fn {n, r} -> {:"#{r}@127.0.0.1", n} end),
+      beams: beams,
+      peers: %{},
+      agents: %{},
+      starts: 0,
+      pids: %{},
+      names: %{},
+      where: %{},
+      at: %{},
+      callback: %{},
+      states: %{},
+      results: %{},
+      barrier: 0,
+      step: 0,
+      begun: Map.new(c.started, &{&1, true})
+    }
+
+    s = Enum.reduce(nodes, s, &start_node/2)
+
+    for [a, b] <- c.links do
+      :ok = Wire.ask({:allow, [a, b]})
+      true = call(s, a, Node, :connect, [long(s, b)])
+      :ok = Wire.ask({:forbid, [a, b]})
+    end
+
+    links(s, c.links)
+    s
+  end
+
+  defp start_node(node, s) do
+    ports =
+      for {other, name} <- s.real,
+          other != node,
+          arg <- [~c"-gla_ports", to_charlist(name), ~c"#{Wire.listen(node, other)}"],
+          do: arg
+
+    never = if s.c.auto_connect, do: [], else: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
+
+    args =
+      [~c"+S", ~c"1:1", ~c"+sbwt", ~c"none", ~c"-pa", to_charlist(s.dir)] ++
+        Enum.flat_map(s.c.paths, &[~c"-pa", to_charlist(Path.expand(&1))]) ++
+        [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}", ~c"-start_epmd", ~c"false"] ++
+        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{s.starts + 1}"] ++
+        [~c"-connect_all", ~c"false", ~c"-kernel", ~c"prevent_overlapping_partitions", ~c"false"] ++
+        [~c"-kernel", ~c"logger_level", ~c"critical"] ++
+        [~c"-kernel", ~c"net_ticktime", ~c"3600", ~c"-kernel", ~c"net_setuptime", ~c"100"] ++
+        ports
+
+    {:ok, peer, _} =
+      :peer.start_link(%{
+        name: String.to_charlist(s.real[node]),
+        host: ~c"127.0.0.1",
+        longnames: true,
+        connection: :standard_io,
+        wait_boot: 60_000,
+        args: args ++ never
+      })
+
+    Process.put(:gla_peers, [peer | Process.get(:gla_peers, [])])
+    s = put_in(s.peers[node], peer)
+    secret(s, node)
+    {:ok, _} = call(s, node, :application, :ensure_all_started, [:elixir])
+
+    for {mod, code} <- s.c.runtime ++ s.beams,
+        do: {:module, ^mod} = call(s, node, :code, :load_binary, [mod, ~c"replay", code])
+
+    agent = call(s, node, Agent, :start, [])
+    :ok = Wire.ask({:port, node, call(s, node, :persistent_term, :get, [:gla_dist_port])})
+    %{s | agents: Map.put(s.agents, node, agent), starts: s.starts + 1}
+  end
+
+  # The cookie goes over the standard input of the node and not into its
+  # arguments, which every user of the machine can read. (No connection to
+  # the node is let through before its port is known, below.)
+  defp secret(s, node) do
+    true = call(s, node, :erlang, :set_cookie, [String.to_atom(s.c.cookie)])
+
+    arguments =
+      inspect(call(s, node, :init, :get_arguments, []),
+        limit: :infinity,
+        printable_limit: :infinity
+      )
+
+    if arguments =~ "cookie" or arguments =~ s.c.cookie,
+      do: raise("the arguments of the node #{node} tell its cookie")
+
+    if call(s, node, :erlang, :get_cookie, []) != String.to_atom(s.c.cookie),
+      do: raise("the node #{node} does not have the cookie of this script")
+  end
+
+  defp stop_peer(peer) do
+    :peer.stop(peer)
+  catch
+    _, _ -> :ok
+  end
+
+  defp call(s, node, m, f, args, time \\ 60_000), do: :peer.call(s.peers[node], m, f, args, time)
+  defp ask(s, node, request), do: call(s, node, Agent, :ask, [request])
+  defp long(s, node), do: :"#{s.real[node]}@127.0.0.1"
+
+  # The modules of the scenario with the stops in them, as Erlang code.
+  defp instrumented(c) do
+    for {mod, beam} <- c.laws do
+      with {:error, reason} <- :code.load_binary(mod, ~c"replay", beam),
+           do:
+             raise("#{inspect(mod)} of this script: #{reason} (it is for OTP #{c.otp} or later)")
+    end
+
+    files = for file <- c.files, {mod, beam} <- Code.compile_file(file), do: {mod, beam}
+
+    named =
+      for mod <- c.modules, not List.keymember?(files, mod, 0) do
+        case c.laws[mod] || :code.get_object_code(mod) do
+          {^mod, beam, _} -> {mod, beam}
+          beam when is_binary(beam) -> {mod, beam}
+          :error -> raise "the module #{inspect(mod)} of the scenario was not found"
+        end
+      end
+
+    for {mod, beam} <- files ++ named, do: {mod, Instrument.module(mod, beam, c.gates)}
+  end
+
+  # ---- the processes
+
+  # (each is stopped before its first call)
+  defp start_processes(c, s) do
+    home = for {node, names} <- c.nodes, name <- names, into: %{}, do: {name, node}
+    s = Enum.reduce(c.clients, s, fn {name, mfa}, s -> {name, mfa, home[name]} |> declare(s) end)
+
+    s =
+      Enum.reduce(c.servers, s, fn {name, {m, f, args}}, s ->
+        case ask(s, home[name], {:server, m, f, args(args, s)}) do
+          pid when is_pid(pid) -> known(s, name, home[name], pid)
+          other -> raise "#{name} did not start: #{inspect(other)}"
+        end
+      end)
+
+    for {node, _} <- c.nodes, do: true = ask(s, node, {:given, s.pids})
+    for name <- c.registered, do: true = ask(s, home[name], {:register, s.pids[name], name})
+
+    Enum.reduce(c.clients, s, fn {name, {m, f, args}}, s ->
+      ask(s, home[name], {:run, s.pids[name], m, f, args(args, s)})
+      s
+    end)
+  end
+
+  defp declare({name, _mfa, node}, s),
+    do: known(s, name, node, ask(s, node, {:client, name in s.c.keep_alive}))
+
+  defp known(s, name, node, pid) do
+    s = %{
+      s
+      | pids: Map.put(s.pids, name, pid),
+        names: Map.put(s.names, pid, name),
+        where: Map.put(s.where, name, node)
+    }
+
+    :ok = Wire.ask({:pids, s.names})
+    s
+  end
+
+  # what the scenario gives its processes: {:pid, name} is that process, and
+  # the name of a node of the scenario is the name that the node has here
+  defp args(term, s) do
+    case term do
+      node when is_map_key(s.real, node) -> long(s, node)
+      {:pid, name} when is_map_key(s.pids, name) -> s.pids[name]
+      t when is_tuple(t) -> t |> Tuple.to_list() |> args(s) |> List.to_tuple()
+      [h | t] -> [args(h, s) | args(t, s)]
+      %{} = m -> Map.new(:maps.to_list(m), fn {k, v} -> {args(k, s), args(v, s)} end)
+      other -> other
+    end
+  end
+
+  # ---- the steps
+
+  defp step(step, s) do
+    s = %{s | step: step.n}
+    IO.puts("#{String.pad_leading(to_string(step.n), 3)} [#{step.proc}] #{step.text}")
+    s = take(step, s)
+    s = Enum.reduce(step.died, s, &died/2)
+    if step.links, do: links(s, step.links)
+    :ok = Wire.ask({:flush, step.flying})
+    s
+  end
+
+  defp take(%{do: :nothing}, s), do: s
+
+  # a signal between two nodes arrives
+  defp take(%{do: :arrive} = step, s) do
+    {from, to} = step.over
+    s = %{s | barrier: s.barrier + 1}
+    barrier = {s.barrier, s.agents[from]}
+
+    case Wire.ask({:arrive, from, to, step.want, step.flying, step.early, barrier, @time}) do
+      {:ok, _early} -> :ok
+      {:error, text} -> cannot(s, "the signal #{inspect(step.want)} cannot arrive: #{text}")
+    end
+
+    case ask(s, to, {:barrier, s.barrier, @time}) do
+      :ok -> s
+      other -> cannot(s, "the node #{to} did not take the signal in: #{inspect(other)}")
+    end
+  end
+
+  # two nodes connect because a process has sent something
+  defp take(%{do: :connect} = step, s) do
+    for pair <- step.links, do: Wire.ask({:allow, pair})
+    links(s, step.links)
+    for pair <- step.links, do: Wire.ask({:forbid, pair})
+    s
+  end
+
+  defp take(%{do: :turn} = step, s) do
+    p = step.proc
+    if s.where[p] == nil, do: cannot(s, "#{p} has not been started")
+    others = mailbox(step, s)
+    reached = reach(step, p, s)
+    if others not in [:ok, []], do: passed_over(others, step, p, s)
+
+    case {step.op, reached} do
+      {"ends", {{:dead, reason}, s}} ->
+        same(s, "#{p} ends with", step.value, reason)
+        s
+
+      {op, {{:dead, reason}, s}} ->
+        cannot(s, "#{p} has ended with #{inspect(reason)}, before #{op}")
+
+      {wanted, {{:before, op, args, loc} = stop, s}}
+      when op == wanted or {wanted, op} == {"spawn", "start"} ->
+        if step.loc && loc && step.loc != loc,
+          do: cannot(s, "#{p} is at #{op} in #{loc}, not in #{step.loc}")
+
+        if step.value != :any, do: same(s, "#{p}, #{op}:", step.value, value(op, args))
+        perform(op, stop, step, p, s)
+
+      {op, {{:before, other, args, loc}, s}} ->
+        cannot(s, "#{p} is about to do #{other} #{inspect(norm(args, s))} (#{loc}), not #{op}")
+    end
+  end
+
+  # Lets p go on to its next stop before a call.
+  defp reach(step, p, s) do
+    case s.at[p] do
+      {:before, op, _, _} = stop when op not in ["receive", "timed_out"] ->
+        reached({{:stop, stop}, s}, step, p)
+
+      {:enter, _, _} = stop ->
+        reached({{:stop, stop}, %{s | at: Map.delete(s.at, p)}}, step, p)
+
+      _ ->
+        go(step, p, nil, %{s | at: Map.delete(s.at, p)}) |> reached(step, p)
+    end
+  end
+
+  defp reached({{:stop, {:enter, name, args}}, s}, step, p) do
+    case step.enter do
+      nil -> :ok
+      {^name, arg} -> same(s, "#{p}, #{name}:", arg, hd(args))
+      {other, _} -> cannot(s, "#{p} is called with #{name}, not with #{other}")
+    end
+
+    s = put_in(s.callback[p], name)
+    go(step, p, nil, s) |> reached(%{step | enter: nil}, p)
+  end
+
+  # (calls that the model takes together with the step behind them: nobody
+  # has seen the table yet, or there is nothing to be seen)
+  defp reached({{:stop, {:before, op, _, loc}}, s}, %{op: wanted, loc: at} = step, p)
+       when op in ["make_ref", "unique_int", "alias", "ets"] and
+              (op != wanted or (at != nil and loc != at)) do
+    case go(step, p, nil, s) do
+      {{:stop, :after}, s} -> go(step, p, nil, s) |> reached(step, p)
+      {other, s} -> cannot(s, "#{p} has done #{op}, and then: #{inspect(other)}")
+    end
+  end
+
+  # (a server that ends runs its terminate/2 to the end)
+  defp reached({{:stop, {:before, "ret", _, _}}, s}, %{op: "ends"} = step, p)
+       when :erlang.map_get(p, :erlang.map_get(:callback, s)) == :terminate,
+       do: go(step, p, nil, s) |> reached(step, p)
+
+  defp reached({{:stop, stop}, s}, _step, _p), do: {stop, s}
+  defp reached({{:dead, _} = dead, s}, _step, _p), do: {dead, s}
+
+  defp reached({{:late, at}, s}, _step, p),
+    do: cannot(s, "#{p} does not come to its next step: #{inspect(at)}")
+
+  defp reached({:waiting, s}, _step, p), do: cannot(s, "#{p} waits in a receive")
+
+  defp go(step, p, value, s, wait \\ false) do
+    time = @time + Map.get(step, :after, 0)
+    {result, born} = ask(s, s.where[p], {:go, s.pids[p], value, wait, time})
+
+    if length(born) != length(step.born) and (born != [] or wait) and step.born != [] do
+      cannot(s, "#{p} has started #{length(born)} processes, not #{length(step.born)}")
+    end
+
+    if born != [] and step.born == [], do: cannot(s, "#{p} has started a process")
+
+    s =
+      Enum.reduce(Enum.zip(step.born, born), s, fn {name, pid}, s ->
+        known(s, name, s.where[p], pid)
+      end)
+
+    {result, s}
+  end
+
+  # what the process does at its stop, and where it is then
+  defp perform("receive", stop, _step, p, s), do: put_in(s.at[p], stop)
+  defp perform("timed_out", stop, _step, p, s), do: put_in(s.at[p], stop)
+
+  defp perform("ret", {_, _, [result], _}, step, p, s) do
+    s =
+      if is_map_key(s.callback, p),
+        do: state(s, p, s.callback[p], result),
+        else: put_in(s.results[p], result)
+
+    case go(step, p, nil, s, true) do
+      {:waiting, s} ->
+        %{s | at: Map.delete(s.at, p)}
+
+      # (terminate/2, where the model has the process end at once)
+      {{:stop, {:enter, :terminate, _}} = stop, s}
+      when :erlang.is_map_key(p, :erlang.map_get(:ends_now, step)) ->
+        _ = reached({stop, s}, %{step | op: "ends", enter: nil}, p)
+        s
+
+      {{:stop, {:enter, _, _} = stop}, s} ->
+        put_in(s.at[p], stop)
+
+      {{:dead, _}, s} ->
+        s
+
+      {other, s} ->
+        cannot(s, "#{p} has returned, and then: #{inspect(other)}")
+    end
+  end
+
+  defp perform(op, _stop, step, p, s) do
+    for pair <- step.allow, do: Wire.ask({:allow, pair})
+    for pair <- step.forbid, do: Wire.ask({:forbid, pair})
+    value = if op in ["choose"], do: {:value, args(step.answer, s)}
+    can_wait = op in ["call", "start", "choose"]
+
+    s =
+      case go(step, p, value, s, can_wait) do
+        {{:stop, :after}, s} -> put_in(s.at[p], :after)
+        {:waiting, s} -> %{s | at: Map.delete(s.at, p)}
+        {{:stop, stop}, s} when can_wait -> put_in(s.at[p], stop)
+        {{:dead, _}, s} -> s
+        {other, s} -> cannot(s, "#{p} has done #{op}, and then: #{inspect(other)}")
+      end
+
+    for pair <- step.allow, do: Wire.ask({:forbid, pair})
+    s
+  end
+
+  # what a call says of the model's step: the message, or the value
+  defp value("ret", [result]), do: result
+  defp value(op, [_, message | _]) when op in ["call", "cast", "send", "reply"], do: message
+  defp value(_op, args), do: args
+
+  # The message the model's process takes has to be the one that the real
+  # one takes: the first of its mailbox for a server, and for a receive
+  # with nothing before it but what is before it in the model.
+  defp mailbox(%{box: nil}, _s), do: :ok
+
+  defp mailbox(%{box: box, proc: p} = step, s) do
+    until = :erlang.monotonic_time(:millisecond) + @time
+    mailbox(box, p, step, until, s)
+  end
+
+  defp mailbox(box, p, step, until, s) do
+    case ask(s, s.where[p], {:info, s.pids[p]}) do
+      {:dead, reason} ->
+        cannot(s, "#{p} has ended with #{inspect(reason)}")
+
+      {:alive, info} ->
+        real = norm(info.messages, s)
+
+        again = fn ->
+          if :erlang.monotonic_time(:millisecond) > until, do: cannot(s, box_text(box, p, real))
+          Process.sleep(5)
+          mailbox(box, p, step, until, s)
+        end
+
+        cond do
+          # (a server that has been given its next message already)
+          match?({:enter, _, _}, s.at[p]) and elem(box, 0) == :first -> :ok
+          elem(box, 0) == :after -> others(box, real, step) || again.()
+          fits?(box, real) -> :ok
+          true -> again.()
+        end
+    end
+  end
+
+  defp fits?({:first, message}, real), do: match?([m | _] when m == message, real)
+  defp fits?({:among, message}, real), do: message in real
+  defp fits?({:only, messages}, real), do: real == messages
+
+  # A receive: what is before the message and is not in the model, if the
+  # trace says that there is something (`others`, the reasons).
+  defp others({:after, before, message}, real, step) do
+    {ahead, rest} = Enum.split_while(real, &(&1 != message))
+    others = ahead -- before
+    if rest != [] and length(others) <= length(step.others), do: others
+  end
+
+  # The receive has to leave these where they are.
+  defp passed_over(others, step, p, s) do
+    case ask(s, s.where[p], {:info, s.pids[p]}) do
+      {:alive, info} when others != [] ->
+        if others -- norm(info.messages, s) != [],
+          do: cannot(s, "#{p} takes another message, and on real nodes #{hd(step.others)}")
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp box_text(box, p, real),
+    do: "the mailbox of #{p} is #{inspect(real)}; the step needs #{inspect(box)}"
+
+  defp died({p, reason}, s) do
+    if s.pids[p] == nil, do: cannot(s, "#{p} has not been started")
+    until = :erlang.monotonic_time(:millisecond) + @time
+    same(s, "#{p} ends with", reason, dead(p, until, s))
+    s
+  end
+
+  defp dead(p, until, s) do
+    case ask(s, s.where[p], {:info, s.pids[p]}) do
+      {:dead, reason} when reason != :unknown ->
+        reason
+
+      _ ->
+        if :erlang.monotonic_time(:millisecond) > until, do: cannot(s, "#{p} has not ended")
+        Process.sleep(5)
+        dead(p, until, s)
+    end
+  end
+
+  # which nodes are connected, seen from both ends
+  defp links(s, links, until \\ nil) do
+    until = until || :erlang.monotonic_time(:millisecond) + 3 * @time
+
+    seen =
+      for {node, _} <- s.peers, into: %{} do
+        {node, ask(s, node, :nodes) |> Enum.map(&s.short[&1]) |> Enum.sort()}
+      end
+
+    want =
+      for {node, _} <- s.peers, into: %{} do
+        {node, Enum.sort(for pair <- links, node in pair, do: hd(pair -- [node]))}
+      end
+
+    cond do
+      seen == want ->
+        :ok
+
+      :erlang.monotonic_time(:millisecond) > until ->
+        cannot(s, "the nodes are connected as #{inspect(seen)}, not as #{inspect(want)}")
+
+      true ->
+        Process.sleep(5) && links(s, links, until)
+    end
+  end
+
+  # the state of a server after a callback
+  defp state(s, p, callback, result) do
+    case {callback, result} do
+      {:init, {:ok, state}} -> put_in(s.states[p], state)
+      {:init, {:ok, state, _}} -> put_in(s.states[p], state)
+      {:terminate, _} -> s
+      {_, {:reply, _, state}} -> put_in(s.states[p], state)
+      {_, {:reply, _, state, _}} -> put_in(s.states[p], state)
+      {_, {:noreply, state}} -> put_in(s.states[p], state)
+      {_, {:noreply, state, _}} -> put_in(s.states[p], state)
+      {_, {:stop, _, state}} -> put_in(s.states[p], state)
+      {_, {:stop, _, _, state}} -> put_in(s.states[p], state)
+      _ -> s
+    end
+  end
+
+  defp cannot(s, text), do: throw({:cannot, s.step, text})
+
+  defp same(s, what, expected, real) do
+    real = norm(real, s)
+    if real != expected, do: cannot(s, "#{what} #{short(real)}, not #{short(expected)}")
+  end
+
+  defp short(term), do: inspect(term, limit: 40, printable_limit: 400)
+
+  # A term of the nodes as the trace writes it: processes by their names,
+  # nodes by those of the scenario, and no difference between two
+  # references, two functions or two stack traces.
+  def norm(term, s) do
+    case term do
+      p when is_pid(p) ->
+        {:"$pid", Map.get(s.names, p, :unknown)}
+
+      r when is_reference(r) ->
+        :"$ref"
+
+      [:alias | r] when is_reference(r) ->
+        :"$ref"
+
+      f when is_function(f) ->
+        :"$fun"
+
+      a when is_atom(a) ->
+        Map.get(s.short, a, a)
+
+      [h | t] ->
+        [norm(h, s) | norm(t, s)]
+
+      # (the model has an empty stack trace)
+      {reason, [{_, _, _, _} | _] = list} ->
+        {norm(reason, s), if(trace?(list), do: [], else: norm(list, s))}
+
+      t when is_tuple(t) ->
+        t |> Tuple.to_list() |> Enum.map(&norm(&1, s)) |> List.to_tuple()
+
+      %{} = m ->
+        Map.new(:maps.to_list(m), fn {k, v} -> {norm(k, s), norm(v, s)} end)
+
+      other ->
+        other
+    end
+  end
+
+  # (a stack trace of the BEAM names a file somewhere)
+  defp trace?(list) do
+    not List.improper?(list) and
+      Enum.all?(list, fn
+        {m, f, a, i} when is_atom(m) and is_atom(f) and (is_integer(a) or is_list(a)) ->
+          is_list(i)
+
+        _ ->
+          false
+      end) and Enum.any?(list, fn {_, _, _, i} -> List.keymember?(i, :file, 0) end)
+  end
+
+  # ---- the end
+
+  defp verdict(c, s) do
+    s = %{s | step: "the end"}
+    if c.stuck, do: stuck(c, s)
+
+    ends =
+      for {name, expected} <- c.ends, into: %{} do
+        real = ended(name, s)
+        IO.puts("#{name}: #{inspect(norm(real, s), charlists: :as_lists)}")
+        {name, {norm(real, s), expected}}
+      end
+
+    same? = Enum.all?(ends, fn {_, {real, expected}} -> real == expected end)
+    unless same?, do: IO.puts("the model ends with: #{inspect(Map.new(c.ends))}")
+
+    asked? =
+      Enum.all?(c.expect, fn {name, e} ->
+        {real, _} = ends[name] || {nil, nil}
+
+        case {e, real} do
+          {:waiting, {:alive, _}} -> true
+          {{:state, state}, {:alive, {:state, real}}} -> norm(state, s) == real
+          {e, real} -> norm(e, s) == real
+        end
+      end)
+
+    unless asked?, do: IO.puts("the scenario's replay: expects #{inspect(c.expect)}")
+    law? = c.law == nil or law(c.law, c, s)
+    ok? = same? and asked? and law?
+    IO.puts(if ok?, do: "REPRODUCED", else: "NOT REPRODUCED")
+    if ok?, do: 0, else: 1
+  end
+
+  defp ended(name, s) do
+    case {s.pids[name], s.results} do
+      {nil, _} ->
+        :not_started
+
+      {_, %{^name => result}} when not :erlang.is_map_key(name, :erlang.map_get(:begun, s)) ->
+        {:ok, result}
+
+      {pid, _} ->
+        case ask(s, s.where[name], {:info, pid}) do
+          {:dead, reason} -> {:exit, reason}
+          {:alive, _} when is_map_key(s.states, name) -> {:alive, {:state, s.states[name]}}
+          {:alive, _} -> {:alive, :waiting}
+        end
+    end
+  end
+
+  # a trace that ends with processes that wait for ever: everybody may run
+  # now, and nobody does
+  defp stuck(c, s) do
+    for {node, _} <- s.peers, do: ask(s, node, :release)
+    Process.sleep(c.wait)
+
+    for {node, _} <- s.peers do
+      if ask(s, node, :moved), do: cannot(s, "a process of #{node} goes on")
+    end
+  end
+
+  # The law of the scenario, asked of what the nodes have.
+  defp law({m, f, args}, c, s) do
+    info = for {name, pid} <- s.pids, into: %{}, do: {name, ask(s, s.where[name], {:info, pid})}
+    all = Keyword.keys(c.servers) ++ Keyword.keys(c.clients)
+    alive = fn name -> match?({:alive, _}, info[name]) end
+    short = fn term -> nodes(term, s) end
+
+    view = %{
+      state: Map.new(Keyword.keys(c.servers), &{&1, short.(s.states[&1])}),
+      result:
+        Map.new(all, fn name ->
+          value =
+            case ended(name, s) do
+              {:ok, v} -> {:ok, v}
+              {:exit, r} -> {:exit, r}
+              _ -> :running
+            end
+
+          {name, short.(value)}
+        end),
+      alive: Map.new(all, &{&1, alive.(&1)}),
+      messages:
+        Map.new(all, fn name ->
+          list = if alive.(name), do: elem(info[name], 1).messages, else: []
+
+          # (a server may have been given its next message already)
+          list =
+            case s.at[name] do
+              {:enter, :handle_info, [m | _]} -> [m | list]
+              {:enter, :handle_cast, [m | _]} -> [{:"$gen_cast", m} | list]
+              {:enter, :handle_call, [m, from | _]} -> [{:"$gen_call", from, m} | list]
+              _ -> list
+            end
+
+          {name,
+           Enum.map(list, fn
+             {:"$gen_cast", r} -> {:cast, short.(r)}
+             {:"$gen_call", _, r} -> {:call, short.(r)}
+             m -> short.(m)
+           end)}
+        end),
+      pids: Map.new(all, &{&1, s.pids[&1]}),
+      started: for(name <- c.started, pid = s.pids[name], do: {pid, alive.(name)}),
+      finished: c.finished,
+      connected: c.connected,
+      links: Enum.map(c.end_links, &List.to_tuple/1),
+      down: []
+    }
+
+    # (a law is given the nodes by their names in the scenario)
+    case apply(m, f, [view | args |> args(s) |> nodes(s)]) do
+      false ->
+        IO.puts("#{inspect(m)}.#{f}/#{1 + length(args)} is false for what the nodes have")
+        true
+
+      other ->
+        IO.puts(
+          "#{inspect(m)}.#{f}/#{1 + length(args)} is #{inspect(other)} for what the nodes have"
+        )
+
+        false
+    end
+  end
+
+  # (as norm/2, but for the processes: a law compares them)
+  defp nodes(term, s) do
+    case term do
+      a when is_atom(a) -> Map.get(s.short, a, a)
+      [h | t] -> [nodes(h, s) | nodes(t, s)]
+      t when is_tuple(t) -> t |> Tuple.to_list() |> nodes(s) |> List.to_tuple()
+      %{} = m -> Map.new(:maps.to_list(m), fn {k, v} -> {nodes(k, s), nodes(v, s)} end)
+      other -> other
+    end
+  end
+end

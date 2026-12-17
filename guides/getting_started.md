@@ -104,10 +104,11 @@ counter ends at 1 in some runs and at 2 in others.
 
 ## The same schedule on the BEAM
 
-Replay is for scenarios on one node and without stubs: the script runs
-the real modules on one node, so for a scenario with `nodes:` or
-`stubs:` it is not written (`mix gla.check` prints `replay: not
-written` and why). This one qualifies.
+Replay is for scenarios without stubs: the script runs the real modules,
+so for a scenario with `stubs:` it is not written (`mix gla.check` prints
+`replay: not written` and why). This one qualifies. (A scenario with
+`nodes:` is replayed on real nodes, see the guide "Distributed
+scenarios".)
 
 `--replay` wrote `_gla/runs/example_lost_update/replay.exs`: a script
 that starts the same processes for real and lets them run one at a time

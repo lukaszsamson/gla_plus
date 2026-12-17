@@ -12,6 +12,14 @@ defmodule GlaPlus.ExamplesDistributedTest do
 
   defp check(file), do: Check.run(Scenario.load("examples/single_holder/" <> file))
 
+  # (the nodes of the generated script are real ones: step 130)
+  defp replayed(r, file) do
+    path = Path.join(r.dir, "replay.exs")
+    File.write!(path, Replay.script(r, Scenario.load("examples/single_holder/" <> file)))
+    {out, status} = System.cmd("elixir", [path], stderr_to_stdout: true)
+    assert status == 0 and out =~ ~r/^REPRODUCED$/m, out
+  end
+
   test "while the nodes are apart both instances are the holder" do
     r = check("split_brain.exs")
 
@@ -19,10 +27,7 @@ defmodule GlaPlus.ExamplesDistributedTest do
            Check.format(r)
 
     assert Enum.any?(r.trace, &(&1.proc == "operator" and &1.text =~ "disconnect(:left)"))
-    # (the generated replay is for one node)
-    assert_raise ArgumentError, ~r/single node/, fn ->
-      Replay.script(r, Scenario.load("examples/single_holder/split_brain.exs"))
-    end
+    replayed(r, "split_brain.exs")
   end
 
   test "instances that decide again when a node comes back: one holder at the end" do
@@ -35,5 +40,7 @@ defmodule GlaPlus.ExamplesDistributedTest do
 
     assert r.kind == :counterexample and r.property =~ "Example.HolderLaws.exactly_one/1",
            Check.format(r)
+
+    replayed(r, "keep_after_heal.exs")
   end
 end

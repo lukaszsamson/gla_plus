@@ -63,6 +63,7 @@ defmodule GlaPlus.MixProject do
             GlaPlus.Loader,
             GlaPlus.Prelude,
             GlaPlus.Replay,
+            GlaPlus.Replay.Nodes,
             GlaPlus.RunDir,
             GlaPlus.Survey,
             GlaPlus.TLC,

@@ -46,6 +46,9 @@ defmodule GlaPlus.Check do
             assumptions: [],
             # an entry for each of cover: and cover_finally:, see the type
             cover: [],
+            # of a counterexample of a scenario with nodes: the states of
+            # the trace, for GlaPlus.Replay (packed: they are large)
+            states: nil,
             dir: nil
 
   @typedoc """
@@ -79,6 +82,8 @@ defmodule GlaPlus.Check do
       it was done, at a counterexample or a limit, or it was a random
       search: what its runs did not reach says nothing). `config` is the
       TLC config of its witness run (`cover_witness/3`)
+    * `states` - for a counterexample of a scenario with `nodes:`, the
+      states of the trace for `GlaPlus.Replay`, packed; not for reading
     * `dir` - the run's directory under `_gla/runs`, one of its own
       (`_gla/runs/NAME.OSPID-N`; `_gla/runs/NAME` is a link to the latest
       run of the name)
@@ -105,6 +110,7 @@ defmodule GlaPlus.Check do
           diagnostics: [map()],
           assumptions: [String.t()],
           cover: [cover()],
+          states: binary() | nil,
           dir: Path.t() | nil
         }
 
@@ -528,8 +534,19 @@ defmodule GlaPlus.Check do
     }
 
     write_manifest(dir, scenario, compiled, result)
-    result
+    with_states(result, scenario, Process.delete(:gla_rendered))
   end
+
+  # (the lines of a trace leave out what a replay on nodes needs: which
+  # signals are on their way)
+  defp with_states(
+         %{kind: :counterexample, trace: trace} = result,
+         %{nodes: [_ | _]},
+         {states, trace}
+       ),
+       do: %{result | states: :erlang.term_to_binary(states, [:compressed])}
+
+  defp with_states(result, _scenario, _rendered), do: result
 
   # The property module and every other TLA+ module next to it (it may
   # EXTEND or INSTANCE them).
@@ -1757,7 +1774,13 @@ defmodule GlaPlus.Check do
   # ------------------------------------------------------------------
   # Trace rendering: one line per action, from the `last` variable.
 
-  defp render(trace) do
+  defp render(states) do
+    trace = lines(states)
+    Process.put(:gla_rendered, {states, trace})
+    trace
+  end
+
+  defp lines(trace) do
     trace
     |> Enum.zip([nil | trace])
     |> Enum.flat_map(fn

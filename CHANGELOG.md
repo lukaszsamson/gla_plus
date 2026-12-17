@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `mix gla.check --replay` for scenarios with `nodes:` (step 130; before:
+  not written). The script starts real nodes, keeps what they send each
+  other until the trace says that it arrives, and compares every step
+  and the end with the trace; `REPRODUCED` is also said only if the law
+  is false for what the nodes have. A trace that depends on an order the
+  nodes do not have, on time, on a node that stops, or on `:global`,
+  `:pg` or a `gen_statem` is refused with the step and the reason.
+  Replay on one node is as it was.
 - The real nodes that `GlaPlus.TwoNodes` and `GlaPlus.ThreeNodes` start
   listen on this machine only (127.0.0.1), and their cookie is drawn
   instead of fixed. Before, a node of a run listened on every interface
@@ -248,7 +256,8 @@ proof.
   `auto_connect: false`, or after a node has stopped; `GenServer.multi_call`;
   `Process.exit/2` across nodes; `:erpc`,
   `:rpc`, `Node.spawn`; a distributed `Registry`.
-- Replay is single-node and not for scenarios with stubs.
+- Replay is not for scenarios with stubs. On several nodes it is also not
+  for timers, a `gen_statem`, a node that stops, `:global` and `:pg`.
 - Floats only as exact fractions; bitstrings that do not end at a whole
   byte; hashes such as `erlang:md5/1`; I/O; the wall clock
   (`System.system_time`, `DateTime.utc_now`) without a stub;

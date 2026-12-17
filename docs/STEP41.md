@@ -6262,3 +6262,135 @@ variable makes both the second.
   step 120, whose tests pass; no new program for it.
 - The tests with the tag `slow`, and a kernel in which calls keep their
   old monitor, were not run.
+
+## Step 130: a counterexample on several nodes, replayed on real ones
+
+`mix gla.check --replay` refused every scenario with `nodes:`. Now it
+writes a script for it, or says at which step and why there is none.
+
+### How the script makes the order happen
+
+- It starts one `:peer` node for each node of the scenario, without
+  epmd, listening on 127.0.0.1. The cookie is drawn, and goes to the node
+  over its standard input, not in its arguments.
+- The nodes do not connect to each other but to ports of the script,
+  which is a relay between them. It holds back a connection until the
+  trace says that the nodes connect, and each packet until the step in
+  which that signal arrives. What it holds when the link goes is lost.
+- The relay passes the bytes of the nodes unchanged and in their order,
+  with two exceptions. In the handshake it clears three flags of what a
+  node says it can do (the atom cache, fragments, OTP 28's signals with a
+  priority), so that a packet can be read. And behind each packet it lets
+  through it adds a message of its own to the script's process on that
+  node, which tells that the packet is in. No process of the program gets
+  anything from it.
+- Every program of the machine can connect to these ports. The relay
+  decodes nothing before the node behind it has accepted the connection,
+  which is after the check of the cookie; a frame or packet that is too
+  long (512 MB), too early or unreadable ends that connection only.
+- The scenario's modules are compiled with a stop before each call that
+  others can notice, before each `receive`, and at both ends of a
+  callback. One process runs at a time, from a stop to the next. A stop
+  is a row of a table and no message, so the mailbox is the program's.
+- Each step is compared with the real one: operation, line, message,
+  reply, return value, the mailbox before a message is taken, who is
+  dead and with what reason, which nodes are connected. At the end:
+  results, server states and ends, `replay:` if there is one, and the law
+  applied to a view made of what the nodes have. Only then
+  `REPRODUCED`.
+
+The lines of a trace do not say which signals are on their way. They are
+in TLC's states, which `%GlaPlus.Check{}` now keeps (`states`, packed) for
+a counterexample with `nodes:`. The kernel and the compiler are as they
+were.
+
+### What cannot be forced
+
+In the model a signal can arrive at any moment. A node tells its own
+processes at once that a connection has ended, and what one node sends
+another arrives in the order in which it was sent. So the writer of the
+script follows the trace with the real order beside it. A signal that
+real nodes have earlier is harmless until somebody looks: where a
+receive gives up, a server takes its next message, or a process goes on
+that would have ended, the trace is refused. Where a `receive` takes
+another message, it depends on its patterns; the script looks whether it
+leaves the early one where it is, and ends with `COULD NOT REPLAY` if
+not.
+
+Refused always: stubs, a `gen_statem`, a node that stops or starts again,
+timers, the time of a call, a receive that gives up after more than two
+seconds, `:global`, `:pg`, `Registry`, `GenServer.stop`.
+
+### Seen
+
+Counterexamples of the tests of steps 81 to 128 and of `examples/`, one
+run of each script (Elixir 1.20.5, OTP 28.5). Not every test of those
+files was run. The table is from before step 129 (a monitor between nodes
+is on its way) was merged here, and from states of the code a little
+before the last. With both: the tests of
+`test/step130_replay_nodes_test.exs`, `examples/single_holder`, and 14 of
+the scripts of the table again (steps 110, 117, 119, 120, 123, 124, 128),
+all reproduced. "As it is": the scenario's own program.
+
+| from | reproduced as it is | refused, or not possible |
+|---|---|---|
+| `examples/`: split_brain, retry, keep_after_heal | 3 of 3 | |
+| 81 | 2 | 1: `:pg` |
+| 89, 91, 92 | 0 | 5: `:global` |
+| 99, 103 | 0 | 4: a node stops |
+| 105, 107, 110 | 29 | 5: a node stops; 2: a timer |
+| 117 | 5 | 4: `gen_statem`; 1: the time of a call |
+| 119, 120, 123 | 16 | |
+| 121 | 5 | |
+| 122, 124, 126, 128 | 3 | 5: an order the nodes do not have; 35: see below |
+| 87, 90, 94, 97, 98, 101, 102, 104, 109, 111, 125 (Oban, Group) | 0 | all: stubs (by the rule, not run) |
+
+60 of the 122 of steps 81 to 128. The 35: these fixtures ask whether they
+run on real nodes and then send 64 MB first, to have the order by chance
+often enough. The script says `COULD NOT REPLAY` at that line, rightly: it
+is another program. With the branch the model has, on both sides, 33 of
+the 35 are reproduced and 2 are not possible (the receive takes the
+`DOWN` or `EXIT` that is there before the message).
+
+Controls (`test/step130_replay_nodes_test.exs`): a changed reply in the
+trace, a step taken out, a program without the fault (with the lines
+where they were): `COULD NOT REPLAY`. Another end in the trace, a law
+that is true: `NOT REPRODUCED`. Strangers at the ports of the relay
+(unreadable packets, empty and endless frames) change nothing. A script that is ended with `TERM` exits
+with 143 (the BEAM's own way is 0, which would have said REPRODUCED) and
+one that is killed with 137; its nodes are gone within a second. After a
+`KILL` a directory with one compiled module stays in the directory for
+temporary files.
+
+Seven scripts were also run once on OTP 27.3 (Elixir 1.19.4) and OTP 29.1
+(1.21-rc): reproduced, but for the one on OTP 27 that has the modules of
+`GlaPlus.Laws` in it, compiled for OTP 28. It says so.
+
+### Found
+
+With the kernel before step 129 one trace was refused for a reason that
+was the model's: in `helper_both_links_too` (step 128) bob links to a
+worker and then monitors it; the monitor was there when the worker
+ended, and the link, sent before it, was not. One connection does not do
+that. Step 129, made at the same time, has the monitor on its way behind
+the link, and the trace it gives now is reproduced.
+
+### Argued only
+
+- That a trace is refused for a good reason: from the order of signals on
+  one connection and from what a node does when one ends. The refused ones
+  were not tried.
+- That a script has the same result each time. There is one scheduler and
+  one running process on each node, and the script waits until each
+  packet is through. Up to now a script has been run once or a few times,
+  not 20 times.
+
+### Not done
+
+- What is refused above. A node that stops is the largest part of it
+  without stubs (the peer would have to be stopped and started by the
+  script), then `:global`.
+- A server of a library that has no debug information in its beam file
+  cannot have the stops.
+- A program that compares `node()` with a name of the scenario does
+  something else on nodes with other names.

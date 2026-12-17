@@ -1,0 +1,1134 @@
+defmodule GlaPlus.Replay.Nodes do
+  @moduledoc """
+  A counterexample of a scenario with `nodes:` as a script for real
+  connected nodes (`GlaPlus.Replay.script/3` for such a scenario).
+
+  The script starts a `:peer` node for each node of the scenario and takes
+  the steps of the trace one after the other:
+
+    * **A step of a process.** The scenario's own code runs, compiled
+      with a stop before every call that another process can notice (a
+      send, a call, a monitor, `Node.disconnect/1`, ...), before every
+      `receive` and at the two ends of a callback. One process of all
+      nodes runs at a time, from one stop to the next. Where it stops has
+      to be what the step says: the same operation on the same line, with
+      the same message, reply or state.
+    * **A signal between two nodes arrives.** The connections between the
+      nodes go through the script, which reads what a packet is (a
+      message, a monitor, a `DOWN`, ...) and keeps it until the trace says
+      that it arrives. Nothing is made up: what arrives is what the other
+      node has sent, in the order in which it was sent. What is still kept
+      when the connection ends is lost.
+    * **Two nodes connect** when the trace says so; until then an attempt
+      waits in its handshake.
+
+  After each step the script compares what the nodes have with the
+  model's state: the message that is taken, who is dead and why, which
+  nodes are connected. The first difference ends it with `COULD NOT
+  REPLAY` and the step. `REPRODUCED` needs every step, the model's last
+  state (results, server states, ends) and, where the property is an
+  Elixir function of the view, that function to be false for what the
+  nodes have.
+
+  ## What cannot be forced
+
+  The model lets a signal arrive at any moment and knows no order between
+  the signals of two senders. Real nodes have one connection with one
+  order, and some signals no connection carries: a node tells its own
+  processes of a connection that has ended (`nodedown`, `:noconnection`)
+  at once. `steps/2` follows the trace with both in mind. A signal that
+  real nodes would have delivered earlier is harmless while its receiver
+  does not look; where it would be seen the trace is refused with
+  `cannot replay this trace`, the step and the reason.
+  """
+
+  alias GlaPlus.Scenario
+  alias GlaPlus.TLC.Value
+
+  @runtime Path.join([__DIR__, "..", "..", "..", "priv", "replay", "nodes.exs"])
+  @external_resource @runtime
+  @runtime_text File.read!(@runtime)
+
+  # The calls a process of the script stops at, and the name the trace has
+  # for each (the compiler's table, without what is left out below).
+  @gates %{
+    {:erlang, :nodes, 0} => "nodes",
+    {Node, :list, 0} => "nodes",
+    {:erlang, :disconnect_node, 1} => "disconnect",
+    {Node, :disconnect, 1} => "disconnect",
+    {:net_kernel, :monitor_nodes, 1} => "node_monitor",
+    {:net_kernel, :monitor_nodes, 2} => "node_monitor",
+    {Node, :connect, 1} => "connect",
+    {:net_kernel, :connect_node, 1} => "connect",
+    {:erlang, :monitor_node, 2} => "monitor_node",
+    {Node, :monitor, 2} => "monitor_node",
+    {:erlang, :process_flag, 2} => "flag",
+    {Process, :flag, 2} => "flag",
+    {:erlang, :link, 1} => "link",
+    {Process, :link, 1} => "link",
+    {:erlang, :unlink, 1} => "unlink",
+    {Process, :unlink, 1} => "unlink",
+    {:erlang, :monitor, 2} => "monitor",
+    {:erlang, :monitor, 3} => "monitor",
+    {Process, :monitor, 1} => "monitor",
+    {Process, :monitor, 2} => "monitor",
+    {:erlang, :demonitor, 1} => "demonitor",
+    {:erlang, :demonitor, 2} => "demonitor",
+    {Process, :demonitor, 1} => "demonitor",
+    {Process, :demonitor, 2} => "demonitor",
+    {:erlang, :alias, 0} => "alias",
+    {:erlang, :alias, 1} => "alias",
+    {Process, :alias, 0} => "alias",
+    {Process, :alias, 1} => "alias",
+    {:erlang, :unalias, 1} => "unalias",
+    {Process, :unalias, 1} => "unalias",
+    {:erlang, :make_ref, 0} => "make_ref",
+    {:erlang, :unique_integer, 0} => "unique_int",
+    {:erlang, :unique_integer, 1} => "unique_int",
+    {:persistent_term, :put, 2} => "pt_put",
+    {:persistent_term, :get, 1} => "pt_get",
+    {:persistent_term, :get, 2} => "pt_get",
+    {:persistent_term, :erase, 1} => "pt_erase",
+    {:erlang, :is_process_alive, 1} => "alive",
+    {Process, :alive?, 1} => "alive",
+    {:erlang, :exit, 2} => "exit",
+    {:erlang, :exit_signal, 2} => "exit",
+    {Process, :exit, 2} => "exit",
+    {:erlang, :register, 2} => "register",
+    {Process, :register, 2} => "register",
+    {:erlang, :unregister, 1} => "unregister",
+    {:erlang, :whereis, 1} => "whereis_a",
+    {Process, :whereis, 1} => "whereis_a",
+    {GenServer, :whereis, 1} => "whereis_g",
+    {Process, :unregister, 1} => "unregister",
+    {:erlang, :spawn, 1} => "spawn",
+    {:erlang, :spawn_link, 1} => "spawn",
+    {:erlang, :spawn_monitor, 1} => "spawn",
+    {:erlang, :send, 2} => "send",
+    {:erlang, :send, 3} => "send",
+    {Process, :send, 3} => "send",
+    {GenServer, :cast, 2} => "cast",
+    {:gen_server, :cast, 2} => "cast",
+    {GenServer, :reply, 2} => "reply",
+    {:gen_server, :reply, 2} => "reply",
+    {GenServer, :call, 2} => "call",
+    {GenServer, :call, 3} => "call",
+    {:gen_server, :call, 2} => "call",
+    {:gen_server, :call, 3} => "call",
+    {GenServer, :start, 2} => "start",
+    {GenServer, :start, 3} => "start",
+    {GenServer, :start_link, 2} => "start",
+    {GenServer, :start_link, 3} => "start",
+    {GlaPlus.Model, :choose, 1} => "choose"
+  }
+
+  @doc """
+  The script for `result`, a counterexample of `scenario` with its trace.
+  Raises `ArgumentError` with the reason when there can be none.
+  """
+  @spec script(GlaPlus.Check.t(), Scenario.t(), keyword(), [Path.t()]) :: String.t()
+  def script(result, scenario, expect, paths) do
+    if result.kind != :counterexample or result.trace in [nil, []] do
+      raise ArgumentError,
+            "replay is for a counterexample with a trace; this result is #{inspect(result.kind)}"
+    end
+
+    if result.states == nil,
+      do: raise(ArgumentError, "cannot replay this trace: the result has no states")
+
+    refuse_scenario(scenario)
+    states = :erlang.binary_to_term(result.states)
+    steps = steps(Enum.zip(tl(states), tl(texts(result.trace, states))), hd(states), scenario)
+    config = config(result, scenario, states, expect, paths)
+
+    """
+    # GENERATED by GlaPlus.Replay from the counterexample of scenario
+    # #{inspect(scenario.name)} (#{result.property}), for #{length(scenario.nodes)} connected nodes.
+    #
+    # Run from the directory the scenario's files are relative to:
+    #   elixir THIS_FILE
+    #
+    # The script starts the nodes itself (with a name and a cookie of their
+    # own, and without epmd) and stops them. Each step of the trace is
+    # taken on them: a process runs from one call that others can notice to
+    # the next, and what a node sends to another is kept here until the
+    # trace says that it arrives. Nothing is sent that the scenario's code
+    # has not sent. The first difference from the trace ends the script
+    # with COULD NOT REPLAY and the step.
+    #
+    # Exit status: 0 REPRODUCED, 1 NOT REPRODUCED, 3 COULD NOT REPLAY.
+
+    for dir <- #{inspect(paths, limit: :infinity)}, File.dir?(dir), do: Code.append_path(dir)
+
+    #{runtime()}
+    id = Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
+
+    steps = [
+    #{Enum.map_join(steps, ",\n", &step_text/1)}
+    ]
+
+    # the laws of GLA+ that the scenario uses
+    laws = [
+    #{Enum.map_join(laws(result, scenario), ",\n", &law_text/1)}
+    ]
+
+    config = #{inspect(config, limit: :infinity, pretty: true, width: 90, printable_limit: :infinity)}
+
+    GlaReplay.Main.run(
+      Map.merge(config, %{
+        id: id,
+        cookie: Base.encode16(:crypto.strong_rand_bytes(20)),
+        steps: steps,
+        runtime: runtime,
+        laws: for({mod, code} <- laws, into: %{}, do: {mod, Base.decode64!(code, ignore: :whitespace)}),
+        paths: Enum.uniq(Enum.map(Path.wildcard(Path.join(:code.lib_dir(:elixir), "../*/ebin")), &Path.expand/1) ++ config.paths)
+      })
+    )
+    """
+  end
+
+  # (a step's data on lines of its own, under what the trace says)
+  defp step_text(step) do
+    {text, step} = Map.pop(step, :text)
+
+    "  # #{step.n} [#{step.proc}] #{String.replace(text, "\n", " ")}\n  " <>
+      inspect(Map.put(step, :text, text),
+        limit: :infinity,
+        printable_limit: :infinity,
+        width: :infinity
+      )
+  end
+
+  # The modules of the part that is the same in every script; those that
+  # go to the nodes are kept with their code.
+  defp runtime do
+    [head | rest] = String.split(@runtime_text, ~r/^defmodule /m)
+
+    {modules, names} =
+      Enum.map_reduce(rest, [], fn text, names ->
+        [name] = Regex.run(~r/^[\w.]+/, text)
+        bin = "bin_" <> (name |> String.split(".") |> List.last() |> String.downcase())
+
+        if name in ["GlaReplay.Epmd", "GlaReplay.Gate", "GlaReplay.Agent"],
+          do: {"{:module, _, #{bin}, _} =\ndefmodule " <> text, [{name, bin} | names]},
+          else: {"defmodule " <> text, names}
+      end)
+
+    head <>
+      Enum.join(modules) <>
+      "\nruntime = [" <>
+      Enum.map_join(Enum.reverse(names), ", ", fn {name, bin} -> "{#{name}, #{bin}}" end) <> "]\n"
+  end
+
+  # ---------------------------------------------------------------------
+  # What the script is told besides the steps
+
+  defp config(result, scenario, states, expect, paths) do
+    first = hd(states).vars
+    last = List.last(states).vars
+    all = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.clients)
+    started = started(last) -- started(first)
+
+    ends =
+      for(name <- all, do: {name, ended(name, last, name in Keyword.keys(scenario.servers))}) ++
+        for name <- started, do: {name, ended(name, last, true)}
+
+    {wait, expect} = Keyword.pop(expect, :wait, 300)
+
+    %{
+      nodes: scenario.nodes,
+      links: links(first),
+      otp: to_string(:erlang.system_info(:otp_release)),
+      auto_connect: scenario.auto_connect,
+      files: Enum.map(scenario.files, &Path.relative_to_cwd(Path.expand(&1))),
+      modules: scenario.modules,
+      paths: paths,
+      gates: gates(scenario),
+      servers:
+        for({name, {mod, arg}} <- scenario.servers, do: {name, {GenServer, :start, [mod, arg]}}),
+      clients: scenario.clients,
+      keep_alive: scenario.keep_alive,
+      registered: scenario.registered,
+      ends: ends,
+      started: started,
+      expect: expect,
+      wait: wait,
+      stuck: result.property == "Deadlock",
+      law: law(result, scenario),
+      finished: String.contains?(result.reason || "", "has ended"),
+      connected:
+        length(links(last)) == div(length(scenario.nodes) * (length(scenario.nodes) - 1), 2),
+      end_links: links(last),
+      limit: 120_000 + 2_000 * length(states)
+    }
+  end
+
+  defp gates(scenario) do
+    if scenario.shared_ets, do: Map.put(@gates, {:ets, :_, :_}, "ets"), else: @gates
+  end
+
+  # The modules of GlaPlus.Laws, when the scenario names them. (The checker
+  # is not there when the script runs.)
+  @laws [GlaPlus.Laws.Error, GlaPlus.Laws.Distributed, GlaPlus.Laws]
+
+  defp laws(result, scenario) do
+    used =
+      [elem(law(result, scenario) || {nil}, 0)] ++
+        scenario.modules ++ for {_, {mod, _, _}} <- scenario.clients, do: mod
+
+    if Enum.any?(used, &(&1 in @laws)) or
+         Enum.any?(scenario.files, &String.contains?(File.read!(&1), "GlaPlus.Laws")),
+       do: @laws,
+       else: []
+  end
+
+  defp law_text(mod) do
+    {^mod, beam, _} = :code.get_object_code(mod)
+    code = beam |> Base.encode64() |> String.replace(~r/.{100}/, "\\0\n")
+    "  {#{inspect(mod)}, \"\"\"\n#{code}\n\"\"\"}"
+  end
+
+  # the property, when it is an Elixir function of the view
+  defp law(%{property: property}, scenario) do
+    Enum.find_value(Scenario.elixir_props(scenario), fn {kind, m, f, args} ->
+      if kind in [:always, :finally] and
+           String.starts_with?(to_string(property), "#{inspect(m)}.#{f}/"),
+         do: {m, f, args}
+    end)
+  end
+
+  defp ended(name, vars, server?) do
+    cond do
+      not server? and result(vars, name) != :"$none" ->
+        {:ok, result(vars, name)}
+
+      reason = dead(vars, name) ->
+        {:exit, elem(reason, 0)}
+
+      server? and term(Value.get(vars["st"], {:mv, to_string(name)})) == :"$none" ->
+        {:alive, :waiting}
+
+      true ->
+        alive(name, vars)
+    end
+  end
+
+  defp alive(name, vars) do
+    case term(Value.get(vars["st"], {:mv, to_string(name)})) do
+      :"$none" -> {:alive, :waiting}
+      state -> {:alive, {:state, state}}
+    end
+  end
+
+  # ---------------------------------------------------------------------
+  # What is not replayed, whatever the trace
+
+  defp refuse_scenario(s) do
+    reason =
+      cond do
+        map_size(s.stubs) > 0 ->
+          "the scenario has stubs, and the nodes run the real modules"
+
+        s.statems != [] ->
+          "a gen_statem is not replayed on several nodes"
+
+        s.restart != [] ->
+          "a node that stops or starts again is not replayed"
+
+        s.registry == :source ->
+          "a Registry is not replayed on several nodes"
+
+        true ->
+          nil
+      end
+
+    if reason, do: raise(ArgumentError, "cannot replay this scenario: #{reason}")
+  end
+
+  @spec cannot(integer(), String.t()) :: no_return()
+  defp cannot(n, text), do: raise(ArgumentError, "cannot replay this trace: step #{n}: #{text}")
+
+  # ---------------------------------------------------------------------
+  # The steps
+
+  # (TLC numbers states, the trace is of the steps between them; a step
+  # without a line, if any, has no text)
+  defp texts(trace, states) do
+    by_n = Map.new(trace, &{&1.n, &1})
+    for state <- states, do: by_n[state.n] || %{text: "", loc: nil}
+  end
+
+  defp steps(states, first, scenario) do
+    files = Enum.map(scenario.files, &Path.relative_to_cwd(Path.expand(&1)))
+
+    {steps, {_, w}} =
+      Enum.map_reduce(
+        states,
+        {first.vars, %{wires(first.vars) | deaths: deaths(states, first)}},
+        fn {state, line}, {before, w} ->
+          {step, w} = step(state.n - 1, before, state.vars, line, w, scenario, files)
+          {step, {state.vars, w}}
+        end
+      )
+
+    flying(steps, w.all)
+  end
+
+  # What a process that ends tells another node is on the connection when
+  # it has ended; the model has it on its way a step or more later. So:
+  # for each step, the signals of those that end in it.
+  defp deaths(states, first) do
+    {steps, _} =
+      Enum.map_reduce(states, first.vars, fn {state, _}, before ->
+        {added, _} = moved(before, state.vars)
+        {{state.n - 1, added, died(before, state.vars), state.vars}, state.vars}
+      end)
+
+    for {n, _, died, _} <- steps, {p, _} <- died, reduce: %{} do
+      acc ->
+        keys =
+          for {later, added, _, vars} <- steps,
+              later >= n,
+              {to, payload, from, kind, nil} = key <- added,
+              kind in ["down", "farexit"] and name(from) == p,
+              place(vars, from) != place(vars, to) and not noconnection?(kind, payload),
+              do: key
+
+        Map.update(acc, n, keys, &(&1 ++ keys))
+    end
+  end
+
+  # What is on its way between the nodes after each step, as the script
+  # tells packets apart. A signal that a death sends is an entry of the
+  # model one step after the death: those of later steps are named too.
+  defp flying(steps, all) do
+    for step <- steps do
+      now =
+        for e <- all,
+            e.wire,
+            e.gone > step.n,
+            e.born <= step.n or e.kind in [:down, :farexit],
+            uniq: true,
+            do: want(e)
+
+      %{step | flying: now}
+    end
+  end
+
+  # (w: the signals on their way as `on`, oldest first; everything there
+  # has been as `all`; `early`, for each process, those that are in its
+  # real mailbox and not in the model's, with the reasons in `why`; `kills`,
+  # those of them that have ended it; `boxes`, for each message of a
+  # model's mailbox the step since which it is in the real one; `waits`,
+  # the time of a receive that has begun; `deaths`, see there)
+  defp wires(vars) do
+    if doomed(vars) != [],
+      do: raise(ArgumentError, "cannot replay this trace: signals are on their way at the start")
+
+    %{
+      on: [],
+      all: [],
+      early: %{},
+      why: %{},
+      kills: [],
+      boxes: %{},
+      seq: 0,
+      waits: %{},
+      deaths: %{}
+    }
+  end
+
+  defp step(n, before, vars, line, w, scenario, files) do
+    {:rec, last} = vars["last"]
+    act = last["act"]
+    out = last["out"]
+    p = name(last["p"])
+
+    base = %{
+      n: n,
+      proc: p,
+      text: line.text,
+      do: :nothing,
+      died: died(before, vars),
+      links: if(links(before) != links(vars), do: links(vars)),
+      flying: []
+    }
+
+    {added, gone} = moved(before, vars)
+    arrived = arrived(act, out, p, gone, n)
+    cut? = links(before) -- links(vars) != []
+    unseen(w, gone -- List.wrap(arrived), before, vars, n)
+    w = lost(w, gone -- List.wrap(arrived), cut?, before, vars, n)
+    # (a signal of a death is there since the death)
+    known = for e <- w.on, do: e.key
+    w = added(w, Enum.reject(added, &(&1 in known)), vars, n)
+    w = added(w, Map.get(w.deaths, n, []) -- added, vars, n)
+
+    {step, w} =
+      cond do
+        act in ["signal", "killed"] and arrived == nil ->
+          {base, w}
+
+        act in ["signal", "killed"] ->
+          arrive(base, arrived, before, w, n)
+
+        act == "connect" ->
+          {%{base | do: :connect} |> Map.put(:links, links(vars)), w}
+
+        act in ["bury", "late", "gn_sync"] ->
+          {base, w}
+
+        act in ["fire", "tick", "stall"] ->
+          cannot(n, "a timer fires when the trace says so, and the nodes have their own clocks")
+
+        act in ["recv", "run", "receive", "resume", "started", "down", "fardown", "timeout"] ->
+          turn(base, act, last, before, vars, line, w, n, scenario, files)
+
+        act == "init" ->
+          {base, w}
+
+        true ->
+          cannot(n, "#{line.text}: steps of this kind are not replayed (#{act})")
+      end
+
+    w = local_early(w, added, before, vars, n)
+    {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
+  end
+
+  # ---- a step of a process
+
+  defp turn(base, act, last, before, vars, line, w, n, scenario, files) do
+    p = base.proc
+    [out | args] = last["out"]
+    dead? = dead(before, p) == nil and dead(vars, p) != nil
+    others = look(act, p, last["in"], before, w, n)
+
+    # (Process.exit/2 is one or the other, with the release of Elixir)
+    args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
+
+    if out == "sys" and hd(args) in ~w(node_stop node_start),
+      do: cannot(n, "a node that stops or starts again is not replayed")
+
+    if out == "sys" and not is_map_key(ops(scenario), hd(args)),
+      do: cannot(n, "#{line.text}: the script has no stop at this operation")
+
+    here = not_empty(line.loc)
+    file = here && here |> String.split(":") |> hd()
+
+    # (Process.register/2 is the model's own, and one call of the program)
+    here = if args != [] and hd(args) == "register", do: nil, else: here
+    file = if here, do: file
+
+    if out not in ["ret", "exit", "callexit", "timed_out", "recv"] and file != nil and
+         file not in files and
+         scenario.modules == [],
+       do: cannot(n, "#{line.text}: the code is in #{file}, where the script has no stops")
+
+    {op, value} =
+      case {out, args} do
+        {"sys", [op | _]} ->
+          {op, :any}
+
+        {"call", [_, req]} ->
+          {"call", term(req)}
+
+        {"cast", [_, req]} ->
+          {"cast", term(req)}
+
+        {"send", [_, msg]} ->
+          {"send", term(msg)}
+
+        {"reply", [_, v]} ->
+          {"reply", term(v)}
+
+        {"ret", [v]} ->
+          {"ret", term(v)}
+
+        {"recv", _} ->
+          {"receive", :any}
+
+        {"spawn", _} ->
+          {"spawn", :any}
+
+        {"yield", _} ->
+          {"ets", :any}
+
+        {"chose", [_]} ->
+          {"choose", :any}
+
+        {"timed_out", _} ->
+          {"timed_out", :any}
+
+        {o, [r]} when o in ["exit", "callexit"] ->
+          {"ends", if(dead?, do: elem(dead(vars, p), 0), else: term(r))}
+
+        _ ->
+          cannot(n, "#{line.text}: steps of this kind are not replayed (#{out})")
+      end
+
+    w = if out == "recv", do: put_in(w.waits[p], term(hd(args))), else: w
+    links = {links(before), links(vars)}
+
+    step =
+      Map.merge(base, %{
+        do: :turn,
+        op: op,
+        value: value,
+        answer: if(out == "chose", do: plain(hd(args))),
+        loc: if(op not in ["ret", "receive", "timed_out", "ends"], do: here),
+        enter: enter(act, last["in"]),
+        box: box(act, p, last["in"], before, vars),
+        others: others,
+        born: started(vars) -- started(before),
+        ends_now: Map.new(base.died, fn {p, _} -> {p, true} end),
+        allow: elem(links, 1) -- elem(links, 0),
+        forbid: elem(links, 0) -- elem(links, 1)
+      })
+
+    step =
+      case {op, w.waits[p]} do
+        {"timed_out", time} when is_integer(time) and time <= 2000 ->
+          Map.put(step, :after, time)
+
+        {"timed_out", time} ->
+          cannot(
+            n,
+            "a receive that waits #{inspect(time)} ms gives up when the trace says so, and the nodes have their own clocks"
+          )
+
+        _ ->
+          step
+      end
+
+    cond do
+      # the call gives up, and the code around it goes on in the next step
+      out in ["callexit", "exit"] and not dead? -> {base, w}
+      true -> {step, w}
+    end
+  end
+
+  defp ops(scenario), do: scenario |> gates() |> Map.new(fn {_, op} -> {op, true} end)
+
+  # the callback a message is given to, and its first argument
+  defp enter("recv", {:rec, %{"k" => "call", "req" => req}}), do: {:handle_call, term(req)}
+  defp enter("recv", {:rec, %{"k" => "cast", "req" => req}}), do: {:handle_cast, term(req)}
+  defp enter("recv", {:rec, m}), do: {:handle_info, message({:rec, m})}
+  defp enter(_, _), do: nil
+
+  # what the mailbox has to be like for the process to take what the
+  # model's process takes
+  defp box("recv", _p, m, _before, _vars), do: {:first, message(m)}
+  defp box("resume", _p, m, _before, _vars), do: {:among, message(m)}
+
+  defp box("receive", p, m, before, _vars) do
+    ahead = before |> mailbox(p) |> Enum.take_while(&(&1 != m)) |> Enum.map(&message/1)
+    {:after, ahead, message(m)}
+  end
+
+  defp box("timeout", p, _m, before, _vars),
+    do: {:only, before |> mailbox(p) |> Enum.map(&message/1)}
+
+  defp box("fardown", p, _m, before, vars) do
+    case mailbox(before, p) -- mailbox(vars, p) do
+      [m | _] -> {:among, message(m)}
+      [] -> nil
+    end
+  end
+
+  defp box(_, _, _, _, _), do: nil
+
+  # ---- signals
+
+  # What has come to be on its way in a step and what is not any more.
+  defp moved(before, vars) do
+    key = fn [to, payload, from, kind, pos | more] ->
+      # (a request to link that is void is the same request; the order in
+      # which it stands among the others is no part of it)
+      payload = if kind in ["linkreq", "unlinkreq"], do: nil, else: payload
+      {{to, payload, from, kind, List.first(more)}, pos}
+    end
+
+    old = before |> doomed() |> Enum.map(key)
+    new = vars |> doomed() |> Enum.map(key) |> Enum.sort_by(&elem(&1, 1))
+
+    {Enum.map(new, &elem(&1, 0)) -- Enum.map(old, &elem(&1, 0)),
+     Enum.map(old, &elem(&1, 0)) -- Enum.map(new, &elem(&1, 0))}
+  end
+
+  # the one that a step of a signal is about
+  defp arrived(act, out, p, gone, n) when act in ["signal", "killed"] do
+    kinds =
+      case out do
+        ["signal", "linkreq_gone"] -> ["linkreq"]
+        ["signal", "exit"] -> ["exit", "gnexit"]
+        ["signal", kind] -> [kind]
+        ["exit" | _] -> ["exit", "gnexit", "farexit"]
+        ["named" <> _, kind, _] -> [kind]
+      end
+
+    found =
+      Enum.filter(gone, fn {to, _, from, kind, address} ->
+        kind in kinds and (address != nil or p in [name(to), name(from)])
+      end)
+
+    case found do
+      [one | _] -> one
+      [] -> cannot(n, "the signal that arrives was not found among those on their way")
+    end
+  end
+
+  defp arrived(_act, _out, _p, _gone, _n), do: nil
+
+  # The signals that are gone without having arrived: lost with the link,
+  # or of no use to anybody (their receiver is dead, the monitor was taken
+  # away). These are still on the real connection, and nobody minds them.
+  defp lost(w, gone, cut?, before, vars, n) do
+    cut = links(before) -- links(vars)
+    on = Enum.reject(w.on, &(&1.key in gone))
+
+    all =
+      for e <- w.all do
+        if e.gone == :infinity and e.key in gone,
+          do: %{
+            e
+            | gone: n,
+              how:
+                if((cut? and e.over) && Enum.sort(Tuple.to_list(e.over)) in cut,
+                  do: :lost,
+                  else: :void
+                )
+          },
+          else: e
+      end
+
+    %{w | on: on, all: all}
+  end
+
+  # A monitor, link/1 or unlink/1 that has arrived early makes no
+  # difference, but when it is lost in the model, or when the process it is
+  # for ends before it arrives.
+  defp unseen(w, gone, before, vars, n) do
+    for e <- w.on, e.real != nil, e.kind in [:monitor, :linkreq, :unlinkreq] do
+      cond do
+        e.key in gone and e.kind != :monitor ->
+          cannot(n, "#{what(e)} is lost here, and on real nodes it has arrived: " <> w.why[e.id])
+
+        # (an unlink/1: who has made it is told nothing either way)
+        e.kind != :unlinkreq and e.key not in gone and dead(before, e.to) == nil and
+            dead(vars, e.to) != nil ->
+          cannot(
+            n,
+            "#{e.to} ends here, and on real nodes #{what(e)} has arrived before: " <> w.why[e.id]
+          )
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  defp added(w, added, vars, n) do
+    Enum.reduce(added, w, fn {to, payload, from, kind, address} = key, w ->
+      over = {place(vars, from), place(vars, to)}
+
+      # what a node tells its own processes is on no connection: nodeup
+      # and nodedown, and noconnection for a monitor or a link
+      own? = from == to or elem(over, 0) == elem(over, 1) or noconnection?(kind, payload)
+
+      e = %{
+        key: key,
+        id: w.seq,
+        kind: String.to_atom(kind),
+        from: name(from),
+        to: name(to),
+        address: address && term(address),
+        wire: not own?,
+        over: if(own?, do: nil, else: over),
+        born: n,
+        real: if(own?, do: n),
+        gone: :infinity,
+        how: nil
+      }
+
+      %{w | on: w.on ++ [e], all: w.all ++ [e], seq: w.seq + 1}
+    end)
+  end
+
+  defp noconnection?("farexit", payload), do: term(payload) == :noconnection
+
+  defp noconnection?("down", {:rec, %{"msg" => msg}}),
+    do: match?({:DOWN, _, _, _, :noconnection}, term(msg))
+
+  defp noconnection?(_, _), do: false
+
+  # how the script knows it among the packets
+  defp want(e) do
+    case {e.kind, e.address} do
+      # the DOWN (noproc) that answers a monitor of a name, or of a pid
+      {:down, {:"$pid", gone}} -> {:down, gone, e.to}
+      {:down, _} -> {:down, e.from, e.to}
+      {kind, {:"$pid", p}} -> {kind, e.from, p}
+      {kind, {name, _node}} -> {kind, e.from, {:name, name}}
+      {kind, nil} -> {kind, e.from, e.to}
+    end
+  end
+
+  # A signal arrives. On a connection, what was sent before it arrives
+  # first: that is early, and has to be harmless.
+  defp arrive(base, key, before, w, n) do
+    e = Enum.find(w.on, &(&1.key == key))
+    w = %{w | on: List.delete(w.on, e), all: gone(w.all, e.id, n)}
+
+    cond do
+      # (real nodes have had it since it was made, or it came early)
+      not e.wire or e.real != nil ->
+        {base, came(w, e)}
+
+      true ->
+        ahead = for x <- w.on, x.wire, x.over == e.over, x.id < e.id, x.real == nil, do: x
+        # (what nobody waits for any more is still on the connection)
+        void = for x <- w.all, x.wire, x.how == :void, x.over == e.over, x.id < e.id, do: x
+        w = Enum.reduce(ahead, w, &early(&2, &1, e, before, n))
+
+        step =
+          Map.merge(base, %{
+            do: :arrive,
+            over: e.over,
+            want: want(e),
+            early: Enum.uniq(Enum.map(ahead ++ void, &want/1))
+          })
+
+        {step, w}
+    end
+  end
+
+  defp gone(all, id, n),
+    do: Enum.map(all, &if(&1.id == id, do: %{&1 | gone: n, how: :arrived}, else: &1))
+
+  # it was in the real mailbox before; now it is in the model's too
+  defp came(w, e), do: update_in(w.early[e.to], &List.delete(&1 || [], e.id))
+
+  # `x` arrives now, because `e` does and is behind it on the connection
+  defp early(w, x, e, before, n) do
+    why =
+      "#{what(x)} was sent before #{what(e)} over the same connection, and arrives later in the trace"
+
+    case {x.kind, trap?(before, x.to)} do
+      {:monitor, _} -> :ok
+      {:mail, _} -> :ok
+      {:down, _} -> :ok
+      {:farexit, true} -> :ok
+      # (nobody can tell when, unless the link or the process goes: unseen)
+      {:linkreq, _} -> :ok
+      {:unlinkreq, _} -> :ok
+      _ -> cannot(n, why)
+    end
+
+    mark = fn list -> Enum.map(list, &if(&1.id == x.id, do: %{&1 | real: n}, else: &1)) end
+    w = %{w | on: mark.(w.on), all: mark.(w.all)}
+
+    if x.kind in [:monitor, :linkreq, :unlinkreq],
+      do: put_in(w.why[x.id], why),
+      else: note_early(w, x, why)
+  end
+
+  # Signals a node gives to its own processes at once: they are in the
+  # real mailbox from this step on, whenever the model's arrive.
+  defp local_early(w, added, before, vars, n) do
+    Enum.reduce(w.on, w, fn e, w ->
+      if e.born == n and not e.wire and e.key in added do
+        why =
+          "a node tells its processes at once that a connection has ended or is there: #{what(e)} is there since step #{n}"
+
+        if e.kind == :farexit and not trap?(vars, e.to) and alive?(before, e.to),
+          do: note_kill(w, e, why),
+          else: note_early(w, e, why)
+      else
+        w
+      end
+    end)
+  end
+
+  defp note_early(w, e, why) do
+    w = update_in(w.early[e.to], &((&1 || []) ++ [e.id]))
+    put_in(w.why[e.id], why)
+  end
+
+  defp note_kill(w, e, why) do
+    w = note_early(w, e, why)
+    %{w | kills: [e.id | w.kills]}
+  end
+
+  # A process looks into its mailbox (or goes on at all): what is there on
+  # real nodes and not in the model, or in another order, must make no
+  # difference. (A call waits for its own reply or DOWN and passes over
+  # all else.)
+  defp look(act, p, message, before, w, n) do
+    for id <- w.kills do
+      e = Enum.find(w.all, &(&1.id == id))
+
+      cond do
+        e.gone < n ->
+          :ok
+
+        e.to == p ->
+          cannot(n, "#{p} goes on, and on real nodes it has ended: " <> w.why[id])
+
+        watched?(before, e.to) ->
+          cannot(
+            n,
+            "#{p} goes on, and on real nodes others know of the end of #{e.to}: " <> w.why[id]
+          )
+
+        true ->
+          :ok
+      end
+    end
+
+    early =
+      for id <- Map.get(w.early, p, []),
+          e = Enum.find(w.all, &(&1.id == id)),
+          do: {e.real, w.why[id]}
+
+    case act do
+      "timeout" when early != [] ->
+        cannot(
+          n,
+          "a receive of #{p} gives up, and on real nodes there is a message it may take: " <>
+            elem(hd(early), 1)
+        )
+
+      act when act in ["recv", "receive"] ->
+        # the message that is taken, those before it in the model, and
+        # those behind it
+        box = Enum.zip(mailbox(before, p), Map.get(w.boxes, p, []))
+        {_, [{_, since} | behind]} = Enum.split_while(box, fn {m, _} -> m != message end)
+
+        others =
+          for({real, why} <- early, real <= since, do: "another one is before it: " <> why) ++
+            for {m, real} <- behind,
+                real < since,
+                do:
+                  "#{inspect(message(m))} is before it since step #{real}: a node tells its processes at once that a connection has ended or is there, and what one node sends to another arrives in the order in which it was sent"
+
+        # (a server takes the first; a receive can pass over the others, and
+        # the script looks that it does)
+        if act == "recv" and others != [],
+          do: cannot(n, "#{p} takes a message, and on real nodes " <> hd(others))
+
+        others
+
+      _ ->
+        []
+    end
+  end
+
+  # Since which step each message of the model's mailboxes is in the real
+  # ones: since the one that puts it there, or an earlier one (`early`).
+  defp boxes(w, arrived, before, vars, n) do
+    e = arrived && Enum.find(w.all, &(&1.key == arrived and &1.gone == n))
+    since = if e && e.real, do: e.real, else: n
+
+    for {p, _} <- procs(vars), into: %{} do
+      new = mailbox(vars, p)
+
+      {_, left} =
+        Enum.reduce(Enum.zip(mailbox(before, p), Map.get(w.boxes, p, [])), {new, []}, fn {m, real},
+                                                                                         {rest,
+                                                                                          acc} ->
+          case rest do
+            [^m | rest] -> {rest, [real | acc]}
+            _ -> {rest, acc}
+          end
+        end)
+
+      {p, Enum.reverse(left) ++ List.duplicate(since, length(new) - length(left))}
+    end
+  end
+
+  # whether anybody is told when p ends
+  defp watched?(vars, p) do
+    mons = mons(vars)
+    {:set, links} = Value.get(vars["sys"], "links")
+    {:set, halves} = Value.get(vars["sys"], "flk")
+    p = {:mv, to_string(p)}
+
+    Enum.any?(mons, fn {:rec, m} -> m["of"] == p end) or
+      Enum.any?(links, fn {:set, pair} -> p in pair end) or Enum.any?(halves, &(p in &1))
+  end
+
+  defp what(%{kind: :mail, from: p, to: p}), do: "the nodeup or nodedown message of #{p}"
+  defp what(%{kind: :mail} = e), do: "the message of #{e.from} to #{to(e)}"
+  defp what(%{kind: :monitor} = e), do: "the monitor of #{e.from} for #{to(e)}"
+  defp what(%{kind: :down} = e), do: "the DOWN message to #{e.to} for #{e.from}"
+  defp what(%{kind: :farexit} = e), do: "the exit signal of the link to #{e.to} from #{e.from}"
+  defp what(%{kind: :linkreq} = e), do: "the link of #{e.from} to #{e.to}"
+  defp what(%{kind: :unlinkreq} = e), do: "the unlink of #{e.from} from #{e.to}"
+  defp what(e), do: "the signal (#{e.kind}) of #{e.from} to #{e.to}"
+
+  defp to(e), do: if(e.address, do: inspect(e.address), else: e.to)
+
+  # ---------------------------------------------------------------------
+  # Reading a state of the model
+
+  defp doomed(vars) do
+    {:set, entries} = Value.get(vars["sys"], "doomed")
+    entries
+  end
+
+  defp links(vars) do
+    {:set, pairs} = Value.get(vars["sys"], "conn")
+
+    pairs
+    |> Enum.map(fn {:set, pair} -> pair |> Enum.map(&term/1) |> Enum.sort() end)
+    |> Enum.sort()
+  end
+
+  defp mons(vars) do
+    {:set, mons} = Value.get(vars["sys"], "mons")
+    mons
+  end
+
+  defp place(vars, p), do: term(Value.get(Value.get(vars["sys"], "place"), p))
+
+  defp trap?(vars, p) do
+    {:set, trap} = Value.get(vars["sys"], "trap")
+    {:mv, to_string(p)} in trap
+  end
+
+  defp mailbox(vars, p), do: Value.get(vars["mbox"], {:mv, to_string(p)}) || []
+
+  defp procs(vars) do
+    {:fun, pairs} = vars["status"]
+    for {{:mv, p}, s} <- pairs, do: {String.to_atom(p), s}
+  end
+
+  # the processes started during the run so far, in their order
+  defp started(vars) do
+    for({p, _} <- procs(vars), to_string(p) =~ ~r/^spawned\d+$/, born?(vars, p), do: p)
+    |> Enum.sort_by(
+      &(&1
+        |> to_string()
+        |> String.replace_prefix("spawned", "")
+        |> String.to_integer())
+    )
+  end
+
+  defp born?(vars, p) do
+    case Keyword.get(procs(vars), p) do
+      {:rec, %{"alive" => true}} -> true
+      {:rec, %{"reason" => reason}} -> term(reason) not in [:"$unborn", :"$none"]
+      _ -> false
+    end
+  end
+
+  defp alive?(vars, p), do: match?({:rec, %{"alive" => true}}, Keyword.get(procs(vars), p))
+
+  defp dead(vars, p) do
+    case Keyword.get(procs(vars), p) do
+      {:rec, %{"alive" => false, "reason" => reason}} ->
+        if term(reason) in [:"$unborn", :"$none"], do: nil, else: {term(reason)}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp died(before, vars) do
+    for {p, _} <- procs(vars),
+        dead(before, p) == nil,
+        reason = dead(vars, p),
+        do: {p, elem(reason, 0)}
+  end
+
+  defp result(vars, p), do: term(Value.get(vars["result"], {:mv, to_string(p)}))
+
+  defp name({:mv, name}), do: String.to_atom(name)
+  defp name(_), do: :nodes
+
+  defp not_empty(s) when s in [nil, ""], do: nil
+  defp not_empty(s), do: s
+
+  # A message as the real mailbox has it.
+  defp message({:rec, %{"k" => "call"} = m}),
+    do: {:"$gen_call", {{:"$pid", name(m["from"])}, :"$ref"}, term(m["req"])}
+
+  defp message({:rec, %{"k" => "cast"} = m}), do: {:"$gen_cast", term(m["req"])}
+  defp message({:rec, %{"k" => "reply"} = m}), do: {:"$ref", term(m["val"])}
+  defp message({:rec, %{"msg" => msg}}), do: term(msg)
+  defp message(_), do: :"$unknown"
+
+  # A term of the model as GlaReplay.Main.norm/2 writes one of the nodes.
+  defp term(value) do
+    case value do
+      {:rec, %{"p" => p}} ->
+        {:"$pid", name(p)}
+
+      {:rec, %{"r" => _}} ->
+        :"$ref"
+
+      {:rec, %{"e" => _}} ->
+        :"$ref"
+
+      {:rec, %{"f" => _}} ->
+        :"$fun"
+
+      {:rec, %{"i" => n}} ->
+        n
+
+      {:rec, %{"a" => a}} ->
+        String.to_atom(a)
+
+      {:rec, %{"b" => _}} ->
+        Value.to_elixir(value)
+
+      {:rec, %{"fn" => _}} ->
+        Value.to_elixir(value)
+
+      {:rec, %{"t" => es}} ->
+        es |> Enum.map(&term/1) |> stack() |> List.to_tuple()
+
+      {:rec, %{"l" => es}} ->
+        Enum.map(es, &term/1)
+
+      {:rec, %{"il" => [_], "it" => {:rec, %{"r" => _}}}} ->
+        :"$ref"
+
+      {:rec, %{"il" => es, "it" => t}} ->
+        Enum.map(es, &term/1) ++ term(t)
+
+      {:rec, %{"m" => {:fun, pairs}}} ->
+        Map.new(pairs, fn {k, v} -> {term(k), term(v)} end)
+
+      {:rec, %{"m" => list}} when is_list(list) ->
+        list |> Enum.with_index(1) |> Map.new(fn {v, i} -> {i, term(v)} end)
+
+      {:mv, p} ->
+        {:"$pid", String.to_atom(p)}
+
+      _ ->
+        :"$unknown"
+    end
+  end
+
+  # (the second part of a reason: a stack trace of the model is empty or
+  # partial)
+  defp stack([reason, [{_, _, _, _} | _] = list]) do
+    frame? = fn
+      {m, f, a, i} when is_atom(m) and is_atom(f) -> (is_integer(a) or is_list(a)) and is_list(i)
+      _ -> false
+    end
+
+    [reason, if(Enum.all?(list, frame?), do: [], else: list)]
+  end
+
+  defp stack(list), do: list
+
+  # (as the program is given it: a process by {:pid, name})
+  defp plain(value) do
+    case Value.to_elixir(value) do
+      {:pid, p} when is_binary(p) -> {:pid, String.to_atom(p)}
+      other -> other
+    end
+  end
+end

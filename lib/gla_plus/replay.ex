@@ -42,6 +42,32 @@ defmodule GlaPlus.Replay do
   (and the scenario's `ebin` directories) on the code path itself:
 
       elixir replay.exs
+
+  ## Scenarios with `nodes:`
+
+  The script starts a real node for each node of the scenario and takes
+  the trace step by step: a process runs from one call that others can
+  notice to the next, and what one node sends to another is kept by the
+  script until the trace says that it arrives, or that the link is gone.
+  It sends the program nothing of its own. Each step is compared with
+  what the process really did, and the end with the model's last state:
+  `REPRODUCED` needs no expectation here, and one that is given has to be
+  met too. If the property is a function of the scenario (`finally:`,
+  `invariants:`), it has to be false for what the nodes have.
+
+  A trace that is known not to be possible like that gets no script:
+  `script/3` raises "cannot replay this trace: step N: ..." or "cannot
+  replay this scenario: ...". Not replayed are stubs, a `gen_statem`, a
+  node that stops or starts again, `:global`, `:pg`, `Registry`,
+  `GenServer.stop`, timers, the time of a call, and a receive that gives
+  up after more than two seconds. What the script only sees when it runs
+  ends it with `COULD NOT REPLAY: step N: ...`. A program that compares `node()` with
+  the names of the scenario sees other names here (`:"left-1a2b@..."`),
+  also in the arguments of the scenario.
+
+  The nodes listen on the loopback interface, without epmd, with a random
+  cookie that is in no argument, and end with the script, however it
+  ends. Exit status: 0 reproduced, 1 not reproduced, 3 could not replay.
   """
 
   alias GlaPlus.Scenario
@@ -89,12 +115,21 @@ defmodule GlaPlus.Replay do
   def script(result, scenario, expect \\ []) do
     scenario = Scenario.new(scenario)
 
-    if scenario.nodes != [], do: raise(ArgumentError, "replay runs on a single node")
-
     if map_size(scenario.stubs) > 0 do
       raise ArgumentError, "replay is for scenarios without stubs"
     end
 
+    if scenario.nodes == [],
+      do: one_node(result, scenario, expect),
+      else: nodes(result, scenario, expect)
+  end
+
+  defp nodes(result, scenario, expect) do
+    expect = if expect == [], do: scenario.replay, else: expect
+    GlaPlus.Replay.Nodes.script(result, scenario, expect, code_paths(scenario))
+  end
+
+  defp one_node(result, scenario, expect) do
     names =
       Keyword.keys(scenario.servers) ++
         Keyword.keys(scenario.statems) ++ Keyword.keys(scenario.clients)

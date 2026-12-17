@@ -124,8 +124,8 @@ COUNTEREXAMPLE  Example.HolderLaws.exactly_one/1: the function is false for a ru
 
 (The numbers of states are those of one run on Elixir 1.21 and OTP 28;
 they can differ elsewhere.) `test/examples_distributed_test.exs` in the
-repository runs the three files. These scenarios cannot be replayed on
-the BEAM by `--replay`, which is for one node.
+repository runs the three files. With `--replay` the two counterexamples
+are written as scripts that show them on two real nodes ("Replay", below).
 
 ## Placing processes: `nodes:`
 
@@ -524,8 +524,50 @@ to know:
   caller exits with the reason of the first, and the second has handled
   the request). `async_signals` is not needed for that.
 
-Replay (`mix gla.check --replay`) is for one node: for a scenario with
-`nodes:` the script is not written.
+## Replay on real nodes
+
+`mix gla.check FILE --replay` writes the counterexample of a scenario
+with `nodes:` as a script that starts as many real nodes on this machine
+and makes the same run happen:
+
+    elixir _gla/runs/example_split_brain/replay.exs
+
+Each process runs from one call that others can notice to the next, when
+the trace says so. The connections between the nodes go through the
+script, which is a relay: it holds back a connection until the step in
+which the nodes connect, and what one node sends to another until the
+step in which it arrives; what it still holds when the link goes is lost.
+It passes the bytes of the nodes unchanged and in their order, but for
+three flags of the handshake that it clears (so that it can read what a
+packet is), and it adds messages to a process of its own on each node, to
+know that a packet is in. Nothing is sent to the program that its own
+code has not sent. The nodes listen on 127.0.0.1 only, with a cookie that
+is drawn for the run. Every step is compared with what really happened,
+and so is the end:
+
+- `REPRODUCED` (exit status 0): all steps were as in the trace, the
+  processes ended with the model's results and states, and the law, if
+  it is a function of the scenario, is false for them.
+- `NOT REPRODUCED` (1): all steps were, and the end was not.
+- `COULD NOT REPLAY: step N: ...` (3): the first difference.
+
+Some traces get no script, and the task prints why (`replay: not written
+(cannot replay this trace: step 3: ...)`):
+
+- An order the nodes do not have. A node tells its processes at once that
+  a connection has ended, and on one connection what was sent first
+  arrives first. The model lets such signals be late. The trace is
+  refused where it depends on that: where a receive gives up, or a server
+  takes another message.
+- Time: timers, the time of a call, a receive that gives up after more
+  than two seconds.
+- `stubs:`, a `gen_statem`, a node that stops or starts again, `:global`,
+  `:pg`, `Registry`, `GenServer.stop`.
+
+The real nodes have other names than the scenario's. A name in the
+arguments of the scenario is given as the real one; code that has
+`:left` written in it does something else there, and the script says at
+which step.
 
 ## `node_steps: :together` (experimental)
 

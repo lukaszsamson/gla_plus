@@ -13,7 +13,8 @@ defmodule Mix.Tasks.Gla.Check do
       run directory: a script that runs the processes on the BEAM in the
       order of the trace and prints what each ended with. (Not for
       scenarios with stubs. Without an expectation the script reports and
-      gives no verdict; see `GlaPlus.Replay`.)
+      gives no verdict. With `nodes:` it starts real nodes, and is not
+      written for a trace it could not follow; see `GlaPlus.Replay`.)
     * `--exhaustive` - for continuous integration: a pass counts only if
       every state within the bounds was explored. A pass that says "not
       exhaustive" (a timer that was never allowed to fire, a call

@@ -1,0 +1,342 @@
+defmodule GlaPlus.Step130ReplayNodesTest do
+  @moduledoc """
+  Step 130: the counterexample of a scenario with `nodes:` as a script
+  that runs on real nodes. The script makes every signal between the
+  nodes arrive when the trace says so, or ends with COULD NOT REPLAY; a
+  trace of which this is known beforehand gets no script.
+
+  Set `GLA_REPLAY_RUNS` to run each script more than once.
+  """
+  use ExUnit.Case, async: false
+  alias GlaPlus.{Check, Replay, Scenario}
+
+  @moduletag :tlc
+  @moduletag :capture_log
+  @moduletag timeout: 600_000
+
+  @file_ "test/fixtures/replay_nodes.ex"
+  @fix Fix.ReplayNodes
+  @runs String.to_integer(System.get_env("GLA_REPLAY_RUNS", "1"))
+
+  # alice on the left is given bob, bob on the right is given alice; the
+  # law says that `who` never ends with `value`
+  defp pair(name, alice, bob, {who, value}, more \\ []) do
+    Map.merge(
+      %{
+        name: "replay_nodes_#{name}",
+        files: [@file_],
+        nodes: [left: [:alice], right: [:bob]],
+        keep_alive: [:alice, :bob],
+        clients: [alice: {@fix, alice, [{:pid, :bob}]}, bob: {@fix, bob, [{:pid, :alice}]}],
+        finally: [{@fix, :not_this, [who, value]}]
+      },
+      Map.new(more)
+    )
+  end
+
+  defp counterexample(scenario) do
+    scenario = Scenario.new(scenario)
+    r = Check.run(scenario)
+    assert r.kind == :counterexample, Check.format(r)
+    {r, scenario}
+  end
+
+  defp script(scenario) do
+    {r, scenario} = counterexample(scenario)
+    path = Path.join(r.dir, "replay.exs")
+    File.write!(path, Replay.script(r, scenario))
+    Path.expand(path)
+  end
+
+  defp elixir(path, cwd \\ "."), do: System.cmd("elixir", [path], stderr_to_stdout: true, cd: cwd)
+
+  defp reproduced(path) do
+    for _ <- 1..@runs do
+      {out, status} = elixir(path)
+      assert {status, last(out)} == {0, "REPRODUCED"}, out
+      out
+    end
+    |> hd()
+  end
+
+  defp last(out), do: out |> String.split("\n", trim: true) |> List.last()
+
+  defp refused(scenario, reason) do
+    {r, scenario} = counterexample(scenario)
+    assert_raise ArgumentError, reason, fn -> Replay.script(r, scenario) end
+  end
+
+  # the script's `text` is there once, and is replaced
+  defp change(path, name, text, by) do
+    script = File.read!(path)
+    assert [_, _] = String.split(script, text)
+    changed = Path.join(Path.dirname(path), name)
+    File.write!(changed, String.replace(script, text, by))
+    changed
+  end
+
+  # a cast that is lost with the link
+  setup_all do
+    {:ok, path: script(pair("casts", :casts_cuts, :serves, {:alice, 0}))}
+  end
+
+  describe "replayed" do
+    test "a message that is lost with the link, and the same one that arrives" do
+      out = reproduced(script(pair("sends", :sends_cuts, :got_first, {:alice, :lost})))
+      assert out =~ "alice: {:ok, :lost}"
+      out = reproduced(script(pair("sends_got", :sends_cuts, :got_first, {:alice, :got})))
+      assert out =~ "alice: {:ok, :got}"
+    end
+
+    test "a worker ends and the link goes: the DOWN is lost" do
+      ends = [expect_exit: [spawned1: :done]]
+      reproduced(script(pair("down", :watches, :worker_cuts, {:alice, :noconnection}, ends)))
+    end
+
+    test "link/1 that the other end never hears of, and unlink/1" do
+      lost = {:alice, {:noconnection, :nothing}}
+      reproduced(script(pair("link", :links_cuts, :hears, lost)))
+      reproduced(script(pair("unlink", :unlinks_cuts, :hears, {:alice, :noconnection})))
+    end
+
+    test "the exit signal of a link ends a process of the other node" do
+      ends = [expect_exit: [alice: :shutdown, spawned1: :shutdown]]
+      reproduced(script(pair("linked", :ends_linked, :linked_worker, {:bob, :shutdown}, ends)))
+    end
+
+    test "Process.exit/2 that is lost with the link, and one that arrives" do
+      ends = [expect_exit: [spawned1: :killed]]
+      reproduced(script(pair("exit", :exits_cuts, :has_worker, {:alice, :lives}, ends)))
+      reproduced(script(pair("killed", :exits_cuts, :has_worker, {:alice, :killed}, ends)))
+    end
+
+    test "two messages to a name that is taken between them" do
+      reproduced(script(pair("name", :sends_name, :takes_name, {:bob, 2})))
+    end
+
+    test "a receive that leaves a nodedown before its message where it is" do
+      path = script(pair("hears_first", :hears_cut_first, :idles, {:alice, :both}))
+      assert File.read!(path) =~ ~s(others: ["{:nodedown, :right} is before it)
+      reproduced(path)
+    end
+
+    test "a server that raises, and a wait for ever" do
+      path = script(Map.delete(pair("boom", :calls_boom, :serves, {:bob, nil}), :finally))
+      assert reproduced(path) =~ ~s(spawned1: {:exit, {%ArgumentError{message: "boom"}, []}})
+      stuck = Map.delete(pair("deadlock", :asks_cuts, :answers_once, {:bob, nil}), :finally)
+      assert reproduced(script(stuck)) =~ "alice: {:alive, :waiting}"
+    end
+
+    test "three nodes: a message that another one overtakes" do
+      path =
+        script(%{
+          name: "replay_nodes_three",
+          files: [@file_],
+          nodes: [a: [:na], b: [:nb], c: [:nc]],
+          keep_alive: [:na, :nb, :nc],
+          clients: [
+            na: {@fix, :sends_both, [{:pid, :nb}, {:pid, :nc}]},
+            nb: {@fix, :relays, [{:pid, :na}, {:pid, :nc}]},
+            nc: {@fix, :hears_both, [{:pid, :na}, {:pid, :nb}]}
+          ],
+          finally: [{@fix, :not_this, [:nc, :relayed]}]
+        })
+
+      reproduced(path)
+    end
+
+    test "a law of GlaPlus.Laws, servers that name each other, a cut that Laws adds" do
+      leaders = %{
+        name: "replay_nodes_leaders",
+        files: ["test/fixtures/dist_laws.ex"],
+        nodes: [left: [:la], right: [:lb]],
+        servers: [la: {Fix.DistLaws.Leader, :least}, lb: {Fix.DistLaws.Leader, :least}],
+        invariants: [
+          GlaPlus.Laws.at_most_one({Fix.DistLaws, :leader?}, [left: :la, right: :lb], [])
+        ]
+      }
+
+      out = leaders |> GlaPlus.Laws.partition_heals({:left, :right}) |> script() |> reproduced()
+      assert out =~ "GlaPlus.Laws.Distributed.at_most_one/4 is false for what the nodes have"
+    end
+  end
+
+  describe "controls" do
+    test "the script as it is: the cast is lost", %{path: path} do
+      assert reproduced(path) =~ "spawned1: {:alive, {:state, 0}}"
+    end
+
+    test "a trace that is tampered with", %{path: path} do
+      # the server's answer
+      bad = change(path, "answer.exs", "value: {:reply, 0, 0}", "value: {:reply, 1, 1}")
+      {out, status} = elixir(bad)
+      assert status == 3 and last(out) =~ ~r/COULD NOT REPLAY: step \d+: .*not \{:reply, 1, 1\}/
+
+      # the step that takes the link away
+      [cut] = Regex.run(~r/  # 11 \[alice\] disconnect.*\n.*\n/, File.read!(path))
+      {out, status} = elixir(change(path, "no_cut.exs", cut, ""))
+      assert status == 3 and last(out) =~ "COULD NOT REPLAY: step 12: alice is about to do"
+
+      # what the model ends with
+      ends = "spawned1: {:alive, {:state, 0}}"
+      bad = change(path, "ends.exs", ends, "spawned1: {:alive, {:state, 1}}")
+      {out, status} = elixir(bad)
+      assert {status, last(out)} == {1, "NOT REPRODUCED"}
+    end
+
+    # (the files of the scenario are read from the directory the script is
+    # run in: here, with a change that leaves all lines where they are)
+    defp changed_program(path, text, by) do
+      dir = Path.join(Path.dirname(path), "changed_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(dir, "test/fixtures"))
+      program = File.read!(@file_)
+      assert program =~ text
+      File.write!(Path.join(dir, @file_), String.replace(program, text, by))
+      elixir(path, dir)
+    end
+
+    test "a program without the fault", %{path: path} do
+      {out, status} =
+        changed_program(path, "GenServer.cast(server, {:add, 1})", "GenServer.call(server, :get)")
+
+      assert status == 3 and last(out) =~ "COULD NOT REPLAY: step 10: alice is about to do call"
+    end
+
+    test "a law that is true of what the nodes have", %{path: path} do
+      {out, status} =
+        changed_program(
+          path,
+          "view.result[name] != {:ok, value}",
+          "is_map(view) or {name, value}"
+        )
+
+      assert {status, last(out)} == {1, "NOT REPRODUCED"}
+    end
+  end
+
+  describe "no script" do
+    test "an order that the connection does not have" do
+      refused(
+        pair("told", :watches_told, :worker_tells, {:alice, :told_first},
+          expect_exit: [spawned1: :done]
+        ),
+        ~r/cannot replay this trace: step \d+: a receive of alice gives up.*the DOWN message/
+      )
+    end
+
+    test "a receive that waits a minute and gives up" do
+      refused(
+        pair("gives_up", :gives_up, :answers_once, {:alice, :gave_up}),
+        ~r/cannot replay this trace: step \d+: a receive that waits 60000 ms gives up/
+      )
+    end
+
+    test "a node that starts again, a gen_statem" do
+      r = %Check{kind: :counterexample, trace: [%{n: 1, text: "", loc: nil}], states: ""}
+
+      for {more, reason} <- [
+            {%{restart: [right: [{:bob, []}]]}, ~r/a node that stops or starts again/},
+            {%{statems: [door: {Fix.RemoteCall.Door, 0}]}, ~r/a gen_statem is not replayed/}
+          ] do
+        scenario = struct!(Scenario.new(pair("no", :asks_cuts, :answers_once, {:bob, 0})), more)
+        assert_raise ArgumentError, reason, fn -> Replay.script(r, scenario) end
+      end
+    end
+
+    test "a trace that the script finds impossible on the nodes ends it" do
+      path = script(pair("hears", :hears_cut, :idles, {:alice, :told}))
+      {out, status} = elixir(path)
+      assert status == 3 and last(out) =~ ~r/COULD NOT REPLAY: step \d+: alice takes another/
+    end
+  end
+
+  describe "the nodes of a script" do
+    defp peers do
+      {out, 0} = System.cmd("ps", ["-Awwo", "pid,args"])
+      for line <- String.split(out, "\n"), line =~ "-gla_creation", do: line
+    end
+
+    defp until(fun, n \\ 400) do
+      cond do
+        value = fun.() -> value
+        n == 0 -> flunk("waited too long")
+        true -> Process.sleep(25) && until(fun, n - 1)
+      end
+    end
+
+    defp open(path) do
+      exe = System.find_executable("elixir")
+      port = Port.open({:spawn_executable, exe}, [:binary, :exit_status, args: [path]])
+      {:os_pid, pid} = Port.info(port, :os_pid)
+      {port, pid}
+    end
+
+    defp status(port) do
+      receive do
+        {^port, {:exit_status, status}} -> status
+      after
+        30_000 -> flunk("the script did not end")
+      end
+    end
+
+    test "have no cookie in their arguments, and listen on this machine only", %{path: path} do
+      before = peers()
+      {port, _} = open(path)
+      new = until(fn -> if length(p = peers() -- before) >= 2, do: p end)
+      assert status(port) == 0
+
+      for line <- new do
+        refute line =~ "cookie"
+        assert line =~ "inet_dist_use_interface {127,0,0,1}"
+      end
+    end
+
+    test "end with a script that is killed, which does not say REPRODUCED", %{path: path} do
+      dirs = fn -> Path.wildcard(Path.join(System.tmp_dir!(), "gla_replay_*")) end
+      old = dirs.()
+      # (nothing can be tidied up after a KILL)
+      on_exit(fn -> for dir <- dirs.() -- old, do: File.rm_rf!(dir) end)
+
+      for {signal, code} <- [{"-TERM", 143}, {"-KILL", 137}] do
+        before = peers()
+        {port, pid} = open(path)
+        until(fn -> length(peers() -- before) >= 2 end)
+        {_, 0} = System.cmd("kill", [signal, "#{pid}"])
+        assert status(port) == code
+        until(fn -> peers() -- before == [] end)
+      end
+    end
+
+    # The ports between the nodes are open to every program of the machine.
+    # These come before the nodes have connected, and stay.
+    test "are not disturbed by a stranger at the ports of the script", %{path: path} do
+      before = peers()
+      {port, _} = open(path)
+      new = until(fn -> if length(p = peers() -- before) >= 2, do: p end)
+
+      strangers =
+        for line <- new,
+            [_, to] <- Regex.scan(~r/-gla_ports \S+ (\d+)/, line),
+            sent <- [
+              # the last frame of a handshake, and a packet that is none
+              <<1::16, "r", 5::32, 112, 131, 255, 0, 1>>,
+              <<1::16, "r", 0xFFFFFFFF::32, "x">>,
+              <<0::16, 0::16>>,
+              <<0xFFFF::16, "N">>,
+              <<>>
+            ] do
+          {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, String.to_integer(to), [:binary])
+          :ok = :gen_tcp.send(socket, sent)
+          socket
+        end
+
+      assert length(strangers) == 10
+      assert status(port) == 0
+    end
+
+    test "are its own: two scripts at once", %{path: path} do
+      tasks = for _ <- 1..2, do: Task.async(fn -> elixir(path) end)
+      for {out, status} <- Task.await_many(tasks, 120_000), do: assert(status == 0, out)
+    end
+  end
+end

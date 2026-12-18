@@ -28,6 +28,8 @@ defmodule Fix.DistributedCalls.Server do
 end
 
 defmodule Fix.DistributedCalls do
+  def not_this(view, who, value), do: view.result[who] != {:ok, value}
+
   def idle(_), do: :ok
   def park(_), do: receive(do: (:never -> :ok))
 
@@ -87,6 +89,11 @@ defmodule Fix.DistributedCalls do
       end,
       100
     )
+  end
+
+  def twice(bob) do
+    [ok: first, ok: second] = :erpc.multicall([node(bob), node(bob)], fn -> self() end)
+    first != second and node(first) == node(bob) and node(second) == node(bob)
   end
 
   def many(bob) do

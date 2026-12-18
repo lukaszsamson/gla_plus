@@ -674,6 +674,13 @@ trees started by the scenario. This needs debug information in the
 supervisor modules. A child can run its own `terminate/2` and call a
 sibling before the supervisor moves on to the next child.
 
+For `:erpc` and `GenServer.multi_call` the script puts stops in private
+copies of the installed `:erpc` and `:gen_server` modules. These too need
+debug information. A remote worker runs on the destination when the
+spawn request arrives. Its answer can still be lost if the connection
+ends. For `multi_call` each monitor, request and reply travels separately.
+The limits on timers below still apply.
+
 At a node stop the script halts the peer. At each start it boots a new
 peer with the same name and the next clients from `restart:`. Old pids
 still refer to the previous peer. A trace ending before a scheduled
@@ -692,7 +699,7 @@ Some traces get no script, and the task prints why (`replay: not written
   than two seconds.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
   a `gen_statem`, `:global`,
-  `:pg`, `Registry`, local `GenServer.stop`, `GenServer.multi_call` and `:erpc`.
+  `:pg`, `Registry` and local `GenServer.stop`.
 
 The real nodes have other names than the scenario's. A name in the
 arguments of the scenario is given as the real one; code that has

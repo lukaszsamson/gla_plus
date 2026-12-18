@@ -661,6 +661,11 @@ defmodule GlaPlus.Replay.Nodes do
 
     {step, w} =
       cond do
+        act == "erpc" ->
+          {step, w} = arrive(base, arrived, before, w, n)
+          ["spawn", worker, _] = out
+          {Map.put(step, :worker, name(worker)), w}
+
         act in ["signal", "killed"] and arrived == nil ->
           {base, w}
 
@@ -712,11 +717,11 @@ defmodule GlaPlus.Replay.Nodes do
     p = base.proc
     [out | args] = last["out"]
     dead? = dead(before, p) == nil and dead(vars, p) != nil
-    # StopAsked prints {:stop, reason} in the trace. The mailbox
-    # entry also gives the caller of the real system request.
+    # The server takes the first mailbox entry. StopAsked and AsCall
+    # translate it for the trace (a system request or a raw $gen_call).
     input =
       case {act, mailbox(before, p)} do
-        {"recv", [{:rec, %{"k" => "stop"}} = m | _]} -> m
+        {"recv", [m | _]} -> m
         _ -> last["in"]
       end
 
@@ -733,14 +738,25 @@ defmodule GlaPlus.Replay.Nodes do
       is_map_key(w.stopping, p) and
         (out == "recv" or (out == "sys" and hd(args) in ["monitor", "stopreq", "demonitor"]))
 
-    if not internal and out == "sys" and not is_map_key(ops(scenario), hd(args)),
+    prelude = match?("lib/gla_plus/prelude.ex:" <> _, line.loc)
+    # The kernel records a local spawn_request as an immediate spawn.
+    # A remote one starts a worker later, on the connection.
+    rpc = prelude and (out == "spawn" or match?(["erpc", _], args))
+
+    if not rpc and not internal and out == "sys" and not is_map_key(ops(scenario), hd(args)),
       do: cannot(n, "#{line.text}: the script has no stop at this operation")
 
     here = not_empty(line.loc)
 
     # (Process.register/2 is the model's own, and one call of the program)
     here = if args != [] and hd(args) == "register", do: nil, else: here
-    here = if request || internal, do: nil, else: here
+
+    protocol =
+      prelude and
+        (out == "send" or
+           (out == "sys" and hd(args) in ~w(alias monitor demonitor unalias nodes make_ref)))
+
+    here = if request || internal || protocol || rpc, do: nil, else: here
     file = here && here |> String.split(":") |> hd()
 
     if not supervisor?(here) and
@@ -750,6 +766,9 @@ defmodule GlaPlus.Replay.Nodes do
 
     {op, value} =
       case {out, args} do
+        {"sys", ["erpc", [site, _, _]]} ->
+          {"erpc", [term(site)]}
+
         {"sys", [op, [node]]} when op in ["node_stop", "node_start"] ->
           {op, [term(node)]}
 
@@ -795,6 +814,7 @@ defmodule GlaPlus.Replay.Nodes do
 
     {op, value} =
       cond do
+        rpc and out == "spawn" -> {"erpc", [place(before, last["p"])]}
         request -> {"stop", request}
         internal and act == "receive" -> {"ack", :any}
         act == "recv" and out == "exit" and not dead? -> {"terminate", value}
@@ -910,6 +930,8 @@ defmodule GlaPlus.Replay.Nodes do
   # What has come to be on its way in a step and what is not any more.
   defp moved(before, vars) do
     key = fn [to, payload, from, kind, pos | more] ->
+      # Abandoning a request changes its watch, not its place on the wire.
+      payload = if kind == "erpc", do: Value.get(payload, "r"), else: payload
       # (a request to link that is void is the same request; the order in
       # which it stands among the others is no part of it)
       payload = if kind in ["linkreq", "unlinkreq"], do: nil, else: payload
@@ -924,6 +946,11 @@ defmodule GlaPlus.Replay.Nodes do
   end
 
   # the one that a step of a signal is about
+  defp arrived("erpc", _, p, gone, n) do
+    Enum.find(gone, fn {_, _, from, kind, _} -> kind == "erpc" and name(from) == p end) ||
+      cannot(n, "no spawn request from #{p}")
+  end
+
   defp arrived(act, out, p, gone, n) when act in ["signal", "killed"] do
     kinds =
       case out do
@@ -1179,12 +1206,20 @@ defmodule GlaPlus.Replay.Nodes do
                 do:
                   "#{inspect(message(m))} is before it since step #{real}: a node tells its processes at once that a connection has ended or is there, and what one node sends to another arrives in the order in which it was sent"
 
+        # Monitoring a missing local name can put a DOWN in the
+        # mailbox before the model takes its LateDown step. A selective
+        # receive must leave it there (passed_over in the script).
+        late =
+          for {:rec, %{"of" => "noproc", "by" => by}} <- mons(before),
+              act == "receive" and name(by) == p,
+              do: "the DOWN of a monitor that found nobody can already be there"
+
         # (a server takes the first; a receive can pass over the others, and
         # the script looks that it does)
         if act == "recv" and others != [],
           do: cannot(n, "#{p} takes a message, and on real nodes " <> hd(others))
 
-        others
+        others ++ late
 
       _ ->
         []

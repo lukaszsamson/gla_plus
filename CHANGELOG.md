@@ -7,6 +7,10 @@
   effects on its destination. `GenServer.multi_call` sends to all
   requested nodes and collects replies under one timeout.
 
+- Distributed replay follows `:erpc` requests to their workers and
+  `GenServer.multi_call` requests to each server, including missing
+  names and lost connections.
+
 - Distributed replay runs remote stop requests and follows the supervisor
   through child shutdown, including calls made in `terminate/2`.
 

@@ -65,6 +65,23 @@ defmodule GlaReplay.Gate do
     apply(m, f, args)
   end
 
+  def effect("multi_monitor", m, f, [:process, _, [tag: tag]] = args, loc) do
+    stop({:before, "monitor", args, loc})
+    ref = apply(m, f, args)
+    :ets.insert(:gla_gates, {{self(), tag, ref}, :monitor})
+    stop(:after)
+    ref
+  end
+
+  def effect("erpc", :erlang, :spawn_request, [site, :erpc, f, args, opts], loc) do
+    stop({:before, "erpc", [site], loc})
+    ref = :erlang.spawn_request(site, __MODULE__, :worker, [self(), f, args], opts)
+    tag = :proplists.get_value(:reply_tag, opts, :spawn_reply)
+    :ets.insert(:gla_gates, {{self(), tag, ref}, site})
+    stop(:after)
+    ref
+  end
+
   def effect("spawn", m, f, [fun], loc) when is_function(fun, 0) do
     stop({:before, "spawn", [fun], loc})
     result = apply(m, f, [fn -> run(fun, false) end])
@@ -75,8 +92,30 @@ defmodule GlaReplay.Gate do
   def effect(op, m, f, args, loc) do
     stop({:before, op, args, loc})
     result = apply(m, f, args)
+
     stop(:after)
     result
+  end
+
+  # For a local request the trace of the spawn already stops the child.
+  # On another node the agent first learns of it here.
+  def worker(caller, f, args) do
+    if node(caller) != node(), do: stop({:worker, caller})
+
+    case f do
+      :execute_cast ->
+        run(fn -> apply(:erpc, f, args) end, false)
+
+      :execute_call ->
+        try do
+          apply(:erpc, f, args)
+        catch
+          :exit, reply ->
+            stop({:before, "ret", [reply], nil})
+            :ets.insert(:gla_gates, {{self(), :reply}, reply})
+            exit(reply)
+        end
+    end
   end
 
   # A server is started before all of the processes are known that its
@@ -126,7 +165,16 @@ defmodule GlaReplay.Agent do
       Process.flag(:priority, :max)
       :ets.new(:gla_gates, [:named_table, :public])
       send(me, :gla_ready)
-      loop(%{pending: %{}, born: [], dead: %{}, barrier: 0, known: [], moved: false})
+
+      loop(%{
+        workers: %{},
+        pending: %{},
+        born: [],
+        dead: %{},
+        barrier: 0,
+        known: [],
+        moved: false
+      })
     end)
 
     receive do
@@ -186,6 +234,21 @@ defmodule GlaReplay.Agent do
     end
   end
 
+  defp handle({:worker, caller, time}, s) do
+    case Map.pop(s.workers, caller) do
+      {nil, _} ->
+        receive do
+          {:at, _, _, {:worker, ^caller}} = message ->
+            handle({:worker, caller, time}, note(message, s))
+        after
+          time -> {:no_worker, s}
+        end
+
+      {pid, workers} ->
+        {pid, %{s | workers: workers}}
+    end
+  end
+
   defp handle({:given, pids}, s), do: {:ets.insert(:gla_gates, {:gla_given, pids}), s}
   defp handle({:register, pid, name}, s), do: {Process.register(pid, name), s}
 
@@ -212,9 +275,30 @@ defmodule GlaReplay.Agent do
     s = drain(s)
 
     case s.dead[pid] do
-      nil when info != nil -> {{:alive, Map.new(info)}, s}
-      nil -> {{:dead, :unknown}, s}
-      {reason} -> {{:dead, reason}, s}
+      nil when info != nil ->
+        {{:alive, Map.new(info)}, s}
+
+      nil ->
+        {{:dead, :unknown}, s}
+
+      {reason} ->
+        # An erpc worker exits with its answer. The model records the
+        # answer as its return value and the exit as normal.
+        case :ets.lookup(:gla_gates, {pid, :reply}) do
+          [{_, ^reason}] -> {{:dead, :normal}, s}
+          _ -> {{:dead, reason}, s}
+        end
+    end
+  end
+
+  defp handle({:mailbox, pid}, s) do
+    case handle({:info, pid}, s) do
+      {{:alive, info}, s} ->
+        messages = Enum.map(info.messages, &message(pid, &1))
+        {{:alive, %{info | messages: messages}}, s}
+
+      other ->
+        other
     end
   end
 
@@ -243,6 +327,24 @@ defmodule GlaReplay.Agent do
   end
 
   defp handle(:moved, s), do: {s.moved, s}
+
+  # Both multicalls use private monitor tags. Translate only messages
+  # of the requests we saw, and only for the mailbox comparison.
+  defp message(pid, {tag, ref, :process, target, reason} = m) when is_reference(tag) do
+    if :ets.member(:gla_gates, {pid, tag, ref}),
+      do: {:DOWN, ref, :process, target, reason},
+      else: m
+  end
+
+  defp message(pid, {tag, ref, :error, :noconnection} = m) do
+    case :ets.lookup(:gla_gates, {pid, tag, ref}) do
+      [{_, site}] when site != :monitor -> {:spawn_reply, ref, :error, :noconnection, site}
+      [{_, :monitor}] -> m
+      [] -> m
+    end
+  end
+
+  defp message(_, m), do: m
 
   defp run(pid, wait, until, quiet, s) do
     receive do
@@ -308,6 +410,11 @@ defmodule GlaReplay.Agent do
     do: %{s | dead: Map.put(s.dead, pid, {reason}), moved: true}
 
   defp note({:gla_barrier, n}, s), do: %{s | barrier: n}
+
+  defp note({:at, pid, k, {:worker, caller}}, s) do
+    s = control(pid, s)
+    %{s | workers: Map.put(s.workers, caller, pid), pending: Map.put(s.pending, pid, k)}
+  end
 
   defp note({:at, pid, k, _what}, s) do
     suspend(pid)
@@ -386,6 +493,47 @@ defmodule GlaReplay.Instrument do
     for arity <- [2, 3], into: %{}, do: {{mod, :start_link, arity}, {copy, :start_link}}
   end
 
+  # Use the installed OTP protocols. Only calls in the program go
+  # through these copies, never the peers' own calls.
+  def protocols(steps, gates) do
+    for {op, mod, copy, calls} <- [
+          {"erpc", :erpc, :gla_erpc,
+           [:call, :cast, :send_request, :receive_response, :wait_response, :multicall]},
+          {"alias", :gen_server, :gla_multi, [:multi_call]}
+        ],
+        Enum.any?(steps, fn
+          %{op: ^op, loc: nil} -> true
+          %{op: "make_ref", loc: nil} when mod == :erpc -> true
+          _ -> false
+        end) do
+      {^mod, beam, _} = :code.get_object_code(mod)
+
+      redirects =
+        for {f, arity} <- mod.module_info(:exports),
+            f in calls,
+            into: %{},
+            do: {{mod, f, arity}, {copy, f}}
+
+      redirects =
+        if mod == :gen_server do
+          Map.merge(
+            redirects,
+            for(n <- 2..4, into: %{}, do: {{GenServer, :multi_call, n}, {copy, :multi_call}})
+          )
+        else
+          redirects
+        end
+
+      calls =
+        case mod do
+          :erpc -> Map.put(gates, {:erlang, :spawn_request, 5}, "erpc")
+          :gen_server -> Map.put(gates, {:erlang, :monitor, 3}, "multi_monitor")
+        end
+
+      {{copy, module(mod, beam, calls, copy)}, redirects}
+    end
+  end
+
   def module(mod, beam, gates), do: module(mod, beam, gates, mod)
 
   defp module(mod, beam, gates, copy) do
@@ -409,12 +557,27 @@ defmodule GlaReplay.Instrument do
     Process.put(:gla_supervisor, mod == :supervisor)
     # This also makes BIF calls explicit, including the reference in
     # the default value of a supervisor record field.
-    forms = if mod == :supervisor, do: :erl_expand_records.module(forms, []), else: forms
+    forms =
+      if mod in [:supervisor, :erpc, :gen_server],
+        do: :erl_expand_records.module(forms, []),
+        else: forms
 
     forms =
       Enum.flat_map(forms, fn
-        {:attribute, a, :module, ^mod} -> [{:attribute, a, :module, copy}]
-        other -> form(other, gates, callbacks)
+        {:attribute, a, :module, ^mod} ->
+          [{:attribute, a, :module, copy}]
+
+        # multi_call also unaliases in its after clause, after mc_recv
+        # has already done so. Leave the cleanup alone.
+        {:function, _, :multi_call, 4, _} = fun when copy == :gla_multi ->
+          form(fun, Map.delete(gates, {:erlang, :unalias, 1}), callbacks)
+
+        {:function, _, name, _, _} = fun
+        when copy == :gla_multi and name not in [:multi_call, :mc_send, :mc_recv, :mc_recv_tmo] ->
+          [fun]
+
+        other ->
+          form(other, gates, callbacks)
       end)
 
     {:ok, ^copy, code} = :compile.noenv_forms(forms, [:nowarn_unused_vars])
@@ -886,6 +1049,7 @@ defmodule GlaReplay.Wire do
 
   defp read(_), do: :error
 
+  defp control({29, _, from, _, _, _}), do: {:erpc, from, nil, nil}
   defp control({2, _, to}), do: {:mail, nil, to, nil}
   defp control({22, from, to}), do: {:mail, from, to, nil}
   defp control({6, from, _, to}), do: {:mail, from, {:name, to}, nil}
@@ -1163,6 +1327,11 @@ defmodule GlaReplay.Main do
         {[], gates}
       end
 
+    {extra, gates} =
+      Enum.reduce(Instrument.protocols(c.steps, gates), {extra, gates}, fn
+        {beam, redirects}, {extra, gates} -> {[beam | extra], Map.merge(gates, redirects)}
+      end)
+
     extra ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
@@ -1283,8 +1452,18 @@ defmodule GlaReplay.Main do
     end
 
     case ask(s, to, {:barrier, s.barrier, @time}) do
-      :ok -> s
-      other -> cannot(s, "the node #{to} did not take the signal in: #{inspect(other)}")
+      :ok ->
+        if Map.has_key?(step, :worker) do
+          case ask(s, to, {:worker, s.pids[step.proc], @time}) do
+            pid when is_pid(pid) -> known(s, step.worker, to, pid)
+            _ -> cannot(s, "no erpc worker on #{to}")
+          end
+        else
+          s
+        end
+
+      other ->
+        cannot(s, "the node #{to} did not take the signal in: #{inspect(other)}")
     end
   end
 
@@ -1495,7 +1674,7 @@ defmodule GlaReplay.Main do
   end
 
   defp mailbox(box, p, step, until, s) do
-    case ask(s, s.where[p], {:info, s.pids[p]}) do
+    case ask(s, s.where[p], {:mailbox, s.pids[p]}) do
       {:dead, reason} ->
         cannot(s, "#{p} has ended with #{inspect(reason)}")
 
@@ -1511,7 +1690,7 @@ defmodule GlaReplay.Main do
         cond do
           # (a server that has been given its next message already)
           match?({:enter, _, _}, s.at[p]) and elem(box, 0) == :first -> :ok
-          elem(box, 0) == :after -> others(box, real, step) || again.()
+          elem(box, 0) == :after -> others(box, real, step, s) || again.()
           fits?(box, real) -> :ok
           true -> again.()
         end
@@ -1524,15 +1703,29 @@ defmodule GlaReplay.Main do
 
   # A receive: what is before the message and is not in the model, if the
   # trace says that there is something (`others`, the reasons).
-  defp others({:after, before, message}, real, step) do
-    {ahead, rest} = Enum.split_while(real, &(&1 != message))
+  defp others({:after, before, message}, real, step, s) do
+    # Until a spawn request reaches the peer, the model may use a
+    # carrier pid on that node for the lost request.
+    also =
+      case message do
+        {:DOWN, ref, :process, {:"$pid", name}, :noconnection} ->
+          {:spawn_reply, ref, :error, :noconnection, s.where[name]}
+
+        {:DOWN, ref, :process, site, :noconnection} when is_atom(site) ->
+          {:spawn_reply, ref, :error, :noconnection, site}
+
+        _ ->
+          message
+      end
+
+    {ahead, rest} = Enum.split_while(real, &(&1 != message and &1 != also))
     others = ahead -- before
     if rest != [] and length(others) <= length(step.others), do: others
   end
 
   # The receive has to leave these where they are.
   defp passed_over(others, step, p, s) do
-    case ask(s, s.where[p], {:info, s.pids[p]}) do
+    case ask(s, s.where[p], {:mailbox, s.pids[p]}) do
       {:alive, info} when others != [] ->
         if others -- norm(info.messages, s) != [],
           do: cannot(s, "#{p} takes another message, and on real nodes #{hd(step.others)}")
@@ -1628,6 +1821,9 @@ defmodule GlaReplay.Main do
       r when is_reference(r) ->
         :"$ref"
 
+      [[:alias | a] | r] when is_reference(a) and is_reference(r) ->
+        :"$ref"
+
       [:alias | r] when is_reference(r) ->
         :"$ref"
 
@@ -1639,6 +1835,9 @@ defmodule GlaReplay.Main do
 
       [h | t] ->
         [norm(h, s) | norm(t, s)]
+
+      {tag, :error, reason, stack} when is_reference(tag) and is_list(stack) ->
+        {:"$ref", :error, norm(reason, s), if(trace?(stack), do: [], else: norm(stack, s))}
 
       # (the model has an empty stack trace)
       {reason, [{_, _, _, _} | _] = list} ->

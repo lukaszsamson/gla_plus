@@ -644,7 +644,7 @@ inconclusive where the steps apart may show a crash of another process
 first. It is never a pass.
 
 The option is ignored, and the steps stay apart, for a scenario with a
-property of every state (`invariants:`, `props:`, `refines:`,
+property of every state (`invariants:`, `props:`, `refines:`, `cover:`,
 `properties:`, a check by name that is not about the end of a run),
 with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
 clock that is not `:quiet`. When a run reaches a `:global` name or

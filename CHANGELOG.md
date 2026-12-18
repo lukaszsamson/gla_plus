@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+- Security: the nodes that GlaPlus.TwoNodes, GlaPlus.ThreeNodes and the
+  real-node tests start no longer have their cookie on the command line,
+  where other users of the machine could read it with ps. The cookie is
+  drawn at random once for the calling VM and given to each node, one
+  that is started again too, over its standard input; the nodes listen
+  on 127.0.0.1 only, and an epmd that such a node starts does too (one
+  that already runs is left as it is, and by default listens on every
+  interface; it tells node names and ports, not cookies). Until its
+  cookie is set, a node has the default cookie of the user's
+  ~/.erlang.cookie. This also repairs the harness on OTP 27, where the
+  previous change called :persistent_term.put_new/2, which exists only
+  from OTP 28.4. The standalone reproductions under docs/upstream_repro
+  that start nodes (group, highlander, oban) used fixed cookies that are
+  in the repository and listened on every interface; they now draw a
+  cookie for the run, set it the same way and listen on 127.0.0.1 only.
+- Fixed (step 131): two findings of a review of the kernel. (1) With
+  `node_steps: :together`, a step that goes before all others must not
+  be able to repeat for ever, and two such steps could: a send to a pid
+  of another node whose process is gone (no message is made), and under
+  `clock: :quiet` a sleep of no time. A process that did either for ever
+  went first for ever, a message on its way to another process never
+  arrived, and a check passed exhaustively (24 states) where the steps
+  apart find the crash that message leads to (58 states). Both steps are
+  now counted like the other steps that can come back to a state, so
+  after 16 in a row one state is taken with all its steps; the argument
+  for why a row of first steps ends is written out in GlaKernel.tla at
+  GlaFarSteps. The cost was nil on the ten scenarios of step 127 that
+  were compared and 2 states in 25 340 over 100 checks of the two- and
+  three-node tests, with the same verdicts and ends apart and together.
+  What remains: a process that sends to another node for ever goes first
+  until the mailbox bound, and the check is inconclusive where the steps
+  apart may show another process's crash first; it is never a pass. (2)
+  The reply of `{:stop, reason, reply, state}` to a caller on another
+  node was lost when `terminate/2` raised in a call of the kernel (a
+  send to a name nobody has, a call to a server that is gone).
+  gen_server sends that reply however `terminate/2` ends, unless the
+  process is killed there, and so does the model now; two real nodes on
+  OTP 28 show the same six outcomes. Tests:
+  test/step131_kernel_review_test.exs, each fix with a copy of the
+  kernel as it was, on which the wrong answer comes back.
+- Changed (step 131): a review of the replay on real nodes (step 130). A
+  counterexample now says which property it is of (`violated` in the
+  result: kind, index, module, function and arguments of an Elixir law,
+  the name of a check or invariant), and the replay script calls that
+  law, not the first one with the same function name. For an invariant
+  written in Elixir the model prints whether the run has ended in the
+  violating state, and the replay gives the law that `finished` instead
+  of reading it from the text of the reason. The script's last line now
+  says how much a run has shown: REPRODUCED only where the property
+  itself was asked of the nodes (an Elixir law, Deadlock, NoCrash);
+  OUTCOME MATCHED where the steps and the end were the model's but the
+  property is one the script does not ask (checks by name, TLA+
+  invariants and properties, and one_outcome, which needs two runs); a
+  TRACE MATCHED line comes before either. Exit status stays 0 for both,
+  1 for NOT REPRODUCED, 3 for COULD NOT REPLAY. With `modules:` a trace
+  step in code that the script does not instrument (Task, gen, a
+  dependency that is not named) is now refused when the script is
+  written, as it already was without `modules:`. The guide "Distributed
+  scenarios" has a table of what a successful replay shows for each kind
+  of property.
 - `mix gla.check --replay` for scenarios with `nodes:` (step 130; before:
   not written). The script starts real nodes, keeps what they send each
   other until the trace says that it arrives, and compares every step

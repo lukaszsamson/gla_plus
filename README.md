@@ -34,7 +34,8 @@ the pass would say nothing). A counterexample of a scenario without
 stubs can be written out as a script that runs the same schedule on
 the BEAM: on one node, or on real nodes for a scenario with `nodes:`
 (including a node that stops and starts again). The script refuses a
-trace it cannot follow. See the guides for what a replay shows.
+trace it cannot follow. Distributed replay also supports direct calls
+to [stubbed clocks and timers](guides/stubs.md).
 
 Status: a research prototype, released as a 0.1 beta. A pass is a
 bounded check of one scenario under stated assumptions, not a proof.

@@ -41,10 +41,10 @@ running until its next effect: a send, a call, a receive, a process
 start. A counterexample is a witness in the model. It is a witness on
 the BEAM when the model's assumptions hold for the run.
 
-For a scenario without stubs, `mix gla.check --replay` writes a script
-that runs the same processes on the BEAM in the order of the trace. It
-is not written for a scenario with `stubs:` (the task prints `replay: not
-written` and the reason): `GlaPlus.Replay` runs the real modules. With
+`mix gla.check --replay` writes a script that runs the same processes
+on the BEAM in the order of the trace. One-node replay requires a
+scenario without stubs. Distributed replay can use [clock and timer
+stubs](stubs.md), and its verdict then depends on those replacements. With
 `nodes:` the script starts real nodes, follows the trace step by step,
 and is not written for a trace that it could not follow. Its last line
 says how much the run has shown: `REPRODUCED` where the property itself

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Distributed replay applies clock and timer stubs to direct calls in
+  the scenario modules. The script prints the replacements it uses.
+
 - Distributed replay can stop a peer and start it again under the same
   name with the clients of each successive `restart:` entry.
 

@@ -384,4 +384,31 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       for {out, status} <- Task.await_many(tasks, 120_000), do: assert(status == 0, out)
     end
   end
+
+  describe "clock and timer stubs" do
+    test "the stub sends a clock reading over the real connection" do
+      scenario =
+        pair("clock", :clocked, :reads_time, {:bob, 42},
+          stubs: %{
+            {System, :system_time, 1} => {@fix, :clock},
+            {:erlang, :system_time, 1} => {@fix, :clock},
+            {Process, :send_after, 3} => {@fix, :timer},
+            {:erlang, :send_after, 3} => {@fix, :timer}
+          }
+        )
+
+      out = reproduced(script(scenario))
+      assert out =~ "Replaying with clock and timer stubs"
+      assert out =~ "bob: {:ok, 42}"
+    end
+
+    test "other replacements are still refused" do
+      scenario =
+        pair("other_stub", :idles, :idles, {:alice, :ok},
+          stubs: %{{:erlang, :phash2, 1} => {@fix, :clock}}
+        )
+
+      refused(scenario, ~r/only clock and timer stubs/)
+    end
+  end
 end

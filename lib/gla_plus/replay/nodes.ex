@@ -307,6 +307,7 @@ defmodule GlaPlus.Replay.Nodes do
       modules: scenario.modules,
       paths: paths,
       gates: gates(scenario),
+      stubs: scenario.stubs,
       servers:
         for({name, {mod, arg}} <- scenario.servers, do: {name, {GenServer, :start, [mod, arg]}}),
       clients: scenario.clients,
@@ -442,11 +443,24 @@ defmodule GlaPlus.Replay.Nodes do
   # ---------------------------------------------------------------------
   # What is not replayed, whatever the trace
 
+  # Match the calls as compiled, including System functions inlined
+  # as calls of :erlang. Replacing a timer does not replay a real tick.
+  defp clock_or_timer?({m, f, a}) do
+    cond do
+      m in [System, :erlang] and f in [:system_time, :monotonic_time, :time_offset] -> a in [0, 1]
+      m in [Process, :erlang] and f == :send_after -> a in [3, 4]
+      m == :erlang and f == :start_timer -> a in [3, 4]
+      m in [Process, :erlang] and f in [:cancel_timer, :read_timer] -> a in [1, 2]
+      m == Process and f == :sleep -> a == 1
+      true -> false
+    end
+  end
+
   defp refuse_scenario(s) do
     reason =
       cond do
-        map_size(s.stubs) > 0 ->
-          "the scenario has stubs, and the nodes run the real modules"
+        Enum.any?(Map.keys(s.stubs), &(not clock_or_timer?(&1))) ->
+          "only clock and timer stubs are replayed on several nodes"
 
         s.statems != [] ->
           "a gen_statem is not replayed on several nodes"

@@ -65,10 +65,11 @@ defmodule GlaPlus.Replay do
 
   A trace that is known not to be possible like that gets no script:
   `script/3` raises "cannot replay this trace: step N: ..." or "cannot
-  replay this scenario: ...". Not replayed are stubs, a `gen_statem`,
+  replay this scenario: ...". Direct calls to clocks and timers in the
+  instrumented modules can use the scenario's stubs. Other stubs, a `gen_statem`,
   `:global`, `:pg`, `Registry`,
   `GenServer.stop`, timers, the time of a call, and a receive that gives
-  up after more than two seconds. What the script only sees when it runs
+  up after more than two seconds are not replayed. What the script only sees when it runs
   ends it with `COULD NOT REPLAY: step N: ...`. A program that compares `node()` with
   the names of the scenario sees other names here (`:"left-1a2b@..."`),
   also in the arguments of the scenario.
@@ -124,7 +125,7 @@ defmodule GlaPlus.Replay do
   def script(result, scenario, expect \\ []) do
     scenario = Scenario.new(scenario)
 
-    if map_size(scenario.stubs) > 0 do
+    if scenario.nodes == [] and map_size(scenario.stubs) > 0 do
       raise ArgumentError, "replay is for scenarios without stubs"
     end
 

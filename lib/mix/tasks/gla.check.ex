@@ -11,8 +11,8 @@ defmodule Mix.Tasks.Gla.Check do
 
     * `--replay` - for a counterexample, also write `replay.exs` into the
       run directory: a script that runs the processes on the BEAM in the
-      order of the trace and prints what each ended with. (Not for
-      scenarios with stubs. Without an expectation the script reports and
+      order of the trace and prints what each ended with. (On one node
+      stubs are refused. Without an expectation the script reports and
       gives no verdict. With `nodes:` it starts real nodes, is not
       written for a trace it could not follow, and says `REPRODUCED` only
       for a property that it asks of the nodes; see `GlaPlus.Replay`.)

@@ -424,6 +424,7 @@ defmodule GlaReplay.Instrument do
 
     case gates[{m, f, length(args)}] || gates[{m, :_, :_}] do
       nil -> {:call, a, to, args}
+      {mod, fun} -> {:call, a, {:remote, a, {:atom, a, mod}, {:atom, a, fun}}, args}
       op -> gate(op, m, f, args, a)
     end
   end
@@ -1077,7 +1078,20 @@ defmodule GlaReplay.Main do
         end
       end
 
-    for {mod, beam} <- files ++ named, do: {mod, Instrument.module(mod, beam, c.gates)}
+    modules = files ++ named
+
+    for {{_, _, arity}, {mod, fun}} <- c.stubs do
+      unless Keyword.has_key?(modules, mod) and Code.ensure_loaded?(mod) and
+               function_exported?(mod, fun, arity),
+             do:
+               raise("stub #{inspect(mod)}.#{fun}/#{arity} must be exported by a scenario module")
+    end
+
+    if map_size(c.stubs) > 0,
+      do: IO.puts("Replaying with clock and timer stubs: #{inspect(c.stubs)}")
+
+    gates = Map.merge(c.gates, c.stubs)
+    for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
   # ---- the processes

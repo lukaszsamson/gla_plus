@@ -289,4 +289,15 @@ defmodule Fix.ReplayNodes do
     {:ok, _} = Task.start(fn -> :done end)
     sends_cuts(bob)
   end
+
+  def clocked(bob) do
+    time = System.system_time(:millisecond)
+    Process.send_after(bob, {:time, time}, 60_000)
+    :ok
+  end
+
+  def reads_time(_alice), do: receive(do: ({:time, time} -> time))
+
+  def clock(:millisecond), do: 42
+  def timer(pid, message, 60_000), do: send(pid, message)
 end

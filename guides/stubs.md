@@ -156,6 +156,18 @@ BEAM, outside the checker, `choose/1` takes its values from the process
 dictionary key `:gla_choices` (a list, taken from the front) and
 raises without one.
 
-Scenarios with stubs are not replayed on the BEAM: `mix gla.check
---replay` does not write the script for them, because the script runs
-the real modules.
+On one node `mix gla.check --replay` requires a scenario without stubs.
+With `nodes:` it can replay direct calls to these functions with stubs:
+
+- `System` or `:erlang` clock readings (`system_time`, `monotonic_time`,
+  `time_offset`)
+- `Process` or `:erlang` timer operations (`send_after`, `cancel_timer`,
+  `read_timer`), `:erlang.start_timer` and `Process.sleep/1`
+
+The replacement must be exported by a module in `files:` or `modules:`.
+The script rewrites direct calls in those modules as compiled, so include
+the inlined `:erlang` call where applicable. Dynamic calls and code outside
+those modules still use the real functions. The script prints the stubs.
+A successful replay is evidence under those replacements. A trace that
+needs the model's clock to advance or a real timer to fire at a chosen
+step still gets no script.

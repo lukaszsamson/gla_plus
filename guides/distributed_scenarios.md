@@ -595,7 +595,8 @@ Some traces get no script, and the task prints why (`replay: not written
   takes another message.
 - Time: timers, the time of a call, a receive that gives up after more
   than two seconds.
-- `stubs:`, a `gen_statem`, `:global`,
+- Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
+  a `gen_statem`, `:global`,
   `:pg`, `Registry`, `GenServer.stop`.
 
 The real nodes have other names than the scenario's. A name in the

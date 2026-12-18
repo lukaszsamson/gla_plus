@@ -51,9 +51,17 @@ defmodule GlaPlus.Replay do
   script until the trace says that it arrives, or that the link is gone.
   It sends the program nothing of its own. Each step is compared with
   what the process really did, and the end with the model's last state:
-  `REPRODUCED` needs no expectation here, and one that is given has to be
-  met too. If the property is a function of the scenario (`finally:`,
-  `invariants:`), it has to be false for what the nodes have.
+  no expectation is needed here, and one that is given has to be met too.
+
+  The last line says what the run has shown. `REPRODUCED` is for a
+  property that the script asks of the nodes: a function of the scenario
+  (`finally:`, `invariants:`), which has to be false for what the nodes
+  have (the one the counterexample is of: `violated` of the result),
+  `Deadlock` and `NoCrash`. For every other property (`checks:`, among
+  them `:one_outcome`, which is about two runs; invariants and properties
+  of TLA+) a run that matches ends with `OUTCOME MATCHED`: the steps and
+  the end were the model's, and the property was not asked. See
+  `GlaPlus.Replay.Nodes`.
 
   A trace that is known not to be possible like that gets no script:
   `script/3` raises "cannot replay this trace: step N: ..." or "cannot
@@ -67,7 +75,8 @@ defmodule GlaPlus.Replay do
 
   The nodes listen on the loopback interface, without epmd, with a random
   cookie that is in no argument, and end with the script, however it
-  ends. Exit status: 0 reproduced, 1 not reproduced, 3 could not replay.
+  ends. Exit status: 0 reproduced or outcome matched, 1 not reproduced,
+  3 could not replay.
   """
 
   alias GlaPlus.Scenario

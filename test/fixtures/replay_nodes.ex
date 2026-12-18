@@ -244,4 +244,20 @@ defmodule Fix.ReplayNodes do
   def hears_both(_a, _b) do
     receive do: (first -> first)
   end
+
+  # ---- step 131: what a replay is told of the property
+
+  # invariants that ask whether the run has ended: no run ends with this,
+  # and nobody has this before the end
+  def not_at_end(view, name, value),
+    do: not (view.finished and view.result[name] == {:ok, value})
+
+  def not_before_end(view, name, value),
+    do: view.finished or view.result[name] != {:ok, value}
+
+  # a task first: the code of Task is the model's, and has no stops
+  def tasks_cuts(bob) do
+    {:ok, _} = Task.start(fn -> :done end)
+    sends_cuts(bob)
+  end
 end

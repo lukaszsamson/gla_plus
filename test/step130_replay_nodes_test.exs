@@ -122,9 +122,14 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
     test "a server that raises, and a wait for ever" do
       path = script(Map.delete(pair("boom", :calls_boom, :serves, {:bob, nil}), :finally))
-      assert reproduced(path) =~ ~s(spawned1: {:exit, {%ArgumentError{message: "boom"}, []}})
+      out = reproduced(path)
+      assert out =~ ~s(spawned1: {:exit, {%ArgumentError{message: "boom"}, []}})
+      # (the property itself, asked of the nodes: step 131)
+      assert out =~ "NoCrash is false for what the nodes have: a crash of spawned1"
       stuck = Map.delete(pair("deadlock", :asks_cuts, :answers_once, {:bob, nil}), :finally)
-      assert reproduced(script(stuck)) =~ "alice: {:alive, :waiting}"
+      out = reproduced(script(stuck))
+      assert out =~ "alice: {:alive, :waiting}"
+      assert out =~ "Deadlock: every process was let go, and none went on in 300 ms"
     end
 
     test "three nodes: a message that another one overtakes" do

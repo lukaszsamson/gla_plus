@@ -543,13 +543,41 @@ packet is), and it adds messages to a process of its own on each node, to
 know that a packet is in. Nothing is sent to the program that its own
 code has not sent. The nodes listen on 127.0.0.1 only, with a cookie that
 is drawn for the run. Every step is compared with what really happened,
-and so is the end:
+and so is the end. The script prints a line for each thing the run has
+shown, and its last line is the most that it has shown:
 
-- `REPRODUCED` (exit status 0): all steps were as in the trace, the
-  processes ended with the model's results and states, and the law, if
-  it is a function of the scenario, is false for them.
-- `NOT REPRODUCED` (1): all steps were, and the end was not.
+- `TRACE MATCHED` (never the last line): every step of the trace was
+  taken on the nodes, and was what the trace says.
+- `OUTCOME MATCHED` (exit status 0): and the processes ended as in the
+  model's last state (results, reasons of exits, states of servers, and
+  what the scenario's `replay:` expects). The property itself was not
+  asked of the nodes; the line before says why.
+- `REPRODUCED` (0): and the property was asked of the nodes, and is
+  violated there.
+- `NOT REPRODUCED` (1): all steps were taken, and the end was another,
+  or the property holds for what the nodes have.
 - `COULD NOT REPLAY: step N: ...` (3): the first difference.
+
+Which of the two a successful replay comes to depends on the property
+the counterexample is of:
+
+| The property | What a successful replay shows |
+|---|---|
+| an Elixir function of the view (`invariants:`, `finally:`, a law of `GlaPlus.Laws`) | `REPRODUCED`: the function is called with a view of what the nodes have (results, states, mailboxes, who is alive, the real pids) and is false. The view's `finished`, `connected` and `links` are those of the model's last state. Of two entries of one function, the one of the counterexample is called. |
+| `Deadlock` | `REPRODUCED`: every process is let go at the end, and none goes on within `wait:` (300 ms unless `replay: [wait: ms]` says otherwise). That is an observation, not a proof that they wait for ever. |
+| `NoCrash` | `REPRODUCED`: a process of the nodes has ended with a reason that is a crash, and that the scenario does not expect. |
+| `checks: [:one_outcome]` | `OUTCOME MATCHED`: the property is about two runs that end differently, and the script makes one of them. One run can never confirm it. |
+| other entries of `checks:` (`:no_stray_messages`, `:no_leftover_monitors`, ...) | `OUTCOME MATCHED`: what they are about (mailboxes, monitors, timers, locks, tables, supervisors at the end) is not compared with the model's. |
+| an invariant or property of TLA+ (`invariants: ["Name"]`, `properties:`, `refines:`), `NoWaitCycle` | `OUTCOME MATCHED`: it is about the model's state, which the script does not rebuild. |
+
+The comparison of steps and of the end makes no difference between two
+references, two functions or two stack traces: a run in which the wrong
+reference is passed around looks the same to it. An Elixir function of
+the view is given the real terms.
+
+The exit status is 0 for `OUTCOME MATCHED` too: nothing that the script
+has looked at differs from the counterexample. Read the last line to
+know which one it was.
 
 Some traces get no script, and the task prints why (`replay: not written
 (cannot replay this trace: step 3: ...)`):

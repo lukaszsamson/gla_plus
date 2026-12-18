@@ -27,6 +27,8 @@ defmodule GlaPlus.Check do
 
   defstruct kind: nil,
             property: nil,
+            # of a counterexample: which property it is of, see the type
+            violated: nil,
             reason: nil,
             trace: [],
             terminals: nil,
@@ -63,6 +65,8 @@ defmodule GlaPlus.Check do
     * `search` - `:exhaustive`, or `{:random, runs: n, depth: d, seed: s}`
       for a random search (TLC's simulation mode)
     * `property` - for a counterexample, the invariant or property
+    * `violated` - for a counterexample, which property that is, as data
+      (two laws of one function have one name): see `t:violated/0`
     * `reason` - for the others, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
     * `terminals` - with `observe:` (or `checks: [:one_outcome]`), what
@@ -99,6 +103,7 @@ defmodule GlaPlus.Check do
             | :node_steps_apart
             | nil,
           property: String.t() | nil,
+          violated: violated() | nil,
           reason: String.t() | nil,
           trace: [map()] | nil,
           terminals: [term()] | nil,
@@ -113,6 +118,38 @@ defmodule GlaPlus.Check do
           states: binary() | nil,
           dir: Path.t() | nil
         }
+
+  @typedoc """
+  The property a counterexample is of.
+
+    * `kind: :always | :finally` - an Elixir function of the view
+      (`invariants:`, `finally:`): `index` is its place in
+      `GlaPlus.Scenario.elixir_props/1` (from 1), `module`, `function` and
+      `args` are the entry's own, and `finished` is what the view's
+      `finished` is in the last state of the trace (`nil`: not known)
+    * `kind: :check` - an entry of `checks:` by its `name`
+    * `kind: :one_outcome` - `checks: [:one_outcome]`: the trace is one of
+      two runs that end differently
+    * `kind: :invariant` - an invariant of TLA+ by its `name`: one of the
+      scenario's, one of an abstract specification, or one that every
+      scenario has (`"NoCrash"`, `"NoWaitCycle"`)
+    * `kind: :property` - a temporal property, or a refinement
+    * `kind: :deadlock` - processes that wait for ever
+  """
+  @type violated ::
+          %{
+            kind: :always | :finally,
+            index: pos_integer(),
+            module: module(),
+            function: atom(),
+            args: [term()],
+            finished: boolean() | nil
+          }
+          | %{kind: :check, name: atom()}
+          | %{kind: :one_outcome}
+          | %{kind: :invariant, name: String.t()}
+          | %{kind: :property}
+          | %{kind: :deadlock}
 
   @typedoc "What a check says of an entry of `cover:` or `cover_finally:`."
   @type cover :: %{
@@ -761,6 +798,7 @@ defmodule GlaPlus.Check do
           result
           | kind: :counterexample,
             property: "#{spec.module}.#{name}",
+            violated: %{kind: :invariant, name: "#{spec.module}.#{name}"},
             reason:
               "an invariant of the abstract specification is false in a state that is reached",
             trace: render(out.trace)
@@ -780,13 +818,22 @@ defmodule GlaPlus.Check do
         }
 
       {:invariant, "GlaElixir" <> i} ->
-        {kind, _mod, _fun, args} =
+        {kind, mod, fun, args} =
           prop = Enum.at(Scenario.elixir_props(scenario), String.to_integer(i) - 1)
 
         %{
           result
           | kind: :counterexample,
             property: prop_name(prop),
+            # (two entries of one function have one name: which one it is)
+            violated: %{
+              kind: kind,
+              index: String.to_integer(i),
+              module: mod,
+              function: fun,
+              args: args,
+              finished: kind == :finally or finished(out.raw, i)
+            },
             reason:
               if(kind == :finally,
                 do: "the function is false for a run that has ended",
@@ -800,12 +847,19 @@ defmodule GlaPlus.Check do
           result
           | kind: :counterexample,
             property: name,
+            violated: %{kind: :check, name: String.to_atom(name)},
             reason: check_text(name),
             trace: render(out.trace)
         }
 
       {:invariant, name} ->
-        %{result | kind: :counterexample, property: name, trace: render(out.trace)}
+        %{
+          result
+          | kind: :counterexample,
+            property: name,
+            violated: %{kind: :invariant, name: name},
+            trace: render(out.trace)
+        }
 
       {:property, where} ->
         %{
@@ -817,6 +871,7 @@ defmodule GlaPlus.Check do
                   for(a <- abstract_specs(scenario), do: "refines #{a.module}"),
                 ", "
               ),
+            violated: %{kind: :property},
             reason: "violated at #{where}",
             trace: render(out.trace)
         }
@@ -826,6 +881,7 @@ defmodule GlaPlus.Check do
           result
           | kind: :counterexample,
             property: "Deadlock",
+            violated: %{kind: :deadlock},
             reason: "processes are stuck without being finished",
             trace: render(out.trace)
         }
@@ -1023,6 +1079,20 @@ defmodule GlaPlus.Check do
   # A law as it is reported: the function and its arity, the view counted.
   defp prop_name({_kind, mod, fun, args}), do: "#{inspect(mod)}.#{fun}/#{1 + length(args)}"
 
+  # Whether the run has ended in the state in which the invariant
+  # GlaElixir<i> is false, as the model printed it there. Two workers can
+  # each find such a state, and the trace is of one of them: when they do
+  # not say the same, it is not known.
+  defp finished(raw, i) do
+    case Regex.scan(~r/<<\s*"GLA_FINISHED",\s*#{i},\s*(TRUE|FALSE)\s*>>/, raw || "")
+         |> Enum.map(&List.last/1)
+         |> Enum.uniq() do
+      ["TRUE"] -> true
+      ["FALSE"] -> false
+      _ -> nil
+    end
+  end
+
   # The modules in what a law is given: the M of every {M, :function}
   # whose module there is.
   defp named_mods({m, f}, ebin)
@@ -1125,10 +1195,14 @@ defmodule GlaPlus.Check do
                    else:
                      "(GlaPV#{i}.tag = \"ret\" /\\ GlaPV#{i}.val \\in {TAtom(\"true\"), TAtom(\"false\")})"
 
+               # (an invariant that is false says whether the run has ended
+               # there: the view's `finished`, for GlaPlus.Replay)
+               ended = if kind == :always, do: " \\/ ~PrintT(<<\"GLA_FINISHED\", #{i}, Ended>>)"
+
                pv_def(i) <>
                  """
                  GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
-                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")
+                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")#{ended}
                  """
            end))
       end
@@ -1655,6 +1729,7 @@ defmodule GlaPlus.Check do
         result
         | kind: :counterexample,
           property: "one_outcome",
+          violated: %{kind: :one_outcome},
           reason:
             "the finished runs end with #{length(result.terminals)} different observations; the trace is a run that ends with another than the first",
           trace: if(match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: [])

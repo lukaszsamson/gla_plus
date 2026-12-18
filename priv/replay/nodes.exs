@@ -1513,11 +1513,63 @@ defmodule GlaReplay.Main do
       end)
 
     unless asked?, do: IO.puts("the scenario's replay: expects #{inspect(c.expect)}")
-    law? = c.law == nil or law(c.law, c, s)
-    ok? = same? and asked? and law?
-    IO.puts(if ok?, do: "REPRODUCED", else: "NOT REPRODUCED")
-    if ok?, do: 0, else: 1
+
+    # What the run has shown, one line for each level that is reached; the
+    # last line is the highest one, or NOT REPRODUCED.
+    IO.puts("TRACE MATCHED: every step of the trace was taken on the nodes")
+
+    level =
+      cond do
+        not (same? and asked?) ->
+          "NOT REPRODUCED"
+
+        true ->
+          IO.puts("OUTCOME MATCHED: the processes end as in the last state of the model")
+          claim(c.claim, c, s, ends)
+      end
+
+    IO.puts(level)
+    if level == "NOT REPRODUCED", do: 1, else: 0
   end
+
+  # The property itself, where the script can ask the nodes for it. (The
+  # others are not confirmed by a run that matches: OUTCOME MATCHED.)
+  defp claim({:law, law}, c, s, _ends),
+    do: if(law(law, c, s), do: "REPRODUCED", else: "NOT REPRODUCED")
+
+  defp claim(:stuck, c, _s, _ends) do
+    # (stuck/2 has looked, or the script has ended there)
+    IO.puts("Deadlock: every process was let go, and none went on in #{c.wait} ms")
+    "REPRODUCED"
+  end
+
+  defp claim(:crash, c, s, ends) do
+    expected = for {name, reason} <- c.expect_exit, do: {name, norm(reason, s)}
+
+    crashed =
+      for {name, {{:exit, reason}, _}} <- ends,
+          not normal?(reason),
+          {name, reason} not in expected,
+          do: name
+
+    case Enum.sort(crashed) do
+      [] ->
+        IO.puts("NoCrash holds for what the nodes have: no process has ended with a crash")
+        "NOT REPRODUCED"
+
+      names ->
+        IO.puts("NoCrash is false for what the nodes have: a crash of #{Enum.join(names, ", ")}")
+        "REPRODUCED"
+    end
+  end
+
+  defp claim({:not_asked, why}, _c, _s, _ends) do
+    IO.puts(why)
+    "OUTCOME MATCHED"
+  end
+
+  # (how a process ends on purpose, as NoCrash of the model has it)
+  defp normal?(reason), do: reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
 
   defp ended(name, s) do
     case {s.pids[name], s.results} do
@@ -1597,16 +1649,17 @@ defmodule GlaReplay.Main do
     }
 
     # (a law is given the nodes by their names in the scenario)
+    # (two laws of one function have one name: which one this is)
+    given = if args == [], do: "", else: "; it was given #{inspect(args)}"
+    name = "#{inspect(m)}.#{f}/#{1 + length(args)}"
+
     case apply(m, f, [view | args |> args(s) |> nodes(s)]) do
       false ->
-        IO.puts("#{inspect(m)}.#{f}/#{1 + length(args)} is false for what the nodes have")
+        IO.puts("#{name} is false for what the nodes have#{given}")
         true
 
       other ->
-        IO.puts(
-          "#{inspect(m)}.#{f}/#{1 + length(args)} is #{inspect(other)} for what the nodes have"
-        )
-
+        IO.puts("#{name} is #{inspect(other)} for what the nodes have#{given}")
         false
     end
   end

@@ -46,8 +46,10 @@ that runs the same processes on the BEAM in the order of the trace. It
 is not written for a scenario with `stubs:` (the task prints `replay: not
 written` and the reason): `GlaPlus.Replay` runs the real modules. With
 `nodes:` the script starts real nodes, follows the trace step by step,
-and is not written for a trace that it could not follow (the guide
-"Distributed scenarios").
+and is not written for a trace that it could not follow. Its last line
+says how much the run has shown: `REPRODUCED` where the property itself
+was asked of the nodes, `OUTCOME MATCHED` where only the steps and the
+end were compared (the guide "Distributed scenarios" has the table).
 
 On one node, replay is coarser than the model: a turn lasts until the process waits,
 and timers fire by the real clock. When the script cannot follow the

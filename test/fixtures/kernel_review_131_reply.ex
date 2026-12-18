@@ -20,8 +20,9 @@ defmodule Fix.KernelReview131.Stopper do
   def terminate(_reason, :sends), do: send(:nobody_131, :no)
   # (... and an exit, raised by the call)
   def terminate(_reason, :calls), do: GenServer.call(:nobody_131, :no)
-  # (a kill is no exception: nothing of gen_server runs after it)
-  def terminate(_reason, :kills), do: Process.exit(self(), :kill)
+  # A self-exit must take effect before gen_server can reply. Process.exit/2
+  # can send an asynchronous exit signal on Elixir 1.21.
+  def terminate(_reason, :kills), do: :erlang.exit(self(), :kill)
 end
 
 defmodule Fix.KernelReview131.Reply do

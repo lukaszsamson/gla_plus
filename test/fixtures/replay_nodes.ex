@@ -29,6 +29,11 @@ defmodule Fix.ReplayNodes do
     receive do: ({:DOWN, ^ref, :process, ^bob, why} -> why)
   end
 
+  def while_down(bob) do
+    :ok = GlaPlus.Node.stop(node(bob))
+    Node.connect(node(bob))
+  end
+
   def restarts(bob) do
     :ok = GlaPlus.Node.stop(node(bob))
     :ok = GlaPlus.Node.start(node(bob))

@@ -81,6 +81,11 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   end
 
   describe "node stops and restarts" do
+    test "a connection attempted while the peer is down fails" do
+      scenario = pair("while_down", :while_down, :idles, {:alice, false})
+      assert reproduced(script(scenario)) =~ "alice: {:ok, false}"
+    end
+
     test "the monitor and the law see the node go down" do
       scenario =
         pair("stops", :stops, :idles, {:alice, :unused}, finally: [{@fix, :stays_up, []}])

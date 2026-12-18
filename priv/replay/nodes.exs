@@ -545,6 +545,14 @@ defmodule GlaReplay.Wire do
     end
   end
 
+  # A dial while a peer is down must fail now. Holding the handshake
+  # for the next boot would let a message survive the stop.
+  defp event({:accepted, socket, from, to}, s)
+       when not is_map_key(s.ports, from) or not is_map_key(s.ports, to) do
+    :gen_tcp.close(socket)
+    s
+  end
+
   defp event({:accepted, socket, from, to}, s) do
     conn = %{
       id: make_ref(),

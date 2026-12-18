@@ -817,8 +817,6 @@ SysCall(p, op, g2, mb, loc) ==
   ELSE IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
   ELSE IF GlaNodes # {} /\ op = "rg_new" THEN
     SysUnsup("distributed Registry is not modelled")
-  ELSE IF GlaNodes # {} /\ op = "stopreq" /\ Remote(p, ResAt(p, g2[1]))
-  THEN SysUnsup("a stop request (GenServer.stop, :sys.terminate) to a process of another node is not modelled")
   ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal"} /\ IsRef(g2[1]) /\ Remote(p, RefOf(g2[1])[1])
   THEN SysUnsup("Process.exit/2 to an alias of a process of another node is not modelled")
   ELSE CASE op = "disconnect" -> Disconnect(p, g2[1], mb)
@@ -1430,11 +1428,21 @@ SysCall(p, op, g2, mb, loc) ==
               IN CASE op = "gl_del" -> SysOk(True, [sys EXCEPT !.gl = @ \ mineGl], mb)
                    [] op = "gl_available" -> SysOk(Bool(free), sys, mb)
                    [] OTHER -> SysOk(Bool(free), [sys EXCEPT !.gl = IF free /\ mineGl = {} THEN @ \cup {entry} ELSE @], mb)
-    [] op = "stopreq" ->         \* GlaPlus.Prelude.stop/3: (pid, reason, ref)
-         LET q == PidOf(g2[1])
-         IN  IF ~Alive(q) THEN SysOk(TAtom("ok"), sys, mb)
-             ELSE SysEnq(TAtom("ok"), sys, mb, q,
-                         [k |-> "stop", from |-> p, ref |-> RefOf(g2[3]), reason |-> g2[2]])
+    [] op = "stopreq" ->
+         LET dest == g2[1]
+             req == [k |-> "stop", from |-> p, ref |-> RefOf(g2[3]), reason |-> g2[2]]
+         IN  IF FarPid(p, dest) \/ FarName(p, dest)
+             \* gen:do_call sends with noconnect, behind the monitor.
+             THEN IF {NodeAt(p), AddrNode(p, dest)} \notin sys.conn \cup sys.connecting
+                  THEN SysOk(TAtom("ok"), sys, mb)
+                  ELSE IF NameCarrier(sys, p, dest) = NoProc
+                  THEN SysUnsup("a stop request to a node without a process")
+                  ELSE SysOk(TAtom("ok"), [sys EXCEPT
+                            !.atag = @ \cup {req.ref},
+                            !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "mail")}], mb)
+             ELSE IF ~IsPid(dest) THEN SysBad
+             ELSE IF ~Alive(PidOf(dest)) THEN SysOk(TAtom("ok"), sys, mb)
+             ELSE SysEnq(TAtom("ok"), sys, mb, PidOf(dest), req)
     [] op = "stop_timeout" ->
          SysUnsup("GenServer.stop with a timeout that is neither a time nor infinity")
     [] OTHER -> SysUnsup("a system call that is not modelled")
@@ -2471,6 +2479,9 @@ GlaNodeStepsOk ==
     \* mailbox, and the argument for steps that go first has no part for
     \* that; every such call leaves the caller in this state)
     /\ \A q \in Procs : ~FarWait(q)
+    \* A stop also waits for a reply or DOWN. Its request is on the
+    \* wire for at least one state before the receiving server sees it.
+    /\ \A d \in sys.doomed : d[4] = "mail" => d[2].k # "stop"
     /\ \A d \in sys.doomed : (d[4] \in {"link", "exit", "farexit"} /\ d[1] \in Procs /\ d[3] \in Procs)
                                 => sys.place[d[1]] = sys.place[d[3]]
 
@@ -2544,7 +2555,8 @@ Apply(p, o0, mb, ctx0, lst0) ==
           IN \* (a monitor of a name or of a pid of another node is a
              \* signal behind those on their way)
              IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarPid(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
-             \* (so are Process.exit/2 to another node, and a link)
+             \* (so are a stop request, Process.exit/2 and a link)
+             ELSE IF o.op = "stopreq" /\ (FarPid(p, gla_dst) \/ FarName(p, gla_dst)) THEN TRUE
              ELSE IF o.op \in {"link", "exit", "exit_signal"} /\ q # NoProc /\ Remote(p, q) THEN TRUE
              ELSE Between(p, q) = {} /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      \* (a call to another node is a signal after those on their way: it
@@ -2709,15 +2721,23 @@ StopAsked(p) ==
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ StopReq(Head(mbox[p]))
   /\ LET m   == Head(mbox[p])
-         ack == Info(TTup(<<TRef(m.ref[1], m.ref[2]), TAtom("ok")>>))
+         ack == TTup(<<TagTerm(m.ref), TAtom("ok")>>)
          lst == [act |-> "recv", p |-> p, in |-> Info(TTup(<<TAtom("stop"), m.reason>>)),
                  out |-> <<"exit", m.reason>>, loc |-> ""]
          mb  == [mbox EXCEPT ![p] = Tail(@)]
-     IN  IF ~Alive(m.from) \/ m.ref \in sys.late THEN DoStop(p, m.reason, st[p], mb, lst)
-         ELSE IF Len(mbox[m.from]) >= MaxMailbox
-         THEN Halt(<<"overflow", "mailbox", m.from>>, lst)
-         ELSE DoStop(p, m.reason, st[p], [mb EXCEPT ![m.from] = Append(@, ack)], lst)
-  /\ sys' = [sys EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)}]
+         s   == [sys EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)}]
+     IN  IF Remote(p, m.from)
+         \* The acknowledgement goes out before terminate/2. It can be
+         \* lost with the link or arrive after the caller closed the alias.
+         THEN /\ DoStop(p, m.reason, st[p], mb, lst)
+              /\ sys' = IF AliasOf(m.ref) = NoProc \/ Apart(p, NodeAt(m.from)) THEN s
+                        ELSE [Dial(s, NodeAt(p), NodeAt(m.from)) EXCEPT
+                               !.doomed = @ \cup {Signal(p, m.from, [k |-> "info", msg |-> ack, al |-> m.ref], "mail")}]
+         ELSE /\ sys' = s
+              /\ IF ~Alive(m.from) \/ m.ref \in sys.late THEN DoStop(p, m.reason, st[p], mb, lst)
+                 ELSE IF Len(mbox[m.from]) >= MaxMailbox
+                 THEN Halt(<<"overflow", "mailbox", m.from>>, lst)
+                 ELSE DoStop(p, m.reason, st[p], [mb EXCEPT ![m.from] = Append(@, Info(ack))], lst)
   /\ UNCHANGED heap
 
 (* Any other request of sys (get_state, suspend, ...) to a GenServer or a  *)

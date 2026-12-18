@@ -379,6 +379,44 @@ On real nodes with the default settings it does not:
 `prevent_overlapping_partitions` (the default since OTP 25) makes
 `:global` disconnect such nodes within about 100 ms.
 
+## Stopping a server or a supervision tree
+
+A caller on another node can stop a server by pid or by `{name, node}`.
+`GenServer.stop/3` monitors the process and makes a separate system
+request. The server answers that request before running `terminate/2`.
+`:sys.terminate/3` waits for the answer. `GenServer.stop/3` also waits for
+the server to exit with the requested reason. With a clock, the two
+waits share one timeout. A timeout does not withdraw a queued request.
+
+A lost connection can leave the caller unsure whether the server stopped.
+If the link goes before the answer arrives, the system request can exit
+with `{:nodedown, node}`. If the answer has arrived but the exit signal
+has not, the caller can see `:noconnection` instead. A missing server
+gives `:noproc`. `GenServer.stop/3` wraps the exit with the call arguments.
+
+For graceful shutdown, stop the supervisor while its node is still up.
+If a child sends its remaining jobs to the caller during shutdown, wait
+for that message before halting the node.
+
+```elixir
+:ok = Supervisor.stop(supervisor_pid, :shutdown)
+jobs = receive do: ({:saved, jobs} -> jobs)
+:ok = GlaPlus.Node.stop(node(supervisor_pid))
+```
+
+The supervisor runs OTP's shutdown code. For a static supervision tree,
+children stop in reverse start order. Start a sink before the workers
+that depend on it. A worker trapping exits can then hand work to the
+sink in `terminate/2`. A child with `shutdown: :brutal_kill` skips this
+callback. The supervisor's exit alone says nothing about whether a
+message reached another node. Halting the node while the message is
+still on its way can lose the jobs.
+
+Use `GlaPlus.Laws.clean_handoff/3` in `finally:` to compare accepted ids
+with completed jobs and confirmed takeovers. The example in
+`test/fixtures/remote_stop.ex` uses that check with two children.
+Distributed replay still refuses a stop request.
+
 ## Nodes that stop and start: `restart:` and `GlaPlus.Node`
 
 A process of another node stops a node and starts it again:
@@ -449,8 +487,7 @@ reached:
   `Node.spawn` (as calls the model does not have), and
   `GenServer.start` or `start_link` of a process on another node (a
   process started during the run is on its creator's node);
-- a stop request (`GenServer.stop`, `:sys.terminate`) to a process of
-  another node, and `Process.exit/2` to an alias of one;
+- `Process.exit/2` to an alias of a process on another node;
 - `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
   by one process;
 - `:net_kernel.monitor_nodes/2` with options, a second
@@ -656,12 +693,12 @@ property of every state (`invariants:`, `props:`, `refines:`, `cover:`,
 with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
 clock that is not `:quiet`. When a run reaches a `:global` name or
 lock, a link between processes of two nodes, a node that stops, a call
-to another node, or a
-sleep begun first whose step would have come to something else, the
-check falls back: it is done again with the steps apart (the result
-has the first attempt's states, and in `why` the invariant that
-failed, in `stats.node_steps_first`). When a link goes, or a timer of
-no time is started, while messages of other processes are on their way,
+or stop request to another node, or a sleep begun first whose step
+would have come to something else, the check falls back. It runs
+again with the steps apart. The result gives the first attempt's state
+count and the invariant that failed in `stats.node_steps_first`.
+When a link goes, or a timer of no time is started, while messages of
+other processes are on their way,
 sending them first may have been too early: the check is done again
 without the first sends and with the rest of the option
 (`stats.node_steps_far`), and the first attempt was for nothing (13 of

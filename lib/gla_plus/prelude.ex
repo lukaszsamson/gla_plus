@@ -8,19 +8,14 @@ defmodule GlaPlus.Prelude do
   """
 
   @doc """
-  `GenServer.stop/3`. On the BEAM `proc_lib:stop/3` starts a helper
-  process that monitors the server, sends it the system message
-  `{terminate, Reason}`, takes the answer and waits for the server to be
-  gone. Here the caller does that itself. The request is a mailbox entry
-  of its own kind, which the kernel takes in its turn: it answers
-  `{ref, :ok}`, runs `terminate/2` and ends the server with `reason`.
+  `GenServer.stop/3`. The caller monitors the server, sends the system
+  request and waits for the server to end with the requested reason.
+  The server answers before it runs `terminate/2`. For a remote server
+  the request has its own monitor and the answer goes to its alias.
 
-  As on the BEAM the result is `:ok` only when the server answered and
-  then ended with `reason`. A server that was gone already, or that
-  ended before it took the request, is an exit, whatever its reason.
-  With a finite timeout the caller exits with `:timeout` when the answer
-  or the end of the server does not come in time; the request stays
-  with the server.
+  With the scenario's clock the time spent on the request comes off
+  the time left to wait for the server's exit. Without a clock either
+  wait may time out.
   """
   def stop(server, reason, timeout) do
     mfa = {GenServer, :stop, [server, reason, timeout]}
@@ -54,27 +49,27 @@ defmodule GlaPlus.Prelude do
   end
 
   # proc_lib:stop/3
-  # (with a finite timeout: the time is for the answer to the request,
-  # and then again for the end of the process; proc_lib takes what the
-  # answer took off the second. The caller exits with :timeout and the
-  # request stays with the process, which ends when it gets to it.)
+  # A timeout leaves the request with the server, which stops when
+  # it gets to it.
   defp proc_stop(pid, reason, timeout) do
     if not (timeout == :infinity or (is_integer(timeout) and timeout >= 0)),
       do: GlaPlus.Prelude.stop_timeout()
 
+    if is_pid(pid) and node(pid) == node() do
+      local_stop(pid, reason, timeout)
+    else
+      remote_stop(pid, reason, timeout)
+    end
+  end
+
+  defp local_stop(pid, reason, timeout) do
     ref = Process.monitor(pid)
+    started = GlaPlus.Prelude.stop_time()
     GlaPlus.Prelude.stop_request(pid, reason, ref)
 
     receive do
       {^ref, :ok} ->
-        receive do
-          {:DOWN, ^ref, _, _, ^reason} -> :ok
-          {:DOWN, ^ref, _, _, other} -> exit(other)
-        after
-          timeout ->
-            Process.demonitor(ref, [:flush])
-            exit(:timeout)
-        end
+        await_stop(ref, reason, timeout, started)
 
       {:DOWN, ^ref, _, _, :noproc} ->
         exit(:noproc)
@@ -92,18 +87,92 @@ defmodule GlaPlus.Prelude do
     end
   end
 
+  # proc_lib:stop/3 waits for its own monitor after sys:terminate.
+  # The link may go between the system reply and the server's death.
+  defp remote_stop(server, reason, timeout) do
+    ref = Process.monitor(server)
+    started = GlaPlus.Prelude.stop_time()
+
+    case remote_request(server, reason, timeout) do
+      :ok ->
+        await_stop(ref, reason, timeout, started)
+
+      {:error, error} when error in [:noproc, :timeout] ->
+        Process.demonitor(ref, [:flush])
+        exit(error)
+
+      {:error, ^reason} ->
+        await_stop(ref, reason, timeout, started)
+
+      {:error, error} ->
+        Process.demonitor(ref, [:flush])
+        exit({error, {:sys, :terminate, [server, reason, timeout]}})
+    end
+  end
+
+  defp await_stop(ref, reason, timeout, started) do
+    left =
+      if timeout == :infinity do
+        :infinity
+      else
+        elapsed = GlaPlus.Prelude.stop_time() - started
+        if elapsed >= timeout, do: 0, else: timeout - elapsed
+      end
+
+    receive do
+      {:DOWN, ^ref, _, _, ^reason} -> :ok
+      {:DOWN, ^ref, _, _, other} -> exit(other)
+    after
+      left ->
+        Process.demonitor(ref, [:flush])
+        exit(:timeout)
+    end
+  end
+
+  # gen:do_call/4 uses a second monitor as the alias for the reply.
+  defp remote_request(server, reason, timeout) do
+    ref = :erlang.monitor(:process, server, [{:alias, :demonitor}])
+    GlaPlus.Prelude.stop_request(server, reason, ref)
+
+    receive do
+      {[:alias | ^ref], :ok} ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      {:DOWN, ^ref, _, _, :noconnection} ->
+        site = if is_pid(server), do: node(server), else: elem(server, 1)
+        {:error, {:nodedown, site}}
+
+      {:DOWN, ^ref, _, _, other} ->
+        {:error, other}
+    after
+      timeout ->
+        Process.demonitor(ref, [:flush])
+
+        receive do
+          {[:alias | ^ref], :ok} -> :ok
+        after
+          0 -> {:error, :timeout}
+        end
+    end
+  end
+
   @doc """
   `:sys.terminate/2,3`: the request, and its answer. It does not wait for
-  the process to be gone. A timeout is not modelled (the call waits).
+  the process to be gone. On one node the call waits without a timeout.
   """
-  def sys_terminate(name, reason, timeout) do
-    mfa = {:sys, :terminate, [name, reason, timeout]}
+  def sys_terminate(name, reason),
+    do: sys_request(name, reason, 5000, {:sys, :terminate, [name, reason]})
 
+  def sys_terminate(name, reason, timeout),
+    do: sys_request(name, reason, timeout, {:sys, :terminate, [name, reason, timeout]})
+
+  defp sys_request(name, reason, timeout, mfa) do
     case GenServer.whereis(name) do
       nil ->
         exit({:noproc, mfa})
 
-      pid ->
+      pid when is_pid(pid) and node(pid) == node() ->
         ref = Process.monitor(pid)
         GlaPlus.Prelude.stop_request(pid, reason, ref)
 
@@ -114,6 +183,12 @@ defmodule GlaPlus.Prelude do
 
           {:DOWN, ^ref, _, _, other} ->
             exit({other, mfa})
+        end
+
+      server ->
+        case remote_request(server, reason, timeout) do
+          :ok -> :ok
+          {:error, other} -> exit({other, mfa})
         end
     end
   end
@@ -322,6 +397,8 @@ defmodule GlaPlus.Prelude do
   @doc false
   # (kernel operations: the compiler answers these calls itself)
   def stop_request(_pid, _reason, _ref), do: :erlang.nif_error(:model_only)
+  @doc false
+  def stop_time, do: :erlang.nif_error(:model_only)
   @doc false
   def stop_timeout, do: :erlang.nif_error(:model_only)
 

@@ -184,7 +184,8 @@ locks and names of `:global`.
 
 Nodes (`nodes:`, two or three): sends to a pid or to `{name, node}`,
 `GenServer.call` and `GenServer.cast` to a server on another node,
-monitors and links between processes of two nodes, `Node.list/0`,
+monitors and links between processes of two nodes, remote
+`GenServer.stop` and `Supervisor.stop`, `Node.list/0`,
 `Node.connect/1`, `Node.disconnect/1`, `Node.monitor/2`,
 `:net_kernel.monitor_nodes/1`, `:pg` scopes on several nodes, `:global`
 on two nodes, links between nodes that are there or not at the start
@@ -195,8 +196,8 @@ on two nodes, links between nodes that are there or not at the start
 
 - More than three nodes. `:global` on three nodes, with
   `auto_connect: false`, on nodes that start without their link, and
-  after a node has stopped. `GenServer.multi_call`; `GenServer.stop` of a
-  process of another node; `:erpc`, `:rpc`, `Node.spawn`; `:pg.monitor` and
+  after a node has stopped. `GenServer.multi_call`, `:erpc`, `:rpc`,
+  `Node.spawn`, `:pg.monitor` and
   `:pg.monitor_scope`; `:net_kernel.monitor_nodes/2` with options; a
   distributed `Registry`. A node stops and starts again only when a
   process of another node says so (`GlaPlus.Node.stop/1`, `start/1`);

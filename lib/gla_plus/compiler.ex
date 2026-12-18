@@ -410,7 +410,7 @@ defmodule GlaPlus.Compiler do
     {:gen_server, :stop, 3} => {:gen_stop, []},
     {:gen_statem, :stop, 1} => {:gen_stop, [:normal, :infinity]},
     {:gen_statem, :stop, 3} => {:gen_stop, []},
-    {:sys, :terminate, 2} => {:sys_terminate, [5000]},
+    {:sys, :terminate, 2} => {:sys_terminate, []},
     {:sys, :terminate, 3} => {:sys_terminate, []},
     {Process, :register, 2} => {:register, []},
     # Regular expressions: Regex from its own source, and what it asks
@@ -4499,6 +4499,11 @@ defmodule GlaPlus.Compiler do
           k,
           :choice
         )
+
+      # proc_lib:stop/3 shares its timeout between two receives. The
+      # kernel clock stays at zero in a scenario without a clock.
+      {mod, fun, arity} == {GlaPlus.Prelude, :stop_time, 0} ->
+        bif("ClockNow", [{heap(), MapSet.new()}], ctx, k)
 
       # with the scenario's clock; its unit is the millisecond, which is
       # also the native unit here

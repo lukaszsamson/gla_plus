@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A caller can stop a remote server or supervision tree by pid or
+  registered name. The model distinguishes the system reply from the
+  server's exit, including a link lost between them. With a clock,
+  `GenServer.stop/3` now shares one timeout across both waits on local
+  and remote calls.
+
 - `GlaPlus.Laws.linearizable/3` checks up to four completed operations
   against a sequential reference, preserving the order of calls that
   did not overlap.

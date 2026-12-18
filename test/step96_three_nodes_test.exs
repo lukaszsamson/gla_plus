@@ -21,8 +21,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   Every check is exhaustive within its bounds (the defaults of
   `GlaPlus.Scenario`: mailboxes of 4 messages, no timer).
 
-  `:global` on three nodes, an exit signal to a process of another node
-  and a call to one stop the check.
+  `:global` on three nodes stops the check. A stop request to a remote
+  process that never answers gives a deadlock.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, ThreeNodes, TwoNodes}
@@ -159,12 +159,16 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :pass, Check.format(r)
   end
 
+  test "a stop request to a remote process that never answers waits forever" do
+    r = Check.run(scenario("stop_request", [:stops, :idle, :idle], []))
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+  end
+
   describe "what is not modelled stops the check" do
     for {name, fun, text} <- [
           {"global_name", :global_name, ":global on three nodes"},
           {"global_lock", :global_lock, ":global on three nodes"},
-          {"global_lookup", :global_lookup, ":global on three nodes"},
-          {"stop_request", :stops, "to a process of another node is not modelled"}
+          {"global_lookup", :global_lookup, ":global on three nodes"}
         ] do
       test "#{name}" do
         r = Check.run(scenario("odd_" <> unquote(name), [unquote(fun), :idle, :idle], []))

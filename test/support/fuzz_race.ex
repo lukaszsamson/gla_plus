@@ -210,6 +210,79 @@ defmodule GlaPlus.Fuzz.Race do
     )
   end
 
+  @doc """
+  A race with a loop. The sender waits for a death, then either finishes
+  or starts a loop while a message that can crash the reader is on its way.
+  The reader skips the odd messages. A cut can lose the even one.
+  """
+  def loop(mod, kind) do
+    [sender, target, reader] = Enum.shuffle(@who)
+    even = 2 * Enum.random(1..3)
+    skipped = Enum.random([1, 2])
+    noise = for i <- 1..skipped, do: "send(reader, {:m, #{2 * i - 1}})"
+
+    body =
+      case kind do
+        :dead -> "send(dead, :noise)"
+        :sleep -> "Process.sleep(0)"
+        :poll -> "receive do :never -> :ok after 0 -> :ok end"
+        :bound -> "send({:missing, node(dead)}, :noise)"
+        :cut -> "send(dead, :noise)"
+      end
+
+    source = """
+    defmodule #{inspect(mod)} do
+      def send_after_down(dead, reader) do
+        ref = Process.monitor(dead)
+        receive do
+          {:DOWN, ^ref, :process, ^dead, _} -> :ok
+        end
+        #{Enum.join(noise, "\n    ")}
+        case GlaPlus.Model.choose([:finish, :loop]) do
+          :finish ->
+            send(reader, {:m, #{even}})
+            #{if kind == :cut, do: "Node.disconnect(node(reader))", else: ":done"}
+          :loop ->
+            send(reader, {:m, #{even + 2}})
+            spin(dead)
+        end
+      end
+
+      defp spin(dead) do
+        #{body}
+        spin(dead)
+      end
+
+      def end_now, do: :done
+
+      def read do
+        receive do
+          {:m, i} when rem(i, 2) == 0 ->
+            #{if kind in [:bound, :cut], do: "i", else: "if i == #{even}, do: i, else: exit(:boom)"}
+        #{if kind == :cut, do: "after 0 -> :empty"}
+        end
+      end
+
+      def delivered(view), do: view.result.#{reader} == {:ok, #{even}}
+    end
+    """
+
+    opts = %{
+      nodes: [a: [sender], b: [target], c: [reader]],
+      clients: [
+        {sender, {mod, :send_after_down, [{:pid, target}, {:pid, reader}]}},
+        {target, {mod, :end_now, []}},
+        {reader, {mod, :read, []}}
+      ],
+      clock: if(kind == :sleep, do: :quiet, else: Enum.random([false, :quiet])),
+      bounds: %{max_mailbox: 4},
+      checks: [:one_outcome],
+      cover_finally: if(kind == :cut, do: [{mod, :delivered}], else: [])
+    }
+
+    {source, opts}
+  end
+
   @doc "Runs the program with the steps apart and together: the two results."
   def both(name, mod, file, program, opts \\ %{}) do
     s = scenario(name, mod, file, program, opts)

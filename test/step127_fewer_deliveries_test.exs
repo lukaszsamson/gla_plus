@@ -319,12 +319,18 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
         File.write!(file, Race.source(mod, program))
         {apart, together} = Race.both("fuzz_race_#{seed}_#{k}", mod, file, program)
 
-        if apart.terminals do
-          assert {together.kind, together.property, Enum.sort(together.terminals)} ==
-                   {apart.kind, apart.property, Enum.sort(apart.terminals)},
-                 "seed #{seed}, program #{k}: #{inspect(program, limit: :infinity)}"
+        context = "seed #{seed}, program #{k}: #{inspect(program, limit: :infinity)}"
 
+        assert {together.kind, together.property, together.exhaustive, together.limits} ==
+                 {apart.kind, apart.property, apart.exhaustive, apart.limits},
+               context
+
+        if apart.terminals do
+          assert Enum.sort(together.terminals) == Enum.sort(apart.terminals), context
           length(apart.terminals)
+        else
+          assert together.terminals == nil, context
+          nil
         end
       end
 

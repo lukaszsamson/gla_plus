@@ -60,7 +60,7 @@ defmodule GlaReplay.Gate do
   end
 
   # (the caller can wait: there is no stop behind it)
-  def effect(op, m, f, args, loc) when op in ["call", "start"] do
+  def effect(op, m, f, args, loc) when op in ["call", "start", "stop"] do
     stop({:before, op, args, loc})
     apply(m, f, args)
   end
@@ -269,7 +269,9 @@ defmodule GlaReplay.Agent do
         waits? = Process.info(pid, :status) == {:status, :waiting}
 
         cond do
-          waits? and wait and quiet >= 5 ->
+          # A start can wait for code loading before it spawns. Only
+          # the wait after the spawn can be for the child's init.
+          waits? and quiet >= 5 and (wait == true or (wait == :child and s.born != [])) ->
             suspend(pid)
             {:waiting, s}
 
@@ -362,7 +364,31 @@ defmodule GlaReplay.Instrument do
     handle_event: 4
   ]
 
-  def module(mod, beam, gates) do
+  # Leave the nodes' own supervisors alone. Only starts in scenario
+  # code use these copies of the installed modules.
+  def supervisors(gates) do
+    server =
+      Map.merge(gates, %{
+        {:gen_server, :start_link, 3} => "start",
+        {:gen_server, :start_link, 4} => "start"
+      })
+
+    for {mod, copy, calls} <- [
+          {Supervisor, GlaReplay.Supervisor, starts(:supervisor, :gla_supervisor)},
+          {:supervisor, :gla_supervisor, server}
+        ] do
+      {^mod, beam, _} = :code.get_object_code(mod)
+      {copy, module(mod, beam, calls, copy)}
+    end
+  end
+
+  def starts(mod, copy) do
+    for arity <- [2, 3], into: %{}, do: {{mod, :start_link, arity}, {copy, :start_link}}
+  end
+
+  def module(mod, beam, gates), do: module(mod, beam, gates, mod)
+
+  defp module(mod, beam, gates, copy) do
     {:ok, {_, [debug_info: {:debug_info_v1, backend, data}]}} =
       :beam_lib.chunks(beam, [:debug_info])
 
@@ -380,13 +406,27 @@ defmodule GlaReplay.Instrument do
       end
 
     Process.put(:gla_file, "nofile")
-    forms = Enum.flat_map(forms, &form(&1, gates, callbacks))
-    {:ok, ^mod, code} = :compile.noenv_forms(forms, [:nowarn_unused_vars])
+    Process.put(:gla_supervisor, mod == :supervisor)
+    # This also makes BIF calls explicit, including the reference in
+    # the default value of a supervisor record field.
+    forms = if mod == :supervisor, do: :erl_expand_records.module(forms, []), else: forms
+
+    forms =
+      Enum.flat_map(forms, fn
+        {:attribute, a, :module, ^mod} -> [{:attribute, a, :module, copy}]
+        other -> form(other, gates, callbacks)
+      end)
+
+    {:ok, ^copy, code} = :compile.noenv_forms(forms, [:nowarn_unused_vars])
     code
   end
 
   defp form({:attribute, _, :file, {file, _}} = form, _gates, _callbacks) do
-    Process.put(:gla_file, to_string(file))
+    Process.put(
+      :gla_file,
+      if(Process.get(:gla_supervisor), do: Path.basename(to_string(file)), else: to_string(file))
+    )
+
     [form]
   end
 
@@ -421,6 +461,16 @@ defmodule GlaReplay.Instrument do
 
   defp walk({:call, a, {:remote, _, {:atom, _, m}, {:atom, _, f}} = to, args}, gates, cbs) do
     args = walk(args, gates, cbs)
+
+    args =
+      if Process.get(:gla_supervisor) and {m, f} == {:gen_server, :start_link} do
+        Enum.map(args, fn
+          {:atom, pos, :supervisor} -> {:atom, pos, :gla_supervisor}
+          arg -> arg
+        end)
+      else
+        args
+      end
 
     case gates[{m, f, length(args)}] || gates[{m, :_, :_}] do
       nil -> {:call, a, to, args}
@@ -1099,7 +1149,21 @@ defmodule GlaReplay.Main do
       do: IO.puts("Replaying with clock and timer stubs: #{inspect(c.stubs)}")
 
     gates = Map.merge(c.gates, c.stubs)
-    for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
+
+    {extra, gates} =
+      if c.supervisor do
+        redirects =
+          Map.merge(
+            Instrument.starts(Supervisor, GlaReplay.Supervisor),
+            Instrument.starts(:supervisor, :gla_supervisor)
+          )
+
+        {Instrument.supervisors(gates), Map.merge(gates, redirects)}
+      else
+        {[], gates}
+      end
+
+    extra ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
   # ---- the processes
@@ -1232,6 +1296,34 @@ defmodule GlaReplay.Main do
     s
   end
 
+  defp take(%{do: :turn, op: "terminate", proc: p} = step, s) do
+    mailbox(step, s)
+
+    # The system reply is sent before the callback. Leave the server at
+    # its entry so that the reply can arrive before its first effect.
+    entered =
+      case s.at[p] do
+        {:enter, _, _} = stop -> {{:stop, stop}, s}
+        _ -> go(step, p, nil, s)
+      end
+
+    case entered do
+      {{:stop, {:enter, :terminate, [reason | _]} = stop}, s} ->
+        same(s, "#{p} terminates with", step.value, reason)
+        put_in(s.at[p], stop)
+
+      {other, s} ->
+        cannot(s, "#{p} did not enter terminate: #{inspect(other)}")
+    end
+  end
+
+  defp take(%{do: :turn, op: "ack", proc: p} = step, s) do
+    others = mailbox(step, s)
+    s = perform("ack", nil, step, p, s)
+    if others not in [:ok, []], do: passed_over(others, step, p, s)
+    s
+  end
+
   defp take(%{do: :turn} = step, s) do
     p = step.proc
     if s.where[p] == nil, do: cannot(s, "#{p} has not been started")
@@ -1311,7 +1403,8 @@ defmodule GlaReplay.Main do
 
   defp go(step, p, value, s, wait \\ false) do
     time = @time + Map.get(step, :after, 0)
-    {result, born} = ask(s, s.where[p], {:go, s.pids[p], value, wait, time})
+    waiting = if wait and step.born != [], do: :child, else: wait
+    {result, born} = ask(s, s.where[p], {:go, s.pids[p], value, waiting, time})
 
     if length(born) != length(step.born) and (born != [] or wait) and step.born != [] do
       cannot(s, "#{p} has started #{length(born)} processes, not #{length(step.born)}")
@@ -1369,7 +1462,7 @@ defmodule GlaReplay.Main do
         _ -> nil
       end
 
-    can_wait = op in ["call", "start", "choose"]
+    can_wait = op in ["call", "start", "stop", "ack", "choose"]
 
     s =
       case go(step, p, value, s, can_wait) do
@@ -1385,6 +1478,8 @@ defmodule GlaReplay.Main do
   end
 
   # what a call says of the model's step: the message, or the value
+  defp value("stop", [to]), do: [to, :normal]
+  defp value("stop", [to, reason | _]), do: [to, reason]
   defp value("ret", [result]), do: result
   defp value(op, [_, message | _]) when op in ["call", "cast", "send", "reply"], do: message
   defp value(_op, args), do: args

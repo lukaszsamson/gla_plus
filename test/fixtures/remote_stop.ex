@@ -124,6 +124,7 @@ defmodule Fix.RemoteStop do
   end
 
   def idle(_alice), do: :ok
+  def not_this(view, who, value), do: view.result[who] != {:ok, value}
 end
 
 # The supervisor starts the sink first. It must remain available until
@@ -151,10 +152,11 @@ end
 
 defmodule Fix.RemoteStop.Tree do
   def serve(alice), do: tree(alice, 5000, self())
+  def named(alice), do: tree(alice, 5000, self(), name: :tree)
   def brutal(alice), do: tree(alice, :brutal_kill, self())
   def forward(alice), do: tree(alice, 5000, alice)
 
-  defp tree(alice, shutdown, recipient) do
+  defp tree(alice, shutdown, recipient, opts \\ []) do
     Process.flag(:trap_exit, true)
 
     children = [
@@ -165,7 +167,7 @@ defmodule Fix.RemoteStop.Tree do
       )
     ]
 
-    {:ok, sup} = Supervisor.start_link(children, strategy: :one_for_one)
+    {:ok, sup} = Supervisor.start_link(children, [strategy: :one_for_one] ++ opts)
     send(alice, {:ready, sup, Process.whereis(:worker)})
     receive do: ({:EXIT, ^sup, :shutdown} -> :ok)
     receive do: ({:saved, jobs} -> jobs)

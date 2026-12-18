@@ -154,6 +154,18 @@ defmodule GlaPlus.Replay.Nodes do
     {GenServer, :call, 3} => "call",
     {:gen_server, :call, 2} => "call",
     {:gen_server, :call, 3} => "call",
+    {GenServer, :stop, 1} => "stop",
+    {GenServer, :stop, 2} => "stop",
+    {GenServer, :stop, 3} => "stop",
+    {Supervisor, :stop, 1} => "stop",
+    {Supervisor, :stop, 2} => "stop",
+    {Supervisor, :stop, 3} => "stop",
+    {:gen_server, :stop, 1} => "stop",
+    {:gen_server, :stop, 3} => "stop",
+    {:gen_statem, :stop, 1} => "stop",
+    {:gen_statem, :stop, 3} => "stop",
+    {:sys, :terminate, 2} => "stop",
+    {:sys, :terminate, 3} => "stop",
     {GenServer, :start, 2} => "start",
     {GenServer, :start, 3} => "start",
     {GenServer, :start_link, 2} => "start",
@@ -299,6 +311,7 @@ defmodule GlaPlus.Replay.Nodes do
     {wait, expect} = Keyword.pop(expect, :wait, 300)
 
     %{
+      supervisor: Enum.any?(result.trace, &supervisor?(&1.loc)),
       nodes: scenario.nodes,
       links: links(first),
       otp: to_string(:erlang.system_info(:otp_release)),
@@ -488,13 +501,52 @@ defmodule GlaPlus.Replay.Nodes do
     for state <- states, do: by_n[state.n] || %{text: "", loc: nil}
   end
 
+  defp supervisor?("supervisor.erl:" <> _), do: true
+  defp supervisor?(_), do: false
+
+  # The real stop sends its monitors and request together. Find the
+  # corresponding lookup in the caller, even with other turns between.
+  defp requests(states) do
+    {_, requests} =
+      Enum.reduce(states, {%{}, %{}}, fn {state, line}, {starts, requests} ->
+        {:rec, last} = state.vars["last"]
+        p = last["p"]
+
+        case {line.loc, last["out"]} do
+          {"lib/gla_plus/prelude.ex:" <> _, ["sys", "whereis_g", [to]]} ->
+            {Map.put(starts, p, {state.n - 1, to}), requests}
+
+          {"lib/gla_plus/prelude.ex:" <> _, ["sys", "monitor", [_, to, _]]} ->
+            case starts[p] do
+              {n, ^to} -> {Map.put(starts, p, {:remote, n, to}), requests}
+              _ -> {starts, requests}
+            end
+
+          {_, ["sys", "stopreq", [to, reason, _]]} ->
+            case starts[p] do
+              {:remote, n, ^to} ->
+                {Map.delete(starts, p), Map.put(requests, n, [term(to), term(reason)])}
+
+              _ ->
+                cannot(state.n - 1, "stop without a matching remote lookup")
+            end
+
+          _ ->
+            {starts, requests}
+        end
+      end)
+
+    requests
+  end
+
   defp steps(states, first, scenario) do
     files = sources(scenario)
 
     {steps, {_, w}} =
       Enum.map_reduce(
         states,
-        {first.vars, %{wires(first.vars) | deaths: deaths(states, first)}},
+        {first.vars,
+         %{wires(first.vars) | deaths: deaths(states, first), requests: requests(states)}},
         fn {state, line}, {before, w} ->
           {step, w} = step(state.n - 1, before, state.vars, line, w, scenario, files)
           {step, {state.vars, w}}
@@ -531,6 +583,8 @@ defmodule GlaPlus.Replay.Nodes do
   # What is on its way between the nodes after each step, as the script
   # tells packets apart. A signal that a death sends is an entry of the
   # model one step after the death: those of later steps are named too.
+  # A real remote stop also sends both monitors at the lookup. Hold
+  # them even if the model has yet to take the monitor steps.
   defp flying(steps, all) do
     for step <- steps do
       now =
@@ -564,9 +618,13 @@ defmodule GlaPlus.Replay.Nodes do
       boxes: %{},
       seq: 0,
       waits: %{},
+      stopping: %{},
+      requests: %{},
       deaths: %{}
     }
   end
+
+  @turns ~w(recv run receive resume started down fardown timeout)
 
   defp step(n, before, vars, line, w, scenario, files) do
     {:rec, last} = vars["last"]
@@ -591,6 +649,13 @@ defmodule GlaPlus.Replay.Nodes do
     w = lost(w, gone -- List.wrap(arrived), cut?, before, vars, n)
     # (a signal of a death is there since the death)
     known = for e <- w.on, do: e.key
+
+    w =
+      if act in @turns and
+           not match?("lib/gla_plus/prelude.ex:" <> _, line.loc),
+         do: %{w | stopping: Map.delete(w.stopping, p)},
+         else: w
+
     w = added(w, Enum.reject(added, &(&1 in known)), vars, n)
     w = added(w, Map.get(w.deaths, n, []) -- added, vars, n)
 
@@ -622,7 +687,7 @@ defmodule GlaPlus.Replay.Nodes do
         act in ["fire", "tick", "stall"] ->
           cannot(n, "a timer fires when the trace says so, and the nodes have their own clocks")
 
-        act in ["recv", "run", "receive", "resume", "started", "down", "fardown", "timeout"] ->
+        act in @turns ->
           turn(base, act, last, before, vars, line, w, n, scenario, files)
 
         act == "init" ->
@@ -647,22 +712,39 @@ defmodule GlaPlus.Replay.Nodes do
     p = base.proc
     [out | args] = last["out"]
     dead? = dead(before, p) == nil and dead(vars, p) != nil
-    others = look(act, p, last["in"], before, w, n)
+    # StopAsked prints {:stop, reason} in the trace. The mailbox
+    # entry also gives the caller of the real system request.
+    input =
+      case {act, mailbox(before, p)} do
+        {"recv", [{:rec, %{"k" => "stop"}} = m | _]} -> m
+        _ -> last["in"]
+      end
+
+    others = look(act, p, input, before, w, n)
 
     # (Process.exit/2 is one or the other, with the release of Elixir)
     args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
 
-    if out == "sys" and not is_map_key(ops(scenario), hd(args)),
+    request = w.requests[n]
+
+    w = if request, do: put_in(w.stopping[p], n), else: w
+
+    internal =
+      is_map_key(w.stopping, p) and
+        (out == "recv" or (out == "sys" and hd(args) in ["monitor", "stopreq", "demonitor"]))
+
+    if not internal and out == "sys" and not is_map_key(ops(scenario), hd(args)),
       do: cannot(n, "#{line.text}: the script has no stop at this operation")
 
     here = not_empty(line.loc)
-    file = here && here |> String.split(":") |> hd()
 
     # (Process.register/2 is the model's own, and one call of the program)
     here = if args != [] and hd(args) == "register", do: nil, else: here
-    file = if here, do: file
+    here = if request || internal, do: nil, else: here
+    file = here && here |> String.split(":") |> hd()
 
-    if out not in ["ret", "exit", "callexit", "timed_out", "recv"] and file != nil and
+    if not supervisor?(here) and
+         out not in ["ret", "exit", "callexit", "timed_out", "recv"] and file != nil and
          not stops?(file, files),
        do: cannot(n, "#{line.text}: the code is in #{file}, where the script has no stops")
 
@@ -711,6 +793,14 @@ defmodule GlaPlus.Replay.Nodes do
           cannot(n, "#{line.text}: steps of this kind are not replayed (#{out})")
       end
 
+    {op, value} =
+      cond do
+        request -> {"stop", request}
+        internal and act == "receive" -> {"ack", :any}
+        act == "recv" and out == "exit" and not dead? -> {"terminate", value}
+        true -> {op, value}
+      end
+
     w = if out == "recv", do: put_in(w.waits[p], term(hd(args))), else: w
     links = {links(before), links(vars)}
 
@@ -722,7 +812,7 @@ defmodule GlaPlus.Replay.Nodes do
         answer: if(out == "chose", do: plain(hd(args))),
         loc: if(op not in ["ret", "receive", "timed_out", "ends"], do: here),
         enter: enter(act, last["in"]),
-        box: box(act, p, last["in"], before, vars),
+        box: box(act, p, input, before, vars),
         others: others,
         born: started(vars) -- started(before),
         ends_now: Map.new(base.died, fn {p, _} -> {p, true} end),
@@ -747,7 +837,8 @@ defmodule GlaPlus.Replay.Nodes do
 
     cond do
       # the call gives up, and the code around it goes on in the next step
-      out in ["callexit", "exit"] and not dead? -> {base, w}
+      internal and op != "ack" -> {base, w}
+      op != "terminate" and out in ["callexit", "exit"] and not dead? -> {base, w}
       true -> {step, w}
     end
   end
@@ -921,7 +1012,7 @@ defmodule GlaPlus.Replay.Nodes do
         address: address && term(address),
         wire: not own?,
         over: if(own?, do: nil, else: over),
-        born: n,
+        born: if(kind == "monitor", do: Map.get(w.stopping, name(from), n), else: n),
         real: if(own?, do: n),
         gone: :infinity,
         how: nil
@@ -1227,6 +1318,9 @@ defmodule GlaPlus.Replay.Nodes do
   defp not_empty(s), do: s
 
   # A message as the real mailbox has it.
+  defp message({:rec, %{"k" => "stop"} = m}),
+    do: {:system, {{:"$pid", name(m["from"])}, :"$ref"}, {:terminate, term(m["reason"])}}
+
   defp message({:rec, %{"k" => "call"} = m}),
     do: {:"$gen_call", {{:"$pid", name(m["from"])}, :"$ref"}, term(m["req"])}
 

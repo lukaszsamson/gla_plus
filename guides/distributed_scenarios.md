@@ -408,9 +408,13 @@ The supervisor runs OTP's shutdown code. For a static supervision tree,
 children stop in reverse start order. Start a sink before the workers
 that depend on it. A worker trapping exits can then hand work to the
 sink in `terminate/2`. A child with `shutdown: :brutal_kill` skips this
-callback. The supervisor's exit alone says nothing about whether a
-message reached another node. Halting the node while the message is
-still on its way can lose the jobs.
+callback.
+
+The model can deliver a supervisor's `DOWN` ahead of a message its child
+sent earlier. Replay refuses a loss that depends on that order when both
+travel over the same connection. The earlier packet must pass first.
+Such a trace alone does not establish a bug in OTP. Waiting for the
+handoff makes the protocol independent of that ordering.
 
 Use `GlaPlus.Laws.clean_handoff/3` in `finally:` to compare accepted ids
 with completed jobs and confirmed takeovers. The example in
@@ -616,6 +620,13 @@ The exit status is 0 for `OUTCOME MATCHED` too: nothing that the script
 has looked at differs from the counterexample. Read the last line to
 know which one it was.
 
+For a remote stop the caller runs the real OTP call. The script controls
+the delivery of its monitors, system request, answer and `DOWN` separately.
+It puts stops in a private copy of the installed supervisor code for
+trees started by the scenario. This needs debug information in the
+supervisor modules. A child can run its own `terminate/2` and call a
+sibling before the supervisor moves on to the next child.
+
 At a node stop the script halts the peer. At each start it boots a new
 peer with the same name and the next clients from `restart:`. Old pids
 still refer to the previous peer. A trace ending before a scheduled
@@ -634,7 +645,7 @@ Some traces get no script, and the task prints why (`replay: not written
   than two seconds.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
   a `gen_statem`, `:global`,
-  `:pg`, `Registry`, `GenServer.stop`.
+  `:pg`, `Registry`, local `GenServer.stop`.
 
 The real nodes have other names than the scenario's. A name in the
 arguments of the scenario is given as the real one; code that has

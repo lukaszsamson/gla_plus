@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Distributed replay runs remote stop requests and follows the supervisor
+  through child shutdown, including calls made in `terminate/2`.
+
 - A caller can stop a remote server or supervision tree by pid or
   registered name. The model distinguishes the system reply from the
   server's exit, including a link lost between them. With a clock,

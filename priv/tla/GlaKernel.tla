@@ -2042,6 +2042,12 @@ FarCall(p, o, mb) ==
 (* places that put a reply into a mailbox leave these out: a reply of      *)
 (* handle_call/3, the reply of {stop, Reason, Reply, State} (after         *)
 (* terminate/2 when there is one), GenServer.reply/2.                      *)
+(*   The reply behind terminate/2 goes out however terminate/2 ends, as    *)
+(* TermExit has it for a caller of the same node: gen_server sends it in   *)
+(* the `after` of its call of terminate, so also when the callback raised, *)
+(* by itself or in a call of the kernel (a send to a name nobody has, a    *)
+(* call to a server that is gone, step 131). Not when the process is       *)
+(* ended there with no exception: its own exit signal (DoExit).            *)
 FarReplies(p, o, ctx) ==
   LET v == IF o.tag = "ret" THEN o.val
            ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
@@ -2055,7 +2061,8 @@ FarReplies(p, o, ctx) ==
                ELSE IF IsTagged(v, 4, "stop") /\ ~HasTerm(p) THEN one(to, ctx.ref, Elem(v, 3))
                ELSE {}
       ELSE IF ctx.k = "term" /\ "rep" \in DOMAIN ctx /\ ~status'[p].alive
-              /\ (o.tag = "ret" \/ (o.tag = "exit" /\ "class" \in DOMAIN o))
+              /\ ~(o.tag = "exit" /\ "class" \notin DOMAIN o)
+              /\ ~(o.tag = "sys" /\ SysCall(p, o.op, o.args, mbox, o.loc).kind = "exit")
       THEN one(ctx.rep.to, ctx.rep.ref, ctx.rep.val)
       ELSE IF o.tag = "reply" /\ IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
       THEN LET tag == Elem(o.from, 2)
@@ -3698,13 +3705,19 @@ NodeUp(p) ==
 (* the message). With GlaFarSteps some of these are first too: see there.  *)
 (*                                                                         *)
 (* A row of such steps that came back to a state would keep every other    *)
-(* process from running for ever. A return ends a row (the server takes   *)
+(* process from running for ever: a message on its way would never arrive, *)
+(* and what it leads to (a crash, another end) would not be visited. A     *)
+(* return ends a row (the server takes                                     *)
 (* its next message with all others), a new reference, unique integer or   *)
-(* timer is new in every state of a row, and a sleep under the clock ends  *)
-(* when time has passed, which is no such step. What can go round: reads   *)
-(* and writes of persistent terms, names and flags, and sleeps with no     *)
-(* clock (GlaRound). gla_turn counts those in a row, and after GlaMaxTurn  *)
-(* of them one state is taken with all its steps.                          *)
+(* timer is new in every state of a row, and a sleep of some time under    *)
+(* the clock ends when time has passed, which is no such step. What can go *)
+(* round: reads and writes of persistent terms, names and flags, sleeps    *)
+(* with no clock (GlaRound), and under the clock a sleep of no time, which *)
+(* ends in the moment it began (GlaKind; step 131: it was not counted, and *)
+(* a process that did nothing else for ever went first for ever).          *)
+(* gla_turn counts those in a row, and after GlaMaxTurn                    *)
+(* of them one state is taken with all its steps. See GlaFarSteps for the  *)
+(* whole argument, with the steps that were added there.                   *)
 (*                                                                         *)
 (* NOT taken first: a receive with `after 0` that has nothing to take      *)
 (* (step 110 had it so, as GlaTimesOut, with GlaAlone(p); withdrawn). It   *)
@@ -3887,13 +3900,47 @@ GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
 (* still open. So the state before xk with the entry on its way (or p      *)
 (* noted) is visited, and xk is taken from it. If xk can be taken only     *)
 (* after the entry has arrived, it is behind t in every run.               *)
-(*   A row of such steps ends: taking a message makes the mailbox shorter, *)
-(* a send adds an entry (over MaxMailbox of them stop the check, as with   *)
-(* the steps apart), and looks are counted (GlaRound).                     *)
+(*   A row of steps that go first (no other step between them) must not    *)
+(* come back to a state: nothing else would ever be taken from there. A    *)
+(* step that goes first is counted in gla_turn (kinds 2 and 5; one state   *)
+(* in GlaMaxTurn of them is taken with all its steps, which ends the row)  *)
+(* or is one of these, each of which changes something that no step of a   *)
+(* row changes back:                                                       *)
+(*   - it takes a message: a mailbox is shorter, and no step that goes     *)
+(*     first puts a message into a mailbox (a send inside the node does    *)
+(*     not go first; Reap, Fire and LateDown are not such steps);          *)
+(*   - it sends to another node and an entry of sys.doomed is made         *)
+(*     (WaitMail), which no step that goes first takes out again;          *)
+(*   - make_ref, unique_int, send_after, start_timer: a counter is higher; *)
+(*   - the start of a sleep, or of any receive: p's frame waits, and the   *)
+(*     next step of p in the row takes a message or ends the sleep, which  *)
+(*     is counted unless time has passed (no step of a row);               *)
+(*   - a return with noreply: the server is idle, and its next step in the *)
+(*     row takes a message.                                                *)
+(* So a row that comes back to a state has a counted step in it, and with  *)
+(* that one state in which every step is taken.                            *)
+(*   Step 131: a send to a pid of another node whose process is gone makes *)
+(* no entry (the message is dropped where it is sent) and was not counted: *)
+(* a process that sent to such a pid for ever went first for ever, a       *)
+(* message on its way to a third process never arrived, and the crash it   *)
+(* led to was not found (test/step131_kernel_review_test.exs). Such a send *)
+(* is of kind 5 now, counted as a look is. It still goes first: it writes  *)
+(* p's frame and nothing else. (A name of another node always has a        *)
+(* carrier here, so a send to one always makes an entry.)                  *)
+(*   This is an argument about the steps in the list, not a property that  *)
+(* the kernel checks: a step added to the list has to be put into it, or   *)
+(* counted. Counting every step that goes first would need no argument;    *)
+(* it made up to 60% more states in the scenarios of step 127 (gla_turn    *)
+(* is part of the state), where counting these two kinds made none.        *)
 (*   What can be less than with the steps apart: a mailbox that runs over  *)
 (* because its owner is slow. Those runs stop the check as inconclusive;   *)
 (* where the owner goes first they are not visited, and the run they are   *)
-(* the beginning of is, with the same end.                                 *)
+(* the beginning of is, with the same end. And the other way round: a      *)
+(* process that sends to another node for ever goes first until the bound  *)
+(* is reached, and the check is inconclusive (mailbox bound exceeded)      *)
+(* where the steps apart can show first what another process does with a   *)
+(* message that arrived meanwhile. No pass comes of that, and no bound is  *)
+(* large enough for it.                                                    *)
 (*   Not valid for a property of every state (the states in between are    *)
 (* not visited): like the rest of node_steps the runner leaves such a      *)
 (* scenario apart. This is an argument and not a proof;                    *)
@@ -3944,13 +3991,15 @@ GlaFarNext(p, o) ==
 GlaFarOk == ~gla_far.bad
 \* 0: p has no step that goes first; 1: it has one; 2: one that can go
 \* round; 3: the start of a sleep beside a process that can run
-\* (GlaDozes); 4 and 5: as 1 and 2, and another node is told (GlaFarEnd)
+\* (GlaDozes); 4 and 5: as 1 and 2, and another node is told (GlaFarEnd).
+\* A send that makes no entry in flight (~WaitMail: to a pid whose process
+\* is gone) changes p's frame only and can go round: 5.
 GlaKindAlone(p, gla_s, ctx) ==
   IF Len(gla_s.stk) > MaxStack \/ ~(gla_doze = {} \/ ("h" \in DOMAIN gla_s.o /\ GlaTabNames(gla_s.o.h.tabs) = GlaTabNames(HeapOf(p).tabs))) THEN 0
   ELSE IF \/ GlaLocalEnd(p, gla_s.o, ctx)
           \/ GlaFarSteps /\ gla_s.o.tag = "recv" /\ "h" \in DOMAIN gla_s.o /\ gla_s.o.h.out = <<>>
        THEN (IF GlaRound(gla_s.o) THEN 2 ELSE 1)
-  ELSE IF GlaFarEnd(p, gla_s.o) THEN (IF GlaRound(gla_s.o) THEN 5 ELSE 4)
+  ELSE IF GlaFarEnd(p, gla_s.o) THEN (IF GlaRound(gla_s.o) \/ ~WaitMail(p, gla_s.o) THEN 5 ELSE 4)
   ELSE 0
 GlaKindOf(p, gla_s) ==
   IF Len(gla_s.stk) > MaxStack THEN 0
@@ -3971,7 +4020,8 @@ GlaKindGot(p, i) ==
                                                   TTup(<<TAtom("$msg"), AsTerm(mbox[p][i])>>), HeapOf(p)),
                                           StackOf(frame[p].ctx))}} : TRUE
 GlaKind(p) ==
-  IF GlaWakes(p) THEN (IF GlaClock THEN 1 ELSE 2)
+  \* (the end of a sleep of no time is in the moment of its start: counted)
+  IF GlaWakes(p) THEN (IF GlaClock /\ frame[p].wait.after.i > 0 THEN 1 ELSE 2)
   ELSE IF /\ Alive(p) /\ Calm(p) /\ ~frame[p].wait.w
           /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
           /\ GlaAlone(p) \/ GlaAloneBut(p)

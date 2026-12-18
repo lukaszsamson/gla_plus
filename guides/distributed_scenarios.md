@@ -628,9 +628,20 @@ that compare the two settings (`test/step105_node_steps_test.exs`,
 `test/step110_node_steps_test.exs`, and the 151 checks of the two- and
 three-node tests, run both ways with the same verdicts and the same
 ends of runs: 61 of them are taken together, 49 fall back and 41 do
-not qualify); it has not been proved. One
-defect was found in review after the option was added (an end of a run
-lost when a node stops) and fixed by leaving such scenarios apart.
+not qualify); it has not been proved. Two
+defects were found in review after the option was added. An end of a
+run was lost when a node stops: such scenarios are left apart. And a
+process that did one of two things for ever (sent to a pid of another
+node whose process was gone, or slept for no time under the quiet
+clock) went before all other steps for ever, so that a message on its
+way to another process never arrived and a crash it led to was passed
+over: these steps are now counted like the others that can come back
+to a state, and after 16 of them in a row one state is taken with all
+its steps (`test/step131_kernel_review_test.exs`). What remains of
+that kind: a process that sends to another node for ever goes first
+until the bound of the mailbox is reached, and the check is
+inconclusive where the steps apart may show a crash of another process
+first. It is never a pass.
 
 The option is ignored, and the steps stay apart, for a scenario with a
 property of every state (`invariants:`, `props:`, `refines:`,

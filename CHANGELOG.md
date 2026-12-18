@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Three laws for writes. `GlaPlus.Laws.at_most_once_per_request/2` matches
+  effects to request ids, so two effects of one request can no longer hide
+  behind another request with no effect. `acknowledged_writes_survive/2`
+  checks which writes a server has kept after recovery. `fenced_writes/1`
+  checks each writer's token against the fence when its write was accepted.
+
 - Security: the nodes that GlaPlus.TwoNodes, GlaPlus.ThreeNodes and the
   real-node tests start no longer have their cookie on the command line,
   where other users of the machine could read it with ps. The cookie is

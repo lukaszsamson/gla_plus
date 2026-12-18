@@ -289,12 +289,15 @@ end
 | `Laws.covers_partition(a, b)`, `Laws.covers_node_down(node)` | (`cover:`) a state in which the two nodes are up and have no link; in which the node is stopped. See "What the runs must reach". |
 | `Laws.holders_alive(holders, instances)` | (`finally:` or `invariants:`) every pid that `holders` (called with the view and the instance) returns is alive: no instance holds anything for a process that ended, such as a process of an earlier incarnation of a node. It sees what `holders` reads; `:no_stale_incarnation` searches every table without being told where. |
 
-Three more are about calls, and take no instances (they are not about
-a node each, so they have no `when:`):
+The following laws check calls and writes across the scenario. Each callback
+receives the view.
 
 | Law | Holds when |
 |---|---|
 | `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
+| `Laws.at_most_once_per_request(effects, requests)` | Each id in `effects` occurs once and belongs to `requests`. Both callbacks return lists of ids. Retries may repeat a request id. |
+| `Laws.acknowledged_writes_survive(acknowledged, retained)` | Each id acknowledged to a caller appears in the recovered data. Use `finally:` and give each write a unique id. |
+| `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. |
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 

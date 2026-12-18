@@ -729,6 +729,9 @@ defmodule GlaPlus.Scenario do
     owners: 3,
     agreed_owner: 5,
     at_most_once: 2,
+    at_most_once_per_request: 2,
+    acknowledged_writes_survive: 2,
+    fenced_writes: 1,
     answered_agrees: 3,
     covers_unanswered: 4
   }

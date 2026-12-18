@@ -5,6 +5,7 @@ defmodule GlaPlus.Laws.Distributed do
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
+  `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `fenced_writes/1`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -157,6 +158,40 @@ defmodule GlaPlus.Laws.Distributed do
 
   defp keys_of([one | rest], seen),
     do: if(:lists.member(one, seen), do: keys_of(rest, seen), else: keys_of(rest, [one | seen]))
+
+  @doc "Each effect has a distinct id among the requests."
+  @spec at_most_once_per_request(view(), term(), term()) :: boolean()
+  def at_most_once_per_request(view, effects, requests) do
+    ids = entries(view, effects)
+    asked = entries(view, requests)
+    length(keys_of(ids, [])) == length(ids) and included?(ids, asked)
+  end
+
+  @doc "All confirmed writes are among the retained writes."
+  @spec acknowledged_writes_survive(view(), term(), term()) :: boolean()
+  def acknowledged_writes_survive(view, acknowledged, retained),
+    do: included?(entries(view, acknowledged), entries(view, retained))
+
+  defp entries(view, fun) do
+    case call(fun, view) do
+      list when is_list(list) -> list
+      other -> :erlang.error({:not_a_list, fun, other})
+    end
+  end
+
+  defp included?([], _all), do: true
+  defp included?([id | rest], all), do: :lists.member(id, all) and included?(rest, all)
+
+  @doc "Every accepted write met the fence then in force."
+  @spec fenced_writes(view(), term()) :: boolean()
+  def fenced_writes(view, accepted), do: fenced?(entries(view, accepted))
+
+  defp fenced?([]), do: true
+
+  defp fenced?([{token, fence} | rest]) when is_integer(token) and is_integer(fence),
+    do: token >= fence and fenced?(rest)
+
+  defp fenced?([other | _]), do: :erlang.error({:bad_fenced_write, other})
 
   @doc """
   What a caller was answered agrees with the server: for every caller

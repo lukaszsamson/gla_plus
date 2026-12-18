@@ -63,6 +63,9 @@ defmodule GlaPlus.Laws do
       process and one of those that may own;
     * `at_most_once/2`: what the scenario counts as done is not more
       than was asked for, also when a caller asks again;
+    * `at_most_once_per_request/2`: each effect has a distinct request id;
+    * `acknowledged_writes_survive/2`: each confirmed write is still present;
+    * `fenced_writes/1`: each accepted write met the fence in force at acceptance;
     * `answered_agrees/3`: what a caller was answered agrees with the
       server; a caller that was told `nodedown` or timed out is not
       held to anything (`covers_unanswered/4`: both happened);
@@ -431,6 +434,48 @@ defmodule GlaPlus.Laws do
 
     {Distributed, :at_most_once, [function!(effects), requests]}
   end
+
+  @doc """
+  Each effect belongs to a request and no request takes effect twice.
+
+  Both functions take the view and return lists of request ids. Repeated
+  requests count once. Missing effects are allowed. Use in `invariants:`
+  with a record of all requests issued and effects applied so far.
+
+      Laws.at_most_once_per_request({Ledger, :applied_ids}, {Ledger, :requested_ids})
+  """
+  @spec at_most_once_per_request({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
+  def at_most_once_per_request(effects, requests) do
+    {Distributed, :at_most_once_per_request, [function!(effects), function!(requests)]}
+  end
+
+  @doc """
+  Every acknowledged write is present at the end of the run.
+
+  Both functions take the view and return lists of write ids. Use a unique
+  id per write, including its version when a key can be overwritten. For
+  `finally:` after a restart or a healed partition, read acknowledgements
+  from the callers and retained writes from the recovered server.
+
+      Laws.acknowledged_writes_survive({Ledger, :confirmed}, {Ledger, :retained})
+  """
+  @spec acknowledged_writes_survive({module(), atom()}, {module(), atom()}) ::
+          GlaPlus.Scenario.law()
+  def acknowledged_writes_survive(acknowledged, retained) do
+    {Distributed, :acknowledged_writes_survive, [function!(acknowledged), function!(retained)]}
+  end
+
+  @doc """
+  Each accepted write carries a token at least as large as the fence in
+  force when the server accepted it. The function takes the view and
+  returns a list of `{token, fence_at_acceptance}` pairs of integers.
+  Record the fence at acceptance so a later election cannot invalidate
+  a legitimate earlier write.
+
+      Laws.fenced_writes({Ledger, :accepted})
+  """
+  @spec fenced_writes({module(), atom()}) :: GlaPlus.Scenario.law()
+  def fenced_writes(accepted), do: {Distributed, :fenced_writes, [function!(accepted)]}
 
   @doc """
   An answer agrees with the server; no answer says nothing: an entry for

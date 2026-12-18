@@ -579,6 +579,12 @@ The exit status is 0 for `OUTCOME MATCHED` too: nothing that the script
 has looked at differs from the counterexample. Read the last line to
 know which one it was.
 
+At a node stop the script halts the peer. At each start it boots a new
+peer with the same name and the next clients from `restart:`. Old pids
+still refer to the previous peer. A trace ending before a scheduled
+start can only give `OUTCOME MATCHED` for an Elixir law because the
+view would need a pid for a client that does not exist yet.
+
 Some traces get no script, and the task prints why (`replay: not written
 (cannot replay this trace: step 3: ...)`):
 
@@ -589,7 +595,7 @@ Some traces get no script, and the task prints why (`replay: not written
   takes another message.
 - Time: timers, the time of a call, a receive that gives up after more
   than two seconds.
-- `stubs:`, a `gen_statem`, a node that stops or starts again, `:global`,
+- `stubs:`, a `gen_statem`, `:global`,
   `:pg`, `Registry`, `GenServer.stop`.
 
 The real nodes have other names than the scenario's. A name in the

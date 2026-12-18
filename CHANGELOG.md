@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Distributed replay can stop a peer and start it again under the same
+  name with the clients of each successive `restart:` entry.
+
 - Three laws for writes. `GlaPlus.Laws.at_most_once_per_request/2` matches
   effects to request ids, so two effects of one request can no longer hide
   behind another request with no effect. `acknowledged_writes_survive/2`

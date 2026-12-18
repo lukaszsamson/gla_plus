@@ -15,10 +15,39 @@ defmodule Fix.ReplayNodes.Server do
 end
 
 defmodule Fix.ReplayNodes do
+  @compile {:no_warn_undefined, GlaPlus.Node}
   alias Fix.ReplayNodes.Server
 
   # the law: the process `name` does not end with this
   def not_this(view, name, value), do: view.result[name] != {:ok, value}
+
+  def stays_up(view), do: view.down != [:right] or view.alive.bob
+
+  def stops(bob) do
+    ref = Process.monitor(bob)
+    :ok = GlaPlus.Node.stop(node(bob))
+    receive do: ({:DOWN, ^ref, :process, ^bob, why} -> why)
+  end
+
+  def restarts(bob) do
+    :ok = GlaPlus.Node.stop(node(bob))
+    :ok = GlaPlus.Node.start(node(bob))
+    receive do: ({:hello, pid} -> pid != bob)
+  end
+
+  def twice(bob) do
+    :ok = GlaPlus.Node.stop(node(bob))
+    :ok = GlaPlus.Node.start(node(bob))
+    first = receive do: ({:hello, pid} -> pid)
+    :ok = GlaPlus.Node.stop(node(bob))
+    :ok = GlaPlus.Node.start(node(bob))
+    receive do: ({:hello, pid} -> pid != first and pid != bob)
+  end
+
+  def greets(alice) do
+    send(alice, {:hello, self()})
+    :ok
+  end
 
   defp asks(bob) do
     send(bob, {:ask, self()})

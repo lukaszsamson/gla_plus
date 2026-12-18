@@ -55,6 +55,7 @@ defmodule GlaReplay.Gate do
   # script has the answer)
   def effect(op, _m, _f, args, loc) when op in ["choose", "node_stop", "node_start"] do
     {:value, value} = stop({:before, op, args, loc})
+    if op != "choose", do: stop(:after)
     value
   end
 
@@ -616,6 +617,18 @@ defmodule GlaReplay.Wire do
 
   # the port on which a node listens (after each start of it)
   defp handle({:port, node, port}, s), do: {:ok, put_in(s.ports[node], port)}
+
+  # Drop handshakes waiting for permission along with the live links.
+  # None of their packets may reach the next peer under this name.
+  defp handle({:down, node}, s) do
+    s =
+      for c <- s.conns, node in [c.a, c.b], reduce: s do
+        acc -> event({:closed, c.id}, acc)
+      end
+
+    {:ok, %{s | ports: Map.delete(s.ports, node)}}
+  end
+
   defp handle({:pids, pids}, s), do: {:ok, %{s | pids: pids}}
 
   # the two may connect now (a connection that waits to be made is made)
@@ -946,6 +959,8 @@ defmodule GlaReplay.Main do
       peers: %{},
       agents: %{},
       starts: 0,
+      restart: c.restart,
+      gone: %{},
       pids: %{},
       names: %{},
       where: %{},
@@ -979,11 +994,13 @@ defmodule GlaReplay.Main do
 
     never = if s.c.auto_connect, do: [], else: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
 
+    # The emulator rounds creations below 4 up to 4. Reusing one can
+    # make a pid of the previous peer refer to a new process.
     args =
       [~c"+S", ~c"1:1", ~c"+sbwt", ~c"none", ~c"-pa", to_charlist(s.dir)] ++
         Enum.flat_map(s.c.paths, &[~c"-pa", to_charlist(Path.expand(&1))]) ++
         [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}", ~c"-start_epmd", ~c"false"] ++
-        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{s.starts + 1}"] ++
+        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{s.starts + 4}"] ++
         [~c"-connect_all", ~c"false", ~c"-kernel", ~c"prevent_overlapping_partitions", ~c"false"] ++
         [~c"-kernel", ~c"logger_level", ~c"critical"] ++
         [~c"-kernel", ~c"net_ticktime", ~c"3600", ~c"-kernel", ~c"net_setuptime", ~c"100"] ++
@@ -1068,7 +1085,9 @@ defmodule GlaReplay.Main do
   # (each is stopped before its first call)
   defp start_processes(c, s) do
     home = for {node, names} <- c.nodes, name <- names, into: %{}, do: {name, node}
-    s = Enum.reduce(c.clients, s, fn {name, mfa}, s -> {name, mfa, home[name]} |> declare(s) end)
+    later = for {_, clients} <- c.restart, {name, _} <- clients, do: name
+    clients = Keyword.drop(c.clients, later)
+    s = Enum.reduce(clients, s, fn {name, mfa}, s -> {name, mfa, home[name]} |> declare(s) end)
 
     s =
       Enum.reduce(c.servers, s, fn {name, {m, f, args}}, s ->
@@ -1079,10 +1098,16 @@ defmodule GlaReplay.Main do
       end)
 
     for {node, _} <- c.nodes, do: true = ask(s, node, {:given, s.pids})
-    for name <- c.registered, do: true = ask(s, home[name], {:register, s.pids[name], name})
 
-    Enum.reduce(c.clients, s, fn {name, {m, f, args}}, s ->
-      ask(s, home[name], {:run, s.pids[name], m, f, args(args, s)})
+    for name <- c.registered -- later,
+        do: true = ask(s, home[name], {:register, s.pids[name], name})
+
+    run_clients(clients, s)
+  end
+
+  defp run_clients(clients, s) do
+    Enum.reduce(clients, s, fn {name, {m, f, args}}, s ->
+      ask(s, s.where[name], {:run, s.pids[name], m, f, args(args, s)})
       s
     end)
   end
@@ -1128,6 +1153,37 @@ defmodule GlaReplay.Main do
   end
 
   defp take(%{do: :nothing}, s), do: s
+
+  # Keep old pids for messages to a previous incarnation. Its agent
+  # cannot answer for them once the peer has stopped.
+  defp take(%{do: :node_down, node: node}, s) do
+    gone =
+      for {name, ^node} <- s.where, not is_map_key(s.gone, name), into: s.gone do
+        case ask(s, node, {:info, s.pids[name]}) do
+          {:alive, _} -> {name, {:dead, :"$nodedown"}}
+          {:dead, _} = dead -> {name, dead}
+        end
+      end
+
+    :ok = :peer.stop(s.peers[node])
+    :ok = Wire.ask({:down, node})
+
+    %{
+      s
+      | peers: Map.delete(s.peers, node),
+        agents: Map.delete(s.agents, node),
+        gone: gone,
+        at: Map.drop(s.at, Map.keys(gone))
+    }
+  end
+
+  defp take(%{do: :node_up, node: node}, s) do
+    {clients, rest} = Keyword.pop_first(s.restart, node)
+    s = start_node(node, %{s | restart: rest})
+    s = Enum.reduce(clients, s, fn {name, mfa}, s -> declare({name, mfa, node}, s) end)
+    true = ask(s, node, {:given, s.pids})
+    run_clients(clients, s)
+  end
 
   # a signal between two nodes arrives
   defp take(%{do: :arrive} = step, s) do
@@ -1283,7 +1339,14 @@ defmodule GlaReplay.Main do
   defp perform(op, _stop, step, p, s) do
     for pair <- step.allow, do: Wire.ask({:allow, pair})
     for pair <- step.forbid, do: Wire.ask({:forbid, pair})
-    value = if op in ["choose"], do: {:value, args(step.answer, s)}
+
+    value =
+      case op do
+        "choose" -> {:value, args(step.answer, s)}
+        op when op in ["node_stop", "node_start"] -> {:value, :ok}
+        _ -> nil
+      end
+
     can_wait = op in ["call", "start", "choose"]
 
     s =
@@ -1372,8 +1435,10 @@ defmodule GlaReplay.Main do
     s
   end
 
+  defp info(s, p), do: s.gone[p] || ask(s, s.where[p], {:info, s.pids[p]})
+
   defp dead(p, until, s) do
-    case ask(s, s.where[p], {:info, s.pids[p]}) do
+    case info(s, p) do
       {:dead, reason} when reason != :unknown ->
         reason
 
@@ -1548,6 +1613,7 @@ defmodule GlaReplay.Main do
 
     crashed =
       for {name, {{:exit, reason}, _}} <- ends,
+          not match?({:dead, :"$nodedown"}, s.gone[name]),
           not normal?(reason),
           {name, reason} not in expected,
           do: name
@@ -1579,8 +1645,8 @@ defmodule GlaReplay.Main do
       {_, %{^name => result}} when not :erlang.is_map_key(name, :erlang.map_get(:begun, s)) ->
         {:ok, result}
 
-      {pid, _} ->
-        case ask(s, s.where[name], {:info, pid}) do
+      {_, _} ->
+        case info(s, name) do
           {:dead, reason} -> {:exit, reason}
           {:alive, _} when is_map_key(s.states, name) -> {:alive, {:state, s.states[name]}}
           {:alive, _} -> {:alive, :waiting}
@@ -1601,7 +1667,7 @@ defmodule GlaReplay.Main do
 
   # The law of the scenario, asked of what the nodes have.
   defp law({m, f, args}, c, s) do
-    info = for {name, pid} <- s.pids, into: %{}, do: {name, ask(s, s.where[name], {:info, pid})}
+    info = for name <- Map.keys(s.pids), into: %{}, do: {name, info(s, name)}
     all = Keyword.keys(c.servers) ++ Keyword.keys(c.clients)
     alive = fn name -> match?({:alive, _}, info[name]) end
     short = fn term -> nodes(term, s) end
@@ -1645,7 +1711,7 @@ defmodule GlaReplay.Main do
       finished: c.finished,
       connected: c.connected,
       links: Enum.map(c.end_links, &List.to_tuple/1),
-      down: []
+      down: Enum.sort(Map.keys(s.real) -- Map.keys(s.peers))
     }
 
     # (a law is given the nodes by their names in the scenario)

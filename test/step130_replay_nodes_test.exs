@@ -80,6 +80,48 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     {:ok, path: script(pair("casts", :casts_cuts, :serves, {:alice, 0}))}
   end
 
+  describe "node stops and restarts" do
+    test "the monitor and the law see the node go down" do
+      scenario =
+        pair("stops", :stops, :idles, {:alice, :unused}, finally: [{@fix, :stays_up, []}])
+
+      assert reproduced(script(scenario)) =~ "alice: {:ok, :noconnection}"
+    end
+
+    test "a law cannot be asked about the pid of a future client" do
+      scenario =
+        pair("unborn", :stops, :idles, {:alice, :noconnection},
+          restart: [right: [bob2: {@fix, :greets, [{:pid, :alice}]}]]
+        )
+
+      {out, status} = elixir(script(scenario))
+      assert {status, last(out)} == {0, "OUTCOME MATCHED"}, out
+      assert out =~ "bob2: :not_started"
+    end
+
+    test "two successive starts take their clients in order" do
+      greet = {@fix, :greets, [{:pid, :alice}]}
+
+      scenario =
+        pair("twice", :twice, :idles, {:alice, true},
+          restart: [right: [bob2: greet], right: [bob3: greet]],
+          keep_alive: [:alice, :bob, :bob2, :bob3]
+        )
+
+      assert reproduced(script(scenario)) =~ "bob3: {:ok, :ok}"
+    end
+
+    test "the new client connects under the old node name with another pid" do
+      scenario =
+        pair("restarts", :restarts, :idles, {:alice, true},
+          restart: [right: [bob2: {@fix, :greets, [{:pid, :alice}]}]],
+          keep_alive: [:alice, :bob, :bob2]
+        )
+
+      assert reproduced(script(scenario)) =~ "bob2: {:ok, :ok}"
+    end
+  end
+
   describe "replayed" do
     test "a message that is lost with the link, and the same one that arrives" do
       out = reproduced(script(pair("sends", :sends_cuts, :got_first, {:alice, :lost})))
@@ -236,15 +278,13 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       )
     end
 
-    test "a node that starts again, a gen_statem" do
+    test "a gen_statem" do
       r = %Check{kind: :counterexample, trace: [%{n: 1, text: "", loc: nil}], states: ""}
+      scenario = Scenario.new(pair("no", :asks_cuts, :answers_once, {:bob, 0}))
+      scenario = %{scenario | statems: [door: {Fix.RemoteCall.Door, 0}]}
 
-      for {more, reason} <- [
-            {%{restart: [right: [{:bob, []}]]}, ~r/a node that stops or starts again/},
-            {%{statems: [door: {Fix.RemoteCall.Door, 0}]}, ~r/a gen_statem is not replayed/}
-          ] do
-        scenario = struct!(Scenario.new(pair("no", :asks_cuts, :answers_once, {:bob, 0})), more)
-        assert_raise ArgumentError, reason, fn -> Replay.script(r, scenario) end
+      assert_raise ArgumentError, ~r/a gen_statem is not replayed/, fn ->
+        Replay.script(r, scenario)
       end
     end
 

@@ -65,8 +65,8 @@ defmodule GlaPlus.Replay do
 
   A trace that is known not to be possible like that gets no script:
   `script/3` raises "cannot replay this trace: step N: ..." or "cannot
-  replay this scenario: ...". Not replayed are stubs, a `gen_statem`, a
-  node that stops or starts again, `:global`, `:pg`, `Registry`,
+  replay this scenario: ...". Not replayed are stubs, a `gen_statem`,
+  `:global`, `:pg`, `Registry`,
   `GenServer.stop`, timers, the time of a call, and a receive that gives
   up after more than two seconds. What the script only sees when it runs
   ends it with `COULD NOT REPLAY: step N: ...`. A program that compares `node()` with

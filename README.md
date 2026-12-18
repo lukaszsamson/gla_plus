@@ -33,8 +33,8 @@ at all) or `not_covered` (what `cover:` asks to be reached was not, so
 the pass would say nothing). A counterexample of a scenario without
 stubs can be written out as a script that runs the same schedule on
 the BEAM: on one node, or on real nodes for a scenario with `nodes:`
-(the script refuses a trace it cannot follow, among them one where a
-node stops; see the guides for what a replay shows).
+(including a node that stops and starts again). The script refuses a
+trace it cannot follow. See the guides for what a replay shows.
 
 Status: a research prototype, released as a 0.1 beta. A pass is a
 bounded check of one scenario under stated assumptions, not a proof.

@@ -19,6 +19,9 @@ defmodule GlaPlus.Replay.Nodes do
       that it arrives. Nothing is made up: what arrives is what the other
       node has sent, in the order in which it was sent. What is still kept
       when the connection ends is lost.
+    * **A node stops or starts again.** The script halts the peer or
+      boots another under the same name with the next set of clients
+      from `restart:`. Old pids still refer to the previous peer.
     * **Two nodes connect** when the trace says so; until then an attempt
       waits in its handshake.
 
@@ -155,6 +158,8 @@ defmodule GlaPlus.Replay.Nodes do
     {GenServer, :start, 3} => "start",
     {GenServer, :start_link, 2} => "start",
     {GenServer, :start_link, 3} => "start",
+    {GlaPlus.Node, :stop, 1} => "node_stop",
+    {GlaPlus.Node, :start, 1} => "node_start",
     {GlaPlus.Model, :choose, 1} => "choose"
   }
 
@@ -175,7 +180,22 @@ defmodule GlaPlus.Replay.Nodes do
     refuse_scenario(scenario)
     states = :erlang.binary_to_term(result.states)
     steps = steps(Enum.zip(tl(states), tl(texts(result.trace, states))), hd(states), scenario)
-    claim = claim(result)
+
+    claim =
+      case claim(result) do
+        {:law, _} = law ->
+          # The view gives even a client of a future boot a model pid.
+          # There is no such pid on the nodes to ask the law about.
+          last = List.last(states).vars
+
+          if Enum.any?(scenario.clients, fn {name, _} -> not born?(last, name) end),
+            do: not_asked(result.property, "a client of a later start has no pid yet"),
+            else: law
+
+        other ->
+          other
+      end
+
     config = config(result, scenario, states, expect, paths, claim)
 
     """
@@ -290,6 +310,7 @@ defmodule GlaPlus.Replay.Nodes do
       servers:
         for({name, {mod, arg}} <- scenario.servers, do: {name, {GenServer, :start, [mod, arg]}}),
       clients: scenario.clients,
+      restart: scenario.restart,
       keep_alive: scenario.keep_alive,
       registered: scenario.registered,
       ends: ends,
@@ -394,6 +415,9 @@ defmodule GlaPlus.Replay.Nodes do
 
   defp ended(name, vars, server?) do
     cond do
+      not born?(vars, name) ->
+        :not_started
+
       not server? and result(vars, name) != :"$none" ->
         {:ok, result(vars, name)}
 
@@ -426,9 +450,6 @@ defmodule GlaPlus.Replay.Nodes do
 
         s.statems != [] ->
           "a gen_statem is not replayed on several nodes"
-
-        s.restart != [] ->
-          "a node that stops or starts again is not replayed"
 
         s.registry == :source ->
           "a Registry is not replayed on several nodes"
@@ -567,6 +588,17 @@ defmodule GlaPlus.Replay.Nodes do
         act in ["signal", "killed"] ->
           arrive(base, arrived, before, w, n)
 
+        act in ["node_down", "node_up"] ->
+          [_, node, _] = out
+
+          {Map.merge(base, %{
+             do: if(act == "node_down", do: :node_down, else: :node_up),
+             node: term(node)
+           }), w}
+
+        act == "gn_resume" and node_request?(before, last["p"]) ->
+          {base, w}
+
         act == "connect" ->
           {%{base | do: :connect} |> Map.put(:links, links(vars)), w}
 
@@ -590,6 +622,11 @@ defmodule GlaPlus.Replay.Nodes do
     {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
   end
 
+  defp node_request?(vars, p) do
+    wait = vars["frame"] |> Value.get(p) |> Value.get("wait")
+    Value.get(wait, "gn") in ["node_stop", "node_start"]
+  end
+
   # ---- a step of a process
 
   defp turn(base, act, last, before, vars, line, w, n, scenario, files) do
@@ -600,9 +637,6 @@ defmodule GlaPlus.Replay.Nodes do
 
     # (Process.exit/2 is one or the other, with the release of Elixir)
     args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
-
-    if out == "sys" and hd(args) in ~w(node_stop node_start),
-      do: cannot(n, "a node that stops or starts again is not replayed")
 
     if out == "sys" and not is_map_key(ops(scenario), hd(args)),
       do: cannot(n, "#{line.text}: the script has no stop at this operation")
@@ -620,6 +654,9 @@ defmodule GlaPlus.Replay.Nodes do
 
     {op, value} =
       case {out, args} do
+        {"sys", [op, [node]]} when op in ["node_stop", "node_start"] ->
+          {op, [term(node)]}
+
         {"sys", [op | _]} ->
           {op, :any}
 

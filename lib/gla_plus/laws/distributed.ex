@@ -5,7 +5,8 @@ defmodule GlaPlus.Laws.Distributed do
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
-  `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `fenced_writes/1`,
+  `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`,
+  `fenced_writes/1`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -171,6 +172,14 @@ defmodule GlaPlus.Laws.Distributed do
   @spec acknowledged_writes_survive(view(), term(), term()) :: boolean()
   def acknowledged_writes_survive(view, acknowledged, retained),
     do: included?(entries(view, acknowledged), entries(view, retained))
+
+  @doc "Each accepted id occurs once across the completions and handoffs."
+  @spec clean_handoff(view(), term(), term(), term()) :: boolean()
+  def clean_handoff(view, accepted, completed, handed_on) do
+    ids = keys_of(entries(view, accepted), [])
+    accounted = entries(view, completed) ++ entries(view, handed_on)
+    length(ids) == length(accounted) and included?(ids, accounted)
+  end
 
   defp entries(view, fun) do
     case call(fun, view) do

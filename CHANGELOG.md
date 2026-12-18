@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `GlaPlus.Laws.clean_handoff/3` checks that every accepted request
+  was completed or handed to a successor exactly once at shutdown.
+
 - Distributed replay applies clock and timer stubs to direct calls in
   the scenario modules. The script prints the replacements it uses.
 

@@ -65,6 +65,7 @@ defmodule GlaPlus.Laws do
       than was asked for, also when a caller asks again;
     * `at_most_once_per_request/2`: each effect has a distinct request id;
     * `acknowledged_writes_survive/2`: each confirmed write is still present;
+    * `clean_handoff/3`: every accepted request was completed or handed on once;
     * `fenced_writes/1`: each accepted write met the fence in force at acceptance;
     * `answered_agrees/3`: what a caller was answered agrees with the
       server; a caller that was told `nodedown` or timed out is not
@@ -463,6 +464,24 @@ defmodule GlaPlus.Laws do
           GlaPlus.Scenario.law()
   def acknowledged_writes_survive(acknowledged, retained) do
     {Distributed, :acknowledged_writes_survive, [function!(acknowledged), function!(retained)]}
+  end
+
+  @doc """
+  Every accepted request was completed or handed on exactly once.
+
+  Each function takes the view and returns a list of request ids. Use
+  `finally:` after shutdown. Repeated acceptances of the same id count as
+  one logical request. Count a handoff when the successor has taken
+  responsibility for the work. Count completions at the original worker
+  only. An unknown id in either list fails the check.
+
+      Laws.clean_handoff({Jobs, :accepted}, {Jobs, :completed}, {Jobs, :taken_over})
+  """
+  @spec clean_handoff({module(), atom()}, {module(), atom()}, {module(), atom()}) ::
+          GlaPlus.Scenario.law()
+  def clean_handoff(accepted, completed, handed_on) do
+    {Distributed, :clean_handoff,
+     [function!(accepted), function!(completed), function!(handed_on)]}
   end
 
   @doc """

@@ -302,6 +302,30 @@ receives the view.
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 
+For a short history, `Laws.linearizable(history, initial, step)` checks
+whether a sequential implementation can account for all the replies.
+Use it in `finally:` for up to four completed operations.
+
+    finally: [Laws.linearizable({Counter, :history}, 0, {Counter, :step})]
+
+    def history(view) do
+      {:ok, first} = view.result.alice
+      {:ok, second} = view.result.bob
+      first ++ second
+    end
+
+    def step(n, :increment), do: {n, n + 1}
+    def step(n, :read), do: {n, n}
+
+Each client returns a list of `{start, finish, request, reply}` tuples.
+Record event positions before and after the operation using a common
+sequence such as `:erlang.unique_integer([:monotonic, :positive])` on
+one node. Separate nodes have separate counters. The positions must be
+distinct integers. The order of the list does not matter. If Alice's
+increment finishes before Bob starts reading, Bob must see its effect.
+If their operations overlap, either order is possible. Include every
+operation and check for pending calls separately. An empty history passes.
+
 What all of them assume, and none of them hides:
 
 - **The view is one state.** No law here says "eventually". A law in

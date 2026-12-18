@@ -731,6 +731,7 @@ defmodule GlaPlus.Scenario do
     at_most_once: 2,
     at_most_once_per_request: 2,
     acknowledged_writes_survive: 2,
+    linearizable: 3,
     clean_handoff: 3,
     fenced_writes: 1,
     answered_agrees: 3,

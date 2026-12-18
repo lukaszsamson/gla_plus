@@ -65,6 +65,7 @@ defmodule GlaPlus.Laws do
       than was asked for, also when a caller asks again;
     * `at_most_once_per_request/2`: each effect has a distinct request id;
     * `acknowledged_writes_survive/2`: each confirmed write is still present;
+    * `linearizable/3`: up to four completed operations agree with a sequential reference;
     * `clean_handoff/3`: every accepted request was completed or handed on once;
     * `fenced_writes/1`: each accepted write met the fence in force at acceptance;
     * `answered_agrees/3`: what a caller was answered agrees with the
@@ -464,6 +465,30 @@ defmodule GlaPlus.Laws do
           GlaPlus.Scenario.law()
   def acknowledged_writes_survive(acknowledged, retained) do
     {Distributed, :acknowledged_writes_survive, [function!(acknowledged), function!(retained)]}
+  end
+
+  @doc """
+  The replies in a complete history agree with some sequential execution
+  that respects real time. For `finally:`, with up to four operations.
+
+      Laws.linearizable({Counter, :history}, 0, {Counter, :step})
+
+  `history.(view)` returns a list of `{start, finish, request, reply}`.
+  Use distinct integer event positions from one common sequence, for
+  instance `:erlang.unique_integer([:monotonic, :positive])` immediately
+  before and after each operation on one node. Counters on different
+  nodes cannot be compared. Include every operation and check separately
+  that no call is pending. An empty history passes.
+
+  Starting at `initial`, the pure function `step.(state, request)` returns
+  `{expected_reply, next_state}`. It must handle every request in every
+  reachable state. Overlapping calls may occur in either order. The
+  bound limits the search to at most 24 orders. Malformed or longer
+  histories raise an error.
+  """
+  @spec linearizable({module(), atom()}, term(), {module(), atom()}) :: GlaPlus.Scenario.law()
+  def linearizable(history, initial, step) do
+    {Distributed, :linearizable, [function!(history), initial, function!(step)]}
   end
 
   @doc """

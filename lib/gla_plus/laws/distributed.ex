@@ -5,7 +5,7 @@ defmodule GlaPlus.Laws.Distributed do
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
-  `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`,
+  `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
   `fenced_writes/1`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
@@ -180,6 +180,48 @@ defmodule GlaPlus.Laws.Distributed do
     accounted = entries(view, completed) ++ entries(view, handed_on)
     length(ids) == length(accounted) and included?(ids, accounted)
   end
+
+  @doc "Some sequential order of the completed operations respects real time and all replies."
+  @spec linearizable(view(), term(), term(), term()) :: boolean()
+  def linearizable(view, history, initial, step) do
+    ops = entries(view, history)
+
+    if length(ops) > 4, do: :erlang.error({:too_many_operations, length(ops)})
+    validate_times(ops, [])
+    order(ops, initial, step)
+  end
+
+  defp validate_times([], _seen), do: :ok
+
+  defp validate_times([{start, finish, _, _} | rest], seen)
+       when is_integer(start) and is_integer(finish) and start < finish do
+    if :lists.member(start, seen) or :lists.member(finish, seen),
+      do: :erlang.error({:repeated_position, start, finish})
+
+    validate_times(rest, [start, finish | seen])
+  end
+
+  defp validate_times([bad | _], _seen), do: :erlang.error({:bad_operation, bad})
+
+  defp order([], _state, _step), do: true
+  defp order(ops, state, step), do: try_next(ops, [], state, step)
+
+  # Any operation that started before the first outstanding response
+  # can go next. Try the others too if this choice leads to a dead end.
+  defp try_next([], _skipped, _state, _step), do: false
+
+  defp try_next([{start, _, request, reply} = op | rest], skipped, state, {m, f} = step) do
+    remaining = skipped ++ rest
+
+    (eligible?(remaining, start) and
+       case apply(m, f, [state, request]) do
+         {actual, next} -> actual === reply and order(remaining, next, step)
+         other -> :erlang.error({:bad_transition, other})
+       end) or try_next(rest, [op | skipped], state, step)
+  end
+
+  defp eligible?([], _start), do: true
+  defp eligible?([{_, finish, _, _} | rest], start), do: finish > start and eligible?(rest, start)
 
   defp entries(view, fun) do
     case call(fun, view) do

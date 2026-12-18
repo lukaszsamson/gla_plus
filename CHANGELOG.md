@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `GlaPlus.Laws.linearizable/3` checks up to four completed operations
+  against a sequential reference, preserving the order of calls that
+  did not overlap.
+
 - `GlaPlus.Laws.clean_handoff/3` checks that every accepted request
   was completed or handed to a successor exactly once at shutdown.
 

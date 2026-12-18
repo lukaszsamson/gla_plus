@@ -403,6 +403,23 @@ defmodule GlaPlus.Compiler do
   @prelude %{
     {Module, :concat, 2} => {:module_concat, []},
     {:erlang, :phash2, 2} => {:phash2, []},
+    {:erpc, :call, 2} => {:erpc_call, [:infinity]},
+    {:erpc, :call, 3} => {:erpc_call, []},
+    {:erpc, :cast, 2} => {:erpc_cast, []},
+    {:erpc, :multicall, 2} => {:erpc_multi, [:infinity]},
+    {:erpc, :multicall, 3} => {:erpc_multi, []},
+    {:erpc, :send_request, 2} => {:erpc_send, []},
+    {:erpc, :receive_response, 1} => {:erpc_receive, [:infinity]},
+    {:erpc, :receive_response, 2} => {:erpc_receive, []},
+    {:erpc, :wait_response, 1} => {:erpc_wait, [0]},
+    {:erpc, :wait_response, 2} => {:erpc_wait, []},
+    {:erpc, :check_response, 2} => {:erpc_check, []},
+    {GenServer, :multi_call, 2} => {:multi_call, []},
+    {GenServer, :multi_call, 3} => {:multi_call, [:infinity]},
+    {GenServer, :multi_call, 4} => {:multi_call, []},
+    {:gen_server, :multi_call, 2} => {:multi_call, []},
+    {:gen_server, :multi_call, 3} => {:multi_call, [:infinity]},
+    {:gen_server, :multi_call, 4} => {:multi_call, []},
     {GenServer, :stop, 1} => {:stop, [:normal, :infinity]},
     {GenServer, :stop, 2} => {:stop, [:infinity]},
     {GenServer, :stop, 3} => {:stop, []},
@@ -577,6 +594,15 @@ defmodule GlaPlus.Compiler do
               {m, f} != {:proc_lib, :spawn_monitor},
               do: {m, f, 3}
 
+  @erpc_mfa [
+    {:erpc, :call, 4},
+    {:erpc, :call, 5},
+    {:erpc, :cast, 4},
+    {:erpc, :multicall, 4},
+    {:erpc, :multicall, 5},
+    {:erpc, :send_request, 4}
+  ]
+
   defp supported_other?(mod, fun, arity) do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
       is_map_key(@intrinsics, {mod, fun, arity}) or
@@ -605,7 +631,8 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {GlaPlus.Prelude, :gl_retry_delays, 1} or
       {mod, fun, arity} == {GlaPlus.Model, :choose, 1} or
       {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
-      {mod, fun, arity} in @spawn3 or {mod, fun, arity} == {:erlang, :spawn_opt, 4} or
+      {mod, fun, arity} in @erpc_mfa or {mod, fun, arity} in @spawn3 or
+      {mod, fun, arity} == {:erlang, :spawn_opt, 4} or
       {mod, fun, arity} in @starts or
       (mod in @otp_process and core_of(mod) != :error) or
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
@@ -2931,6 +2958,32 @@ defmodule GlaPlus.Compiler do
       fun in [:async_stream, :async_stream_nolink]
   end
 
+  # Evaluate the arguments on the caller, including self() and node().
+  # Only the application itself belongs to the worker. Keep the target
+  # and arity visible to the compiler when written out at the call site.
+  defp erpc_fun(op, [site, mod, fun, args | timeout]) do
+    {values, body} =
+      case list_elements(args) do
+        {:ok, elems} ->
+          {elems, fn vars -> :cerl.c_call(mod, fun, vars) end}
+
+        :error ->
+          {[args],
+           fn [list] ->
+             :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), [mod, fun, list])
+           end}
+      end
+
+    inputs = [site | values]
+    [dest | argv] = vars = for i <- 1..length(inputs), do: :cerl.c_var(:"gla$rpc#{i}")
+    job = :cerl.c_fun([], body.(argv))
+    call = :cerl.c_call(:cerl.c_atom(:erpc), :cerl.c_atom(op), [dest, job | timeout])
+
+    Enum.reduce(Enum.reverse(Enum.zip(vars, inputs)), call, fn {var, value}, rest ->
+      :cerl.c_let([var], value, rest)
+    end)
+  end
+
   defp comp_call(node, env, ctx, k) do
     m = :cerl.call_module(node)
     f = :cerl.call_name(node)
@@ -2939,6 +2992,11 @@ defmodule GlaPlus.Compiler do
     mfa = if lit?, do: {:cerl.concrete(m), :cerl.concrete(f), length(args)}
 
     cond do
+      mfa in @erpc_mfa and stub(:erpc, elem(mfa, 1), length(args)) == nil ->
+        if mfa == {:erpc, :send_request, 4} and :cerl.type(Enum.at(args, 1)) == :fun,
+          do: unsup(":erpc request collections", ctx),
+          else: comp(erpc_fun(elem(mfa, 1), args), env, ctx, k)
+
       # apply(Mod, Fun, [A, B]) and apply(Fun, [A, B]) with the arguments
       # written out: the call they stand for
       mfa == {:erlang, :apply, 3} and stub(:erlang, :apply, 3) == nil ->
@@ -2994,6 +3052,7 @@ defmodule GlaPlus.Compiler do
               registry_options:
                 "Registry.start_link with options other than keys, name, meta and partitions",
               registry_parallel: "Registry.dispatch with parallel: true",
+              erpc_timeout: ":erpc.call with an absolute timeout",
               spawn_opt: "spawn_opt with options other than link and monitor",
               task_stream_options:
                 "Task.async_stream with options other than max_concurrency, ordered and timeout",
@@ -3847,6 +3906,7 @@ defmodule GlaPlus.Compiler do
     {:erlang, :group_leader, 2} => {"set_group_leader", [0, 1]},
     {Process, :group_leader, 0} => {"group_leader", []},
     {Process, :group_leader, 2} => {"set_group_leader", [1, 0]},
+    {GlaPlus.Prelude, :erpc_request, 3} => {"erpc", [0, 1, 2]},
     {:erlang, :alias, 0} => {"alias", []},
     {:erlang, :alias, 1} => {"alias", [0]},
     {:erlang, :unalias, 1} => {"unalias", [0]},
@@ -4022,11 +4082,13 @@ defmodule GlaPlus.Compiler do
     )
   end
 
-  @effects Map.keys(@sys) ++
+  @effects @erpc_mfa ++
+             Map.keys(@sys) ++
              [{:erlang, :spawn_opt, 4} | @spawn3] ++
              Map.keys(@prelude) ++
              @starts ++
              [
+               {GlaPlus.Prelude, :multi_send, 2},
                {GenServer, :call, 2},
                {GenServer, :call, 3},
                {GenServer, :cast, 2},
@@ -4474,6 +4536,14 @@ defmodule GlaPlus.Compiler do
         if op in ["gn_register", "gn_replace"] and Process.get(:gla_distributed),
           do: Process.put(:gla_spawns, true)
 
+        if op == "erpc" do
+          Process.put(:gla_spawns, true)
+
+          assume(
+            ":erpc workers use max_spawns. The view records a completed call as a normal worker exit. The request monitor receives the result. Exception stacks are empty."
+          )
+        end
+
         if op == "spawn" do
           Process.put(:gla_spawns, true)
 
@@ -4500,7 +4570,7 @@ defmodule GlaPlus.Compiler do
           :choice
         )
 
-      # proc_lib:stop/3 shares its timeout between two receives. The
+      # proc_lib:stop/3 and erpc:multicall share a timeout across receives. The
       # kernel clock stays at zero in a scenario without a clock.
       {mod, fun, arity} == {GlaPlus.Prelude, :stop_time, 0} ->
         bif("ClockNow", [{heap(), MapSet.new()}], ctx, k)
@@ -4985,6 +5055,9 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {Code, :ensure_loaded, 1} ->
         assume("Code.ensure_loaded/1 finds every module it is asked for")
         kf.({"TTup(<<TAtom(\"module\"), #{elem(hd(vs), 0)}>>)", fvs(vs)})
+
+      {mod, fun, arity} == {GlaPlus.Prelude, :multi_send, 2} ->
+        effect("OMultiSend", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
 
       # send/3: the options (noconnect, nosuspend) concern other nodes
       {mod, fun, arity} in [{:erlang, :send, 3}, {Process, :send, 3}] ->
@@ -5963,7 +6036,8 @@ defmodule GlaPlus.Compiler do
       is_map_key(@intrinsics, mfa) ->
         not elem(@intrinsics[mfa], 1)
 
-      is_map_key(@prelude, mfa) or mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] ->
+      mfa in @erpc_mfa or is_map_key(@prelude, mfa) or
+          mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] ->
         false
 
       true ->

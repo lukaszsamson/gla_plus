@@ -511,6 +511,275 @@ defmodule GlaPlus.Prelude do
   end
 
   @doc """
+  erpc:call uses the caller for a local call with no timeout. Otherwise
+  the worker reports its result in the monitor signal. Giving up the
+  monitor does not withdraw the request or stop a running worker.
+  """
+  def erpc_call(site, job, opts) when is_atom(site) and is_function(job, 0) do
+    case erpc_options(opts) do
+      {:infinity, false} when site == node() ->
+        erpc_result(nil, erpc_execute(nil, job))
+
+      {timeout, _} ->
+        erpc_receive(erpc_send(site, job), timeout)
+    end
+  end
+
+  def erpc_call(_, _, _), do: :erlang.error({:erpc, :badarg})
+
+  if String.to_integer(System.otp_release()) >= 28 do
+    defp erpc_options(opts) when is_map(opts) do
+      always = Map.get(opts, :always_spawn, false)
+      if not is_boolean(always), do: :erlang.error({:erpc, :badarg})
+      {erpc_timeout(Map.get(opts, :timeout, :infinity)), always}
+    end
+  end
+
+  defp erpc_options(timeout), do: {erpc_timeout(timeout), false}
+
+  defp erpc_timeout(:infinity), do: :infinity
+  defp erpc_timeout(n) when is_integer(n) and n >= 0, do: n
+  defp erpc_timeout({:abs, _}), do: __MODULE__.unsupported(:erpc_timeout)
+  defp erpc_timeout(_), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def erpc_send(site, job) when is_atom(site) and is_function(job, 0) do
+    tag = make_ref()
+    ref = __MODULE__.erpc_request(site, fn -> erpc_execute(tag, job) end, :monitor)
+    [tag | ref]
+  end
+
+  def erpc_send(_, _), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def erpc_receive([tag | ref], timeout) when is_reference(tag) and is_reference(ref) do
+    receive do
+      {:DOWN, ^ref, :process, _, reason} -> erpc_result(tag, reason)
+    after
+      erpc_timeout(timeout) -> erpc_abandon(tag, ref)
+    end
+  end
+
+  def erpc_receive(_, _), do: :erlang.error({:erpc, :badarg})
+
+  # When demonitor loses the race, the answer can already be in the mailbox.
+  defp erpc_abandon(tag, ref) do
+    if Process.demonitor(ref, [:info]), do: :erlang.error({:erpc, :timeout})
+
+    receive do
+      {:DOWN, ^ref, :process, _, reason} -> erpc_result(tag, reason)
+    after
+      0 -> :erlang.error({:erpc, :badarg})
+    end
+  end
+
+  @doc false
+  def erpc_wait([tag | ref], timeout) when is_reference(tag) and is_reference(ref) do
+    receive do
+      {:DOWN, ^ref, :process, _, reason} -> {:response, erpc_result(tag, reason)}
+    after
+      erpc_timeout(timeout) -> :no_response
+    end
+  end
+
+  def erpc_wait(_, _), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def erpc_check(msg, [tag | ref]) when is_reference(tag) and is_reference(ref) do
+    case msg do
+      {:DOWN, ^ref, :process, _, reason} -> {:response, erpc_result(tag, reason)}
+      {:spawn_reply, ^ref, :error, reason} -> :erlang.error({:erpc, reason})
+      _ -> :no_response
+    end
+  end
+
+  def erpc_check(_, _), do: :erlang.error({:erpc, :badarg})
+
+  defp erpc_execute(tag, job) do
+    {tag, :return, job.()}
+  catch
+    :error, reason -> {tag, :error, reason, []}
+    kind, reason -> {tag, kind, reason}
+  end
+
+  defp erpc_result(tag, {tag, :return, value}), do: value
+  defp erpc_result(tag, {tag, :throw, value}), do: throw(value)
+  defp erpc_result(tag, {tag, :exit, reason}), do: exit({:exception, reason})
+
+  defp erpc_result(tag, {tag, :error, reason, stack}),
+    do: :erlang.error({:exception, reason, stack})
+
+  defp erpc_result(_, :noconnection), do: :erlang.error({:erpc, :noconnection})
+  defp erpc_result(_, reason), do: exit({:signal, reason})
+
+  @doc false
+  def erpc_cast(site, job) when is_atom(site) and is_function(job, 0) do
+    __MODULE__.erpc_request(site, job, :none)
+    :ok
+  end
+
+  def erpc_cast(_, _), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def erpc_request(_site, _job, _mode), do: :erlang.nif_error(:model_only)
+
+  @doc """
+  Like erpc:multicall, send all the requests before running at most one
+  locally in the caller. Keep the order of the nodes, including repeats.
+  """
+  def erpc_multi(sites, job, opts) when is_list(sites) and is_function(job, 0) do
+    {timeout, always} = erpc_options(opts)
+    start = __MODULE__.stop_time()
+    tag = make_ref()
+    worker = fn -> erpc_execute(tag, job) end
+    local = timeout == :infinity and not always
+    {order, pending} = erpc_requests(sites, worker, local, [], %{})
+
+    replies =
+      if :local in order, do: %{local: erpc_outcome(tag, erpc_execute(tag, job))}, else: %{}
+
+    answers = erpc_collect(pending, tag, start, timeout, replies)
+    erpc_order(order, answers, [])
+  end
+
+  def erpc_multi(_, _, _), do: :erlang.error({:erpc, :badarg})
+
+  defp erpc_requests([], _, _, order, pending), do: {order, pending}
+
+  defp erpc_requests([site | rest], job, true, order, pending) when site == node(),
+    do: erpc_requests(rest, job, false, [:local | order], pending)
+
+  defp erpc_requests([site | rest], job, local, order, pending) when is_atom(site) do
+    ref = __MODULE__.erpc_request(site, job, :monitor)
+    erpc_requests(rest, job, local, [ref | order], Map.put(pending, ref, true))
+  end
+
+  defp erpc_requests(_, _, _, _, pending) do
+    Enum.each(Map.keys(pending), fn ref -> Process.demonitor(ref, [:flush]) end)
+    :erlang.error({:erpc, :badarg})
+  end
+
+  # Unlike gen_server:multi_call, erpc takes the next answer from
+  # any of the workers, then puts the results in order at the end.
+  defp erpc_collect(pending, _, _, _, replies) when map_size(pending) == 0, do: replies
+
+  defp erpc_collect(pending, tag, start, timeout, replies) do
+    left =
+      if timeout == :infinity,
+        do: :infinity,
+        else: max(0, timeout - (__MODULE__.stop_time() - start))
+
+    receive do
+      {:DOWN, ref, :process, _, reason} when is_map_key(pending, ref) ->
+        answers = Map.put(replies, ref, erpc_outcome(tag, reason))
+        erpc_collect(Map.delete(pending, ref), tag, start, timeout, answers)
+    after
+      left -> erpc_abandon_all(Map.keys(pending), tag, replies)
+    end
+  end
+
+  defp erpc_abandon_all([], _, replies), do: replies
+
+  defp erpc_abandon_all([ref | rest], tag, replies) do
+    answer =
+      try do
+        {:ok, erpc_abandon(tag, ref)}
+      catch
+        kind, reason -> {kind, reason}
+      end
+
+    erpc_abandon_all(rest, tag, Map.put(replies, ref, answer))
+  end
+
+  defp erpc_order([], _, acc), do: acc
+
+  defp erpc_order([ref | rest], answers, acc),
+    do: erpc_order(rest, answers, [Map.fetch!(answers, ref) | acc])
+
+  defp erpc_outcome(tag, reason) do
+    {:ok, erpc_result(tag, reason)}
+  catch
+    kind, value -> {kind, value}
+  end
+
+  @doc """
+  Like mc_send and mc_recv in gen_server.erl: one alias and one timer
+  for the whole call. The monitors are private to this receive, so
+  an ordinary DOWN with the pinned reference suffices.
+  """
+  def multi_call(name, request), do: multi_call([node() | Node.list()], name, request, :infinity)
+
+  def multi_call(nodes, name, request, timeout)
+      when is_list(nodes) and is_atom(name) and
+             (timeout == :infinity or (is_integer(timeout) and timeout >= 0)) do
+    tag = :erlang.alias()
+    timer = if timeout != :infinity, do: :erlang.start_timer(timeout, self(), tag)
+    pending = multi_requests(nodes, name, request, tag, timer, [])
+    multi_replies(pending, tag, timer, [], [])
+  end
+
+  defp multi_requests([], _, _, _, _, acc), do: acc
+
+  defp multi_requests([site | rest], name, request, tag, timer, acc) when is_atom(site) do
+    dest = {name, site}
+    ref = Process.monitor(dest)
+    from = {self(), [[:alias | tag] | ref]}
+    __MODULE__.multi_send(dest, {:"$gen_call", from, request})
+    multi_requests(rest, name, request, tag, timer, [{site, ref} | acc])
+  end
+
+  defp multi_requests(_, _, _, tag, timer, acc) do
+    :erlang.unalias(tag)
+    multi_cancel(timer, tag)
+    multi_drain(acc, tag, [], [])
+    :erlang.error(:badarg)
+  end
+
+  @doc false
+  def multi_send(_dest, _msg), do: :erlang.nif_error(:model_only)
+
+  defp multi_cancel(timer, tag) do
+    if timer != nil and :erlang.cancel_timer(timer) == false do
+      receive do: ({:timeout, ^timer, ^tag} -> :ok)
+    end
+  end
+
+  defp multi_replies([], tag, timer, replies, bad) do
+    multi_cancel(timer, tag)
+    :erlang.unalias(tag)
+    {replies, bad}
+  end
+
+  defp multi_replies([{site, ref} | rest] = pending, tag, timer, replies, bad) do
+    receive do
+      {[[:alias | ^tag] | ^ref], value} ->
+        Process.demonitor(ref, [:flush])
+        multi_replies(rest, tag, timer, [{site, value} | replies], bad)
+
+      {:DOWN, ^ref, :process, _, _} ->
+        multi_replies(rest, tag, timer, replies, [site | bad])
+
+      {:timeout, ^timer, ^tag} when is_reference(timer) ->
+        :erlang.unalias(tag)
+        multi_drain(pending, tag, replies, bad)
+    end
+  end
+
+  # A reply for an earlier node can already be in the mailbox.
+  defp multi_drain([], _, replies, bad), do: {replies, bad}
+
+  defp multi_drain([{site, ref} | rest], tag, replies, bad) do
+    Process.demonitor(ref)
+
+    receive do
+      {[[:alias | ^tag] | ^ref], value} -> multi_drain(rest, tag, [{site, value} | replies], bad)
+      {:DOWN, ^ref, :process, _, _} -> multi_drain(rest, tag, replies, [site | bad])
+    after
+      0 -> multi_drain(rest, tag, replies, [site | bad])
+    end
+  end
+
+  @doc """
   `gen_server:send_request/2`: a call in two halves, as `gen.erl` has
   it. The request is `{'$gen_call', {self(), Ref}, Request}` with a
   monitor's reference; the reply arrives as a message for

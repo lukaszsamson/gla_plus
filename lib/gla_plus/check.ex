@@ -1939,6 +1939,7 @@ defmodule GlaPlus.Check do
   defp describe_in("gn_write", _), do: "the name server processes a registration change"
   defp describe_in("gn_down", _), do: "the name server removes a monitored registration"
   defp describe_in("gn_sync", _), do: "the name servers reconcile registrations"
+  defp describe_in("erpc", site), do: "the erpc request reaches #{short(site)}"
   defp describe_in("gn_resolve", _), do: "the name server starts a conflict resolver"
   defp describe_in("gn_resolved", _), do: "the name server applies the resolver's result"
   defp describe_in("gn_resume", _), do: "the global name request resumes"

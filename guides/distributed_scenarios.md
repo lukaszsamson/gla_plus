@@ -149,6 +149,9 @@ What the model has between nodes:
   way when the link goes, and is then lost.
 - `GenServer.call` and `GenServer.cast` to a server on another node
   ("A call to another node", below).
+- `GenServer.multi_call` and `:gen_server.multi_call` to a registered name.
+- `:erpc.call`, `:erpc.cast`, `:erpc.multicall` and individual asynchronous
+  requests.
 - Monitors of a process of another node; a link goes and they end with
   `:noconnection`. The request is on its way to the node like a
   message, in its place among the messages of its sender: a link that
@@ -352,6 +355,51 @@ What is not modelled of a call between nodes (the result lists it among
 its assumptions): a link goes only where the scenario's code takes it
 away.
 
+## Calling several servers
+
+`GenServer.multi_call(nodes, name, request, timeout)` monitors each
+`{name, node}` and sends the request before waiting for any reply.
+The monitor can establish a connection. The send cannot reopen one
+that went down in between. The two-argument form uses the caller's
+node and its connected peers.
+
+One alias and one timer cover the whole call. A finite timeout uses
+the scenario's timer budget. When it fires, replies already in the
+mailbox still count. Later replies to the closed alias are dropped.
+The result is `{replies, bad_nodes}` in the order of the requested
+nodes. A missing name, a disconnected peer or a timeout can all put
+a node in `bad_nodes`. A server on that list may have done the work.
+
+## Running a function on another node
+
+`:erpc.call(node, module, function, args)` evaluates the arguments on
+the caller. A worker runs the function on the destination when the
+request reaches it. The result travels back in the worker's monitor
+signal. The connection can fail before the worker starts or after it
+has made a change. Both can give the caller `{:erpc, :noconnection}`.
+Giving up the call on timeout leaves the work free to run.
+
+The zero-argument function form works too. A local call with an
+infinite timeout runs in the caller unless `always_spawn: true` is set
+(OTP 28 and later). Allow one slot in `max_spawns` for each worker.
+`:erpc.cast` starts work without waiting for a result. `:erpc.multicall`
+returns one result per input node, including failures.
+
+For a single `:erpc.send_request`, `wait_response` can return
+`:no_response` and leave the request outstanding. `receive_response`
+abandons it on timeout. A process doing its own receive can use
+`check_response` to recognise the answer.
+
+For a call or request, the model records a worker returning a result or
+reporting an exception as a normal exit. Only the request monitor gets
+the result. The model also uses a `DOWN` for a connection failure before
+the spawn, where OTP can send a `spawn_reply`. Use `check_response` to
+interpret these messages. Exception stacks are empty.
+
+Use relative timeouts or `:infinity`. With a clock, all the workers of
+an `:erpc.multicall` share one deadline. Without one, the wait can time
+out at any step.
+
 ## Links between nodes: `links:`, `auto_connect:`, `Node.connect/1`, `Node.disconnect/1`
 
 By default every two nodes are linked at the start. `links: [{:a, :b},
@@ -487,10 +535,9 @@ Each of these stops the check as `unsupported` and names what was
 reached:
 
 - more than three nodes;
-- `GenServer.multi_call` and `GenServer.abcast`, `:erpc`, `:rpc` and
-  `Node.spawn` (as calls the model does not have), and
-  `GenServer.start` or `start_link` of a process on another node (a
-  process started during the run is on its creator's node);
+- `GenServer.abcast`, `:erpc` request collections and absolute timeouts,
+  `:rpc`, `Node.spawn` and `GenServer.start` or `start_link` of a process
+  on another node;
 - `Process.exit/2` to an alias of a process on another node;
 - `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
   by one process;
@@ -645,7 +692,7 @@ Some traces get no script, and the task prints why (`replay: not written
   than two seconds.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
   a `gen_statem`, `:global`,
-  `:pg`, `Registry`, local `GenServer.stop`.
+  `:pg`, `Registry`, local `GenServer.stop`, `GenServer.multi_call` and `:erpc`.
 
 The real nodes have other names than the scenario's. A name in the
 arguments of the scenario is given as the real one; code that has

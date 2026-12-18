@@ -904,6 +904,8 @@ OCast(to, req, k, env, h, loc)  == [tag |-> "cast", to |-> to, req |-> req,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
 OSend(to, msg, k, env, h, loc)  == [tag |-> "send", to |-> to, msg |-> msg,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
+OMultiSend(to, msg, k, env, h, loc) == [tag |-> "send", to |-> to, msg |-> msg, noconnect |-> TRUE,
+                                        k |-> k, env |-> env, h |-> h, loc |-> loc]
 OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> val,
                                       k |-> k, env |-> env, h |-> h, loc |-> loc]
 (* A nondeterministic choice among the elements of the list opts. *)

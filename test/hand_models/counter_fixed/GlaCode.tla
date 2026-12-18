@@ -75,6 +75,7 @@ GlaLifecycle == FALSE
 GlaNodes == {}
 GlaInitialNode(p) == TAtom("nonode@nohost")
 GlaInitialLinks == {}
+GlaConnectAll == FALSE
 GlaAutoConnect == TRUE
 GlaBoots == [gla_n \in GlaNodes |-> <<>>]
 GlaBootSet == {}

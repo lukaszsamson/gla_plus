@@ -193,7 +193,7 @@ What the model has between nodes:
   has a link to; `get_members` and `which_groups` can lag behind a
   join, leave, death or disconnect on the other node. On three nodes a
   scope does not pass on what it knows of a third node's members.
-- `:global` names and locks, on two nodes only (below).
+- `:global` names, locks and transactions (below).
 
 `view.connected` is `true` while every node sees every other (always,
 on one node); `view.links` lists the links that are there, as pairs of
@@ -420,7 +420,7 @@ dist_auto_connect never`): the message is lost, the monitor and the
 link end with `:noconnection`, and only `Node.connect/1` makes the
 link.
 
-Three nodes are those of `-connect_all false`: no node is connected
+By default three nodes are those of `-connect_all false`: no node is connected
 because a third one knows it, and none is disconnected to keep
 partitions from overlapping. So a - b and b - c without a - c can last.
 On real nodes with the default settings it does not:
@@ -512,22 +512,34 @@ checker does not inject node failures by itself.
 
 ## `:global`
 
-`:global` names (also `{:global, name}` names of a GenServer), locks
-(`set_lock`, `del_lock`) and `trans` are modelled on two nodes that are
-linked at the start, with `auto_connect: true` and no node that stops.
-Each node decides a lock request for itself; a failed request rolls
-back the nodes that granted it. After a partition each node can
-register the same name; when the nodes find each other the name
-servers resolve the conflict (the default resolver, or the program's
-own, which runs as a process). The guide "Scenarios and properties"
-has the details.
+A lock request can cover one, two or three nodes. Each lock server
+decides separately. If one refuses, the caller releases the locks on
+all nodes that replied `true`. OTP ignores unreachable nodes in the
+decision. This also applies to `:global.trans`.
 
-`:global` stops the check as `unsupported` on three nodes, with
-`auto_connect: false`, with `links:` that leave the two nodes without
-their link at the start, and after a node has stopped (or when a node
-stops while `:global` has names or locks). Also unsupported: a
-disconnect while a resolver of a name conflict runs, and a conflict
-between two processes of one node.
+On three nodes, choose how names are shared (including GenServer names
+of the form `{:global, name}`).
+
+- By default the nodes run with `-connect_all false`. Even with all
+  three links up, each node can register the same name independently.
+  Locks still reach the requested nodes. Calling `:global.sync/0` with
+  connected peers or registering a pid behind a link that cannot be
+  made stops the check as unsupported.
+- Set `connect_all: true` to start with all three name servers in sync.
+  All three links and `auto_connect: true` are required. Registrations
+  are serialized, but readers can see a change on one node before it
+  reaches another. A disconnect or node stop ends the check as
+  unsupported because OTP may cut additional links to prevent
+  overlapping partitions. Pass the same option to `ThreeNodes.run/3`.
+
+On two nodes, `:global` needs an initial link and `auto_connect: true`.
+After a partition each node can register the same name. When the nodes
+find each other the name servers resolve the conflict. A disconnect
+while a resolver runs and a conflict between two processes of one node
+are unsupported. The guide "Scenarios and properties" has the details.
+
+On either topology a node stop while names or locks are held, or a
+use of `:global` after a node has stopped, is unsupported.
 
 ## What is not modelled
 

@@ -4,12 +4,16 @@ defmodule GlaPlus.ThreeNodes do
   `:peer` nodes a, b and c, a function of a module on each, given the
   pids of the two others in the order of the nodes.
 
-  The nodes are started with `-connect_all false`: a node is connected
+  By default the nodes are started with `-connect_all false`: a node is connected
   to the nodes it was connected to and to no other, and `:global` does
   not disconnect anybody to keep partitions from overlapping. That is
   what the model has. By default every node is connected to every
   other before the functions start; `links:` says which links there
   are instead (`[{:a, :b}, {:b, :c}]`: a and c have none).
+
+  `connect_all: true` starts the three nodes with OTP's shared
+  `:global` namespace and waits for all three name servers to sync
+  before running the functions. All three links must be present.
 
   `auto_connect: false` starts them with `-kernel dist_auto_connect
   never` as well: a link that is not there is not made by a send, a
@@ -63,6 +67,7 @@ defmodule GlaPlus.ThreeNodes do
   """
 
   @sides [:a, :b, :c]
+  @links [{:a, :b}, {:a, :c}, {:b, :c}]
 
   @doc """
   Writes the runner's modules and the modules of the Elixir `files` as
@@ -86,7 +91,7 @@ defmodule GlaPlus.ThreeNodes do
   tuple, normalised (`GlaPlus.TwoNodes.norm/2`, the nodes' names as
   `:a`, `:b` and `:c`), or `{:not_finished, _}`.
 
-  Options: `links:` and `auto_connect:` as above; `await:` the sides
+  Options: `links:`, `connect_all:` and `auto_connect:` as above; `await:` the sides
   whose results are waited for (the others are `:not_awaited`: a
   process that is meant to end without one); `restart:` what runs on a
   node that a process stops and starts again (`GlaPlus.Node`), an entry
@@ -100,13 +105,23 @@ defmodule GlaPlus.ThreeNodes do
   @spec run(Path.t(), module(), [atom(), ...], keyword()) :: term()
   def run(dir, mod, [_, _, _] = funs, opts \\ []) do
     auto = Keyword.get(opts, :auto_connect, true)
-    links = Keyword.get(opts, :links, [{:a, :b}, {:a, :c}, {:b, :c}])
+    links = Keyword.get(opts, :links, @links)
+    all = Keyword.get(opts, :connect_all, false)
+
+    if all do
+      pairs = MapSet.new(links, fn {a, b} -> if a < b, do: {a, b}, else: {b, a} end)
+
+      unless auto and pairs == MapSet.new(@links) do
+        raise ArgumentError, "connect_all: true requires all three links and auto_connect: true"
+      end
+    end
+
     await = Keyword.get(opts, :await, @sides)
     id = System.unique_integer([:positive])
 
     # (the nodes are started inside the cleanup: if one does not start,
     # the ones before it are stopped)
-    GlaPlus.NodeRestarts.with_nodes(@sides, &peer(dir, auto, id, &1), fn started ->
+    GlaPlus.NodeRestarts.with_nodes(@sides, &peer(dir, auto, all, id, &1), fn started ->
       peer = Map.new(Enum.zip(@sides, started))
       names = Map.new(Enum.zip(Enum.map(started, &elem(&1, 1)), @sides))
 
@@ -114,6 +129,10 @@ defmodule GlaPlus.ThreeNodes do
         {px, _} = peer[x]
         {_, ny} = peer[y]
         true = :peer.call(px, Node, :connect, [ny])
+      end
+
+      if all do
+        for {p, _} <- started, do: :ok = :peer.call(p, :global, :sync, [])
       end
 
       linked =
@@ -150,7 +169,7 @@ defmodule GlaPlus.ThreeNodes do
         %{
           sides: @sides,
           peer: peer,
-          start: &peer(dir, auto, id, &1),
+          start: &peer(dir, auto, all, id, &1),
           runner: GlaPlus.ThreeNodes.Runner,
           mod: mod,
           go: go,
@@ -163,7 +182,7 @@ defmodule GlaPlus.ThreeNodes do
     end)
   end
 
-  defp peer(dir, auto, id, side) do
+  defp peer(dir, auto, all, id, side) do
     paths = Enum.flat_map([dir | :code.get_path()], &[~c"-pa", to_charlist(&1)])
     never = if auto, do: [], else: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
 
@@ -172,7 +191,7 @@ defmodule GlaPlus.ThreeNodes do
         name: :"gla_#{side}#{id}",
         host: ~c"127.0.0.1",
         longnames: true,
-        args: paths ++ [~c"-connect_all", ~c"false"] ++ never
+        args: paths ++ [~c"-connect_all", to_charlist(all)] ++ never
       })
 
     GlaPlus.NodeRestarts.track(peer)

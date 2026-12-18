@@ -1783,7 +1783,15 @@ defmodule GlaPlus.Check do
           "linked at the start: " <> Enum.map_join(links, ", ", fn {a, b} -> "#{a} - #{b}" end)
       end
 
+    global =
+      cond do
+        length(names) != 3 -> ""
+        scenario.connect_all -> ", shared :global names on three nodes that stay connected"
+        true -> ", local :global names (-connect_all false)"
+      end
+
     "delivery: #{length(names)} nodes (#{Enum.join(names, ", ")}), #{links}" <>
+      global <>
       if(scenario.auto_connect == false,
         do: ", a link is made only by Node.connect/1 (dist_auto_connect never)",
         else: ""

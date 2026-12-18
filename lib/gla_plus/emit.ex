@@ -324,6 +324,7 @@ defmodule GlaPlus.Emit do
     links = scenario.links || for a <- names, b <- names, a < b, do: {a, b}
 
     "GlaInitialLinks == {#{Enum.map_join(links, ", ", fn {a, b} -> "{#{term(a)}, #{term(b)}}" end)}}\n" <>
+      "GlaConnectAll == #{if scenario.connect_all, do: "TRUE", else: "FALSE"}\n" <>
       "GlaAutoConnect == #{if scenario.auto_connect, do: "TRUE", else: "FALSE"}"
   end
 

@@ -340,7 +340,64 @@ defmodule Fix.ThreeNodes do
   # ---- what is not modelled
   def global_name(_x, _y), do: :global.register_name(:one, self())
   def global_lock(_x, _y), do: :global.set_lock({:res, self()}, [node()], 0)
-  def global_lookup(_x, _y), do: :global.whereis_name(:one)
+  def global_sync(_, _), do: :global.sync()
+  def global_cut(b, _), do: Node.disconnect(node(b))
+
+  def global_owner(b, c) do
+    :yes = :global.register_name(:one, self())
+    send(b, :registered)
+    send(c, :registered)
+    :ok
+  end
+
+  def global_lookup(a, _) do
+    receive do: (:registered -> :ok)
+    {:global.whereis_name(:one) == a, :global.register_name(:one, self())}
+  end
+
+  def global_trans(b, c) do
+    :global.trans({:res, self()}, fn ->
+      send(b, :held)
+      send(c, :held)
+      receive do: (:tried -> :ok)
+      receive do: (:tried -> :ok)
+    end)
+  end
+
+  def global_try(a, _) do
+    receive do: (:held -> :ok)
+    answer = global_lock(nil, nil)
+    send(a, :tried)
+    answer
+  end
+
+  def global_hold(a, _) do
+    true = global_lock(nil, nil)
+    send(a, :held)
+    :ok
+  end
+
+  def global_rollback(b, c) do
+    receive do: (:held -> :ok)
+    false = :global.set_lock({:res, self()}, [node(), node(b), node(c)], 0)
+    :global.set_lock({:res, :next}, [node(), node(c)], 0)
+  end
+
+  def global_apart(b, c) do
+    id = {:res, self()}
+    nodes = [node(), node(b), node(c)]
+    true = :global.set_lock(id, nodes, 0)
+    true = :global.del_lock(id, nodes)
+    Node.list()
+  end
+
+  def global_keep(b, c) do
+    true = :global.set_lock({:res, self()}, [node(c)], 0)
+    true = Node.disconnect(node(b))
+    send(c, :held)
+    :ok
+  end
+
   def idle(_x, _y), do: :ok
   def kills(x, _y), do: Process.exit(x, :kill)
   def stops(x, _y), do: GenServer.stop(x)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Three-node checks support `:global` locks and transactions. Names
+  stay local by default. Set `connect_all: true` for shared registrations
+  on three nodes that stay connected.
+
 - Distributed checks can run `:erpc` calls, casts, multicalls and
   individual asynchronous requests. A timed-out call can still have
   effects on its destination. `GenServer.multi_call` sends to all

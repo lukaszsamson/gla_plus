@@ -1,8 +1,8 @@
 defmodule GlaPlus.Models.Global do
   @moduledoc """
   A lock is held separately on each requested node. Callers with the
-  same requester id can share it. A two-node request can acquire one
-  lock before the other node refuses it, in which case OTP releases the
+  same requester id can share it. A request can acquire one
+  lock before another node refuses it, in which case OTP releases the
   locks that succeeded. Retries use OTP's random backoff.
   Connected name servers share registrations and resolve conflicting names
   when a partition heals.
@@ -143,43 +143,53 @@ defmodule GlaPlus.Models.Global do
   defp try_lock(_id, []), do: true
   defp try_lock(id, [site]), do: request(:set, id, site) != false
 
-  defp try_lock(id, [a, b]) do
-    # global:local_lock_check/2 before the requests go to both servers.
-    if (node() == a or node() == b) and not K.gl_available(id, node()) do
+  # global:local_lock_check/2 before the requests go to the servers.
+  defp try_lock(id, sites) when length(sites) in [2, 3] do
+    if node() in sites and not K.gl_available(id, node()) do
       false
     else
-      [first, second] = GlaPlus.Model.choose([[a, b], [b, a]])
-      one = request(:set, id, first)
-      two = request(:set, id, second)
-      if one == true and two == false, do: request(:del, id, first)
-      if two == true and one == false, do: request(:del, id, second)
-      one != false and two != false
+      collect(id, order(sites), [], true)
     end
   end
 
   defp try_lock(_id, _sites), do: K.unsupported(:global_nodes)
 
-  def del_lock(id), do: del_lock(id, [node() | Node.list()])
+  # All the servers get a request, even after the first refusal.
+  # Only affirmative replies count for rollback. BadNodes are ignored.
+  defp collect(_id, [], _granted, true), do: true
 
-  def del_lock({_, _} = id, nodes) do
-    case sites(nodes) do
-      [] ->
-        true
+  defp collect(id, [], granted, false) do
+    release(id, order(granted))
+    false
+  end
 
-      [site] ->
-        request(:del, id, site)
-        true
-
-      [a, b] ->
-        [first, second] = GlaPlus.Model.choose([[a, b], [b, a]])
-        request(:del, id, first)
-        request(:del, id, second)
-        true
-
-      _ ->
-        K.unsupported(:global_nodes)
+  defp collect(id, [site | rest], granted, ok) do
+    case request(:set, id, site) do
+      true -> collect(id, rest, [site | granted], ok)
+      false -> collect(id, rest, granted, false)
+      :noconnection -> collect(id, rest, granted, ok)
     end
   end
+
+  def del_lock(id), do: del_lock(id, [node() | Node.list()])
+  def del_lock({_, _} = id, nodes), do: release(id, order(sites(nodes)))
+
+  defp release(_, []), do: true
+
+  defp release(id, [site | rest]) do
+    request(:del, id, site)
+    release(id, rest)
+  end
+
+  defp order([]), do: []
+  defp order([site]), do: [site]
+  defp order([a, b]), do: GlaPlus.Model.choose([[a, b], [b, a]])
+
+  defp order([a, b, c]) do
+    GlaPlus.Model.choose([[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]])
+  end
+
+  defp order(_), do: K.unsupported(:global_nodes)
 
   # multi_call monitors each remote server before sending with :noconnect.
   # A lost connection puts the node in BadNodes, which global ignores.

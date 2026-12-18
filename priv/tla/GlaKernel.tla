@@ -120,7 +120,7 @@ RemoteAddress(p, t) ==
 \* -kernel dist_auto_connect never). Nothing connects two nodes because a
 \* third one knows both, and no node is disconnected to keep the
 \* partitions from overlapping: three nodes of the model are nodes
-\* started with -connect_all false (and have no :global, see SysCall).
+\* started with -connect_all false unless the full mesh is fixed.
 \* For two nodes there is nothing to tell apart.
 AllLinks == {e \in SUBSET GlaNodes : Cardinality(e) = 2}
 Linked(s, a, b) == a = b \/ {a, b} \in s.conn
@@ -186,7 +186,7 @@ GnOwner(p, name) ==
   LET rows == {e \in GnLocal(p) : e.name = name /\ (Remote(p, e.pid) \/ Alive(e.pid))}
   IN IF rows = {} THEN NoProc ELSE (CHOOSE e \in rows : TRUE).pid
 ServerAt(p, t) == IF GlobalName(t) THEN GnOwner(p, Elem(t, 2)) ELSE ResAt(p, t)
-GnSites(p) == IF GlaNodes # {} /\ sys.gnReady THEN GlaNodes ELSE {NodeAt(p)}
+GnSites(p) == IF GlaNodes # {} /\ (~ManyNodes \/ GlaConnectAll) /\ sys.gnReady THEN GlaNodes ELSE {NodeAt(p)}
 GnWithout(rows, sites, name) == {e \in rows : e.site \notin sites \/ e.name # name}
 GnUpdate(rows, sites, name, q, method) ==
   GnWithout(rows, sites, name) \cup
@@ -481,7 +481,7 @@ Unburied(p) ==
      \/ \E e \in sys.rgk : e.owner = p
      \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
-     \/ p \in sys.glCalls
+     \/ \E x \in sys.glCalls : x[1] = p
      \/ \E e \in sys.gl : e.pid = p
      \/ \E e \in sys.ldr : e[1] = p
      \* (sys.atag is not a reason: every call adds to it, and what a dead
@@ -704,7 +704,8 @@ TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
 \* On a new connection every name server has the notification of the
 \* old one's end in its mailbox, before anything that comes over the
 \* new one: the locks of the holders it lost are gone by then.
-Noticed(locks) == {e \in locks : ~e.gone}
+HeldAcross(e, gla_lk) == {e.site, NodeAt(e.pid)} = gla_lk
+Noticed(locks, gla_lk) == {e \in locks : ~e.gone \/ ~HeldAcross(e, gla_lk)}
 \* net_kernel:monitor_nodes(true): {nodedown, Node} and {nodeup, Node} for
 \* the subscribers, each on its way like a message (when a node notices
 \* is not the moment the connection goes).
@@ -718,10 +719,10 @@ NodeNews(tag, e) ==
 NodeDowns(e) == {Signal(x[1], x[1], Info(TTup(<<TAtom("nodedown"), x[2]>>)), "mail") :
                    x \in {x \in sys.nodemon : Alive(x[1]) /\ {NodeAt(x[1]), x[2]} = e}}
 \* The link e is there (again).
-Connect(s, e) == [s EXCEPT !.conn = @ \cup {e}, !.connecting = @ \ {e}, !.gl = Noticed(@),
+Connect(s, e) == [s EXCEPT !.conn = @ \cup {e}, !.connecting = @ \ {e}, !.gl = Noticed(@, e),
                            !.doomed = @ \cup NodeNews("nodeup", e)]
-\* Registration transactions serialize writers. ETS readers on either
-\* node can see their server's change before the registrar has both replies.
+\* Registration transactions serialize writers. ETS readers can see
+\* their server's change before the registrar has all the replies.
 GnBegin(p, name, q, method, mb) ==
   LET sites == GnSites(p)
       w == [by |-> p, name |-> name, pid |-> q, method |-> method, todo |-> sites]
@@ -764,11 +765,12 @@ Disconnect(p, site, mb) ==
                      \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "down", 1>> : d \in gla_pend}
                      \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "down", 1>> : d \in gla_back}
            lost == {HalfLost(h) : h \in {h \in sys.flk : Across(gla_lk, h[1], h[2]) /\ Alive(h[1])}}
-       IN SysOk(True, [sys EXCEPT !.conn = @ \ {gla_lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc], !.glCalls = {},
+       IN SysOk(True, [sys EXCEPT !.conn = @ \ {gla_lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc],
+                   !.glCalls = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
                    !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
-                   !.gn = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
-                   !.gl = {IF e.site # NodeAt(e.pid) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons,
+                   !.gn = {IF HeldAcross(e, gla_lk) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
+                   !.gl = {IF HeldAcross(e, gla_lk) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons,
                    !.doomed = {IF d \in gla_late THEN FarCut(d) ELSE d :
                                  d \in {d \in @ \ gla_back : ~WireOnly(d) \/ ~Across(gla_lk, d[3], d[1])}}
                                 \cup lost \cup down
@@ -838,16 +840,17 @@ RpcRequest(p, site, job, mode, mb) ==
                     !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "erpc")}])
 
 SysCall(p, op, g2, mb, loc) ==
-  \* :global is the name server and the lock server of two nodes that
-  \* are fully connected or not at all, and connect by themselves. With
-  \* three nodes it would also connect them to each other and disconnect
-  \* them to keep partitions from overlapping; none of it is modelled.
-  \* (Nor two nodes that start apart: the name servers of the model have
-  \* met.)
-  IF (ManyNodes \/ (GlaNodes # {} /\ (~GlaAutoConnect \/ GlaInitialLinks # AllLinks \/ NodeLost(sys)))) /\ GnUse(op, g2)
-  THEN SysUnsup(IF ManyNodes THEN ":global on three nodes is not modelled"
+  \* OTP ignores nodeup for name exchange with -connect_all false.
+  \* With connect_all on, a cut can make global disconnect a third
+  \* node to prevent overlapping partitions. Keep that mesh fixed.
+  IF ManyNodes /\ GlaConnectAll /\
+     (op = "node_stop" \/ (op = "disconnect" /\ g2[1] \in GlaNodes /\ g2[1] # NodeAt(p)))
+  THEN SysUnsup("a partition or node stop with connect_all: true is not modelled")
+  ELSE IF ManyNodes /\ ~GlaConnectAll /\ op = "gn_sync" /\ (\E gla_lk \in sys.conn : NodeAt(p) \in gla_lk)
+  THEN SysUnsup(":global.sync with connect_all: false and connected peers is not modelled")
+  ELSE IF GlaNodes # {} /\ (NodeLost(sys) \/ (~ManyNodes /\ (~GlaAutoConnect \/ GlaInitialLinks # AllLinks))) /\ GnUse(op, g2)
+  THEN SysUnsup(IF NodeLost(sys) THEN ":global after a node has stopped is not modelled"
                 ELSE IF ~GlaAutoConnect THEN ":global with auto_connect: false is not modelled"
-                ELSE IF NodeLost(sys) THEN ":global after a node has stopped is not modelled"
                 ELSE ":global on nodes that start without their link is not modelled")
   ELSE IF GlaNodes # {} /\ GnBusy(p, op, g2) THEN [kind |-> "gn_wait"]
   ELSE IF GlaNodes # {} /\ op = "rg_new" THEN
@@ -1435,7 +1438,8 @@ SysCall(p, op, g2, mb, loc) ==
     [] op \in {"gn_register", "gn_replace"} ->
          IF ~IsPid(g2[2]) \/ PidOf(g2[2]) \notin Procs THEN SysUnsup("global registration of an external pid")
          ELSE LET q == PidOf(g2[2])
-              IN IF op = "gn_register" /\ (GnOwner(p, g2[1]) # NoProc \/ \E e \in GnLocal(p) : e.pid = q)
+              IN IF ManyNodes /\ Apart(p, NodeAt(q)) THEN SysUnsup("a global name for a disconnected pid")
+                 ELSE IF op = "gn_register" /\ (GnOwner(p, g2[1]) # NoProc \/ \E e \in GnLocal(p) : e.pid = q)
                  THEN SysOk(TAtom("no"), sys, mb)
                  ELSE GnBegin(p, g2[1], q, g2[3], mb)
     [] op = "gn_remove" -> IF GnOwner(p, g2[1]) = NoProc THEN SysOk(TAtom("ok"), sys, mb)
@@ -1447,15 +1451,16 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
     [] op = "gl_contact" ->
          IF g2[1] \notin GlaNodes THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE SysOk(True, [(IF g2[1] = NodeAt(p) THEN sys ELSE Connect(sys, {NodeAt(p), g2[1]})) EXCEPT !.glCalls = @ \cup {p}], mb)
-    [] op = "gl_reply" -> SysOk(IF p \in sys.glCalls THEN g2[1] ELSE TAtom("noconnection"),
-                                [sys EXCEPT !.glCalls = @ \ {p}], mb)
+         ELSE IF Apart(p, g2[1]) THEN SysOk(False, sys, mb)
+         ELSE SysOk(True, [Connect(sys, {NodeAt(p), g2[1]}) EXCEPT !.glCalls = @ \cup {<<p, g2[1]>>}], mb)
+    [] op = "gl_reply" -> SysOk(IF \E x \in sys.glCalls : x[1] = p THEN g2[1] ELSE TAtom("noconnection"),
+                                [sys EXCEPT !.glCalls = {x \in @ : x[1] # p}], mb)
     \* ---- global locks (GlaPlus.Models.Global) ------------------------------
     [] op \in {"gl_set", "gl_del", "gl_available"} ->
          IF ~IsTup(g2[1], 2) THEN SysBad
          ELSE IF g2[2] # NodeAt(p) /\ g2[2] \notin GlaNodes
          THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE IF g2[2] # NodeAt(p) /\ p \notin sys.glCalls THEN SysOk(TAtom("noconnection"), sys, mb)
+         ELSE IF g2[2] # NodeAt(p) /\ <<p, g2[2]>> \notin sys.glCalls THEN SysOk(TAtom("noconnection"), sys, mb)
          ELSE LET res == Elem(g2[1], 1)
                   req == Elem(g2[1], 2)
                   entry == [site |-> g2[2], res |-> res, req |-> req, pid |-> p, gone |-> FALSE]
@@ -3267,7 +3272,7 @@ Bury(p) ==
                                \* (a member that ends stays listed until PgForget)
                                !.pg     = {e \in @ : e[1] # p},
                                !.pgs    = {e \in @ : e[2] # p},
-                               !.glCalls = @ \ {p},
+                               !.glCalls = {x \in @ : x[1] # p},
                                !.gl     = {e \in @ : e.pid # p},
                                !.ldr    = {e \in @ : e[1] # p},
                                !.atag   = {r \in @ : r[1] # p},

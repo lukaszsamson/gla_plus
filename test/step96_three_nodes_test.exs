@@ -2,7 +2,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   @moduledoc """
   Three nodes with a link between every two of them that can be there or
   not, in the model and on three real nodes (`GlaPlus.ThreeNodes`, which
-  starts them with `-connect_all false`): what the nodes show has to be
+  by default starts them with `-connect_all false`): what the nodes show has to be
   one of the model's outcomes, and where the model has one outcome it is
   the one written here.
 
@@ -17,12 +17,12 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       with `:noconnection` and `:nodedown`;
     * a link that goes ends the monitors and links over it and no others;
     * `:pg`: a scope has the members of the nodes it is connected to.
+    * `:global`: local and shared names, lock rollback and transactions.
 
   Every check is exhaustive within its bounds (the defaults of
   `GlaPlus.Scenario`: mailboxes of 4 messages, no timer).
 
-  `:global` on three nodes stops the check. A stop request to a remote
-  process that never answers gives a deadlock.
+  A stop request to a remote process that never answers gives a deadlock.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, ThreeNodes, TwoNodes}
@@ -69,6 +69,15 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # {name, the functions of a, b and c, options of the scenario and of
   # the nodes, the one outcome}
   for {name, funs, opts, expected} <- [
+        {"global_local", [:global_owner, :global_lookup, :global_lookup], [],
+         {:ok, {false, :yes}, {false, :yes}}},
+        {"global_shared", [:global_owner, :global_lookup, :global_lookup], [connect_all: true],
+         {:ok, {true, :no}, {true, :no}}},
+        {"global_trans", [:global_trans, :global_try, :global_try], [], {:ok, false, false}},
+        {"global_rollback", [:global_rollback, :global_hold, :idle], [], {true, :ok, :ok}},
+        {"global_apart", [:global_apart, :idle, :idle], [links: @line, auto_connect: false],
+         {[:b], :ok, :ok}},
+        {"global_keep", [:global_keep, :idle, :global_try], [], {:ok, :ok, false}},
         {"ring", [:ring_a, :ring_b, :ring_c], [], {[:c, :b, :a], :passed, :passed}},
         {"peers", [:peers, :peers, :peers], [], {[:b, :c], [:a, :c], [:a, :b]}},
         {"peers_line", [:peers, :peers, :peers], [links: @line], {[:b], [:a, :c], [:b]}},
@@ -108,6 +117,19 @@ defmodule GlaPlus.Step96ThreeNodesTest do
             do: ThreeNodes.run(dir, Fix.ThreeNodes, unquote(funs), opts)
 
       assert Enum.uniq(seen) == [wrapped]
+    end
+  end
+
+  test "only one of three simultaneous registrations can succeed", %{dir: dir} do
+    funs = [:global_name, :global_name, :global_name]
+    opts = [connect_all: true]
+    results = model("global_race", funs, opts)
+    yes = {:ok, :yes}
+    no = {:ok, :no}
+    assert Enum.sort(Enum.uniq(results)) == [{no, no, yes}, {no, yes, no}, {yes, no, no}]
+
+    for _ <- 1..@trials do
+      assert ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts) in results
     end
   end
 
@@ -165,14 +187,22 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   end
 
   describe "what is not modelled stops the check" do
-    for {name, fun, text} <- [
-          {"global_name", :global_name, ":global on three nodes"},
-          {"global_lock", :global_lock, ":global on three nodes"},
-          {"global_lookup", :global_lookup, ":global on three nodes"}
-        ] do
-      test "#{name}" do
-        r = Check.run(scenario("odd_" <> unquote(name), [unquote(fun), :idle, :idle], []))
-        assert r.kind == :unsupported and r.reason =~ unquote(text), Check.format(r)
+    test "connect_all needs all three links at the start" do
+      for opts <- [[links: @line], [auto_connect: false]] do
+        assert_raise ArgumentError, ~r/connect_all: true/, fn ->
+          scenario("not_all", [:idle, :idle, :idle], [connect_all: true] ++ opts)
+          |> GlaPlus.Scenario.new()
+        end
+      end
+    end
+
+    test "sync needs name exchange and the synchronized mesh cannot split" do
+      for {fun, opts, reason} <- [
+            {:global_sync, [], "connect_all: false"},
+            {:global_cut, [connect_all: true], "connect_all: true"}
+          ] do
+        r = Check.run(scenario("odd_#{fun}", [fun, :idle, :idle], opts))
+        assert r.kind == :unsupported and r.reason =~ reason, Check.format(r)
       end
     end
 

@@ -158,6 +158,8 @@ defmodule GlaPlus.Scenario do
             # nodes run with -kernel dist_auto_connect never): what is sent
             # to a node there is no link to is lost
             auto_connect: true,
+            # Three nodes normally have independent links and name servers.
+            connect_all: false,
             # the processes of a node that starts again (GlaPlus.Node.start/1),
             # an entry for each start: [b: [bob2: {Mod, :fun, args}]]
             restart: [],
@@ -257,6 +259,7 @@ defmodule GlaPlus.Scenario do
           nodes: keyword([atom()]),
           links: [{atom(), atom()}] | nil,
           auto_connect: boolean(),
+          connect_all: boolean(),
           restart: [{atom(), [{name(), {module(), atom(), [arg()]}}]}],
           floats: nil | :fractions,
           registry: :model | :source,
@@ -658,6 +661,19 @@ defmodule GlaPlus.Scenario do
 
     if s.nodes == [] and not s.auto_connect,
       do: raise(ArgumentError, "auto_connect: false is about the nodes of nodes:")
+
+    unless is_boolean(s.connect_all),
+      do: raise(ArgumentError, "connect_all: expects a boolean")
+
+    if s.connect_all do
+      pairs = for {a, b} <- s.links || [], uniq: true, do: Enum.sort([a, b])
+
+      unless length(node_names) == 3 and s.auto_connect and
+               (is_nil(s.links) or length(pairs) == 3) do
+        raise ArgumentError,
+              "connect_all: true requires three initially linked nodes and auto_connect: true"
+      end
+    end
 
     unless s.task_stream in [:model, :source],
       do: raise(ArgumentError, "task_stream: expects :model or :source")

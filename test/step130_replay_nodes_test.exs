@@ -398,7 +398,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
             {System, :system_time, 1} => {@fix, :clock},
             {:erlang, :system_time, 1} => {@fix, :clock},
             {Process, :send_after, 3} => {@fix, :timer},
-            {:erlang, :send_after, 3} => {@fix, :timer}
+            {:erlang, :send_after, 3} => {@fix, :erlang_timer}
           }
         )
 

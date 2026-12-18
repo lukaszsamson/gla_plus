@@ -166,7 +166,9 @@ With `nodes:` it can replay direct calls to these functions with stubs:
 
 The replacement must be exported by a module in `files:` or `modules:`.
 The script rewrites direct calls in those modules as compiled, so include
-the inlined `:erlang` call where applicable. Dynamic calls and code outside
+the inlined `:erlang` call where applicable. Match its argument order.
+For example, `Process.send_after(pid, message, delay)` can compile to
+`:erlang.send_after(delay, pid, message)`. Dynamic calls and code outside
 those modules still use the real functions. The script prints the stubs.
 A successful replay is evidence under those replacements. A trace that
 needs the model's clock to advance or a real timer to fire at a chosen

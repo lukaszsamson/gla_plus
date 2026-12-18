@@ -58,31 +58,88 @@ defmodule GlaPlus.Step113HarnessTest do
   end
 
   describe "who can connect to a node of a test run" do
-    test "it listens on this machine only, and its cookie is drawn" do
-      {:ok, peer, _} =
-        :peer.start(%{
-          name: :"gla_listen#{System.unique_integer([:positive])}",
-          host: ~c"127.0.0.1",
-          longnames: true,
-          connection: :standard_io,
-          args: NodeRestarts.dist_args()
-        })
+    defp node_of_run(name) do
+      {:ok, peer, node} =
+        NodeRestarts.start_peer(%{name: name, host: ~c"127.0.0.1", longnames: true})
 
-      on_exit(fn -> catch_exit(:peer.stop(peer)) end)
+      on_exit(fn ->
+        try do
+          :peer.stop(peer)
+        catch
+          _, _ -> :ok
+        end
+      end)
 
-      listens =
-        for port <- :peer.call(peer, :erlang, :ports, []),
-            {:ok, {ip, _}} <- [:peer.call(peer, :inet, :sockname, [port])],
-            {:error, :enotconn} <- [:peer.call(peer, :inet, :peername, [port])],
-            do: ip
+      {peer, node}
+    end
 
-      cookie = :peer.call(peer, :erlang, :get_cookie, [])
-      :peer.stop(peer)
+    # the addresses of the sockets of a node that listen
+    defp listens(peer) do
+      for port <- :peer.call(peer, :erlang, :ports, []),
+          {:ok, {ip, _}} <- [:peer.call(peer, :inet, :sockname, [port])],
+          {:error, :enotconn} <- [:peer.call(peer, :inet, :peername, [port])],
+          do: ip
+    end
 
-      assert listens == [{127, 0, 0, 1}]
+    # what the node was started with: as the node has it, and as the
+    # other users of the machine see it (ps)
+    defp command_line(peer) do
+      os_pid = :peer.call(peer, :os, :getpid, [])
+      {ps, 0} = System.cmd("ps", ["-ww", "-o", "args=", "-p", to_string(os_pid)])
+      assert ps =~ "inet_dist_use_interface"
+
+      ps <>
+        inspect(
+          {:peer.call(peer, :init, :get_arguments, []),
+           :peer.call(peer, :init, :get_plain_arguments, [])},
+          limit: :infinity,
+          printable_limit: :infinity
+        )
+    end
+
+    test "it listens on this machine only; its cookie is drawn and in no command line" do
+      id = System.unique_integer([:positive])
+      {pa, _na} = node_of_run(:"gla_listen_a#{id}")
+      {pb, nb} = node_of_run(:"gla_listen_b#{id}")
+
+      cookie = NodeRestarts.cookie()
       assert "gla" <> drawn = Atom.to_string(cookie)
       assert byte_size(drawn) == 32
-      assert NodeRestarts.dist_args() == NodeRestarts.dist_args()
+      # one cookie for the VM, whoever asks first
+      assert Enum.uniq(Task.await_many(for _ <- 1..8, do: Task.async(&NodeRestarts.cookie/0))) ==
+               [cookie]
+
+      for peer <- [pa, pb] do
+        assert listens(peer) == [{127, 0, 0, 1}]
+        assert :peer.call(peer, :erlang, :get_cookie, []) == cookie
+        line = command_line(peer)
+        refute line =~ drawn
+        refute line =~ "cookie"
+      end
+
+      assert :peer.call(pa, :net_kernel, :connect_node, [nb]) == true
+
+      # a node that is started again under the name of one that was
+      # stopped has the cookie too, and can be connected to
+      :ok = :peer.stop(pb)
+      {pb2, ^nb} = node_of_run(:"gla_listen_b#{id}")
+      assert listens(pb2) == [{127, 0, 0, 1}]
+      line = command_line(pb2)
+      refute line =~ drawn
+      refute line =~ "cookie"
+      assert :peer.call(pa, :net_kernel, :connect_node, [nb]) == true
+      assert :peer.call(pb2, :erlang, :nodes, []) == [:peer.call(pa, :erlang, :node, [])]
+
+      # (the control: with another cookie it cannot)
+      true = :peer.call(pb2, :erlang, :disconnect_node, [:peer.call(pa, :erlang, :node, [])])
+      true = :peer.call(pb2, :erlang, :set_cookie, [:"another#{id}"])
+      assert :peer.call(pa, :net_kernel, :connect_node, [nb]) == false
+    end
+
+    test "a cookie among the arguments is refused" do
+      assert_raise ArgumentError, ~r/can be read by other users/, fn ->
+        NodeRestarts.start_peer(%{args: [~c"-setcookie", ~c"known"]})
+      end
     end
   end
 

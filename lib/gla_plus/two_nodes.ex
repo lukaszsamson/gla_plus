@@ -12,10 +12,13 @@ defmodule GlaPlus.TwoNodes do
   ## How the nodes are started
 
   Each node is a `:peer` (part of `stdlib`) started with long names on
-  host `127.0.0.1`, the code path of the calling VM and the cookie
-  `gla_two_nodes`, and with `:standard_io` as the connection: the
-  calling VM does not have to be distributed and is no third node of
-  the cluster. Elixir is started on each. The harness connects the two
+  host `127.0.0.1` and the code path of the calling VM, and with
+  `:standard_io` as the connection: the calling VM does not have to be
+  distributed and is no third node of the cluster. Each listens on
+  `127.0.0.1` only (`-kernel inet_dist_use_interface`), and has a
+  cookie that is drawn at random once for the calling VM and given to
+  the node over that connection: it is in no command line. Elixir is
+  started on each. The harness connects the two
   with `Node.connect/1` and syncs `:global` before the functions run.
   The nodes are stopped when `run/5` returns.
 
@@ -142,12 +145,11 @@ defmodule GlaPlus.TwoNodes do
     paths = Enum.flat_map([dir | :code.get_path()], &[~c"-pa", to_charlist(&1)])
 
     {:ok, peer, node} =
-      :peer.start(%{
+      GlaPlus.NodeRestarts.start_peer(%{
         name: :"gla_#{side}#{id}",
         host: ~c"127.0.0.1",
         longnames: true,
-        connection: :standard_io,
-        args: paths ++ GlaPlus.NodeRestarts.dist_args() ++ never
+        args: paths ++ never
       })
 
     GlaPlus.NodeRestarts.track(peer)

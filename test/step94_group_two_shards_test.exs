@@ -834,16 +834,14 @@ defmodule GlaPlus.Step94GroupTwoShardsTest do
     nodes =
       for side <- [:left, :right] do
         {:ok, peer, node} =
-          :peer.start(%{
+          GlaPlus.NodeRestarts.start_peer(%{
             name: :"gla_group_two_#{side}#{id}",
             host: ~c"127.0.0.1",
             longnames: true,
-            connection: :standard_io,
             # (no link but by `Node.connect/1`: parted nodes stay parted,
             # see `no_auto_connect/0` in test/step90_group_test.exs)
             args:
               paths ++
-                GlaPlus.NodeRestarts.dist_args() ++
                 [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
           })
 

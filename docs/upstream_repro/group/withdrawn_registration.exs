@@ -225,6 +225,20 @@ defmodule Repro do
   end
   """
 
+  # Who can connect to the nodes: they listen on this machine only
+  # (127.0.0.1), and their cookie is drawn for this run and given to each
+  # over its standard input, so that it is in no command line (which
+  # other users of the machine can read).
+  @local [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}"]
+
+  def cookie do
+    with nil <- :persistent_term.get(:repro_cookie, nil) do
+      cookie = String.to_atom("repro_" <> Base.encode16(:crypto.strong_rand_bytes(16)))
+      :persistent_term.put(:repro_cookie, cookie)
+      cookie
+    end
+  end
+
   def peers do
     paths = Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
     id = System.unique_integer([:positive])
@@ -237,9 +251,12 @@ defmodule Repro do
           longnames: true,
           # (the script's own node is no third node of the cluster)
           connection: :standard_io,
-          args: paths ++ [~c"-setcookie", ~c"group_repro"]
+          args: paths ++ @local,
+          # (an epmd that this starts listens on this machine only, too)
+          env: [{~c"ERL_EPMD_ADDRESS", ~c"127.0.0.1"}]
         })
 
+      true = :peer.call(peer, :erlang, :set_cookie, [cookie()])
       {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
       {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:logger])
       {_, _} = :peer.call(peer, Code, :eval_string, [@on_peer])

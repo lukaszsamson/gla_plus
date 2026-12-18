@@ -328,12 +328,11 @@ defmodule GlaPlus.Step90GroupTest do
       nodes =
         for side <- [:left, :right] do
           {:ok, peer, node} =
-            :peer.start(%{
+            GlaPlus.NodeRestarts.start_peer(%{
               name: :"gla_group_#{side}#{id}",
               host: ~c"127.0.0.1",
               longnames: true,
-              connection: :standard_io,
-              args: paths ++ GlaPlus.NodeRestarts.dist_args() ++ no_auto_connect()
+              args: paths ++ no_auto_connect()
             })
 
           {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])

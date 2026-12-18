@@ -53,29 +53,84 @@ defmodule GlaPlus.NodeRestarts do
   end
 
   @doc """
-  The arguments of a node of a test run that say who can connect to it:
-  it listens on this machine only, with a cookie drawn once for this VM
-  (the nodes of a run, one that is started again too, have the same). The
-  cookie is in the node's command line, which other users of the machine
-  can read while the node runs.
+  Starts a node of a test run with `:peer.start/1` and gives it the
+  cookie of this VM's test nodes (`cookie/0`): `options` are those of
+  `:peer.start/1`, the connection is `:standard_io` and `dist_args/0`
+  are added to the arguments.
+
+  The cookie is set through the standard input of the node
+  (`:erlang.set_cookie/1` by `:peer.call/4`) and is in no command line,
+  which other users of the machine could read. Until it is set the node
+  has the cookie that any node of this user has without `-setcookie`
+  (the file `.erlang.cookie` of the home directory, which only this user
+  can read), and listens on this machine only.
+
+  `epmd`, which tells the names and ports of the nodes of the machine
+  (not their cookie), is started by the first distributed node if none
+  runs: one that this starts listens on this machine only
+  (`ERL_EPMD_ADDRESS`); one that runs already listens where it was told
+  to, by default on every interface.
   """
-  @spec dist_args() :: [charlist()]
-  def dist_args do
-    [~c"-setcookie", cookie(), ~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}"]
+  @spec start_peer(map()) :: {:ok, pid(), node()}
+  def start_peer(options) do
+    args = Map.get(options, :args, [])
+
+    if Enum.any?(args, &(to_string(&1) == "-setcookie")),
+      do: raise(ArgumentError, "a cookie in the arguments of a node can be read by other users")
+
+    # (if this node is the one that starts epmd, epmd too listens on this
+    # machine only; one that runs already is left as it is)
+    env = [{~c"ERL_EPMD_ADDRESS", ~c"127.0.0.1"} | Map.get(options, :env, [])]
+
+    {:ok, peer, node} =
+      :peer.start(
+        Map.merge(options, %{connection: :standard_io, args: args ++ dist_args(), env: env})
+      )
+
+    try do
+      true = :peer.call(peer, :erlang, :set_cookie, [cookie()])
+      {:ok, peer, node}
+    catch
+      kind, reason ->
+        stack = __STACKTRACE__
+
+        try do
+          :peer.stop(peer)
+        catch
+          _, _ -> :ok
+        end
+
+        :erlang.raise(kind, reason, stack)
+    end
   end
 
-  defp cookie do
+  @doc """
+  The arguments of a node of a test run that say where it listens: on
+  this machine only. (Its cookie is not an argument: `start_peer/1`.)
+  """
+  @spec dist_args() :: [charlist()]
+  def dist_args, do: [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}"]
+
+  @doc """
+  The cookie of the nodes of the test runs of this VM, drawn when it is
+  first asked for: the nodes of a run, one that is started again too,
+  have the same.
+  """
+  @spec cookie() :: atom()
+  def cookie do
     with nil <- :persistent_term.get(:gla_node_cookie, nil) do
-      drawn = ~c"gla" ++ to_charlist(Base.encode16(:crypto.strong_rand_bytes(16)))
-
-      # (put_new/2 raises where another process was first: its cookie)
-      try do
-        :persistent_term.put_new(:gla_node_cookie, drawn)
-      rescue
-        ArgumentError -> :ok
-      end
-
-      :persistent_term.get(:gla_node_cookie)
+      # (one at a time: two processes that ask first get one cookie)
+      :global.trans(
+        {:gla_node_cookie, self()},
+        fn ->
+          with nil <- :persistent_term.get(:gla_node_cookie, nil) do
+            drawn = String.to_atom("gla" <> Base.encode16(:crypto.strong_rand_bytes(16)))
+            :persistent_term.put(:gla_node_cookie, drawn)
+            drawn
+          end
+        end,
+        [node()]
+      )
     end
   end
 

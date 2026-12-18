@@ -19,10 +19,11 @@ defmodule GlaPlus.ThreeNodes do
   (`GlaPlus.Check.run/1` with a scenario of three nodes).
 
   The nodes are `:peer` nodes (part of `stdlib`) with long names on
-  `127.0.0.1`, the code path of the calling VM and the cookie
-  `gla_three_nodes`. Their connection to the calling VM is
-  `:standard_io`: the calling VM does not have to be distributed and is
-  no fourth node of the cluster. They are stopped when `run/3` returns.
+  `127.0.0.1` and the code path of the calling VM. Their connection to
+  the calling VM is `:standard_io`: the calling VM does not have to be
+  distributed and is no fourth node of the cluster. They listen on
+  `127.0.0.1` only and have a cookie drawn at random, which is in no
+  command line, as those of `GlaPlus.TwoNodes`. They are stopped when `run/3` returns.
   `erl`, a resolving `127.0.0.1` and `epmd` are needed, as for
   `GlaPlus.TwoNodes`.
 
@@ -167,12 +168,11 @@ defmodule GlaPlus.ThreeNodes do
     never = if auto, do: [], else: [~c"-kernel", ~c"dist_auto_connect", ~c"never"]
 
     {:ok, peer, node} =
-      :peer.start(%{
+      GlaPlus.NodeRestarts.start_peer(%{
         name: :"gla_#{side}#{id}",
         host: ~c"127.0.0.1",
         longnames: true,
-        connection: :standard_io,
-        args: paths ++ GlaPlus.NodeRestarts.dist_args() ++ [~c"-connect_all", ~c"false"] ++ never
+        args: paths ++ [~c"-connect_all", ~c"false"] ++ never
       })
 
     GlaPlus.NodeRestarts.track(peer)

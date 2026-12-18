@@ -1084,7 +1084,7 @@ defmodule GlaPlus.Check do
   # each find such a state, and the trace is of one of them: when they do
   # not say the same, it is not known.
   defp finished(raw, i) do
-    case Regex.scan(~r/<<\s*"GLA_FINISHED",\s*#{i},\s*(TRUE|FALSE)\s*>>/, raw || "")
+    case Regex.scan(~r/<<\s*"GLA_FINISHED",\s*#{i},\s*(TRUE|FALSE)\s*>>/, raw)
          |> Enum.map(&List.last/1)
          |> Enum.uniq() do
       ["TRUE"] -> true

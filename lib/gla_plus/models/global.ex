@@ -140,71 +140,45 @@ defmodule GlaPlus.Models.Global do
   defp remaining(:infinity), do: :infinity
   defp remaining(retries), do: retries - 1
 
-  defp try_lock(_id, []), do: true
-  defp try_lock(id, [site]), do: request(:set, id, site) != false
+  defp try_lock(id, [site]) when site == node(), do: K.gl_set(id, site)
 
   # global:local_lock_check/2 before the requests go to the servers.
-  defp try_lock(id, sites) when length(sites) in [2, 3] do
-    if node() in sites and not K.gl_available(id, node()) do
+  defp try_lock(id, sites) do
+    if length(sites) > 1 and node() in sites and not K.gl_available(id, node()) do
       false
     else
-      collect(id, order(sites), [], true)
-    end
-  end
+      case multi_call(:set, id, sites) do
+        true ->
+          true
 
-  defp try_lock(_id, _sites), do: K.unsupported(:global_nodes)
-
-  # All the servers get a request, even after the first refusal.
-  # Only affirmative replies count for rollback. BadNodes are ignored.
-  defp collect(_id, [], _granted, true), do: true
-
-  defp collect(id, [], granted, false) do
-    release(id, order(granted))
-    false
-  end
-
-  defp collect(id, [site | rest], granted, ok) do
-    case request(:set, id, site) do
-      true -> collect(id, rest, [site | granted], ok)
-      false -> collect(id, rest, granted, false)
-      :noconnection -> collect(id, rest, granted, ok)
+        granted ->
+          multi_call(:del, id, granted)
+          false
+      end
     end
   end
 
   def del_lock(id), do: del_lock(id, [node() | Node.list()])
-  def del_lock({_, _} = id, nodes), do: release(id, order(sites(nodes)))
+  def del_lock({_, _} = id, nodes), do: multi_call(:del, id, sites(nodes))
 
-  defp release(_, []), do: true
+  # gen_server:multi_call sends in list order before collecting the
+  # replies. Each server can act while the caller is still sending.
+  defp multi_call(_, _, []), do: true
+  defp multi_call(:del, id, [site]) when site == node(), do: K.gl_del(id, site)
 
-  defp release(id, [site | rest]) do
-    request(:del, id, site)
-    release(id, rest)
+  defp multi_call(op, id, sites) when length(sites) <= 3 do
+    requests(op, id, sites)
+    K.gl_reply(sites)
   end
 
-  defp order([]), do: []
-  defp order([site]), do: [site]
-  defp order([a, b]), do: GlaPlus.Model.choose([[a, b], [b, a]])
+  defp multi_call(_, _, _), do: K.unsupported(:global_nodes)
 
-  defp order([a, b, c]) do
-    GlaPlus.Model.choose([[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]])
+  defp requests(_, _, []), do: :ok
+
+  defp requests(op, id, [site | rest]) do
+    K.gl_contact(id, site, op)
+    requests(op, id, rest)
   end
-
-  defp order(_), do: K.unsupported(:global_nodes)
-
-  # multi_call monitors each remote server before sending with :noconnect.
-  # A lost connection puts the node in BadNodes, which global ignores.
-  defp request(op, id, site) do
-    if site == node() do
-      lock_op(op, id, site)
-    else
-      K.gl_contact(site)
-      reply = lock_op(op, id, site)
-      K.gl_reply(reply)
-    end
-  end
-
-  defp lock_op(:set, id, site), do: K.gl_set(id, site)
-  defp lock_op(:del, id, site), do: K.gl_del(id, site)
 
   defp sites(nodes) when is_list(nodes) do
     unless Enum.all?(nodes, &is_atom/1), do: :erlang.error(:badarg)

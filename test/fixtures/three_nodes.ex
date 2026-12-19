@@ -391,6 +391,22 @@ defmodule Fix.ThreeNodes do
     Node.list()
   end
 
+  def global_cut_holder(a, _) do
+    true = global_lock(nil, nil)
+    send(a, :held)
+    receive do: (:request -> :ok)
+    Node.disconnect(node(a))
+    :ok
+  end
+
+  def global_lost(b, c) do
+    receive do: (:held -> :ok)
+    send(b, :request)
+    won = :global.set_lock({:res, self()}, [node(b), node(c)], 0)
+    free = :global.set_lock({:res, :next}, [node(c)], 0)
+    {won, free}
+  end
+
   def global_keep(b, c) do
     true = :global.set_lock({:res, self()}, [node(c)], 0)
     true = Node.disconnect(node(b))

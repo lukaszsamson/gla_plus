@@ -4004,7 +4004,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :gn_names, 0} => {"gn_names", []},
     {GlaPlus.Prelude, :gn_done, 0} => {"gn_done", []},
     {GlaPlus.Prelude, :gn_sync, 0} => {"gn_sync", []},
-    {GlaPlus.Prelude, :gl_contact, 1} => {"gl_contact", [0]},
+    {GlaPlus.Prelude, :gl_contact, 3} => {"gl_contact", [0, 1, 2]},
     {GlaPlus.Prelude, :gl_reply, 1} => {"gl_reply", [0]},
     {GlaPlus.Prelude, :gl_set, 2} => {"gl_set", [0, 1]},
     {GlaPlus.Prelude, :gl_del, 2} => {"gl_del", [0, 1]},

@@ -120,6 +120,31 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  test "a caller can have both remote lock requests outstanding" do
+    r =
+      Check.run(
+        scenario("global_calls", [:global_apart, :idle, :idle],
+          props: "test/fixtures/global_calls.tla",
+          invariants: ["SerialLocks"],
+          checks: []
+        )
+      )
+
+    assert r.kind == :counterexample and r.property == "SerialLocks", Check.format(r)
+  end
+
+  test "a refused lock rolls back the third node only if the refusal gets through", %{dir: dir} do
+    funs = [:global_lost, :global_cut_holder, :idle]
+    results = model("global_lost", funs, [])
+
+    assert Enum.sort(results) == [
+             {{:ok, {false, true}}, {:ok, :ok}, {:ok, :ok}},
+             {{:ok, {true, false}}, {:ok, :ok}, {:ok, :ok}}
+           ]
+
+    for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs) in results)
+  end
+
   test "only one of three simultaneous registrations can succeed", %{dir: dir} do
     funs = [:global_name, :global_name, :global_name]
     opts = [connect_all: true]

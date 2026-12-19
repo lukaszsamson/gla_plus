@@ -382,7 +382,7 @@ defmodule GlaPlus.Prelude do
         gn_names: 0,
         gn_sync: 0,
         gn_done: 0,
-        gl_contact: 1,
+        gl_contact: 3,
         gl_reply: 1,
         gl_set: 2,
         gl_del: 2,

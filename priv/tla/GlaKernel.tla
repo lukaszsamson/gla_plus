@@ -290,7 +290,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* local entries: <<scope pid, group, member, position>>
             gl  |-> {},     \* global locks: [site, res, req, pid]
-            glCalls |-> {},  \* remote multi_call monitors on the current connection
+            glCalls |-> {},  \* requests and replies of a lock multi_call
             gn |-> {},       \* global name server rows: site, name, pid and resolver
             gnReady |-> TRUE, gnWrites |-> {}, gnResolver |-> [worker |-> NoProc],
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
@@ -481,7 +481,7 @@ Unburied(p) ==
      \/ \E e \in sys.rgk : e.owner = p
      \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
-     \/ \E x \in sys.glCalls : x[1] = p
+     \/ \E x \in sys.glCalls : x.by = p
      \/ \E e \in sys.gl : e.pid = p
      \/ \E e \in sys.ldr : e[1] = p
      \* (sys.atag is not a reason: every call adds to it, and what a dead
@@ -766,7 +766,7 @@ Disconnect(p, site, mb) ==
                      \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "down", 1>> : d \in gla_back}
            lost == {HalfLost(h) : h \in {h \in sys.flk : Across(gla_lk, h[1], h[2]) /\ Alive(h[1])}}
        IN SysOk(True, [sys EXCEPT !.conn = @ \ {gla_lk}, !.gnReady = ManyNodes, !.gnResolver = [worker |-> NoProc],
-                   !.glCalls = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
+                   !.glCalls = {x \in @ : x.phase = "done" \/ {NodeAt(x.by), x.site} # gla_lk},
                    !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
                    !.gnWrites = {[w EXCEPT !.todo = @ \cap {NodeAt(w.by)}] : w \in @},
                    !.gn = {IF HeldAcross(e, gla_lk) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
@@ -794,6 +794,7 @@ NodeLost(s) == s.down # {} \/ \E gla_n \in GlaNodes : s.boots[gla_n] > 0
 
 GnBusy(p, op, args) ==
   CASE op = "gn_sync" -> sys.conn # {} /\ ~sys.gnReady
+    [] op = "gl_reply" -> \E x \in sys.glCalls : x.by = p /\ x.phase # "done"
     [] op = "gn_done" -> \E w \in sys.gnWrites : w.by = p
     \* GlaPlus.Node.stop/1 and start/1 return when the node is down, or
     \* up: the caller waits for NodeDown, NodeUp
@@ -838,6 +839,17 @@ RpcRequest(p, site, job, mode, mb) ==
                req == [r |-> ref, job |-> job, watch |-> gla_watch, leader |-> Leader(p)]
            IN ok([Dial(sys, NodeAt(p), site) EXCEPT
                     !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "erpc")}])
+
+\* One lock server decides independently. A caller sharing the
+\* requester's id holds its own share until it releases it or dies.
+GlDecide(p, id, site, op) ==
+  LET res == Elem(id, 1)
+      req == Elem(id, 2)
+      entry == [site |-> site, res |-> res, req |-> req, pid |-> p, gone |-> FALSE]
+      mineGl == {e \in sys.gl : e.site = site /\ e.res = res /\ e.req = req /\ e.pid = p}
+      free == ~\E e \in sys.gl : e.site = site /\ e.res = res /\ e.req # req /\ Alive(e.pid)
+  IN IF op = TAtom("del") THEN [ok |-> True, locks |-> sys.gl \ mineGl]
+     ELSE [ok |-> Bool(free), locks |-> IF free /\ mineGl = {} THEN sys.gl \cup {entry} ELSE sys.gl]
 
 SysCall(p, op, g2, mb, loc) ==
   \* OTP ignores nodeup for name exchange with -connect_all false.
@@ -1450,25 +1462,23 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "gn_done" -> SysOk(TAtom("yes"), sys, mb)
     [] op = "gn_sync" -> SysOk(TAtom("ok"), sys, mb)
     [] op = "gl_contact" ->
-         IF g2[1] \notin GlaNodes THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE IF Apart(p, g2[1]) THEN SysOk(False, sys, mb)
-         ELSE SysOk(True, [Connect(sys, {NodeAt(p), g2[1]}) EXCEPT !.glCalls = @ \cup {<<p, g2[1]>>}], mb)
-    [] op = "gl_reply" -> SysOk(IF \E x \in sys.glCalls : x[1] = p THEN g2[1] ELSE TAtom("noconnection"),
-                                [sys EXCEPT !.glCalls = {x \in @ : x[1] # p}], mb)
-    \* ---- global locks (GlaPlus.Models.Global) ------------------------------
+         LET site == g2[2]
+             x == [by |-> p, site |-> site, id |-> g2[1], op |-> g2[3], phase |-> "sent", ok |-> False]
+             s == IF site = NodeAt(p) THEN sys ELSE Connect(sys, {NodeAt(p), site})
+         IN IF site \notin GlaNodes THEN SysUnsup("a lock of :global on a node outside the scenario")
+            ELSE IF Apart(p, site) THEN SysOk(False, sys, mb)
+            ELSE SysOk(True, [s EXCEPT !.glCalls = @ \cup {x}], mb)
+    [] op = "gl_reply" ->
+         \* GnBusy waits for all surviving replies. BadNodes are ignored.
+         \* On refusal global rolls back only the nodes that answered true.
+         LET gla_replies == {x \in sys.glCalls : x.by = p}
+             gla_grants == {x.site : x \in {y \in gla_replies : y.ok = True}}
+             v == IF \E x \in gla_replies : x.ok = False
+                  THEN TList(SelectSeq(g2[1].l, LAMBDA site : site \in gla_grants)) ELSE True
+         IN SysOk(v, [sys EXCEPT !.glCalls = @ \ gla_replies], mb)
     [] op \in {"gl_set", "gl_del", "gl_available"} ->
-         IF ~IsTup(g2[1], 2) THEN SysBad
-         ELSE IF g2[2] # NodeAt(p) /\ g2[2] \notin GlaNodes
-         THEN SysUnsup("a lock of :global on nodes other than this one or its modelled peer")
-         ELSE IF g2[2] # NodeAt(p) /\ <<p, g2[2]>> \notin sys.glCalls THEN SysOk(TAtom("noconnection"), sys, mb)
-         ELSE LET res == Elem(g2[1], 1)
-                  req == Elem(g2[1], 2)
-                  entry == [site |-> g2[2], res |-> res, req |-> req, pid |-> p, gone |-> FALSE]
-                  mineGl == {e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req = req /\ e.pid = p}
-                  free == ~\E e \in sys.gl : e.site = g2[2] /\ e.res = res /\ e.req # req /\ Alive(e.pid)
-              IN CASE op = "gl_del" -> SysOk(True, [sys EXCEPT !.gl = @ \ mineGl], mb)
-                   [] op = "gl_available" -> SysOk(Bool(free), sys, mb)
-                   [] OTHER -> SysOk(Bool(free), [sys EXCEPT !.gl = IF free /\ mineGl = {} THEN @ \cup {entry} ELSE @], mb)
+         LET d == GlDecide(p, g2[1], g2[2], IF op = "gl_del" THEN TAtom("del") ELSE TAtom("set"))
+         IN SysOk(d.ok, IF op = "gl_available" THEN sys ELSE [sys EXCEPT !.gl = d.locks], mb)
     [] op = "stopreq" ->
          LET dest == g2[1]
              req == [k |-> "stop", from |-> p, ref |-> RefOf(g2[3]), reason |-> g2[2]]
@@ -2510,7 +2520,7 @@ GlaAlone(p) ==
   /\ \A a \in sys.als : ~(a.ref[1] \in Procs /\ GlaSameNode(p, a.ref[1]))
 GlaNodeStepsOk ==
   GlaNodeSteps =>
-    /\ sys.gn = {} /\ sys.gnWrites = {} /\ sys.gl = {} /\ sys.gnResolver.worker = NoProc
+    /\ sys.gn = {} /\ sys.gnWrites = {} /\ sys.gl = {} /\ sys.glCalls = {} /\ sys.gnResolver.worker = NoProc
     \* (a node that stops: what its servers are left with, which a law can
     \* read after the stop, depends on how far each had come, and a step
     \* taken before all others is one the stop can no longer come before)
@@ -3272,7 +3282,7 @@ Bury(p) ==
                                \* (a member that ends stays listed until PgForget)
                                !.pg     = {e \in @ : e[1] # p},
                                !.pgs    = {e \in @ : e[2] # p},
-                               !.glCalls = {x \in @ : x[1] # p},
+                               !.glCalls = {x \in @ : x.by # p},
                                !.gl     = {e \in @ : e.pid # p},
                                !.ldr    = {e \in @ : e[1] # p},
                                !.atag   = {r \in @ : r[1] # p},
@@ -3417,6 +3427,20 @@ PgForget(e) ==
   /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
+\* A remote decision can still be lost until the answer arrives.
+\* After that, Disconnect leaves the answer for its caller.
+GlAdvance(x) ==
+  /\ halt = <<>> /\ x.phase # "done" /\ Alive(x.by)
+  /\ LET sent == x.phase = "sent"
+         d == GlDecide(x.by, x.id, x.site, x.op)
+         next == IF sent THEN [x EXCEPT !.ok = d.ok,
+                            !.phase = IF x.site = NodeAt(x.by) THEN "done" ELSE "reply"]
+                 ELSE [x EXCEPT !.phase = "done"]
+     IN /\ sys' = [sys EXCEPT !.glCalls = (@ \ {x}) \cup {next}, !.gl = IF sent THEN d.locks ELSE @]
+        /\ last' = [act |-> IF sent THEN "gl_decide" ELSE "gl_arrive", p |-> x.by,
+                    in |-> x.site, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+
 \* A node's global_name_server releases a remote holder's lock when it
 \* processes the monitor notification from the lost connection.
 GlForget(e) ==
@@ -3482,7 +3506,7 @@ TimerDue == \E t \in sys.timers :
               \/ t.ack # NoProc /\ Alive(t.ack)
               \/ /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
                  /\ LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-GnQuiet == sys.gnWrites = {} /\ (sys.conn = {} \/ sys.gnReady) /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
+GnQuiet == sys.gnWrites = {} /\ sys.glCalls = {} /\ (sys.conn = {} \/ sys.gnReady) /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
 Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : PgIdle(q))
          \* (a registry and a pg scope have heard of every death: RgForget, PgForget)
          /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
@@ -4134,6 +4158,7 @@ GlaAllSteps ==
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
   \/ \E e \in sys.pg : PgForget(e)
+  \/ \E e \in sys.glCalls : GlAdvance(e)
   \/ \E e \in sys.gl : GlForget(e)
   \/ \E e \in sys.rgp : RgForget(e)
   \/ ConnectPending
@@ -4230,6 +4255,7 @@ GlaSimNext ==
   \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E e \in sys.pg : PgForget(e)) /\ GlaSimAfter
+  \/ ~GlaSimFull /\ (\E e \in sys.glCalls : GlAdvance(e)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E e \in sys.gl : GlForget(e)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E e \in sys.rgp : RgForget(e)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ ConnectPending /\ GlaSimAfter

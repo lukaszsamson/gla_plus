@@ -512,10 +512,14 @@ checker does not inject node failures by itself.
 
 ## `:global`
 
-A lock request can cover one, two or three nodes. Each lock server
-decides separately. If one refuses, the caller releases the locks on
-all nodes that replied `true`. OTP ignores unreachable nodes in the
-decision. This also applies to `:global.trans`.
+A lock request can cover one, two or three nodes. The caller sends
+requests in list order before waiting for replies. Each server can
+decide while the caller is still sending. A disconnect can lose a
+remote decision until the reply reaches the caller. If a refusal gets
+through, the caller releases the locks on the nodes that answered
+`true`. OTP ignores unreachable nodes, so even a request that returned
+`true` may have acquired fewer locks than requested. This also applies
+to `:global.trans`.
 
 On three nodes, choose how names are shared (including GenServer names
 of the form `{:global, name}`).

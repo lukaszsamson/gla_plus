@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A `:global` lock request can be outstanding on several nodes at
+  once. A disconnect can lose one reply while another is already in.
+
 - Three-node checks support `:global` locks and transactions. Names
   stay local by default. Set `connect_all: true` for shared registrations
   on three nodes that stay connected.

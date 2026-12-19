@@ -6655,3 +6655,26 @@ It serializes new registrations and exchanges behind pending removals.
 The loss reports track links, without OTP's creation ids and expiry
 timers. A disconnect during a custom resolver and a node stop with
 `connect_all: true` still stop the check as unsupported.
+
+## Step 152. A third node cuts the connection to the owner
+
+In both checks the first node owns the resource and the second is
+watching. The third hosts neither service. It disconnects from the
+first. Overlapping partition prevention can then cut the connection
+between the first two nodes.
+
+* Highlander (step 92) starts its second child when the watcher sees
+  the owner go. The original child can still be running.
+* Oban.Peers.Global (step 87) can win an election on the second node
+  after the first node drops out of its list. After reconnecting and
+  synchronizing, both peers can still report leadership. As in step
+  87, the notifier is silent and the next periodic election has not
+  fired. This check says nothing about how long both will lead.
+
+In the Oban case the second node reconnects to both others. In
+global.erl, resolved/5 starts sync_others asynchronously. Even if
+all three calls to `:global.sync/0` have returned, the first and third
+nodes may still have only one link each. GnMerge can now leave that
+connection pending while the caller continues. The partial heal case
+in step 96 requires that a node can know a name on the third node
+before seeing it in `Node.list/0`.

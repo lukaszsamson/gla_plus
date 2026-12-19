@@ -142,9 +142,19 @@ defmodule Fix.HlClient do
 
   # one on each node: the left Highlander has its child, then the right
   # one is started and watches it
-  def owner(spec, other, how) do
+  def start_owner(spec, other) do
     {:ok, hl} = GenServer.start(Highlander, spec)
     send(other, :go)
+    hl
+  end
+
+  def disconnect_owner(owner) do
+    receive do: (:watching -> :ok)
+    Node.disconnect(node(owner))
+  end
+
+  def owner(spec, other, how) do
+    hl = start_owner(spec, other)
     receive do: (:watching -> :ok)
     act(hl, how)
   end

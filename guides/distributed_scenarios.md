@@ -538,8 +538,9 @@ of the form `{:global, name}`).
   from three isolated nodes. A node stop remains unsupported in this
   mode. Pass the same option to `ThreeNodes.run/3`.
 
-When two groups reconnect, the model fills in the missing connection
-and resolves conflicting names within the joining groups. An isolated
+When two groups reconnect, the model resolves conflicting names
+within the joining groups. Name exchange can finish before the
+last connection comes up. Check `view.connected` for the full mesh. An isolated
 third node keeps its own names. A lookup can run before the exchange.
 `:global.sync/0` waits for the caller's unsynchronized peers. It does
 not guarantee that other nodes have finished processing loss notices.

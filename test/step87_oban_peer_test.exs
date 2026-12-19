@@ -155,6 +155,29 @@ defmodule GlaPlus.Step87ObanPeerTest do
     assert {true, true} in r.terminals
   end
 
+  test "a cut by a third node can leave two leaders after the mesh heals", %{ebin: ebin} do
+    r =
+      run(
+        "third_cut",
+        ebin,
+        [
+          lcli: {@client, :start_leader, [{:pid, :lpeer}, {:pid, :rcli}]},
+          rcli: {@client, :elect_on_loss, [peer("right"), {:pid, :lcli}, {:pid, :third}]},
+          third: {@client, :disconnect_leader, [{:pid, :lcli}]}
+        ],
+        servers: [lpeer: {Oban.Peers.Global, peer("left")}],
+        nodes: [left: [:lpeer, :lcli], right: [:rcli], third: [:third]],
+        connect_all: true,
+        bounds: %{max_spawns: 1},
+        observe: {@props, :reports},
+        finally: [{@props, :no_two_after_reconnect}]
+      )
+
+    assert r.kind == :counterexample, Check.format(r)
+    assert r.property == "Fix.ObanProps.no_two_after_reconnect/1"
+    assert {{:ok, :ok}, {:ok, {true, true}}} in r.terminals
+  end
+
   describe "after the nodes reconnect" do
     # The right peer is started when the left one leads, so that the run
     # has one beginning; the clients report {partitioned, healed}.

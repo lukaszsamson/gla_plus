@@ -310,6 +310,26 @@ defmodule GlaPlus.Step92HighlanderTest do
     end
   end
 
+  test "a third node disconnecting from the owner can start a second child", %{ebin: ebin} do
+    r =
+      run("third_cut", ebin,
+        clients: [
+          lcli: {@client, :start_owner, [spec(false), {:pid, :rcli}]},
+          rcli: {@client, :watcher, [spec(false), {:pid, :third}]},
+          third: {@client, :disconnect_owner, [{:pid, :lcli}]}
+        ],
+        nodes: [left: [:lcli], right: [:rcli], third: [:third]],
+        connect_all: true,
+        bounds: %{max_spawns: 6},
+        observe: {@props, :alive},
+        finally: [@one]
+      )
+
+    assert r.kind == :counterexample, Check.format(r)
+    assert r.property == "Fix.HlProps.one_child_at_the_end/1"
+    assert [true, true, true, true, true, true] in r.terminals
+  end
+
   describe "a partition and a heal" do
     test "no name: two children while parted, one at the end", %{ebin: ebin} do
       parted = fn name, opts ->

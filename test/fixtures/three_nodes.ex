@@ -350,6 +350,14 @@ defmodule Fix.ThreeNodes do
   def healed(view), do: view.connected
 
   def pair(view), do: view.links == [{:a, :b}]
+  def delayed_link(view), do: view.result.alice == {:ok, {true, false}}
+
+  def knows_third(view) do
+    case view.result.alice do
+      {:ok, {known, _}} -> known == view.connected
+      _ -> false
+    end
+  end
 
   def global_third(a, _) do
     :yes = :global.register_name(:third, self())
@@ -364,7 +372,7 @@ defmodule Fix.ThreeNodes do
     true = Node.connect(node(b))
     :ok = :global.sync()
     owner = :global.whereis_name(:third)
-    if node(c) in Node.list(), do: owner == c, else: owner == :undefined
+    {owner == c, node(c) in Node.list()}
   end
 
   def global_break(b, _) do

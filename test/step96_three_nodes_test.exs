@@ -213,12 +213,17 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       Check.run(
         scenario("global_pair", [:global_rejoin, :idle, :global_third],
           connect_all: true,
-          cover_finally: [pair: {Fix.ThreeNodes, :pair}, all: {Fix.ThreeNodes, :healed}]
+          checks: [],
+          finally: [{Fix.ThreeNodes, :knows_third}],
+          cover_finally: [
+            pair: {Fix.ThreeNodes, :pair},
+            all: {Fix.ThreeNodes, :healed},
+            delayed: {Fix.ThreeNodes, :delayed_link}
+          ]
         )
       )
 
     assert r.kind == :pass and r.exhaustive, Check.format(r)
-    assert r.terminals == [%{alice: {:ok, true}, bob: {:ok, :ok}, carol: {:ok, :ok}}]
   end
 
   test "a linked process that does not trap exits ends with the link", %{dir: dir} do

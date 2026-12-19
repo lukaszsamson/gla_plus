@@ -190,7 +190,9 @@ GnGroup(n) == {n} \cup UNION {e \in sys.gnLinks : n \in e}
 GnSites(p) == GnGroup(NodeAt(p))
 GnChanging == sys.gnLost # {} \/ sys.gnCuts # {}
 GnJoining == IF GnShared THEN sys.conn \ sys.gnLinks ELSE {}
-GnPending(p) == GnChanging \/ \E e \in GnJoining : e \cap GnSites(p) # {}
+\* A registrar must also reach the members learned by exchange.
+GnPending(p) == GnChanging \/ ~(sys.gnLinks \subseteq sys.conn)
+                \/ \E e \in GnJoining : e \cap GnSites(p) # {}
 GnWithout(rows, sites, name) == {e \in rows : e.site \notin sites \/ e.name # name}
 GnUpdate(rows, sites, name, q, method) ==
   GnWithout(rows, sites, name) \cup
@@ -781,7 +783,7 @@ CutLink(gla_lk, reports) ==
                 \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "cutdown", 1>> : d \in gla_pend}
                 \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "cutdown", 1>> : d \in gla_back}
       lost == {HalfLost(h) : h \in {h \in sys.flk : Across(gla_lk, h[1], h[2]) /\ Alive(h[1])}}
-  IN [sys EXCEPT !.conn = conns, !.gnLinks = @ \ {gla_lk},
+  IN [sys EXCEPT !.conn = conns, !.gnLinks = @ \cap conns,
                 !.gnLost = {d \in @ \cup (IF reports THEN GnReports(gla_lk) ELSE {}) :
                                d[1] \in conns /\ d[2] \in conns},
                 !.gnCuts = @ \ {gla_lk},
@@ -3651,61 +3653,65 @@ GnPartition ==
 
 \* Merge two name server groups at a time. A third isolated node's
 \* registrations cannot participate, even if its transport just came up.
+GnReconcile(edge, sites, members, links, missing) ==
+  LET names == {e.name : e \in members}
+      owners(n) == {e.pid : e \in {row \in members : row.name = n}}
+      clashes == {n \in names : Cardinality(owners(n)) > 1}
+      lst == [act |-> "gn_sync", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  IN IF clashes = {}
+     THEN /\ sys' = [sys EXCEPT !.gnLinks = @ \cup links, !.connecting = @ \cup missing,
+                      !.gn = @ \cup UNION {{[e EXCEPT !.site = site] :
+                           site \in {n \in sites : ~\E row \in members : row.site = n /\ row.name = e.name}} : e \in members}]
+          /\ last' = lst /\ UNCHANGED <<halt, mbox, status, frame>>
+     ELSE \E n \in clashes :
+       LET candidates == {e \in members : e.name = n}
+           endpoints == {e \in candidates : e.site \in edge}
+           pair == IF Cardinality({e.pid : e \in endpoints}) = 2 THEN endpoints ELSE candidates
+           lo == CHOOSE e \in pair : \A x \in pair : ~TermLess(x.site, e.site)
+           hi == CHOOSE e \in pair : e.pid # lo.pid
+           rows == {e \in candidates : e.pid \in {lo.pid, hi.pid}}
+           custom == IsFun(Elem(lo.method, 1))
+           m == IF custom THEN FunMFA(Elem(lo.method, 1)).v ELSE lo.method
+           method == IF IsTup(m, 3) THEN TTup(<<Elem(m, 1), Elem(m, 2)>>) ELSE m
+           notify == method = TTup(<<TAtom("global"), TAtom("random_notify_name")>>)
+           both == method = TTup(<<TAtom("global"), TAtom("notify_all_name")>>)
+           win == IF TermLess(NodeAt(hi.pid), NodeAt(lo.pid)) THEN hi ELSE lo
+           lose == IF win = lo THEN hi ELSE lo
+           msg(other) == Info(TTup(<<TAtom("global_name_conflict"), n, TPid(other)>>))
+           deliveries == IF both THEN <<<<hi.pid, msg(lo.pid)>>, <<lo.pid, msg(hi.pid)>>>>
+                         ELSE IF notify THEN <<<<lose.pid, Info(TTup(<<TAtom("global_name_conflict"), n>>))>>>>
+                         ELSE <<>>
+           sent == EnqSeq(mbox, deliveries)
+       IN \* (two pids of one node under one name: which of them the
+          \* resolver is given first has not been compared with OTP)
+          IF NodeAt(hi.pid) = NodeAt(lo.pid)
+          THEN Halt(<<"unsupported", "a global name conflict between two processes of one node is not modelled">>, lst) /\ UNCHANGED sys
+          ELSE IF method # GnDefault /\ ~notify /\ ~both
+          THEN IF FreeSpares = {} THEN Halt(<<"overflow", "spawn", lo.pid>>, lst) /\ UNCHANGED sys
+               ELSE LET q == FirstSpare
+                        job == [worker |-> q, rows |-> rows, remote |-> hi]
+                        env == [f |-> Elem(lo.method, 2), args |-> <<n, TPid(hi.pid), TPid(lo.pid)>>]
+                    IN /\ sys' = [sys EXCEPT !.gnResolver = job, !.place[q] = NodeAt(lo.pid)]
+                       /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
+                       /\ frame' = [frame EXCEPT ![q] = [pc |-> "gla_resolver", env |-> env, wait |-> NoWait, ctx |-> [k |-> "script"]]]
+                       /\ last' = [lst EXCEPT !.act = "gn_resolve"]
+                       /\ UNCHANGED <<mbox, halt>>
+          ELSE IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst) /\ UNCHANGED sys
+          ELSE /\ sys' = [sys EXCEPT !.gn = (@ \ rows) \cup (IF both THEN {} ELSE {e \in rows : e.pid = win.pid}),
+                           !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "gnexit")} ELSE @]
+               /\ last' = lst /\ mbox' = sent.mb /\ UNCHANGED <<halt, status, frame>>
+
 GnMerge(edge) ==
   LET sites == UNION {GnGroup(n) : n \in edge}
       links == {e \in AllLinks : e \subseteq sites}
       members == {e \in sys.gn : e.site \in sites}
-  IN IF ~(links \subseteq sys.conn)
-     THEN /\ \E e \in links \ sys.conn : sys' = Connect(sys, e)
-          /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
-          /\ UNCHANGED <<mbox, status, frame, halt>>
-     ELSE
-      LET names == {e.name : e \in members}
-          owners(n) == {e.pid : e \in {row \in members : row.name = n}}
-          clashes == {n \in names : Cardinality(owners(n)) > 1}
-          lst == [act |-> "gn_sync", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
-      IN IF clashes = {}
-         THEN /\ sys' = [sys EXCEPT !.gnLinks = @ \cup links,
-                          !.gn = @ \cup UNION {{[e EXCEPT !.site = site] :
-                               site \in {n \in sites : ~\E row \in members : row.site = n /\ row.name = e.name}} : e \in members}]
-              /\ last' = lst /\ UNCHANGED <<halt, mbox, status, frame>>
-         ELSE \E n \in clashes :
-           LET candidates == {e \in members : e.name = n}
-               endpoints == {e \in candidates : e.site \in edge}
-               pair == IF Cardinality({e.pid : e \in endpoints}) = 2 THEN endpoints ELSE candidates
-               lo == CHOOSE e \in pair : \A x \in pair : ~TermLess(x.site, e.site)
-               hi == CHOOSE e \in pair : e.pid # lo.pid
-               rows == {e \in candidates : e.pid \in {lo.pid, hi.pid}}
-               custom == IsFun(Elem(lo.method, 1))
-               m == IF custom THEN FunMFA(Elem(lo.method, 1)).v ELSE lo.method
-               method == IF IsTup(m, 3) THEN TTup(<<Elem(m, 1), Elem(m, 2)>>) ELSE m
-               notify == method = TTup(<<TAtom("global"), TAtom("random_notify_name")>>)
-               both == method = TTup(<<TAtom("global"), TAtom("notify_all_name")>>)
-               win == IF TermLess(NodeAt(hi.pid), NodeAt(lo.pid)) THEN hi ELSE lo
-               lose == IF win = lo THEN hi ELSE lo
-               msg(other) == Info(TTup(<<TAtom("global_name_conflict"), n, TPid(other)>>))
-               deliveries == IF both THEN <<<<hi.pid, msg(lo.pid)>>, <<lo.pid, msg(hi.pid)>>>>
-                             ELSE IF notify THEN <<<<lose.pid, Info(TTup(<<TAtom("global_name_conflict"), n>>))>>>>
-                             ELSE <<>>
-               sent == EnqSeq(mbox, deliveries)
-           IN \* (two pids of one node under one name: which of them the
-              \* resolver is given first has not been compared with OTP)
-              IF NodeAt(hi.pid) = NodeAt(lo.pid)
-              THEN Halt(<<"unsupported", "a global name conflict between two processes of one node is not modelled">>, lst) /\ UNCHANGED sys
-              ELSE IF method # GnDefault /\ ~notify /\ ~both
-              THEN IF FreeSpares = {} THEN Halt(<<"overflow", "spawn", lo.pid>>, lst) /\ UNCHANGED sys
-                   ELSE LET q == FirstSpare
-                            job == [worker |-> q, rows |-> rows, remote |-> hi]
-                            env == [f |-> Elem(lo.method, 2), args |-> <<n, TPid(hi.pid), TPid(lo.pid)>>]
-                        IN /\ sys' = [sys EXCEPT !.gnResolver = job, !.place[q] = NodeAt(lo.pid)]
-                           /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
-                           /\ frame' = [frame EXCEPT ![q] = [pc |-> "gla_resolver", env |-> env, wait |-> NoWait, ctx |-> [k |-> "script"]]]
-                           /\ last' = [lst EXCEPT !.act = "gn_resolve"]
-                           /\ UNCHANGED <<mbox, halt>>
-              ELSE IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst) /\ UNCHANGED sys
-              ELSE /\ sys' = [sys EXCEPT !.gn = (@ \ rows) \cup (IF both THEN {} ELSE {e \in rows : e.pid = win.pid}),
-                               !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "gnexit")} ELSE @]
-                   /\ last' = lst /\ mbox' = sent.mb /\ UNCHANGED <<halt, status, frame>>
+      missing == links \ sys.conn
+  \* global:resolved/5 starts sync_others asynchronously. The endpoints
+  \* can finish exchange before the other two nodes make their link.
+  IN \/ /\ \E e \in missing : sys' = Connect(sys, e)
+        /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
+        /\ UNCHANGED <<mbox, status, frame, halt>>
+     \/ GnReconcile(edge, sites, members, links, missing)
 
 GnExchange ==
   /\ halt = <<>> /\ GnJoining # {} /\ ~GnChanging

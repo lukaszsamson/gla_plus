@@ -116,6 +116,36 @@ defmodule Fix.ObanClient do
     {split, elect(peer)}
   end
 
+  def start_leader(peer, other) do
+    true = Oban.Peers.Global.leader?(peer)
+    send(other, :go)
+    :ok
+  end
+
+  def disconnect_leader(leader) do
+    receive do: (:watching -> :ok)
+    Node.disconnect(node(leader))
+  end
+
+  def elect_on_loss(state, leader, third) do
+    receive do: (:go -> :ok)
+    {:ok, peer} = GenServer.start(Oban.Peers.Global, state)
+    false = Oban.Peers.Global.leader?(peer)
+    :ok = :net_kernel.monitor_nodes(true)
+    send(third, :watching)
+    receive do: ({:nodedown, _} -> :ok)
+
+    if node(leader) in Node.list() do
+      :still_connected
+    else
+      elected = elect(peer)
+      true = Node.connect(node(leader))
+      true = Node.connect(node(third))
+      :ok = :global.sync()
+      {elected, Oban.Peers.Global.leader?(peer)}
+    end
+  end
+
   defp await_alone do
     if Node.list() != [], do: await_alone()
   end
@@ -154,6 +184,13 @@ defmodule Fix.ObanProps do
   # the same from what the clients were told (a peer started during the
   # run has no entry in view.state): {during the partition, after the heal}
   def reports(view), do: {view.result.lcli, view.result.rcli}
+
+  def no_two_after_reconnect(view) do
+    case view.result.rcli do
+      {:ok, {_, true}} -> not (view.connected and leader?(view, :lpeer))
+      _ -> true
+    end
+  end
 
   def one_reported_leader(view) do
     case reports(view) do

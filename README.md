@@ -61,7 +61,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 153](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 154](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
@@ -208,7 +208,8 @@ on two or three nodes, links between nodes that are there or not at the start
 - More than three nodes. With two nodes, `:global` needs
   `auto_connect: true` and an initial link. With three, names are local
   by default. Use `connect_all: true` for shared names on three nodes
-  and OTP’s extra disconnects during a partition. No `:global` after a node has stopped.
+  and OTP's extra disconnects during a partition. No `:global` after
+  a node has stopped.
   `:erpc` request collections, `:rpc`, `Node.spawn`, `:pg.monitor` and
   `:pg.monitor_scope`, `Node.list(:known)`, node monitor options beyond
   the `node_type` keyword and a distributed `Registry`. A node stops and starts again only when a

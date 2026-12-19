@@ -6696,3 +6696,30 @@ On three nodes, b disconnects from c. The first update on a can list
 a alone, a with b, or a with c, depending on which links OTP removed
 by the time the listener looked. The peer checks compare sorted
 membership lists because the order of remote nodes can vary.
+
+## Step 154. The cost of forced steps
+
+How often does TLC generate only one successor? Count every call to
+Worker.addElement during an expansion, before filtering on fingerprints
+or the depth constraint. Counting only new states would mistake a
+choice between a new and a known state for a forced step. A single
+successor can still be a stutter.
+
+With one worker and `node_steps: :apart`, time each getNextStates call
+and its calls to addElement. The last two columns give the fractions
+of total expansion time spent expanding states with one successor
+and processing their successors, respectively. The second time is
+included in the first.
+
+| Group check | Level limit | States expanded | One successor | Expansion | addElement |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `two_conflict` | 45 | 7,773 | 74 | 0.19% | 0.02% |
+| `restart_in_flight` | 55 | 5,404 | 128 | 0.67% | 0.06% |
+| `three_found` | none | 11,798 | 510 | 1.33% | 0.18% |
+
+The two larger checks use the limits of step 150. The three-node check
+ran to completion. The timings exclude startup and time outside the
+calls, including dequeueing states. A merged step would still need
+to evaluate the code, check intermediate properties and bounds, and
+preserve the trace. The measured savings available here are small, so
+the kernel keeps the separate steps.

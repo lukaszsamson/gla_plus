@@ -1729,15 +1729,13 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 153
+Current plan after step 154
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
-  1. Measure the cost of forced steps after step 150. Only merge steps
-     when exactly one action is enabled and intermediate checks, bounds
-     and traces are preserved. Keep node_steps: :together experimental
-     and off by default.
-  2. Before beta.2, run the full version matrix, slow tests, extended
-     generators and repeated peer replays (20 per case). Check the
-     package, docs and Dialyzer. Include the peer isolation changes
-     in the release notes.
+Step 154 found little time to save by merging forced steps. Leave
+node_steps: :together experimental and off by default.
+
+Before beta.2, run the full version matrix, slow tests, extended
+generators and repeated peer replays (20 per case). Check the package,
+docs and Dialyzer. Keep the peer isolation changes in the release notes.

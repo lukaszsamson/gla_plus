@@ -111,7 +111,7 @@ defmodule GlaPlus.ThreeNodes do
     if all do
       pairs = MapSet.new(links, fn {a, b} -> if a < b, do: {a, b}, else: {b, a} end)
 
-      unless auto and pairs == MapSet.new(@links) do
+      unless auto and MapSet.equal?(pairs, MapSet.new(@links)) do
         raise ArgumentError, "connect_all: true requires all three links and auto_connect: true"
       end
     end

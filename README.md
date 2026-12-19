@@ -57,12 +57,12 @@ bounded check of one scenario under stated assumptions, not a proof.
   covers and what it does not, the assumptions, and the libraries that
   have actually been checked.
 
-The repository has more than the Hex package: the design and roadmap
-([docs/design/HLD_DRAFT_MERGED.txt](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt),
-the plan is its last section), development notes with measurements, one
-per step ([docs/STEP0.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-to [docs/STEP41.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md);
-STEP41 covers steps 41 to 105), the census of process code in 144
+The repository also includes the
+[design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
+(the plan is at the end), development notes and measurements from
+[step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
+through [steps 41 to 145](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
 the scenarios under `scenarios/` and the tests under `test/`.

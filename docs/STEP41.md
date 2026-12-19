@@ -6467,3 +6467,44 @@ taken from the reviews: `node_steps: :together` with `cover:` (a node
 that stops and a cut link fall back to the steps apart anyway, so the
 gain is unclear); a census date said to be in the future (it is not);
 merging these notes into 0.1.0-beta.1 (that tag is published).
+
+## Steps 132 to 137. Recovery, replay and histories
+
+Step 132 compares the two node scheduling modes on loops, dead
+recipients and disconnects. Step 133 checks effects by request id,
+acknowledged writes and fencing tokens. Steps 134 and 135 replay node
+stops, successive boots and direct calls to clock and timer stubs on
+peers. Step 136 checks that accepted work finishes or changes hands
+exactly once. Step 137 checks up to four completed operations against
+a sequential reference, respecting the order of non-overlapping calls.
+
+## Steps 138 to 141. Remote stops and calls
+
+The model and peer replay follow remote stops and supervisor shutdown,
+including calls from terminate/2. A stop can receive the system reply
+and lose the connection before the exit arrives. Steps 140 and 141
+follow :erpc workers and GenServer.multi_call requests. A worker can
+still have effects after the caller times out.
+
+## Steps 142 and 143. Three-node :global
+
+Names are local by default. Shared names require a stable mesh with
+`connect_all: true`. Locks can span all three nodes in either mode.
+The first model waited for each answer before sending the next request.
+OTP sends in list order and collects the answers afterwards. Step 143
+lets both remote requests be outstanding at once. If a refusal arrives,
+the caller rolls back grants it received. If the link drops first,
+the caller can miss the refusal and keep a grant on the other node.
+
+## Steps 144 and 145. Comparing schedules and repairs
+
+`scripts/fuzz.sh --race 7` runs the seeded generators with steps apart
+and together. The comparisons include verdicts, observed ends, coverage
+and bounds. A shell setting of GLA_NODE_STEPS would override both
+scenarios, so the script clears it for this comparison.
+
+`Laws.repair_equivalent?/2` compares sets of observations for two
+exhaustive passes. Include inputs in the observation so that outcomes
+for different inputs cannot mask one another. Both paths could agree
+on the same bad result. Check each separately with `no_resurrection/2`
+for withdrawn versions and `monotonic_reads/1` for client histories.

@@ -9,6 +9,8 @@
 cd "$(dirname "$0")/.." || exit 1
 if [ "$1" = --race ]; then
   shift
+  # The two runs must use different settings even in a shell forcing one.
+  unset GLA_NODE_STEPS
   seed=${1:-$(date +%Y%m%d)}
   echo "race seed $seed"
   GLA_FUZZ_SEED=$seed GLA_FUZZ_RACE=${GLA_FUZZ_RACE:-40} \

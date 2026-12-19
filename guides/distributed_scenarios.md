@@ -710,17 +710,24 @@ Both need debug information. The real name servers decide each request.
 The script can hold a remote reply on the connection while another
 node answers or the link goes down. It checks which nodes answered and
 what they answered. OTP runs the rollback and the transaction callback.
-Local requests may run as soon as the server receives them. A schedule
-that needs a different local order can fail to replay.
+For a request to several sites, the script can delay delivery to the
+local name server while a remote server decides. A competing caller
+can then win the local lock. A reply ahead of another packet may reach
+a paused caller early if the trace includes its arrival.
 
 For `:pg`, clients start real scopes and call the installed OTP functions.
 At a peer update the script waits for the receiving scope to show the
 membership in the trace. It also checks each join, leave and read.
 For `:pg.which_groups` the order returned by OTP must match the choices
 in the trace.
-Scope discovery and updates run on their own. If a scope has already
-passed an intermediate state or a client sees a different member order,
-the script reports `COULD NOT REPLAY`.
+The script can hold the membership snapshot sent during discovery and
+release subsequent updates from the peer named by each step. If a
+membership update is ahead of a message to another process on the
+connection, the script can pause the receiving scope while that process
+runs. Reads still use the real ETS table. A local join or leave needs
+the scope running. If it processes several queued changes together and
+skips an intermediate state, or if a client sees a different member
+order, the script reports `COULD NOT REPLAY`.
 
 At a node stop the script halts the peer. At each start it boots a new
 peer with the same name and the next clients from `restart:`. Old pids

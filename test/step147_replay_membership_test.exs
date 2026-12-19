@@ -34,6 +34,29 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     end
   end
 
+  test "a competing request wins while the local decision is pending" do
+    replay(%{
+      name: "replay_membership_delayed_lock",
+      files: ["test/fixtures/replay_membership.ex"],
+      nodes: [left: [:alice, :carol], right: [:bob]],
+      keep_alive: [:alice, :bob, :carol],
+      clients: [
+        alice: {@fix, :both, [{:pid, :bob}]},
+        bob: {@fix, :overtake, [{:pid, :carol}]},
+        carol: {@fix, :local_rival, []}
+      ],
+      finally: [{@fix, :not_this, [:carol, true]}]
+    })
+  end
+
+  test "the remote rival's reply is ahead of the loser's rollback" do
+    replay(:both, :remote_rival, :bob, true)
+  end
+
+  test "the first read can precede peer discovery" do
+    replay(:owner, :reader, :bob, false)
+  end
+
   test "a named scope propagates a join before a read" do
     replay(:owner, :reader, :bob, true)
   end
@@ -88,5 +111,9 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     groups = :pg.which_groups(__MODULE__)
     GenServer.stop(scope)
     replay(:groups, :idle, :alice, groups)
+  end
+
+  test "a scope can handle a join after a later message reaches another process" do
+    replay(:publish, :listen, :bob, false)
   end
 end

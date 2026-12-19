@@ -122,8 +122,17 @@ defmodule GlaReplay.Gate do
     apply(:erlang, :monitor, args)
   end
 
-  def effect("gl_send", :erlang, :send, [_, {:"$gen_call", _, {action, id}}, _] = args, _) do
-    result = apply(:erlang, :send, args)
+  def effect("gl_send", :erlang, :send, [{_, site}, {:"$gen_call", _, {action, id}}, _] = args, _) do
+    # The caller can send to the remaining sites before its own server
+    # decides. Keep the original caller, monitor and reply alias intact.
+    result =
+      if site == node() do
+        true = :ets.insert_new(:gla_gates, {{self(), :local_lock}, args})
+        :ok
+      else
+        apply(:erlang, :send, args)
+      end
+
     stop({:gl_sent, if(action == :set_lock, do: :set, else: :del), id})
     result
   end
@@ -323,7 +332,36 @@ defmodule GlaReplay.Agent do
 
   defp handle({:given, pids}, s), do: {:ets.insert(:gla_gates, {:gla_given, pids}), s}
 
+  defp handle({:local_lock, caller}, s) do
+    case :ets.take(:gla_gates, {caller, :local_lock}) do
+      [{_, args}] ->
+        :ok = apply(:erlang, :send, args)
+        # A system request from the same sender follows the lock
+        # request. The actual reply goes straight to the caller.
+        :sys.get_state(:global_name_server)
+        {:ok, s}
+
+      [] ->
+        {:missing, s}
+    end
+  end
+
+  defp handle({:pause_scope, pid}, s) do
+    suspend(pid)
+    {:ok, s}
+  end
+
+  defp handle({:resume_scope, scope}, s) do
+    resume(Process.whereis(scope))
+    {:ok, s}
+  end
+
   defp handle({:membership, scope}, s) do
+    resume(Process.whereis(scope))
+    # After the wire barrier, let the scope handle the packet before
+    # reading its ETS table or releasing another update.
+    :sys.get_state(scope)
+
     groups =
       for group <- :pg.which_groups(scope), into: %{}, do: {group, :pg.get_members(scope, group)}
 
@@ -842,7 +880,7 @@ defmodule GlaReplay.Wire do
 
     pid =
       spawn_link(fn ->
-        loop(%{me: me, ports: %{}, allow: [], conns: [], pids: %{}, refs: %{}})
+        loop(%{me: me, ports: %{}, allow: [], conns: [], pids: %{}, refs: %{}, scopes: []})
       end)
 
     Process.register(pid, __MODULE__)
@@ -983,7 +1021,7 @@ defmodule GlaReplay.Wire do
     {:ok, %{s | ports: Map.delete(s.ports, node)}}
   end
 
-  defp handle({:pids, pids}, s), do: {:ok, %{s | pids: pids}}
+  defp handle({:pids, pids, scopes}, s), do: {:ok, %{s | pids: pids, scopes: scopes}}
   defp handle({:lock_alias, tag, pid}, s), do: {:ok, put_in(s.refs[tag], {:lock, pid})}
 
   # the two may connect now (a connection that waits to be made is made)
@@ -1011,6 +1049,10 @@ defmodule GlaReplay.Wire do
     arrive(from, to, want, flying, early, barrier, until, s)
   end
 
+  defp handle({:pg, from, to, pid, flying, barrier}, s) do
+    arrive(from, to, {:pg, pid}, flying, [], barrier, nil, s)
+  end
+
   defp handle({:await_reply, from, to, caller, time}, s) do
     until = :erlang.monotonic_time(:millisecond) + time
     arrive(from, to, {:lock_reply, :any, caller}, [], [], :pending, until, s)
@@ -1025,6 +1067,9 @@ defmodule GlaReplay.Wire do
           do: {c, side, queue, at}
 
     case List.last(found) do
+      nil when is_nil(until) ->
+        {:waiting, s}
+
       nil ->
         left = until - :erlang.monotonic_time(:millisecond)
 
@@ -1049,7 +1094,14 @@ defmodule GlaReplay.Wire do
                &(silent?(&1, flying, s) or Enum.any?(early, fn e -> same?(&1, e, s) end))
              ) do
           [] ->
-            {n, agent} = barrier
+            {n, agent, peer} = barrier
+
+            # A join can be ahead of a message to another process on
+            # this connection. Deliver both in order, but let the scope
+            # process the update at its own step.
+            for p <- ahead, membership?(p, s) do
+              :ok = :peer.call(peer, GlaReplay.Agent, :ask, [{:pause_scope, p.to}])
+            end
 
             hello = [
               <<112>>,
@@ -1074,7 +1126,7 @@ defmodule GlaReplay.Wire do
   defp pass(_c, _side, [], _flying, _s), do: []
 
   defp pass(c, side, [p | rest] = queue, flying, s) do
-    if c.up and silent?(p, flying, s) do
+    if c.up and silent?(p, flying, s) and not membership?(p, s) do
       send_packet(other(c, side), p.bytes)
       pass(c, side, rest, flying, s)
     else
@@ -1221,11 +1273,35 @@ defmodule GlaReplay.Wire do
   defp name(nil, _s), do: :unknown
   defp name(pid, s), do: Map.get(s.pids, pid, :unknown)
 
+  # Discovery is addressed to the scope name. Its reply and subsequent
+  # updates go to a pid. Let the empty handshake through in both OTP
+  # protocols so the peer can publish its first join.
+  defp membership?(%{kind: :mail, to: pid, bytes: <<112, rest::binary>>}, s)
+       when is_pid(pid) do
+    if pid in s.scopes do
+      {_, used} = :erlang.binary_to_term(rest, [:used])
+
+      case :erlang.binary_to_term(binary_part(rest, used, byte_size(rest) - used)) do
+        {:discover, _} -> false
+        {:discover, _, _} -> false
+        {:"$gen_cast", {:sync, _, []}} -> false
+        {:"$gen_cast", {:local_data, _, _, data}} when data == %{} -> false
+        _ -> true
+      end
+    else
+      false
+    end
+  end
+
+  defp membership?(_, _), do: false
+
+  defp same?(p, {:pg, pid}, s), do: p.to == pid and membership?(p, s)
+
   # (a DOWN names what was watched, which can be a name)
   defp same?(p, {kind, from, to}, s) do
     {k, f, t} = names(p, s)
 
-    k == kind and
+    k == kind and (k != :mail or (p.to not in s.scopes and p.from not in s.scopes)) and
       (f == from or f == :unknown or (k == :down and not is_pid(p.from)) or from == :any) and
       (t == to or t == :unknown)
   end
@@ -1341,6 +1417,7 @@ defmodule GlaReplay.Main do
       states: %{},
       results: %{},
       scopes: [],
+      early_locks: %{},
       barrier: 0,
       step: 0,
       begun: Map.new(c.started, &{&1, true})
@@ -1529,7 +1606,7 @@ defmodule GlaReplay.Main do
         where: Map.put(s.where, name, node)
     }
 
-    :ok = Wire.ask({:pids, Map.drop(s.names, s.scopes)})
+    :ok = Wire.ask({:pids, Map.drop(s.names, s.scopes), s.scopes})
     s
   end
 
@@ -1560,9 +1637,15 @@ defmodule GlaReplay.Main do
 
   defp take(%{do: :nothing}, s), do: s
 
+  defp take(%{do: :local_lock, proc: p}, s) do
+    case ask(s, s.where[p], {:local_lock, s.pids[p]}) do
+      :ok -> s
+      :missing -> cannot(s, "#{p} has no pending local lock request")
+    end
+  end
+
   defp take(%{do: :pg_sync} = step, s) do
     await_pg(step, s, :erlang.monotonic_time(:millisecond) + @time)
-    s
   end
 
   # Keep old pids for messages to a previous incarnation. Its agent
@@ -1596,16 +1679,29 @@ defmodule GlaReplay.Main do
     run_clients(clients, s)
   end
 
+  # A reply already delivered ahead of a later packet is in the
+  # suspended caller's mailbox. OTP will consume it at gl_reply.
+  defp take(%{do: :arrive, lock: "gl_arrive", proc: p, over: pair}, s)
+       when is_map_key(s.early_locks, {pair, p}) do
+    %{s | early_locks: Map.delete(s.early_locks, {pair, p})}
+  end
+
   # a signal between two nodes arrives
   defp take(%{do: :arrive} = step, s) do
     {from, to} = step.over
     s = %{s | barrier: s.barrier + 1}
-    barrier = {s.barrier, s.agents[from]}
+    barrier = {s.barrier, s.agents[from], s.peers[to]}
 
-    case Wire.ask({:arrive, from, to, step.want, step.flying, step.early, barrier, @time}) do
-      {:ok, _early} -> :ok
-      {:error, text} -> cannot(s, "the signal #{inspect(step.want)} cannot arrive: #{text}")
-    end
+    s =
+      case Wire.ask({:arrive, from, to, step.want, step.flying, step.early, barrier, @time}) do
+        {:ok, early} ->
+          for {:lock_reply, _, caller} <- early, reduce: s do
+            acc -> put_in(acc.early_locks[{step.over, caller}], true)
+          end
+
+        {:error, text} ->
+          cannot(s, "the signal #{inspect(step.want)} cannot arrive: #{text}")
+      end
 
     case ask(s, to, {:barrier, s.barrier, @time}) do
       :ok ->
@@ -1855,6 +1951,11 @@ defmodule GlaReplay.Main do
   end
 
   defp perform("pg_" <> _ = op, _, step, p, s) when op != "pg_choice" do
+    # Writes call the scope. Reads go straight to its ETS table.
+    if op in ["pg_join", "pg_leave"] do
+      :ok = ask(s, s.where[p], {:resume_scope, hd(step.value)})
+    end
+
     case go(step, p, nil, s) do
       {{:stop, {:pg, result}}, s} ->
         if op == "pg_groups" do
@@ -1897,18 +1998,38 @@ defmodule GlaReplay.Main do
     s
   end
 
-  # Discovery and updates run between OTP scopes. Let their packets
-  # through until the read is possible, then check the caller's own read.
+  # Advance only the peer queue consumed by PgDeliver. Discovery can
+  # still be on its way, and a disconnect can remove members without
+  # any packet at all.
   defp await_pg(step, s, until) do
-    result = ask(s, s.where[step.proc], {:membership, step.scope})
+    site = s.where[step.proc]
+    result = ask(s, site, {:membership, step.scope})
 
-    if norm(result, s) != step.groups do
+    if norm(result, s) == step.groups do
+      s
+    else
       if :erlang.monotonic_time(:millisecond) >= until,
         do: same(s, "pg membership:", step.groups, result)
 
       :ok = Wire.ask({:flush, step.flying})
-      Process.sleep(5)
-      await_pg(step, s, until)
+      barrier = {s.barrier + 1, s.agents[step.from], s.peers[site]}
+
+      case Wire.ask({:pg, step.from, site, s.pids[step.proc], step.flying, barrier}) do
+        {:ok, _} ->
+          s = %{s | barrier: s.barrier + 1}
+
+          case ask(s, site, {:barrier, s.barrier, @time}) do
+            :ok -> await_pg(step, s, until)
+            other -> cannot(s, "#{site} did not take the pg update in: #{inspect(other)}")
+          end
+
+        :waiting ->
+          Process.sleep(5)
+          await_pg(step, s, until)
+
+        {:error, text} ->
+          cannot(s, "pg update from #{step.from} cannot arrive: #{text}")
+      end
     end
   end
 

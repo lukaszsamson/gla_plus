@@ -6569,3 +6569,27 @@ with `cutdown` and `cutexit` until delivery. This lets `LastNews` order
 real exits behind earlier sends to names, `CutHalf` discard only a
 broken connection's notification on unlink, and replay wait for real
 exit packets. Elixir code sees the same reason in both cases.
+
+## Step 149. Delayed local lock decisions and peer discovery
+
+A multi-site lock request can reach its second server before its first
+server decides. Replay keeps the local send from OTP's multi_call in the
+peer's gate table until gl_decide. The agent sends the original request,
+including the caller pid and reply alias, and follows it with a system
+request to the same name server. That puts the decision before the next
+step. OTP still collects the replies and rolls back any partial grant.
+
+A reply can be ahead of a competing request, a rollback or a message on
+the connection. Replay pairs each gl_arrive with its gl_decide by caller
+and connection. Only a paired reply can reach the paused caller early.
+The later arrival step then has nothing left to deliver. A reply lost
+on disconnect must stay on the connection.
+
+For pg_sync, the queue that shrank in pgNet identifies the sending node.
+Discovery can exchange empty snapshots freely. The script holds a
+snapshot with members and subsequent updates until the receiving scope
+needs them. If a later packet must reach a different process first, the
+script pauses the scope and delivers the packets in order. Client reads
+still see the scope's own ETS table. The scope resumes for a membership
+update or a local write. OTP may then process several queued updates
+before a read, so some intermediate states remain out of reach.

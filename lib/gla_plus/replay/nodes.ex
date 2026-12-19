@@ -20,11 +20,12 @@ defmodule GlaPlus.Replay.Nodes do
       node has sent, in the order in which it was sent. What is still kept
       when the connection ends is lost.
     * **A lock server answers.** The caller runs OTP's lock code with
-      stops around the probe and each request. The script holds the
-      remote server's reply until it arrives or the link goes down.
-    * **A scope learns of a membership change.** The script waits for
-      the real `:pg` scope to show the members of the trace. It also
-      checks the return value of each client read.
+      stops around the probe and each request. The script delivers the
+      local request at the decision step and holds remote replies that
+      the trace loses on disconnect.
+    * **A scope learns of a membership change.** The script can delay
+      the discovery snapshot or pause a receiving `:pg` scope. It checks
+      the scope's membership and the return value of each client read.
     * **A node stops or starts again.** The script halts the peer or
       boots another under the same name with the next set of clients
       from `restart:`. Old pids still refer to the previous peer.
@@ -571,7 +572,32 @@ defmodule GlaPlus.Replay.Nodes do
         end
       )
 
-    flying(steps, w.all)
+    steps |> flying(w.all) |> lock_replies()
+  end
+
+  # A reply ahead of another packet may reach the suspended caller early
+  # only if this very decision has an arrival. A reply lost on disconnect
+  # must stay on the wire. Match each arrival to its decision backwards.
+  defp lock_replies(steps) do
+    {steps, _} =
+      Enum.reduce(Enum.reverse(steps), {[], []}, fn
+        %{do: :arrive, over: {from, to} = pair, proc: p} = step, {acc, replies} ->
+          early = for {^pair, caller} <- replies, do: {:lock_reply, :any, caller}
+
+          pending =
+            case step[:lock] do
+              "gl_arrive" -> [{pair, p} | replies]
+              "gl_decide" -> List.delete(replies, {{to, from}, p})
+              nil -> replies
+            end
+
+          {[%{step | early: early ++ step.early} | acc], pending}
+
+        step, {acc, replies} ->
+          {[step | acc], replies}
+      end)
+
+    steps
   end
 
   # What a process that ends tells another node is on the connection when
@@ -714,7 +740,7 @@ defmodule GlaPlus.Replay.Nodes do
           {%{base | do: :connect} |> Map.put(:links, links(vars)), w}
 
         act == "pg_sync" ->
-          {pg_sync(base, vars, last["p"]), w}
+          {pg_sync(base, before, vars, last["p"]), w}
 
         act in ["bury", "late", "gn_sync"] ->
           {base, w}
@@ -748,7 +774,7 @@ defmodule GlaPlus.Replay.Nodes do
     {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
   end
 
-  defp lock_packet(base, _, site, site), do: base
+  defp lock_packet(base, "gl_decide", site, site), do: %{base | do: :local_lock}
 
   defp lock_packet(base, act, home, site) do
     {over, want} =
@@ -769,7 +795,12 @@ defmodule GlaPlus.Replay.Nodes do
     Enum.any?(scopes, fn [_, pid] -> pid == p end)
   end
 
-  defp pg_sync(base, vars, p) do
+  defp pg_sync(base, before, vars, p) do
+    # PgDeliver removes one snapshot from exactly one peer's queue.
+    pending = vars["pgNet"] |> Value.get(p) |> Value.get("pending")
+    {:fun, queues} = before["pgNet"] |> Value.get(p) |> Value.get("pending")
+    {peer, _} = Enum.find(queues, fn {node, queue} -> Value.get(pending, node) != queue end)
+
     {:set, scopes} = Value.get(vars["sys"], "pgs")
     [scope, ^p] = Enum.find(scopes, fn [_, pid] -> pid == p end)
     {:set, rows} = vars["pgNet"] |> Value.get(p) |> Value.get("seen")
@@ -782,7 +813,7 @@ defmodule GlaPlus.Replay.Nodes do
         fn [_, _, pid, _] -> term(pid) end
       )
 
-    Map.merge(base, %{do: :pg_sync, scope: term(scope), groups: groups})
+    Map.merge(base, %{do: :pg_sync, scope: term(scope), groups: groups, from: term(peer)})
   end
 
   defp choice(vars, p) do

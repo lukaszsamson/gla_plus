@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Distributed replay can delay the local decision in a multi-site
+  `:global` lock request and reproduce reads before a `:pg` scope
+  learns about a peer's members.
+
 - With `async_signals: true`, a local peer can observe a link or unlink
   after the caller has moved on. A process exiting with `:noconnection`
   keeps its place in signal order during checking and distributed replay.

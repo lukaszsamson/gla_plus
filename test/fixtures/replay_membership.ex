@@ -9,6 +9,33 @@ defmodule Fix.ReplayMembership do
     :global.trans({:key, self()}, fn -> send(peer, :held) end, [node(peer)], 0)
   end
 
+  def both(peer) do
+    :global.set_lock({:key, self()}, [node(), node(peer)], 0)
+  end
+
+  # A refusal here proves that the other caller reached its second site.
+  def overtake(peer) do
+    first = :global.set_lock({:key, self()}, [node()], 0)
+    send(peer, if(first, do: :first, else: :go))
+  end
+
+  def remote_rival(peer) do
+    id = {:key, self()}
+
+    if :global.set_lock(id, [node()], 0) do
+      :first
+    else
+      :global.set_lock(id, [node(peer)], 0)
+    end
+  end
+
+  def local_rival do
+    receive do
+      :go -> :global.set_lock({:key, self()}, [node()], 0)
+      :first -> :first
+    end
+  end
+
   def idle(_), do: :ok
 
   def reserve(peer) do
@@ -75,6 +102,20 @@ defmodule Fix.ReplayMembership do
     :ok = :pg.join(:team, :workers, self())
     :ok = :pg.join(:team, :clients, self())
     :pg.which_groups(:team)
+  end
+
+  def publish(peer) do
+    {:ok, _} = :pg.start_link(:team)
+    receive do: (:listening -> :ok)
+    :ok = :pg.join(:team, :workers, self())
+    send(peer, :published)
+  end
+
+  def listen(peer) do
+    {:ok, _} = :pg.start_link(:team)
+    send(peer, :listening)
+    receive do: (:published -> :ok)
+    :pg.get_members(:team, :workers) == [peer]
   end
 
   def owner(peer) do

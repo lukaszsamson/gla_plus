@@ -395,10 +395,10 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       scenario =
         pair("clock", :clocked, :reads_time, {:bob, 42},
           stubs: %{
+            # (neither is compiled to its :erlang function: elixir_rewrite
+            # inlines no System.system_time/1 and no Process.send_after/3)
             {System, :system_time, 1} => {@fix, :clock},
-            {:erlang, :system_time, 1} => {@fix, :clock},
-            {Process, :send_after, 3} => {@fix, :timer},
-            {:erlang, :send_after, 3} => {@fix, :erlang_timer}
+            {Process, :send_after, 3} => {@fix, :timer}
           }
         )
 

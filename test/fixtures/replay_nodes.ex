@@ -315,5 +315,4 @@ defmodule Fix.ReplayNodes do
 
   def clock(:millisecond), do: 42
   def timer(pid, message, 60_000), do: send(pid, message)
-  def erlang_timer(delay, pid, message), do: timer(pid, message, delay)
 end

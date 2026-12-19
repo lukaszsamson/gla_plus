@@ -467,6 +467,8 @@ defmodule GlaPlus.Emit do
   end
 
   # Balance the overrides so the parser's stack grows logarithmically.
+  # (no entries: the function with no argument)
+  defp combine([]), do: "<<>>"
   defp combine([one]), do: one
 
   defp combine(entries) do

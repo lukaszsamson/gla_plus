@@ -1295,13 +1295,15 @@ defmodule GlaPlus.Check do
   end
 
   # The value of the i-th Elixir function of the view.
+  # Via2 keeps TLC's startup level check out of the compiled property,
+  # as Via5 does for Step in GlaKernel.
   # (Settle: a helper the compiler wrote as process code called through a
   # return frame returns into the function here, as it does in a step of
   # a process; without it the helper's value was taken for the function's)
   defp pv_def(i) do
     """
     GlaPV#{i} == LET gla_p == CHOOSE p \\in Procs : TRUE
-                     gla_s == Settle(gla_p, GlaProp#{i}(gla_p, GlaView), <<>>)
+                     gla_s == Settle(gla_p, Via2(GlaProp#{i}, gla_p, GlaView), <<>>)
                  IN IF gla_s.stk = <<>> THEN gla_s.o ELSE [tag |-> "frames"]
     """
   end

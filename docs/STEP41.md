@@ -6508,3 +6508,21 @@ exhaustive passes. Include inputs in the observation so that outcomes
 for different inputs cannot mask one another. Both paths could agree
 on the same bad result. Check each separately with `no_resurrection/2`
 for withdrawn versions and `monotonic_reads/1` for client histories.
+
+## Step 146. A withdrawn Group registration
+
+The `snapshot` and `long_journal` cases of step 125 run the same
+operations. Only the journal capacity differs. Each check requires
+the intended repair path and observes each replica's claims and owner
+of "k". Each client registers once, so its node identifies the claim.
+
+Both paths satisfy `no_resurrection/2`. Neither brings back b's
+withdrawn claim. They fail `repair_equivalent?/2` because both replicas
+keep a's claim after a snapshot and lose it after journal repair.
+This is the loss of a live owner's registration from step 125.
+
+The compiled property exposed a startup cost in TLC. While computing
+the level of an invariant, TLC followed calls into the generated
+property repeatedly. Passing the property as an operator parameter
+through Via2 keeps that walk out of the generated code, as Via5
+already does for Step.

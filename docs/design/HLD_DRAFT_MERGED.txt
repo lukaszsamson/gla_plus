@@ -1729,25 +1729,23 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 145
+Current plan after step 146
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
-  1. Exercise the recovery laws on Group. Compare the journal and
-     snapshot paths for the same withdrawals. Require each path to be
-     reached and check that neither brings back a withdrawn version.
-  2. Measure the two large Group checks and a rare failing schedule
-     with fixed bounds. Try reducing repeated TLC expression evaluation
-     and variable lookup first. Only merge steps when exactly one action
-     is enabled and intermediate checks, bounds and traces are preserved.
-     Keep node_steps: :together experimental and off by default.
-  3. Replay :global locks and :pg membership on peers. Start with
+  1. Replay :global locks and :pg membership on peers. Start with
      stable links, then lost replies. Check local link signal ordering
      and exits that can also be reported as :noconnection.
-  4. Model the extra links OTP cuts on a three-node partition with
+  2. Profile repeated TLC expression evaluation and variable lookup
+     during exploration on longer runs of the two large Group checks.
+     Grouping Step cases gave little benefit at shallow depths. Only
+     merge steps when exactly one action is enabled and intermediate
+     checks, bounds and traces are preserved. Keep node_steps: :together
+     experimental and off by default.
+  3. Model the extra links OTP cuts on a three-node partition with
      connect_all: true, then name resolution when the nodes reconnect.
      Revisit Highlander and Oban and try a new target such as Horde.
-  5. Before beta.2, run the full version matrix, slow tests, extended
+  4. Before beta.2, run the full version matrix, slow tests, extended
      generators and repeated peer replays (20 per case). Check the
      package, docs and Dialyzer. Include the peer isolation changes
      in the release notes.

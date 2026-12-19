@@ -57,6 +57,7 @@ view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecyc
 (* it calls; through a parameter it does not look, which keeps that walk   *)
 (* out of the generated code. Without this, startup time grows             *)
 (* exponentially with the size of the compiled program.                    *)
+Via2(Op(_, _), g1, g2)                      == Op(g1, g2)
 Via4(Op(_, _, _, _), g1, g2, g3, g4)        == Op(g1, g2, g3, g4)
 Via5(Op(_, _, _, _, _), g1, g2, g3, g4, g5) == Op(g1, g2, g3, g4, g5)
 Via6(Op(_, _, _, _, _, _), g1, g2, g3, g4, g5, g6) == Op(g1, g2, g3, g4, g5, g6)

@@ -106,6 +106,30 @@ defmodule Fix.GroupWithdrawnProps do
   # what the two clients answered: {a, b}
   def answers(view), do: {Map.get(view.result, :acl), Map.get(view.result, :bcl)}
 
+  # Each client registers once, so the node identifies the registration.
+  # Compare claims and owners on both nodes, leaving out repair counters.
+  def registrations(view) do
+    {{:ok, [:ok | a]}, {:ok, [:ok, :ok | b]}} = answers(view)
+    {registration(a), registration(b)}
+  end
+
+  defp registration(answers) do
+    {_members, owner} = Enum.at(answers, -2)
+    {Enum.at(answers, -3), owner}
+  end
+
+  def withdrawn(view) do
+    case answers(view) do
+      {_, {:ok, [:ok, :ok | _]}} -> [:b]
+      _ -> []
+    end
+  end
+
+  def present(view) do
+    {{a, left}, {b, right}} = registrations(view)
+    a ++ b ++ [left, right]
+  end
+
   ## The law, the same for every scenario (`GlaPlus.Laws.live_owner_kept/4`
   ## with these two): who registered "k", was answered :ok and did not
   ## give it up has it at the end, on both nodes. The clients are alive

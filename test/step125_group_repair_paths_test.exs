@@ -12,7 +12,9 @@ defmodule GlaPlus.Step125GroupRepairPathsTest do
        both nodes. It holds when a is sent a snapshot and is false when
        a is sent b's journal. `cover_finally:` says that a was repaired
        the way the scenario is about, and two real nodes do the same
-       steps (Fix.GroupWithdrawnSteps is the data of both).
+       steps (Fix.GroupWithdrawnSteps is the data of both). Step 146
+       compares claims and owners after identical client operations.
+       Neither path brings back b's withdrawn claim.
     2. A probe whose answers are lost. The left shard 0's lease of the
        right node ends and it probes; the right shard 0's hello, heads
        and "ready" are refused by a busy link. Only the probe of the
@@ -220,7 +222,27 @@ defmodule GlaPlus.Step125GroupRepairPathsTest do
     # four records
     @tag :slow
     @tag item: :long_journal
-    test "the snapshot's steps with the default journal: a loses it", _ctx do
+    test "the same withdrawal leaves a with its key only after a snapshot" do
+      assert Fix.GroupWithdrawnSteps.steps(:snapshot) ==
+               Fix.GroupWithdrawnSteps.steps(:long_journal)
+
+      props = Fix.GroupWithdrawnProps
+      law = Laws.no_resurrection({props, :withdrawn}, {props, :present})
+      opts = [finally: [law], observe: {props, :registrations}]
+      snapshot = withdrawn(:snapshot, opts ++ [tag: "_registrations"])
+      journal = withdrawn(:long_journal, opts ++ [tag: "_registrations"])
+
+      for r <- [snapshot, journal], do: assert(r.kind == :pass and r.exhaustive, Check.format(r))
+      assert [%{name: :a_by_a_snapshot, status: :reached}] = snapshot.cover
+      assert [%{name: :a_by_the_journal, status: :reached}] = journal.cover
+      assert snapshot.terminals == [{{[:a], :a}, {[:a], :a}}]
+      assert journal.terminals == [{{[], nil}, {[], nil}}]
+      refute Laws.repair_equivalent?(snapshot, journal)
+    end
+
+    @tag :slow
+    @tag item: :long_journal
+    test "the snapshot's steps with the default journal: a loses it" do
       r = withdrawn(:long_journal)
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert [%{name: :a_by_the_journal, status: :reached}] = r.cover

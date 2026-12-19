@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Large Elixir properties can start checking sooner. TLC skips repeated
+  walks through their compiled functions during startup.
+
 - `GlaPlus.Laws.no_resurrection/2` and `monotonic_reads/1` check for
   withdrawn versions that return and clients that read older data.
   `repair_equivalent?/2` compares the observed outcomes of two exhaustive

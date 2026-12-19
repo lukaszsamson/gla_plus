@@ -6630,3 +6630,28 @@ about a fifth of those samples. A trial dispatching groups of 64
 program counters took 46.9 and 39.4 seconds at the longer limits.
 The small difference in a single trial didn't warrant keeping a
 second level of dispatch.
+
+## Step 151. Overlapping partitions and name exchange on three nodes
+
+With `connect_all: true`, losing a-b starts two reports. The one
+from a travels over a-c and asks c to remove b. The other goes over
+b-c and asks c to remove a. As in global.erl, receiving a report
+and removing the connection are separate steps. Losing the carrier
+can drop the other report. A requested disconnect produces no new
+report. Each cut uses the same operation as a client disconnect,
+including loss of messages, monitor notifications and lock cleanup.
+
+The transport links and the pairs of synchronized name servers are
+separate. When two groups meet, they make any missing link, resolve
+conflicts and copy names within those groups. The smaller of the two
+exchanging nodes supplies the local registration. Its owner's node
+runs a custom resolver. Copies of the same pid count as one owner.
+A third node that stayed apart contributes no names.
+
+The step 96 cases cover both surviving pairs and three isolated nodes,
+a subscriber on the third node, a conflicting registration and a
+partial heal. The model still assumes an initially synchronized mesh.
+It serializes new registrations and exchanges behind pending removals.
+The loss reports track links, without OTP's creation ids and expiry
+timers. A disconnect during a custom resolver and a node stop with
+`connect_all: true` still stop the check as unsupported.

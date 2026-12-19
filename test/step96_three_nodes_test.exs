@@ -158,6 +158,69 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  test "one or both remaining connections go after a shared mesh splits" do
+    r =
+      Check.run(
+        scenario("global_partition", [:global_cut, :idle, :idle],
+          connect_all: true,
+          finally: [{Fix.ThreeNodes, :partitioned}],
+          cover_finally: [
+            split: {Fix.ThreeNodes, :separate},
+            keep_a: {Fix.ThreeNodes, :with_a},
+            keep_b: {Fix.ThreeNodes, :with_b}
+          ]
+        )
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+  end
+
+  test "the third node hears of the extra disconnect", %{dir: dir} do
+    funs = [:global_break, :idle, :global_watch]
+    opts = [connect_all: true]
+    results = model("global_watch", funs, opts)
+
+    assert Enum.sort(Enum.uniq(results)) == [
+             {{:ok, true}, {:ok, :ok}, {:ok, :a}},
+             {{:ok, true}, {:ok, :ok}, {:ok, :b}}
+           ]
+
+    for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts) in results)
+  end
+
+  test "the winner of a name conflict reaches the third node on rejoining", %{dir: dir} do
+    funs = [:global_incumbent, :global_challenger, :global_witness]
+
+    r =
+      Check.run(
+        scenario("global_heal", funs,
+          connect_all: true,
+          finally: [{Fix.ThreeNodes, :healed}]
+        )
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}, carol: {:ok, true}}]
+
+    for _ <- 1..@trials do
+      assert ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) ==
+               {{:ok, :ok}, {:ok, true}, {:ok, true}}
+    end
+  end
+
+  test "name exchange reaches the third node only when it rejoins" do
+    r =
+      Check.run(
+        scenario("global_pair", [:global_rejoin, :idle, :global_third],
+          connect_all: true,
+          cover_finally: [pair: {Fix.ThreeNodes, :pair}, all: {Fix.ThreeNodes, :healed}]
+        )
+      )
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, true}, bob: {:ok, :ok}, carol: {:ok, :ok}}]
+  end
+
   test "a linked process that does not trap exits ends with the link", %{dir: dir} do
     funs = [:cut_plain_a, :cut_plain_b, :cut_plain_c]
 
@@ -221,14 +284,9 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       end
     end
 
-    test "sync needs name exchange and the synchronized mesh cannot split" do
-      for {fun, opts, reason} <- [
-            {:global_sync, [], "connect_all: false"},
-            {:global_cut, [connect_all: true], "connect_all: true"}
-          ] do
-        r = Check.run(scenario("odd_#{fun}", [fun, :idle, :idle], opts))
-        assert r.kind == :unsupported and r.reason =~ reason, Check.format(r)
-      end
+    test "sync needs name exchange" do
+      r = Check.run(scenario("odd_global_sync", [:global_sync, :idle, :idle], []))
+      assert r.kind == :unsupported and r.reason =~ "connect_all: false", Check.format(r)
     end
 
     test ":global on two nodes that do not connect by themselves, or start apart" do

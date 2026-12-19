@@ -532,9 +532,20 @@ of the form `{:global, name}`).
 - Set `connect_all: true` to start with all three name servers in sync.
   All three links and `auto_connect: true` are required. Registrations
   are serialized, but readers can see a change on one node before it
-  reaches another. A disconnect or node stop ends the check as
-  unsupported because OTP may cut additional links to prevent
-  overlapping partitions. Pass the same option to `ThreeNodes.run/3`.
+  reaches another. If a disconnects from b, both tell c. The name
+  server on c can lose one notice or receive both and request both
+  disconnects. Check `view.links` to distinguish a surviving pair
+  from three isolated nodes. A node stop remains unsupported in this
+  mode. Pass the same option to `ThreeNodes.run/3`.
+
+When two groups reconnect, the model fills in the missing connection
+and resolves conflicting names within the joining groups. An isolated
+third node keeps its own names. A lookup can run before the exchange.
+`:global.sync/0` waits for the caller's unsynchronized peers. It does
+not guarantee that other nodes have finished processing loss notices.
+The model waits for pending removals before starting a new registration
+or name exchange. It abstracts the name servers' protocol timers and
+repeated notices about the same connection.
 
 On two nodes, `:global` needs an initial link and `auto_connect: true`.
 After a partition each node can register the same name. When the nodes

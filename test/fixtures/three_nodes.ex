@@ -337,11 +337,78 @@ defmodule Fix.ThreeNodes do
     :both
   end
 
-  # ---- what is not modelled
+  # ---- global names and locks
   def global_name(_x, _y), do: :global.register_name(:one, self())
   def global_lock(_x, _y), do: :global.set_lock({:res, self()}, [node()], 0)
   def global_sync(_, _), do: :global.sync()
   def global_cut(b, _), do: Node.disconnect(node(b))
+
+  def separate(view), do: view.links == []
+  def with_a(view), do: view.links == [{:a, :c}]
+  def with_b(view), do: view.links == [{:b, :c}]
+  def partitioned(view), do: separate(view) or with_a(view) or with_b(view)
+  def healed(view), do: view.connected
+
+  def pair(view), do: view.links == [{:a, :b}]
+
+  def global_third(a, _) do
+    :yes = :global.register_name(:third, self())
+    send(a, :registered)
+    :ok
+  end
+
+  def global_rejoin(b, c) do
+    receive do: (:registered -> :ok)
+    true = Node.disconnect(node(b))
+    :ok = :global.sync()
+    true = Node.connect(node(b))
+    :ok = :global.sync()
+    owner = :global.whereis_name(:third)
+    if node(c) in Node.list(), do: owner == c, else: owner == :undefined
+  end
+
+  def global_break(b, _) do
+    receive do: (:watching -> :ok)
+    Node.disconnect(node(b))
+  end
+
+  def global_watch(a, _) do
+    :ok = :net_kernel.monitor_nodes(true)
+    send(a, :watching)
+    receive do: ({:nodedown, n} -> n)
+  end
+
+  def global_incumbent(b, _) do
+    :yes = :global.register_name(:team, self(), &:global.random_notify_name/3)
+    send(b, :registered)
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(b))
+    :ok
+  end
+
+  def global_challenger(a, c) do
+    receive do: (:registered -> :ok)
+    send(a, :ready)
+    await_removal()
+    :yes = :global.register_name(:team, self(), &:global.random_notify_name/3)
+    true = Node.connect(node(a))
+    :ok = :global.sync()
+    receive do: ({:global_name_conflict, :team} -> :ok)
+    true = Node.connect(node(c))
+    :ok = :global.sync()
+    send(c, :check)
+    :global.whereis_name(:team) == a
+  end
+
+  defp await_removal do
+    if :global.whereis_name(:team) != :undefined, do: await_removal()
+  end
+
+  def global_witness(a, _) do
+    receive do: (:check -> :ok)
+    :ok = :global.sync()
+    :global.whereis_name(:team) == a
+  end
 
   def global_owner(b, c) do
     :yes = :global.register_name(:one, self())

@@ -53,7 +53,7 @@ defmodule GlaPlus.Step114RandomSpeedTest do
 
     names = fn body ->
       Regex.scan(
-        ~r/\b(ConnectPending|GnExchange|GnResolved|Tick|TimerStall|CallStall|Stutter)\b/,
+        ~r/\b(ConnectPending|GnPartition|GnExchange|GnResolved|Tick|TimerStall|CallStall|Stutter)\b/,
         body
       )
       |> Enum.map(&Enum.at(&1, 1))

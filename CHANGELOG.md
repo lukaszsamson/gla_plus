@@ -31,7 +31,8 @@
 
 - Three-node checks support `:global` locks and transactions. Names
   stay local by default. Set `connect_all: true` for shared registrations
-  on three nodes that stay connected.
+  and overlapping partition prevention. The checker explores the extra
+  disconnects and resolves name conflicts as groups reconnect.
 
 - Distributed checks can run `:erpc` calls, casts, multicalls and
   individual asynchronous requests. A timed-out call can still have

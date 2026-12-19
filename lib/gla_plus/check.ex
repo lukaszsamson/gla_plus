@@ -1788,7 +1788,7 @@ defmodule GlaPlus.Check do
     global =
       cond do
         length(names) != 3 -> ""
-        scenario.connect_all -> ", shared :global names on three nodes that stay connected"
+        scenario.connect_all -> ", shared :global names with overlapping partition prevention"
         true -> ", local :global names (-connect_all false)"
       end
 
@@ -1948,6 +1948,8 @@ defmodule GlaPlus.Check do
   defp describe_in("pg_sync", _), do: "the scope receives a peer membership update"
   defp describe_in("gn_write", _), do: "the name server processes a registration change"
   defp describe_in("gn_down", _), do: "the name server removes a monitored registration"
+  defp describe_in("gn_lost", _), do: "the third name server requests a disconnect"
+  defp describe_in("gn_cut", _), do: "a node disconnects to prevent overlapping partitions"
   defp describe_in("gn_sync", _), do: "the name servers reconcile registrations"
   defp describe_in("erpc", site), do: "the erpc request reaches #{short(site)}"
   defp describe_in("gn_resolve", _), do: "the name server starts a conflict resolver"

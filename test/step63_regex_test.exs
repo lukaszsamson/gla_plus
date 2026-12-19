@@ -233,6 +233,16 @@ defmodule GlaPlus.Step63RegexTest do
     assert accepted > div(n, 4)
   end
 
+  test "collating elements and equivalence classes need a closing marker" do
+    for p <- ["[[=:=]", "[[=a=]]", "[x[.a.]]", "[A-[:alpha:]]", "[A-[=a=]]", ~S([[=a\]x=])] do
+      assert refused?(p), p
+    end
+
+    for p <- ["[[=]", "[[.a]", "[[=a]x=]", "[\\[=a=]", ~S([[=a\\]x=])] do
+      assert Rx.run(p, [], "[.a=x", [:global]) == :re.run("[.a=x", p, [:global]), p
+    end
+  end
+
   test "patterns PCRE refuses are refused: by name" do
     for p <-
           ["(?<1>a)", "(?<x>a)(?<x>b)", "a{3,2}", "\\", "x{2}{3}", "a{65536}", "{2}", "[]-a]"] ++

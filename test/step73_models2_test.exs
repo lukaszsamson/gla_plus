@@ -175,6 +175,13 @@ defmodule GlaPlus.Step73Models2Test do
       end
     end
 
+    test "global retry of repeated empty alternatives and a consuming backreference" do
+      for p <- ["(?:((|){0,3}){2,4}){2}", "(?=(_))|(?=(_))\\2", "(|_){1,2}?"] do
+        {mine, real} = both(p, [:dotall], "_", [:global, {:capture, :all, :index}])
+        assert mine == real, p
+      end
+    end
+
     test "a repetition with an upper bound is copies: an empty one does not end it" do
       for {p, s} <- [
             {"(?:()|b){0,2}c", "bc"},

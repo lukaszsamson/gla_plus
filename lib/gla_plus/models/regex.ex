@@ -231,7 +231,11 @@ defmodule GlaPlus.Models.Regex do
       [{st, _, _} = found] ->
         at = retry_offset(pos, st)
 
-        case m([ast, {:nonempty, at}], s, at, %{}, fl) do
+        retry =
+          if at < byte_size(s) and not zero_width?(ast),
+            do: m([ast, {:nonempty, at}], s, at, %{}, fl)
+
+        case retry do
           nil when st == byte_size(s) -> [found]
           nil -> [found | all(ast, s, st + 1, fl)]
           {e, caps} -> [found, {at, e, caps} | all(ast, s, st + (e - at), fl)]
@@ -240,6 +244,17 @@ defmodule GlaPlus.Models.Regex do
   end
 
   defp all(_ast, _s, _pos, _fl), do: []
+
+  # A nonempty retry of nested repetitions of empty alternatives can
+  # exhaust every combination. Keep the first match and its captures.
+  # A backreference can consume text captured inside a lookahead.
+  defp zero_width?({:group, _, inner}), do: zero_width?(inner)
+  defp zero_width?({:rep, inner, _, _, _}), do: zero_width?(inner)
+  defp zero_width?({:seq, nodes}), do: zero_width?(nodes)
+  defp zero_width?({:alt, nodes}), do: zero_width?(nodes)
+  defp zero_width?([]), do: true
+  defp zero_width?([node | rest]), do: zero_width?(node) and zero_width?(rest)
+  defp zero_width?(node), do: assertion?(node)
 
   # --- matching -------------------------------------------------------
   #
@@ -738,7 +753,27 @@ defmodule GlaPlus.Models.Regex do
     end
   end
 
+  # A named class is handled by p_items, never as a range endpoint.
+  defp p_item("[:" <> _), do: Prelude.unsupported(:regex_class)
+
+  defp p_item(<<?[, marker, tail::binary>>) when marker == ?. or marker == ?= do
+    no_collation(tail, marker)
+    {{:byte, ?[}, <<marker, tail::binary>>}
+  end
+
   defp p_item(<<c, rest::binary>>), do: {{:byte, c}, rest}
+
+  # PCRE refuses [.x.] and [=x=] inside a class. Without the closing
+  # marker the opening bracket is just another character.
+  defp no_collation(<<c, ?], _::binary>>, marker) when c == marker,
+    do: Prelude.unsupported(:regex_class)
+
+  defp no_collation(<<?\\, c, rest::binary>>, marker) when c == ?\\ or c == ?],
+    do: no_collation(rest, marker)
+
+  defp no_collation("]" <> _, _marker), do: :ok
+  defp no_collation(<<_, rest::binary>>, marker), do: no_collation(rest, marker)
+  defp no_collation(<<>>, _marker), do: :ok
 
   defp p_posix(":]" <> rest, acc), do: {acc, rest}
 

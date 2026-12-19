@@ -40,8 +40,8 @@ defmodule GlaPlus.Step131ReplayReviewTest do
   defp run({r, scenario}) do
     path = Path.join(r.dir, "replay.exs")
     File.write!(path, Replay.script(r, scenario))
-    {out, status} = System.cmd("elixir", [Path.expand(path)], stderr_to_stdout: true)
-    {status, out |> String.split("\n", trim: true) |> List.last(), out}
+    {out, status} = GlaPlus.ReplayRuns.elixir(path)
+    {status, GlaPlus.ReplayRuns.last(out), out}
   end
 
   # compiled code for `modules:`

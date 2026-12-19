@@ -9,6 +9,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Replay, Scenario}
+  import GlaPlus.ReplayRuns
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -16,7 +17,6 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
   @file_ "test/fixtures/replay_nodes.ex"
   @fix Fix.ReplayNodes
-  @runs String.to_integer(System.get_env("GLA_REPLAY_RUNS", "1"))
 
   # alice on the left is given bob, bob on the right is given alice; the
   # law says that `who` never ends with `value`
@@ -48,31 +48,9 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     Path.expand(path)
   end
 
-  defp elixir(path, cwd \\ "."), do: System.cmd("elixir", [path], stderr_to_stdout: true, cd: cwd)
-
-  defp reproduced(path) do
-    for _ <- 1..@runs do
-      {out, status} = elixir(path)
-      assert {status, last(out)} == {0, "REPRODUCED"}, out
-      out
-    end
-    |> hd()
-  end
-
-  defp last(out), do: out |> String.split("\n", trim: true) |> List.last()
-
   defp refused(scenario, reason) do
     {r, scenario} = counterexample(scenario)
     assert_raise ArgumentError, reason, fn -> Replay.script(r, scenario) end
-  end
-
-  # the script's `text` is there once, and is replaced
-  defp change(path, name, text, by) do
-    script = File.read!(path)
-    assert [_, _] = String.split(script, text)
-    changed = Path.join(Path.dirname(path), name)
-    File.write!(changed, String.replace(script, text, by))
-    changed
   end
 
   # a cast that is lost with the link
@@ -238,14 +216,8 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
     # (the files of the scenario are read from the directory the script is
     # run in: here, with a change that leaves all lines where they are)
-    defp changed_program(path, text, by) do
-      dir = Path.join(Path.dirname(path), "changed_#{System.unique_integer([:positive])}")
-      File.mkdir_p!(Path.join(dir, "test/fixtures"))
-      program = File.read!(@file_)
-      assert program =~ text
-      File.write!(Path.join(dir, @file_), String.replace(program, text, by))
-      elixir(path, dir)
-    end
+    defp changed_program(path, text, by),
+      do: elixir(path, changed_program(path, @file_, text, by))
 
     test "a program without the fault", %{path: path} do
       {out, status} =
@@ -414,6 +386,172 @@ defmodule GlaPlus.Step130ReplayNodesTest do
         )
 
       refused(scenario, ~r/only clock and timer stubs/)
+    end
+  end
+
+  # For each thing the script can do: the counterexample against a
+  # program without the fault, and a trace that is tampered with. Neither
+  # may end with REPRODUCED or OUTCOME MATCHED.
+  describe "controls: nodes that stop and start, a dial, stubs" do
+    @greets [restart: [right: [bob2: {@fix, :greets, [{:pid, :alice}]}]]]
+
+    test "a node that starts again" do
+      path =
+        script(
+          pair(
+            "restarts_c",
+            :restarts,
+            :idles,
+            {:alice, true},
+            [keep_alive: [:alice, :bob, :bob2]] ++ @greets
+          )
+        )
+
+      # the program: the new process is taken for the old one
+      dir =
+        changed_program(
+          path,
+          @file_,
+          "({:hello, pid} -> pid != bob)",
+          "({:hello, pid} -> pid == bob)"
+        )
+
+      could_not(path, ~r/alice, ret: false, not true/, dir)
+      # the model's end
+      not_reproduced(change(path, "ends.exs", "bob2: {:ok, :ok}", "bob2: {:ok, :no}"))
+      # a trace in which the node never starts again
+      bad = drop(path, "no_start.exs", ~r/the node :right starts again/)
+      could_not(bad, ~r/bob2 has not been started/)
+    end
+
+    test "a dial while the other node is down" do
+      path = script(pair("while_down_c", :while_down, :idles, {:alice, false}))
+      text = "    Node.connect(node(bob))\n  end\n\n  def restarts"
+      dir = changed_program(path, @file_, text, String.replace(text, "node(bob)", "node()"))
+      could_not(path, ~r/alice, ret: true, not false/, dir)
+      not_reproduced(change(path, "ends.exs", "alice: {:ok, false}", "alice: {:ok, true}"))
+      # the node is never stopped: the dial does not fail
+      bad = drop(path, "no_stop.exs", ~r/the node :right stops/)
+      could_not(bad, ~r//)
+    end
+
+    test "a stub of the clock" do
+      path =
+        script(
+          pair("clock_c", :clocked, :reads_time, {:bob, 42},
+            stubs: %{
+              {System, :system_time, 1} => {@fix, :clock},
+              {:erlang, :system_time, 1} => {@fix, :clock},
+              {Process, :send_after, 3} => {@fix, :timer},
+              {:erlang, :send_after, 3} => {@fix, :erlang_timer}
+            }
+          )
+        )
+
+      dir =
+        changed_program(
+          path,
+          @file_,
+          "def clock(:millisecond), do: 42",
+          "def clock(:millisecond), do: 43"
+        )
+
+      could_not(path, ~r/\{:time, 43\}, not \{:time, 42\}/, dir)
+      not_reproduced(change(path, "ends.exs", "bob: {:ok, 42}", "bob: {:ok, 41}"))
+    end
+  end
+
+  describe "a node that starts again" do
+    @controls "test/fixtures/replay_controls.ex"
+    @c Fix.ReplayControls
+
+    defp again(name, alice, law, more) do
+      pair(
+        name,
+        alice,
+        :idle,
+        {:alice, true},
+        [
+          files: [@controls],
+          clients: [alice: {@c, alice, [{:pid, :bob}]}, bob: {@c, :idle, [{:pid, :alice}]}],
+          finally: [law],
+          keep_alive: [:alice, :bob, :bob2]
+        ] ++
+          more
+      )
+    end
+
+    test "has the names of registered: for its new processes" do
+      scenario =
+        again("asks_name", :asks_name, {@c, :not_this, [:alice, true]},
+          restart: [right: [bob2: {@c, :answers, [{:pid, :alice}]}]],
+          registered: [:bob2]
+        )
+
+      path = script(scenario)
+      assert reproduced(path) =~ "bob2: {:ok, :ok}"
+      # (the message to the name is what the answer depends on)
+      bad = drop(path, "lost.exs", ~r/\[bob2\] .*receives it|\[bob2\] receives a mail signal/)
+      could_not(bad, ~r/the mailbox of bob2 is \[\]/)
+    end
+
+    test "drops a message to a process of its earlier start" do
+      scenario =
+        again("stale", :stale, {@c, :not_this, [:bob2, :fresh]},
+          restart: [right: [bob2: {@c, :greets, [{:pid, :alice}]}]]
+        )
+
+      path = script(scenario)
+      out = reproduced(path)
+      assert out =~ "bob2: {:ok, :fresh}"
+      assert out =~ "alice: {:ok, :noproc}"
+      not_reproduced(change(path, "ends.exs", "bob2: {:ok, :fresh}", "bob2: {:ok, :stale}"))
+    end
+  end
+
+  describe "no script: the scenario" do
+    defp fake(more) do
+      r = %Check{kind: :counterexample, trace: [%{n: 1, text: "", loc: nil}], states: ""}
+      scenario = Scenario.new(pair("no", :asks_cuts, :answers_once, {:bob, 0}))
+      {r, Map.merge(scenario, Map.new(more))}
+    end
+
+    test "connect_all: true" do
+      {r, scenario} = fake(connect_all: true)
+
+      assert_raise ArgumentError,
+                   ~r/cannot replay this scenario: connect_all: true is not replayed.*-connect_all false/,
+                   fn ->
+                     Replay.script(r, scenario)
+                   end
+    end
+
+    test "a stub that is in no module of the scenario" do
+      {r, scenario} = fake(stubs: %{{System, :system_time, 1} => {String, :length}})
+
+      assert_raise ArgumentError,
+                   ~r/the stub String.length\/1 must be exported by a module of the scenario's files: or modules:/,
+                   fn ->
+                     Replay.script(r, scenario)
+                   end
+
+      {r, scenario} = fake(stubs: %{{System, :system_time, 1} => {@fix, :no_such}})
+
+      assert_raise ArgumentError, ~r/the stub Fix.ReplayNodes.no_such\/1 must be exported/, fn ->
+        Replay.script(r, scenario)
+      end
+    end
+
+    test "a stop inside one node, in plain words" do
+      refused(
+        pair("local_stop", :local_stop, :idle, {:alice, :ok},
+          files: [@controls],
+          clients: [alice: {@c, :local_stop, [{:pid, :bob}]}, bob: {@c, :idle, [{:pid, :alice}]}],
+          finally: [{@c, :not_this, [:alice, :ok]}],
+          bounds: %{max_spawns: 2}
+        ),
+        ~r/cannot replay this trace: step \d+: .*a stop of a process of the caller's own node \(GenServer.stop, Supervisor.stop, :sys.terminate\) is not replayed on several nodes/
+      )
     end
   end
 

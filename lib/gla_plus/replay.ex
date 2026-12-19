@@ -49,7 +49,11 @@ defmodule GlaPlus.Replay do
   the trace step by step: a process runs from one call that others can
   notice to the next, and what one node sends to another is kept by the
   script until the trace says that it arrives, or that the link is gone.
-  It sends the program nothing of its own. Each step is compared with
+  It sends the program's processes nothing of its own; what it does to
+  the nodes besides passing packets on (a process of its own on each, a
+  request for the state of the `:global` name server and of `:pg` scopes,
+  suspended scopes, a lock request to a node's own name server that it
+  sends at the trace's step) is in `GlaPlus.Replay.Nodes`. Each step is compared with
   what the process really did, and the end with the model's last state:
   no expectation is needed here, and one that is given has to be met too.
 
@@ -68,9 +72,10 @@ defmodule GlaPlus.Replay do
   replay this scenario: ...". Direct calls to clocks and timers in the
   instrumented modules can use the scenario's stubs. Replay follows
   `:global` locks and transactions and checks `:pg` membership on real
-  scopes. Other stubs, a `gen_statem`, `:global` names, lock retry delays,
-  `Registry`, local `GenServer.stop`, timers, the time of a call, and a receive that gives
-  up after more than two seconds are not replayed. What the script only sees when it runs
+  scopes. Other stubs, a `gen_statem`, `:global` names, `connect_all:
+  true`, lock retry delays, `Registry`, local `GenServer.stop`, timers,
+  the time of a call, and a receive that gives up after more than two
+  seconds are not replayed. What the script only sees when it runs
   ends it with `COULD NOT REPLAY: step N: ...`. A program that compares `node()` with
   the names of the scenario sees other names here (`:"left-1a2b@..."`),
   also in the arguments of the scenario.

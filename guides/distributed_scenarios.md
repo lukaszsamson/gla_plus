@@ -500,7 +500,10 @@ handoff makes the protocol independent of that ordering.
 Use `GlaPlus.Laws.clean_handoff/3` in `finally:` to compare accepted ids
 with completed jobs and confirmed takeovers. The example in
 `test/fixtures/remote_stop.ex` uses that check with two children.
-Distributed replay still refuses a stop request.
+Replay on real nodes follows the stop of a process of another node (see
+"Replay on real nodes"). A stop inside one node, such as `GenServer.stop`
+of a process of the caller's own node in a scenario with `nodes:`, gets
+no script.
 
 ## Nodes that stop and start: `restart:` and `GlaPlus.Node`
 
@@ -706,11 +709,34 @@ which the nodes connect, and what one node sends to another until the
 step in which it arrives; what it still holds when the link goes is lost.
 It passes the bytes of the nodes unchanged and in their order, but for
 three flags of the handshake that it clears (so that it can read what a
-packet is), and it adds messages to a process of its own on each node, to
-know that a packet is in. Nothing is sent to the program that its own
-code has not sent. The nodes listen on 127.0.0.1 only, with a cookie that
-is drawn for the run. Every step is compared with what really happened,
-and so is the end. The script prints a line for each thing the run has
+packet is). The nodes listen on 127.0.0.1 only, with a cookie that is
+drawn for the run. Every step is compared with what really happened,
+and so is the end.
+
+The script sends the processes of the program no message of its own.
+What it does to the nodes besides passing packets on:
+
+- It suspends every process of the program but the one whose step it
+  is. It also suspends a scope of `:pg`, which is a process of OTP: when
+  one of its updates has to arrive ahead of the trace's step (below),
+  and before a step that ends a connection.
+- Behind each packet that it lets through it sends a message to a
+  process of its own on the receiving node, to know that the packet is
+  in.
+- It asks the `:global` name server and the scopes of `:pg` for their
+  state (`:sys.get_state/1`), to know that they have handled what they
+  were given.
+- A lock request of a process to the name server of its own node is not
+  sent when the process sends it. The script keeps it and sends it, for
+  that process, at the step in which the trace has the server handle it,
+  or earlier (below).
+- One connection has one order. When the trace lets a packet arrive,
+  what was sent before it over the same connection arrives with it,
+  ahead of its own step in the trace: a message, a monitor, a `DOWN`, a
+  lock request, a lock reply, an update of `:pg`. The script is written
+  only if nobody can tell (see "Some traces get no script").
+- A message to a process of an earlier start of a node is passed on, and
+  the node drops it, as it does without the script. The script prints a line for each thing the run has
 shown, and its last line is the most that it has shown:
 
 - `TRACE MATCHED` (never the last line): every step of the trace was
@@ -763,33 +789,80 @@ The limits on timers below still apply.
 For `:global.set_lock`, `:global.del_lock` and `:global.trans`, the script
 instruments private copies of OTP's `:global` and `:gen_server` modules.
 Both need debug information. The real name servers decide each request.
-The script can hold a remote reply on the connection while another
-node answers or the link goes down. It checks which nodes answered and
-what they answered. OTP runs the rollback and the transaction callback.
-For a request to several sites, the script can delay delivery to the
-local name server while a remote server decides. A competing caller
-can then win the local lock. A reply ahead of another packet may reach
-a paused caller early if the trace includes its arrival.
+A real server takes its requests at once and in the order in which they
+come to it; the model lets each wait. The script makes the order the
+trace's. A request to another node is on the connection until the step
+in which the trace has that server handle it. A request to the name
+server of the caller's own node (one of several sites) is kept by the
+script and sent at that step. So two callers that each ask both servers
+for one resource can each be refused by the other's server, and a
+competing caller can win the local lock while a remote server decides.
+A request that is ahead of something else on its connection reaches the
+server with it, before the trace's step: the script then first gives the
+server the requests for the same resource that the trace has handled
+before, and the trace's step for the early request has nothing left to
+do but to see that the answer is on its way. The script can hold a reply
+on the connection while another node answers or the link goes down; a
+reply ahead of another packet may reach the suspended caller early if
+the trace has it arrive at all. The script checks which nodes answered
+and what they answered, when the caller has all answers. OTP runs the
+rollback and the transaction callback.
+
+A real name server gives up the lock of a holder on another node as soon
+as the connection to that node ends. The model has a step for that
+("the lock server releases a disconnected holder"), at any later moment,
+and the script does nothing at that step. A trace in which the server is
+asked for the resource in between, and refuses because of that lock,
+gets no script.
 
 For `:pg`, clients start real scopes and call the installed OTP functions.
-At a peer update the script waits for the receiving scope to show the
-membership in the trace. It also checks each join, leave and read.
-For `:pg.which_groups` the order returned by OTP must match the choices
-in the trace.
+At a step in which a scope receives an update of a peer the script lets
+the packets of that peer's scope through, one by one, until the scope
+has the membership of the model's state (all groups, in the order of
+the members), and gives up after ten seconds. The step so shows that the
+scope came to this membership, not that exactly one update arrived then.
+It also checks each join, leave and read. For `:pg.which_groups` the
+order returned by OTP must match the choices in the trace.
 The script can hold the membership snapshot sent during discovery and
 release subsequent updates from the peer named by each step. If a
 membership update is ahead of a message to another process on the
-connection, the script can pause the receiving scope while that process
-runs. Reads still use the real ETS table. A local join or leave needs
-the scope running. If it processes several queued changes together and
-skips an intermediate state, or if a client sees a different member
-order, the script reports `COULD NOT REPLAY`.
+connection, the script suspends the receiving scope while that process
+runs. It also suspends a scope before a step that ends a connection to
+a node with members: the scope is told of that at once, and forgets
+those members at the step of the trace. Reads still use the real ETS
+table, so a read between the two still finds the members, as on a node
+whose scope has not run yet. A join or leave of a process of the scope's
+own node is a call to the scope, which then handles what it has first: a
+read between that and the trace's step for the update gets no script
+where the script knows of the update (the end of a connection; a join or
+leave sent ahead of another message by a scope that has exchanged its
+members with this one before). Where it does not know, or if a scope
+handles several updates together where the trace has a state between
+them, or if a client sees a different member order, the script reports
+`COULD NOT REPLAY`.
 
 At a node stop the script halts the peer. At each start it boots a new
-peer with the same name and the next clients from `restart:`. Old pids
-still refer to the previous peer. A trace ending before a scheduled
-start can only give `OUTCOME MATCHED` for an Elixir law because the
-view would need a pid for a client that does not exist yet.
+peer with the same name and the next clients from `restart:`, and
+registers those that `registered:` names. Old pids still refer to the
+previous peer; a message sent to one reaches the new node, which drops
+it. A trace ending before a scheduled start can only give `OUTCOME
+MATCHED` for an Elixir law because the view would need a pid for a
+client that does not exist yet.
+
+What a step that matches has shown, by the kind of step:
+
+| A step of the trace | What the script does, and what a match shows |
+|---|---|
+| a step of a process (a send, a call, a return, ...) | The process is let go and stops before the same operation, at the same line, with the same message or value (references, functions and stack traces are not told apart). |
+| a signal arrives | A packet of that kind between those two processes was on the connection and is handed to the node, with what was sent before it. |
+| a process takes a message | The real mailbox has it, with nothing before it but what the model has before it (or what the trace allows to be passed over). |
+| "the lock server on N handles the request" | The request is given to the real name server now, or was given earlier (ahead of another packet), and for a server on another node the answer is on its way back. Not shown: that the server decided at this step. |
+| "the lock reply from N arrives" | The reply is handed to the caller's node, or was earlier. What it says is compared when the caller has all replies (`gl_reply`). |
+| "the lock server releases a disconnected holder" | Nothing is done: the real server did so when the connection ended. |
+| "the scope receives a peer membership update" | The scope has the membership of the model's state after the step. Not shown: that one update arrived at this step. |
+| a node stops, a node starts again | The peer is halted; a new peer runs under the same name. |
+| the nodes connect | The handshake is let through, and each node lists the other. |
+| a process that has ended is forgotten (`:pg`), a `DOWN` for a monitor that found nobody | Nothing is done at this step. |
 
 Some traces get no script, and the task prints why (`replay: not written
 (cannot replay this trace: step 3: ...)`):
@@ -801,9 +874,21 @@ Some traces get no script, and the task prints why (`replay: not written
   takes another message.
 - Time: timers, the time of a call, a receive that gives up after more
   than two seconds.
+- Lock servers and scopes, for the same two reasons. A lock server that
+  is asked about a resource between the step at which a request for it
+  really arrives (ahead of another packet) and the step at which the
+  trace has it handled; a request that real nodes hand to a server
+  before another that the trace has handled first; a lock of a holder
+  whose connection has ended, which the trace still has held when the
+  server is asked; a read of a scope's members after a join or leave of
+  its own node has made it handle an update early.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
-  a `gen_statem`, `:global` names, lock retry delays, `Registry` and
-  local `GenServer.stop`.
+  a stub whose function is not in a module of the scenario's `files:` or
+  `modules:`, a `gen_statem`, `:global` names, `connect_all: true` (the
+  script's nodes run with `-connect_all false`, so their name servers
+  share nothing), a lock that is asked for again after a refusal (the
+  time between two attempts is random), `Registry` and a stop of a
+  process of the caller's own node (`GenServer.stop`).
 
 The real nodes have other names than the scenario's. A name in the
 arguments of the scenario is given as the real one; code that has

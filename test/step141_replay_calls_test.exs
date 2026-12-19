@@ -6,6 +6,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Replay, Scenario}
+  import GlaPlus.ReplayRuns
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -13,7 +14,6 @@ defmodule GlaPlus.Step141ReplayCallsTest do
 
   @file_ "test/fixtures/distributed_calls.ex"
   @fix Fix.DistributedCalls
-  @runs String.to_integer(System.get_env("GLA_REPLAY_RUNS", "1"))
 
   defp pair(left, right, value) do
     %{
@@ -38,16 +38,64 @@ defmodule GlaPlus.Step141ReplayCallsTest do
     Path.expand(path)
   end
 
-  defp reproduced(path) do
-    for _ <- 1..@runs do
-      {out, status} = System.cmd("elixir", [path], stderr_to_stdout: true)
-      assert {status, last(out)} == {0, "REPRODUCED"}, out
-      out
+  describe "controls" do
+    test ":erpc: another program, another end, an answer before its request" do
+      path = script(pair(:remote, :idle, {:right, :left, :left, false}))
+      text = "def remote(bob), do: :erpc.call(node(bob),"
+      dir = changed_program(path, @file_, text, String.replace(text, "node(bob)", "node()"))
+      could_not(path, ~r//, dir)
+      ends = "alice: {:ok, {:right, :left, :left, false}}"
+      not_reproduced(change(path, "ends.exs", ends, String.replace(ends, "false", "true")))
+      # the worker's DOWN arrives, and its request has not
+      bad =
+        swap(
+          path,
+          "order.exs",
+          ~r/the erpc request reaches/,
+          ~r/\[alice\] receives a down signal/
+        )
+
+      could_not(bad, ~r/cannot arrive|has not been started/)
     end
-    |> hd()
+
+    test "multi_call: the nodes in another order, another end" do
+      path = script(pair(:both, :serve, {[right: :right, left: :left], []}))
+      text = "GenServer.multi_call([node(bob), node()], :worker, :where)"
+
+      dir =
+        changed_program(
+          path,
+          @file_,
+          text,
+          String.replace(text, "[node(bob), node()]", "[node(), node(bob)]")
+        )
+
+      could_not(path, ~r//, dir)
+      ends = "alice: {:ok, {[right: :right, left: :left], []}}"
+      not_reproduced(change(path, "ends.exs", ends, "alice: {:ok, {[right: :right], [:left]}}"))
+    end
   end
 
-  defp last(out), do: out |> String.split("\n", trim: true) |> List.last()
+  # :erpc reads the clock itself for a call with a time. The model has
+  # :erpc as a part of its own, without that: the stub is for the
+  # program's calls, and the script's copy of :erpc keeps the real clock.
+  test "a stub of the clock is not put into the script's copy of :erpc" do
+    fix = Fix.ReplayControls
+
+    path =
+      pair(:timed, :idle, {7, true})
+      |> Map.merge(%{
+        name: "replay_calls_timed",
+        files: ["test/fixtures/replay_controls.ex"],
+        bounds: %{max_int: 10_000, max_spawns: 2},
+        clients: [alice: {fix, :timed, [{:pid, :bob}]}, bob: {fix, :idle, [{:pid, :alice}]}],
+        finally: [{fix, :not_this, [:alice, {7, true}]}],
+        stubs: %{{:erlang, :monotonic_time, 0} => {fix, :ticks}}
+      })
+      |> script()
+
+    assert reproduced(path) =~ "alice: {:ok, {7, true}}"
+  end
 
   for {left, right, value} <- [
         {:twice, :idle, true},

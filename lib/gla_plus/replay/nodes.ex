@@ -16,21 +16,49 @@ defmodule GlaPlus.Replay.Nodes do
     * **A signal between two nodes arrives.** The connections between the
       nodes go through the script, which reads what a packet is (a
       message, a monitor, a `DOWN`, ...) and keeps it until the trace says
-      that it arrives. Nothing is made up: what arrives is what the other
-      node has sent, in the order in which it was sent. What is still kept
-      when the connection ends is lost.
+      that it arrives. The bytes are the node's own and their order on a
+      connection is kept: when a packet is let through, what was sent
+      before it over that connection is let through with it, ahead of the
+      trace's step for it. `steps/2` gives no script where that would be
+      seen. What is still kept when the connection ends is lost. A message
+      to a process of an earlier start of a node is passed on, and the
+      node drops it.
     * **A lock server answers.** The caller runs OTP's lock code with
-      stops around the probe and each request. The script delivers the
-      local request at the decision step and holds remote replies that
-      the trace loses on disconnect.
-    * **A scope learns of a membership change.** The script can delay
-      the discovery snapshot or pause a receiving `:pg` scope. It checks
-      the scope's membership and the return value of each client read.
+      stops around the probe and each request, and the real name servers
+      decide. The script orders the requests of a server as the trace has
+      them handled: the caller's request to the server of its own node is
+      not sent until that step (the script keeps it in a table, and sends
+      it for the caller), one to another node is on the connection until
+      then. A request that is ahead of something else on its connection
+      reaches the server with that, earlier than the trace's step; the
+      requests for the same resource that the trace has handled before it
+      are given to the server first. After giving a request to a server
+      the script asks it for its state (`:sys.get_state/1`), to know that
+      the request is handled. A reply is kept on the connection until its
+      step, or is with the suspended caller earlier, when it was ahead of
+      something else.
+    * **A scope learns of a membership change.** The script keeps the
+      packets of one scope for another until the trace's step, then lets
+      them through one by one until the receiving scope has the
+      membership of the model's state, and gives up after ten seconds. It
+      asks the scope for its state before it reads the membership. So the
+      step shows that the scope came to this membership, not that one
+      update arrived. The script suspends a scope (a process of OTP) when
+      an update has to arrive early, ahead of something else on the
+      connection, and before a step that ends a connection: the scope is
+      told of that at once, and handles it at the trace's step. The return
+      value of each read of a client is compared.
     * **A node stops or starts again.** The script halts the peer or
       boots another under the same name with the next set of clients
-      from `restart:`. Old pids still refer to the previous peer.
+      from `restart:`, registered as `registered:` says. Old pids still
+      refer to the previous peer.
     * **Two nodes connect** when the trace says so; until then an attempt
       waits in its handshake.
+
+  The script sends the program's processes no message of its own. To a
+  process of its own on each node it sends one behind each packet it lets
+  through (to know that the node has taken the packet in), and to the name
+  server and the scopes of `:pg` the requests for their state above.
 
   After each step the script compares what the nodes have with the
   model's state: the message that is taken, who is dead and why, which
@@ -85,7 +113,20 @@ defmodule GlaPlus.Replay.Nodes do
   at once. `steps/2` follows the trace with both in mind. A signal that
   real nodes would have delivered earlier is harmless while its receiver
   does not look; where it would be seen the trace is refused with
-  `cannot replay this trace`, the step and the reason.
+  `cannot replay this trace`, the step and the reason. That holds for
+  messages, monitors, links and `DOWN`s, for the requests to a lock
+  server (a server that is asked about the resource before the trace has
+  it handle a request it really has; a lock of a holder whose connection
+  has ended, which the real server gives up at once and the model at a
+  later step) and for a scope of `:pg` that handles what it has in its
+  mailbox when a process of its node joins or leaves.
+
+  What the script cannot know before it runs ends it with `COULD NOT
+  REPLAY`: the order in which a real node does two things that the trace
+  has in another order and the script has no hold on (a scope that
+  handles two updates it has together, where the trace has a state
+  between them; an update of `:pg` whose packet is not where the trace
+  has it).
   """
 
   alias GlaPlus.Scenario
@@ -242,9 +283,11 @@ defmodule GlaPlus.Replay.Nodes do
     # own, and without epmd) and stops them. Each step of the trace is
     # taken on them: a process runs from one call that others can notice to
     # the next, and what a node sends to another is kept here until the
-    # trace says that it arrives. Nothing is sent that the scenario's code
-    # has not sent. The first difference from the trace ends the script
-    # with COULD NOT REPLAY and the step.
+    # trace says that it arrives. The script sends the scenario's processes
+    # nothing of its own. (To a process of its own on each node, and to
+    # the name server and the pg scopes of OTP, it does: see
+    # GlaPlus.Replay.Nodes.) The first difference from the trace ends the
+    # script with COULD NOT REPLAY and the step.
     #
     # The last line says what the run has shown:
     #   REPRODUCED       the steps of the trace, the model's end, and the
@@ -496,17 +539,38 @@ defmodule GlaPlus.Replay.Nodes do
         Enum.any?(Map.keys(s.stubs), &(not clock_or_timer?(&1))) ->
           "only clock and timer stubs are replayed on several nodes"
 
+        stub = Enum.find(s.stubs, &(not stub_there?(&1, s))) ->
+          {{_, _, arity}, {mod, fun}} = stub
+
+          "the stub #{inspect(mod)}.#{fun}/#{arity} must be exported by a module of the scenario's files: or modules: (the script puts its stops into those modules, and runs the stub on the nodes from there)"
+
         s.statems != [] ->
           "a gen_statem is not replayed on several nodes"
 
         s.registry == :source ->
           "a Registry is not replayed on several nodes"
 
+        # The script starts every node with `-connect_all false` (and
+        # without the check for overlapping partitions): the name servers
+        # of its nodes do not exchange names or connect third nodes, which
+        # is what `connect_all: true` is about.
+        s.connect_all ->
+          "connect_all: true is not replayed. The script starts its nodes with -connect_all false, so their :global name servers share no names and make no connections of their own; a run there would not be under the distribution the scenario is checked with"
+
         true ->
           nil
       end
 
     if reason, do: raise(ArgumentError, "cannot replay this scenario: #{reason}")
+  end
+
+  # (as GlaReplay.Main.instrumented/1 finds the module when the script
+  # runs: among those of the files, or named)
+  defp stub_there?({{_, _, arity}, {mod, fun}}, s) do
+    in_files = for file <- s.files, {m, _} <- GlaPlus.Loader.compile_file(file), do: m
+
+    (mod in in_files or mod in s.modules) and Code.ensure_loaded?(mod) and
+      function_exported?(mod, fun, arity)
   end
 
   @spec cannot(integer(), String.t()) :: no_return()
@@ -549,7 +613,7 @@ defmodule GlaPlus.Replay.Nodes do
                 {Map.delete(starts, p), Map.put(requests, n, [term(to), term(reason)])}
 
               _ ->
-                cannot(state.n - 1, "stop without a matching remote lookup")
+                cannot(state.n - 1, no_stop(line.text, state.vars, last["p"], to))
             end
 
           _ ->
@@ -558,6 +622,24 @@ defmodule GlaPlus.Replay.Nodes do
       end)
 
     requests
+  end
+
+  # (the script follows the stop of a process of another node: the two
+  # monitors, the request and the answer on the connection. One inside a
+  # node is done by a helper process of OTP that the model does not have.)
+  defp no_stop(text, vars, p, to) do
+    far? =
+      case term(to) do
+        {:"$pid", name} -> place(vars, {:mv, to_string(name)}) != place(vars, p)
+        {name, node} when is_atom(name) and is_atom(node) -> node != place(vars, p)
+        _ -> false
+      end
+
+    if far? do
+      "#{text}: this stop request is not replayed: the script did not find the caller's lookup and monitor of the process that belong to it"
+    else
+      "#{text}: a stop of a process of the caller's own node (GenServer.stop, Supervisor.stop, :sys.terminate) is not replayed on several nodes; only the stop of a process of another node is"
+    end
   end
 
   defp steps(states, first, scenario) do
@@ -574,29 +656,286 @@ defmodule GlaPlus.Replay.Nodes do
         end
       )
 
-    steps |> flying(w.all) |> lock_replies()
+    steps |> flying(w.all) |> lock_requests(links(first.vars)) |> lock_replies()
+  end
+
+  # ---- lock requests on a connection
+  #
+  # A lock server takes its requests in the order in which they come to
+  # it, and at once. The model lets each wait as long as it likes. The
+  # script makes the order the trace's: a request of a process of the
+  # server's own node is kept back until the step in which the server
+  # handles it, one of another node is on the connection until then.
+  #
+  # But a connection has one order. When the trace lets something arrive
+  # that was sent behind a request, the request arrives with it, and the
+  # server handles it then, before the trace's step. Nobody can tell while
+  # nothing asks that server for the same resource in between; the
+  # requests for it that the trace has handled first are given to the
+  # server first (`release`: those kept back). Where real nodes cannot
+  # take the trace's order, or the difference would be seen, there is no
+  # script.
+  defp lock_requests(steps, links) do
+    reqs = requests_of(steps, links)
+
+    {steps, _} =
+      Enum.map_reduce(steps, {reqs, links}, fn step, {reqs, links} ->
+        {step, reqs} =
+          case step do
+            %{do: :local_lock, proc: p, site: site} ->
+              i =
+                Enum.find_index(
+                  reqs,
+                  &(&1.caller == p and &1.site == site and &1.decide == step.n)
+                )
+
+              case i && Enum.at(reqs, i) do
+                # (given to the server at an earlier step)
+                %{real: real} when real != nil ->
+                  {Map.put(%{step | do: :nothing}, :given, real), reqs}
+
+                nil ->
+                  {step, reqs}
+
+                _ ->
+                  {step, List.update_at(reqs, i, &%{&1 | real: step.n})}
+              end
+
+            %{do: :arrive} ->
+              ahead(step, reqs, steps)
+
+            _ ->
+              {step, reqs}
+          end
+
+        links = step.links || links
+        # (what is on a connection that ends is lost, and the model has
+        # no step for it)
+        reqs =
+          Enum.reject(
+            reqs,
+            &(&1.real == nil and &1.far and &1.sent <= step.n and
+                Enum.sort([&1.home, &1.site]) not in links)
+          )
+
+        {step, {reqs, links}}
+      end)
+
+    steps
+  end
+
+  # Every request of the trace: who asks which server for what, the step
+  # in which it is made and the one in which the server handles it.
+  defp requests_of(steps, links) do
+    {reqs, _} =
+      Enum.reduce(steps, {[], links}, fn step, {reqs, links} ->
+        after_step = step.links || links
+
+        reqs =
+          case step do
+            %{do: :turn, op: "gl_contact", value: [site, _action, {res, _}], home: home} ->
+              far = home != site
+
+              if far and Enum.sort([home, site]) not in after_step do
+                reqs
+              else
+                # (before the caller has its answers: a later request of
+                # it to this server is another one)
+                decide =
+                  steps
+                  |> Enum.find(fn later ->
+                    later.n > step.n and later.proc == step.proc and
+                      (match?(%{do: :local_lock, site: ^site}, later) or
+                         match?(%{do: :arrive, lock: "gl_decide", over: {^home, ^site}}, later) or
+                         match?(%{do: :turn, op: "gl_reply"}, later))
+                  end)
+                  |> then(&if(match?(%{do: :turn}, &1), do: nil, else: &1))
+
+                req = %{
+                  caller: step.proc,
+                  home: home,
+                  site: site,
+                  res: res,
+                  far: far,
+                  sent: step.n,
+                  decide: decide && decide.n,
+                  real: nil
+                }
+
+                reqs ++ [req]
+              end
+
+            _ ->
+              reqs
+          end
+
+        {reqs, after_step}
+      end)
+
+    reqs
+  end
+
+  # Something arrives over the connection from `a` to `b`. The requests
+  # for the lock server of `b` that were sent before it arrive first.
+  defp ahead(%{over: {a, b}} = step, reqs, steps) do
+    n = step.n
+
+    wanted =
+      if step[:lock] == "gl_decide",
+        do: Enum.find(reqs, &(&1.caller == step.proc and &1.site == b and &1.decide == n))
+
+    sent =
+      cond do
+        wanted -> wanted.sent
+        # (a reply is sent when the server has the request)
+        step[:lock] == "gl_arrive" -> answered(reqs, step.proc, a, n)
+        true -> Map.get(step, :sent, n)
+      end
+
+    first =
+      for r <- reqs,
+          r.far,
+          r.home == a,
+          r.site == b,
+          r.real == nil,
+          r.sent < sent,
+          r != wanted,
+          do: r
+
+    {step, reqs} =
+      Enum.reduce(Enum.sort_by(first, & &1.sent), {step, reqs}, fn r, {step, reqs} ->
+        r = Enum.find(reqs, &(&1.caller == r.caller and &1.site == r.site and &1.sent == r.sent))
+        if r.real == nil, do: early_request(step, r, wanted, reqs, steps), else: {step, reqs}
+      end)
+
+    cond do
+      wanted == nil ->
+        {step, reqs}
+
+      wanted.real != nil ->
+        {Map.put(step, :given, wanted.real), reqs}
+
+      true ->
+        {Map.update(step, :decided, [{{b, a}, step.proc}], &(&1 ++ [{{b, a}, step.proc}])),
+         real(reqs, wanted, n)}
+    end
+  end
+
+  # the step in which the server of `site` really had the request of
+  # `caller` whose reply arrives at step n
+  defp answered(reqs, caller, site, n) do
+    reqs
+    |> Enum.filter(
+      &(&1.caller == caller and &1.site == site and &1.decide != nil and &1.decide < n)
+    )
+    |> Enum.max_by(& &1.decide, fn -> %{real: n} end)
+    |> Map.get(:real) || n
+  end
+
+  defp real(reqs, r, n) do
+    Enum.map(reqs, fn x ->
+      if x.caller == r.caller and x.site == r.site and x.sent == r.sent,
+        do: %{x | real: n},
+        else: x
+    end)
+  end
+
+  # The request `r` reaches its server in this step, before the trace has
+  # the server handle it.
+  defp early_request(step, r, wanted, reqs, steps) do
+    n = step.n
+    who = "the lock request of #{r.caller} for #{inspect(r.res)}"
+
+    before =
+      "it was sent to #{r.site} at step #{r.sent}, before what arrives here over the same connection"
+
+    if r.decide == nil do
+      cannot(
+        n,
+        "on real nodes #{who} has reached the lock server of #{r.site} by now (#{before}), and the trace never has that server handle it"
+      )
+    end
+
+    # those for the same resource that the trace has handled before it
+    {step, reqs} =
+      reqs
+      |> Enum.filter(
+        &(&1.site == r.site and &1.res == r.res and &1.real == nil and &1.decide != nil and
+            &1.decide < r.decide)
+      )
+      |> Enum.sort_by(& &1.decide)
+      |> Enum.reduce({step, reqs}, fn q, {step, reqs} ->
+        order =
+          "on real nodes the lock server of #{r.site} has #{who} from this step on (#{before}), and the trace has it handle the request of #{q.caller} for the same resource first (step #{q.decide})"
+
+        cond do
+          q == wanted or (q.far and q.home == r.home) ->
+            cannot(n, order <> ", which is behind it on that connection")
+
+          q.sent > n ->
+            cannot(n, order <> ", which is made only at step #{q.sent}")
+
+          q.far ->
+            cannot(
+              n,
+              order <>
+                ". That request is on the connection from #{q.home}: the script does not let a request of a third node arrive ahead of the trace"
+            )
+
+          true ->
+            seen(q, n, steps, "#{q.caller}'s own request for #{inspect(q.res)}")
+            {Map.update(step, :release, [q.caller], &(&1 ++ [q.caller])), real(reqs, q, n)}
+        end
+      end)
+
+    seen(r, n, steps, who)
+
+    step =
+      step
+      |> Map.update!(:early, &(&1 ++ [{:mail, r.caller, {:name, :global_name_server}}]))
+      |> Map.update(
+        :decided,
+        [{{r.site, r.home}, r.caller}],
+        &(&1 ++ [{{r.site, r.home}, r.caller}])
+      )
+
+    {step, real(reqs, r, n)}
+  end
+
+  # The server has the request `r` from step n on, and the trace has it
+  # handled at a later step: nobody may ask that server about the
+  # resource in between.
+  defp seen(r, n, steps, who) do
+    for %{do: :turn, op: op, home: home, value: [{res, _} | _]} = step <- steps,
+        step.n > n and step.n < r.decide,
+        op in ["gl_available", "gl_set", "gl_del"],
+        home == r.site and res == r.res do
+      cannot(
+        step.n,
+        "#{step.proc} asks the lock server of #{r.site} about #{inspect(res)}, and on real nodes that server has handled #{who} since step #{n}, where it arrived ahead of something sent behind it over the same connection; the trace has it handled only at step #{r.decide}"
+      )
+    end
   end
 
   # A reply ahead of another packet may reach the suspended caller early
   # only if this very decision has an arrival. A reply lost on disconnect
-  # must stay on the wire. Match each arrival to its decision backwards.
+  # must stay on the wire. Match each arrival to its decision backwards
+  # (`decided`: the step in which the server really has the request).
   defp lock_replies(steps) do
     {steps, _} =
-      Enum.reduce(Enum.reverse(steps), {[], []}, fn
-        %{do: :arrive, over: {from, to} = pair, proc: p} = step, {acc, replies} ->
-          early = for {^pair, caller} <- replies, do: {:lock_reply, :any, caller}
+      Enum.reduce(Enum.reverse(steps), {[], []}, fn step, {acc, replies} ->
+        {step, replies} =
+          case step do
+            %{do: :arrive, over: pair, proc: p} ->
+              early = for {^pair, caller} <- replies, do: {:lock_reply, :any, caller}
+              step = %{step | early: early ++ step.early}
+              {step, if(step[:lock] == "gl_arrive", do: [{pair, p} | replies], else: replies)}
 
-          pending =
-            case step[:lock] do
-              "gl_arrive" -> [{pair, p} | replies]
-              "gl_decide" -> List.delete(replies, {{to, from}, p})
-              nil -> replies
-            end
+            _ ->
+              {step, replies}
+          end
 
-          {[%{step | early: early ++ step.early} | acc], pending}
-
-        step, {acc, replies} ->
-          {[step | acc], replies}
+        {[step | acc], replies -- Map.get(step, :decided, [])}
       end)
 
     steps
@@ -666,7 +1005,8 @@ defmodule GlaPlus.Replay.Nodes do
       waits: %{},
       stopping: %{},
       requests: %{},
-      deaths: %{}
+      deaths: %{},
+      pg: %{queues: %{}, synced: %{}}
     }
   end
 
@@ -727,6 +1067,7 @@ defmodule GlaPlus.Replay.Nodes do
            }), w}
 
         act in ["gl_decide", "gl_arrive"] ->
+          if act == "gl_decide", do: released(before, last["p"], last["in"], nil, n)
           {lock_packet(base, act, place(before, last["p"]), term(last["in"])), w}
 
         act == "gl_down" ->
@@ -772,11 +1113,161 @@ defmodule GlaPlus.Replay.Nodes do
           cannot(n, "#{line.text}: steps of this kind are not replayed (#{act})")
       end
 
+    {step, w} = scopes(step, w, act, last["p"], before, vars, n)
     w = local_early(w, added, before, vars, n)
     {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
   end
 
-  defp lock_packet(base, "gl_decide", site, site), do: %{base | do: :local_lock}
+  # ---- what a pg scope has in its mailbox
+  #
+  # The model has a queue of updates for each scope and each node they
+  # come from, and a step for each update that the scope handles. On the
+  # nodes an update is a packet that the script keeps until that step.
+  # Two things are with the scope before:
+  #
+  #   * the end of a connection. A node tells its processes at once, and
+  #     the scope then forgets the members of the other node. The script
+  #     suspends the scope before the step that ends the connection
+  #     (`pause`) and lets it go on at the model's step.
+  #   * an update sent before something else that arrives over the same
+  #     connection: it arrives too, and the script suspends the scope.
+  #     (Known here for a join or leave of scopes that have exchanged
+  #     their members before; else found when the script runs.)
+  #
+  # A suspended scope handles what it has when a process of its node
+  # joins or leaves, which is a call to it. From then on the node has
+  # what the model has after its later step: a read in between gets no
+  # script, and the model's step has nothing left to do.
+  defp scopes(step, w, act, p, before, vars, n) do
+    old = pending(before)
+    new = pending(vars)
+    cut = links(before) -- links(vars)
+    synced = w.pg.synced
+
+    {queues, synced, pause, step} =
+      Enum.reduce(new, {%{}, synced, [], step}, fn {{q, peer} = key, queue},
+                                                   {queues, synced, pause, step} ->
+        was = Map.get(old, key, [])
+        mine = Map.get(w.pg.queues, key, [])
+
+        cond do
+          Enum.sort([place(vars, q), term(peer)]) in cut ->
+            entry = %{born: n, exact: true, held: n, early: nil, from: term(peer)}
+
+            if queue == [],
+              do: {Map.put(queues, key, []), Map.delete(synced, key), pause, step},
+              else:
+                {Map.put(queues, key, [entry]), Map.delete(synced, key), [name(q) | pause], step}
+
+          act == "pg_sync" and p == q and length(queue) < length(was) ->
+            {first, rest} = List.pop_at(mine, 0)
+
+            others =
+              for {{^q, _}, list} <- w.pg.queues, e <- list, e != first, e.early != nil, do: e
+
+            step =
+              if first != nil and first.early != nil and others != [],
+                do: Map.put(%{step | do: :nothing}, :given, first.early),
+                else: step
+
+            {Map.put(queues, key, rest), Map.put(synced, key, true), pause, step}
+
+          length(queue) > length(was) ->
+            exact =
+              match?(%{do: :turn, op: op} when op in ["pg_join", "pg_leave"], step) and
+                step[:home] == term(peer) and Map.get(synced, key, false)
+
+            entry = %{born: n, exact: exact, held: nil, early: nil, from: term(peer)}
+            added = List.duplicate(entry, length(queue) - length(was))
+            {Map.put(queues, key, mine ++ added), synced, pause, step}
+
+          true ->
+            {Map.put(queues, key, mine), synced, pause, step}
+        end
+      end)
+
+    # (an update sent before what arrives here is with the scope now)
+    queues =
+      case step do
+        %{do: :arrive, over: {a, b}, sent: sent} ->
+          Map.new(queues, fn {{q, peer}, list} = pair ->
+            last = Enum.find_index(Enum.reverse(list), &(&1.exact and &1.born < sent))
+
+            if term(peer) == a and place(vars, q) == b and last != nil do
+              {front, back} = Enum.split(list, length(list) - last)
+              {{q, peer}, Enum.map(front, &%{&1 | held: &1.held || n}) ++ back}
+            else
+              pair
+            end
+          end)
+
+        _ ->
+          queues
+      end
+
+    queues =
+      case step do
+        %{do: :turn, op: op, home: home, value: [scope | _]} when op in ["pg_join", "pg_leave"] ->
+          q = scope_of(before, scope, home)
+
+          Map.new(queues, fn
+            {{^q, _} = key, list} ->
+              {key,
+               Enum.map(
+                 list,
+                 &if(&1.held != nil and &1.early == nil, do: %{&1 | early: n}, else: &1)
+               )}
+
+            other ->
+              other
+          end)
+
+        %{do: :turn, op: op, home: home, value: [scope | _]}
+        when op in ["pg_members", "pg_groups"] ->
+          q = scope_of(before, scope, home)
+
+          for {{^q, _}, list} <- queues, e <- list, e.early != nil do
+            cannot(
+              n,
+              "#{step.proc} reads the members of the scope #{inspect(scope)} on #{home}. On real nodes that scope has handled what it was told of #{e.from} since step #{e.early}: it had that in its mailbox since step #{e.held} (a node tells its processes at once that a connection has ended, and what was sent first over a connection arrives first), and the join or leave of step #{e.early} is a call to the scope, which handles what it has before. The trace has the scope handle it later"
+            )
+          end
+
+          queues
+
+        _ ->
+          queues
+      end
+
+    step = if pause == [], do: step, else: Map.put(step, :pause, Enum.sort(pause))
+    {step, %{w | pg: %{queues: queues, synced: synced}}}
+  end
+
+  defp pending(vars) do
+    case vars["pgNet"] do
+      {:fun, scopes} ->
+        for {q, net} <- scopes,
+            {:fun, queues} <- [Value.get(net, "pending")],
+            {peer, queue} <- queues,
+            into: %{},
+            do: {{q, peer}, queue}
+
+      _ ->
+        %{}
+    end
+  end
+
+  # the scope's process on a node
+  defp scope_of(vars, scope, node) do
+    {:set, scopes} = Value.get(vars["sys"], "pgs")
+
+    Enum.find_value(scopes, fn [s, pid] ->
+      term(s) == scope and place(vars, pid) == node and pid
+    end)
+  end
+
+  defp lock_packet(base, "gl_decide", site, site),
+    do: Map.put(%{base | do: :local_lock}, :site, site)
 
   defp lock_packet(base, act, home, site) do
     {over, want} =
@@ -785,6 +1276,44 @@ defmodule GlaPlus.Replay.Nodes do
         else: {{site, home}, {:lock_reply, :any, base.proc}}
 
     Map.merge(base, %{do: :arrive, over: over, want: want, early: [], lock: act})
+  end
+
+  # A lock server is told at once when the connection to the node of a
+  # lock's holder ends, and gives the lock up then. The model has it do
+  # so at a later step of its own (`gone` until then). A request for the
+  # resource that the model's server refuses because of such a lock is
+  # granted by a real one.
+  defp released(before, p, site, id, n) do
+    {:set, locks} = Value.get(before["sys"], "gl")
+
+    id =
+      id ||
+        with {:set, calls} <- Value.get(before["sys"], "glCalls"),
+             {:rec, call} <-
+               Enum.find(calls, fn {:rec, x} ->
+                 x["by"] == p and x["site"] == site and x["phase"] == "sent" and
+                   term(x["op"]) == :set
+               end),
+             do: call["id"]
+
+    with {:rec, %{"t" => [res, req]}} <- id do
+      others =
+        for {:rec, e} <- locks,
+            e["site"] == site and e["res"] == res and e["req"] != req,
+            alive?(before, name(e["pid"])),
+            do: e
+
+      case Enum.split_with(others, & &1["gone"]) do
+        {[e | _], []} ->
+          cannot(
+            n,
+            "#{name(p)} asks the lock server of #{term(site)} for #{inspect(term(res))}, which the trace still has held by #{name(e["pid"])}. The connection to the node of #{name(e["pid"])} has ended, and a node tells its processes at once that a connection has ended: the real lock server has given that lock up already (the trace has it do so at a later step, or not at all), and answers this request differently"
+          )
+
+        _ ->
+          :ok
+      end
+    end
   end
 
   defp waiting_for(vars, p) do
@@ -882,7 +1411,7 @@ defmodule GlaPlus.Replay.Nodes do
     if not supervisor?(here) and
          out not in ["ret", "exit", "callexit", "timed_out", "recv"] and file != nil and
          not stops?(file, files),
-       do: cannot(n, "#{line.text}: the code is in #{file}, where the script has no stops")
+       do: cannot(n, "#{line.text}: " <> no_stops(file, out))
 
     {op, value} =
       case {out, args} do
@@ -961,6 +1490,11 @@ defmodule GlaPlus.Replay.Nodes do
       })
 
     step =
+      if match?("gl_" <> _, op) or match?("pg_" <> _, op),
+        do: Map.put(step, :home, place(before, last["p"])),
+        else: step
+
+    step =
       case {op, args} do
         {"gl_contact", [_, [id, site, action]]} ->
           %{step | value: [term(site), term(action), term(id)]}
@@ -976,7 +1510,8 @@ defmodule GlaPlus.Replay.Nodes do
 
           %{step | value: [replies]}
 
-        {"gl_" <> _, [_, [id, _]]} ->
+        {"gl_" <> _, [_, [id, site]]} ->
+          if op != "gl_del", do: released(before, last["p"], site, id, n)
           %{step | value: [term(id)], answer: choice(vars, last["p"])}
 
         {"whereis_a", [_, [scope, _]]} when pg ->
@@ -1018,6 +1553,18 @@ defmodule GlaPlus.Replay.Nodes do
       true -> {step, w}
     end
   end
+
+  # What is not replayed of the parts of OTP that the model has as code
+  # of its own, in plain words; else the file.
+  defp no_stops("lib/gla_plus/models/global.ex", "chose"),
+    do:
+      "a :global lock that is asked for again after a refusal is not replayed (:global.set_lock or :global.trans with retries other than 0, which is the default). The time between two attempts is random on real nodes, and the model chooses it here"
+
+  defp no_stops("lib/gla_plus/models/" <> name = file, _out) do
+    "this step is in GLA+'s own model of #{Path.rootname(name)} (#{file}), and the script does not replay this part of it"
+  end
+
+  defp no_stops(file, _out), do: "the code is in #{file}, where the script has no stops"
 
   defp ops(scenario), do: scenario |> gates() |> Map.new(fn {_, op} -> {op, true} end)
 
@@ -1243,7 +1790,8 @@ defmodule GlaPlus.Replay.Nodes do
             do: :arrive,
             over: e.over,
             want: want(e),
-            early: Enum.uniq(Enum.map(ahead ++ void, &want/1))
+            early: Enum.uniq(Enum.map(ahead ++ void, &want/1)),
+            sent: e.born
           })
 
         {step, w}

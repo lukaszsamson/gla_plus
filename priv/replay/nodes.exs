@@ -407,10 +407,12 @@ defmodule GlaReplay.Agent do
         {{:dead, :unknown}, s}
 
       {reason} ->
-        # An erpc worker exits with its answer. The model records the
-        # answer as its return value and the exit as normal.
+        # An erpc worker exits with its answer ({ref, :return, value}).
+        # A model can have that reason or, with the answer as the
+        # worker's return value, a normal end: the script takes either
+        # (GlaReplay.Main.settle/2).
         case :ets.lookup(:gla_gates, {pid, :reply}) do
-          [{_, ^reason}] -> {{:dead, :normal}, s}
+          [{_, ^reason}] -> {{:dead, {:"$erpc_reply", reason}}, s}
           _ -> {{:dead, reason}, s}
         end
     end
@@ -493,7 +495,7 @@ defmodule GlaReplay.Agent do
         run(pid, wait, until, quiet, s)
     after
       1 ->
-        waits? = Process.info(pid, :status) == {:status, :waiting}
+        waits? = Process.info(pid, :status) == {:status, :waiting} and not loading?(pid)
 
         cond do
           # A start can wait for code loading before it spawns. Only
@@ -509,6 +511,20 @@ defmodule GlaReplay.Agent do
           true ->
             run(pid, wait, until, if(waits?, do: quiet + 1, else: 0), s)
         end
+    end
+  end
+
+  # A process that calls a module for the first time waits for the code
+  # server of its node, which can take long on a busy machine. That is
+  # not the receive of the program that the step is about: a process
+  # taken for waiting there would be left in the middle of its call.
+  defp loading?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, frames} ->
+        Enum.any?(frames, fn {m, _, _, _} -> m in [:code_server, :error_handler, :code] end)
+
+      _ ->
+        false
     end
   end
 
@@ -659,7 +675,7 @@ defmodule GlaReplay.Instrument do
     end
   end
 
-  def locks(steps, gates) do
+  def locks(steps) do
     if Enum.any?(steps, &match?(%{op: "gl_" <> _}, &1)) do
       {:global, global, _} = :code.get_object_code(:global)
       {:gen_server, server, _} = :code.get_object_code(:gen_server)
@@ -680,12 +696,12 @@ defmodule GlaReplay.Instrument do
       redirects =
         for {f, arity} <- :global.module_info(:exports),
             f in [:set_lock, :del_lock, :trans],
-            into: gates,
+            into: %{},
             do: {{:global, f, arity}, {:gla_global, f}}
 
       {beams, redirects}
     else
-      {[], gates}
+      {[], %{}}
     end
   end
 
@@ -880,7 +896,17 @@ defmodule GlaReplay.Wire do
 
     pid =
       spawn_link(fn ->
-        loop(%{me: me, ports: %{}, allow: [], conns: [], pids: %{}, refs: %{}, scopes: []})
+        loop(%{
+          me: me,
+          ports: %{},
+          creations: %{},
+          listeners: %{},
+          allow: [],
+          conns: [],
+          pids: %{},
+          refs: %{},
+          scopes: []
+        })
       end)
 
     Process.register(pid, __MODULE__)
@@ -903,17 +929,25 @@ defmodule GlaReplay.Wire do
     {:ok, l} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, nodelay: true])
     {:ok, port} = :inet.port(l)
     wire = Process.whereis(__MODULE__)
-    pid = spawn_link(fn -> accept(l, wire, from, to) end)
+    pid = spawn(fn -> accept(l, wire, from, to) end)
     :ok = :gen_tcp.controlling_process(l, pid)
+    send(wire, {:listener, from, pid})
     port
   end
 
+  # (the port is closed when this process ends: with the script, or when
+  # the node it was made for stops)
   defp accept(l, wire, from, to) do
+    Process.link(wire)
+    accepting(l, wire, from, to)
+  end
+
+  defp accepting(l, wire, from, to) do
     with {:ok, s} <- :gen_tcp.accept(l),
          :ok <- :gen_tcp.controlling_process(s, wire),
          do: send(wire, {:accepted, s, from, to})
 
-    accept(l, wire, from, to)
+    accepting(l, wire, from, to)
   end
 
   defp loop(s) do
@@ -978,9 +1012,11 @@ defmodule GlaReplay.Wire do
     do: update(s, id, fn c -> :gen_tcp.send(other(c, side), <<0::32>>) && c end)
 
   defp event({:packet, id, side, bytes}, s) do
-    with %{up: true} <- Enum.find(s.conns, &(&1.id == id)),
+    with %{up: true} = c <- Enum.find(s.conns, &(&1.id == id)),
          {:ok, packet} <- read(bytes) do
       s = if packet.ref, do: put_in(s.refs[packet.ref], packet.from), else: s
+      to = if side == :a, do: c.b, else: c.a
+      packet = %{packet | stale: stale?(packet, s.creations[to])}
 
       update(s, id, fn c ->
         if side == :a, do: %{c | qa: c.qa ++ [packet]}, else: %{c | qb: c.qb ++ [packet]}
@@ -989,6 +1025,9 @@ defmodule GlaReplay.Wire do
       _ -> event({:closed, id}, s)
     end
   end
+
+  defp event({:listener, node, pid}, s),
+    do: %{s | listeners: Map.update(s.listeners, node, [pid], &[pid | &1])}
 
   defp event({:closed, id}, s) do
     for c <- s.conns, c.id == id, socket <- [c.sa, c.sb], socket, do: :gen_tcp.close(socket)
@@ -1008,7 +1047,11 @@ defmodule GlaReplay.Wire do
   end
 
   # the port on which a node listens (after each start of it)
-  defp handle({:port, node, port}, s), do: {:ok, put_in(s.ports[node], port)}
+  # and the number of this start of it, which every pid of the node has
+  defp handle({:port, node, port, creation}, s) do
+    {:ok,
+     %{s | ports: Map.put(s.ports, node, port), creations: Map.put(s.creations, node, creation)}}
+  end
 
   # Drop handshakes waiting for permission along with the live links.
   # None of their packets may reach the next peer under this name.
@@ -1018,8 +1061,17 @@ defmodule GlaReplay.Wire do
         acc -> event({:closed, c.id}, acc)
       end
 
-    {:ok, %{s | ports: Map.delete(s.ports, node)}}
+    # The ports of this start of the node are of no use to the next one,
+    # which is given new ones.
+    for pid <- Map.get(s.listeners, node, []) do
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+
+    {:ok, %{s | ports: Map.delete(s.ports, node), listeners: Map.delete(s.listeners, node)}}
   end
+
+  defp handle({:listeners, node}, s), do: {Map.get(s.listeners, node, []), s}
 
   defp handle({:pids, pids, scopes}, s), do: {:ok, %{s | pids: pids, scopes: scopes}}
   defp handle({:lock_alias, tag, pid}, s), do: {:ok, put_in(s.refs[tag], {:lock, pid})}
@@ -1051,6 +1103,18 @@ defmodule GlaReplay.Wire do
 
   defp handle({:pg, from, to, pid, flying, barrier}, s) do
     arrive(from, to, {:pg, pid}, flying, [], barrier, nil, s)
+  end
+
+  # whether such a packet is kept here
+  defp handle({:queued?, from, to, want}, s) do
+    found =
+      for c <- s.conns,
+          c.up,
+          {^from, ^to, queue} <- [{c.a, c.b, c.qa}, {c.b, c.a, c.qb}],
+          Enum.any?(queue, &same?(&1, want, s)),
+          do: true
+
+    {found != [], s}
   end
 
   defp handle({:await_reply, from, to, caller, time}, s) do
@@ -1237,12 +1301,24 @@ defmodule GlaReplay.Wire do
   defp read(<<112, rest::binary>> = bytes) do
     {control, _} = :erlang.binary_to_term(rest, [:used])
     {kind, from, to, ref} = control(control)
-    {:ok, %{bytes: bytes, kind: kind, from: from, to: to, ref: ref}}
+    {:ok, %{bytes: bytes, kind: kind, from: from, to: to, ref: ref, stale: false}}
   rescue
     _ -> :error
   end
 
   defp read(_), do: :error
+
+  # A message to a process of an earlier start of the node: the node
+  # that gets it has no such process and drops it. (A pid has the number
+  # of the start of its node, the creation, in its last four bytes as an
+  # external term.)
+  defp stale?(%{kind: :mail, to: pid}, creation) when is_pid(pid) and is_integer(creation) do
+    binary = :erlang.term_to_binary(pid)
+    <<of_pid::32>> = binary_part(binary, byte_size(binary) - 4, 4)
+    of_pid != creation
+  end
+
+  defp stale?(_, _), do: false
 
   defp control({29, _, from, _, _, _}), do: {:erpc, from, nil, nil}
   defp control({2, _, to}), do: {:mail, nil, to, nil}
@@ -1281,7 +1357,7 @@ defmodule GlaReplay.Wire do
     if pid in s.scopes do
       {_, used} = :erlang.binary_to_term(rest, [:used])
 
-      case :erlang.binary_to_term(binary_part(rest, used, byte_size(rest) - used)) do
+      case :erlang.binary_to_term(binary_part(rest, used, byte_size(rest) - used), [:safe]) do
         {:discover, _} -> false
         {:discover, _, _} -> false
         {:"$gen_cast", {:sync, _, []}} -> false
@@ -1291,6 +1367,10 @@ defmodule GlaReplay.Wire do
     else
       false
     end
+  rescue
+    # (not a term, or one with an atom this script has never had: no
+    # part of the handshake of two scopes, which is what is let through)
+    _ -> true
   end
 
   defp membership?(_, _), do: false
@@ -1316,6 +1396,9 @@ defmodule GlaReplay.Wire do
     cond do
       kind == :other -> true
       from == :unknown and to == :unknown -> true
+      # (the model has a message to a process of an earlier start of a
+      # node as dropped; if a trace has it arrive, it is kept for that)
+      p.stale and not Enum.any?(flying, &same?(p, &1, s)) -> true
       kind in [:mail, :lock_reply] -> not program?(from, s) and not program?(to, s)
       true -> not Enum.any?(flying, &same?(p, &1, s))
     end
@@ -1475,7 +1558,8 @@ defmodule GlaReplay.Main do
         do: {:module, ^mod} = call(s, node, :code, :load_binary, [mod, ~c"replay", code])
 
     agent = call(s, node, Agent, :start, [])
-    :ok = Wire.ask({:port, node, call(s, node, :persistent_term, :get, [:gla_dist_port])})
+    port = call(s, node, :persistent_term, :get, [:gla_dist_port])
+    :ok = Wire.ask({:port, node, port, s.starts + 4})
     %{s | agents: Map.put(s.agents, node, agent), starts: s.starts + 1}
   end
 
@@ -1539,6 +1623,12 @@ defmodule GlaReplay.Main do
     if map_size(c.stubs) > 0,
       do: IO.puts("Replaying with clock and timer stubs: #{inspect(c.stubs)}")
 
+    # A stub replaces a call where the model replaces it: in the modules
+    # of the scenario, and in the supervisor code, which the model runs
+    # from OTP's source like the scenario's own. :erpc, gen_server's
+    # multi_call and :global are parts of the model itself there, with no
+    # call of a clock or a timer: their copies here keep the real ones
+    # (the time of a call, of a lock request).
     gates = Map.merge(c.gates, c.stubs)
 
     {extra, gates} =
@@ -1555,11 +1645,12 @@ defmodule GlaReplay.Main do
       end
 
     {extra, gates} =
-      Enum.reduce(Instrument.protocols(c.steps, gates), {extra, gates}, fn
+      Enum.reduce(Instrument.protocols(c.steps, c.gates), {extra, gates}, fn
         {beam, redirects}, {extra, gates} -> {[beam | extra], Map.merge(gates, redirects)}
       end)
 
-    {locks, gates} = Instrument.locks(c.steps, gates)
+    {locks, redirects} = Instrument.locks(c.steps)
+    gates = Map.merge(gates, redirects)
     extra ++ locks ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
@@ -1628,6 +1719,15 @@ defmodule GlaReplay.Main do
   defp step(step, s) do
     s = %{s | step: step.n}
     IO.puts("#{String.pad_leading(to_string(step.n), 3)} [#{step.proc}] #{step.text}")
+
+    # A connection ends in this step. The scopes that have members of
+    # the other node are told at once; each handles that at a step of its
+    # own, and waits until then.
+    for p <- Map.get(step, :pause, []),
+        is_map_key(s.pids, p) and is_map_key(s.peers, s.where[p]) do
+      :ok = ask(s, s.where[p], {:pause_scope, s.pids[p]})
+    end
+
     s = take(step, s)
     s = Enum.reduce(step.died, s, &died/2)
     if step.links, do: links(s, step.links)
@@ -1676,6 +1776,12 @@ defmodule GlaReplay.Main do
     s = start_node(node, %{s | restart: rest})
     s = Enum.reduce(clients, s, fn {name, mfa}, s -> declare({name, mfa, node}, s) end)
     true = ask(s, node, {:given, s.pids})
+
+    # (as at the start of the script: `registered:` of the scenario)
+    for {name, _} <- clients,
+        name in s.c.registered,
+        do: true = ask(s, node, {:register, s.pids[name], name})
+
     run_clients(clients, s)
   end
 
@@ -1686,9 +1792,31 @@ defmodule GlaReplay.Main do
     %{s | early_locks: Map.delete(s.early_locks, {pair, p})}
   end
 
+  # The lock server has this request since an earlier step, where it
+  # was ahead of what arrived then: it has answered.
+  defp take(%{do: :arrive, lock: "gl_decide", given: _} = step, s) do
+    {from, to} = step.over
+
+    if Wire.ask({:queued?, from, to, step.want}) do
+      take(Map.delete(step, :given), s)
+    else
+      replied(step, s)
+      s
+    end
+  end
+
   # a signal between two nodes arrives
   defp take(%{do: :arrive} = step, s) do
     {from, to} = step.over
+
+    # Requests that the lock server of `to` handles before one that
+    # arrives in this step, ahead of the trace: its own node's, kept back
+    # until now.
+    for caller <- Map.get(step, :release, []) do
+      if ask(s, s.where[caller], {:local_lock, s.pids[caller]}) != :ok,
+        do: cannot(s, "#{caller} has no pending local lock request")
+    end
+
     s = %{s | barrier: s.barrier + 1}
     barrier = {s.barrier, s.agents[from], s.peers[to]}
 
@@ -1707,12 +1835,7 @@ defmodule GlaReplay.Main do
       :ok ->
         # A decision precedes a possible disconnect. Wait for the
         # server to answer, keeping the reply on the wire until gl_arrive.
-        if step[:lock] == "gl_decide" do
-          case Wire.ask({:await_reply, to, from, step.proc, @time}) do
-            :pending -> :ok
-            {:error, text} -> cannot(s, "the lock server on #{to} did not reply: #{text}")
-          end
-        end
+        if step[:lock] == "gl_decide", do: replied(step, s)
 
         if Map.has_key?(step, :worker) do
           case ask(s, to, {:worker, s.pids[step.proc], @time}) do
@@ -1773,8 +1896,20 @@ defmodule GlaReplay.Main do
 
     case {step.op, reached} do
       {"ends", {{:dead, reason}, s}} ->
-        same(s, "#{p} ends with", step.value, reason)
+        same(s, "#{p} ends with", step.value, settle(norm(reason, s), step.value))
         s
+
+      # (an :erpc worker's answer is the reason it ends with: a model that
+      # has it end with that reason has no return before)
+      {"ends", {{:before, "ret", _, nil}, s}} when not is_map_key(s.callback, p) ->
+        case go(step, p, nil, s) do
+          {{:dead, reason}, s} ->
+            same(s, "#{p} ends with", step.value, settle(norm(reason, s), step.value))
+            s
+
+          {other, s} ->
+            cannot(s, "#{p} has returned, and then: #{inspect(other)}")
+        end
 
       {op, {{:dead, reason}, s}} ->
         cannot(s, "#{p} has ended with #{inspect(reason)}, before #{op}")
@@ -1803,6 +1938,17 @@ defmodule GlaReplay.Main do
 
       {op, {{:before, other, args, loc}, s}} ->
         cannot(s, "#{p} is about to do #{other} #{inspect(norm(args, s))} (#{loc}), not #{op}")
+    end
+  end
+
+  # The answer of the lock server is on its way back (or, ahead of
+  # something else, with the caller already).
+  defp replied(%{over: {from, to}} = step, s) do
+    unless is_map_key(s.early_locks, {{to, from}, step.proc}) do
+      case Wire.ask({:await_reply, to, from, step.proc, @time}) do
+        :pending -> :ok
+        {:error, text} -> cannot(s, "the lock server on #{to} did not reply: #{text}")
+      end
     end
   end
 
@@ -2118,9 +2264,19 @@ defmodule GlaReplay.Main do
   defp died({p, reason}, s) do
     if s.pids[p] == nil, do: cannot(s, "#{p} has not been started")
     until = :erlang.monotonic_time(:millisecond) + @time
-    same(s, "#{p} ends with", reason, dead(p, until, s))
+    same(s, "#{p} ends with", reason, settle(norm(dead(p, until, s), s), reason))
     s
   end
+
+  # An :erpc worker ends by exit({ref, :return, value}) (or :throw, :exit,
+  # :error): that is its answer. A model has it end with that reason, or
+  # (the answer being its return value) normally. Both are this end.
+  def settle({:"$erpc_reply", reason}, expected),
+    do: if(expected == :normal, do: :normal, else: reason)
+
+  def settle({:exit, reason}, {:exit, expected}), do: {:exit, settle(reason, expected)}
+  def settle({:exit, {:"$erpc_reply", reason}}, _), do: {:exit, reason}
+  def settle(real, _), do: real
 
   defp info(s, p), do: s.gone[p] || ask(s, s.where[p], {:info, s.pids[p]})
 
@@ -2251,9 +2407,9 @@ defmodule GlaReplay.Main do
 
     ends =
       for {name, expected} <- c.ends, into: %{} do
-        real = ended(name, s)
-        IO.puts("#{name}: #{inspect(norm(real, s), charlists: :as_lists)}")
-        {name, {norm(real, s), expected}}
+        real = settle(norm(ended(name, s), s), expected)
+        IO.puts("#{name}: #{inspect(real, charlists: :as_lists)}")
+        {name, {real, expected}}
       end
 
     same? = Enum.all?(ends, fn {_, {real, expected}} -> real == expected end)

@@ -164,7 +164,9 @@ With `nodes:` it can replay direct calls to these functions with stubs:
 - `Process` or `:erlang` timer operations (`send_after`, `cancel_timer`,
   `read_timer`), `:erlang.start_timer` and `Process.sleep/1`
 
-The replacement must be exported by a module in `files:` or `modules:`.
+The replacement must be exported by a module in `files:` or `modules:`;
+otherwise no script is written ("cannot replay this scenario: the stub
+... must be exported by a module of the scenario's files: or modules:").
 The script rewrites direct calls in those modules as compiled, so stub
 the function the compiled code calls. Elixir (1.19 to 1.21) compiles
 `Process.cancel_timer/1,2`, `Process.read_timer/1` and the clock readings
@@ -173,8 +175,18 @@ without a unit (`System.system_time/0`, `System.monotonic_time/0`,
 arguments: stub that one. `Process.send_after/3,4`, `Process.sleep/1` and
 the clock readings with a unit stay calls of `Process` and `System`.
 Code that calls `:erlang.send_after/3` itself has the time first
-(`:erlang.send_after(delay, pid, message)`). Dynamic calls and code outside
-those modules still use the real functions. The script prints the stubs.
+(`:erlang.send_after(delay, pid, message)`).
+
+Where a stub applies in the script follows the model. The model replaces
+a stubbed function wherever the code it runs calls it: in the scenario's
+modules, and in OTP's `supervisor`, which it runs from the source. So the
+script replaces direct calls in the modules of `files:` and `modules:`
+and in its private copy of the supervisor code for trees the scenario
+starts (the timer of a child's `shutdown:`, the clock of the restart
+intensity). `:erpc`, `GenServer.multi_call` and `:global` are parts of
+the model itself, which reads no clock there: the script's copies of
+those modules keep the real clock and timers, as do dynamic calls
+(`apply/3`) and all other code. The script prints the stubs.
 A successful replay is evidence under those replacements. A trace that
 needs the model's clock to advance or a real timer to fire at a chosen
 step still gets no script.

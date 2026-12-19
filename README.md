@@ -136,6 +136,16 @@ In the repository:
     # generated programs against the BEAM, with a seed of your own
     GLA_FUZZ_PROGRAMS=40 GLA_FUZZ_SEED=7 mix test test/step60_fuzz_test.exs
 
+    # compare :apart and :together on generated races and loops (seed 7)
+    GLA_FUZZ_RACE=40 scripts/fuzz.sh --race 7
+
+For a repeatable comparison, keep the seed, program count, JVM options
+and version pair fixed. Set `GLA_TIMING` and `GLA_STATES` to fresh file
+paths before running the command. The first file records wall,
+translation and TLC times in milliseconds, TLC run count and the reason
+for a fallback. The second records generated and distinct states. Both
+append one row per check. Compare verdicts and outcomes before timings.
+
 Some tests start real nodes with `:peer` to compare the model with
 them.
 

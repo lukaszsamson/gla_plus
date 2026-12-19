@@ -5,7 +5,16 @@
 #
 #   scripts/fuzz.sh            seed: today's date
 #   scripts/fuzz.sh 20261202   a seed
+#   scripts/fuzz.sh --race 7    compare node_steps apart and together
 cd "$(dirname "$0")/.." || exit 1
+if [ "$1" = --race ]; then
+  shift
+  seed=${1:-$(date +%Y%m%d)}
+  echo "race seed $seed"
+  GLA_FUZZ_SEED=$seed GLA_FUZZ_RACE=${GLA_FUZZ_RACE:-40} \
+    exec mix test --only race test/step127_fewer_deliveries_test.exs test/step132_race_test.exs
+fi
+
 seed=${1:-$(date +%Y%m%d)}
 echo "seed $seed"
 GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 \

@@ -302,6 +302,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
     end
   end
 
+  @tag :race
   test "generated programs: the same verdict and the same ends of runs" do
     n = String.to_integer(System.get_env("GLA_FUZZ_RACE") || "6")
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
@@ -324,6 +325,8 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
         assert {together.kind, together.property, together.exhaustive, together.limits} ==
                  {apart.kind, apart.property, apart.exhaustive, apart.limits},
                context
+
+        assert together.cover == apart.cover, context
 
         if apart.terminals do
           assert Enum.sort(together.terminals) == Enum.sort(apart.terminals), context

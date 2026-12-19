@@ -3,6 +3,7 @@ defmodule GlaPlus.Step132RaceTest do
   alias GlaPlus.{Check, Fuzz.Race, Scenario}
 
   @moduletag :tlc
+  @moduletag :race
   @moduletag timeout: 600_000
 
   for kind <- [:dead, :sleep, :poll, :cut, :bound] do
@@ -42,6 +43,9 @@ defmodule GlaPlus.Step132RaceTest do
       end
     end
 
+    assert apart.exhaustive == together.exhaustive
+    assert apart.property == together.property
+    assert is_nil(apart.terminals) == is_nil(together.terminals)
     assert Enum.sort(apart.terminals || []) == Enum.sort(together.terminals || [])
     assert apart.cover == together.cover
     assert apart.limits == together.limits

@@ -45,4 +45,4 @@ jobs:
           test/step0_hand_model_test.exs test/step1_counter_test.exs
           test/step2_ping_pong_test.exs test/step3_ordering_test.exs
           test/step17_statem_test.exs test/step59_cli_test.exs
-          test/step89_node_laws_test.exs
+          test/step89_node_laws_test.exs test/step132_race_test.exs

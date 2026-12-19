@@ -3890,6 +3890,8 @@ defmodule GlaPlus.Compiler do
     {Node, :disconnect, 1} => {"disconnect", [0]},
     {GlaPlus.Node, :stop, 1} => {"node_stop", [0]},
     {GlaPlus.Node, :start, 1} => {"node_start", [0]},
+    {:erlang, :nodes, 1} => {"nodes", [0]},
+    {Node, :list, 1} => {"nodes", [0]},
     {:net_kernel, :monitor_nodes, 1} => {"node_monitor", [0]},
     {:net_kernel, :monitor_nodes, 2} => {"node_monitor", [0, 1]},
     {Node, :connect, 1} => {"connect", [0]},

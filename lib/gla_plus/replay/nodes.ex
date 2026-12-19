@@ -112,6 +112,8 @@ defmodule GlaPlus.Replay.Nodes do
     {:pg, :which_groups, 1} => "pg_groups",
     {:erlang, :nodes, 0} => "nodes",
     {Node, :list, 0} => "nodes",
+    {:erlang, :nodes, 1} => "nodes",
+    {Node, :list, 1} => "nodes",
     {:erlang, :disconnect_node, 1} => "disconnect",
     {Node, :disconnect, 1} => "disconnect",
     {:net_kernel, :monitor_nodes, 1} => "node_monitor",

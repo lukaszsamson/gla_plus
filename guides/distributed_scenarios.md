@@ -187,7 +187,14 @@ What the model has between nodes:
   (`test/step128_links_between_nodes_test.exs`).
 - `Node.monitor/2` (one `{:nodedown, node}`) and
   `:net_kernel.monitor_nodes/1` (`{:nodedown, node}` and
-  `{:nodeup, node}`, on their way like messages).
+  `{:nodeup, node}`, on their way like messages). With
+  `:net_kernel.monitor_nodes(true, node_type: :visible)` or
+  `node_type: :all` the third element is `[node_type: :visible]`.
+  All model links are visible. A subscription to `:hidden` gets no events.
+- `Node.list/1` accepts `:visible`, `:connected`, `:hidden` and `:this`,
+  alone or in a list. The checker orders remote nodes by name and
+  appends the local node for `:this`. The order of peers on the BEAM
+  can differ. Sort the list before comparing memberships.
 - `:pg`: a scope on each node, started on each node that takes part.
   A scope has its own members and those of the scopes of the nodes it
   has a link to; `get_members` and `which_groups` can lag behind a
@@ -569,7 +576,9 @@ reached:
 - `Process.exit/2` to an alias of a process on another node;
 - `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
   by one process;
-- `:net_kernel.monitor_nodes/2` with options, a second
+- `Node.list(:known)`, which can include disconnected nodes,
+  `:net_kernel.monitor_nodes/2` with options beyond a single
+  `node_type` keyword, a second
   `monitor_nodes(true)` or `Node.monitor(node, true)` of one process,
   and the two together in one process;
 - a distributed `Registry`;
@@ -869,7 +878,7 @@ programs have one outcome in the model, which makes this an equality.
   caller waits, a call that times out and its late reply, and a link
   that goes while the call is made, where real nodes showed each of
   the model's three outcomes.
-- `monitor_nodes/1` and `:global.trans` (step 91): four programs.
+- `monitor_nodes/1` and `:global.trans` (step 91): five programs.
 - Three nodes (step 96): fifteen programs (rings, partial links,
   reconnects, monitors and links over a missing link, `:pg`), each with
   one outcome in the model, shown by the nodes.

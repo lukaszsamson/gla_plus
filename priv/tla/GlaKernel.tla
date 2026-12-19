@@ -726,15 +726,43 @@ TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
 \* new one: the locks of the holders it lost are gone by then.
 HeldAcross(e, gla_lk) == {e.site, NodeAt(e.pid)} = gla_lk
 Noticed(locks, gla_lk) == {e \in locks : ~e.gone \/ ~HeldAcross(e, gla_lk)}
-\* net_kernel:monitor_nodes(true): {nodedown, Node} and {nodeup, Node} for
-\* the subscribers, each on its way like a message (when a node notices
-\* is not the moment the connection goes).
-\* (e: the link that went or came; the subscribers of its two nodes are
-\* told, each of the other node)
+\* All scenario connections are visible. As in nodes/0, peers are in
+\* term order. With :this, the local name comes last (dist.c, nodes).
+ListNodes(p, args, mb) ==
+  LET arg == IF args = <<>> THEN TAtom("visible") ELSE args[1]
+      types == IF IsList(arg) THEN {arg.l[i] : i \in 1..Len(arg.l)} ELSE {arg}
+      peers == IF types \cap {TAtom("connected"), TAtom("visible")} = {} THEN {}
+               ELSE {n \in GlaNodes : n # NodeAt(p) /\ {n, NodeAt(p)} \in sys.conn}
+  IN IF ~(types \subseteq {TAtom("this"), TAtom("visible"), TAtom("connected"), TAtom("hidden"), TAtom("known")})
+     THEN SysBad
+     ELSE IF TAtom("known") \in types THEN SysUnsup("nodes(:known) includes remembered nodes")
+     ELSE SysOk(TList(NodeSeq(peers) \o (IF TAtom("this") \in types THEN <<NodeAt(p)>> ELSE <<>>)), sys, mb)
+
+\* monitor_nodes/1 sends pairs. With a node_type option the third
+\* element gives the actual type, even for an :all subscription.
+WatchingNodes(p) == \E sub \in sys.nmon : sub[1] = p
+MonitorNodes(p, args, mb) ==
+  LET opts == IF Len(args) = 1 THEN Nil ELSE args[2]
+      sub == <<p, opts>>
+  IN IF opts # Nil /\ ~(\E t \in {"visible", "hidden", "all"} :
+                         opts = TList(<<TTup(<<TAtom("node_type"), TAtom(t)>>)>>))
+     THEN SysUnsup("net_kernel:monitor_nodes/2 with options other than node_type is not modelled")
+     ELSE IF args[1] = True /\ \E x \in sys.nodemon : x[1] = p
+     THEN SysUnsup("net_kernel:monitor_nodes/1 and monitor_node/2 in one process are not modelled")
+     ELSE IF args[1] = True
+     THEN IF WatchingNodes(p) THEN SysUnsup("a second net_kernel:monitor_nodes(true) of one process is not modelled")
+          ELSE SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \cup {sub}], mb)
+     ELSE IF args[1] = False THEN SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \ {sub}], mb)
+     ELSE SysUnsup("net_kernel:monitor_nodes/1 with an argument that is no boolean")
+
 NodeNews(tag, e) ==
-  IF tag = "nodeup" /\ e \in sys.conn THEN {}
-  ELSE {Signal(q, q, Info(TTup(<<TAtom(tag), CHOOSE n \in e : n # NodeAt(q)>>)), "mail") :
-          q \in {q \in sys.nmon : Alive(q) /\ NodeAt(q) \in e}}
+  LET visible == TList(<<TTup(<<TAtom("node_type"), TAtom("visible")>>)>>)
+      hidden == TList(<<TTup(<<TAtom("node_type"), TAtom("hidden")>>)>>)
+      news(q, opts) == TTup(<<TAtom(tag), CHOOSE n \in e : n # NodeAt(q)>> \o
+                              (IF opts = Nil THEN <<>> ELSE <<visible>>))
+  IN IF tag = "nodeup" /\ e \in sys.conn THEN {}
+     ELSE {Signal(x[1], x[1], Info(news(x[1], x[2])), "mail") :
+             x \in {sub \in sys.nmon : Alive(sub[1]) /\ NodeAt(sub[1]) \in e /\ sub[2] # hidden}}
 \* erlang:monitor_node(Node, true): one {nodedown, Node} when the link goes
 NodeDowns(e) == {Signal(x[1], x[1], Info(TTup(<<TAtom("nodedown"), x[2]>>)), "mail") :
                    x \in {x \in sys.nodemon : Alive(x[1]) /\ {NodeAt(x[1]), x[2]} = e}}
@@ -900,19 +928,8 @@ SysCall(p, op, g2, mb, loc) ==
   ELSE IF GlaNodes # {} /\ op \in {"exit", "exit_signal"} /\ IsRef(g2[1]) /\ Remote(p, RefOf(g2[1])[1])
   THEN SysUnsup("Process.exit/2 to an alias of a process of another node is not modelled")
   ELSE CASE op = "disconnect" -> Disconnect(p, g2[1], mb)
-    [] op = "node_monitor" ->
-         IF Len(g2) = 2 /\ g2[2] # Nil
-         THEN SysUnsup("net_kernel:monitor_nodes/2 with options is not modelled")
-         ELSE IF g2[1] = True /\ \E x \in sys.nodemon : x[1] = p
-         THEN SysUnsup("net_kernel:monitor_nodes/1 and monitor_node/2 in one process are not modelled")
-         ELSE IF g2[1] = True
-         THEN IF p \in sys.nmon THEN SysUnsup("a second net_kernel:monitor_nodes(true) of one process is not modelled")
-              ELSE SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \cup {p}], mb)
-         ELSE IF g2[1] = False THEN SysOk(TAtom("ok"), [sys EXCEPT !.nmon = @ \ {p}], mb)
-         ELSE SysUnsup("net_kernel:monitor_nodes/1 with an argument that is no boolean")
-    \* (nodes/0: in the order of the terms; the BEAM's order is not specified)
-    [] op = "nodes" -> LET gla_there == {n \in GlaNodes : n # NodeAt(p) /\ {n, NodeAt(p)} \in sys.conn}
-                       IN SysOk(IF gla_there = {} THEN Nil ELSE TList(NodeSeq(gla_there)), sys, mb)
+    [] op = "node_monitor" -> MonitorNodes(p, g2, mb)
+    [] op = "nodes" -> ListNodes(p, g2, mb)
     [] op = "connect" -> IF ~IsAtom(g2[1]) THEN SysBad
                          ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
                          ELSE IF g2[1] = NodeAt(p) THEN SysOk(True, sys, mb)
@@ -927,7 +944,7 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF g2[1] \notin GlaNodes
          THEN SysUnsup("monitor_node/2 of a node that is not one of the scenario's is not modelled")
          ELSE IF g2[2] = False THEN SysOk(True, [sys EXCEPT !.nodemon = @ \ {<<p, g2[1]>>}], mb)
-         ELSE IF p \in sys.nmon
+         ELSE IF WatchingNodes(p)
          THEN SysUnsup("net_kernel:monitor_nodes/1 and monitor_node/2 in one process are not modelled")
          ELSE IF <<p, g2[1]>> \in sys.nodemon
          THEN SysUnsup("a second monitor_node(Node, true) of one process is not modelled")
@@ -3790,7 +3807,7 @@ NodeDown(p) ==
                           !.conn = @ \ gla_all, !.gnLinks = @ \ gla_all, !.connecting = @ \ gla_all, !.down = @ \cup {gla_n},
                           \* (a new VM counts its unique integers from the start)
                           !.uniq[gla_n] = 0,
-                          !.nmon = @ \ gla_gone,
+                          !.nmon = {sub \in @ : sub[1] \notin gla_gone},
                           !.nodemon = {x \in @ : x[1] \notin gla_gone /\ x[2] # gla_n},
                           !.mons = {m \in @ : m \notin gla_mons /\ m.by \notin gla_gone /\ m.of \notin gla_gone},
                           !.links = @ \ gla_links,

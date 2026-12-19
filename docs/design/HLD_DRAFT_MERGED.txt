@@ -1729,17 +1729,15 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 152
+Current plan after step 153
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
-  1. Try a new distributed target such as Horde. Check the same
-     property on real peers where possible.
-  2. Measure the cost of forced steps after step 150. Only merge steps
+  1. Measure the cost of forced steps after step 150. Only merge steps
      when exactly one action is enabled and intermediate checks, bounds
      and traces are preserved. Keep node_steps: :together experimental
      and off by default.
-  3. Before beta.2, run the full version matrix, slow tests, extended
+  2. Before beta.2, run the full version matrix, slow tests, extended
      generators and repeated peer replays (20 per case). Check the
      package, docs and Dialyzer. Include the peer isolation changes
      in the release notes.

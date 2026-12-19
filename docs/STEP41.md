@@ -6678,3 +6678,21 @@ nodes may still have only one link each. GnMerge can now leave that
 connection pending while the caller continues. The partial heal case
 in step 96 requires that a node can know a name on the third node
 before seeing it in `Node.list/0`.
+
+## Step 153. Horde node membership
+
+The checks run Horde.NodeListener and Horde.Cluster from Horde 0.10.0.
+A local GenServer records the membership changes at set_members/2.
+This covers discovery and updates up to the call into the cluster.
+It doesn't check how the registry or its CRDT merges those updates.
+
+The listener subscribes with `node_type: :visible` and takes a fresh
+`Node.list([:visible, :this])` on each notification. A sustained
+outage removes the peer and reconnecting adds it again. A quick
+reconnect can leave the peer in both updates. Even the list sent for
+the nodedown can include it.
+
+On three nodes, b disconnects from c. The first update on a can list
+a alone, a with b, or a with c, depending on which links OTP removed
+by the time the listener looked. The peer checks compare sorted
+membership lists because the order of remote nodes can vary.

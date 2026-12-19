@@ -11,6 +11,15 @@ defmodule Fix.NodeNews do
     {down == node(other), up == node(other), down}
   end
 
+  def visible(other) do
+    :ok = :net_kernel.monitor_nodes(true, node_type: :visible)
+    send(other, :ready)
+    receive do: ({:nodedown, _, [node_type: :visible]} -> :ok)
+    receive do: ({:nodeup, _, [node_type: :visible]} -> :ok)
+    :ok = :net_kernel.monitor_nodes(false, node_type: :visible)
+    {Node.list([:this, :visible, :this]), :erlang.nodes(:connected), Node.list(:hidden)}
+  end
+
   # the side that disconnects is told as well
   def breaker(other) do
     :ok = :net_kernel.monitor_nodes(true)

@@ -416,4 +416,9 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       refused(scenario, ~r/only clock and timer stubs/)
     end
   end
+
+  test "a typed nodedown and the visible nodes after the cut" do
+    scenario = pair("visible", :visible, :idles, {:alice, [:left]})
+    assert reproduced(script(scenario)) =~ "alice: {:ok, [:left]}"
+  end
 end

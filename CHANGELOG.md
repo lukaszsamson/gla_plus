@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Distributed checks and replay support `Node.list/1` for current nodes
+  and `:net_kernel.monitor_nodes/2` with a `node_type` keyword, as used
+  by Horde's node listener.
+
 - TLC uses constant tables for atom order and conversion, updates maps
   with function overrides and checks for pending exits once per process
   across its ordinary actions.

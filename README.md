@@ -61,7 +61,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 152](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 153](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
@@ -196,9 +196,9 @@ Nodes (`nodes:`, two or three): sends to a pid or to `{name, node}`,
 `GenServer.call` and `GenServer.cast` to a server on another node,
 monitors and links between processes of two nodes, remote
 `GenServer.stop` and `Supervisor.stop`, `GenServer.multi_call`,
-`:erpc` calls, casts, multicalls and individual requests, `Node.list/0`,
+`:erpc` calls, casts, multicalls and individual requests, `Node.list/0,1`,
 `Node.connect/1`, `Node.disconnect/1`, `Node.monitor/2`,
-`:net_kernel.monitor_nodes/1`, `:pg` scopes on several nodes, `:global`
+`:net_kernel.monitor_nodes/1,2`, `:pg` scopes on several nodes, `:global`
 on two or three nodes, links between nodes that are there or not at the start
 (`links:`, `auto_connect: false`), a node that stops and starts again
 (`GlaPlus.Node`, `restart:`). See the guide "Distributed scenarios".
@@ -210,8 +210,8 @@ on two or three nodes, links between nodes that are there or not at the start
   by default. Use `connect_all: true` for shared names on three nodes
   and OTP’s extra disconnects during a partition. No `:global` after a node has stopped.
   `:erpc` request collections, `:rpc`, `Node.spawn`, `:pg.monitor` and
-  `:pg.monitor_scope`; `:net_kernel.monitor_nodes/2` with options; a
-  distributed `Registry`. A node stops and starts again only when a
+  `:pg.monitor_scope`, `Node.list(:known)`, node monitor options beyond
+  the `node_type` keyword and a distributed `Registry`. A node stops and starts again only when a
   process of another node says so (`GlaPlus.Node.stop/1`, `start/1`);
   a stop is a halt, not a shutdown; a process that stops its own node
   stops the check. See "Distributed scenarios" for the limits of the

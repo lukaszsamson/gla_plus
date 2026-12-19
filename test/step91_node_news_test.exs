@@ -11,8 +11,8 @@ defmodule GlaPlus.Step91NodeNewsTest do
       also when the function raises; one that does not get the lock is
       `:aborted`.
 
-  `monitor_nodes/2` with options and a second subscription of one
-  process stop the check.
+  `monitor_nodes/2` with options other than `node_type` and a second
+  subscription of one process stop the check.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, TwoNodes}
@@ -53,6 +53,8 @@ defmodule GlaPlus.Step91NodeNewsTest do
 
   for {name, left, right, expected} <- [
         {"told", :breaker, :watcher, [{{:ok, {true, true, true}}, {:ok, {true, true, :left}}}]},
+        {"visible", :breaker, :visible,
+         [{{:ok, {true, true, true}}, {:ok, {[:left, :right], [:left], []}}}]},
         {"not_told", :bystander, :watcher, [{{:ok, :nothing}, {:ok, {true, true, :left}}}]},
         {"trans_raises", :thrower, :follower, [{{:ok, :raised}, {:ok, :in}}]},
         {"trans_race", :racer, :racer, nil}
@@ -70,10 +72,10 @@ defmodule GlaPlus.Step91NodeNewsTest do
     end
   end
 
-  test "a second subscription and options stop the check" do
+  test "a second subscription and unsupported options stop the check" do
     for {body, text} <- [
           {":net_kernel.monitor_nodes(true); :net_kernel.monitor_nodes(true)", "a second"},
-          {":net_kernel.monitor_nodes(true, node_type: :all)", "with options"}
+          {":net_kernel.monitor_nodes(true, [:nodedown_reason])", "with options"}
         ] do
       src = "defmodule Fix.NodeNewsOdd do\n  def run, do: (#{body})\nend\n"
 

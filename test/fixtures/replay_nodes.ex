@@ -23,6 +23,16 @@ defmodule Fix.ReplayNodes do
 
   def stays_up(view), do: view.down != [:right] or view.alive.bob
 
+  def visible(bob) do
+    :ok = :net_kernel.monitor_nodes(true, node_type: :all)
+    true = Node.disconnect(node(bob))
+
+    receive do
+      {:nodedown, peer, [node_type: :visible]} when peer == node(bob) ->
+        Node.list([:visible, :this])
+    end
+  end
+
   def stops(bob) do
     ref = Process.monitor(bob)
     :ok = GlaPlus.Node.stop(node(bob))

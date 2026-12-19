@@ -106,7 +106,10 @@ defmodule GlaPlus.TwoNodes do
   """
   @spec run(Path.t(), module(), atom(), atom(), keyword()) :: term()
   def run(dir, mod, left, right, opts \\ []) do
-    id = System.unique_integer([:positive])
+    # (the VM's process id too: two VMs that run this at the same time
+    # count their unique integers from the same start, and a name that is
+    # taken fails the peer's boot)
+    id = "#{System.pid()}_#{System.unique_integer([:positive])}"
     auto = Keyword.get(opts, :auto_connect, true)
 
     # (the nodes are started inside the cleanup: if the second does not

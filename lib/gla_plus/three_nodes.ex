@@ -117,7 +117,10 @@ defmodule GlaPlus.ThreeNodes do
     end
 
     await = Keyword.get(opts, :await, @sides)
-    id = System.unique_integer([:positive])
+    # (the VM's process id too: two VMs that run this at the same time
+    # count their unique integers from the same start, and a name that is
+    # taken fails the peer's boot)
+    id = "#{System.pid()}_#{System.unique_integer([:positive])}"
 
     # (the nodes are started inside the cleanup: if one does not start,
     # the ones before it are stopped)

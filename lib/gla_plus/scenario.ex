@@ -752,6 +752,7 @@ defmodule GlaPlus.Scenario do
     linearizable: 3,
     clean_handoff: 3,
     fenced_writes: 1,
+    fenced_in_order: 1,
     answered_agrees: 3,
     covers_unanswered: 4
   }

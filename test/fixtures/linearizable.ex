@@ -84,6 +84,35 @@ defmodule Fix.Linearizable do
     [{first, done, :increment, value}, {next, stamp(), :read, read}]
   end
 
+  # A put with a timeout, then a read. A put that timed out may have
+  # been applied (the agent has the message) or not yet. :pending
+  # records it as an operation without an end; :omit leaves it out,
+  # which is all a history of completed operations can say.
+  def timed(record) do
+    {:ok, agent} = Agent.start_link(fn -> 0 end)
+    first = stamp()
+
+    put =
+      try do
+        :ok = Agent.update(agent, fn _ -> 1 end, 10)
+        {first, stamp(), {:put, 1}, :ok}
+      catch
+        :exit, {:timeout, _} -> {first, :pending, {:put, 1}}
+      end
+
+    next = stamp()
+    read = Agent.get(agent, & &1, :infinity)
+    ops = [{next, stamp(), :read, read}]
+
+    case {record, put} do
+      {:omit, {_, :pending, _}} -> ops
+      _ -> [put | ops]
+    end
+  end
+
+  # for cover_finally: the put timed out and the read saw it applied
+  def applied_late(view), do: match?([{_, :pending, _}, {_, _, :read, 1}], history(view))
+
   defp stamp, do: :erlang.unique_integer([:monotonic, :positive])
 
   def history(view) do
@@ -91,6 +120,7 @@ defmodule Fix.Linearizable do
     ops
   end
 
+  def step(_, {:put, value}), do: {:ok, value}
   def step(nil, {:register, who}), do: {:ok, who}
   def step(owner, {:register, _}), do: {:taken, owner}
   def step(0, :checkout), do: {:ok, 1}

@@ -40,21 +40,71 @@ defmodule GlaPlus.Step145RepairLawsTest do
 
   @tag :tlc
   @tag timeout: 240_000
-  test "a stale repair resurrects a withdrawn version and rolls back a read" do
-    withdrawn = Laws.no_resurrection({RepairLaws, :withdrawn}, {RepairLaws, :present})
-    reads = Laws.monotonic_reads({RepairLaws, :reads})
-    snapshot = run(:snapshot, [withdrawn, reads])
-    journal = run(:journal, [withdrawn, reads])
+  test "repair_equivalent? tells two repairs with the same ends from a stale one" do
+    snapshot = run(:snapshot, [])
+    journal = run(:journal, [])
     stale = run(:stale, [])
     for r <- [snapshot, journal, stale], do: assert(r.kind == :pass, Check.format(r))
     assert Laws.repair_equivalent?(snapshot, journal)
     refute Laws.repair_equivalent?(snapshot, stale)
+  end
 
-    for {law, name} <- [{withdrawn, "no_resurrection/3"}, {reads, "monotonic_reads/2"}] do
-      r = run(:stale, [law])
+  defp replicas(name, mode, clients, laws, cover) do
+    r =
+      Check.run(%{
+        name: "repair_laws_#{name}_#{mode}",
+        files: ["test/fixtures/replicas.ex"],
+        servers: [ra: {Fix.Replicas, mode}, rb: {Fix.Replicas, mode}],
+        clients: clients,
+        finally: laws,
+        cover_finally: cover
+      })
 
-      assert r.kind == :counterexample and r.property == "GlaPlus.Laws.Distributed." <> name,
-             Check.format(r)
+    IO.puts("#{name} #{mode}: #{r.kind}, #{r.stats[:distinct]} states")
+    r
+  end
+
+  @tag :tlc
+  @tag timeout: 300_000
+  test "anti-entropy brings a removed version back unless the removal is a tombstone" do
+    law = Laws.no_resurrection({Fix.Replicas, :withdrawn}, {Fix.Replicas, :present})
+
+    clients = [
+      writer: {Fix.Replicas, :put_and_remove, [{:pid, :ra}, :k]},
+      syncer: {Fix.Replicas, :sync, [{:pid, :ra}, {:pid, :rb}]}
+    ]
+
+    forget = replicas("resurrection", :forget, clients, [law], [{Fix.Replicas, :removed_some}])
+
+    assert forget.kind == :counterexample and
+             forget.property == "GlaPlus.Laws.Distributed.no_resurrection/3",
+           Check.format(forget)
+
+    tomb = replicas("resurrection", :tombstone, clients, [law], [{Fix.Replicas, :removed_some}])
+    assert tomb.kind == :pass and tomb.exhaustive, Check.format(tomb)
+  end
+
+  @tag :tlc
+  @tag timeout: 300_000
+  test "a reader of two replicas reads an older version after a newer one unless it keeps its session" do
+    law = Laws.monotonic_reads({Fix.Replicas, :reads})
+
+    for how <- [:any, :session] do
+      clients = [
+        writer: {Fix.Replicas, :put_twice, [{:pid, :ra}, :k]},
+        syncer: {Fix.Replicas, :push, [{:pid, :ra}, {:pid, :rb}]},
+        reader: {Fix.Replicas, :reader, [{:pid, :ra}, {:pid, :rb}, :k, how]}
+      ]
+
+      r = replicas("reads_#{how}", :tombstone, clients, [law], [{Fix.Replicas, :read_newer}])
+
+      if how == :any do
+        assert r.kind == :counterexample and
+                 r.property == "GlaPlus.Laws.Distributed.monotonic_reads/2",
+               Check.format(r)
+      else
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+      end
     end
   end
 end

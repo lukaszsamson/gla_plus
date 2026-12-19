@@ -2,10 +2,7 @@ defmodule GlaPlus.Step133WriteLawsTest do
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Laws}
   alias GlaPlus.Laws.Distributed
-
-  @entries {Fix.WriteLaws, :entries}
-  @requested {Fix.WriteLaws, :requested}
-  @confirmed {Fix.WriteLaws, :confirmed}
+  alias Fix.WriteLaws
 
   def entries(view), do: view.entries
   def requests(view), do: view.requests
@@ -28,64 +25,121 @@ defmodule GlaPlus.Step133WriteLawsTest do
     end
   end
 
-  @tag :tlc
-  @tag timeout: 300_000
-  test "the translated laws distinguish a duplicate, a lost write and a stale writer" do
-    once = Laws.at_most_once_per_request(@entries, @requested)
-    kept = Laws.acknowledged_writes_survive(@confirmed, @entries)
-    fenced = Laws.fenced_writes(@entries)
+  test "fenced_writes trusts the recorded fence; fenced_in_order needs none" do
+    effects = {__MODULE__, :entries}
+    # token 2 accepted, then the stale token 1, each recorded with a
+    # fence it meets: the weak law passes, the order law does not
+    stale = %{entries: [{2, 0}, {1, 0}]}
+    assert Distributed.fenced_writes(stale, effects)
+    refute Distributed.fenced_in_order(%{entries: [{:a, 2}, {:a, 1}]}, effects)
+    # equal tokens (one owner writing twice) and independent resources
+    assert Distributed.fenced_in_order(%{entries: [{:a, 1}, {:a, 1}, {:a, 3}]}, effects)
+    assert Distributed.fenced_in_order(%{entries: [{:a, 2}, {:b, 1}, {:a, 2}]}, effects)
+    refute Distributed.fenced_in_order(%{entries: [{:a, 2}, {:b, 1}, {:b, 0}]}, effects)
+    # resources are terms: {:doc, 1} and {:doc, 2} are two resources
+    assert Distributed.fenced_in_order(%{entries: [{{:doc, 1}, 5}, {{:doc, 2}, 1}]}, effects)
+    assert Distributed.fenced_in_order(%{entries: []}, effects)
 
-    for {name, entries, invariants, final, property} <- [
-          {"ok", [:a, :b], [once], [kept], nil},
-          {"duplicate", [:a, :a], [once], [], "at_most_once_per_request/3"},
-          {"missing", [:a, :b], [], [kept], "acknowledged_writes_survive/3"},
-          {"old", [{1, 1}, {1, 2}], [fenced], [], "fenced_writes/2"},
-          {"new", [{1, 1}, {2, 2}], [fenced], [], nil}
-        ] do
-      r =
-        Check.run(%{
-          name: "write_law_#{name}",
-          files: ["test/fixtures/write_laws.ex"],
-          servers: [ledger: {Fix.WriteLaws, if(name == "missing", do: :lose, else: :keep)}],
-          clients: [writer: {Fix.WriteLaws, :write, [{:pid, :ledger}, entries]}],
-          invariants: invariants,
-          finally: final
-        })
+    assert_raise ErlangError, ~r/bad_fenced_write/, fn ->
+      Distributed.fenced_in_order(%{entries: [{:a, :new}]}, effects)
+    end
 
-      if property do
-        assert r.kind == :counterexample and r.property == "GlaPlus.Laws.Distributed." <> property,
-               Check.format(r)
-      else
-        assert r.kind == :pass and r.exhaustive, Check.format(r)
-      end
+    assert_raise ErlangError, ~r/bad_fenced_write/, fn ->
+      Distributed.fenced_in_order(%{entries: [{:a, 1, 0}]}, effects)
     end
   end
 
-  @tag :tlc
-  test "an acknowledgement on the surviving node outlives the original server" do
-    law = Laws.acknowledged_writes_survive(@confirmed, {Fix.WriteLaws, :recovered})
+  defp check(name, scenario) do
+    Check.run(Map.merge(%{name: name, files: ["test/fixtures/write_laws.ex"]}, scenario))
+  end
 
-    for ids <- [[], [:a]] do
+  defp assert_fails(r, law) do
+    assert r.kind == :counterexample and r.property == "GlaPlus.Laws.Distributed." <> law,
+           Check.format(r)
+  end
+
+  defp assert_holds(r), do: assert(r.kind == :pass and r.exhaustive, Check.format(r))
+
+  @tag :tlc
+  @tag timeout: 300_000
+  test "a caller that asks again after a timeout: applied twice unless the ledger knows the id" do
+    law = Laws.at_most_once_per_request({WriteLaws, :applied}, {WriteLaws, :sent})
+
+    results =
+      for mode <- [:each, :dedupe] do
+        r =
+          check("write_law_retry_#{mode}", %{
+            servers: [ledger: {WriteLaws.Ledger, mode}],
+            clients: [client: {WriteLaws, :retrying_client, [{:pid, :ledger}, [:r1, :r2]]}],
+            bounds: %{max_call_timeouts: 2},
+            finally: [law],
+            cover_finally: [{WriteLaws, :retried}]
+          })
+
+        IO.puts("retry #{mode}: #{r.kind}, #{r.stats[:distinct]} states")
+        {mode, r}
+      end
+
+    assert_fails(results[:each], "at_most_once_per_request/3")
+    assert_holds(results[:dedupe])
+  end
+
+  @tag :tlc
+  @tag timeout: 300_000
+  test "an acknowledgement before the write is durable is lost when the server is killed" do
+    law = Laws.acknowledged_writes_survive({WriteLaws, :acknowledged}, {WriteLaws, :recovered})
+
+    results =
+      for mode <- [:ack_first, :store_first] do
+        r =
+          check("write_law_durable_#{mode}", %{
+            clients: [writer: {WriteLaws, :crash_and_recover, [mode]}],
+            bounds: %{max_spawns: 4},
+            # the first server (the second process started) is killed
+            expect_exit: [spawned2: :killed],
+            finally: [law],
+            cover_finally: [{WriteLaws, :was_acknowledged}]
+          })
+
+        IO.puts("durable #{mode}: #{r.kind}, #{r.stats[:distinct]} states")
+        {mode, r}
+      end
+
+    assert_fails(results[:ack_first], "acknowledged_writes_survive/3")
+    assert_holds(results[:store_first])
+  end
+
+  @tag :tlc
+  @tag timeout: 300_000
+  test "a stale owner writes after the new one: only a checking store refuses it" do
+    weak = Laws.fenced_writes({WriteLaws, :accepted})
+    strong = Laws.fenced_in_order({WriteLaws, :tokens})
+
+    run = fn mode, laws ->
       r =
-        Check.run(%{
-          name: "write_law_recovered_#{length(ids)}",
-          files: ["test/fixtures/write_laws.ex"],
-          nodes: [left: [:writer], right: [:original]],
+        check("write_law_fence_#{mode}_#{length(laws)}", %{
+          servers: [lock: {WriteLaws.Lock, nil}, store: {WriteLaws.Store, mode}],
           clients: [
-            writer: {Fix.WriteLaws, :restart, [{:pid, :original}]},
-            original: {Fix.WriteLaws, :before_restart, []}
+            alice: {WriteLaws, :owner, [{:pid, :lock}, {:pid, :store}, :doc]},
+            bob: {WriteLaws, :owner, [{:pid, :lock}, {:pid, :store}, :doc]}
           ],
-          restart: [right: [recovered: {Fix.WriteLaws, :recover, [ids]}]],
-          finally: [law]
+          finally: laws
         })
 
-      if ids == [] do
-        assert r.kind == :counterexample and
-                 r.property == "GlaPlus.Laws.Distributed.acknowledged_writes_survive/3",
-               Check.format(r)
-      else
-        assert r.kind == :pass and r.exhaustive, Check.format(r)
-      end
+      IO.puts(
+        "fence #{mode} #{inspect(Enum.map(laws, &elem(&1, 1)))}: #{r.kind}, #{r.stats[:distinct]} states"
+      )
+
+      r
     end
+
+    # the store keeps the fence and does not enforce it: both laws see it
+    assert_fails(run.(:unchecked, [weak]), "fenced_writes/2")
+    assert_fails(run.(:unchecked, [strong]), "fenced_in_order/2")
+    # the store records the writer's token as the fence: the weak law,
+    # which trusts that record, passes; the order of the tokens does not
+    assert_holds(run.(:trusting, [weak]))
+    assert_fails(run.(:trusting, [strong]), "fenced_in_order/2")
+    assert_holds(run.(:checked, [weak, strong]))
   end
 end

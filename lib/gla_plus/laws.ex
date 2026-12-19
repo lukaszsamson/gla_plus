@@ -65,11 +65,13 @@ defmodule GlaPlus.Laws do
       than was asked for, also when a caller asks again;
     * `at_most_once_per_request/2`: each effect has a distinct request id;
     * `acknowledged_writes_survive/2`: each confirmed write is still present;
-    * `linearizable/3`: up to four completed operations agree with a sequential reference;
+    * `linearizable/3`: up to four operations, completed or pending,
+      agree with a sequential reference;
     * `monotonic_reads/1`: no client reads an older version of a key;
-    * `no_resurrection/2`: a withdrawn version stays absent;
+    * `no_resurrection/2`: a withdrawn version is absent at the moment asked;
     * `clean_handoff/3`: every accepted request was completed or handed on once;
-    * `fenced_writes/1`: each accepted write met the fence in force at acceptance;
+    * `fenced_writes/1`: each accepted write met the fence recorded at acceptance;
+    * `fenced_in_order/1`: the tokens accepted for a resource never decrease;
     * `answered_agrees/3`: what a caller was answered agrees with the
       server; a caller that was told `nodedown` or timed out is not
       held to anything (`covers_unanswered/4`: both happened);
@@ -471,11 +473,30 @@ defmodule GlaPlus.Laws do
   @doc """
   Each effect belongs to a request and no request takes effect twice.
 
+      Laws.at_most_once_per_request({Ledger, :applied_ids}, {Ledger, :requested_ids})
+
   Both functions take the view and return lists of request ids. Repeated
   requests count once. Missing effects are allowed. Use in `invariants:`
-  with a record of all requests issued and effects applied so far.
+  with a record of all requests issued and effects applied so far, or
+  in `finally:` with what the callers returned.
 
-      Laws.at_most_once_per_request({Ledger, :applied_ids}, {Ledger, :requested_ids})
+  The duplicate comes from a caller that asks again because it did not
+  get an answer (a timeout, `nodedown`): the scenario has to let that
+  happen (`bounds: %{max_call_timeouts: 1}` for a call with a timeout)
+  and `cover_finally:` can say that a retry came.
+  `test/step133_write_laws_test.exs` has a ledger that applies every
+  request it is given and one that remembers the ids it applied.
+
+  What it cannot see:
+
+    * an effect that is not in the list `effects` returns: the ids have
+      to be what the server applied (its state, a journal), not what
+      the caller believes;
+    * two effects of different ids that are one request in the caller's
+      mind: a retry under a new id is a new request to this law;
+    * an id that `requests` lists but was never sent; and, as every law
+      here, the past: in `invariants:` both lists are what the state
+      holds at that moment.
   """
   @spec at_most_once_per_request({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
   def at_most_once_per_request(effects, requests) do
@@ -485,12 +506,27 @@ defmodule GlaPlus.Laws do
   @doc """
   Every acknowledged write is present at the end of the run.
 
+      Laws.acknowledged_writes_survive({Ledger, :confirmed}, {Ledger, :retained})
+
   Both functions take the view and return lists of write ids. Use a unique
   id per write, including its version when a key can be overwritten. For
   `finally:` after a restart or a healed partition, read acknowledgements
   from the callers and retained writes from the recovered server.
 
-      Laws.acknowledged_writes_survive({Ledger, :confirmed}, {Ledger, :retained})
+  `retained` has to be what the server that was started again holds,
+  loaded from what survived (a disk process, a table with an heir,
+  another node), not what a caller remembers. The loss is a crash
+  between the acknowledgement and the durable write: the scenario has
+  to have the crash (a process that kills the server, a node that
+  stops) and the restart. `test/step133_write_laws_test.exs` has a
+  server that answers before it writes to disk and one that writes
+  first.
+
+  What it cannot see: a write that was acknowledged and then legitimately
+  overwritten or deleted fails unless `retained` counts it (give each
+  write an id of its own and let `retained` say which are still
+  accounted for); a write that is present but with another value passes
+  unless the id carries the value.
   """
   @spec acknowledged_writes_survive({module(), atom()}, {module(), atom()}) ::
           GlaPlus.Scenario.law()
@@ -499,44 +535,79 @@ defmodule GlaPlus.Laws do
   end
 
   @doc """
-  No withdrawn version is present after recovery. Both functions take
-  the view and return lists of ids. Include a generation or version in
-  each id so that registering the same key again is allowed.
+  No withdrawn version is present after recovery.
 
       Laws.no_resurrection({Replica, :withdrawn}, {Replica, :present})
+
+  Both functions take the view and return lists of ids. Include a
+  generation or version in each id so that registering the same key
+  again is allowed. `test/step145_repair_laws_test.exs` has two replicas
+  whose anti-entropy brings back a key that was deleted, and the same
+  with tombstones.
+
+  What it cannot see: the law is asked of one state. In `finally:` an
+  entry that came back and was removed again before the end passes; in
+  `invariants:` it is asked in every state, but only of what `present`
+  returns there. An id without a generation cannot tell a resurrection
+  from a legitimate re-registration: the same id registered again
+  fails.
   """
   @spec no_resurrection({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
   def no_resurrection(withdrawn, present),
     do: {Distributed, :no_resurrection, [function!(withdrawn), function!(present)]}
 
   @doc """
-  Each client sees nondecreasing versions of each key. The function
-  takes the view and returns a list of `{client, key, integer_version}`
-  in observation order. Reads of different clients may be interleaved.
+  Each client sees nondecreasing versions of each key.
 
       Laws.monotonic_reads({Replica, :reads})
+
+  The function takes the view and returns a list of `{client, key,
+  integer_version}` in observation order. Reads of different clients
+  may be interleaved. `test/step145_repair_laws_test.exs` has a reader
+  of two replicas that reads an older version from the second, and one
+  that asks the second for at least what it saw.
+
+  What it cannot see: it is only as good as the list the program
+  records. A read the client did not record, a version that is not the
+  one the client was given, or a list in another order than the reads
+  says nothing; the order is the order of the list, not of time.
   """
   @spec monotonic_reads({module(), atom()}) :: GlaPlus.Scenario.law()
   def monotonic_reads(reads), do: {Distributed, :monotonic_reads, [function!(reads)]}
 
   @doc """
-  The replies in a complete history agree with some sequential execution
-  that respects real time. For `finally:`, with up to four operations.
+  The replies in a history agree with some sequential execution that
+  respects real time. For `finally:`, with up to four operations.
 
       Laws.linearizable({Counter, :history}, 0, {Counter, :step})
 
-  `history.(view)` returns a list of `{start, finish, request, reply}`.
-  Use distinct integer event positions from one common sequence, for
-  instance `:erlang.unique_integer([:monotonic, :positive])` immediately
-  before and after each operation on one node. Counters on different
-  nodes cannot be compared. Include every operation and check separately
-  that no call is pending. An empty history passes.
+  `history.(view)` returns a list of `{start, finish, request, reply}`
+  for a completed operation and `{start, :pending, request}` for one
+  that has no reply (its call timed out, its caller crashed or was told
+  `nodedown`). Use distinct integer event positions from one common
+  sequence, for instance `:erlang.unique_integer([:monotonic,
+  :positive])` immediately before and after each operation on one node.
+  Counters on different nodes cannot be compared. An empty history
+  passes.
 
   Starting at `initial`, the pure function `step.(state, request)` returns
   `{expected_reply, next_state}`. It must handle every request in every
-  reachable state. Overlapping calls may occur in either order. The
-  bound limits the search to at most 24 orders. Malformed or longer
-  histories raise an error.
+  reachable state. Overlapping calls may occur in either order. A
+  pending operation may take effect at any point after its start, or
+  never; its reply is not compared. Malformed histories raise an error,
+  and so does one with more than four operations (pending ones count):
+  the search tries at most 24 orders.
+
+  What it cannot see: the history has to be complete. An operation that
+  is left out is one that never happened, so a call that timed out but
+  took effect has to be listed as pending. Left out, a correct history
+  can be rejected and a wrong one accepted: a read of 1 after a put of
+  1 that timed out but was applied, `[{3, 4, :read, 1}]` against the
+  initial 0, is rejected; `[{1, :pending, {:put, 1}}, {3, 4, :read, 1}]`
+  passes. A caller that crashed before it recorded anything cannot be
+  listed by the history function at all: record the start before the
+  call, somewhere that outlives the caller. `test/step137_linearizable_test.exs`
+  has both recordings of a put with a timeout.
   """
   @spec linearizable({module(), atom()}, term(), {module(), atom()}) :: GlaPlus.Scenario.law()
   def linearizable(history, initial, step) do
@@ -546,13 +617,25 @@ defmodule GlaPlus.Laws do
   @doc """
   Every accepted request was completed or handed on exactly once.
 
+      Laws.clean_handoff({Jobs, :accepted}, {Jobs, :completed}, {Jobs, :taken_over})
+
   Each function takes the view and returns a list of request ids. Use
   `finally:` after shutdown. Repeated acceptances of the same id count as
   one logical request. Count a handoff when the successor has taken
   responsibility for the work. Count completions at the original worker
   only. An unknown id in either list fails the check.
 
-      Laws.clean_handoff({Jobs, :accepted}, {Jobs, :completed}, {Jobs, :taken_over})
+  The lists have to be what the processes did: the ids the clients were
+  told were accepted, the completions a process outside the worker saw
+  (a sink, a journal), the ids the successor was given in the stop.
+  `test/step136_handoff_test.exs` has a worker stopped while it works
+  that loses the job in progress, one that hands on a job it has done,
+  and one that does neither.
+
+  What it cannot see: it does not check that the successor finishes the
+  work it was handed, only that it was handed. And since an acceptance
+  repeated counts once, accepted `[:a, :a]` with completed `[:a]`
+  passes: a job accepted twice and done once is one job to this law.
   """
   @spec clean_handoff({module(), atom()}, {module(), atom()}, {module(), atom()}) ::
           GlaPlus.Scenario.law()
@@ -569,9 +652,48 @@ defmodule GlaPlus.Laws do
   a legitimate earlier write.
 
       Laws.fenced_writes({Ledger, :accepted})
+
+  What it cannot see: it compares each pair on its own and trusts the
+  fence the server recorded. A server that records a wrong fence passes:
+  `[{2, 0}, {1, 0}]`, token 2 accepted and then the stale token 1, each
+  with a recorded fence of 0, holds. `fenced_in_order/1` needs no
+  recorded fence and fails there.
   """
   @spec fenced_writes({module(), atom()}) :: GlaPlus.Scenario.law()
   def fenced_writes(accepted), do: {Distributed, :fenced_writes, [function!(accepted)]}
+
+  @doc """
+  The tokens accepted for each resource never decrease in the order they
+  were accepted.
+
+      Laws.fenced_in_order({Store, :accepted})
+
+      # {resource, token}, oldest acceptance first
+      def accepted(view), do: Enum.reverse(view.state.store.log)
+
+  The function takes the view and returns a list of `{resource, token}`,
+  the token an integer, in acceptance order. A write with a token below
+  one already accepted for the same resource is a stale owner's write
+  that got through. Equal tokens pass (one owner writing twice).
+
+  Resources are told apart by their terms: two entries are about the
+  same resource when their first elements are equal (`==`). Tokens of
+  different resources are not compared, so a store with one fence for
+  everything returns the same resource for every write (`{:all,
+  token}`), and one with a fence per key returns the key.
+
+  Unlike `fenced_writes/1` it does not trust a fence the server
+  recorded: it sees what was accepted and in which order. What it
+  cannot see: an order that is not the store's (the list has to be the
+  order of acceptance, recorded where the store accepted), a write that
+  the list leaves out, and a token that is not the one the writer was
+  given. `test/step133_write_laws_test.exs` has two owners of one
+  resource, a store that checks the token, one that keeps the fence and
+  does not enforce it, and one that records the writer's token as the
+  fence, which `fenced_writes/1` cannot tell from a correct store.
+  """
+  @spec fenced_in_order({module(), atom()}) :: GlaPlus.Scenario.law()
+  def fenced_in_order(accepted), do: {Distributed, :fenced_in_order, [function!(accepted)]}
 
   @doc """
   An answer agrees with the server; no answer says nothing: an entry for

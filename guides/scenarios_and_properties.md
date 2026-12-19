@@ -301,7 +301,8 @@ receives the view.
 | `Laws.no_resurrection(withdrawn, present)` | No id in the list of withdrawn versions is present. Use `{key, generation}` if a key may be registered again. |
 | `Laws.monotonic_reads(reads)` | The list of `{client, key, integer_version}` in observation order never goes backwards for one client reading one key. |
 | `Laws.clean_handoff(accepted, completed, handed_on)` | At shutdown each accepted request id occurs exactly once across the original worker’s completions and the successor’s takeovers. No other id occurs. |
-| `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. |
+| `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. It trusts the recorded fence. |
+| `Laws.fenced_in_order(accepted)` | In the list of `{resource, token}` in acceptance order, the tokens of each resource never decrease. Resources are equal when their terms are (`==`); a store with one fence for everything gives every write the same resource. No recorded fence is needed. |
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 
@@ -323,7 +324,7 @@ laws on both sides too.
 
 For a short history, `Laws.linearizable(history, initial, step)` checks
 whether a sequential implementation can account for all the replies.
-Use it in `finally:` for up to four completed operations.
+Use it in `finally:` for up to four operations, completed or pending.
 
     finally: [Laws.linearizable({Counter, :history}, 0, {Counter, :step})]
 
@@ -342,8 +343,11 @@ sequence such as `:erlang.unique_integer([:monotonic, :positive])` on
 one node. Separate nodes have separate counters. The positions must be
 distinct integers. The order of the list does not matter. If Alice's
 increment finishes before Bob starts reading, Bob must see its effect.
-If their operations overlap, either order is possible. Include every
-operation and check for pending calls separately. An empty history passes.
+If their operations overlap, either order is possible. An empty history
+passes. An operation without a reply (its call timed out, its caller
+was told `nodedown`) is `{start, :pending, request}`: it may take
+effect at any point after its start, or never, and its reply is not
+compared.
 
 What all of them assume, and none of them hides:
 
@@ -391,6 +395,40 @@ What all of them assume, and none of them hides:
   if the scenario has that caller and loses the reply (a process that
   takes the link away, a call with a time); "An example: asking
   again after `nodedown`" in the guide "Distributed scenarios" has one.
+- **`at_most_once_per_request` sees the ids it is given.** The
+  effects have to be what the server applied, not what the caller
+  believes; a retry under a new id is a new request to it. The
+  duplicate comes only if the scenario lets a reply be lost
+  (`max_call_timeouts`, a cut link) and the caller asks again
+  (`test/step133_write_laws_test.exs`).
+- **`acknowledged_writes_survive` needs the crash and the recovery in
+  the run.** `retained` has to come from the server started again, from
+  what survived (a disk process, another node), not from a caller's
+  memory; a write acknowledged and then legitimately overwritten fails
+  unless `retained` still accounts for its id.
+- **`fenced_writes` trusts the fence the server recorded.** It compares
+  each `{token, fence}` on its own: `[{2, 0}, {1, 0}]` (token 2, then
+  the stale token 1, both recorded with fence 0) passes.
+  `fenced_in_order` sees only the order of acceptance and fails there.
+- **`no_resurrection` sees one state.** In `finally:` an entry that came
+  back and was removed again before the end passes. An id without a
+  generation cannot tell a resurrection from a legitimate
+  re-registration: the same id registered again fails.
+- **`monotonic_reads` is only as good as the list the program
+  records.** A read that is not recorded, or recorded with another
+  version or out of order, says nothing; the order is the list's.
+- **`linearizable` needs a complete history.** An operation left out
+  never happened to it. A put that timed out but was applied has to be
+  listed as `{start, :pending, request}`: left out, a read of 1 after it
+  (`[{3, 4, :read, 1}]` against the initial 0) is rejected, and a wrong
+  history can be accepted the same way. A caller that crashed before it
+  recorded its start cannot be listed at all. More than four
+  operations, pending ones included, raise.
+- **`clean_handoff` does not follow the work to the end.** It does not
+  check that the successor finishes what it was handed, and an
+  acceptance repeated counts once: accepted `[:a, :a]` with completed
+  `[:a]` passes. The lists have to come from what the processes did in
+  the stop (`test/step136_handoff_test.exs`).
 - **`answered_agrees` sees what your `outcome` makes of a result.** A
   caller that was told `nodedown` knows nothing: the request may have
   been lost, or handled and its reply lost. Return `:unknown` for it

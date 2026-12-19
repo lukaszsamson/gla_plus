@@ -6,7 +6,7 @@ defmodule GlaPlus.Laws.Distributed do
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
   `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
-  `fenced_writes/1`, `no_resurrection/2`, `monotonic_reads/1`,
+  `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -202,7 +202,11 @@ defmodule GlaPlus.Laws.Distributed do
     length(ids) == length(accounted) and included?(ids, accounted)
   end
 
-  @doc "Some sequential order of the completed operations respects real time and all replies."
+  @doc """
+  Some sequential order of the operations respects real time and all
+  replies. An operation `{start, :pending, request}` has no reply: it
+  may take effect at any point after its start, or never.
+  """
   @spec linearizable(view(), term(), term(), term()) :: boolean()
   def linearizable(view, history, initial, step) do
     ops = entries(view, history)
@@ -214,6 +218,11 @@ defmodule GlaPlus.Laws.Distributed do
 
   defp validate_times([], _seen), do: :ok
 
+  defp validate_times([{start, :pending, _} | rest], seen) when is_integer(start) do
+    if :lists.member(start, seen), do: :erlang.error({:repeated_position, start, :pending})
+    validate_times(rest, [start | seen])
+  end
+
   defp validate_times([{start, finish, _, _} | rest], seen)
        when is_integer(start) and is_integer(finish) and start < finish do
     if :lists.member(start, seen) or :lists.member(finish, seen),
@@ -224,12 +233,29 @@ defmodule GlaPlus.Laws.Distributed do
 
   defp validate_times([bad | _], _seen), do: :erlang.error({:bad_operation, bad})
 
-  defp order([], _state, _step), do: true
-  defp order(ops, state, step), do: try_next(ops, [], state, step)
+  # Done when every completed operation has been placed: a pending one
+  # that is left over never took effect.
+  defp order(ops, state, step) do
+    if completed?(ops), do: try_next(ops, [], state, step), else: true
+  end
+
+  defp completed?([]), do: false
+  defp completed?([{_, :pending, _} | rest]), do: completed?(rest)
+  defp completed?([_op | _]), do: true
 
   # Any operation that started before the first outstanding response
   # can go next. Try the others too if this choice leads to a dead end.
   defp try_next([], _skipped, _state, _step), do: false
+
+  defp try_next([{start, :pending, request} = op | rest], skipped, state, {m, f} = step) do
+    remaining = skipped ++ rest
+
+    (eligible?(remaining, start) and
+       case apply(m, f, [state, request]) do
+         {_any_reply, next} -> order(remaining, next, step)
+         other -> :erlang.error({:bad_transition, other})
+       end) or try_next(rest, [op | skipped], state, step)
+  end
 
   defp try_next([{start, _, request, reply} = op | rest], skipped, state, {m, f} = step) do
     remaining = skipped ++ rest
@@ -241,7 +267,9 @@ defmodule GlaPlus.Laws.Distributed do
        end) or try_next(rest, [op | skipped], state, step)
   end
 
+  # a pending operation has not finished: it need not go before anything
   defp eligible?([], _start), do: true
+  defp eligible?([{_, :pending, _} | rest], start), do: eligible?(rest, start)
   defp eligible?([{_, finish, _, _} | rest], start), do: finish > start and eligible?(rest, start)
 
   defp entries(view, fun) do
@@ -264,6 +292,22 @@ defmodule GlaPlus.Laws.Distributed do
     do: token >= fence and fenced?(rest)
 
   defp fenced?([other | _]), do: :erlang.error({:bad_fenced_write, other})
+
+  @doc """
+  The tokens accepted for each resource never decrease in acceptance
+  order. Resources are told apart by their terms (`==`).
+  """
+  @spec fenced_in_order(view(), term()) :: boolean()
+  def fenced_in_order(view, accepted), do: in_order?(entries(view, accepted), %{})
+
+  defp in_order?([], _largest), do: true
+
+  defp in_order?([{resource, token} | rest], largest) when is_integer(token) do
+    token >= Map.get(largest, resource, token) and
+      in_order?(rest, Map.put(largest, resource, token))
+  end
+
+  defp in_order?([other | _], _), do: :erlang.error({:bad_fenced_write, other})
 
   @doc """
   What a caller was answered agrees with the server: for every caller

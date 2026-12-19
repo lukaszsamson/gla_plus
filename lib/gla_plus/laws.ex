@@ -66,6 +66,8 @@ defmodule GlaPlus.Laws do
     * `at_most_once_per_request/2`: each effect has a distinct request id;
     * `acknowledged_writes_survive/2`: each confirmed write is still present;
     * `linearizable/3`: up to four completed operations agree with a sequential reference;
+    * `monotonic_reads/1`: no client reads an older version of a key;
+    * `no_resurrection/2`: a withdrawn version stays absent;
     * `clean_handoff/3`: every accepted request was completed or handed on once;
     * `fenced_writes/1`: each accepted write met the fence in force at acceptance;
     * `answered_agrees/3`: what a caller was answered agrees with the
@@ -132,6 +134,35 @@ defmodule GlaPlus.Laws do
     end
 
     results
+  end
+
+  @doc """
+  Compares the sets of observations at the end of two exhaustive checks.
+
+      Laws.repair_equivalent?(journal, snapshot)
+
+  Run the same workload through two recovery paths. Use the same
+  `observe:` function to return the inputs and the logical state that
+  should agree, omitting details such as which path was used. Use
+  `cover_finally:` on each side to check that the repair was reached.
+
+  Raises if either check did not pass exhaustively or has no completed
+  observations in Elixir terms. The order of exploration does not matter.
+  """
+  @spec repair_equivalent?(Check.t(), Check.t()) :: boolean()
+  def repair_equivalent?(left, right), do: observations!(left) == observations!(right)
+
+  defp observations!(%Check{
+         kind: :pass,
+         exhaustive: true,
+         elixir_terminals: true,
+         terminals: [_ | _] = ends
+       }),
+       do: MapSet.new(ends)
+
+  defp observations!(%Check{kind: kind}) do
+    raise ArgumentError,
+          "repair_equivalent? needs an exhaustive pass with observed ends, got #{inspect(kind)}"
   end
 
   ## Laws for programs on several nodes
@@ -466,6 +497,27 @@ defmodule GlaPlus.Laws do
   def acknowledged_writes_survive(acknowledged, retained) do
     {Distributed, :acknowledged_writes_survive, [function!(acknowledged), function!(retained)]}
   end
+
+  @doc """
+  No withdrawn version is present after recovery. Both functions take
+  the view and return lists of ids. Include a generation or version in
+  each id so that registering the same key again is allowed.
+
+      Laws.no_resurrection({Replica, :withdrawn}, {Replica, :present})
+  """
+  @spec no_resurrection({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
+  def no_resurrection(withdrawn, present),
+    do: {Distributed, :no_resurrection, [function!(withdrawn), function!(present)]}
+
+  @doc """
+  Each client sees nondecreasing versions of each key. The function
+  takes the view and returns a list of `{client, key, integer_version}`
+  in observation order. Reads of different clients may be interleaved.
+
+      Laws.monotonic_reads({Replica, :reads})
+  """
+  @spec monotonic_reads({module(), atom()}) :: GlaPlus.Scenario.law()
+  def monotonic_reads(reads), do: {Distributed, :monotonic_reads, [function!(reads)]}
 
   @doc """
   The replies in a complete history agree with some sequential execution

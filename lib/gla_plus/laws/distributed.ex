@@ -6,7 +6,7 @@ defmodule GlaPlus.Laws.Distributed do
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
   `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
-  `fenced_writes/1`,
+  `fenced_writes/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -172,6 +172,27 @@ defmodule GlaPlus.Laws.Distributed do
   @spec acknowledged_writes_survive(view(), term(), term()) :: boolean()
   def acknowledged_writes_survive(view, acknowledged, retained),
     do: included?(entries(view, acknowledged), entries(view, retained))
+
+  @doc "No withdrawn id is present."
+  @spec no_resurrection(view(), term(), term()) :: boolean()
+  def no_resurrection(view, withdrawn, present),
+    do: disjoint?(entries(view, withdrawn), entries(view, present))
+
+  defp disjoint?([], _), do: true
+  defp disjoint?([id | rest], all), do: not :lists.member(id, all) and disjoint?(rest, all)
+
+  @doc "Each client sees nondecreasing versions of each key."
+  @spec monotonic_reads(view(), term()) :: boolean()
+  def monotonic_reads(view, reads), do: monotonic?(entries(view, reads), %{})
+
+  defp monotonic?([], _seen), do: true
+
+  defp monotonic?([{client, key, version} | rest], seen) when is_integer(version) do
+    id = {client, key}
+    version >= Map.get(seen, id, version) and monotonic?(rest, Map.put(seen, id, version))
+  end
+
+  defp monotonic?([other | _], _), do: :erlang.error({:bad_read, other})
 
   @doc "Each accepted id occurs once across the completions and handoffs."
   @spec clean_handoff(view(), term(), term(), term()) :: boolean()

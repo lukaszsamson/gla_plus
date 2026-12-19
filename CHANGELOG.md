@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `GlaPlus.Laws.no_resurrection/2` and `monotonic_reads/1` check for
+  withdrawn versions that return and clients that read older data.
+  `repair_equivalent?/2` compares the observed outcomes of two exhaustive
+  recovery checks.
+
 - A `:global` lock request can be outstanding on several nodes at
   once. A disconnect can lose one reply while another is already in.
 

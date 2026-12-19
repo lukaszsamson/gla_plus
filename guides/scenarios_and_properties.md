@@ -298,10 +298,28 @@ receives the view.
 | `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
 | `Laws.at_most_once_per_request(effects, requests)` | Each id in `effects` occurs once and belongs to `requests`. Both callbacks return lists of ids. Retries may repeat a request id. |
 | `Laws.acknowledged_writes_survive(acknowledged, retained)` | Each id acknowledged to a caller appears in the recovered data. Use `finally:` and give each write a unique id. |
+| `Laws.no_resurrection(withdrawn, present)` | No id in the list of withdrawn versions is present. Use `{key, generation}` if a key may be registered again. |
+| `Laws.monotonic_reads(reads)` | The list of `{client, key, integer_version}` in observation order never goes backwards for one client reading one key. |
 | `Laws.clean_handoff(accepted, completed, handed_on)` | At shutdown each accepted request id occurs exactly once across the original worker’s completions and the successor’s takeovers. No other id occurs. |
 | `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. |
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
+
+To compare two recovery paths, run each scenario with the same
+`observe:` function. Include the logical inputs and repaired state in
+the observation. For example, return the acknowledged operations and
+the owner of each key. Leave out paths, internal counters and pids
+that can differ between executions. Use `cover_finally:` to require
+that the intended path was exercised on each side.
+
+    journal = GlaPlus.Check.run(journal_scenario)
+    snapshot = GlaPlus.Check.run(snapshot_scenario)
+    assert Laws.repair_equivalent?(journal, snapshot)
+
+The comparison checks equality of the sets of observed ends. It raises
+if a check did not pass exhaustively or has no Elixir observations.
+Equal sets can still contain a bad outcome. Check the actual recovery
+laws on both sides too.
 
 For a short history, `Laws.linearizable(history, initial, step)` checks
 whether a sequential implementation can account for all the replies.

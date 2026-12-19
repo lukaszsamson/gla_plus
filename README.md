@@ -34,8 +34,8 @@ the pass would say nothing). A counterexample of a scenario without
 stubs can be written out as a script that runs the same schedule on
 the BEAM: on one node, or on real nodes for a scenario with `nodes:`
 (including a node that stops and starts again). The script refuses a
-trace it cannot follow. Distributed replay also supports direct calls
-to [stubbed clocks and timers](guides/stubs.md).
+trace it cannot follow. Distributed replay also supports `:global` locks,
+`:pg` membership and direct calls to [stubbed clocks and timers](guides/stubs.md).
 
 Status: a research prototype, released as a 0.1 beta. A pass is a
 bounded check of one scenario under stated assumptions, not a proof.
@@ -61,7 +61,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 146](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 147](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),

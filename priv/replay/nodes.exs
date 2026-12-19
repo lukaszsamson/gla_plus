@@ -82,6 +82,78 @@ defmodule GlaReplay.Gate do
     ref
   end
 
+  # The lock client is OTP's global module. Leave its local probe,
+  # rollback and transaction callback in place.
+  def effect("gl_available", :ets, :lookup, [:global_locks, key], _) do
+    stop({:before, "gl_available", [key], nil})
+    rows = :ets.lookup(:global_locks, key)
+    stop({:gl_probe, rows})
+    rows
+  end
+
+  def effect(
+        "gl_call",
+        :gen_server,
+        :multi_call,
+        [sites, :global_name_server, {action, id}] = args,
+        _
+      ) do
+    case sites do
+      [] ->
+        apply(:gen_server, :multi_call, args)
+
+      [site] when site == node() ->
+        op = if action == :set_lock, do: "gl_set", else: "gl_del"
+        stop({:before, op, [id], nil})
+        {[{^site, ok}], []} = result = apply(:gen_server, :multi_call, args)
+        stop({:gl_local, ok})
+        result
+
+      _ ->
+        {replies, _} = result = apply(:gla_lock, :multi_call, args)
+        stop({:before, "gl_reply", [Map.new(replies)], nil})
+        stop(:after)
+        result
+    end
+  end
+
+  def effect("gl_monitor", :erlang, :monitor, [:process, {_, site}, [tag: tag]] = args, _) do
+    stop({:before, "gl_contact", [site, tag], nil})
+    apply(:erlang, :monitor, args)
+  end
+
+  def effect("gl_send", :erlang, :send, [_, {:"$gen_call", _, {action, id}}, _] = args, _) do
+    result = apply(:erlang, :send, args)
+    stop({:gl_sent, if(action == :set_lock, do: :set, else: :del), id})
+    result
+  end
+
+  def effect("pg_" <> _ = op, :pg, f, args, loc) do
+    arity =
+      case f do
+        :start_link -> 1
+        :which_groups -> 1
+        fun when fun in [:join, :leave] -> 3
+        _ -> 2
+      end
+
+    full = if length(args) == arity, do: args, else: [:pg | args]
+    stop({:before, op, full, loc})
+    result = apply(:pg, f, args)
+    stop({:pg, result})
+
+    # The model chooses one group at a time until only one is left.
+    # Show the caller's actual order at those steps.
+    if f == :which_groups do
+      for group <- Enum.drop(result, -1) do
+        stop({:before, "pg_choice", [group], nil})
+        stop(:after)
+      end
+    end
+
+    result
+  end
+
   def effect("spawn", m, f, [fun], loc) when is_function(fun, 0) do
     stop({:before, "spawn", [fun], loc})
     result = apply(m, f, [fn -> run(fun, false) end])
@@ -250,6 +322,21 @@ defmodule GlaReplay.Agent do
   end
 
   defp handle({:given, pids}, s), do: {:ets.insert(:gla_gates, {:gla_given, pids}), s}
+
+  defp handle({:membership, scope}, s) do
+    groups =
+      for group <- :pg.which_groups(scope), into: %{}, do: {group, :pg.get_members(scope, group)}
+
+    {groups, s}
+  end
+
+  # A scope must run through init and its protocol without being suspended
+  # as a user spawn. Its caller is stopped on both sides of start_link.
+  defp handle({:scope, pid, trace}, s) do
+    if trace, do: watch(pid), else: :erlang.trace(pid, false, [:procs, :set_on_spawn])
+    {:ok, s}
+  end
+
   defp handle({:register, pid, name}, s), do: {Process.register(pid, name), s}
 
   # Lets `pid` go on from where it stopped and says where it stops next:
@@ -534,6 +621,36 @@ defmodule GlaReplay.Instrument do
     end
   end
 
+  def locks(steps, gates) do
+    if Enum.any?(steps, &match?(%{op: "gl_" <> _}, &1)) do
+      {:global, global, _} = :code.get_object_code(:global)
+      {:gen_server, server, _} = :code.get_object_code(:gen_server)
+
+      calls = %{
+        {:erlang, :nodes, 0} => "nodes",
+        {:ets, :lookup, 2} => "gl_available",
+        {:gen_server, :multi_call, 3} => "gl_call"
+      }
+
+      send = %{{:erlang, :monitor, 3} => "gl_monitor", {:erlang, :send, 3} => "gl_send"}
+
+      beams = [
+        {:gla_global, module(:global, global, calls, :gla_global)},
+        {:gla_lock, module(:gen_server, server, send, :gla_lock)}
+      ]
+
+      redirects =
+        for {f, arity} <- :global.module_info(:exports),
+            f in [:set_lock, :del_lock, :trans],
+            into: gates,
+            do: {{:global, f, arity}, {:gla_global, f}}
+
+      {beams, redirects}
+    else
+      {[], gates}
+    end
+  end
+
   def module(mod, beam, gates), do: module(mod, beam, gates, mod)
 
   defp module(mod, beam, gates, copy) do
@@ -558,7 +675,7 @@ defmodule GlaReplay.Instrument do
     # This also makes BIF calls explicit, including the reference in
     # the default value of a supervisor record field.
     forms =
-      if mod in [:supervisor, :erpc, :gen_server],
+      if mod in [:supervisor, :erpc, :gen_server, :global],
         do: :erl_expand_records.module(forms, []),
         else: forms
 
@@ -566,6 +683,21 @@ defmodule GlaReplay.Instrument do
       Enum.flat_map(forms, fn
         {:attribute, a, :module, ^mod} ->
           [{:attribute, a, :module, copy}]
+
+        {:function, _, name, _, _} = fun when copy == :gla_lock and name != :mc_send ->
+          [fun]
+
+        {:function, _, name, _, _} = fun
+        when copy == :gla_global and
+               name not in [
+                 :set_lock,
+                 :del_lock,
+                 :trans,
+                 :set_lock_on_nodes,
+                 :can_set_lock,
+                 :check_replies
+               ] ->
+          [fun]
 
         # multi_call also unaliases in its after clause, after mc_recv
         # has already done so. Leave the cleanup alone.
@@ -852,6 +984,7 @@ defmodule GlaReplay.Wire do
   end
 
   defp handle({:pids, pids}, s), do: {:ok, %{s | pids: pids}}
+  defp handle({:lock_alias, tag, pid}, s), do: {:ok, put_in(s.refs[tag], {:lock, pid})}
 
   # the two may connect now (a connection that waits to be made is made)
   defp handle({:allow, pair}, s),
@@ -878,7 +1011,12 @@ defmodule GlaReplay.Wire do
     arrive(from, to, want, flying, early, barrier, until, s)
   end
 
-  defp arrive(from, to, want, flying, early, {n, agent} = barrier, until, s) do
+  defp handle({:await_reply, from, to, caller, time}, s) do
+    until = :erlang.monotonic_time(:millisecond) + time
+    arrive(from, to, {:lock_reply, :any, caller}, [], [], :pending, until, s)
+  end
+
+  defp arrive(from, to, want, flying, early, barrier, until, s) do
     found =
       for c <- s.conns,
           c.up,
@@ -900,6 +1038,9 @@ defmodule GlaReplay.Wire do
           max(left, 0) -> {{:error, "it is not on its way: #{inspect(show(s, from, to))}"}, s}
         end
 
+      {_, _, _, _} when barrier == :pending ->
+        {:pending, s}
+
       {c, side, queue, at} ->
         {ahead, [packet | rest]} = Enum.split(queue, at)
 
@@ -908,6 +1049,8 @@ defmodule GlaReplay.Wire do
                &(silent?(&1, flying, s) or Enum.any?(early, fn e -> same?(&1, e, s) end))
              ) do
           [] ->
+            {n, agent} = barrier
+
             hello = [
               <<112>>,
               :erlang.term_to_binary({6, agent, :"", :gla_agent}),
@@ -1066,9 +1209,15 @@ defmodule GlaReplay.Wire do
   defp control({26, from, to}), do: {:exit, from, to, nil}
   defp control(other), do: {:other, elem(other, 0), nil, nil}
 
+  defp names(%{to: {:alias, ref}} = p, s) do
+    case s.refs[ref] do
+      {:lock, pid} -> {:lock_reply, name(p.from, s), name(pid, s)}
+      pid -> {p.kind, name(p.from, s), name(pid, s)}
+    end
+  end
+
   defp names(p, s), do: {p.kind, name(p.from, s), name(p.to, s)}
   defp name({:name, _} = to, _s), do: to
-  defp name({:alias, ref}, s), do: name(s.refs[ref], s)
   defp name(nil, _s), do: :unknown
   defp name(pid, s), do: Map.get(s.pids, pid, :unknown)
 
@@ -1091,7 +1240,7 @@ defmodule GlaReplay.Wire do
     cond do
       kind == :other -> true
       from == :unknown and to == :unknown -> true
-      kind == :mail -> not program?(from, s) and not program?(to, s)
+      kind in [:mail, :lock_reply] -> not program?(from, s) and not program?(to, s)
       true -> not Enum.any?(flying, &same?(p, &1, s))
     end
   end
@@ -1191,6 +1340,7 @@ defmodule GlaReplay.Main do
       callback: %{},
       states: %{},
       results: %{},
+      scopes: [],
       barrier: 0,
       step: 0,
       begun: Map.new(c.started, &{&1, true})
@@ -1332,7 +1482,8 @@ defmodule GlaReplay.Main do
         {beam, redirects}, {extra, gates} -> {[beam | extra], Map.merge(gates, redirects)}
       end)
 
-    extra ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
+    {locks, gates} = Instrument.locks(c.steps, gates)
+    extra ++ locks ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
   # ---- the processes
@@ -1378,7 +1529,7 @@ defmodule GlaReplay.Main do
         where: Map.put(s.where, name, node)
     }
 
-    :ok = Wire.ask({:pids, s.names})
+    :ok = Wire.ask({:pids, Map.drop(s.names, s.scopes)})
     s
   end
 
@@ -1408,6 +1559,11 @@ defmodule GlaReplay.Main do
   end
 
   defp take(%{do: :nothing}, s), do: s
+
+  defp take(%{do: :pg_sync} = step, s) do
+    await_pg(step, s, :erlang.monotonic_time(:millisecond) + @time)
+    s
+  end
 
   # Keep old pids for messages to a previous incarnation. Its agent
   # cannot answer for them once the peer has stopped.
@@ -1453,6 +1609,15 @@ defmodule GlaReplay.Main do
 
     case ask(s, to, {:barrier, s.barrier, @time}) do
       :ok ->
+        # A decision precedes a possible disconnect. Wait for the
+        # server to answer, keeping the reply on the wire until gl_arrive.
+        if step[:lock] == "gl_decide" do
+          case Wire.ask({:await_reply, to, from, step.proc, @time}) do
+            :pending -> :ok
+            {:error, text} -> cannot(s, "the lock server on #{to} did not reply: #{text}")
+          end
+        end
+
         if Map.has_key?(step, :worker) do
           case ask(s, to, {:worker, s.pids[step.proc], @time}) do
             pid when is_pid(pid) -> known(s, step.worker, to, pid)
@@ -1523,7 +1688,21 @@ defmodule GlaReplay.Main do
         if step.loc && loc && step.loc != loc,
           do: cannot(s, "#{p} is at #{op} in #{loc}, not in #{step.loc}")
 
-        if step.value != :any, do: same(s, "#{p}, #{op}:", step.value, value(op, args))
+        case {op, step.value, args} do
+          {"gl_contact", [site, _, _], [real, tag]} ->
+            same(s, "#{p}, lock site:", site, real)
+            :ok = Wire.ask({:lock_alias, tag, s.pids[p]})
+
+          {"gl_available", [{key, _}], [resource]} ->
+            same(s, "#{p}, lock resource:", key, resource)
+
+          {_, :any, _} ->
+            :ok
+
+          _ ->
+            same(s, "#{p}, #{op}:", step.value, value(op, args))
+        end
+
         perform(op, stop, step, p, s)
 
       {op, {{:before, other, args, loc}, s}} ->
@@ -1630,6 +1809,68 @@ defmodule GlaReplay.Main do
     end
   end
 
+  defp perform(op, _, step, p, s) when op in ["gl_available", "gl_contact", "gl_set", "gl_del"] do
+    for pair <- step.allow, do: Wire.ask({:allow, pair})
+    {result, s} = go(step, p, nil, s)
+    for pair <- step.allow, do: Wire.ask({:forbid, pair})
+
+    case {op, result} do
+      {"gl_available", {:stop, {:gl_probe, rows}}} ->
+        [{_, requester}] = step.value
+        available = Enum.all?(rows, fn {_, owner, _} -> norm(owner, s) == requester end)
+        same(s, "local lock check:", step.answer, available)
+
+      {"gl_contact", {:stop, {:gl_sent, action, id}}} ->
+        same(s, "lock request:", tl(step.value), [action, id])
+
+      {_, {:stop, {:gl_local, ok}}} ->
+        same(s, "local lock:", step.answer, ok)
+
+      _ ->
+        cannot(s, "#{p} did not finish #{op}: #{inspect(result)}")
+    end
+
+    put_in(s.at[p], :after)
+  end
+
+  defp perform("pg_new", _, step, p, s) do
+    site = s.where[p]
+    :ok = ask(s, site, {:scope, s.pids[p], false})
+    result = go(%{step | born: []}, p, nil, s)
+    :ok = ask(s, site, {:scope, s.pids[p], true})
+
+    case result do
+      {{:stop, {:pg, {:ok, pid}}}, s} when step.born != [] ->
+        [name] = step.born
+        s = known(%{s | scopes: [pid | s.scopes]}, name, site, pid)
+        put_in(s.at[p], :after)
+
+      {{:stop, {:pg, result}}, s} when step.born == [] ->
+        same(s, "pg start_link:", step.answer, result)
+        put_in(s.at[p], :after)
+
+      {other, _} ->
+        cannot(s, "pg scope did not start: #{inspect(other)}")
+    end
+  end
+
+  defp perform("pg_" <> _ = op, _, step, p, s) when op != "pg_choice" do
+    case go(step, p, nil, s) do
+      {{:stop, {:pg, result}}, s} ->
+        if op == "pg_groups" do
+          if Enum.sort(norm(result, s)) != Enum.sort(step.answer),
+            do: cannot(s, "#{p} saw different pg groups")
+        else
+          same(s, "#{p}, #{op}:", step.answer, result)
+        end
+
+        put_in(s.at[p], :after)
+
+      {other, _} ->
+        cannot(s, "#{p} did not finish #{op}: #{inspect(other)}")
+    end
+  end
+
   defp perform(op, _stop, step, p, s) do
     for pair <- step.allow, do: Wire.ask({:allow, pair})
     for pair <- step.forbid, do: Wire.ask({:forbid, pair})
@@ -1654,6 +1895,21 @@ defmodule GlaReplay.Main do
 
     for pair <- step.allow, do: Wire.ask({:forbid, pair})
     s
+  end
+
+  # Discovery and updates run between OTP scopes. Let their packets
+  # through until the read is possible, then check the caller's own read.
+  defp await_pg(step, s, until) do
+    result = ask(s, s.where[step.proc], {:membership, step.scope})
+
+    if norm(result, s) != step.groups do
+      if :erlang.monotonic_time(:millisecond) >= until,
+        do: same(s, "pg membership:", step.groups, result)
+
+      :ok = Wire.ask({:flush, step.flying})
+      Process.sleep(5)
+      await_pg(step, s, until)
+    end
   end
 
   # what a call says of the model's step: the message, or the value

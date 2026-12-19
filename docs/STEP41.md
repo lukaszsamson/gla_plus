@@ -6526,3 +6526,22 @@ the level of an invariant, TLC followed calls into the generated
 property repeatedly. Passing the property as an operator parameter
 through Via2 keeps that walk out of the generated code, as Via5
 already does for Step.
+
+## Step 147. Replaying locks and membership on peers
+
+The script puts stops in private copies of OTP's global and gen_server
+clients. The name servers on the peers run unchanged. At a remote lock
+decision the script lets the request through and waits for the reply
+on the connection. It can then deliver that reply or lose it when
+the link is cut. It compares the answers by node before the caller
+continues. OTP chooses whether to roll back and runs the transaction
+callback. Local decisions can already have happened by the time the
+model takes them. Retry delays and name registration are still outside
+replay.
+
+An OTP pg scope runs on its own. The script binds its pid to the
+model's scope at start_link. At a peer update it waits for the scope
+to show the groups and members of the trace. It checks the calls of
+the clients separately, including the order of which_groups. Discovery
+can happen too soon to observe an intermediate state. In that case
+the script reports that it could not replay the trace.

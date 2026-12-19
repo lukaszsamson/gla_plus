@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Distributed replay follows `:global` lock requests and replies, including
+  transaction callbacks, rollback and lost connections. It checks `:pg`
+  membership updates and reads against real scopes.
+
 - Large Elixir properties can start checking sooner. TLC skips repeated
   walks through their compiled functions during startup.
 

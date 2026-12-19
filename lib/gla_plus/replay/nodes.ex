@@ -19,6 +19,12 @@ defmodule GlaPlus.Replay.Nodes do
       that it arrives. Nothing is made up: what arrives is what the other
       node has sent, in the order in which it was sent. What is still kept
       when the connection ends is lost.
+    * **A lock server answers.** The caller runs OTP's lock code with
+      stops around the probe and each request. The script holds the
+      remote server's reply until it arrives or the link goes down.
+    * **A scope learns of a membership change.** The script waits for
+      the real `:pg` scope to show the members of the trace. It also
+      checks the return value of each client read.
     * **A node stops or starts again.** The script halts the peer or
       boots another under the same name with the next set of clients
       from `restart:`. Old pids still refer to the previous peer.
@@ -91,6 +97,18 @@ defmodule GlaPlus.Replay.Nodes do
   # The calls a process of the script stops at, and the name the trace has
   # for each (the compiler's table, without what is left out below).
   @gates %{
+    {:pg, :start_link, 0} => "pg_new",
+    {:pg, :start_link, 1} => "pg_new",
+    {:pg, :join, 2} => "pg_join",
+    {:pg, :join, 3} => "pg_join",
+    {:pg, :leave, 2} => "pg_leave",
+    {:pg, :leave, 3} => "pg_leave",
+    {:pg, :get_members, 1} => "pg_members",
+    {:pg, :get_members, 2} => "pg_members",
+    {:pg, :get_local_members, 1} => "pg_local",
+    {:pg, :get_local_members, 2} => "pg_local",
+    {:pg, :which_groups, 0} => "pg_groups",
+    {:pg, :which_groups, 1} => "pg_groups",
     {:erlang, :nodes, 0} => "nodes",
     {Node, :list, 0} => "nodes",
     {:erlang, :disconnect_node, 1} => "disconnect",
@@ -680,19 +698,43 @@ defmodule GlaPlus.Replay.Nodes do
              node: term(node)
            }), w}
 
-        act == "gn_resume" and node_request?(before, last["p"]) ->
+        act in ["gl_decide", "gl_arrive"] ->
+          {lock_packet(base, act, place(before, last["p"]), term(last["in"])), w}
+
+        act == "gl_down" ->
+          {base, w}
+
+        match?(["sys", "gl_reply", _], out) and waiting_for(vars, last["p"]) == "gl_reply" ->
+          {base, w}
+
+        act == "gn_resume" and waiting_for(before, last["p"]) in ["node_stop", "node_start"] ->
           {base, w}
 
         act == "connect" ->
           {%{base | do: :connect} |> Map.put(:links, links(vars)), w}
 
+        act == "pg_sync" ->
+          {pg_sync(base, vars, last["p"]), w}
+
         act in ["bury", "late", "gn_sync"] ->
+          {base, w}
+
+        # A real pg scope runs on its own. Its spawn and idle loop
+        # belong to the model. Bind its pid when start_link returns.
+        match?("lib/gla_plus/models/pg.ex:" <> _, line.loc) and
+          match?(["sys", "whereis_a", _], out) and choice(vars, last["p"]) == nil ->
+          {base, w}
+
+        match?("lib/gla_plus/models/pg.ex:" <> _, line.loc) and match?(["spawn" | _], out) ->
+          {base, w}
+
+        match?(["recv", _], out) and pg_scope?(before, last["p"]) ->
           {base, w}
 
         act in ["fire", "tick", "stall"] ->
           cannot(n, "a timer fires when the trace says so, and the nodes have their own clocks")
 
-        act in @turns ->
+        act in @turns or (act == "gn_resume" and match?(["sys", "gl_reply", _], out)) ->
           turn(base, act, last, before, vars, line, w, n, scenario, files)
 
         act == "init" ->
@@ -706,9 +748,45 @@ defmodule GlaPlus.Replay.Nodes do
     {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
   end
 
-  defp node_request?(vars, p) do
+  defp lock_packet(base, _, site, site), do: base
+
+  defp lock_packet(base, act, home, site) do
+    {over, want} =
+      if act == "gl_decide",
+        do: {{home, site}, {:mail, base.proc, {:name, :global_name_server}}},
+        else: {{site, home}, {:lock_reply, :any, base.proc}}
+
+    Map.merge(base, %{do: :arrive, over: over, want: want, early: [], lock: act})
+  end
+
+  defp waiting_for(vars, p) do
     wait = vars["frame"] |> Value.get(p) |> Value.get("wait")
-    Value.get(wait, "gn") in ["node_stop", "node_start"]
+    Value.get(wait, "gn")
+  end
+
+  defp pg_scope?(vars, p) do
+    {:set, scopes} = Value.get(vars["sys"], "pgs")
+    Enum.any?(scopes, fn [_, pid] -> pid == p end)
+  end
+
+  defp pg_sync(base, vars, p) do
+    {:set, scopes} = Value.get(vars["sys"], "pgs")
+    [scope, ^p] = Enum.find(scopes, fn [_, pid] -> pid == p end)
+    {:set, rows} = vars["pgNet"] |> Value.get(p) |> Value.get("seen")
+    # PgSeq takes the newest member of each group first.
+    groups =
+      rows
+      |> Enum.sort_by(&List.last/1, :desc)
+      |> Enum.group_by(
+        fn [_, group, _, _] -> term(group) end,
+        fn [_, _, pid, _] -> term(pid) end
+      )
+
+    Map.merge(base, %{do: :pg_sync, scope: term(scope), groups: groups})
+  end
+
+  defp choice(vars, p) do
+    vars["frame"] |> Value.get(p) |> Value.get("env") |> Value.get("gla_choice") |> term()
   end
 
   # ---- a step of a process
@@ -730,6 +808,9 @@ defmodule GlaPlus.Replay.Nodes do
     # (Process.exit/2 is one or the other, with the release of Elixir)
     args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
 
+    args =
+      if out == "sys" and hd(args) == "pg_leave_strict", do: ["pg_leave" | tl(args)], else: args
+
     request = w.requests[n]
 
     w = if request, do: put_in(w.stopping[p], n), else: w
@@ -743,8 +824,13 @@ defmodule GlaPlus.Replay.Nodes do
     # A remote one starts a worker later, on the connection.
     rpc = prelude and (out == "spawn" or match?(["erpc", _], args))
 
-    if not rpc and not internal and out == "sys" and not is_map_key(ops(scenario), hd(args)),
-      do: cannot(n, "#{line.text}: the script has no stop at this operation")
+    lock =
+      match?("lib/gla_plus/models/global.ex:" <> _, line.loc) and
+        out == "sys" and hd(args) in ~w(gl_available gl_set gl_del gl_contact gl_reply nodes)
+
+    if not rpc and not internal and not lock and out == "sys" and
+         not is_map_key(ops(scenario), hd(args)),
+       do: cannot(n, "#{line.text}: the script has no stop at this operation")
 
     here = not_empty(line.loc)
 
@@ -756,7 +842,8 @@ defmodule GlaPlus.Replay.Nodes do
         (out == "send" or
            (out == "sys" and hd(args) in ~w(alias monitor demonitor unalias nodes make_ref)))
 
-    here = if request || internal || protocol || rpc, do: nil, else: here
+    pg = match?("lib/gla_plus/models/pg.ex:" <> _, here)
+    here = if request || internal || protocol || rpc || pg || lock, do: nil, else: here
     file = here && here |> String.split(":") |> hd()
 
     if not supervisor?(here) and
@@ -839,6 +926,42 @@ defmodule GlaPlus.Replay.Nodes do
         allow: elem(links, 1) -- elem(links, 0),
         forbid: elem(links, 0) -- elem(links, 1)
       })
+
+    step =
+      case {op, args} do
+        {"gl_contact", [_, [id, site, action]]} ->
+          %{step | value: [term(site), term(action), term(id)]}
+
+        {"gl_reply", _} ->
+          {:set, calls} = Value.get(before["sys"], "glCalls")
+
+          replies =
+            for {:rec, x} <- calls,
+                x["by"] == last["p"],
+                into: %{},
+                do: {term(x["site"]), term(x["ok"])}
+
+          %{step | value: [replies]}
+
+        {"gl_" <> _, [_, [id, _]]} ->
+          %{step | value: [term(id)], answer: choice(vars, last["p"])}
+
+        {"whereis_a", [_, [scope, _]]} when pg ->
+          pid = choice(vars, last["p"])
+          %{step | op: "pg_new", value: [term(scope)], answer: {:error, {:already_started, pid}}}
+
+        {"pg_new", [_, [scope, {:rec, %{"p" => pid}}]]} ->
+          %{step | value: [term(scope)], born: [name(pid)]}
+
+        {"choose", [group]} when pg ->
+          %{step | op: "pg_choice", value: [term(group)]}
+
+        {"pg_" <> _, [_, params]} ->
+          %{step | value: Enum.map(params, &term/1), answer: choice(vars, last["p"])}
+
+        _ ->
+          step
+      end
 
     step =
       case {op, w.waits[p]} do

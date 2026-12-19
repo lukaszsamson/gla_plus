@@ -697,6 +697,24 @@ spawn request arrives. Its answer can still be lost if the connection
 ends. For `multi_call` each monitor, request and reply travels separately.
 The limits on timers below still apply.
 
+For `:global.set_lock`, `:global.del_lock` and `:global.trans`, the script
+instruments private copies of OTP's `:global` and `:gen_server` modules.
+Both need debug information. The real name servers decide each request.
+The script can hold a remote reply on the connection while another
+node answers or the link goes down. It checks which nodes answered and
+what they answered. OTP runs the rollback and the transaction callback.
+Local requests may run as soon as the server receives them. A schedule
+that needs a different local order can fail to replay.
+
+For `:pg`, clients start real scopes and call the installed OTP functions.
+At a peer update the script waits for the receiving scope to show the
+membership in the trace. It also checks each join, leave and read.
+For `:pg.which_groups` the order returned by OTP must match the choices
+in the trace.
+Scope discovery and updates run on their own. If a scope has already
+passed an intermediate state or a client sees a different member order,
+the script reports `COULD NOT REPLAY`.
+
 At a node stop the script halts the peer. At each start it boots a new
 peer with the same name and the next clients from `restart:`. Old pids
 still refer to the previous peer. A trace ending before a scheduled
@@ -714,8 +732,8 @@ Some traces get no script, and the task prints why (`replay: not written
 - Time: timers, the time of a call, a receive that gives up after more
   than two seconds.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
-  a `gen_statem`, `:global`,
-  `:pg`, `Registry` and local `GenServer.stop`.
+  a `gen_statem`, `:global` names, lock retry delays, `Registry` and
+  local `GenServer.stop`.
 
 The real nodes have other names than the scenario's. A name in the
 arguments of the scenario is given as the real one; code that has

@@ -19,7 +19,7 @@ fi
 
 seed=${1:-$(date +%Y%m%d)}
 echo "seed $seed"
-GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 \
+GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 GLA_FUZZ_NESTED=10000000 \
   GLA_FUZZ_STATEM=40 GLA_FUZZ_HAND=20 GLA_FUZZ_NODES=40 \
   perl -e 'alarm 10800; exec @ARGV' mix test \
   test/step60_fuzz_test.exs test/step63_regex_test.exs test/step71_statem_fuzz_test.exs \

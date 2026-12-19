@@ -20,9 +20,12 @@ defmodule GlaPlus.Models.Regex do
   text that is not ASCII with `unicode`) stops the check as unsupported:
   it is never matched approximately.
 
-  On OTP 27 a leading group containing only a positive lookahead followed
-  by more of the pattern is left to PCRE. Its search optimization can
-  discard a match that the same expression finds on later versions.
+  A positive lookahead that can come before the first character a match
+  takes (`(?:(?=a))a`, `((?=a)|(?=a))a`; not `(?=a)a`) is left to PCRE on
+  OTP 27, and with caseless on later versions: its search optimization
+  can discard a match. On OTP 27 a capturing group inside a lookaround
+  under a repetition (`(?:(?=(a?)).)+`) is too: PCRE 8 keeps what a
+  failed iteration captured there.
 
   It is compared with `:re.run/3` on generated patterns and subjects in
   `test/step63_regex_test.exs`.
@@ -34,6 +37,7 @@ defmodule GlaPlus.Models.Regex do
   def run(source, copts, subject, options) do
     fl = flags(copts, source, subject)
     {ast, ngroups, names} = parse(source)
+    supported(ast, fl)
     global = :lists.member(:global, options)
     offset = offset(options)
     {what, type} = capture(options)
@@ -71,8 +75,9 @@ defmodule GlaPlus.Models.Regex do
 
   @doc "Is the pattern one this module matches? (Stops the check if not.)"
   def check(source, copts) do
-    _ = flags(copts, source, "")
-    _ = parse(source)
+    fl = flags(copts, source, "")
+    {ast, _n, _names} = parse(source)
+    supported(ast, fl)
     :ok
   end
 
@@ -466,21 +471,85 @@ defmodule GlaPlus.Models.Regex do
 
   defp parse(source) do
     case p_alt(source, {0, []}) do
-      {ast, "", {n, names}} -> {check_start(ast), n, names}
+      {ast, "", {n, names}} -> {ast, n, names}
       _ -> Prelude.unsupported(:regex_syntax)
     end
   end
 
+  # PCRE's search starts only where the first character it takes from a
+  # lookahead stands, and then looks for the required character (a
+  # character the match has to hold) after that first one:
+  # (?:(?=a))a, ((?=a))a, (?=a)a?a, \b((?=a)|(?=a))a on "a" find nothing
+  # unless :no_start_optimize is set. On OTP 28 and later (PCRE2) only
+  # when the two differ in case, with caseless: (?=a)b*A on "A". Refused
+  # by shape, wider than where it shows, never narrower.
   if List.to_integer(:erlang.system_info(:otp_release)) < 28 do
-    # ((?=a))a on "a" fails unless :no_start_optimize is set. PCRE can
-    # require a second occurrence of the first character after the first.
-    defp check_start({:seq, [{:group, _, {:seq, [{:look, _, true}]}}, _ | _]}),
-      do: Prelude.unsupported(:regex_lookahead)
+    defp supported(ast, _fl) do
+      if start_look?(ast) and not literal_first?(ast), do: Prelude.unsupported(:regex_lookahead)
+      look_captures(ast, false, false)
+    end
 
-    defp check_start(ast), do: ast
+    # PCRE 8 does not undo what a lookaround captured when it backtracks
+    # past it: (?:(?=(a?)).)+ on " " gives group 1 at 1, where the
+    # iteration that set it failed. Refused: a group inside a lookaround
+    # under a repetition that can run more than once.
+    # (rep: under such a repetition; look: inside a lookaround under one)
+    defp look_captures({:group, i, inner}, rep, look) do
+      if look and i != nil, do: Prelude.unsupported(:regex_lookahead)
+      look_captures(inner, rep, look)
+    end
+
+    defp look_captures({:look, inner, _}, rep, look), do: look_captures(inner, rep, look or rep)
+
+    defp look_captures({:rep, inner, _min, max, _greedy}, rep, look),
+      do: look_captures(inner, rep or max == :inf or max > 1, look)
+
+    defp look_captures({:seq, nodes}, rep, look),
+      do: :lists.foreach(fn node -> look_captures(node, rep, look) end, nodes)
+
+    defp look_captures({:alt, nodes}, rep, look),
+      do: :lists.foreach(fn node -> look_captures(node, rep, look) end, nodes)
+
+    defp look_captures(_node, _rep, _look), do: :ok
   else
-    defp check_start(ast), do: ast
+    defp supported(ast, fl) do
+      if elem(fl, 0) and start_look?(ast) and not literal_first?(ast),
+        do: Prelude.unsupported(:regex_lookahead)
+
+      :ok
+    end
   end
+
+  # (assertions and then a character, outside any group: (?=a)a. PCRE
+  # takes the first character from the character)
+  defp literal_first?({:seq, nodes}), do: literal_after_assertions?(nodes)
+  defp literal_first?(_ast), do: false
+
+  defp literal_after_assertions?([{:char, _} | _]), do: true
+
+  defp literal_after_assertions?([node | rest]),
+    do: assertion?(node) and literal_after_assertions?(rest)
+
+  defp literal_after_assertions?([]), do: false
+
+  # Can a positive lookahead come before anything that takes text, in
+  # any group, alternative or repetition? (After what matches nothing
+  # but takes no text either: an anchor, \b, another lookaround, (),
+  # PCRE looks further. A ? or * of what takes text ends its search.)
+  defp start_look?({:look, _inner, positive}), do: positive
+  defp start_look?({:group, _, inner}), do: start_look?(inner)
+  defp start_look?({:rep, inner, _min, _max, _greedy}), do: start_look?(inner)
+  defp start_look?({:alt, nodes}), do: any_start_look?(nodes)
+  defp start_look?({:seq, nodes}), do: start_look_seq?(nodes)
+  defp start_look?(_node), do: false
+
+  defp any_start_look?([]), do: false
+  defp any_start_look?([node | rest]), do: start_look?(node) or any_start_look?(rest)
+
+  defp start_look_seq?([]), do: false
+
+  defp start_look_seq?([node | rest]),
+    do: start_look?(node) or (zero_width?(node) and start_look_seq?(rest))
 
   defp p_alt(bin, st) do
     {seq, rest, st} = p_seq(bin, [], st)

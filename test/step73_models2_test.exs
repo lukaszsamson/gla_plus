@@ -178,7 +178,10 @@ defmodule GlaPlus.Step73Models2Test do
     test "global retry of repeated empty alternatives and a consuming backreference" do
       for p <- ["(?:((|){0,3}){2,4}){2}", "(?=(_))|(?=(_))\\2", "(|_){1,2}?"] do
         {mine, real} = both(p, [:dotall], "_", [:global, {:capture, :all, :index}])
-        assert mine == real, p
+        # (a lookahead that can come first is left to PCRE 8 on OTP 27)
+        if System.otp_release() < "28" and String.starts_with?(p, "(?="),
+          do: assert(mine == :unsupported, p),
+          else: assert(mine == real, p)
       end
     end
 

@@ -135,8 +135,11 @@ defmodule GlaPlus.Step63RegexTest do
     assert different == []
     # (the generator keeps to what the matcher has: nearly all are compared)
     # (about one in a hundred is a reference to its own group under a
-    # repetition, which the matcher leaves to PCRE)
-    assert Enum.count(results, &(&1 == :same)) > n * 0.985
+    # repetition, which the matcher leaves to PCRE; one in a hundred more
+    # begins with a lookahead and is caseless, left to PCRE; on OTP 27
+    # about one in twenty begins with a lookahead, left to PCRE 8 there)
+    share = if System.otp_release() < "28", do: 0.92, else: 0.97
+    assert Enum.count(results, &(&1 == :same)) > n * share
   end
 
   defp in_model(fun, args) do
@@ -244,6 +247,271 @@ defmodule GlaPlus.Step63RegexTest do
     else
       assert Rx.run(pattern, [], "a", []) == :re.run("a", pattern)
     end
+  end
+
+  # Review (OTP 27.3.4.6): only the shape above was refused, and the same
+  # search optimization showed in its siblings, wherever the lookahead
+  # stood before the first character matched.
+  @first_lookahead ["(((?=a)))a", "(?:((?=a))a)", "(?:((?=a)))a", "((?=a)|(?=a))a"] ++
+                     ["((?=a)(?=a))a", "((?=a)){1}a", "((?=a))+a", "((?=a)){1,2}a"] ++
+                     ["(?:(?=a))a", "(?=a)a?a", "(?=a)(a|b)?a", "\\b(?!x)(?=a)()a"]
+
+  # PCRE 8 keeps what a lookaround captured in an iteration that failed.
+  @look_captures [{"(?:(?=(a?)).)+", " "}, {"(?:(?=(.))..)+", "abc"}] ++
+                   [{"(?:(?!(a)a)(\\w))+", "baa"}, {"(?:(?=(\\w))\\w)+", "ab "}]
+
+  test "PCRE 8: a lookahead before the first character, a capture in a repeated lookaround" do
+    for p <- @first_lookahead do
+      if System.otp_release() < "28" do
+        assert :re.run("a", p) == :nomatch, p
+        assert {:match, _} = :re.run("a", p, [:no_start_optimize]), p
+        assert refused?(p), p
+      else
+        assert Rx.run(p, [], "a", []) == :re.run("a", p), p
+      end
+    end
+
+    # (PCRE2 too, when the two characters differ in case under caseless)
+    for p <- ["(?=a)b*A", "(?=A)b*a", "(?:((?:(?=a))b*))(?:(^))A"] do
+      assert :re.run("A", p, [:caseless]) == :nomatch, p
+      assert {:match, _} = :re.run("A", p, [:caseless, :no_start_optimize]), p
+      assert_raise ErlangError, fn -> Rx.run(p, [:caseless], "A", []) end
+    end
+
+    for {p, s} <- @look_captures do
+      opts = [{:capture, :all, :index}]
+
+      if System.otp_release() < "28",
+        do: assert(refused?(p), p),
+        else: assert(Rx.run(p, [], s, opts) == :re.run(s, p, opts), p)
+    end
+
+    # (what stays accepted on OTP 27: a lookahead after a character, one
+    # whose first character PCRE takes from the text, a capture in a
+    # lookaround that is not repeated)
+    for {p, s} <-
+          [{"(?=a)a", "a"}, {"\\b(?!b)(?=a)a(?=a)", "aa"}, {"a(?=a)a?a", "aa"}] ++
+            [{"a(?=(a))ax|a(a)", "aa"}, {"(?:a(?=(a))x|a)", "aa"}, {"_?a(?=(a))", "aa"}] do
+      opts = [{:capture, :all, :index}]
+      assert Rx.run(p, [], s, opts) == :re.run(s, p, opts), p
+    end
+  end
+
+  # Nested assertions and groups, the shapes the generators above rarely
+  # make: lookahead and lookbehind (positive and negative), groups of
+  # both kinds, alternation, every kind of quantifier, references and
+  # anchors, nested up to five deep, on short texts of few characters.
+  # Compared on run (with captures), and on what Regex.replace/4 and
+  # Regex.split/3 make of it. GLA_FUZZ_NESTED patterns (default 3000000,
+  # about a minute on 12 cores; scripts/fuzz.sh runs more).
+  @nested_atoms ["a", "b", "_", "a", "b", ".", "\\w", "[ab]", "[^a]", "", "a?", "b*", "\\1"] ++
+                  ["\\2", "^", "$", "\\b", "\\B", "A"]
+
+  @nested_counts ["", "", "*", "+", "?", "*?", "+?", "??", "{1}", "{2}", "{1,2}", "{0,2}"] ++
+                   ["{2,}", "{1,2}?", "{0,1}"]
+
+  defp nested(0), do: Enum.random(@nested_atoms)
+
+  defp nested(d) do
+    case :rand.uniform(16) do
+      x when x <= 2 ->
+        nested(0)
+
+      3 ->
+        nested(d - 1) <> nested(d - 1)
+
+      4 ->
+        nested(d - 1) <> nested(d - 1) <> nested(d - 1)
+
+      5 ->
+        nested(d - 1) <> "|" <> nested(d - 1)
+
+      6 ->
+        "(" <> nested(d - 1) <> ")" <> Enum.random(@nested_counts)
+
+      7 ->
+        "(?:" <> nested(d - 1) <> ")" <> Enum.random(@nested_counts)
+
+      8 ->
+        "(?=" <> nested(d - 1) <> ")"
+
+      9 ->
+        "(?!" <> nested(d - 1) <> ")"
+
+      # (lookbehind is refused: one in four, so that most are compared)
+      10 ->
+        if :rand.uniform(4) == 1,
+          do:
+            Enum.random(["(?<=", "(?<!"]) <> Enum.random(["a", "b", "\\w", "[ab]", "a|b"]) <> ")",
+          else: Enum.random(["(?=", "(?!"]) <> nested(0) <> ")"
+
+      # a group that holds only an assertion, then more
+      11 ->
+        {open, close} =
+          Enum.random([{"((?=", "))"}, {"((?!", "))"}, {"((?:(?=", ")))"}, {"(?:((?=", ")))"}])
+
+        open <> nested(d - 1) <> close <> Enum.random(@nested_counts) <> nested(d - 1)
+
+      12 ->
+        "(?:" <> Enum.random(["(?=", "("]) <> nested(d - 1) <> "))" <> nested(d - 1)
+
+      13 ->
+        "(" <> nested(d - 1) <> ")" <> nested(d - 1) <> "\\1"
+
+      14 ->
+        "(?:" <> nested(d - 1) <> "|" <> nested(d - 1) <> ")" <> Enum.random(@nested_counts)
+
+      # (a quantified assertion is refused)
+      15 ->
+        Enum.random(["a", "b", "_", ".", "\\w", "[ab]", "[^a]", "\\1", "A", "()"]) <>
+          Enum.random(@nested_counts)
+
+      # a capture inside a lookaround, repeated
+      16 ->
+        "(?:" <>
+          Enum.random(["(?=(", "(?!("]) <>
+          nested(d - 1) <> "))" <> nested(d - 1) <> ")" <> Enum.random(@nested_counts)
+    end
+  end
+
+  @nested_compile [[], [], [:caseless], [:multiline], [:dotall]]
+  @nested_run [[], [:global], [{:capture, :all, :index}], [:global, {:capture, :all, :index}]] ++
+                [[{:capture, :all, :binary}], [:global, {:capture, :all_but_first, :binary}]]
+
+  # Regex.replace/4 and Regex.split/3 from the matches :re.run/3 gives
+  # them (as Elixir's regex.ex does it): <\1> for each match; the parts
+  # between the matches.
+  defp replaced(s, matches), do: replaced(s, 0, matches) |> IO.iodata_to_binary()
+  defp replaced(s, at, []), do: binary_part(s, at, byte_size(s) - at)
+
+  defp replaced(s, at, [[{pos, len} | groups] | rest]) do
+    one =
+      case groups do
+        [{g, l} | _] when g >= 0 -> binary_part(s, g, l)
+        _ -> ""
+      end
+
+    [binary_part(s, at, pos - at), "<", one, ">" | replaced(s, pos + len, rest)]
+  end
+
+  defp parts(s, at, []), do: [binary_part(s, at, byte_size(s) - at)]
+
+  defp parts(s, at, [[{pos, len}] | rest]) do
+    if pos < at or (pos == at and at != 0 and len == 0),
+      do: parts(s, pos + len, rest),
+      else: [binary_part(s, at, pos - at) | parts(s, pos + len, rest)]
+  end
+
+  defp nested_case(p, compile, s, run) do
+    case :re.compile(p, compile) do
+      {:error, _} ->
+        if refused?(p), do: :invalid, else: {:accepted, p}
+
+      {:ok, _} ->
+        mine =
+          try do
+            {Rx.run(p, compile, s, run),
+             Rx.run(p, compile, s, [:global, {:capture, :all, :index}]),
+             Rx.run(p, compile, s, [:global, {:capture, :first, :index}])}
+          rescue
+            ErlangError -> :unsupported
+          end
+
+        cond do
+          mine == :unsupported -> :unsupported
+          nested_limit?(p, compile, s, run) -> :limit
+          true -> nested_compare(p, compile, s, run, mine)
+        end
+    end
+  end
+
+  # (PCRE's match limit: a search it gives up, which :re.run/3 reports
+  # as no match without report_errors. Counted, not compared. With
+  # report_errors and global, re.erl of OTP 28 and 29 raises a
+  # CaseClauseError for it.)
+  defp nested_limit?(p, compile, s, run) do
+    Enum.any?([run, [:global]], fn opts ->
+      try do
+        match?({:error, _}, :re.run(s, p, compile ++ [:report_errors | opts]))
+      rescue
+        CaseClauseError -> true
+      end
+    end)
+  end
+
+  defp nested_compare(p, compile, s, run, mine) do
+    {run_mine, all_mine, first_mine} = mine
+    regex = Regex.compile!(p, compile)
+    all_real = :re.run(s, p, compile ++ [:global, {:capture, :all, :index}])
+    first_real = :re.run(s, p, compile ++ [:global, {:capture, :first, :index}])
+
+    from = fn
+      :nomatch, _f -> nil
+      {:match, ms}, f -> f.(ms)
+    end
+
+    real = {
+      :re.run(s, p, compile ++ run),
+      all_real,
+      first_real,
+      Regex.replace(regex, s, "<\\1>"),
+      Regex.split(regex, s)
+    }
+
+    model = {
+      run_mine,
+      all_mine,
+      first_mine,
+      from.(all_mine, &replaced(s, &1)) || s,
+      # (an empty text is split without matching)
+      if(s == "", do: [""], else: from.(first_mine, &parts(s, 0, &1)) || [s])
+    }
+
+    if model == real, do: :same, else: {:different, p, s, compile, run, real, model}
+  end
+
+  test "the matcher gives what :re.run/3 gives, on nested assertions and groups" do
+    n = String.to_integer(System.get_env("GLA_FUZZ_NESTED") || "3000000")
+    seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
+    chunks = System.schedulers_online()
+
+    results =
+      Task.async_stream(
+        1..chunks,
+        fn k ->
+          :rand.seed(:exsss, {seed, k, 51})
+
+          for _ <- 1..div(n + chunks - 1, chunks) do
+            p = nested(:rand.uniform(5))
+            s = for _ <- 1..(:rand.uniform(7) - 1)//1, into: "", do: <<Enum.random(~c"aab_ A\n")>>
+            compile = Enum.random(@nested_compile)
+            run = Enum.random(@nested_run)
+            # (a few in a million take the matcher seconds, by nested
+            # repetitions of what matches nothing: counted, not compared)
+            task = Task.async(fn -> nested_case(p, compile, s, run) end)
+
+            case Task.yield(task, 2000) || Task.shutdown(task, :brutal_kill) do
+              {:ok, result} -> result
+              nil -> :slow
+            end
+          end
+        end,
+        timeout: :infinity
+      )
+      |> Enum.flat_map(fn {:ok, rs} -> rs end)
+
+    counts = Enum.frequencies_by(results, fn r -> if is_tuple(r), do: elem(r, 0), else: r end)
+    compiled = Enum.count(results, &(&1 != :invalid))
+    refused = Map.get(counts, :unsupported, 0)
+
+    IO.puts(
+      "nested OTP #{System.otp_release()} seed #{seed}: #{inspect(counts)}, " <>
+        "refused #{refused} of #{compiled} valid (#{Float.round(100 * refused / max(compiled, 1), 1)}%)"
+    )
+
+    assert Enum.filter(results, &is_tuple/1) |> Enum.take(20) == []
+    # (most of what PCRE compiles is compared, not refused)
+    assert Map.get(counts, :same, 0) > compiled * 0.4
   end
 
   test "collating elements and equivalence classes need a closing marker" do

@@ -415,28 +415,17 @@ defmodule GlaPlus.Emit do
       |> Enum.uniq()
       |> Enum.sort()
 
-    atom_arms =
-      atoms
-      |> Enum.with_index(1)
-      |> Enum.map(fn {a, i} -> "s = #{Compiler.str(Atom.to_string(a))} -> #{i}" end)
+    # A CASE over all atoms makes TLC interpret hundreds of comparisons
+    # per lookup. Give it constant functions to evaluate once instead.
+    rows =
+      for {atom, rank} <- Enum.with_index(atoms, 1) do
+        name = Atom.to_string(atom)
+        {Compiler.str(name), Compiler.bytes(name), Compiler.bytes(inspect(atom)), rank}
+      end
 
+    by_name = for {s, bs, printed, rank} <- rows, do: "(#{s} :> <<#{rank}, #{bs}, #{printed}>>)"
+    by_bytes = for {s, bs, _, _} <- rows, do: "(#{bs} :> #{s})"
     pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
-
-    # the name of each atom and how inspect prints it, as bytes
-    name_arms =
-      Enum.map(atoms, fn a ->
-        "s = #{Compiler.str(Atom.to_string(a))} -> #{Compiler.bytes(Atom.to_string(a))}"
-      end)
-
-    insp_arms =
-      Enum.map(atoms, fn a ->
-        "s = #{Compiler.str(Atom.to_string(a))} -> #{Compiler.bytes(inspect(a))}"
-      end)
-
-    atom_of_arms =
-      Enum.map(atoms, fn a ->
-        "bs = #{Compiler.bytes(Atom.to_string(a))} -> #{Compiler.str(Atom.to_string(a))}"
-      end)
 
     # '$1', '$2', ... are match specification variables
     ms_arms =
@@ -446,26 +435,43 @@ defmodule GlaPlus.Emit do
       end
 
     """
+    GlaAtoms == #{combine(by_name)}
+    GlaAtomNames == DOMAIN GlaAtoms
+    GlaAtomsByBytes == #{combine(by_bytes)}
+    GlaAtomBytes == DOMAIN GlaAtomsByBytes
+
     AtomRank(s) ==
-      CASE #{Enum.join(atom_arms ++ ["OTHER -> Assert(FALSE, \"GLA_UNSUPPORTED order of an atom the compiler did not see\")"], "\n    [] ")}
+      IF s \\in GlaAtomNames THEN GlaAtoms[s][1]
+      ELSE Assert(FALSE, "GLA_UNSUPPORTED order of an atom the compiler did not see")
 
     PidRank(p) ==
       CASE #{Enum.join(pid_arms ++ ["OTHER -> 0"], "\n    [] ")}
 
     AtomBytes(s) ==
-      #{ranked(name_arms, "Assert(FALSE, \"GLA_UNSUPPORTED the name of an atom the compiler did not see\")")}
+      IF s \\in GlaAtomNames THEN GlaAtoms[s][2]
+      ELSE Assert(FALSE, "GLA_UNSUPPORTED the name of an atom the compiler did not see")
 
     AtomInsp(s) ==
-      #{ranked(insp_arms, "Assert(FALSE, \"GLA_UNSUPPORTED the name of an atom the compiler did not see\")")}
+      IF s \\in GlaAtomNames THEN GlaAtoms[s][3]
+      ELSE Assert(FALSE, "GLA_UNSUPPORTED the name of an atom the compiler did not see")
 
-    IsAtomName(bs) == bs \\in {#{Enum.map_join(atoms, ", ", &Compiler.bytes(Atom.to_string(&1)))}}
+    IsAtomName(bs) == bs \\in GlaAtomBytes
 
     BytesAtom(bs) ==
-      #{ranked(atom_of_arms, "Assert(FALSE, \"GLA_UNSUPPORTED an atom made from a string that names no atom of the program\")")}
+      IF IsAtomName(bs) THEN GlaAtomsByBytes[bs]
+      ELSE Assert(FALSE, "GLA_UNSUPPORTED an atom made from a string that names no atom of the program")
 
     MsVar(s) ==
       #{ranked(ms_arms, "0")}
     """
+  end
+
+  # Balance the overrides so the parser's stack grows logarithmically.
+  defp combine([one]), do: one
+
+  defp combine(entries) do
+    {left, right} = Enum.split(entries, div(length(entries), 2))
+    "(#{combine(left)} @@\n#{combine(right)})"
   end
 
   defp ranked([], default), do: default

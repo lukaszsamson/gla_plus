@@ -837,7 +837,8 @@ BifCons(h, x)    == IF IsList(x) THEN Ok(TList(<<h>> \o x.l))
 
 (* Maps as finite functions from terms to terms. *)
 EmptyMap == TMap(<<>>)
-MapPutRaw(m, k, v) == TMap([x \in (DOMAIN m.m) \cup {k} |-> IF x = k THEN v ELSE m.m[x]])
+\* TLC's function override keeps the left value for a key in both domains.
+MapPutRaw(m, k, v) == TMap((k :> v) @@ m.m)
 BifMapPut(k, v, m) == IF IsMap(m) THEN Ok(MapPutRaw(m, k, v))
                       ELSE Err(TTup(<<TAtom("badmap"), m>>))
 BadKey(k, mod, op, args) ==

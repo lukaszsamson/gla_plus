@@ -28,6 +28,8 @@ ASSUME TPid(p1) # TPid(<<p1, 1>>) /\ TPid(p1) # TRef(p1, 0)
 F == [v \in Vals |-> IsInt(v)]
 ASSUME F[TInt(1)] /\ ~F[TPid(p1)] /\ ~F[M2]
 ASSUME MapGet(M2, TInt(2)) = TPid(p1) /\ HasKey(M2, TAtom("k")) /\ ~HasKey(M2, TAtom("z"))
+ASSUME MapPutRaw(M2, TInt(2), TPid(p2)) = M3
+ASSUME MapPutRaw(M2, TAtom("k"), TInt(1)) = M2
 ASSUME MapFromPairs(<< <<TAtom("k"), TInt(1)>> >>) = M1
 
 ASSUME BifAdd(TInt(1), TInt(1)).v = TInt(2)

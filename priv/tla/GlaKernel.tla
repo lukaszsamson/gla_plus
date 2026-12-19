@@ -498,7 +498,7 @@ Settled == sys.connecting = {} /\ sys.doomed = {} /\ \A p \in Procs : ~Unburied(
 Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
 HardDoom == {d \in sys.doomed : d[3] # d[1]}
 MailboxReady(p) == Between(p, p) = {} /\ ~\E d \in sys.doomed : d[1] = p /\ d[4] = "link"
-Calm(p) == GlaAsyncSignals \/ ((\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link")
+Calm == GlaAsyncSignals \/ ((\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link")
 (* What another node is told of a death (step 124). The DOWN message for a *)
 (* process of another node, and the exit signal of a link to one, are on   *)
 (* their way like a message: entries of sys.doomed from the process that   *)
@@ -2730,7 +2730,6 @@ Init ==
 
 (* Run the next segment of a process that is neither idle nor waiting. *)
 Run(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
   /\ ~frame[p].wait.w
   \* The outcome is bound by ranging over a singleton set rather than with
@@ -2747,7 +2746,7 @@ GnRunnable(p) ==
   /\ ~GnBusy(p, frame[p].wait.gn, frame[p].wait.args)
 
 GnResume(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ GnRunnable(p)
+  /\ GnRunnable(p)
   /\ LET f == frame[p]
          o == OSys(f.wait.gn, f.wait.args, f.pc, f.env, HeapOf(p), f.wait.loc)
      IN Apply(p, o, mbox, f.ctx, [act |-> "gn_resume", p |-> p, in |-> <<>>, out |-> <<>>, loc |-> o.loc])
@@ -2773,7 +2772,6 @@ FromParent(p, m) ==
 Behaviour(p) == \/ IsServer(p)
                 \/ IsStatem(p) /\ sys.sm[p].q = <<>>
 ParentExit(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ FromParent(p, Head(mbox[p]))
   /\ LET m == Head(mbox[p])
@@ -2792,7 +2790,6 @@ ParentExit(p) ==
 (* because it was asked to.                                                *)
 StopReq(m) == m.k = "stop"
 StopAsked(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ StopReq(Head(mbox[p]))
   /\ LET m   == Head(mbox[p])
@@ -2822,7 +2819,6 @@ SysReq(m) == m.k = "info" /\ IsTagged(m.msg, 3, "system") /\ IsTup(Elem(m.msg, 2
 \* (get_state is answered: {ok, State}, to the caller or, when the tag of
 \* the request is gen:call's [alias | Ref], to that alias while it is one.)
 SysAsked(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ SysReq(Head(mbox[p]))
   /\ LET m    == Head(mbox[p])
@@ -2846,7 +2842,6 @@ SysAsked(p) ==
 OddCall(m) == /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
               /\ ~(IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)))
 OddCalled(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ OddCall(Head(mbox[p]))
   /\ Halt(<<"unsupported", "a '$gen_call' message whose from is not {pid, tag}">>,
@@ -2855,7 +2850,7 @@ OddCalled(p) ==
 
 (* GenServer loop: take the oldest message and dispatch it. *)
 Receive(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
+  /\ MailboxReady(p)
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ ~FromParent(p, Head(mbox[p]))
   /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p])) /\ ~OddCall(Head(mbox[p]))
@@ -2878,7 +2873,7 @@ Receive(p) ==
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
+  /\ MailboxReady(p)
   /\ Calling(p)
   \* (of a call to another node: the monitor goes with the reply, and a
   \* DOWN message of it that has arrived or is on its way: FarUnmon)
@@ -2899,7 +2894,6 @@ Resume(p) ==
 (* the node stopped, or there was no link and none was made). The server   *)
 (* may have handled the request all the same.                              *)
 CallerDown(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Calling(p)
   /\ CallGone(p)
   /\ ReplyIdx(p) = 0
@@ -2922,7 +2916,6 @@ CallerDown(p) ==
 (* answered when its init/1 returned ({ok, Pid}, ignore), or, when it     *)
 (* died in init/1, with {error, Reason}.                                   *)
 StartDone(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Starting(p)
   /\ LET i == StartIdx(p)
          q == frame[p].wait.to
@@ -2955,7 +2948,6 @@ StartDone(p) ==
 (* waits (with the clock: when the time has come), within the budget       *)
 (* MaxCallTimeouts.                                                        *)
 StartTimeout(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Starting(p) /\ frame[p].wait.stmo /\ StartIdx(p) = 0
   /\ Alive(frame[p].wait.to)
   /\ sys.ctmo < MaxCallTimeouts
@@ -2980,7 +2972,6 @@ StartTimeout(p) ==
 (* answer will be dropped. Time is not modelled: this may happen at any    *)
 (* moment while the call waits, MaxCallTimeouts times in a behaviour.      *)
 CallTimeout(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Calling(p) /\ frame[p].wait.tmo /\ ReplyIdx(p) = 0
   /\ sys.ctmo < MaxCallTimeouts
   /\ GlaClock => frame[p].wait.at <= sys.now
@@ -2999,7 +2990,6 @@ CallTimeout(p) ==
 
 (* handle_continue: the next thing the server does, before its mailbox. *)
 Cont(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc \in {"cont", "timeout_zero"}
   /\ LET cont == frame[p].pc = "cont"
      IN \E o \in {IF cont THEN Via4(HandleContinue, p, frame[p].env.arg, st[p], HeapOf(p))
@@ -3009,7 +2999,6 @@ Cont(p) ==
 
 (* terminate/2, with the reason the server is stopping for. *)
 Terminate(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc = "term"
   /\ \E o \in {Via4(HandleTerminate, p,
                      IF "arg" \in DOMAIN frame[p].env THEN frame[p].env.arg ELSE frame[p].env.reason,
@@ -3040,7 +3029,6 @@ RecvIdx(p) ==
 (* others stay queued. With an `after` clause, the timeout may happen      *)
 (* whenever no queued message is accepted (time is not modelled).          *)
 Recv(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ Receiving(p) /\ MailboxReady(p)
   /\ LET i == RecvIdx(p)
      IN  \/ /\ i > 0
@@ -3067,7 +3055,7 @@ Recv(p) ==
 (* gen_statem loop: the next event is the head of the process's own queue *)
 (* if there is one, else the oldest message.                               *)
 SmStep(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p) /\ MailboxReady(p)
+  /\ MailboxReady(p)
   /\ IsStatem(p) /\ frame[p].pc = "idle"
   /\ sys.sm[p].q # <<>> \/ mbox[p] # <<>>
   /\ sys.sm[p].q = <<>> => /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
@@ -3083,7 +3071,6 @@ SmStep(p) ==
 
 (* The remaining replies of a gen_statem callback, one per step. *)
 SmFlush(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc = "smflush"
   /\ LET e    == frame[p].env
          e1   == EnqSeq(mbox, Near(p, <<Head(e.rest)>>))
@@ -3100,7 +3087,6 @@ SmFlush(p) ==
 
 (* A state enter call: the callback with enter and the state it comes from. *)
 SmEnter(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ frame[p].pc = "smenter"
   /\ LET ev  == [type |-> TAtom("enter"), content |-> frame[p].env.old]
          ctx == [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE, prior |-> frame[p].env.prior, posted |-> frame[p].env.posted]
@@ -3435,7 +3421,6 @@ LateDown(m) ==
 
 Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
 AliasDrop(p) ==
-  /\ halt = <<>> /\ Alive(p) /\ Calm(p)
   /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
   /\ mbox' = [mbox EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~Unseen(m))]
   /\ last' = [act |-> "late", p |-> p, in |-> <<>>, out |-> <<"alias_dropped">>, loc |-> ""]
@@ -3721,7 +3706,7 @@ GnResolved ==
 (* the node as it was names a process that is gone. No link comes back by  *)
 (* itself.                                                                 *)
 NodeDown(p) ==
-  /\ halt = <<>> /\ NodeWait(p) /\ frame[p].wait.gn = "node_stop" /\ Calm(p)
+  /\ NodeWait(p) /\ frame[p].wait.gn = "node_stop"
   /\ LET gla_n == frame[p].wait.args[1]
          gla_gone == {q \in Procs : sys.place[q] = gla_n /\ ~Unborn(q)}
          gla_ended == {q \in gla_gone : Alive(q)}
@@ -3869,7 +3854,7 @@ GlaLocalOps == {"make_ref", "unique_int", "pt_get", "pt_put", "pt_erase", "where
 GlaRound(o) == \/ o.tag = "sys" /\ o.op \notin {"make_ref", "unique_int", "send_after", "start_timer"}
                \/ o.tag = "recv" /\ ~GlaClock
 GlaWakes(p) ==
-  /\ Alive(p) /\ Calm(p) /\ Receiving(p) /\ MailboxReady(p)
+  /\ Alive(p) /\ Calm /\ Receiving(p) /\ MailboxReady(p)
   /\ frame[p].pc \in GlaSleepSegs /\ IsInt(frame[p].wait.after)
   /\ GlaClock => frame[p].wait.at <= sys.now
   /\ \A a \in sys.als : a.ref[1] # p
@@ -4155,7 +4140,7 @@ GlaKindGot(p, i) ==
 GlaKind(p) ==
   \* (the end of a sleep of no time is in the moment of its start: counted)
   IF GlaWakes(p) THEN (IF GlaClock /\ frame[p].wait.after.i > 0 THEN 1 ELSE 2)
-  ELSE IF /\ Alive(p) /\ Calm(p) /\ ~frame[p].wait.w
+  ELSE IF /\ Alive(p) /\ Calm /\ ~frame[p].wait.w
           /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
           /\ GlaAlone(p) \/ GlaAloneBut(p)
   \* (the step is worked out once: a set of one element holds its value)
@@ -4164,18 +4149,28 @@ GlaKind(p) ==
                                                  IF "timedout" \in DOMAIN frame[p].wait
                                                  THEN TAtom("$timeout") ELSE TAtom("ok"),
                                                  HeapOf(p)), StackOf(frame[p].ctx))}} : TRUE
-  ELSE IF GlaFarSteps /\ Alive(p) /\ mbox[p] # <<>> /\ Calm(p) /\ MailboxReady(p) /\ GlaAlone(p)
+  ELSE IF GlaFarSteps /\ Alive(p) /\ mbox[p] # <<>> /\ Calm /\ MailboxReady(p) /\ GlaAlone(p)
   THEN (IF IsServer(p) /\ frame[p].pc = "idle" THEN GlaKindTaken(p, Head(mbox[p]))
         ELSE IF Receiving(p) THEN GlaKindGot(p, RecvIdx(p)) ELSE 0)
   ELSE 0
 GlaFirst == {x \in {<<p, GlaKind(p)>> : p \in Procs} : x[2] > 0}
 
+\* Calm scans every process for a death still to deliver. Check it
+\* once before trying the actions of a live process. Bury must be able
+\* to run while a death is pending, and NodeUp never needed Calm.
+\* KernelStep's priority branch checks the same guard separately.
+GlaProcessStep(p) ==
+  \/ Bury(p)
+  \/ /\ halt = <<>> /\ Alive(p) /\ Calm
+     /\ \/ Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p)
+        \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
+        \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
+        \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
+        \/ NodeDown(p)
+  \/ NodeUp(p)
+
 GlaAllSteps ==
-  \/ \E p \in Procs : Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
-                         \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
-                         \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
-                         \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
-                         \/ NodeDown(p) \/ NodeUp(p)
+  \/ \E p \in Procs : GlaProcessStep(p)
   \/ \E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
@@ -4197,6 +4192,7 @@ KernelStep ==
   \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst ELSE {}} :
     IF gla_c # {}
     THEN \E x \in {CHOOSE y \in gla_c : TRUE} :
+           /\ Alive(x[1]) /\ Calm
            /\ Run(x[1]) \/ Recv(x[1]) \/ Receive(x[1])
            /\ gla_far' = GlaFarNext(x[1], IF x[2] = 4 THEN "sent" ELSE IF x[2] = 5 THEN "look" ELSE "")
            /\ gla_turn' = IF x[2] \in {2, 5} THEN gla_turn + 1 ELSE gla_turn
@@ -4267,11 +4263,7 @@ GlaSimNext ==
            /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
   \/ \E p \in Procs :
        /\ ~GlaSimFull
-       /\ \/ Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Bury(p)
-          \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
-          \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
-          \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
-          \/ NodeDown(p) \/ NodeUp(p)
+       /\ GlaProcessStep(p)
        /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter

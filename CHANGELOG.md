@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TLC uses constant tables for atom order and conversion, updates maps
+  with function overrides and checks for pending exits once per process
+  across its ordinary actions.
+
 - Distributed replay can delay the local decision in a multi-site
   `:global` lock request and reproduce reads before a `:pg` scope
   learns about a peer's members.

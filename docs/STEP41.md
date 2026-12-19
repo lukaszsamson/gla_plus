@@ -6593,3 +6593,40 @@ script pauses the scope and delivers the packets in order. Client reads
 still see the scope's own ETS table. The scope resumes for a membership
 update or a local write. OTP may then process several queued updates
 before a read, so some intermediate states remain out of reach.
+
+## Step 150. Less work per TLC step in the Group checks
+
+On the two large Group checks, Java Flight Recorder put 23% and 22% of
+TLC worker samples in Context.lookup. Tool.evalImpl and Tool.evalApplImpl
+together accounted for 54% and 55%. To find the expressions behind
+those calls, a separate run sampled every 1,999th operator application
+through level 24. AtomRank, AtomBytes and BytesAtom accounted for 38%
+of samples in the conflict and 36% in the restart. Each lookup walked
+a CASE in the generated code, comparing the argument over and over.
+
+TLC now evaluates two constant functions for the program's atoms. One
+maps a name to its rank, bytes and printed form. The other maps bytes
+back to the name. The domain checks keep the errors for unknown atoms.
+MapPutRaw uses TLC's function override with the new entry on the left,
+so it needn't evaluate a conditional for every key.
+
+Calm looks for pending deaths across all processes. The ordinary actions
+of a live process share that test in both exhaustive and random search.
+Bury and NodeUp remain independent of Calm.
+
+The same generated Group programs ran one at a time with TLC 1.7.4,
+one worker and no graph dump or profiler. The times include JVM startup.
+Both runs of each program generated the same counts and reached the
+level limit without an error. These are bounded searches.
+
+| Group check | Level limit | Generated | Distinct | Before | After |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `two_conflict` | 45 | 28,859 | 7,773 | 84.0 s | 49.6 s |
+| `restart_in_flight` | 55 | 18,379 | 5,404 | 72.9 s | 40.0 s |
+
+At level 24 the operator samples fell from 75,318 to 34,512 for the
+conflict and from 36,950 to 14,997 for the restart. Step still took
+about a fifth of those samples. A trial dispatching groups of 64
+program counters took 46.9 and 39.4 seconds at the longer limits.
+The small difference in a single trial didn't warrant keeping a
+second level of dispatch.

@@ -90,6 +90,7 @@ defmodule GlaPlus.Step72TermsTest do
   test "atoms whose names differ by a newline and a space are two atoms" do
     same([
       ~S|v(:"a\nb") == v(:"a b")|,
+      ~S|{v(:"a\nb") < v(:"a b"), inspect(v(:"a\nb")), String.to_existing_atom(v("a\nb"))}|,
       ~S|map_size(Map.put(v(%{:"p\nq" => 1}), v(:"p q"), 2))|,
       ~S|{Atom.to_string(v(:"x y")), Atom.to_string(v(:"x\ny")), Atom.to_string(v(:"t\tu"))}|
     ])

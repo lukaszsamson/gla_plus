@@ -6723,3 +6723,18 @@ calls, including dequeueing states. A merged step would still need
 to evaluate the code, check intermediate properties and bounds, and
 preserve the trace. The measured savings available here are small, so
 the kernel keeps the separate steps.
+
+What this does and does not settle. The measurement is of states with
+one successor with the steps apart: 1 to 4% of the expanded states (74
+of 7,773, 128 of 5,404, 510 of 11,798), so merging a step only where
+it is the single enabled one would remove at most that many states,
+and that is not worth the kernel changes. It says nothing about the
+figure of step 127 (about 70% of the states left with `node_steps:
+:together` have a step the reduction lets go first, with other steps
+enabled beside it): folding rows of those steps was not measured and
+stays open. It rests on an experimental reduction, so it waits for
+that reduction's differential tests. The instrumentation of TLC used
+here is not in the repository, each check was run once, and two of
+the three are prefixes of the search cut at a level (`two_conflict`
+has about 149,000 distinct states, `restart_in_flight` about 730,000).
+

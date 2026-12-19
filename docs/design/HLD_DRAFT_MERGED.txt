@@ -1733,8 +1733,11 @@ Current plan after step 154
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
-Step 154 found little time to save by merging forced steps. Leave
-node_steps: :together experimental and off by default.
+Step 154 found little to save by merging a step where it is the only
+enabled one (1 to 4% of states, steps apart). Folding rows of the steps
+that node_steps: :together lets go first (step 127's 70%) was not
+measured and stays open. Leave node_steps: :together experimental and
+off by default.
 
 Before beta.2, run the full version matrix, slow tests, extended
 generators and repeated peer replays (20 per case). Check the package,

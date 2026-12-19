@@ -19,6 +19,15 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   loses an end; and generated programs (`GlaPlus.Fuzz.Race`):
 
       GLA_FUZZ_RACE=40 GLA_FUZZ_SEED=7 mix test test/step127_fewer_deliveries_test.exs
+
+  straight-line ones (`GLA_FUZZ_RACE`, default 6) and ones with recursion
+  (`GLA_FUZZ_GROWN`, default 12: loops that send to a gone pid or to a
+  name nobody has, sleep or poll for no time, beside monitors, links and
+  cuts). Each is checked with the steps apart (forced) and together, and
+  the two must agree but in one known case (together inconclusive at
+  the mailbox bound); the share taken with the steps together is
+  counted. With either fix of step 131 taken out of a copy of the kernel,
+  some grown program of seed 1 differs (tag `:race_acceptance`).
   """
   use ExUnit.Case, async: false
   alias GlaPlus.Check
@@ -52,7 +61,12 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   # the scenario with the steps apart and together: the same verdict and
   # the same ends of runs
   defp both(name, funs, opts \\ []) do
-    apart = Check.run(three(name <> "_apart", funs, opts))
+    apart =
+      Check.run(%{
+        GlaPlus.Scenario.new(three(name <> "_apart", funs, opts))
+        | node_steps: :forced_apart
+      })
+
     together = Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts))
     assert apart.terminals != nil, Check.format(apart)
     assert {together.kind, together.property} == {apart.kind, apart.property}
@@ -318,26 +332,95 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
         mod = Module.concat(Fix, "GenRace#{seed}x#{k}")
         file = Path.join(dir, "gen_race_#{k}.ex")
         File.write!(file, Race.source(mod, program))
-        {apart, together} = Race.both("fuzz_race_#{seed}_#{k}", mod, file, program)
+
+        {apart, together, reduced} =
+          Race.both_reduced("fuzz_race_#{seed}_#{k}", mod, file, program)
 
         context = "seed #{seed}, program #{k}: #{inspect(program, limit: :infinity)}"
-
-        assert {together.kind, together.property, together.exhaustive, together.limits} ==
-                 {apart.kind, apart.property, apart.exhaustive, apart.limits},
-               context
-
-        assert together.cover == apart.cover, context
-
-        if apart.terminals do
-          assert Enum.sort(together.terminals) == Enum.sort(apart.terminals), context
-          length(apart.terminals)
-        else
-          assert together.terminals == nil, context
-          nil
-        end
+        verdict = Race.compare(apart, together)
+        assert verdict in [:same, :bound], context
+        {apart.terminals != nil, reduced, verdict}
       end
 
-    compared = Enum.reject(results, &is_nil/1)
-    assert length(compared) * 2 > n, "not compared: #{n - length(compared)} of #{n}"
+    compared = Enum.count(results, &elem(&1, 0))
+    reduced = Enum.count(results, &(elem(&1, 1) != :apart))
+    bound = Enum.count(results, &(elem(&1, 2) == :bound))
+
+    IO.puts(
+      "\nstraight-line programs, seed #{seed}: #{reduced} of #{n} with the steps together, " <>
+        "#{bound} inconclusive together at the mailbox bound (the known case)"
+    )
+
+    assert compared * 2 > n, "not compared: #{n - compared} of #{n}"
+    # (a comparison in which the steps together fell back to apart proves nothing)
+    assert reduced * 2 >= n, "with the steps together: #{reduced} of #{n}"
+  end
+
+  # Programs with recursion (`GlaPlus.Fuzz.Race.grow/1`). Each entry is a
+  # `{seed, program}` whose difference is known and kept to be looked at;
+  # any other difference fails the test. None is known.
+  @known_differences []
+
+  # the comparison of the grown programs of a seed: the counts
+  defp grown(seed, n, tag \\ "") do
+    dir = Path.join(System.tmp_dir!(), "gla_grown_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    rs = Race.grown(seed, n, 2, dir, tag)
+    differ = for %{verdict: {:differ, _}} = r <- rs, do: r
+
+    %{
+      n: n,
+      results: rs,
+      differ: differ,
+      bound: Enum.count(rs, &(&1.verdict == :bound)),
+      reduced: Enum.count(rs, &(&1.reduced != :apart))
+    }
+  end
+
+  defp describe_difference(r),
+    do:
+      "seed #{r.seed}, program #{r.k}: #{inspect(r.verdict, limit: :infinity)}\n" <>
+        "#{inspect(r.program, limit: :infinity)}\n#{r.source}"
+
+  @grown_default 12
+
+  @tag :race
+  test "generated programs with recursion: apart and together agree" do
+    n = String.to_integer(System.get_env("GLA_FUZZ_GROWN") || "#{@grown_default}")
+    seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
+    c = grown(seed, n)
+
+    IO.puts(
+      "\ngrown programs, seed #{seed}: #{c.reduced} of #{n} with the steps together, " <>
+        "#{c.bound} inconclusive together at the mailbox bound (the known case), " <>
+        "#{length(c.differ)} differ"
+    )
+
+    unknown = for r <- c.differ, {r.seed, r.k} not in @known_differences, do: r
+    assert unknown == [], Enum.map_join(unknown, "\n\n", &describe_difference/1)
+    # (a comparison in which the steps together fell back to apart proves nothing)
+    assert c.reduced * 2 >= n, "with the steps together: #{c.reduced} of #{n}"
+  end
+
+  # The generator has to be able to catch what it is for: with either
+  # fix of step 131 taken out of a copy of the kernel, some program of
+  # the default size differs (a pass together where apart finds the
+  # crash). Not in `--only race`: a fixed seed, not the one of the day.
+  for {bug, _} <- Race.old_kernels() do
+    @tag :race_acceptance
+    test "generated programs with recursion catch the old kernel: #{bug}" do
+      c =
+        Race.with_kernel(Race.old_kernels()[unquote(bug)], fn ->
+          grown(1, @grown_default, "#{unquote(bug)}")
+        end)
+
+      IO.puts(
+        "\nthe kernel without the fix #{unquote(bug)}: #{length(c.differ)} of #{c.n} grown programs differ" <>
+          " (#{Enum.map_join(c.differ, ", ", & &1.k)}), #{c.reduced} with the steps together"
+      )
+
+      assert c.differ != [], "no grown program of seed 1 finds the old kernel #{unquote(bug)}"
+    end
   end
 end

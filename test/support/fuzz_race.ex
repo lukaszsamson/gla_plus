@@ -258,7 +258,7 @@ defmodule GlaPlus.Fuzz.Race do
       def read do
         receive do
           {:m, i} when rem(i, 2) == 0 ->
-            #{if kind in [:bound, :cut], do: "i", else: "if i == #{even}, do: i, else: exit(:boom)"}
+            #{if kind == :cut, do: "i", else: "if i == #{even}, do: i, else: exit(:boom)"}
         #{if kind == :cut, do: "after 0 -> :empty"}
         end
       end
@@ -274,7 +274,8 @@ defmodule GlaPlus.Fuzz.Race do
         {target, {mod, :end_now, []}},
         {reader, {mod, :read, []}}
       ],
-      clock: if(kind == :sleep, do: :quiet, else: Enum.random([false, :quiet])),
+      # (a sleep or a poll of no time goes round only under the quiet clock)
+      clock: if(kind in [:sleep, :poll], do: :quiet, else: Enum.random([false, :quiet])),
       bounds: %{max_mailbox: 4},
       checks: [:one_outcome],
       cover_finally: if(kind == :cut, do: [{mod, :delivered}], else: [])
@@ -283,9 +284,526 @@ defmodule GlaPlus.Fuzz.Race do
     {source, opts}
   end
 
-  @doc "Runs the program with the steps apart and together: the two results."
+  ## Programs that go round
+
+  @doc """
+  A program with recursion, for the comparison of the steps of a node
+  apart and together: `%{nodes:, clock:, one_outcome:, cover:, procs:
+  %{alice: %{pre: [stmt], core: core}, ...}}`, drawn with `:rand` (seed
+  it first). `len` is the most statements a process has before its core.
+
+  The grammar:
+
+      stmt  = {:send, to, k} | {:named, far, k} | :register | {:take, t}
+            | {:sleep, t} | {:monitor, to} | {:link, to} | {:unlink, to}
+            | {:relink, to} | :trap | {:cut, far} | {:connect, far}
+            | {:kill, near}
+      core  = :return | :crash
+            | {:victim, bad, t}                 # crashes on {:m, bad}, else returns
+            | {:after_down, who, sends, tail}   # waits for who's end, sends, tail
+            | tail
+      tail  = :done | {:loop, body, bound} | {:poll, bound}
+            | {:choose, tail}  # (after a wait) end at once, or send and go round
+      body  = {:dead, to}        # a send to a pid (gone when `to` has ended)
+            | {:far_name, to}    # a send to a name of to's node that nobody has
+            | :near_name         # a send to a name of its own node that nobody has
+            | :sleep0 | :after0  # Process.sleep(0), receive after 0
+            | :selective0        # a selective receive that times out at once
+      bound = :forever | 1..3
+
+  Six of seven programs are staged: a looper waits for the end of an
+  ender, sends a victim a message that may crash it, and goes round;
+  the verdict then depends on whether that message is delivered while the
+  looper goes round, which is what a row of steps that go first for ever
+  could keep from happening. The others draw each core freely.
+
+  Two things keep the first counterexample of a check from depending on
+  the order of the search rather than on what the runs can do: a victim
+  waits with a timeout (a wait for ever would be a Deadlock beside the
+  crash, and which of the two a search meets first is its own order),
+  and the scenario has one worker (with more, which of a crash and the
+  mailbox bound a search meets first can change from one check to the
+  next of the same scenario).
+  """
+  def grow(len) do
+    nodes = Enum.random(@places)
+    place = for {n, ps} <- nodes, p <- ps, into: %{}, do: {p, n}
+    alone = for {_n, [p]} <- nodes, do: p
+    staged = :rand.uniform(7) > 1
+
+    cores =
+      if staged do
+        looper = if :rand.uniform(5) > 1, do: Enum.random(alone), else: Enum.random(@who)
+        [ender, victim] = Enum.shuffle(@who -- [looper])
+        sent = Enum.take_random([2, 4, 6], 1 + :rand.uniform(2) - 1)
+        sends = for k <- sent, do: {victim, k}
+        sends = if :rand.uniform(4) == 1, do: sends ++ [{ender, 8}], else: sends
+        bad = if :rand.uniform(7) > 1, do: Enum.random(sent), else: 10
+
+        %{
+          looper => {:after_down, ender, sends, maybe(tail(looper, ender, place, true))},
+          ender => if(:rand.uniform(7) == 1, do: :crash, else: :return),
+          victim => {:victim, bad, Enum.random([50, 50, 50, 10, 0])}
+        }
+      else
+        Map.new(@who, fn who ->
+          other = Enum.random(@who -- [who])
+
+          core =
+            Enum.random([
+              :return,
+              {:victim, Enum.random([2, 4]), Enum.random([50, 10, 0])},
+              tail(who, other, place, false),
+              {:after_down, other, [{Enum.random(@who -- [who]), Enum.random([2, 4])}],
+               tail(who, other, place, false)}
+            ])
+
+          {who, core}
+        end)
+      end
+
+    {procs, _} =
+      Enum.map_reduce(@who, 11, fn who, k ->
+        # (the looper of a staged program has at most one: a link or a
+        # cut there most often makes the steps of the nodes apart again)
+        most =
+          if staged and match?({:after_down, _, _, _}, cores[who]), do: min(len, 1), else: len
+
+        n = :rand.uniform(most + 1) - 1
+        pre = for i <- 1..n//1, do: stmt(who, place, k + i, staged)
+        {{who, %{pre: pre, core: cores[who]}}, k + n}
+      end)
+
+    %{
+      nodes: nodes,
+      staged: staged,
+      clock: Enum.random([:quiet, :quiet, false]),
+      one_outcome: :rand.uniform(3) == 1,
+      cover: :rand.uniform(3) == 1,
+      procs: Map.new(procs)
+    }
+  end
+
+  # half the time the looper chooses between ending and going round, so
+  # that there are runs that end
+  defp maybe(:done), do: :done
+  defp maybe(tail), do: if(:rand.uniform(2) == 1, do: {:choose, tail}, else: tail)
+
+  defp tail(who, dead, place, staged) do
+    far = Enum.filter(@who -- [who], &(place[&1] != place[who]))
+    far1 = if far == [], do: dead, else: Enum.random(far)
+
+    bodies = [
+      {:dead, dead},
+      {:dead, dead},
+      {:dead, dead},
+      {:far_name, if(place[dead] != place[who], do: dead, else: far1)},
+      :near_name,
+      :sleep0,
+      :sleep0,
+      :after0,
+      :after0,
+      :selective0
+    ]
+
+    # (a row that goes round for ever is what could starve the others)
+    bound = if :rand.uniform(5) > 1, do: :forever, else: :rand.uniform(3)
+
+    case :rand.uniform(if(staged, do: 12, else: 8)) do
+      1 -> :done
+      2 -> {:poll, bound}
+      _ -> {:loop, Enum.random(bodies), bound}
+    end
+  end
+
+  # (in a staged program no process kills another: a crash that does not
+  # depend on the message on its way would hide the one that does)
+  defp stmt(who, place, k, staged) do
+    others = @who -- [who]
+    far = Enum.filter(others, &(place[&1] != place[who]))
+    near = others -- far
+    to = Enum.random(others)
+    far1 = if far == [], do: to, else: Enum.random(far)
+
+    Enum.random(
+      [
+        {:send, to, k},
+        {:send, far1, k},
+        {:named, far1, k},
+        :register,
+        {:take, 0},
+        {:take, 10},
+        {:sleep, 0},
+        {:sleep, 10},
+        {:monitor, to},
+        {:monitor, far1},
+        {:link, to},
+        {:unlink, to},
+        {:relink, far1},
+        :trap,
+        {:cut, far1},
+        {:cut, far1},
+        {:connect, far1}
+      ] ++ if(staged, do: [], else: for(n <- near, do: {:kill, n}))
+    )
+  end
+
+  defp stmt_code(stmt) do
+    case stmt do
+      {:send, to, k} -> "(send(#{to}, {:m, #{k}}); :sent)"
+      {:named, to, k} -> "(send({:gla_box, node(#{to})}, {:m, #{k}}); :sent)"
+      :register -> "named()"
+      {:take, t} -> "take(#{t})"
+      {:sleep, t} -> "Process.sleep(#{t})"
+      {:monitor, to} -> "(Process.monitor(#{to}); :watching)"
+      {:link, to} -> "(Process.link(#{to}); :linked)"
+      {:unlink, to} -> "(Process.unlink(#{to}); :unlinked)"
+      {:relink, to} -> "relink(#{to})"
+      :trap -> "Process.flag(:trap_exit, true)"
+      {:cut, to} -> "Node.disconnect(node(#{to}))"
+      {:connect, to} -> "Node.connect(node(#{to}))"
+      {:kill, to} -> "Process.exit(#{to}, :kill)"
+    end
+  end
+
+  defp core_code(who, core) do
+    case core do
+      :return ->
+        ":done"
+
+      :crash ->
+        "exit(:boom)"
+
+      {:victim, bad, :infinity} ->
+        "receive do\n      {:m, #{bad}} -> exit(:boom)\n      {:m, k} -> k\n    end"
+
+      {:victim, bad, t} ->
+        "receive do\n      {:m, #{bad}} -> exit(:boom)\n      {:m, k} -> k\n    after\n      #{t} -> :none\n    end"
+
+      # (choosing: the messages are sent only by the looper that goes
+      # round; the one that ends sends a harmless one)
+      {:after_down, dead, [{to, _} | _] = sends, {:choose, tail}} ->
+        go = for({to, k} <- sends, do: "send(#{to}, {:m, #{k}})") ++ [tail_code(who, tail)]
+
+        "await_down(#{dead})\n    case GlaPlus.Model.choose([:finish, :go]) do\n" <>
+          "      :finish ->\n        send(#{to}, {:m, 1})\n        :done\n" <>
+          "      :go ->\n        #{Enum.join(go, "\n        ")}\n    end"
+
+      {:after_down, dead, sends, tail} ->
+        Enum.join(
+          ["await_down(#{dead})"] ++
+            for({to, k} <- sends, do: "send(#{to}, {:m, #{k}})") ++ [tail_code(who, tail)],
+          "\n    "
+        )
+
+      tail ->
+        tail_code(who, tail)
+    end
+  end
+
+  defp tail_code(_who, :done), do: ":done"
+  defp tail_code(_who, {:poll, bound}), do: "poll(#{inspect(bound)})"
+  defp tail_code(who, {:loop, _, bound}), do: "#{who}_loop(#{inspect(bound)}, alice, bob, carol)"
+
+  defp body_code(body) do
+    case body do
+      {:dead, to} -> "send(#{to}, :noise)"
+      {:far_name, to} -> "send({:nobody, node(#{to})}, :noise)"
+      :near_name -> "nobody()"
+      :sleep0 -> "Process.sleep(0)"
+      :after0 -> "receive do\n    after\n      0 -> :ok\n    end"
+      :selective0 -> "receive do\n      {:m, 999} -> :ok\n    after\n      0 -> :ok\n    end"
+    end
+  end
+
+  defp loop_of(%{core: {:after_down, _, _, {:loop, body, _}}}), do: body
+  defp loop_of(%{core: {:after_down, _, _, {:choose, {:loop, body, _}}}}), do: body
+  defp loop_of(%{core: {:loop, body, _}}), do: body
+  defp loop_of(_), do: nil
+
+  @doc "The module of a grown program: a function for each process, given the pids of all three."
+  def grown_source(mod, program) do
+    procs =
+      Enum.map_join(@who, "\n", fn who ->
+        proc = program.procs[who]
+
+        loop =
+          case loop_of(proc) do
+            nil ->
+              ""
+
+            body ->
+              """
+
+                defp #{who}_loop(0, _alice, _bob, _carol), do: :looped
+
+                defp #{who}_loop(n, alice, bob, carol) do
+                  _ = {alice, bob, carol}
+                  #{body_code(body)}
+                  #{who}_loop(dec(n), alice, bob, carol)
+                end
+              """
+          end
+
+        """
+          def #{who}(alice, bob, carol) do
+            _ = {alice, bob, carol}
+            log = []
+        #{Enum.map_join(proc.pre, "\n", &"    log = [#{stmt_code(&1)} | log]")}
+            last = (
+            #{core_code(who, proc.core)}
+            )
+            Enum.reverse([last | log])
+          end
+        #{loop}
+        """
+      end)
+
+    watched = Enum.find(@who, &match?(%{core: {:victim, _, _}}, program.procs[&1])) || :alice
+
+    """
+    defmodule #{inspect(mod)} do
+    #{procs}
+      def dec(:forever), do: :forever
+      def dec(n), do: n - 1
+
+      def await_down(pid) do
+        ref = Process.monitor(pid)
+
+        receive do
+          {:DOWN, ^ref, _, _, _} -> :ok
+        end
+      end
+
+      def poll(n) do
+        receive do
+          {:m, k} -> k
+        after
+          0 -> if n == 1, do: :none, else: poll(dec(n))
+        end
+      end
+
+      def take(time) do
+        receive do
+          {:m, k} -> k
+          {:DOWN, _, _, _, why} -> {:down, why}
+          {:EXIT, _, why} -> {:exit, why}
+        after
+          time -> :none
+        end
+      end
+
+      def relink(pid) do
+        Process.link(pid)
+        Process.unlink(pid)
+        Process.link(pid)
+        :relinked
+      end
+
+      def named do
+        Process.register(self(), :gla_box)
+      rescue
+        _ -> :taken
+      end
+
+      def nobody do
+        send(:nobody, :noise)
+      rescue
+        _ -> :none
+      end
+
+      def took(view), do: match?({:ok, _}, view.result.#{watched})
+    end
+    """
+  end
+
+  @doc "The scenario of a grown program whose module is in `file`."
+  def grown_scenario(name, mod, file, program) do
+    args = for p <- @who, do: {:pid, p}
+
+    GlaPlus.Scenario.new(%{
+      name: name,
+      files: [file],
+      nodes: program.nodes,
+      clients: for(p <- @who, do: {p, {mod, p, args}}),
+      checks: if(program.one_outcome, do: [:one_outcome], else: []),
+      cover_finally: if(program.cover, do: [{mod, :took}], else: []),
+      clock: program.clock,
+      bounds: %{max_int: 1_000, max_mailbox: 4, max_timer_fires: 8},
+      timeout: 90,
+      workers: 1
+    })
+  end
+
+  @doc """
+  Runs a scenario with the steps of a node apart (`:forced_apart`,
+  whatever `GLA_NODE_STEPS` says) and together (with `GLA_NODE_STEPS`
+  unset for the run): `{apart, together, reduced}`, where `reduced` says
+  that the together side was taken with the steps together to its end
+  (`:together`), without the far steps (`:near`, `stats.node_steps_far`),
+  or that it fell back to the steps apart (`:apart`, which proves
+  nothing).
+  """
+  def run_both(%GlaPlus.Scenario{} = s) do
+    apart = Check.run(%{s | name: s.name <> "_apart", node_steps: :forced_apart})
+    s = %{s | node_steps: :together}
+    before = System.get_env("GLA_NODE_STEPS")
+    System.delete_env("GLA_NODE_STEPS")
+
+    try do
+      together = Check.run(s)
+
+      reduced =
+        cond do
+          not GlaPlus.Scenario.node_steps?(s) -> :apart
+          together.stats[:node_steps_first] -> :apart
+          together.stats[:node_steps_far] -> :near
+          true -> :together
+        end
+
+      {apart, together, reduced}
+    after
+      if before, do: System.put_env("GLA_NODE_STEPS", before)
+    end
+  end
+
+  @doc """
+  The two results compared on the kind of result, the property, whether
+  the search was exhaustive, the set of ends of runs, the cover (an entry
+  that one side reports `:not_known` matches anything) and the limits
+  reached. `:same`; `:bound`, the one difference that
+  is known and allowed (together ends inconclusive at the mailbox bound,
+  where a row of sends to another node went first until it, and apart
+  passes or has a counterexample); or `{:differ, what}`. A together pass
+  where apart has a counterexample is always a difference.
+  """
+  def compare(apart, together) do
+    view = fn r ->
+      %{
+        kind: r.kind,
+        property: r.property,
+        exhaustive: r.exhaustive,
+        ends: r.terminals && Enum.sort(Enum.uniq(r.terminals)),
+        cover: r.cover,
+        limits: r.limits
+      }
+    end
+
+    {a, t} = {view.(apart), view.(together)}
+
+    # (an entry of cover that one side does not know, because its search
+    # stopped at a counterexample or a limit, says nothing either way)
+    known = fn mine, theirs ->
+      for {m, o} <- Enum.zip(mine, theirs),
+          do: if(:not_known in [m.status, o.status], do: %{m | status: :not_known}, else: m)
+    end
+
+    {a, t} =
+      if length(a.cover) == length(t.cover),
+        do: {%{a | cover: known.(a.cover, t.cover)}, %{t | cover: known.(t.cover, a.cover)}},
+        else: {a, t}
+
+    cond do
+      a == t ->
+        :same
+
+      t.kind == :inconclusive and apart.kind in [:pass, :counterexample] and
+          (together.reason || "") =~ "mailbox bound" ->
+        :bound
+
+      true ->
+        {:differ,
+         for(k <- Map.keys(a), a[k] != t[k], into: %{}, do: {k, {:apart, a[k], :together, t[k]}})}
+    end
+  end
+
+  @doc """
+  The comparison of `n` grown programs of `seed` (each of at most `len`
+  statements before its core), written to `dir`: a map for each, with
+  `:program`, `:source`, `:verdict` (as `compare/2`), `:reduced` (as
+  `run_both/1`) and the two results. `tag` goes into the module names, so
+  that a run with another kernel compiles its own.
+  """
+  def grown(seed, n, len, dir, tag \\ "") do
+    for k <- 1..n do
+      :rand.seed(:exsss, {seed, 1_000 + k, :erlang.phash2({seed, k, 133})})
+      program = grow(len)
+      mod = Module.concat(Fix, "Grown#{tag}#{seed}x#{k}")
+      file = Path.join(dir, "grown_#{tag}#{seed}_#{k}.ex")
+      source = grown_source(mod, program)
+      File.write!(file, source)
+      s = grown_scenario("grown_#{tag}#{seed}_#{k}", mod, file, program)
+      {apart, together, reduced} = run_both(s)
+
+      %{
+        k: k,
+        seed: seed,
+        program: program,
+        source: source,
+        file: file,
+        apart: apart,
+        together: together,
+        reduced: reduced,
+        verdict: compare(apart, together)
+      }
+    end
+  end
+
+  @doc """
+  The check with a copy of the kernel in which `fixed` (once in it) is
+  `old` again (test/step131_kernel_review_test.exs): `fun` runs with
+  `GLA_PRIV` set to the copy.
+  """
+  def with_kernel({old, fixed}, fun) do
+    dir = Path.join(System.tmp_dir!(), "gla_race_kernel_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    priv = GlaPlus.RunDir.priv()
+
+    for entry <- File.ls!(priv), do: File.cp_r!(Path.join(priv, entry), Path.join(dir, entry))
+
+    file = Path.join(dir, "tla/GlaKernel.tla")
+    text = File.read!(file)
+
+    unless length(String.split(text, fixed)) == 2,
+      do: raise("not once in the kernel: #{fixed}")
+
+    File.write!(file, String.replace(text, fixed, old))
+    before = System.get_env("GLA_PRIV")
+    System.put_env("GLA_PRIV", dir)
+
+    try do
+      fun.()
+    after
+      if before, do: System.put_env("GLA_PRIV", before), else: System.delete_env("GLA_PRIV")
+      File.rm_rf!(dir)
+    end
+  end
+
+  @doc """
+  The two fixes of step 131 (`{as it was, as it is}` in GlaKernel.tla):
+  a send to a gone pid of another node, and a sleep of no time under
+  `clock: :quiet`, not counted as steps that can go round.
+  """
+  def old_kernels do
+    [
+      dead_send:
+        {"THEN (IF GlaRound(gla_s.o) THEN 5 ELSE 4)",
+         "THEN (IF GlaRound(gla_s.o) \\/ ~WaitMail(p, gla_s.o) THEN 5 ELSE 4)"},
+      no_time:
+        {"IF GlaWakes(p) THEN (IF GlaClock THEN 1 ELSE 2)",
+         "IF GlaWakes(p) THEN (IF GlaClock /\\ frame[p].wait.after.i > 0 THEN 1 ELSE 2)"}
+    ]
+  end
+
+  @doc "Runs the program with the steps apart (forced) and together: the two results."
   def both(name, mod, file, program, opts \\ %{}) do
-    s = scenario(name, mod, file, program, opts)
-    {Check.run(s), Check.run(Map.put(s, :node_steps, :together))}
+    s = GlaPlus.Scenario.new(scenario(name, mod, file, program, opts))
+    {apart, together, _reduced} = run_both(s)
+    {apart, together}
+  end
+
+  @doc "As `both/5`, with how the together side was taken (`run_both/1`)."
+  def both_reduced(name, mod, file, program, opts \\ %{}) do
+    run_both(GlaPlus.Scenario.new(scenario(name, mod, file, program, opts)))
   end
 end

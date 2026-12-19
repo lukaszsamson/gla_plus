@@ -6,14 +6,17 @@
 #   scripts/fuzz.sh            seed: today's date
 #   scripts/fuzz.sh 20261202   a seed
 #   scripts/fuzz.sh --race 7    compare node_steps apart and together
+#                               (GLA_FUZZ_RACE straight-line programs,
+#                               GLA_FUZZ_GROWN programs with recursion)
 cd "$(dirname "$0")/.." || exit 1
 if [ "$1" = --race ]; then
   shift
-  # The two runs must use different settings even in a shell forcing one.
+  # The comparison forces each side itself (GlaPlus.Fuzz.Race.run_both/1);
+  # unset all the same, for the templates' first check of the scenario.
   unset GLA_NODE_STEPS
   seed=${1:-$(date +%Y%m%d)}
   echo "race seed $seed"
-  GLA_FUZZ_SEED=$seed GLA_FUZZ_RACE=${GLA_FUZZ_RACE:-40} \
+  GLA_FUZZ_SEED=$seed GLA_FUZZ_RACE=${GLA_FUZZ_RACE:-40} GLA_FUZZ_GROWN=${GLA_FUZZ_GROWN:-100} \
     exec mix test --only race test/step127_fewer_deliveries_test.exs test/step132_race_test.exs
 fi
 

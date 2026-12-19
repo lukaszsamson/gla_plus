@@ -22,32 +22,37 @@ defmodule GlaPlus.Step132RaceTest do
     File.write!(file, source)
     on_exit(fn -> File.rm!(file) end)
 
-    scenario = Scenario.new(Map.merge(opts, %{files: [file], name: name, node_steps: :together}))
-    assert Scenario.node_steps?(scenario)
-    apart = Check.run(%{scenario | name: name <> "_apart", node_steps: :forced_apart})
-    together = Check.run(scenario)
+    scenario = Scenario.new(Map.merge(opts, %{files: [file], name: name}))
+    assert Scenario.node_steps?(%{scenario | node_steps: :together})
+    # (apart forced, together with GLA_NODE_STEPS unset: two settings in
+    # any shell)
+    {apart, together, reduced} = Race.run_both(scenario)
 
-    if kind != :cut, do: refute(together.stats[:node_steps_first])
+    if kind != :cut, do: assert(reduced == :together, Check.format(together))
 
-    for r <- [apart, together] do
-      case kind do
-        :cut ->
+    case kind do
+      :cut ->
+        for r <- [apart, together] do
           assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
           assert [%{status: :reached}] = r.cover
+        end
 
-        :bound ->
-          assert r.kind == :inconclusive and r.reason =~ "mailbox bound", Check.format(r)
+      # the known difference: a row of sends to a name of another node
+      # goes first until the mailbox bound, where apart finds the crash
+      :bound ->
+        assert apart.kind == :counterexample and apart.property == "NoCrash", Check.format(apart)
 
-        _ ->
+        assert together.kind == :inconclusive and together.reason =~ "mailbox bound",
+               Check.format(together)
+
+        assert Race.compare(apart, together) == :bound
+
+      _ ->
+        for r <- [apart, together] do
           assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
-      end
+        end
     end
 
-    assert apart.exhaustive == together.exhaustive
-    assert apart.property == together.property
-    assert is_nil(apart.terminals) == is_nil(together.terminals)
-    assert Enum.sort(apart.terminals || []) == Enum.sort(together.terminals || [])
-    assert apart.cover == together.cover
-    assert apart.limits == together.limits
+    if kind != :bound, do: assert(Race.compare(apart, together) == :same)
   end
 end

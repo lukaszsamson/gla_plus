@@ -190,6 +190,108 @@ defmodule GlaPlus.Step131KernelReviewTest do
       end
     end
 
+    # erlang:exit_signal(self(), kill), which Elixir 1.21 compiles
+    # Process.exit(self(), :kill) to, returns and leaves a signal of the
+    # process to itself: gen_server goes on to reply and to exit with the
+    # stop's reason until the signal is handled. One BEAM (OTP 27, 28 and
+    # 29, 6001 servers each, the same counts on all three) showed three
+    # ends: the reply and a monitor that reads :normal (5978), the reply and
+    # :killed (17), no reply and :killed (6). The kernel's exit is one
+    # step, so it has no run for the second: the check stops.
+    test "terminate/2 sends itself an asynchronous kill: not modelled", %{dir: dir} do
+      r =
+        Check.run(%{
+          name: "kernel_review_131_reply_signals",
+          files: [@replies],
+          nodes: [left: [:alice], right: [:bob]],
+          clients: [
+            alice: {Fix.KernelReview131.Reply, :asks, [{:pid, :bob}]},
+            bob: {Fix.KernelReview131.Reply, :serves_signals, [{:pid, :alice}]}
+          ],
+          keep_alive: [:alice, :bob],
+          checks: [:one_outcome],
+          skip_generic: ["NoCrash"]
+        })
+
+      assert r.kind == :unsupported and r.reason =~ "asynchronous exit signal of a GenServer",
+             Check.format(r)
+
+      for _ <- 1..@trials do
+        assert {{:ok, caller}, {:ok, :served}} =
+                 TwoNodes.run(dir, Fix.KernelReview131.Reply, :asks, :serves_signals)
+
+        assert caller in [{:ok, :bye}, {:exit, :killed}]
+      end
+
+      # (the three ends on this VM: a server that works for a while in
+      # terminate/2 before it returns, so that the signal finds it at
+      # different places)
+      ends =
+        for n <- 0..3000, uniq: true do
+          {:ok, server} = GenServer.start(Fix.KernelReview131.Stopper, {:signals, n})
+          ref = Process.monitor(server)
+
+          reply =
+            try do
+              GenServer.call(server, :stop, :infinity)
+            catch
+              :exit, {reason, {GenServer, :call, _}} -> {:exit, reason}
+            end
+
+          {reply, receive(do: ({:DOWN, ^ref, _, _, reason} -> reason))}
+        end
+
+      assert ends -- [{:bye, :normal}, {:bye, :killed}, {{:exit, :killed}, :killed}] == []
+    end
+
+    # A process that is no GenServer: the kernel sends the signal as any
+    # other and the process goes on until it is handled.
+    test "a process that sends itself an asynchronous kill: what two nodes show is in the model",
+         %{dir: dir} do
+      r =
+        Check.run(%{
+          name: "kernel_review_131_signals_itself",
+          files: [@replies],
+          nodes: [left: [:alice], right: [:bob]],
+          clients: [
+            alice: {Fix.KernelReview131.Reply, :signals_itself, [{:pid, :bob}]},
+            bob: {Fix.KernelReview131.Reply, :idle, [{:pid, :alice}]}
+          ],
+          keep_alive: [:alice, :bob],
+          checks: [:one_outcome],
+          async_signals: true,
+          expect_exit: [spawned1: :killed],
+          bounds: %{max_spawns: 1}
+        })
+
+      # (several ends: the check's answer to "one outcome" is a run of another)
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+      model = Enum.sort(Enum.uniq(for t <- r.terminals, do: elem(t.alice, 1)))
+
+      assert model == [
+               {:killed, false, false},
+               {:killed, true, false},
+               {:killed, true, true},
+               {:normal, true, true}
+             ]
+
+      for _ <- 1..@trials do
+        assert {{:ok, seen}, {:ok, :ok}} =
+                 TwoNodes.run(dir, Fix.KernelReview131.Reply, :signals_itself, :idle)
+
+        assert seen in model
+      end
+
+      # (and many times on this VM: 100000 runs each on OTP 27, 28 and 29
+      # and on Elixir 1.21.0-rc.0 showed {:normal, true, true} only, a
+      # process this short ends before it handles the signal; the server
+      # of the test above, which works longer, shows that it can come
+      # earlier)
+      here = for _ <- 1..3000, uniq: true, do: Fix.KernelReview131.Reply.signals_itself(nil)
+      assert here -- model == []
+    end
+
     test "as the kernel was: no reply behind a send or a call that raises" do
       before_fix(@any_end, fn ->
         assert [{{:ok, {:exit, {:badarg, _}}}, {:ok, :served}}] = in_model("_before", :sends)

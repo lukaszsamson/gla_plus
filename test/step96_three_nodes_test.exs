@@ -274,9 +274,14 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :pass, Check.format(r)
   end
 
-  test "a stop request to a remote process that never answers waits forever" do
+  test "a stop request to a remote process that never answers waits forever", %{dir: dir} do
     r = Check.run(scenario("stop_request", [:stops, :idle, :idle], []))
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+
+    # (three real nodes: the caller has no result when the harness gives
+    # up, after about 30 s; the two others have theirs)
+    assert ThreeNodes.run(dir, Fix.ThreeNodes, [:stops, :idle, :idle]) ==
+             {:not_finished, {:none, {:ok, :ok}, {:ok, :ok}}}
   end
 
   describe "what is not modelled stops the check" do

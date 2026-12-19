@@ -132,4 +132,303 @@ defmodule GlaPlus.Step140DistributedCallsTest do
       bounds: %{max_spawns: 1, max_int: 100, max_timer_fires: 1}
     )
   end
+
+  # ---- the worker of an :erpc call (erpc:execute_call/4, execute_cast/3)
+
+  @quiet [clock: :quiet, bounds: %{max_int: 5000, max_spawns: 2}]
+
+  # (a function with more arguments than the other pid: the real nodes run
+  # a function of arity 1, so the fixture's wrapper is made here)
+  defp same_with(dir, left, extra, expected, opts) do
+    s = scenario(left, :idle)
+
+    clients = [
+      alice: {Fix.DistributedCalls, left, [{:pid, :bob} | extra]},
+      bob: {Fix.DistributedCalls, :idle, [{:pid, :alice}]}
+    ]
+
+    r =
+      Check.run(
+        Map.merge(
+          %{s | clients: clients, name: s.name <> "_" <> Enum.join(extra, "_")},
+          Map.new(Keyword.delete(opts, :vacuous))
+        )
+      )
+
+    # (where a process ends with the worker's reason in every run, no run
+    # is without an abnormal exit: there is no pass, and the outcomes are
+    # those of every run all the same)
+    if opts[:vacuous] do
+      assert r.terminals != nil and r.kind == :inconclusive and r.reason =~ "vacuous",
+             Check.format(r)
+    else
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+    end
+
+    assert outcomes(r) == [{{:ok, expected}, {:ok, :ok}}]
+
+    real =
+      for _ <- 1..3, do: TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
+
+    assert Enum.uniq(real) == [{{:ok, expected}, {:ok, :ok}}]
+  end
+
+  defp wrap(left, extra), do: :"#{left}_#{Enum.join(extra, "_")}"
+
+  for {how, expected} <- [
+        call: :gone,
+        call_timeout: :gone,
+        mfa: :gone,
+        send_request: :gone,
+        multicall: :gone,
+        local_timeout: :gone,
+        # (the caller runs the job: nothing ends)
+        local: :alive,
+        multicall_local: :alive,
+        # (a cast's worker ends normally)
+        cast: :alive
+      ] do
+    test "a process linked to the worker of :erpc #{how} is #{expected} afterwards", %{dir: dir} do
+      same_with(
+        dir,
+        :linked,
+        [unquote(how)],
+        unquote(expected),
+        @quiet ++ [allow_crash: true, vacuous: unquote(expected == :gone)]
+      )
+    end
+  end
+
+  test "a server started with start_link in an :erpc call ends with the worker", %{dir: dir} do
+    r =
+      Check.run(
+        Map.merge(scenario(:linked_server, :idle), Map.new(@quiet ++ [allow_crash: true]))
+      )
+
+    assert r.terminals != nil and r.kind == :inconclusive and r.reason =~ "vacuous",
+           Check.format(r)
+
+    expected = {{:ok, :gone}, {:ok, :ok}}
+    assert outcomes(r) == [expected]
+    assert TwoNodes.run(dir, Fix.DistributedCalls, :linked_server, :idle) == expected
+  end
+
+  test "the check finds the call to a server that an :erpc call started with start_link", %{
+    dir: dir
+  } do
+    r = Check.run(Map.merge(scenario(:use_linked_server, :idle), Map.new(@quiet)))
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+
+    assert {{:exit, {reason, {GenServer, :call, [_, :where, 5000]}}}, {:ok, :ok}} =
+             TwoNodes.run(dir, Fix.DistributedCalls, :use_linked_server, :idle)
+
+    assert reason == :noproc or match?({ref, :return, {:ok, _}} when is_reference(ref), reason)
+  end
+
+  for {how, expected} <- [
+        return: {:value, {:return, :value}},
+        throw: {{:thrown, :ball}, {:throw, :ball}},
+        exit: {{:exited, :left}, {:exit, :left}},
+        error: {{:raised, :broken}, {:error, :broken}}
+      ] do
+    test "a trapping process linked to an :erpc worker reads the result (#{how})", %{dir: dir} do
+      same_with(dir, :trapped, [unquote(how)], unquote(Macro.escape(expected)), @quiet)
+    end
+  end
+
+  for {how, expected} <- [
+        send_request: {{:return, :done}, :done},
+        cast: {:normal, :ok},
+        cast_error: {{:cast_error, :broken}, :ok}
+      ] do
+    test "an ordinary monitor of an :erpc worker reads its exit reason (#{how})", %{dir: dir} do
+      same_with(dir, :watched, [unquote(how)], unquote(Macro.escape(expected)),
+        bounds: %{max_spawns: 1},
+        allow_crash: unquote(how == :cast_error),
+        vacuous: unquote(how == :cast_error)
+      )
+    end
+  end
+
+  # ---- what stays in the mailbox (gen_server:mc_recv_tmo, erpc:mcall_abandon)
+
+  test "a multi_call that times out leaves the tagged message of a server that answered and ended",
+       %{dir: dir} do
+    same(
+      dir,
+      :leftover,
+      :serve,
+      {{{[left: :bye], [:right]}, {:tagged, :left, :normal}, :none}, :ok},
+      clock: :quiet,
+      bounds: %{max_spawns: 2, max_int: 200, max_timer_fires: 1},
+      checks: [:one_outcome]
+    )
+  end
+
+  test "a multi_call that does not time out flushes the monitor of a reply", %{dir: dir} do
+    same(dir, :no_leftover, :idle, {{{[left: :bye], []}, :none}, :ok},
+      clock: :quiet,
+      bounds: %{max_spawns: 1, max_int: 200, max_timer_fires: 1}
+    )
+  end
+
+  test "an :erpc multicall that times out leaves nothing", %{dir: dir} do
+    same(
+      dir,
+      :erpc_leftover,
+      :idle,
+      {{[error: {:erpc, :timeout}, error: {:erpc, :timeout}], :none}, :ok},
+      clock: :quiet,
+      bounds: %{max_spawns: 2, max_int: 200}
+    )
+
+    same(
+      dir,
+      :erpc_one_late,
+      :idle,
+      {{[ok: {:worker, {:pid, 1}}, error: {:erpc, :timeout}], {:other, {:worker, {:pid, 1}}},
+        :none}, :ok},
+      clock: :quiet,
+      bounds: %{max_spawns: 2, max_int: 200},
+      checks: [:one_outcome]
+    )
+  end
+
+  # ---- something fails in the middle of a multi_call
+
+  for how <- [:cut, :kill, :stop] do
+    test "a multi_call whose server is lost meanwhile (#{how}) has a bad node", %{dir: dir} do
+      how = unquote(how)
+      right = if how in [:stop], do: :serve_and_park, else: :serve
+      s = scenario(:interrupted, right)
+
+      clients = [
+        alice: {Fix.DistributedCalls, :interrupted, [{:pid, :bob}, how]},
+        bob: {Fix.DistributedCalls, right, [{:pid, :alice}]}
+      ]
+
+      r =
+        Check.run(
+          Map.merge(%{s | clients: clients, name: "distributed_calls_interrupted_#{how}"}, %{
+            bounds: %{max_spawns: 2},
+            expect_exit: if(how in [:kill], do: [spawned1: :killed], else: []),
+            checks: [:one_outcome]
+          })
+        )
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      bob = if how in [:stop], do: {:exit, :"$nodedown"}, else: {:ok, :ok}
+      expected = {{:ok, {{[], [:right]}, :none}}, bob}
+      assert outcomes(r) == [expected]
+
+      assert TwoNodes.run(dir, Fix.DistributedCalls.Wrap, :"interrupted_#{how}", right) ==
+               expected
+    end
+  end
+
+  test "a server that cuts the link and answers: a bad node, and the reply is lost or late",
+       %{dir: dir} do
+    r =
+      Check.run(
+        Map.merge(scenario(:cut_by_server, :serve), %{
+          checks: [:one_outcome],
+          clock: :quiet,
+          bounds: %{max_spawns: 1, max_int: 500}
+        })
+      )
+
+    assert (r.kind == :pass and r.exhaustive) or
+             {r.kind, r.property} == {:counterexample, "one_outcome"},
+           Check.format(r)
+
+    model = outcomes(r)
+    real = for _ <- 1..3, do: TwoNodes.run(dir, Fix.DistributedCalls, :cut_by_server, :serve)
+    assert Enum.all?(real, &(&1 in model)), inspect({real, model})
+    # (the monitor's noconnection is the node's own, and comes before a
+    # reply that needs a new link)
+    assert {{:ok, {{[], [:right]}, false}}, {:ok, :ok}} in real
+  end
+
+  test "an :erpc multicall whose jobs cut the link", %{dir: dir} do
+    same(
+      dir,
+      :erpc_cut,
+      :idle,
+      {[error: {:erpc, :noconnection}, error: {:erpc, :noconnection}], :ok},
+      bounds: %{max_spawns: 2}
+    )
+  end
+
+  test "the check finds the program that takes every node of a multi_call for answering",
+       %{dir: dir} do
+    r =
+      Check.run(
+        Map.merge(scenario(:all_answer, :serve), %{
+          bounds: %{max_spawns: 2},
+          expect_exit: [spawned1: :killed]
+        })
+      )
+
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+
+    assert {{:error, {:badmatch, {[], [:right]}}}, {:ok, :ok}} =
+             TwoNodes.run(dir, Fix.DistributedCalls, :all_answer, :serve)
+  end
+
+  test "the check finds the program that takes every :erpc worker for answering in time",
+       %{dir: dir} do
+    r = Check.run(Map.merge(scenario(:everyone_in_time, :idle), Map.new(@quiet)))
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+
+    assert {{:error, {:badmatch, [ok: :yes, error: {:erpc, :timeout}]}}, {:ok, :ok}} =
+             TwoNodes.run(dir, Fix.DistributedCalls, :everyone_in_time, :idle)
+  end
+
+  # ---- a reply to an alias that is closed
+
+  test "GenServer.reply to the closed alias of a multi_call still makes the link again",
+       %{dir: dir} do
+    opts = [
+      clock: :quiet,
+      bounds: %{max_int: 1000, max_spawns: 1, max_timer_fires: 1},
+      checks: [:one_outcome]
+    ]
+
+    same(dir, :give_up_and_cut, :late_reply, {{{[], [:right]}, true, :none}, :answered}, opts)
+    # (and nothing makes it when the server does not answer)
+    same(
+      dir,
+      :give_up_and_cut,
+      :no_reply,
+      {{{[], [:right]}, false, :none}, :deferred},
+      opts
+    )
+  end
+
+  # ---- module, function and arguments of an :erpc call
+
+  for how <- [:call, :multicall, :send_request] do
+    test "module, function and arguments of :erpc #{how} are computed once, in the caller",
+         %{dir: dir} do
+      how = unquote(how)
+      result = if how in [:multicall], do: [ok: {1, :right}, ok: {1, :right}], else: {1, :right}
+
+      notes =
+        if how in [:multicall],
+          do: [:module, :function, :arg],
+          else: [:node, :module, :function, :arg]
+
+      same_with(dir, :computed, [how], {result, notes, []}, bounds: %{max_spawns: 3})
+    end
+  end
+
+  for op <- [:call, :call_timeout, :cast, :send_request, :multicall, :multicall_timeout],
+      what <- [:module, :function, :args] do
+    test ":erpc #{op} with an invalid #{what} is badarg in the caller", %{dir: dir} do
+      same_with(dir, :invalid, [unquote(op), unquote(what)], :badarg,
+        clock: :quiet,
+        bounds: %{max_int: 1000, max_spawns: 1}
+      )
+    end
+  end
 end

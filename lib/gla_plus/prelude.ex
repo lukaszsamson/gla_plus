@@ -74,11 +74,8 @@ defmodule GlaPlus.Prelude do
       {:DOWN, ^ref, _, _, :noproc} ->
         exit(:noproc)
 
-      {:DOWN, ^ref, _, _, ^reason} ->
-        :ok
-
       {:DOWN, ^ref, _, _, other} ->
-        exit({other, {:sys, :terminate, [pid, reason, timeout]}})
+        stop_unanswered(other, reason, {:sys, :terminate, [pid, reason, timeout]})
     after
       timeout ->
         # (the monitor goes, and an answer that comes later is dropped)
@@ -101,13 +98,33 @@ defmodule GlaPlus.Prelude do
         Process.demonitor(ref, [:flush])
         exit(error)
 
-      {:error, ^reason} ->
-        await_stop(ref, reason, timeout, started)
-
       {:error, error} ->
-        Process.demonitor(ref, [:flush])
-        exit({error, {:sys, :terminate, [server, reason, timeout]}})
+        mfa = {:sys, :terminate, [server, reason, timeout]}
+
+        if stop_waits(error, reason) do
+          await_stop(ref, reason, timeout, started)
+        else
+          Process.demonitor(ref, [:flush])
+          exit({error, mfa})
+        end
     end
+  end
+
+  # The server ended before it answered sys:terminate. From OTP 28
+  # proc_lib:stop/3 has `exit:{Reason, {sys, terminate, _}} ->
+  # StopTimeout(Timeout)` and goes on to wait for its own monitor when the
+  # reason is the one it asked for; OTP 27 has no such clause and exits
+  # with what sys:terminate exited with.
+  if String.to_integer(System.otp_release()) >= 28 do
+    defp stop_waits(error, reason), do: error === reason
+  else
+    defp stop_waits(_error, _reason), do: false
+  end
+
+  # (on one node the model has one monitor for both: its DOWN message is
+  # the one proc_lib:stop/3 would wait for)
+  defp stop_unanswered(other, reason, mfa) do
+    if stop_waits(other, reason), do: :ok, else: exit({other, mfa})
   end
 
   defp await_stop(ref, reason, timeout, started) do
@@ -116,7 +133,10 @@ defmodule GlaPlus.Prelude do
         :infinity
       else
         elapsed = GlaPlus.Prelude.stop_time() - started
-        if elapsed >= timeout, do: 0, else: timeout - elapsed
+
+        # (proc_lib:stop/3 waits `after Timeout - Elapsed` and does not
+        # look at the sign: past the deadline that is error:timeout_value)
+        if elapsed > timeout, do: :erlang.error(:timeout_value), else: timeout - elapsed
       end
 
     receive do
@@ -512,8 +532,11 @@ defmodule GlaPlus.Prelude do
 
   @doc """
   erpc:call uses the caller for a local call with no timeout. Otherwise
-  the worker reports its result in the monitor signal. Giving up the
-  monitor does not withdraw the request or stop a running worker.
+  a worker runs the job and ends with `exit({Ref, return, Value})`, or
+  with the exception in that place (erpc:execute_call/4): the result is
+  its exit reason, which the request's monitor reports, and which a
+  process linked to the worker ends with. Giving up the monitor does not
+  withdraw the request or stop a running worker.
   """
   def erpc_call(site, job, opts) when is_atom(site) and is_function(job, 0) do
     case erpc_options(opts) do
@@ -545,7 +568,7 @@ defmodule GlaPlus.Prelude do
   @doc false
   def erpc_send(site, job) when is_atom(site) and is_function(job, 0) do
     tag = make_ref()
-    ref = __MODULE__.erpc_request(site, fn -> erpc_execute(tag, job) end, :monitor)
+    ref = __MODULE__.erpc_request(site, fn -> exit(erpc_execute(tag, job)) end, :monitor)
     [tag | ref]
   end
 
@@ -570,6 +593,16 @@ defmodule GlaPlus.Prelude do
       {:DOWN, ^ref, :process, _, reason} -> erpc_result(tag, reason)
     after
       0 -> :erlang.error({:erpc, :badarg})
+    end
+  end
+
+  defp erpc_abandon_tagged(tag, ref) do
+    if Process.demonitor(ref, [:info]), do: :erlang.error({:erpc, :timeout})
+
+    receive do
+      {^tag, ^ref, :process, _, reason} -> erpc_result(tag, reason)
+    after
+      0 -> :erlang.error({:erpc, :timeout})
     end
   end
 
@@ -612,9 +645,19 @@ defmodule GlaPlus.Prelude do
   defp erpc_result(_, :noconnection), do: :erlang.error({:erpc, :noconnection})
   defp erpc_result(_, reason), do: exit({:signal, reason})
 
+  # erpc:execute_cast/3: no monitor and no reply. The worker ends normally
+  # with any value; an error is raised again as {exception, {Reason, Stack}}.
   @doc false
   def erpc_cast(site, job) when is_atom(site) and is_function(job, 0) do
-    __MODULE__.erpc_request(site, job, :none)
+    worker = fn ->
+      try do
+        job.()
+      catch
+        :error, reason -> :erlang.error({:exception, {reason, []}})
+      end
+    end
+
+    __MODULE__.erpc_request(site, worker, :none)
     :ok
   end
 
@@ -626,14 +669,18 @@ defmodule GlaPlus.Prelude do
   @doc """
   Like erpc:multicall, send all the requests before running at most one
   locally in the caller. Keep the order of the nodes, including repeats.
+
+  The monitors have the call's reference as their tag (`{monitor, [{tag,
+  Tag}]}`): their messages are `{Tag, ReqId, process, Pid, Reason}`, no
+  `{'DOWN', ...}`. None is left when the call returns.
   """
   def erpc_multi(sites, job, opts) when is_list(sites) and is_function(job, 0) do
     {timeout, always} = erpc_options(opts)
     start = __MODULE__.stop_time()
     tag = make_ref()
-    worker = fn -> erpc_execute(tag, job) end
+    worker = fn -> exit(erpc_execute(tag, job)) end
     local = timeout == :infinity and not always
-    {order, pending} = erpc_requests(sites, worker, local, [], %{})
+    {order, pending} = erpc_requests(sites, worker, tag, local, [], %{})
 
     replies =
       if :local in order, do: %{local: erpc_outcome(tag, erpc_execute(tag, job))}, else: %{}
@@ -644,17 +691,17 @@ defmodule GlaPlus.Prelude do
 
   def erpc_multi(_, _, _), do: :erlang.error({:erpc, :badarg})
 
-  defp erpc_requests([], _, _, order, pending), do: {order, pending}
+  defp erpc_requests([], _, _, _, order, pending), do: {order, pending}
 
-  defp erpc_requests([site | rest], job, true, order, pending) when site == node(),
-    do: erpc_requests(rest, job, false, [:local | order], pending)
+  defp erpc_requests([site | rest], job, tag, true, order, pending) when site == node(),
+    do: erpc_requests(rest, job, tag, false, [:local | order], pending)
 
-  defp erpc_requests([site | rest], job, local, order, pending) when is_atom(site) do
-    ref = __MODULE__.erpc_request(site, job, :monitor)
-    erpc_requests(rest, job, local, [ref | order], Map.put(pending, ref, true))
+  defp erpc_requests([site | rest], job, tag, local, order, pending) when is_atom(site) do
+    ref = __MODULE__.erpc_request(site, job, {:tag, tag})
+    erpc_requests(rest, job, tag, local, [ref | order], Map.put(pending, ref, true))
   end
 
-  defp erpc_requests(_, _, _, _, pending) do
+  defp erpc_requests(_, _, _, _, _, pending) do
     Enum.each(Map.keys(pending), fn ref -> Process.demonitor(ref, [:flush]) end)
     :erlang.error({:erpc, :badarg})
   end
@@ -670,7 +717,7 @@ defmodule GlaPlus.Prelude do
         else: max(0, timeout - (__MODULE__.stop_time() - start))
 
     receive do
-      {:DOWN, ref, :process, _, reason} when is_map_key(pending, ref) ->
+      {^tag, ref, :process, _, reason} when is_map_key(pending, ref) ->
         answers = Map.put(replies, ref, erpc_outcome(tag, reason))
         erpc_collect(Map.delete(pending, ref), tag, start, timeout, answers)
     after
@@ -683,7 +730,7 @@ defmodule GlaPlus.Prelude do
   defp erpc_abandon_all([ref | rest], tag, replies) do
     answer =
       try do
-        {:ok, erpc_abandon(tag, ref)}
+        {:ok, erpc_abandon_tagged(tag, ref)}
       catch
         kind, reason -> {kind, reason}
       end
@@ -704,8 +751,11 @@ defmodule GlaPlus.Prelude do
 
   @doc """
   Like mc_send and mc_recv in gen_server.erl: one alias and one timer
-  for the whole call. The monitors are private to this receive, so
-  an ordinary DOWN with the pinned reference suffices.
+  for the whole call. The monitors have the alias as their tag
+  (`monitor(process, {Name, Node}, [{tag, Alias}])`), so their messages
+  are `{Alias, Mon, process, _, _}`. After a timeout mc_recv_tmo takes the
+  monitors away without flush: where a server answered and then ended,
+  the reply is taken and that message stays in the caller's mailbox.
   """
   def multi_call(name, request), do: multi_call([node() | Node.list()], name, request, :infinity)
 
@@ -722,7 +772,7 @@ defmodule GlaPlus.Prelude do
 
   defp multi_requests([site | rest], name, request, tag, timer, acc) when is_atom(site) do
     dest = {name, site}
-    ref = Process.monitor(dest)
+    ref = :erlang.monitor(:process, dest, [{:tag, tag}])
     from = {self(), [[:alias | tag] | ref]}
     __MODULE__.multi_send(dest, {:"$gen_call", from, request})
     multi_requests(rest, name, request, tag, timer, [{site, ref} | acc])
@@ -756,7 +806,7 @@ defmodule GlaPlus.Prelude do
         Process.demonitor(ref, [:flush])
         multi_replies(rest, tag, timer, [{site, value} | replies], bad)
 
-      {:DOWN, ^ref, :process, _, _} ->
+      {^tag, ^ref, :process, _, _} ->
         multi_replies(rest, tag, timer, replies, [site | bad])
 
       {:timeout, ^timer, ^tag} when is_reference(timer) ->
@@ -773,7 +823,7 @@ defmodule GlaPlus.Prelude do
 
     receive do
       {[[:alias | ^tag] | ^ref], value} -> multi_drain(rest, tag, [{site, value} | replies], bad)
-      {:DOWN, ^ref, :process, _, _} -> multi_drain(rest, tag, replies, [site | bad])
+      {^tag, ^ref, :process, _, _} -> multi_drain(rest, tag, replies, [site | bad])
     after
       0 -> multi_drain(rest, tag, replies, [site | bad])
     end

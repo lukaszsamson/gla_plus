@@ -303,6 +303,8 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             gnWrites |-> {}, gnResolver |-> [worker |-> NoProc],
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
             atag |-> {},    \* references of requests made with send_request
+            mtag |-> {},    \* monitors with a tag of their own: <<reference, tag>>
+            rpcw |-> {},    \* the workers of :erpc requests that are monitored
             cnt |-> {},     \* counters and atomics: [ref, v], v the values
             par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
@@ -334,8 +336,16 @@ IdleTimer(p, idle) ==
 TimerHas(t) == ~(IsPid(t.to) /\ PidOf(t.to) \in Procs /\ ~status[PidOf(t.to)].alive)
 Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
-DownMsg(ref, obj, reason) ==
-  Info(TTup(<<TAtom("DOWN"), TRef(ref[1], ref[2]), TAtom("process"), obj, reason>>))
+\* monitor(process, P, [{tag, Tag}]): the message has Tag where 'DOWN' is
+\* (gen_server:multi_call and erpc:multicall monitor so, and what they
+\* leave in the mailbox is no {'DOWN', ...} that a handle_info/2 or a
+\* receive of the program would take for one).
+MonTag(ref) == IF \E e \in sys.mtag : e[1] = ref
+               THEN (CHOOSE e \in sys.mtag : e[1] = ref)[2] ELSE TAtom("DOWN")
+DownMsgT(tag, ref, obj, reason) ==
+  Info(TTup(<<tag, TRef(ref[1], ref[2]), TAtom("process"), obj, reason>>))
+DownMsg(ref, obj, reason) == DownMsgT(MonTag(ref), ref, obj, reason)
+TagOpt(o) == IsList(o) /\ Len(o.l) = 1 /\ IsTup(o.l[1], 2) /\ Elem(o.l[1], 1) = TAtom("tag")
 \* A message sent through an alias is the receiver's when the receiver
 \* has handled it as a signal, which it does when it gets to a receive.
 \* Until then it is taken back if the alias ends first: on the BEAM
@@ -348,7 +358,7 @@ AliasOpt(mode) == TList(<<TTup(<<TAtom("alias"), TAtom(mode)>>)>>)
 \* an alias of, while it is one; else nobody (the message is dropped).
 AliasOf(r) == IF \E a \in sys.als : a.ref = r THEN r[1] ELSE NoProc
 IsDownFor(m, ref) ==
-  m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 1) = TAtom("DOWN") /\ Elem(m.msg, 2) = ref
+  m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 1) = MonTag(RefOf(ref)) /\ Elem(m.msg, 2) = ref
 
 (* A call to a server on another node (step 117), as gen:do_call/4 makes   *)
 (* it: a monitor of the server whose reference is an alias of the caller   *)
@@ -655,6 +665,25 @@ LinkRequest(p, q, s, mb, kind) ==
   IF Cardinality(Between(p, q)) > MaxMailbox THEN [SysOk(True, s, mb) EXCEPT !.over = <<q>>]
   ELSE SysOk(True, [s EXCEPT !.doomed = @ \cup {Signal(p, q, LinkValid, kind)}], mb)
 
+\* proc_lib:sync_start/2 calls unlink(Pid) for a start that gave no
+\* process, before it kills one that timed out (kill_flush_EXIT/1) and
+\* before it returns the error (flush_EXIT/1): the caller's half of the
+\* link goes at once, whether the link is the pair of sys.links that the
+\* start made or halves of sys.flk (the child called unlink/1 and link/1
+\* in init/1, with async_signals), and the child is told. An exit signal
+\* of that link that arrives later finds no half.
+StartUnlinked(s, p, q) ==
+  IF ~GlaAsyncSignals THEN [s EXCEPT !.links = @ \ {{p, q}}]
+  ELSE LET gla_pair == {p, q} \in s.links
+           gla_s == [s EXCEPT !.links = @ \ {{p, q}},
+                              !.flk = (IF gla_pair THEN @ \cup {<<q, p>>} ELSE @) \ {<<p, q>>},
+                              !.doomed = {d \in @ : ~(d[1] = p /\ d[3] = q /\ d[4] = "link")}]
+       \* (also to a process that is gone: its node answers, and what it
+       \* sent of the link before that is dropped where it arrives, ReapLink)
+       IN IF gla_pair \/ <<p, q>> \in s.flk
+          THEN [gla_s EXCEPT !.doomed = @ \cup {<<q, LinkValid, p, "unlinkreq", PosIn(gla_s, p, q)>>}]
+          ELSE gla_s
+
 \* The entries of a registry as lookup/2 gives them: {pid, value}, in the
 \* order they were registered (n: the place of an entry among those of
 \* its registry, 0 the oldest; RgPack closes the gaps a removal leaves).
@@ -882,23 +911,27 @@ GnBusy(p, op, args) ==
 RpcMon(p, q, ref) == [ref |-> ref, by |-> p, of |-> q, obj |-> TPid(q), rpc |-> TRUE]
 RpcRequest(p, site, job, mode, mb) ==
   LET ref == <<p, refc[p]>>
-      gla_watch == mode = TAtom("monitor")
+      \* (erpc:multicall: {monitor, [{tag, Tag}]}, here {tag, Tag})
+      gla_tagged == IsTup(mode, 2) /\ Elem(mode, 1) = TAtom("tag")
+      gla_tag == IF gla_tagged THEN Elem(mode, 2) ELSE TAtom("DOWN")
+      gla_watch == mode = TAtom("monitor") \/ gla_tagged
+      gla_sys == IF gla_tagged THEN [sys EXCEPT !.mtag = @ \cup {<<ref, gla_tag>>}] ELSE sys
       ok(s) == OneRef(SysOk(TRef(p, refc[p]), s, mb))
       base == {q \in Procs \ SpareSet : NodeAt(q) = site}
   IN  IF site = NodeAt(p)
       THEN IF FreeSpares = {} THEN [kind |-> "full"]
            ELSE LET q == FirstSpare
-                    s == IF gla_watch THEN [sys EXCEPT !.mons = @ \cup {RpcMon(p, q, ref)}] ELSE sys
+                    s == IF gla_watch THEN [gla_sys EXCEPT !.mons = @ \cup {RpcMon(p, q, ref)}, !.rpcw = @ \cup {q}] ELSE gla_sys
                 IN [ok(s) EXCEPT !.born = q, !.bfr = SpawnFrame(job)]
       ELSE IF site \notin GlaNodes \/ Apart(p, site)
-      THEN ok(IF gla_watch THEN [sys EXCEPT !.doomed = @ \cup
-                  {Signal(p, p, DownMsg(ref, site, TAtom("noconnection")), "cutdown")}] ELSE sys)
+      THEN ok(IF gla_watch THEN [gla_sys EXCEPT !.doomed = @ \cup
+                  {Signal(p, p, DownMsgT(gla_tag, ref, site, TAtom("noconnection")), "cutdown")}] ELSE gla_sys)
       ELSE IF Cardinality({d \in sys.doomed : d[4] = "erpc"}) >= Cardinality(FreeSpares)
       THEN [kind |-> "full"]
       ELSE IF base = {} THEN SysUnsup(":erpc to a node without a carrier")
       ELSE LET dest == TPid(CHOOSE q \in base : TRUE)
                req == [r |-> ref, job |-> job, watch |-> gla_watch, leader |-> Leader(p)]
-           IN ok([Dial(sys, NodeAt(p), site) EXCEPT
+           IN ok([Dial(gla_sys, NodeAt(p), site) EXCEPT
                     !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "erpc")}])
 
 \* One lock server decides independently. A caller sharing the
@@ -1010,19 +1043,22 @@ SysCall(p, op, g2, mb, loc) ==
                                                !.doomed = {d \in @ : ~(d[1] = p /\ d[3] = q /\ d[4] = "link")}], mb)
     [] op = "monitor" ->         \* monitor(:process, pid | name) or (..., [alias: mode])
          IF g2[1] # TAtom("process") \/ (~IsPid(g2[2]) /\ ~IsAtom(LocalName(g2[2]))) THEN SysBad
-         ELSE IF Len(g2) = 3 /\ g2[3] \notin {Nil, AliasOpt("demonitor"), AliasOpt("explicit_unalias")}
-         THEN SysUnsup("monitor/3 with options other than [alias: :demonitor] and [alias: :explicit_unalias] is not modelled")
+         ELSE IF Len(g2) = 3 /\ g2[3] \notin {Nil, AliasOpt("demonitor"), AliasOpt("explicit_unalias")} /\ ~TagOpt(g2[3])
+         THEN SysUnsup("monitor/3 with options other than [alias: :demonitor], [alias: :explicit_unalias] and [tag: term] is not modelled")
          ELSE LET q   == ResAt(p, g2[2])
                   ref == <<p, refc[p]>>
                   obj == IF IsAtom(g2[2]) THEN TTup(<<g2[2], NodeAt(p)>>) ELSE g2[2]
                   self == q = p     \* no monitoring of oneself: a reference and nothing else
                   \* the reference is an alias of the caller too; with
                   \* :demonitor it is one for as long as the monitor is there
-                  mode == IF Len(g2) = 3 /\ g2[3] # Nil THEN Elem(g2[3].l[1], 2).a ELSE "none"
+                  gla_tagged == Len(g2) = 3 /\ TagOpt(g2[3])
+                  gla_tag == IF gla_tagged THEN Elem(g2[3].l[1], 2) ELSE TAtom("DOWN")
+                  mode == IF Len(g2) = 3 /\ g2[3] # Nil /\ ~gla_tagged THEN Elem(g2[3].l[1], 2).a ELSE "none"
                   dead == q = NoProc \/ ~Alive(q)
                   als  == IF mode \in {"explicit_unalias", "demonitor"}
                           THEN {[ref |-> ref, mode |-> mode]} ELSE {}
-                  sysA == [Dial(sys, NodeAt(p), AddrNode(p, g2[2])) EXCEPT !.als = @ \cup als]
+                  sysA == [Dial(sys, NodeAt(p), AddrNode(p, g2[2])) EXCEPT !.als = @ \cup als,
+                             !.mtag = IF gla_tagged THEN @ \cup {<<ref, gla_tag>>} ELSE @]
                   \* no link to its node and none is made: noconnection
                   gla_apart == RemoteAddress(p, g2[2]) /\ Apart(p, AddrNode(p, g2[2]))
                   \* (of a process that is gone: the monitor is there until
@@ -1031,7 +1067,7 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE IF gla_apart
                   THEN OneRef(SysOk(TRef(p, refc[p]),
                                     [sysA EXCEPT !.doomed = @ \cup
-                                       {<<p, DownMsg(ref, obj, TAtom("noconnection")), p, "cutdown", SignalPos(p, p)>>}], mb))
+                                       {<<p, DownMsgT(gla_tag, ref, obj, TAtom("noconnection")), p, "cutdown", SignalPos(p, p)>>}], mb))
                   \* a name of another node: the request is on its way, and
                   \* that node looks the name up when it arrives (ReapNamed)
                   \* (and a pid of another node: that node finds the process
@@ -1154,11 +1190,21 @@ SysCall(p, op, g2, mb, loc) ==
               \* modes. It makes the link between the nodes as a message does,
               \* and nothing comes of it without one, or for a process that
               \* is gone.)
-              IN IF q # NoProc /\ Remote(p, q)
-                 THEN SysOk(True, IF Apart(p, NodeAt(q)) THEN sys
-                                  ELSE [Dial(sys, NodeAt(p), NodeAt(q)) EXCEPT !.doomed =
-                                          IF Alive(q) THEN @ \cup {Signal(p, q, reason, "exit")} ELSE @], mb)
+                  \* (the process an alias is of, whether or not it is still one:
+                  \* the signal goes out and makes the link)
+                  gla_owner == IF IsPid(g2[1]) THEN q ELSE RefOf(g2[1])[1]
+              IN IF gla_owner \in Procs /\ Remote(p, gla_owner)
+                 THEN SysOk(True, IF Apart(p, NodeAt(gla_owner)) THEN sys
+                                  ELSE [Dial(sys, NodeAt(p), NodeAt(gla_owner)) EXCEPT !.doomed =
+                                          IF q # NoProc /\ Alive(q) THEN @ \cup {Signal(p, q, reason, "exit")} ELSE @], mb)
                  ELSE IF q = NoProc \/ ~Alive(q) THEN SysOk(True, sys, mb)
+                 \* erlang:exit_signal/2 returns, and the process handles the signal
+                 \* when it next handles signals: in a GenServer or a gen_statem that
+                 \* can be between two things the model does in one step (the reply
+                 \* of {stop, Reason, Reply, State} and the exit: on the BEAM the
+                 \* caller can have the reply and a monitor read killed).
+                 ELSE IF op = "exit_signal" /\ q = p /\ (IsServer(p) \/ IsStatem(p))
+                 THEN SysUnsup("an asynchronous exit signal of a GenServer or a gen_statem to itself (erlang:exit_signal/2, which Elixir 1.21 compiles Process.exit/2 to): it can take effect between the reply and the exit of one step. Use exit/1, or :erlang.exit(self(), reason)")
                  ELSE IF op = "exit" /\ q = p /\ IsPid(g2[1])
                  THEN (IF reason # TAtom("kill") /\ p \in sys.trap THEN SysEnq(True, sys, mb, p, ExitMsg(p, reason))
                        ELSE SysExit(IF reason = TAtom("kill") THEN TAtom("killed") ELSE reason))
@@ -1397,7 +1443,14 @@ SysCall(p, op, g2, mb, loc) ==
                  seen == {e \in sys.rg : e.reg = g2[1]}
                  here == {e \in seen : Alive(e.pid)}
                  mine == {e \in here : e.pid = p /\ e.key = g2[2]}
-             IN  CASE op = "rg_register" ->
+             IN  \* (the link to the partition is made and taken away whole,
+                 \* sys.links: not where the process itself has linked or
+                 \* unlinked the partition and a half is left, sys.flk)
+                 IF GlaAsyncSignals /\ op \in {"rg_register", "rg_unregister"}
+                    /\ (<<p, k.owner>> \in sys.flk \/ <<k.owner, p>> \in sys.flk)
+                 THEN SysUnsup("Registry.register/3 or unregister/2 of a process that has linked or unlinked the registry's partition itself, with async_signals: true")
+                 ELSE
+                 CASE op = "rg_register" ->
                         LET taken == {e \in here : e.key = g2[2]}
                         IN  IF k.kind = TAtom("unique") /\ taken # {}
                             THEN SysOk(TTup(<<TAtom("error"),
@@ -2179,7 +2232,9 @@ FarReplies(p, o, ctx) ==
       THEN one(ctx.rep.to, ctx.rep.ref, ctx.rep.val)
       ELSE IF o.tag = "reply" /\ IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
       THEN LET tag == Elem(o.from, 2)
-               q == IF UserAlias(TagRef(tag)) THEN AliasOf(ReplyAlias(tag)) ELSE ResAt(p, Elem(o.from, 1))
+               \* (to the process the alias is of, whether or not it is still
+               \* one: the reply goes out, and is dropped where it arrives)
+               q == IF UserAlias(TagRef(tag)) THEN ReplyAlias(tag)[1] ELSE ResAt(p, Elem(o.from, 1))
            IN  IF q = NoProc THEN {} ELSE one(q, TagRef(tag), o.val)
       ELSE {}
 FarReplied(p, o, ctx, s) ==
@@ -2734,8 +2789,12 @@ Apply(p, o0, mb, ctx0, lst0) ==
          \* (the reply of a call to another node: demonitor(Mref, [flush]))
          gla_afterCall == IF lst.act = "resume" /\ "far" \in DOMAIN frame[p].wait
                           THEN FarUnmon(gla_resumed, frame[p].wait.ref) ELSE gla_resumed
-     IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN gla_afterCall
-                ELSE [gla_afterCall EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
+         \* (a start that gave no process: flush_EXIT/1 unlinks it. Without
+         \* async_signals the exit of the link is in the mailbox, StartDone.)
+         gla_unlinked == IF GlaAsyncSignals /\ lst.act = "started" /\ halt' = <<>> /\ ~IsTagged(lst.in.val, 2, "ok")
+                        THEN StartUnlinked(gla_afterCall, p, frame[p].wait.to) ELSE gla_afterCall
+     IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN gla_unlinked
+                ELSE [gla_unlinked EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
                                             (IF idle = NoneT \/ ~status'[p].alive THEN {}
                                              ELSE {IdleTimer(p, idle)})]
 
@@ -2835,8 +2894,11 @@ StopAsked(p) ==
      IN  IF Remote(p, m.from)
          \* The acknowledgement goes out before terminate/2. It can be
          \* lost with the link or arrive after the caller closed the alias.
+         \* (It is sent whether or not the alias is still one: the server
+         \* cannot know, and the send makes the link when there is none.
+         \* Reap drops it at the caller's node.)
          THEN /\ DoStop(p, m.reason, st[p], mb, lst)
-              /\ sys' = IF AliasOf(m.ref) = NoProc \/ Apart(p, NodeAt(m.from)) THEN s
+              /\ sys' = IF Apart(p, NodeAt(m.from)) THEN s
                         ELSE [Dial(s, NodeAt(p), NodeAt(m.from)) EXCEPT
                                !.doomed = @ \cup {Signal(p, m.from, [k |-> "info", msg |-> ack, al |-> m.ref], "mail")}]
          ELSE /\ sys' = s
@@ -2863,12 +2925,25 @@ SysAsked(p) ==
          lst  == [act |-> "recv", p |-> p, in |-> m, out |-> <<"none">>, loc |-> ""]
          mb   == [mbox EXCEPT ![p] = Tail(@)]
          ans  == Info(TTup(<<tag, TTup(<<TAtom("ok"), st[p]>>)>>))
+         \* (to another node the answer is a message on its way, sent
+         \* whether or not the alias is still one or the caller is there: it
+         \* makes the link when there is none, and Reap drops it)
+         gla_owner == IF via THEN RefOf(tag.it)[1] ELSE PidOf(Elem(from, 1))
+         gla_away == gla_owner \in Procs /\ Remote(p, gla_owner)
+         gla_ans == IF via THEN [k |-> "info", msg |-> ans.msg, al |-> RefOf(tag.it)] ELSE ans
      IN  IF Elem(m.msg, 3) # TAtom("get_state")
          THEN Halt(<<"unsupported", "a sys request to a GenServer or a gen_statem other than get_state and terminate">>, lst)
-         ELSE IF to = NoProc \/ ~Alive(to) THEN Local(p, mb, IdleFrame, st[p], lst)
-         ELSE IF Len(mbox[to]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", to>>, lst)
-         ELSE Local(p, [mb EXCEPT ![to] = Append(@, ans)], IdleFrame, st[p], lst)
-  /\ UNCHANGED <<heap, sys>>
+              /\ UNCHANGED sys
+         ELSE IF gla_away
+         THEN /\ Local(p, mb, IdleFrame, st[p], lst)
+              /\ sys' = IF Apart(p, NodeAt(gla_owner)) THEN sys
+                        ELSE [Dial(sys, NodeAt(p), NodeAt(gla_owner)) EXCEPT
+                                !.doomed = @ \cup {Signal(p, gla_owner, gla_ans, "mail")}]
+         ELSE /\ UNCHANGED sys
+              /\ IF to = NoProc \/ ~Alive(to) THEN Local(p, mb, IdleFrame, st[p], lst)
+                 ELSE IF Len(mbox[to]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", to>>, lst)
+                 ELSE Local(p, [mb EXCEPT ![to] = Append(@, ans)], IdleFrame, st[p], lst)
+  /\ UNCHANGED heap
 
 (* A call written out by hand whose From is no {Pid, Tag}: gen_server    *)
 (* hands it to handle_call/3 as it is. The kernel's calls have a pid and   *)
@@ -2951,6 +3026,9 @@ CallerDown(p) ==
 (* died in init/1, with {error, Reason}.                                   *)
 StartDone(p) ==
   /\ Starting(p)
+  \* (the answer is a signal of the new process behind what it sent of
+  \* the link in init/1: those requests have arrived)
+  /\ GlaAsyncSignals => ~\E d \in Between(frame[p].wait.to, p) : d[4] \in {"linkreq", "unlinkreq"}
   /\ LET i == StartIdx(p)
          q == frame[p].wait.to
          go(val, mb) ==
@@ -2992,10 +3070,11 @@ StartTimeout(p) ==
                         [@ EXCEPT !.wait = NoWait,
                                   !.env = [x \in DOMAIN frame[p].env \cup {"gla_choice"} |->
                                              IF x = "gla_choice" THEN val ELSE frame[p].env[x]]]]
-         /\ sys' = [sys EXCEPT !.ctmo = @ + 1,
-                               !.late = @ \cup {frame[p].wait.start},
-                               !.links = @ \ {{p, q}},
-                               !.doomed = @ \cup {Signal(p, q, TAtom("kill"), "exit")}]
+         \* (unlink(Pid), then exit(Pid, kill): the two are signals of p to q
+         \* in that order, so q's half is gone when it is killed)
+         /\ sys' = LET gla_s == StartUnlinked([sys EXCEPT !.ctmo = @ + 1,
+                                                          !.late = @ \cup {frame[p].wait.start}], p, q)
+                    IN [gla_s EXCEPT !.doomed = @ \cup {<<q, TAtom("kill"), p, "exit", PosIn(gla_s, p, q)>>}]
          /\ last' = [act |-> "down", p |-> p, in |-> <<>>,
                      out |-> <<"start_timeout", q>>, loc |-> ""]
   /\ UNCHANGED <<status, st, mbox, result, refc, heap, halt>>
@@ -3177,6 +3256,7 @@ ReapRpc(d) ==
         ELSE LET q == FirstSpare
              IN /\ sys' = [WithLeader(sys, q, req.leader) EXCEPT
                              !.place[q] = NodeAt(d[1]), !.doomed = Passed(@, d),
+                             !.rpcw = IF req.watch THEN @ \cup {q} ELSE @,
                              !.mons = IF req.watch /\ Alive(p) THEN @ \cup {RpcMon(p, q, req.r)} ELSE @]
                 /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
                 /\ frame' = [frame EXCEPT ![q] = SpawnFrame(req.job)]
@@ -3271,11 +3351,10 @@ Bury(p) ==
          \* The target can exit before a requested monitor reaches it.
          \* spawn_monitor installs the monitor atomically and has no marker.
          pending  == {RefOf(d[2]) : d \in {d \in sys.doomed : d[4] = "monitor" /\ d[1] = p /\ Len(d) = 5}}
-         \* Only erpc's own monitor receives the return or exception.
-         news(m) == IF m.ref \in pending THEN TAtom("noproc")
-                    ELSE IF "rpc" \in DOMAIN m /\ frame[p].pc = "done"
-                    THEN result[p]
-                    ELSE reason
+         \* (an erpc worker ends with exit({Ref, return, Value}), as
+         \* erpc:execute_call/4 does: its reason is the result, for the
+         \* request's monitor and for everybody else)
+         news(m) == IF m.ref \in pending THEN TAtom("noproc") ELSE reason
          downs    == {<<m.by, DownMsg(m.ref, m.obj, news(m))>> :
                         m \in {m \in sys.mons : m.of = p /\ Alive(m.by)}}
          \* (those that are signals on their way: to another node, and with
@@ -3328,6 +3407,7 @@ Bury(p) ==
                                !.gl     = {e \in @ : e.pid # p},
                                !.ldr    = {e \in @ : e[1] # p},
                                !.atag   = {r \in @ : r[1] # p},
+                               !.mtag   = {e \in @ : e[1][1] # p},
                                !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                                !.doomed = {IF d[4] = "mail" /\ d[3] = p THEN [d EXCEPT ![2] = strip(@)] ELSE d :
                                              \* (what is on its way to p, nobody hears)
@@ -3821,6 +3901,8 @@ NodeDown(p) ==
                           !.pg = PgPack({e \in @ : e[1] \notin gla_gone /\ e[3] \notin gla_gone}),
                           !.ldr = {e \in @ : e[1] \notin gla_gone},
                           !.atag = {r \in @ : r[1] \notin gla_gone},
+                          !.mtag = {e \in @ : e[1][1] \notin gla_gone},
+                          !.rpcw = @ \ gla_gone,
                           !.cnt = {c \in @ : c.ref[1] \notin gla_gone},
                           !.sm = [q \in Procs |-> IF q \in gla_gone THEN [q |-> <<>>, post |-> <<>>] ELSE @[q]],
                           \* (the news of a death on the node that is on its way from it is
@@ -4384,7 +4466,15 @@ NormalExit(r) == \/ r = TAtom("normal") \/ r = TAtom("shutdown")
 Expected(p) == ~Alive(p) /\ <<p, status[p].reason>> \in ExpectExit
 \* (ended with its node, which the scenario stopped: NodeDown)
 Downed(p) == ~Alive(p) /\ "lc" \in DOMAIN status[p] /\ status[p].reason = TAtom("$nodedown")
-NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p)
+\* The worker of an :erpc call ends with exit({Ref, return, Value}) or the
+\* exception in that place (erpc:execute_call/4): how it hands over the
+\* result, and no crash (no report is logged for it either). Whoever is
+\* linked to it does end with that reason.
+RpcExit(p) == /\ ~Alive(p) /\ p \in sys.rpcw
+              /\ LET r == status[p].reason
+                 IN (IsTup(r, 3) \/ IsTup(r, 4)) /\ IsRef(Elem(r, 1))
+                    /\ Elem(r, 2) \in {TAtom("return"), TAtom("throw"), TAtom("exit"), TAtom("error")}
+NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p) \/ RpcExit(p)
 
 (* p is blocked on q: p waits, its reply has not arrived, and q still owes *)
 (* it, i.e. the request is queued at q or q is inside the callback for it. *)
@@ -4414,7 +4504,7 @@ NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs
 SuccessTerminal ==
   /\ halt = <<>>
   /\ Ended
-  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p)
+  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p) \/ RpcExit(p)
   \* (a process of a node that stopped, or of one that did not start again)
   /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p) \/ Downed(p) \/ (p \in GlaBootSet /\ Unborn(p))
 GlaNotSuccess == ~SuccessTerminal

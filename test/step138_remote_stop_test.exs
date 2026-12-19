@@ -87,6 +87,63 @@ defmodule GlaPlus.Step138RemoteStopTest do
     same(dir, :timeout, :blocked, {:timeout, :shutdown}, clock: :quiet, bounds: %{max_int: 100})
   end
 
+  # proc_lib:stop/3 has `exit:{Reason, {sys, terminate, _}} -> StopTimeout(Timeout)`
+  # from OTP 28 on, and not in OTP 27 (27.3.4.6).
+  @unanswered if String.to_integer(System.otp_release()) >= 28,
+                do: :ok,
+                else: :sys_terminate_exit
+
+  test "a server that ends with the stop's reason before answering it, on another node",
+       %{dir: dir} do
+    same(dir, :stop_dying, :dying, {@unanswered, :shutdown},
+      clock: :quiet,
+      bounds: %{max_int: 500}
+    )
+  end
+
+  test "a server that ends with the stop's reason before answering it, on the caller's node",
+       %{dir: dir} do
+    same(dir, :stop_dying_here, :idle, {@unanswered, :ok},
+      clock: :quiet,
+      bounds: %{max_int: 500, max_spawns: 1}
+    )
+  end
+
+  test "an acknowledgement to a closed alias still makes the link again", %{dir: dir} do
+    opts = [clock: :quiet, bounds: %{max_int: 1000, max_spawns: 1}]
+    same(dir, :give_up_and_cut, :late_ack, {{:timeout, true}, :shutdown}, opts)
+    # (and nothing makes it when the server does not get to the request)
+    same(
+      dir,
+      :give_up_and_cut,
+      :no_ack,
+      {{:timeout, false}, :killed},
+      opts ++ [expect_exit: [spawned1: :killed]]
+    )
+  end
+
+  # sys:get_state/2 is a gen:call: the server's answer goes to the alias
+  # of the request, and a send to another node dials whether or not that
+  # alias is still one.
+  test "the answer of a :sys.get_state that timed out still makes the link again", %{dir: dir} do
+    s =
+      Map.merge(scenario(:ask, :serve), %{
+        name: "remote_state_late",
+        clients: [
+          alice: {Fix.RemoteStop.State, :ask, [{:pid, :bob}]},
+          bob: {Fix.RemoteStop.State, :serve, [{:pid, :alice}]}
+        ],
+        clock: :quiet,
+        bounds: %{max_int: 1000, max_spawns: 1}
+      })
+
+    r = Check.run(s)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    expected = {{:ok, {:timeout, true}}, {:ok, :ok}}
+    assert outcomes(r) == [expected]
+    assert TwoNodes.run(dir, Fix.RemoteStop.State, :ask, :serve) == expected
+  end
+
   test "remote stop falls back to the steps apart" do
     r = Check.run(Map.put(scenario(:by_pid, :serve), :node_steps, :together))
     assert r.kind == :pass and r.exhaustive, Check.format(r)

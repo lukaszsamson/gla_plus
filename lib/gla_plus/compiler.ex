@@ -2961,17 +2961,24 @@ defmodule GlaPlus.Compiler do
   # Evaluate the arguments on the caller, including self() and node().
   # Only the application itself belongs to the worker. Keep the target
   # and arity visible to the compiler when written out at the call site.
+  # (The module and the function are variables or literals in Core Erlang:
+  # what computes them has run in the caller, once, before this call.)
+  #
+  # erpc checks the module, the function and the argument list in the
+  # caller (`is_atom(M), is_atom(F), is_list(A)`) and raises
+  # `error({erpc, badarg})` there, for cast too: so does the closure's
+  # call, before any request is sent.
   defp erpc_fun(op, [site, mod, fun, args | timeout]) do
-    {values, body} =
+    {values, body, list?} =
       case list_elements(args) do
         {:ok, elems} ->
-          {elems, fn vars -> :cerl.c_call(mod, fun, vars) end}
+          {elems, fn vars -> :cerl.c_call(mod, fun, vars) end, true}
 
         :error ->
           {[args],
            fn [list] ->
              :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), [mod, fun, list])
-           end}
+           end, false}
       end
 
     inputs = [site | values]
@@ -2979,9 +2986,32 @@ defmodule GlaPlus.Compiler do
     job = :cerl.c_fun([], body.(argv))
     call = :cerl.c_call(:cerl.c_atom(:erpc), :cerl.c_atom(op), [dest, job | timeout])
 
-    Enum.reduce(Enum.reverse(Enum.zip(vars, inputs)), call, fn {var, value}, rest ->
+    tests =
+      for(
+        {node, :is_atom} <- [{mod, :is_atom}, {fun, :is_atom}],
+        not literal_atom?(node),
+        do: {node, :is_atom}
+      ) ++ if(list?, do: [], else: [{hd(argv), :is_list}])
+
+    checked =
+      Enum.reduce(Enum.reverse(tests), call, fn {node, test}, rest ->
+        :cerl.c_case(:cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(test), [node]), [
+          :cerl.c_clause([:cerl.c_atom(true)], rest),
+          :cerl.c_clause([:cerl.c_var(:"gla$rpcbad")], erpc_badarg())
+        ])
+      end)
+
+    Enum.reduce(Enum.reverse(Enum.zip(vars, inputs)), checked, fn {var, value}, rest ->
       :cerl.c_let([var], value, rest)
     end)
+  end
+
+  defp literal_atom?(node), do: :cerl.is_literal(node) and is_atom(:cerl.concrete(node))
+
+  defp erpc_badarg do
+    :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [
+      :cerl.c_tuple([:cerl.c_atom(:erpc), :cerl.c_atom(:badarg)])
+    ])
   end
 
   defp comp_call(node, env, ctx, k) do
@@ -4542,7 +4572,7 @@ defmodule GlaPlus.Compiler do
           Process.put(:gla_spawns, true)
 
           assume(
-            ":erpc workers use max_spawns. The view records a completed call as a normal worker exit. The request monitor receives the result. Exception stacks are empty."
+            ":erpc workers use max_spawns. A worker of a call ends as erpc:execute_call/4 does, with exit({Ref, return, Value}) or the exception in that place: the request's monitor reads the result from that reason, a process linked to the worker ends with it, and it is no crash of the worker. Exception stacks are empty."
           )
         end
 

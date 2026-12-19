@@ -102,6 +102,13 @@ defmodule Fix.LinkSignals do
     receive do: (:go -> exit(:noconnection))
   end
 
+  # (for three real nodes: each function is given the two other pids)
+  def relink_a(_bob, carol), do: relink(carol)
+  def notify_b(alice, carol), do: notify(alice, carol)
+  # (the runner of the real nodes catches what its function raises: an
+  # exit signal to itself ends the process as exit/1 ends the model's)
+  def worker_c(_alice, _bob), do: receive(do: (:go -> :erlang.exit(self(), :noconnection)))
+
   def repeated_links do
     Process.flag(:trap_exit, true)
     {pid, ref} = spawn_monitor(fn -> :ok end)
@@ -120,6 +127,39 @@ defmodule Fix.LinkSignals do
       {:EXIT, ^pid, :noproc} -> :ok
     after
       0 -> :ok
+    end
+  end
+end
+
+# A child that takes its half of the link to its parent away and makes
+# it again, in init/1: from then on the link is made of two halves.
+defmodule Fix.LinkSignals.Relinker do
+  use GenServer
+
+  def init({parent, how}) do
+    Process.unlink(parent)
+    Process.link(parent)
+
+    case how do
+      :hang -> receive(do: (:never -> {:ok, parent}))
+      :stop -> {:stop, :refused}
+      :crash -> exit(:crashed)
+    end
+  end
+end
+
+defmodule Fix.LinkSignals.Start do
+  # proc_lib:sync_start/2 unlinks the child before it kills it (a start
+  # that timed out) and before it returns an error (flush_EXIT/1): no
+  # exit signal of that child reaches the caller afterwards.
+  def start(how) do
+    Process.flag(:trap_exit, true)
+    result = GenServer.start_link(Fix.LinkSignals.Relinker, {self(), how}, timeout: 50)
+
+    receive do
+      {:EXIT, _, reason} -> {result, {:exit, reason}}
+    after
+      100 -> {result, :nothing}
     end
   end
 end

@@ -377,6 +377,13 @@ The result is `{replies, bad_nodes}` in the order of the requested
 nodes. A missing name, a disconnected peer or a timeout can all put
 a node in `bad_nodes`. A server on that list may have done the work.
 
+The monitors have the alias as their tag: their messages are
+`{alias, monitor, :process, {name, node}, reason}`, which no
+`handle_info({:DOWN, ...})` takes. After a timeout OTP removes the
+monitors without flushing. Where a server answered and then ended before
+the timeout, its reply is in the result and that message stays in the
+caller's mailbox, in the model as on the BEAM.
+
 ## Running a function on another node
 
 `:erpc.call(node, module, function, args)` evaluates the arguments on
@@ -397,11 +404,20 @@ For a single `:erpc.send_request`, `wait_response` can return
 abandons it on timeout. A process doing its own receive can use
 `check_response` to recognise the answer.
 
-For a call or request, the model records a worker returning a result or
-reporting an exception as a normal exit. Only the request monitor gets
-the result. The model also uses a `DOWN` for a connection failure before
-the spawn, where OTP can send a `spawn_reply`. Use `check_response` to
-interpret these messages. Exception stacks are empty.
+The worker of a call or a request ends as OTP's does, with
+`exit({ref, :return, value})`, or with the exception in that place. The
+request's monitor reads the result from that reason. So does everybody
+else: a process the function linked to the worker (a server started with
+`start_link`, a `spawn_link`) ends with it when the call returns, and a
+process that traps exits gets it in an `EXIT` message. It is no crash of
+the worker for the `NoCrash` check. A local call without a timeout has no
+worker, and the worker of a cast ends normally. The monitors of a
+`multicall` have the call's reference as their tag, so their messages
+are no `{:DOWN, ...}`; none is left when it returns. Module, function and
+argument list are checked in the caller (`{:erpc, :badarg}`), for a cast
+too. The model uses a `DOWN` for a connection failure before the spawn,
+where OTP can send a `spawn_reply`. Use `check_response` to interpret
+these messages. Exception stacks are empty.
 
 Use relative timeouts or `:infinity`. With a clock, all the workers of
 an `:erpc.multicall` share one deadline. Without one, the wait can time
@@ -441,7 +457,17 @@ A caller on another node can stop a server by pid or by `{name, node}`.
 request. The server answers that request before running `terminate/2`.
 `:sys.terminate/3` waits for the answer. `GenServer.stop/3` also waits for
 the server to exit with the requested reason. With a clock, the two
-waits share one timeout. A timeout does not withdraw a queued request.
+waits share one timeout. A timeout does not withdraw a queued request,
+and the server still sends its answer when it gets to it: nobody takes
+it, but the send makes a link that had gone.
+
+The model follows the OTP release it runs on. A server that ends with
+the requested reason before it answers the request is a successful stop
+from OTP 28 on; on OTP 27 `GenServer.stop/3` exits with
+`{reason, {:sys, :terminate, args}}`. When the answer arrives and the
+shared timeout is already over, `:proc_lib.stop/3` waits with a
+negative timeout, which raises `:timeout_value` (OTP 27 to 29); the
+model raises it too.
 
 A lost connection can leave the caller unsure whether the server stopped.
 If the link goes before the answer arrives, the system request can exit
@@ -574,6 +600,13 @@ reached:
   `:rpc`, `Node.spawn` and `GenServer.start` or `start_link` of a process
   on another node;
 - `Process.exit/2` to an alias of a process on another node;
+- `:erlang.exit_signal/2` of a GenServer or a gen_statem to itself, which
+  is what Elixir 1.21 compiles `Process.exit(self(), reason)` to: the
+  signal can take effect between the reply and the exit of
+  `{:stop, reason, reply, state}`, which are one step of the model
+  (`exit/1` and `:erlang.exit(self(), reason)` take effect at once and
+  are modelled);
+- `monitor/3` with options other than `alias:` and `tag:`;
 - `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
   by one process;
 - `Node.list(:known)`, which can include disconnected nodes,
@@ -581,7 +614,9 @@ reached:
   `node_type` keyword, a second
   `monitor_nodes(true)` or `Node.monitor(node, true)` of one process,
   and the two together in one process;
-- a distributed `Registry`;
+- a distributed `Registry`; with `async_signals: true`,
+  `Registry.register/3` or `unregister/2` of a process that has itself
+  linked or unlinked the registry's partition process;
 - a process that stops or starts its own node; a node started more
   often than `restart:` has entries for it; a node that stops with
   `lifecycle`;

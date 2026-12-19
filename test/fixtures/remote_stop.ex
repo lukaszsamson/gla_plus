@@ -13,6 +13,15 @@ defmodule Fix.RemoteStop.Server do
     receive do: (:go -> {:noreply, owner})
   end
 
+  # ends with the reason a stop asks for, before it gets to that request
+  def handle_info(:die, :mute) do
+    # (long enough for the stop request to be in the mailbox on a busy
+    # machine: after it the caller would find nobody, noproc)
+    Process.sleep(400)
+    {:stop, :shutdown, :mute}
+  end
+
+  def terminate(_, :mute), do: :ok
   def terminate(:shutdown, :slow), do: Process.sleep(80)
 
   def terminate(:shutdown, {:cut, alice}) do
@@ -123,6 +132,78 @@ defmodule Fix.RemoteStop do
     :exit, {reason, {GenServer, :stop, _}} -> reason
   end
 
+  # The server ends with the reason of the stop without answering it:
+  # proc_lib:stop/3 of OTP 28 takes that for success, that of OTP 27 exits
+  # with what sys:terminate/3 exited with.
+  def dying(alice) do
+    {:ok, worker} = GenServer.start(Fix.RemoteStop.Server, :mute)
+    ref = Process.monitor(worker)
+    send(alice, {:ready, worker})
+    receive do: ({:DOWN, ^ref, _, _, reason} -> reason)
+  end
+
+  def stop_dying(_bob) do
+    worker = receive do: ({:ready, pid} -> pid)
+    stop_dying_server(worker)
+  end
+
+  def stop_dying_here(_bob) do
+    {:ok, worker} = GenServer.start(Fix.RemoteStop.Server, :mute)
+    stop_dying_server(worker)
+  end
+
+  defp stop_dying_server(worker) do
+    send(worker, :die)
+    GenServer.stop(worker, :shutdown)
+  catch
+    :exit, {{:shutdown, {:sys, :terminate, [_, :shutdown, :infinity]}}, {GenServer, :stop, _}} ->
+      :sys_terminate_exit
+  end
+
+  # The caller gave up (its alias is closed) and cut the link. The server
+  # then gets to the stop request and acknowledges it: a send, which makes
+  # the link again though nobody takes the message.
+  def late_ack(alice) do
+    :ok = :net_kernel.monitor_nodes(true)
+    {:ok, worker} = GenServer.start(Fix.RemoteStop.Server, self())
+    ref = Process.monitor(worker)
+    send(worker, :block)
+    receive do: (:blocked -> :ok)
+    send(alice, {:ready, worker})
+    receive do: ({:nodedown, _} -> :ok)
+    send(worker, :go)
+    receive do: ({:terminated, :shutdown} -> :ok)
+    receive do: ({:DOWN, ^ref, _, _, reason} -> reason)
+  end
+
+  # (control: the server never gets to the request, and nothing is sent)
+  def no_ack(alice) do
+    :ok = :net_kernel.monitor_nodes(true)
+    {:ok, worker} = GenServer.start(Fix.RemoteStop.Server, self())
+    send(worker, :block)
+    receive do: (:blocked -> :ok)
+    ref = Process.monitor(worker)
+    send(alice, {:ready, worker})
+    receive do: ({:nodedown, _} -> :ok)
+    :erlang.exit(worker, :kill)
+    receive do: ({:DOWN, ^ref, _, _, reason} -> reason)
+  end
+
+  def give_up_and_cut(bob) do
+    worker = receive do: ({:ready, pid} -> pid)
+
+    result =
+      try do
+        GenServer.stop(worker, :shutdown, 50)
+      catch
+        :exit, {:timeout, {GenServer, :stop, _}} -> :timeout
+      end
+
+    true = Node.disconnect(node(bob))
+    Process.sleep(300)
+    {result, Node.list() != []}
+  end
+
   def idle(_alice), do: :ok
   def not_this(view, who, value), do: view.result[who] != {:ok, value}
 end
@@ -207,4 +288,47 @@ defmodule Fix.RemoteStop.Tree do
   def accepted(view), do: elem(view.result.alice, 1)
   def completed(_view), do: []
   def saved(view), do: elem(view.result.bob, 1)
+end
+
+# A server that is busy when a :sys.get_state request arrives: it answers
+# after the caller has given up and cut the link.
+defmodule Fix.RemoteStop.Busy do
+  use GenServer
+  def init(owner), do: {:ok, owner}
+
+  def handle_info(:block, owner) do
+    send(owner, :blocked)
+    receive do: (:go -> {:noreply, owner})
+  end
+end
+
+defmodule Fix.RemoteStop.State do
+  alias Fix.RemoteStop.Busy
+
+  def serve(alice) do
+    :ok = :net_kernel.monitor_nodes(true)
+    {:ok, pid} = GenServer.start(Busy, self())
+    send(pid, :block)
+    receive do: (:blocked -> :ok)
+    send(alice, {:ready, pid})
+    receive do: ({:nodedown, _} -> :ok)
+    send(pid, :go)
+    :ok
+  end
+
+  # (the answer to the closed alias makes the link again)
+  def ask(bob) do
+    pid = receive(do: ({:ready, pid} -> pid))
+
+    r =
+      try do
+        :sys.get_state(pid, 50)
+      catch
+        :exit, {:timeout, _} -> :timeout
+      end
+
+    true = Node.disconnect(node(bob))
+    Process.sleep(300)
+    {r, Node.list() != []}
+  end
 end

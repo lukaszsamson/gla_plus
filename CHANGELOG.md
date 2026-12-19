@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Regex checks skip impossible nonempty retries and reject POSIX
+  collating elements and equivalence classes. On OTP 27, a group that
+  refers to itself keeps its first successful match. A leading group
+  containing only a positive lookahead followed by more of the pattern
+  is unsupported on OTP 27 because PCRE can skip a valid match.
+
 - Distributed checks and replay support `Node.list/1` for current nodes
   and `:net_kernel.monitor_nodes/2` with a `node_type` keyword, as used
   by Horde's node listener.

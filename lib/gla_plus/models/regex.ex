@@ -20,6 +20,10 @@ defmodule GlaPlus.Models.Regex do
   text that is not ASCII with `unicode`) stops the check as unsupported:
   it is never matched approximately.
 
+  On OTP 27 a leading group containing only a positive lookahead followed
+  by more of the pattern is left to PCRE. Its search optimization can
+  discard a match that the same expression finds on later versions.
+
   It is compared with `:re.run/3` on generated patterns and subjects in
   `test/step63_regex_test.exs`.
   """
@@ -298,7 +302,7 @@ defmodule GlaPlus.Models.Regex do
         m([inner | rest], s, pos, caps, fl)
 
       {:group, i, inner} ->
-        m([inner, {:close, i, pos} | rest], s, pos, caps, fl)
+        capture_group(inner, i, rest, s, pos, caps, fl)
 
       {:close, i, start} ->
         m(rest, s, pos, :maps.put(i, {start, pos - start}, caps), fl)
@@ -437,15 +441,45 @@ defmodule GlaPlus.Models.Regex do
     same?(:binary.at(s, a), :binary.at(s, b), fl) and same_part?(s, a + 1, b + 1, len - 1, fl)
   end
 
+  if List.to_integer(:erlang.system_info(:otp_release)) < 28 do
+    # PCRE 8 wraps a group containing a reference to itself in atomic
+    # brackets. Once the group matches, it cannot be entered again on
+    # backtracking (pcre_compile.c, compile_regex).
+    defp capture_group(inner, i, rest, s, pos, caps, fl) do
+      if refers?(inner, i, true) do
+        case m([inner, {:close, i, pos}], s, pos, caps, fl) do
+          nil -> nil
+          {at, captured} -> m(rest, s, at, captured, fl)
+        end
+      else
+        m([inner, {:close, i, pos} | rest], s, pos, caps, fl)
+      end
+    end
+  else
+    defp capture_group(inner, i, rest, s, pos, caps, fl),
+      do: m([inner, {:close, i, pos} | rest], s, pos, caps, fl)
+  end
+
   # --- parsing --------------------------------------------------------
   #
   # {tree, number of capturing groups, [{name, group}]}
 
   defp parse(source) do
     case p_alt(source, {0, []}) do
-      {ast, "", {n, names}} -> {ast, n, names}
+      {ast, "", {n, names}} -> {check_start(ast), n, names}
       _ -> Prelude.unsupported(:regex_syntax)
     end
+  end
+
+  if List.to_integer(:erlang.system_info(:otp_release)) < 28 do
+    # ((?=a))a on "a" fails unless :no_start_optimize is set. PCRE can
+    # require a second occurrence of the first character after the first.
+    defp check_start({:seq, [{:group, _, {:seq, [{:look, _, true}]}}, _ | _]}),
+      do: Prelude.unsupported(:regex_lookahead)
+
+    defp check_start(ast), do: ast
+  else
+    defp check_start(ast), do: ast
   end
 
   defp p_alt(bin, st) do

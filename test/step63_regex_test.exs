@@ -168,6 +168,7 @@ defmodule GlaPlus.Step63RegexTest do
         {:op, "x"},
         {:run, "to: bob@example.com."},
         {:run, "nobody"},
+        {:self_reference, "a"},
         {:run_index, "aabbba"},
         {:run_rest, "ac"},
         {:run_rest, "x"},
@@ -231,6 +232,18 @@ defmodule GlaPlus.Step63RegexTest do
     assert wrong == []
     # (the comparison is not empty: most of what is valid is accepted)
     assert accepted > div(n, 4)
+  end
+
+  test "a leading group with a positive lookahead can change PCRE 8's starting position" do
+    pattern = "((?=a))a\\1"
+
+    if System.otp_release() < "28" do
+      assert :re.run("a", pattern) == :nomatch
+      assert {:match, _} = :re.run("a", pattern, [:no_start_optimize])
+      assert refused?(pattern)
+    else
+      assert Rx.run(pattern, [], "a", []) == :re.run("a", pattern)
+    end
   end
 
   test "collating elements and equivalence classes need a closing marker" do

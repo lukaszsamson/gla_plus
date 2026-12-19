@@ -3,6 +3,7 @@ defmodule Fix.Rx do
   def match(s), do: Regex.match?(~r/^a+b$/i, s)
   def op(s), do: {s =~ ~r/\d+/, s =~ "b1", s =~ ""}
   def run(s), do: Regex.run(~r/(\w+)@(\w+)\.com/, s)
+  def self_reference(s), do: Regex.run(~r/(a?|\1)a\1/, s)
   def run_index(s), do: Regex.run(~r/b+/, s, return: :index)
   def run_rest(s), do: Regex.run(~r/(a)(b)?(c)?/, s, capture: :all_but_first)
   def named(s), do: Regex.named_captures(~r/(?<key>\w+)=(?<value>\d*)/, s)

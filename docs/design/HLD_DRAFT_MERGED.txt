@@ -1729,13 +1729,12 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 147
+Current plan after step 148
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
-  1. Check local link signal ordering and exits that can also be
-     reported as :noconnection. For replay, investigate schedules that
-     require delaying local lock decisions or a scope's discovery.
+  1. For replay, investigate schedules that require delaying local
+     lock decisions or a scope's discovery.
   2. Profile repeated TLC expression evaluation and variable lookup
      during exploration on longer runs of the two large Group checks.
      Grouping Step cases gave little benefit at shallow depths. Only

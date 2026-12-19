@@ -596,6 +596,13 @@ which real nodes show too
 With `node_steps: :together` a check with such a link is done with the
 steps apart.
 
+A process can also call `exit(:noconnection)` on a healthy connection.
+Its exit signal or `DOWN` follows its earlier messages to that node,
+including messages sent to registered names. If the receiver unlinks
+and links again before the exit signal arrives, the signal can end
+the new link. Only a notification caused by connection loss is
+discarded immediately on unlink.
+
 ### Names of another node
 
 A name of another node (`{name, node}`) is looked up by that node when

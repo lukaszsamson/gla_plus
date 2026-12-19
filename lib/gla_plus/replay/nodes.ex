@@ -589,9 +589,9 @@ defmodule GlaPlus.Replay.Nodes do
         keys =
           for {later, added, _, vars} <- steps,
               later >= n,
-              {to, payload, from, kind, nil} = key <- added,
+              {to, _, from, kind, nil} = key <- added,
               kind in ["down", "farexit"] and name(from) == p,
-              place(vars, from) != place(vars, to) and not noconnection?(kind, payload),
+              place(vars, from) != place(vars, to),
               do: key
 
         Map.update(acc, n, keys, &(&1 ++ keys))
@@ -1086,7 +1086,7 @@ defmodule GlaPlus.Replay.Nodes do
 
     found =
       Enum.filter(gone, fn {to, _, from, kind, address} ->
-        kind in kinds and (address != nil or p in [name(to), name(from)])
+        signal_kind(kind) in kinds and (address != nil or p in [name(to), name(from)])
       end)
 
     case found do
@@ -1146,17 +1146,17 @@ defmodule GlaPlus.Replay.Nodes do
   end
 
   defp added(w, added, vars, n) do
-    Enum.reduce(added, w, fn {to, payload, from, kind, address} = key, w ->
+    Enum.reduce(added, w, fn {to, _, from, kind, address} = key, w ->
       over = {place(vars, from), place(vars, to)}
 
       # what a node tells its own processes is on no connection: nodeup
       # and nodedown, and noconnection for a monitor or a link
-      own? = from == to or elem(over, 0) == elem(over, 1) or noconnection?(kind, payload)
+      own? = from == to or elem(over, 0) == elem(over, 1) or kind in ["cutexit", "cutdown"]
 
       e = %{
         key: key,
         id: w.seq,
-        kind: String.to_atom(kind),
+        kind: String.to_atom(signal_kind(kind)),
         from: name(from),
         to: name(to),
         address: address && term(address),
@@ -1172,12 +1172,9 @@ defmodule GlaPlus.Replay.Nodes do
     end)
   end
 
-  defp noconnection?("farexit", payload), do: term(payload) == :noconnection
-
-  defp noconnection?("down", {:rec, %{"msg" => msg}}),
-    do: match?({:DOWN, _, _, _, :noconnection}, term(msg))
-
-  defp noconnection?(_, _), do: false
+  defp signal_kind("cutexit"), do: "farexit"
+  defp signal_kind("cutdown"), do: "down"
+  defp signal_kind(kind), do: kind
 
   # how the script knows it among the packets
   defp want(e) do

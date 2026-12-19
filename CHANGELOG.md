@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With `async_signals: true`, a local peer can observe a link or unlink
+  after the caller has moved on. A process exiting with `:noconnection`
+  keeps its place in signal order during checking and distributed replay.
+
 - Distributed replay follows `:global` lock requests and replies, including
   transaction callbacks, rollback and lost connections. It checks `:pg`
   membership updates and reads against real scopes.

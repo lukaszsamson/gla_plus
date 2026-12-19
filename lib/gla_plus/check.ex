@@ -1802,7 +1802,7 @@ defmodule GlaPlus.Check do
       if(scenario.async_signals,
         do: "",
         else:
-          "; without async_signals the signals inside one node (a monitor request, an exit signal, a DOWN message) take effect when they are sent"
+          "; without async_signals the signals inside one node (link and unlink requests, a monitor request, an exit signal, a DOWN message) take effect when they are sent"
       ) <>
       "; nodes other than these, and a link that fails on its own, are not covered"
   end
@@ -2006,15 +2006,15 @@ defmodule GlaPlus.Check do
       else: "waits in receive (after #{short(after_)})"
   end
 
-  # (the exit signal of a link to a process of another node)
+  # Exit from a link with a separate half at each end.
   defp describe_out(["signal", "farexit"]), do: "receives a link signal"
 
-  # (link/1 and unlink/1 of a process of another node, with async_signals)
+  # Local requests with async_signals, remote requests in both modes.
   defp describe_out(["signal", "linkreq"]), do: "is told of a link"
   defp describe_out(["signal", "unlinkreq"]), do: "is told that a link is taken away"
 
   defp describe_out(["signal", "linkreq_gone"]),
-    do: "its link arrives at that node: the process is gone, noproc is on its way back"
+    do: "its link finds the process gone, noproc is on its way back"
 
   defp describe_out(["signal", kind]), do: "receives a #{kind} signal"
 

@@ -2,11 +2,70 @@
 
 ## Unreleased
 
+- Fixed (step 155): the model now follows OTP more closely in four
+  places. The worker of an `:erpc` call, multicall or send_request ends
+  with `exit({Ref, return | throw | exit | error, ...})` as
+  `erpc:execute_call/4` does, so a process linked to it ends with it and
+  a monitor reads that reason; a cast's worker ends normally, a call to
+  the caller's own node without a timeout runs in the caller, and an
+  invalid module, function or argument list raises `{:erpc, :badarg}` in
+  the caller. `GenServer.multi_call` and `:erpc.multicall` monitor with
+  a tag, so what a timed-out multi_call leaves in the mailbox is the
+  tagged message and not a `:DOWN`; `monitor/3` with `tag:` is modelled.
+  `GenServer.stop/3` follows the running release: a server that ends
+  with the stop's reason before answering is a successful stop from OTP
+  28 on and an exit on OTP 27, and past the shared deadline
+  `proc_lib:stop/3` raises `:timeout_value`, as OTP 27 to 29 do. A late
+  acknowledgement of a stop, a late answer of `:sys.get_state` and a
+  late `GenServer.reply` to an alias on another node are sent whether or
+  not the alias is still open, so they reconnect the nodes. A start that
+  times out or fails removes the caller's link as `proc_lib:sync_start`
+  does, including a link the child unlinked and re-made in `init/1`
+  under `async_signals`. Three things now stop the check as unsupported:
+  `:erlang.exit_signal/2` of a GenServer or gen_statem to itself (what
+  Elixir 1.21 compiles `Process.exit(self(), reason)` to), `monitor/3`
+  options other than `alias:` and `tag:`, and Registry registration by a
+  process that itself linked or unlinked the partition under
+  `async_signals`.
+
+- Changed (step 155): replay on real nodes follows more of what real
+  nodes do and refuses the rest when the script is written. A lock
+  request that is on a connection ahead of another packet reaches its
+  lock server with it; a scope of `:pg` is suspended before a step that
+  ends a connection, so that a read after the cut still finds the
+  members the model has; a message to a process of an earlier start of a
+  node is passed on and dropped by the node; the clients of a restart
+  get their `registered:` names; tagged monitor messages are compared as
+  they are; a process linked to the worker of an `:erpc` call ends with
+  the worker. No script is written for `connect_all: true`, for a stub
+  outside the scenario's modules, for a lock that the trace still
+  refuses after the holder's connection has ended, for a read of a scope
+  after a join or leave of its own node has made it handle a held
+  update, for an order of lock requests that one connection cannot have,
+  for a timer of OTP's own code that fires (the time limit of a stop, a
+  start or a multi_call), or for a `:sys` request; the messages say in
+  plain words what is not replayed. Stubs apply in the scenario's
+  modules and in the script's copy of `supervisor`, as in the model. The
+  relay decodes `:pg` payloads safely and closes the listeners of a node
+  that stops.
+
+- Regex: a positive lookahead that can come before the first character
+  of a match (`((?=a))a`, `(?:(?=a))a`, `((?=a)|(?=a))a`, `(?=a)a?a`, at
+  any depth, but not `(?=a)a`) is unsupported on OTP 27, and on later
+  versions with caseless, because PCRE's search optimization can skip a
+  valid match. A capturing group inside a lookaround under a repetition
+  is unsupported on OTP 27, where PCRE keeps what a failed iteration
+  captured. (Before, one shape of the first kind was refused and its
+  siblings were answered wrongly.)
+
+- Laws: `fenced_in_order/1` (accepted tokens never decrease per
+  resource, without trusting a recorded fence); `linearizable/3` takes
+  pending operations, `{start, :pending, request}`; the docs of the
+  history laws say what each cannot see.
+
 - Regex checks skip impossible nonempty retries and reject POSIX
   collating elements and equivalence classes. On OTP 27, a group that
-  refers to itself keeps its first successful match. A leading group
-  containing only a positive lookahead followed by more of the pattern
-  is unsupported on OTP 27 because PCRE can skip a valid match.
+  refers to itself keeps its first successful match.
 
 - Distributed checks and replay support `Node.list/1` for current nodes
   and `:net_kernel.monitor_nodes/2` with a `node_type` keyword, as used

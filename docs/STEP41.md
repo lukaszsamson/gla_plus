@@ -6738,3 +6738,159 @@ here is not in the repository, each check was run once, and two of
 the three are prefixes of the search cut at a level (`two_conflict`
 has about 149,000 distinct states, `restart_in_flight` about 730,000).
 
+## Step 155. A review of steps 131 to 154, and what it changed
+
+Steps 131 to 154 were made quickly: the notes above for steps 132 to 145
+are a sentence each, the whole suite and the slow suite were not run on
+any of them, and several were asserted from the model alone. Four
+independent reviews read the diffs, ran the new tests and wrote probes
+that run the same program in the model and on real nodes. They
+reproduced five places where the model had an outcome real nodes do not
+have, or lacked one they have, and found tests without controls or
+without a real run. This section is what was found and what was done.
+The `:global` findings (a registration always waited for the name
+exchange of a new connection: an exhaustive pass with one end where two
+real nodes gave another 12 of 12 times; and no node registered between a
+cut and its clean-up) are being reworked separately and are not in this
+section.
+
+Calls and stops (steps 138, 140, 148). The model now follows OTP more
+closely in four places. The worker of an `:erpc` call, multicall or
+send_request ends with `exit({Ref, return | throw | exit | error, ...})`
+as `erpc:execute_call/4` does, so a process linked to it ends with it
+and a monitor reads that reason; a cast's worker ends normally, a call
+to the caller's own node without a timeout runs in the caller, and an
+invalid module, function or argument list raises `{:erpc, :badarg}` in
+the caller. `GenServer.multi_call` and `:erpc.multicall` monitor with a
+tag, so what a timed-out multi_call leaves in the mailbox is the tagged
+message and not a `:DOWN`; `monitor/3` with `tag:` is modelled.
+`GenServer.stop/3` follows the running release: a server that ends with
+the stop's reason before answering is a successful stop from OTP 28 on
+and an exit on OTP 27, and past the shared deadline `proc_lib:stop/3`
+raises `:timeout_value`, as OTP 27 to 29 do. A late acknowledgement of a
+stop, a late answer of `:sys.get_state` and a late `GenServer.reply` to
+an alias on another node are sent whether or not the alias is still
+open, so they reconnect the nodes. A start that times out or fails
+removes the caller's link as `proc_lib:sync_start` does, including a
+link the child unlinked and re-made in `init/1` under `async_signals`.
+Three things now stop the check as unsupported: `:erlang.exit_signal/2`
+of a GenServer or gen_statem to itself (what Elixir 1.21 compiles
+`Process.exit(self(), reason)` to), `monitor/3` options other than
+`alias:` and `tag:`, and Registry registration by a process that itself
+linked or unlinked the partition under `async_signals`. Tests: steps
+131, 138, 140 and 148 compare each of these with real nodes or one BEAM
+(4,000 runs a program in the test; outcomes the model has that were
+never seen are argued from the ERTS source in the test); step 140 has
+broken variants that the check finds and failures in the middle of a
+multi_call; step 96's stop request has a real three-node run. Found on
+the way, in OTP: `proc_lib:stop/3` waits `after Timeout - Elapsed`
+without looking at the sign and raises `timeout_value` when the
+acknowledgement comes just before the deadline (about 210 of 400 runs of
+docs/upstream_repro/otp/stop_timeout_value.exs on OTP 27.3.4.6, 28.5.0.8
+and 29.1.1). Two things reported by a reviewer were not so: the module
+and function of an `:erpc` call are not evaluated in the worker (Elixir
+binds them in the caller), and `Process.send_after/3` is not inlined by
+any installed Elixir (the stubs guide said it could be).
+
+Replay (steps 139, 141, 147, 149 and the commits between). Replay on
+real nodes follows more of what real nodes do and refuses the rest when
+the script is written. A lock request that is on a connection ahead of
+another packet reaches its lock server with it; a scope of `:pg` is
+suspended before a step that ends a connection, so that a read after the
+cut still finds the members the model has; a message to a process of an
+earlier start of a node is passed on and dropped by the node; the
+clients of a restart get their `registered:` names; tagged monitor
+messages are compared as they are; a process linked to the worker of an
+`:erpc` call ends with the worker. No script is written for
+`connect_all: true`, for a stub outside the scenario's modules, for a
+lock that the trace still refuses after the holder's connection has
+ended, for a read of a scope after a join or leave of its own node has
+made it handle a held update, for an order of lock requests that one
+connection cannot have, for a timer of OTP's own code that fires (the
+time limit of a stop, a start or a multi_call), or for a `:sys` request;
+the messages say in plain words what is not replayed. Stubs apply in the
+scenario's modules and in the script's copy of `supervisor`, as in the
+model. The relay decodes `:pg` payloads safely and closes the listeners
+of a node that stops. Every capability has controls: the counterexample
+against a changed program (COULD NOT REPLAY), a wrong end (NOT
+REPRODUCED), an order real nodes cannot take or a wrong reply or
+membership (COULD NOT REPLAY). With 20 runs a case on OTP 28 before the
+model changes were merged: 2,199 runs of scripts, each with the verdict
+its test expects (1,388 REPRODUCED, 5 OUTCOME MATCHED, 302 NOT
+REPRODUCED, 504 COULD NOT REPLAY). Left as a result at run time, because
+the script cannot force the timing: a process that goes on for some
+steps after a kill from its own node; `:pg` discovery and several
+updates handled together. Not understood: a remote stop whose caller
+sends its monitor and request after `Node.disconnect` ended COULD NOT
+REPLAY 3 of 3 times.
+
+Regex (the two commits after step 154). The fix for OTP 27 refused one
+shape and answered its siblings wrongly (`(((?=a)))a` on "a": the model
+a match, `:re` none). Regex: a positive lookahead that can come before
+the first character of a match (`((?=a))a`, `(?:(?=a))a`,
+`((?=a)|(?=a))a`, `(?=a)a?a`, at any depth, but not `(?=a)a`) is
+unsupported on OTP 27, and on later versions with caseless, because
+PCRE's search optimization can skip a valid match. A capturing group
+inside a lookaround under a repetition is unsupported on OTP 27, where
+PCRE keeps what a failed iteration captured. (Before, one shape of the
+first kind was refused and its siblings were answered wrongly.) The
+cause is inferred from behaviour (PCRE's first and required character
+taken from a leading assertion), not read from PCRE's source; the
+refusal is by shape and refuses more than breaks. The same wrong answer
+exists on OTP 28 and 29 with caseless where the letters differ in case
+(`(?=a)b*A` on "A"), which the new generator found. That generator nests
+to depth 5: 3,000,000 patterns, no difference from `:re` on OTP 27, 28
+and 29 (about half refused on 27, where 1.34 million accepted ones
+agree; 24% refused on 28 and 29); with the new rules switched off it
+finds the defects. The bar of the older generator for the share of
+patterns not refused went from 98.5% to 92% on OTP 27 and 97% later.
+Found in OTP 28 and 29: `:re.run` with `global` and `report_errors`
+raises a case clause error at the match limit.
+
+Laws (steps 133, 136, 137, 145). The laws did what their docs said, but
+most tests passed constants through the model. Each now has a small
+concurrent program whose buggy variant the checker refutes by an
+interleaving, a time limit or a kill, and whose repaired variant passes:
+a retry after a timeout against a ledger with and without request ids
+(24 and 30 states); a server killed between its answer and its write,
+started again from its disk (258, 151); two lease holders and a store
+that checks, ignores or copies the fence (94, 95); a worker stopped in
+the middle of a job (2,801 and 3,495 for the two faults, 1,383);
+replicas without and with tombstones (617, 676); a reader of two
+replicas without and with a session version (1,672, 1,895); a put that
+timed out and was applied, left out of the history or given as pending
+(22, 23). `fenced_writes/1` accepts a store that records the writer's
+own token as its fence; the new `fenced_in_order/1` does not need the
+fence. `linearizable/3` with pending operations agrees with a search
+over all subsets and orders on 40,000 random histories.
+
+The comparison of `node_steps: :together` with the steps apart (steps
+132, 144). The generated programs were straight lines: with either fault
+of step 131 put back into the kernel, all of them still agreed, and only
+five fixed templates found the faults. Programs are now grown from a
+grammar with loops (a send to a process that is gone or to a name nobody
+has, a sleep of no time, a receive that times out at once, a poller),
+links, cuts and a process that crashes on a message that may still be on
+its way. The side with the steps apart is forced whatever the
+environment says, and the share of programs that really take the steps
+together is asserted (at least half; 78% of 300). With the faults put
+back, 4 of the 12 default programs differ for the send to a dead process
+and 1 of 12 for the sleep; on the present kernel 300 programs agree, 6
+of them by the one exception that is counted (together stops at the
+mailbox bound). Two things to know: the comparison runs TLC with one
+worker, because with four the same scenario gave different verdicts from
+run to run (not looked into: presumably the violation that is reached
+first); and a cover entry that one side reports as not known matches
+anything.
+
+Claims corrected. Step 153 exercises `Horde.NodeListener` and
+`Horde.Cluster.set_members/2` against a server of the fixture: no
+registry, supervisor or CRDT of Horde. Step 154 (see there) measured
+states with one successor with the steps apart, not the rows of steps
+that the reduction lets go first. "1,200 successful reproductions" was
+60 cases with 20 runs configured, read from the totals of the test runs;
+the counts above are of runs of scripts.
+
+Not run when this was written: the slow suite; the differential
+generator at the size of scripts/fuzz.sh; the replay tests of steps 130,
+131 and 147 on OTP 27 and 29 after the last replay change.

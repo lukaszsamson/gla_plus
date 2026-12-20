@@ -278,6 +278,24 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       for line <- String.split(out, "\n"), line =~ "-gla_creation", do: line
     end
 
+    # the nodes of the script with this OS pid, and of no other script
+    # that runs on the machine
+    defp peers_of(pid) do
+      {out, 0} = System.cmd("ps", ["-Awwo", "pid,ppid,args"])
+
+      rows =
+        for line <- String.split(out, "\n"),
+            [_, p, pp, args] <- [Regex.run(~r/^\s*(\d+)\s+(\d+)\s+(.*)$/, line)],
+            do: {String.to_integer(p), String.to_integer(pp), args}
+
+      parent = Map.new(rows, fn {p, pp, _} -> {p, pp} end)
+
+      for {_, pp, args} <- rows,
+          args =~ "-gla_creation",
+          pid in [pp, parent[pp]],
+          do: args
+    end
+
     defp until(fun, n \\ 400) do
       cond do
         value = fun.() -> value
@@ -332,9 +350,8 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     # The ports between the nodes are open to every program of the machine.
     # These come before the nodes have connected, and stay.
     test "are not disturbed by a stranger at the ports of the script", %{path: path} do
-      before = peers()
-      {port, _} = open(path)
-      new = until(fn -> if length(p = peers() -- before) >= 2, do: p end)
+      {port, pid} = open(path)
+      new = until(fn -> if length(p = peers_of(pid)) >= 2, do: p end)
 
       strangers =
         for line <- new,
@@ -348,7 +365,10 @@ defmodule GlaPlus.Step130ReplayNodesTest do
               <<>>
             ] do
           {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, String.to_integer(to), [:binary])
-          :ok = :gen_tcp.send(socket, sent)
+          # (a node that has not said yet where it listens has no
+          # connections: the script closes this one at once, and the
+          # bytes may find it closed)
+          assert :gen_tcp.send(socket, sent) in [:ok, {:error, :closed}, {:error, :einval}]
           socket
         end
 

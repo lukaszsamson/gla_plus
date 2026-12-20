@@ -90,6 +90,16 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                %{alice: {:ok, :yes}, bob: {:ok, :yes}}
              ]
 
+      together =
+        two("both_together", :first2, :second2,
+          expect_exit: [spawned1: :killed],
+          node_steps: :together
+        )
+
+      assert together.stats.node_steps_first.why == "GlaNodeStepsOk", Check.format(together)
+      assert together.property == r.property
+      assert ends(together) == ends(r)
+
       for _ <- 1..5 do
         assert TwoNodes.run(dir, @mod, :first2, :second2) == {{:ok, :yes}, {:ok, :yes}}
       end

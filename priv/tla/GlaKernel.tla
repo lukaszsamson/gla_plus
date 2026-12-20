@@ -2719,7 +2719,12 @@ GlaAlone(p) ==
   /\ \A a \in sys.als : ~(a.ref[1] \in Procs /\ GlaSameNode(p, a.ref[1]))
 GlaNodeStepsOk ==
   GlaNodeSteps =>
-    /\ ~GnChanging /\ sys.gn = {} /\ sys.gnWrites = {} /\ sys.gl = {} /\ sys.glCalls = {} /\ sys.gnResolver.worker = NoProc
+    \* On two nodes a nodedown only changes the name servers' lists.
+    \* A waiting registrar can use the old list to reconnect (GnReach).
+    \* On three nodes even empty name servers can ask for another cut.
+    /\ (~ManyNodes \/ ~GnChanging) /\ sys.gnReach = {}
+    /\ sys.gn = {} /\ sys.gnWrites = {} /\ sys.gl = {} /\ sys.glCalls = {} /\ sys.gnResolver.worker = NoProc
+    /\ \A q \in Procs : "gn" \in DOMAIN frame[q].wait => ~GnUse(frame[q].wait.gn, frame[q].wait.args)
     \* (a node that stops: what its servers are left with, which a law can
     \* read after the stop, depends on how far each had come, and a step
     \* taken before all others is one the stop can no longer come before)

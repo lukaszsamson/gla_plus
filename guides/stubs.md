@@ -172,10 +172,13 @@ the function the compiled code calls. Elixir (1.19 to 1.21) compiles
 `Process.cancel_timer/1,2`, `Process.read_timer/1` and the clock readings
 without a unit (`System.system_time/0`, `System.monotonic_time/0`,
 `System.time_offset/0`) to the `:erlang` function of the same name and
-arguments: stub that one. `Process.send_after/3,4`, `Process.sleep/1` and
-the clock readings with a unit stay calls of `Process` and `System`.
-Code that calls `:erlang.send_after/3` itself has the time first
-(`:erlang.send_after(delay, pid, message)`).
+arguments. Stub that function. `Process.sleep/1` and the clock readings
+with a unit stay calls of `Process` and `System`.
+
+For `Process.send_after/3`, the same source can call
+`:erlang.send_after(delay, pid, message)` on Elixir 1.19 and
+`Process.send_after(pid, message, delay)` on 1.20. To replay on both,
+stub both calls and account for the different argument order.
 
 Where a stub applies in the script follows the model. The model replaces
 a stubbed function wherever the code it runs calls it: in the scenario's

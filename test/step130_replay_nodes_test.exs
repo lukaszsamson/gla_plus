@@ -382,17 +382,18 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     end
   end
 
+  # Elixir 1.19 can rewrite Process.send_after/3 to the Erlang BIF,
+  # whose first argument is the delay.
+  @clock_stubs %{
+    {System, :system_time, 1} => {@fix, :clock},
+    {Process, :send_after, 3} => {@fix, :timer},
+    {:erlang, :send_after, 3} => {@fix, :erlang_timer}
+  }
+
   describe "clock and timer stubs" do
     test "the stub sends a clock reading over the real connection" do
       scenario =
-        pair("clock", :clocked, :reads_time, {:bob, 42},
-          stubs: %{
-            # (neither is compiled to its :erlang function: elixir_rewrite
-            # inlines no System.system_time/1 and no Process.send_after/3)
-            {System, :system_time, 1} => {@fix, :clock},
-            {Process, :send_after, 3} => {@fix, :timer}
-          }
-        )
+        pair("clock", :clocked, :reads_time, {:bob, 42}, stubs: @clock_stubs)
 
       out = reproduced(script(scenario))
       assert out =~ "Replaying with clock and timer stubs"
@@ -457,14 +458,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
     test "a stub of the clock" do
       path =
-        script(
-          pair("clock_c", :clocked, :reads_time, {:bob, 42},
-            stubs: %{
-              {System, :system_time, 1} => {@fix, :clock},
-              {Process, :send_after, 3} => {@fix, :timer}
-            }
-          )
-        )
+        script(pair("clock_c", :clocked, :reads_time, {:bob, 42}, stubs: @clock_stubs))
 
       dir =
         changed_program(

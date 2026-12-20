@@ -16,5 +16,8 @@
   {"lib/gla_plus/models/task_stream.ex", :pattern_match},
   # [:alias | ref] is the tag gen.erl gives a request: an improper list
   # on purpose
-  {"lib/gla_plus/prelude.ex", :improper_list_constr}
+  {"lib/gla_plus/prelude.ex", :improper_list_constr},
+  # the worker of an :erpc request ends with exit/1 as OTP's does
+  # (erpc:execute_call/4): a function that never returns, on purpose
+  {"lib/gla_plus/prelude.ex", :no_return}
 ]

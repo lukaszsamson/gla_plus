@@ -461,9 +461,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
           pair("clock_c", :clocked, :reads_time, {:bob, 42},
             stubs: %{
               {System, :system_time, 1} => {@fix, :clock},
-              {:erlang, :system_time, 1} => {@fix, :clock},
-              {Process, :send_after, 3} => {@fix, :timer},
-              {:erlang, :send_after, 3} => {@fix, :erlang_timer}
+              {Process, :send_after, 3} => {@fix, :timer}
             }
           )
         )

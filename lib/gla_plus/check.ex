@@ -1896,6 +1896,8 @@ defmodule GlaPlus.Check do
   defp message_term(%{"k" => "cast", "req" => req}), do: req
   defp message_term(%{"k" => "call", "req" => req}), do: req
   defp message_term(%{"val" => val}), do: val
+  # (another kind of mailbox entry, such as a system request: as it is)
+  defp message_term(m), do: {:rec, m}
 
   # A return value the kernel rejected (or a stop) ends the process; say so.
   defp died(%{"out" => ["exit", _]}, _vars, _prev), do: ""

@@ -574,15 +574,43 @@ of the form `{:global, name}`).
   from three isolated nodes. A node stop remains unsupported in this
   mode. Pass the same option to `ThreeNodes.run/3`.
 
+Each name server handles the end of a connection at its own moment: its
+nodedown, a report of the lost connection from another node, a request
+to disconnect. A registration or a lookup can come between any two of
+these steps, so a node can still have the name of a process it is no
+longer connected to. A registration whose name server still lists a
+node it lost connects to that node again.
+
+A node that is asked to disconnect closes the connection. Messages it
+had already sent and messages sent to it before the request arrive. A
+message sent to it after the request can be lost.
+
 When two groups reconnect, the model resolves conflicting names
-within the joining groups. Name exchange can finish before the
-last connection comes up. Check `view.connected` for the full mesh. An isolated
-third node keeps its own names. A lookup can run before the exchange.
-`:global.sync/0` waits for the caller's unsynchronized peers. It does
-not guarantee that other nodes have finished processing loss notices.
-The model waits for pending removals before starting a new registration
-or name exchange. It abstracts the name servers' protocol timers and
-repeated notices about the same connection.
+within the joining groups. A registration does not wait for that
+exchange: after a cut both sides can register the same name, and the
+exchange then resolves it (the default resolver kills one process).
+The two exchanging nodes and every other member apply the result at
+their own moments. Name exchange can finish before the last connection
+comes up. Check `view.connected` for the full mesh. An isolated third
+node keeps its own names. `:global.sync/0` waits for the caller's
+unsynchronized peers. It does not guarantee that other nodes have
+finished processing loss notices.
+
+Two nodes that are connected again while reports of their cut are
+still to be handled can each remove the other and ignore the other's
+request to disconnect. They stay connected without exchanging names,
+and `:global.sync/0` on either waits for ever. The check reports this
+as a deadlock. Real nodes show it when name servers are slow.
+
+Limits. Whether a name server already lists a newly connected node as
+pending is not followed: where it matters both answers are explored,
+which can add runs that nodes do not have. Repeated notices about one
+connection and the name servers' protocol timers are abstracted. A
+GenServer started under `{:global, name}` still registers on all nodes
+in one step. A disconnect asked for by a program (`Node.disconnect/1`)
+drops messages in flight in both directions. These checks cost more
+than others: a cut and a registration on three nodes with shared names
+take some hundred thousand states.
 
 On two nodes, `:global` needs an initial link and `auto_connect: true`.
 After a partition each node can register the same name. When the nodes

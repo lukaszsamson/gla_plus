@@ -70,6 +70,28 @@ defmodule GlaPlus.Step153HordeTest do
              Enum.sort([{{:ok, @split}, {:ok, :ok}}, {{:ok, @back}, {:ok, :ok}}])
   end
 
+  # control: a client that expects the update for the nodedown to be
+  # without the peer fails in the run where the list has it again
+  test "a client that expects the peer to be gone at the nodedown fails", %{ebin: ebin} do
+    r =
+      Check.run(%{
+        name: "horde_strict",
+        files: [@file_name],
+        ebin: [ebin],
+        modules: [Horde.Cluster, Horde.NodeListener],
+        bounds: %{max_spawns: 2},
+        observe: {Fix.HordeClient, :result},
+        clients: [
+          alice: {Fix.HordeClient, :reconnect_strict, [{:pid, :bob}]},
+          bob: {Fix.HordeClient, :idle, [{:pid, :alice}]}
+        ],
+        nodes: [left: [:alice], right: [:bob]],
+        keep_alive: [:alice, :bob]
+      })
+
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+  end
+
   test "a cut between the other nodes changes the listener's own membership", %{
     ebin: ebin,
     dir: dir

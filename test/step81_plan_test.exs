@@ -140,10 +140,25 @@ defmodule GlaPlus.Step81PlanTest do
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {true, :undefined}}}]
   end
 
+  # The challenger's name server can still list the owner's node when
+  # the challenger registers: the nodedown can come after the name is
+  # gone. The registration then connects to the owner's node and
+  # replaces the name there (global.erl, ins_name) without a conflict,
+  # and the challenger waits for one for ever: the check ends with that
+  # run. Or the names are exchanged first and the registration is
+  # refused. Check the finishing runs for both registration results.
+  defp stale(r, owner_on_refusal) do
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+
+    assert Enum.sort(Enum.uniq(r.terminals)) == [
+             %{alice: {:ok, :ok}, bob: {:ok, {:no, owner_on_refusal}}},
+             %{alice: {:ok, :ok}, bob: {:ok, {:yes, true}}}
+           ]
+  end
+
   test "a name conflict on reconnect uses the smaller node's resolver" do
     r = cluster("global_name_conflict", :partition_owner, :partition_challenger)
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
-    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+    stale(r, true)
   end
 
   test "the default resolver kills the losing name owner on reconnect" do
@@ -153,14 +168,13 @@ defmodule GlaPlus.Step81PlanTest do
         bounds: %{max_spawns: 1}
       )
 
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
-    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+    stale(r, true)
   end
 
   test "a caller-supplied conflict resolver runs on the owner's node" do
     r = cluster("global_custom_resolver", :custom_owner, :custom_challenger, clock: :quiet)
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
-    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
+    # (`false`: the registration was refused, the owner has the name)
+    stale(r, false)
   end
 
   test "multi_call ignores a refusal if a disconnect loses the reply" do

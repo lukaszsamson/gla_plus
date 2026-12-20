@@ -183,36 +183,57 @@ defmodule Fix.Plan do
   end
 
   def partition_challenger(owner) do
-    register_during_partition(owner, self())
-    receive do: ({:global_name_conflict, :team} -> :ok)
+    registered = register_during_partition(owner, self())
+
+    if registered == :yes do
+      receive do: ({:global_name_conflict, :team} -> :ok)
+    end
+
     result = :global.whereis_name(:team)
     send(owner, :done)
-    result == owner
+    {registered, result == owner}
   end
 
   def custom_challenger(owner) do
-    register_during_partition(owner, self())
-    receive do: ({:resolved, :team, ^owner, site} when site == node(owner) -> :ok)
+    registered = register_during_partition(owner, self())
+
+    if registered == :yes do
+      receive do: ({:resolved, :team, ^owner, site} when site == node(owner) -> :ok)
+    end
+
     result = :global.whereis_name(:team)
     send(owner, :done)
-    result == self()
+    {registered, result == self()}
   end
 
   def default_challenger(owner) do
     {pid, ref} = spawn_monitor(fn -> receive do: (:stop -> :ok) end)
-    register_during_partition(owner, pid)
-    receive do: ({:DOWN, ^ref, :process, ^pid, :killed} -> :ok)
+    registered = register_during_partition(owner, pid)
+
+    if registered == :yes do
+      receive do: ({:DOWN, ^ref, :process, ^pid, :killed} -> :ok)
+    else
+      send(pid, :stop)
+      receive do: ({:DOWN, ^ref, :process, ^pid, :normal} -> :ok)
+    end
+
     send(owner, :done)
-    :global.whereis_name(:team) == owner
+    {registered, :global.whereis_name(:team) == owner}
   end
 
   defp register_during_partition(owner, candidate) do
     receive do: (:registered -> :ok)
     send(owner, :ready)
     await_name_removal()
-    :yes = :global.register_name(:team, candidate)
-    true = Node.connect(node(owner))
-    :ok = :global.sync()
+
+    # `:no` when this registration connected the nodes again (the name
+    # server still listed the other node: its nodedown can come after the
+    # name is gone) and the owner's name came back first
+    with :yes <- :global.register_name(:team, candidate) do
+      true = Node.connect(node(owner))
+      :ok = :global.sync()
+      :yes
+    end
   end
 
   defp await_name_removal do

@@ -23,6 +23,7 @@ groups() {
 tracker  3600  test/step10_tracker_lossy_test.exs test/step14_shard_model_test.exs
 db       3600  test/step23_db_connection_test.exs test/step43_db_tree_test.exs
 oban     3600  test/step87_oban_peer_test.exs test/step92_highlander_test.exs
+global   3600  test/step96_three_nodes_test.exs
 group94  10800 test/step94_group_two_shards_test.exs
 group97  10800 test/step97_group_restart_test.exs
 group98  7200  test/step98_group_three_nodes_test.exs

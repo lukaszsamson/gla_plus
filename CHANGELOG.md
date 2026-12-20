@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed (step 155): a `:global` registration can run before a new
+  connection exchanges names or before a name server handles a cut.
+  This exposes missed conflicts, deadlocks in `:global.sync/0` and a
+  case where both Highlanders keep their children after reconnecting.
+  A pending lock request can advance even when a timer budget is spent.
+  Distributed replay of timer stubs on Elixir 1.19 works again.
+
 - Fixed (step 155): the model now follows OTP more closely in four
   places. The worker of an `:erpc` call, multicall or send_request ends
   with `exit({Ref, return | throw | exit | error, ...})` as

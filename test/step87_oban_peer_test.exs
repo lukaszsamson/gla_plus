@@ -155,6 +155,10 @@ defmodule GlaPlus.Step87ObanPeerTest do
     assert {true, true} in r.terminals
   end
 
+  # A random search: the name servers handle the cut at their own
+  # moments, and the exhaustive check of this scenario did not end in 15
+  # minutes. The run it finds is a counterexample all the same; the
+  # test after this one shows it on real nodes.
   test "a cut by a third node can leave two leaders after the mesh heals", %{ebin: ebin} do
     r =
       run(
@@ -168,6 +172,7 @@ defmodule GlaPlus.Step87ObanPeerTest do
         servers: [lpeer: {Oban.Peers.Global, peer("left")}],
         nodes: [left: [:lpeer, :lcli], right: [:rcli], third: [:third]],
         connect_all: true,
+        search: {:random, runs: 20_000, depth: 200, seed: 7},
         bounds: %{max_spawns: 1},
         observe: {@props, :reports},
         finally: [{@props, :no_two_after_reconnect}]
@@ -175,7 +180,22 @@ defmodule GlaPlus.Step87ObanPeerTest do
 
     assert r.kind == :counterexample, Check.format(r)
     assert r.property == "Fix.ObanProps.no_two_after_reconnect/1"
-    assert {{:ok, :ok}, {:ok, {true, true}}} in r.terminals
+  end
+
+  # The same on three real nodes that share their names, with the
+  # unmodified peer: the second peer is elected when its node has lost
+  # the leader's, and both lead when all three are connected again.
+  test "real nodes: a cut by a third node leaves two leaders after the mesh heals", %{ebin: ebin} do
+    true = Code.prepend_path(ebin)
+    dir = Path.join(System.tmp_dir!(), "gla_oban_three_#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(dir) end)
+    :ok = GlaPlus.ThreeNodes.compile(dir, ["test/fixtures/oban_peer_run.ex"])
+
+    for _ <- 1..3 do
+      assert GlaPlus.ThreeNodes.run(dir, Fix.ObanThree, [:leader, :elector, :cutter],
+               connect_all: true
+             ) == {{:ok, true}, {:ok, {true, true}}, {:ok, true}}
+    end
   end
 
   describe "after the nodes reconnect" do
@@ -243,7 +263,7 @@ defmodule GlaPlus.Step87ObanPeerTest do
     end
 
     # the same with both peers there from the start, so that every
-    # beginning is covered (who leads first, or nobody): 204,484 states
+    # beginning is covered (who leads first, or nobody)
     @tag :slow
     test "from every beginning: one leader or none", %{ebin: ebin} do
       r =

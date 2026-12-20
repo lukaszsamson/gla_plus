@@ -1086,7 +1086,9 @@ defmodule GlaPlus.Replay.Nodes do
         act == "pg_sync" ->
           {pg_sync(base, before, vars, last["p"]), w}
 
-        act in ["bury", "late", "gn_sync"] ->
+        # No shared mesh or global registration is replayed. On two
+        # nodes an empty name exchange has no client-visible effect.
+        act in ["bury", "late", "gn_sync", "gn_nodedown", "gn_apply"] ->
           {base, w}
 
         # A real pg scope runs on its own. Its spawn and idle loop
@@ -1100,6 +1102,12 @@ defmodule GlaPlus.Replay.Nodes do
 
         match?(["recv", _], out) and pg_scope?(before, last["p"]) ->
           {base, w}
+
+        act in ["gn_lost", "gn_cut", "gn_reach"] ->
+          cannot(
+            n,
+            "#{line.text}: a name server of :global takes this step at its own moment. The script cannot schedule it."
+          )
 
         act in ["fire", "tick", "stall"] ->
           cannot(

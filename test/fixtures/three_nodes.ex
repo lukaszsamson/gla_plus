@@ -343,6 +343,18 @@ defmodule Fix.ThreeNodes do
   def global_sync(_, _), do: :global.sync()
   def global_cut(b, _), do: Node.disconnect(node(b))
 
+  # for real nodes: what each node is connected to when the reports of
+  # the cut are done
+  def global_cut_links(b, _) do
+    true = Node.disconnect(node(b))
+    links_after(nil, nil)
+  end
+
+  def links_after(_, _) do
+    Process.sleep(1_000)
+    Enum.sort(Node.list())
+  end
+
   def separate(view), do: view.links == []
   def with_a(view), do: view.links == [{:a, :c}]
   def with_b(view), do: view.links == [{:b, :c}]
@@ -398,10 +410,15 @@ defmodule Fix.ThreeNodes do
     receive do: (:registered -> :ok)
     send(a, :ready)
     await_removal()
-    :yes = :global.register_name(:team, self(), &:global.random_notify_name/3)
-    true = Node.connect(node(a))
-    :ok = :global.sync()
-    receive do: ({:global_name_conflict, :team} -> :ok)
+
+    # `:no` when this registration connected the nodes again (the name
+    # server still listed the other node) and the name came back first
+    if :global.register_name(:team, self(), &:global.random_notify_name/3) == :yes do
+      true = Node.connect(node(a))
+      :ok = :global.sync()
+      receive do: ({:global_name_conflict, :team} -> :ok)
+    end
+
     true = Node.connect(node(c))
     :ok = :global.sync()
     send(c, :check)

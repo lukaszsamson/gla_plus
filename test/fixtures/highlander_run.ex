@@ -85,3 +85,111 @@ defmodule Fix.HlRun do
   def stop_highlander, do: Supervisor.terminate_child(:hl_top, :one)
   def kill_child, do: for(pid <- children(), do: Process.exit(pid, :kill))
 end
+
+# For three real nodes with connect_all: true (GlaPlus.ThreeNodes): the
+# programs of "a third node disconnecting from the owner can start a
+# second child" (test/step92_highlander_test.exs). Each Highlander says
+# whether it has a child once the nodes have settled.
+defmodule Fix.HlThree do
+  @compile {:no_warn_undefined, Highlander}
+  @child %{id: :one, start: {Fix.HlChild, :start_link, [false]}}
+  @wait 1_500
+
+  defp report(hl) do
+    Process.sleep(@wait)
+    {Map.has_key?(:sys.get_state(hl), :pid), Enum.sort(Node.list())}
+  end
+
+  def owner(b, _c) do
+    Logger.configure(level: :none)
+    {:ok, hl} = GenServer.start(Highlander, @child)
+    send(b, :go)
+    report(hl)
+  end
+
+  def watcher(_a, c) do
+    Logger.configure(level: :none)
+    receive do: (:go -> :ok)
+    {:ok, hl} = GenServer.start(Highlander, @child)
+    send(c, :watching)
+    report(hl)
+  end
+
+  def cutter(a, _b) do
+    receive do: (:watching -> :ok)
+    true = Node.disconnect(node(a))
+    Process.sleep(@wait)
+    Enum.sort(Node.list())
+  end
+end
+
+# Make the interval between a monitor DOWN and nodedown long enough
+# for a second Highlander to ask global for its list of known nodes.
+defmodule Fix.HlTwo do
+  @compile {:no_warn_undefined, Highlander}
+  @child %{id: :one, start: {Fix.HlChild, :start_link, [false]}}
+
+  @named %{id: :one, start: {__MODULE__, :start_named, []}}
+
+  # The same wait before the claim as in Fix.HlStub.
+  def start_named do
+    :ok = :global.sync()
+    Fix.HlChild.start_link(true)
+  end
+
+  def left(b), do: left(b, @child)
+  def right(a), do: right(a, @child)
+  def named_left(b), do: left(b, @named)
+  def named_right(a), do: right(a, @named)
+
+  defp left(b, child) do
+    Logger.configure(level: :none)
+    {:ok, _} = GenServer.start(Highlander, child)
+    true = Process.register(self(), :holder)
+    send(b, :ready)
+    receive do: (:cut -> :ok)
+    true = Node.disconnect(node(b))
+    receive do: (:connected -> :ok)
+    if child == @named, do: :ok, else: report()
+  end
+
+  defp right(a, child) do
+    Logger.configure(level: :none)
+    # Load the modules before the cut.
+    Code.ensure_loaded!(Fix.HlClient)
+    {:ok, warm} = GenServer.start(Highlander, %{@child | id: :warm})
+    :ok = GenServer.stop(warm)
+    receive do: (:ready -> :ok)
+
+    # dist.c cleans up pid monitors, then name monitors, then sends
+    # nodedown. Keep the name monitors off the caller's mailbox.
+    spawn(fn ->
+      for _ <- 1..60_000, do: Process.monitor({:holder, node(a)})
+      send(a, :cut)
+      receive do: (:stop -> :ok)
+    end)
+
+    Fix.HlClient.await_alone()
+    started = GenServer.start(Highlander, child)
+    reconnected = node(a) in Node.list()
+    true = Node.connect(node(a))
+    send(a, :connected)
+
+    case started do
+      {:ok, _} ->
+        {report(), reconnected}
+
+      {:error,
+       {{:badmatch,
+         {:error, {:shutdown, {:failed_to_start_child, :one, {:already_started, pid}}}}}, _}}
+      when is_pid(pid) ->
+        {:already_started, node(pid), reconnected}
+    end
+  end
+
+  defp report do
+    :ok = :global.sync()
+    Process.sleep(100)
+    {length(Fix.HlRun.children()), node(:global.whereis_name({Highlander, :one}))}
+  end
+end

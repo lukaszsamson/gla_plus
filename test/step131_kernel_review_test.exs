@@ -27,6 +27,7 @@ defmodule GlaPlus.Step131KernelReviewTest do
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
+  @compile {:no_warn_undefined, Fix.KernelReview131.Reply}
   @rows "test/fixtures/kernel_review_131.ex"
   @replies "test/fixtures/kernel_review_131_reply.ex"
 

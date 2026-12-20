@@ -5,7 +5,9 @@ defmodule GlaPlus.Models.Global do
   lock before another node refuses it, in which case OTP releases the
   locks that succeeded. Retries use OTP's random backoff.
   Connected name servers share registrations and resolve conflicting names
-  when a partition heals.
+  when a partition heals. A registration does not wait for that exchange,
+  and each name server handles the end of a connection at its own moment
+  (its nodedown, another node's report, a request to disconnect).
 
   Not meant to be called on the BEAM.
   """

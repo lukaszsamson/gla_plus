@@ -19,8 +19,9 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     * `:pg`: a scope has the members of the nodes it is connected to.
     * `:global`: local and shared names, lock rollback and transactions.
 
-  Every check is exhaustive within its bounds (the defaults of
-  `GlaPlus.Scenario`: mailboxes of 4 messages, no timer).
+  The checks use the default bounds of `GlaPlus.Scenario` (mailboxes of
+  4 messages, no timer). The name-conflict check stops at a deadlock
+  without collecting all the finishing runs.
 
   A stop request to a remote process that never answers gives a deadlock.
   """
@@ -158,7 +159,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
-  test "one or both remaining connections go after a shared mesh splits" do
+  test "one or both remaining connections go after a shared mesh splits", %{dir: dir} do
     r =
       Check.run(
         scenario("global_partition", [:global_cut, :idle, :idle],
@@ -173,6 +174,36 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       )
 
     assert r.kind == :pass and r.exhaustive, Check.format(r)
+
+    # the links that three real nodes have left are one of these ends
+    for _ <- 1..@trials do
+      assert {{:ok, a}, {:ok, b}, {:ok, c}} =
+               ThreeNodes.run(
+                 dir,
+                 Fix.ThreeNodes,
+                 [:global_cut_links, :links_after, :links_after],
+                 connect_all: true
+               )
+
+      links = for {n, seen} <- [a: a, b: b, c: c], m <- seen, n < m, do: {n, m}
+      assert Enum.uniq(links) in [[], [{:a, :c}], [{:b, :c}]]
+      assert Enum.all?(links, fn {n, m} -> n in Keyword.fetch!([a: a, b: b, c: c], m) end)
+    end
+  end
+
+  # control: the mesh does not always split entirely
+  test "a property that expects three isolated nodes fails" do
+    r =
+      Check.run(
+        scenario("global_partition_all", [:global_cut, :idle, :idle],
+          connect_all: true,
+          checks: [],
+          finally: [{Fix.ThreeNodes, :separate}]
+        )
+      )
+
+    assert r.kind == :counterexample, Check.format(r)
+    assert r.property == "Fix.ThreeNodes.separate/1"
   end
 
   test "the third node hears of the extra disconnect", %{dir: dir} do
@@ -188,6 +219,13 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts) in results)
   end
 
+  # A report of the first cut that a name server handles late ends the
+  # new connection as well (real nodes do that when the third node's
+  # name server is suspended meanwhile). The challenger then has its
+  # name, sync/0 has returned with no node to wait for, and the conflict
+  # it waits for never comes: the check ends with that run. The ends of
+  # the runs that finish are not collected: that search was at more than
+  # four million states after 25 minutes.
   test "the winner of a name conflict reaches the third node on rejoining", %{dir: dir} do
     funs = [:global_incumbent, :global_challenger, :global_witness]
 
@@ -195,12 +233,12 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       Check.run(
         scenario("global_heal", funs,
           connect_all: true,
+          checks: [],
           finally: [{Fix.ThreeNodes, :healed}]
         )
       )
 
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
-    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}, carol: {:ok, true}}]
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
 
     for _ <- 1..@trials do
       assert ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) ==
@@ -208,22 +246,36 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
-  test "name exchange reaches the third node only when it rejoins" do
-    r =
-      Check.run(
-        scenario("global_pair", [:global_rejoin, :idle, :global_third],
-          connect_all: true,
-          checks: [],
-          finally: [{Fix.ThreeNodes, :knows_third}],
-          cover_finally: [
-            pair: {Fix.ThreeNodes, :pair},
-            all: {Fix.ThreeNodes, :healed},
-            delayed: {Fix.ThreeNodes, :delayed_link}
-          ]
-        )
-      )
+  # After the cut and the new connection the two name servers can each
+  # remove the other for a report of the first cut and ignore the
+  # other's request to disconnect: the connection stays, no names are
+  # exchanged over it and sync/0 does not return (seen on real nodes
+  # with slow name servers, test/step155_global_races_test.exs). The
+  # check ends with that run; the ends of the runs that finish are all
+  # here. `{true, false}`: the name is known and the third node is not
+  # in the list, when its connection went after the names were exchanged
+  # or the second node passed the name on.
+  @rejoin [:global_rejoin, :idle, :global_third]
+  @ends [ok: {false, false}, ok: {false, true}, ok: {true, false}, ok: {true, true}]
 
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
+  test "the rejoining node can wait in sync forever", %{dir: dir} do
+    r = Check.run(scenario("global_pair_wait", @rejoin, connect_all: true, checks: []))
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+
+    for _ <- 1..@trials do
+      assert {a, {:ok, :ok}, {:ok, :ok}} =
+               ThreeNodes.run(dir, Fix.ThreeNodes, @rejoin, connect_all: true)
+
+      assert a in @ends
+    end
+  end
+
+  @tag :slow
+  test "all four combinations of the third node's name and link are reachable" do
+    r = Check.run(scenario("global_pair", @rejoin, connect_all: true, timeout: 1_500))
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+    ends = r.terminals |> Enum.map(& &1.alice) |> Enum.uniq() |> Enum.sort()
+    assert ends == @ends
   end
 
   test "a linked process that does not trap exits ends with the link", %{dir: dir} do

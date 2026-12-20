@@ -57,4 +57,14 @@ defmodule Fix.HordeClient do
     true = Node.connect(node(peer))
     {initial, members(), members()}
   end
+
+  # control: takes for granted that the update for a nodedown is without
+  # the peer
+  def reconnect_strict(peer) do
+    initial = start()
+    true = Node.disconnect(node(peer))
+    true = Node.connect(node(peer))
+    [{:cluster, _}] = members()
+    {initial, members()}
+  end
 end

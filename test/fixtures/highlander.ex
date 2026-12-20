@@ -32,8 +32,6 @@ defmodule Fix.HlChild do
 
   def claim(name), do: :global.register_name(name, self())
 
-  # (a message and not a call: a synchronous call to another node is
-  # outside the model)
   @impl true
   def handle_info({:who, from}, {node, _} = state) do
     send(from, {:i_am, node})
@@ -49,12 +47,9 @@ defmodule Fix.HlChild do
   end
 end
 
-# For the model only. On a node a registration takes the lock that the
-# name servers hold while they reconcile their names after a
-# reconnection, so it comes before or after all of that. In the model it
-# can come between the resolution of one name and the next: the name it
-# asks for is then free on its own node although the other node's process
-# has just won it. `:global.sync/0` waits until the name servers are done.
+# Wait for name exchange before claiming the child's name. The lock
+# excludes a claim during conflict resolution, but without this wait
+# a claim can also precede the exchange (step 155).
 defmodule Fix.HlStub do
   def claim(name) do
     :ok = :global.sync()
@@ -181,8 +176,8 @@ defmodule Fix.HlClient do
   # One beginning: the left Highlander is started and has its child, the
   # left client cuts the connection. The right client waits until its
   # node has seen that (no other node, the child's name gone), starts the
-  # right Highlander, which has its child when `start` returns, and
-  # connects the nodes again. So the processes are started in a fixed
+  # right Highlander and connects the nodes again. Registration itself
+  # may reconnect them during the start. The processes start in a fixed
   # order: left Highlander, supervisor, child, right Highlander,
   # supervisor, child, and then whatever the heal brings.
   def part_left(spec, other) do

@@ -6751,8 +6751,7 @@ without a real run. This section is what was found and what was done.
 The `:global` findings (a registration always waited for the name
 exchange of a new connection: an exhaustive pass with one end where two
 real nodes gave another 12 of 12 times; and no node registered between a
-cut and its clean-up) are being reworked separately and are not in this
-section.
+cut and its clean-up) are covered at the end of this section.
 
 Calls and stops (steps 138, 140, 148). The model now follows OTP more
 closely in four places. The worker of an `:erpc` call, multicall or
@@ -6787,10 +6786,11 @@ the way, in OTP: `proc_lib:stop/3` waits `after Timeout - Elapsed`
 without looking at the sign and raises `timeout_value` when the
 acknowledgement comes just before the deadline (about 210 of 400 runs of
 docs/upstream_repro/otp/stop_timeout_value.exs on OTP 27.3.4.6, 28.5.0.8
-and 29.1.1). Two things reported by a reviewer were not so: the module
-and function of an `:erpc` call are not evaluated in the worker (Elixir
-binds them in the caller), and `Process.send_after/3` is not inlined by
-any installed Elixir (the stubs guide said it could be).
+and 29.1.1). Elixir binds the module and function of an `:erpc`
+call in the caller. The timer stub in step 130 needs both spellings of
+`send_after/3`. In the Core Erlang of the fixture, Elixir 1.19.4 calls
+`:erlang.send_after` with the delay first and 1.20 calls
+`Process.send_after` with the delay last.
 
 Replay (steps 139, 141, 147, 149 and the commits between). Replay on
 real nodes follows more of what real nodes do and refuses the rest when
@@ -6894,3 +6894,29 @@ the counts above are of runs of scripts.
 Not run when this was written: the slow suite; the differential
 generator at the size of scripts/fuzz.sh; the replay tests of steps 130,
 131 and 147 on OTP 27 and 29 after the last replay change.
+
+The ordering of `:global` registrations (steps 81, 83, 87, 92, 96,
+151 and 152). The old model made a registration wait for the exchange
+of names on a new connection. It also made disconnection and removal
+from the name servers' lists one step. Now each name server handles
+its own notices. A registration can win the race with the exchange,
+or reconnect to a node still on the list. The latter explains how two
+Highlanders can both keep a child even with a single agreed owner.
+The two-node fixture delays nodedown with name monitors, so the owner
+monitor goes down while the old list is still in use. With a named
+child and a sync before its claim, the second supervisor can instead
+fail to start the child because the first still has its name. The
+client that expects a successful start then exits before it can tell
+its peer to proceed. This is a deadlock of the fixture. The finishing
+runs still agree on the child's node or on the absence of a child.
+
+Only a new connection starts an exchange. Treating every contact with
+a lock server as a new connection let a delayed exchange reconnect the
+Oban peers during the partition. A pending lock request also has a
+step of its own while the caller waits, so a spent timer alone does
+not make that state stuck. The three-node Oban cut uses a seeded search.
+The three-node conflict check in step 96 stops at the deadlock and
+does not enumerate all finishing runs. The separate rejoin check
+collects all four combinations of the name and link in the global
+group of scripts/slow.sh. The guide lists the remaining approximations
+of the name servers.

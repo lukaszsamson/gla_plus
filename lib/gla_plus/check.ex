@@ -72,6 +72,8 @@ defmodule GlaPlus.Check do
     * `terminals` - with `observe:` (or `checks: [:one_outcome]`), what
       the finished runs ended with; `elixir_terminals` says that they are
       Elixir terms (an Elixir function observed them), not TLA+ values
+      (also when the counterexample is a deadlock: the ends of the runs
+      that do finish)
     * `exhaustive` - `false` when the run was cut short somewhere without
       that being an error: what lies beyond was not explored
     * `assumptions` - what the model assumed about the code it ran
@@ -511,6 +513,8 @@ defmodule GlaPlus.Check do
                 sim_next(scenario) ++
                   if(cover_indices(scenario) == [], do: [], else: [init: "GlaCoverInit"])
               ),
+            # Collect the ends of the runs that finish, even when the
+            # main check has already found a deadlock.
             "outcomes.cfg" =>
               RunDir.cfg(
                 constants,
@@ -518,7 +522,9 @@ defmodule GlaPlus.Check do
                   if(Scenario.node_steps?(scenario),
                     do: @steps_apart,
                     else: []
-                  )
+                  ),
+                [],
+                deadlock: false
               ),
             "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
           }
@@ -1950,9 +1956,20 @@ defmodule GlaPlus.Check do
   defp describe_in("pg_sync", _), do: "the scope receives a peer membership update"
   defp describe_in("gn_write", _), do: "the name server processes a registration change"
   defp describe_in("gn_down", _), do: "the name server removes a monitored registration"
-  defp describe_in("gn_lost", _), do: "the third name server requests a disconnect"
-  defp describe_in("gn_cut", _), do: "a node disconnects to prevent overlapping partitions"
-  defp describe_in("gn_sync", _), do: "the name servers reconcile registrations"
+  defp describe_in("gn_lost", _), do: "a name server handles a report of a lost connection"
+
+  defp describe_in("gn_cut", _),
+    do: "a name server handles a request to disconnect (overlapping partitions)"
+
+  defp describe_in("gn_nodedown", _), do: "a name server handles a nodedown"
+
+  defp describe_in("gn_reach", _),
+    do: "a registration connects to a node its name server still lists"
+
+  defp describe_in("gn_apply", [site | _]),
+    do: "the name server on #{short(site)} applies the exchanged names"
+
+  defp describe_in("gn_sync", _), do: "the name servers exchange registrations"
   defp describe_in("erpc", site), do: "the erpc request reaches #{short(site)}"
   defp describe_in("gn_resolve", _), do: "the name server starts a conflict resolver"
   defp describe_in("gn_resolved", _), do: "the name server applies the resolver's result"

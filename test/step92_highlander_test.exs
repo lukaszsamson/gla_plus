@@ -44,9 +44,9 @@ defmodule GlaPlus.Step92HighlanderTest do
   3. A partition and a heal.
      * Two children during the partition (expected), and they stay
        until `:global` has resolved the name.
-     * Child without a name: one Highlander is told `:name_conflict`
-       and stops its child; exactly one child at the end. Holds, also on
-       two real nodes.
+     * Child without a name: a conflict stops one Highlander's child.
+       When registration itself reconnects the nodes there need be no
+       conflict. Both children can survive, also on two real nodes.
      * Named child: one run ends with no child at all. `:global`
        resolves two names. For `:hl_child` its own resolver kills the
        child of the larger node (global.erl, `random_exit_name/3`). For
@@ -88,9 +88,9 @@ defmodule GlaPlus.Step92HighlanderTest do
     registration now waits until the name server of its node has
     dropped the names of processes that have ended.
   * (Mended with this step.) After a reconnection a registration could
-    come in between the resolutions of two names; it now waits until the
-    names are exchanged, as on a node it waits for the lock the name
-    servers hold. The stub above is from before and was kept.
+    come in between the resolutions of two names. Once the name servers
+    hold the lock the registration waits. It can still go first before
+    they take the lock (step 155). The stub above was kept.
   * `:erlang.monotonic_time/1` in `:supervisor.add_restart/1`
     (supervisor.erl:2196) is unsupported without `clock:`.
   * A stub cannot call the function it replaces ("recursive call") or
@@ -98,8 +98,6 @@ defmodule GlaPlus.Step92HighlanderTest do
   * A property with `for`, `Enum.at/2` and `Enum.drop/2` made a module
     of 1.9 MB with which TLC did not get to its initial state in 300 s;
     the same with plain recursion is checked in seconds.
-  * A synchronous call to another node is outside the model: the
-    clients ask with a message.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Upstream}
@@ -330,8 +328,40 @@ defmodule GlaPlus.Step92HighlanderTest do
     assert [true, true, true, true, true, true] in r.terminals
   end
 
+  # The same on three real nodes that share their names: the cut by the
+  # third node ends the other connections as well, the watcher starts its
+  # child and the owner keeps its own. In the model that is the end with
+  # all six processes alive.
+  test "real nodes: a third node disconnecting from the owner leaves two children", %{
+    ebin: ebin
+  } do
+    true = Code.prepend_path(ebin)
+    dir = Path.join(System.tmp_dir!(), "gla_hl_three_#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    :ok =
+      GlaPlus.ThreeNodes.compile(dir, [
+        "test/fixtures/highlander.ex",
+        "test/fixtures/highlander_run.ex"
+      ])
+
+    seen =
+      for _ <- 1..3 do
+        GlaPlus.ThreeNodes.run(dir, Fix.HlThree, [:owner, :watcher, :cutter], connect_all: true)
+      end
+
+    # the owner has its child in every run; the watcher has one too
+    # when its connection to the owner went
+    for run <- seen do
+      assert {{:ok, {true, left}}, {:ok, {second, _}}, {:ok, _}} = run
+      assert second == (left == [] or :b not in left)
+    end
+
+    assert {{:ok, {true, []}}, {:ok, {true, []}}, {:ok, []}} in seen
+  end
+
   describe "a partition and a heal" do
-    test "no name: two children while parted, one at the end", %{ebin: ebin} do
+    test "no name: both children can survive the heal", %{ebin: ebin} do
       parted = fn name, opts ->
         pair(
           name,
@@ -348,15 +378,53 @@ defmodule GlaPlus.Step92HighlanderTest do
       assert r.property == "Fix.HlProps.never_both_children/1"
 
       r = parted.("part", finally: [@one])
-      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert r.kind == :counterexample, Check.format(r)
+      assert r.property == "Fix.HlProps.one_child_at_the_end/1"
 
       # the right Highlander was refused the name (its node had not seen
       # the left one go) and watches; or it got it, and after the heal
-      # the left tree is gone (the last one is the resolver's process)
+      # the left tree is gone (the last one is the resolver's process).
+      # Or, as on two real nodes below: the right node's name server still lists
+      # the left node when the right Highlander registers (`Node.list/0`
+      # is empty before the nodedown reaches the name server). The
+      # registration connects to the left node again and replaces the
+      # name there (global.erl, ins_name): no conflict, both keep their
+      # child.
       assert Enum.sort(r.terminals) == [
                [false, false, false, true, true, true, false],
-               [true, true, true, true]
+               [true, true, true, true],
+               [true, true, true, true, true, true]
              ]
+    end
+
+    defp slow_nodedown(ebin, left, right) do
+      true = Code.prepend_path(ebin)
+      dir = Path.join(System.tmp_dir!(), "gla_hl_two_#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      :ok =
+        GlaPlus.TwoNodes.compile(dir, [
+          "test/fixtures/highlander.ex",
+          "test/fixtures/highlander_run.ex"
+        ])
+
+      for _ <- 1..3, do: GlaPlus.TwoNodes.run(dir, Fix.HlTwo, left, right)
+    end
+
+    test "real nodes: registration itself can reconnect and leave both children", %{ebin: ebin} do
+      assert {{:ok, {1, :right}}, {:ok, {{1, :right}, true}}} in slow_nodedown(
+               ebin,
+               :left,
+               :right
+             )
+    end
+
+    test "real nodes: after sync the named child can fail to start", %{ebin: ebin} do
+      assert {{:ok, :ok}, {:ok, {:already_started, :left, true}}} in slow_nodedown(
+               ebin,
+               :named_left,
+               :named_right
+             )
     end
 
     defp named_heal(name, ebin, funs, opts) do
@@ -399,7 +467,6 @@ defmodule GlaPlus.Step92HighlanderTest do
       assert Enum.any?(r.terminals, fn alive -> not Enum.any?(alive) end)
     end
 
-    # 227,640 states
     @tag :slow
     test "a named child: each side asks when all is quiet", %{ebin: ebin} do
       r =
@@ -408,7 +475,14 @@ defmodule GlaPlus.Step92HighlanderTest do
           timeout: 600
         )
 
-      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      # Registration can reconnect the nodes before the right child
+      # starts. Its name is taken. The right client matches the failed
+      # start against {:ok, _} and never sends :healed to the left one.
+      assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+      assert Enum.any?(ends(r, "rcli"), &(&1.text =~ ":badmatch"))
+
+      assert Check.format(r) =~
+               "{:failed_to_start_child, :one, {:already_started, #PID<spawned3>}}"
 
       told =
         r.terminals |> Enum.map(fn {_alive, l, r} -> {l, r} end) |> Enum.uniq() |> Enum.sort()

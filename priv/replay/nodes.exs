@@ -455,14 +455,10 @@ defmodule GlaReplay.Agent do
 
   defp handle(:moved, s), do: {s.moved, s}
 
-  # Both multicalls use private monitor tags. Translate only messages
-  # of the requests we saw, and only for the mailbox comparison.
-  defp message(pid, {tag, ref, :process, target, reason} = m) when is_reference(tag) do
-    if :ets.member(:gla_gates, {pid, tag, ref}),
-      do: {:DOWN, ref, :process, target, reason},
-      else: m
-  end
-
+  # :erpc and both multicalls monitor with a tag of their own: what
+  # they get is {tag, ref, :process, who, reason}, in the model too, and
+  # it is compared as it is. Only the answer to a spawn request that was
+  # lost with the connection is told apart here, by the requests we saw.
   defp message(pid, {tag, ref, :error, :noconnection} = m) do
     case :ets.lookup(:gla_gates, {pid, tag, ref}) do
       [{_, site}] when site != :monitor -> {:spawn_reply, ref, :error, :noconnection, site}
@@ -2235,6 +2231,12 @@ defmodule GlaReplay.Main do
           {:spawn_reply, ref, :error, :noconnection, s.where[name]}
 
         {:DOWN, ref, :process, site, :noconnection} when is_atom(site) ->
+          {:spawn_reply, ref, :error, :noconnection, site}
+
+        {_tag, ref, :process, {:"$pid", name}, :noconnection} ->
+          {:spawn_reply, ref, :error, :noconnection, s.where[name]}
+
+        {_tag, ref, :process, site, :noconnection} when is_atom(site) ->
           {:spawn_reply, ref, :error, :noconnection, site}
 
         _ ->

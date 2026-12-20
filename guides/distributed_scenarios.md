@@ -778,13 +778,27 @@ It puts stops in a private copy of the installed supervisor code for
 trees started by the scenario. This needs debug information in the
 supervisor modules. A child can run its own `terminate/2` and call a
 sibling before the supervisor moves on to the next child.
+A server that ends with the stop's reason before it answers the stop is
+followed too: the caller gets what the installed OTP gives (success from
+OTP 28 on, an exit on OTP 27), and takes both of its `DOWN`s in one run
+when both are there.
 
 For `:erpc` and `GenServer.multi_call` the script puts stops in private
 copies of the installed `:erpc` and `:gen_server` modules. These too need
 debug information. A remote worker runs on the destination when the
 spawn request arrives. Its answer can still be lost if the connection
-ends. For `multi_call` each monitor, request and reply travels separately.
-The limits on timers below still apply.
+ends. The worker of a call ends with `exit({ref, :return, value})`, and
+a process that the job linked to it ends with that reason: the script
+compares it. For `multi_call` each monitor, request and reply travels
+separately. `:erpc` and both multi calls monitor with a tag of their own
+(`monitor(:process, x, tag: t)`), so what they get is
+`{t, ref, :process, who, reason}` and no `DOWN`: the script compares the
+mailbox with that message as it is. The limits on timers below still
+apply: a `multi_call` is followed without a time limit only.
+
+An answer to an alias that is closed (`GenServer.reply` after the caller
+has given up) is a send like another: when the nodes are apart it makes
+the connection again, at the step in which the trace has them reconnect.
 
 For `:global.set_lock`, `:global.del_lock` and `:global.trans`, the script
 instruments private copies of OTP's `:global` and `:gen_server` modules.
@@ -872,8 +886,14 @@ Some traces get no script, and the task prints why (`replay: not written
   arrives first. The model lets such signals be late. The trace is
   refused where it depends on that: where a receive gives up, or a server
   takes another message.
-- Time: timers, the time of a call, a receive that gives up after more
-  than two seconds.
+- Time: a timer that fires or time that passes (the time limit of a
+  call, of a stop or of a start that runs out, `Process.sleep`), a timer
+  that OTP's own code starts (the time limit of `GenServer.multi_call`),
+  a receive that gives up after more than two seconds. So there is no
+  script for a stop or a `:sys.get_state` that times out and is answered
+  late, nor for a start that times out.
+- A `:sys` request (`:sys.get_state`, `:sys.replace_state`) or another
+  request that goes through OTP's `gen` module directly.
 - Lock servers and scopes, for the same two reasons. A lock server that
   is asked about a resource between the step at which a request for it
   really arrives (ahead of another packet) and the step at which the

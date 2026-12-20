@@ -111,6 +111,106 @@ defmodule GlaPlus.Step139ReplayStopTest do
     end
   end
 
+  # proc_lib:stop/3 of OTP 28 takes the end of the server with the stop's
+  # reason for the stop's success; that of OTP 27 exits with what
+  # sys:terminate/3 exited with. The model follows the release it runs on,
+  # and so do the nodes of the script. Both DOWNs are there when the
+  # caller takes the first: it takes the second in the same run.
+  describe "a server that ends with the stop's reason before it answers the stop" do
+    @controls "test/fixtures/replay_controls.ex"
+    @c Fix.ReplayControls
+    @unanswered if String.to_integer(System.otp_release()) >= 28,
+                  do: :ok,
+                  else: :sys_terminate_exit
+
+    defp dying(value) do
+      pair(@c, :stop_dying, :dying, {@c, :not_this, [:alice, value]})
+      |> Map.merge(%{files: [@controls], allow_crash: true, bounds: %{max_spawns: 1}})
+    end
+
+    test "the caller gets what this release of OTP gives" do
+      path = script(dying(@unanswered))
+      assert reproduced(path) =~ "alice: {:ok, #{inspect(@unanswered)}}"
+      other = if @unanswered == :ok, do: :sys_terminate_exit, else: :ok
+
+      not_reproduced(
+        change(
+          path,
+          "ends.exs",
+          "alice: {:ok, #{inspect(@unanswered)}}",
+          "alice: {:ok, #{inspect(other)}}"
+        )
+      )
+    end
+
+    test "and the model has no run with what the other release gives" do
+      other = if @unanswered == :ok, do: :sys_terminate_exit, else: :ok
+      r = Check.run(Scenario.new(dying(other)))
+      assert r.kind == :pass, Check.format(r)
+    end
+  end
+
+  # A stop that gives up after a time, and the acknowledgement that comes
+  # later and makes the connection again: the time limit is a timer.
+  describe "no script, in plain words" do
+    test "a stop with a time limit that runs out" do
+      scenario =
+        pair(@fix, :give_up_and_cut, :late_ack, {@fix, :not_this, [:bob, :shutdown]})
+        |> Map.merge(%{clock: :quiet, bounds: %{max_int: 1000, max_spawns: 1}})
+        |> Scenario.new()
+
+      r = Check.run(scenario)
+      assert r.kind == :counterexample, Check.format(r)
+
+      assert_raise ArgumentError,
+                   ~r/cannot replay this trace: step \d+: a timer fires here, or time passes: the time limit of a call, of a stop or of a start/,
+                   fn ->
+                     Replay.script(r, scenario)
+                   end
+    end
+
+    test "a start with a time limit that runs out" do
+      scenario =
+        pair(@fix, :idle, :idle, {@fix, :not_this, [:alice, {{:error, :timeout}, :nothing}]})
+        |> Map.merge(%{
+          files: [@file_, "test/fixtures/link_signals.ex"],
+          clients: [
+            alice: {Fix.LinkSignals.Start, :start, [:hang]},
+            bob: {@fix, :idle, [{:pid, :alice}]}
+          ],
+          clock: :quiet,
+          bounds: %{max_spawns: 1, max_int: 200, max_call_timeouts: 1},
+          expect_exit: [spawned1: :killed]
+        })
+        |> Scenario.new()
+
+      r = Check.run(scenario)
+      assert r.kind == :counterexample, Check.format(r)
+
+      assert_raise ArgumentError,
+                   ~r/cannot replay this trace: step \d+: a timer fires here, or time passes/,
+                   fn ->
+                     Replay.script(r, scenario)
+                   end
+    end
+
+    test "a :sys request to a process of another node" do
+      scenario =
+        pair(Fix.RemoteStop.State, :ask, :serve, {@fix, :not_this, [:bob, :ok]})
+        |> Map.merge(%{clock: :quiet, bounds: %{max_int: 1000, max_spawns: 1}})
+        |> Scenario.new()
+
+      r = Check.run(scenario)
+      assert r.kind == :counterexample, Check.format(r)
+
+      assert_raise ArgumentError,
+                   ~r/a request to a process that goes through OTP's gen module here is not replayed \(:sys.get_state/,
+                   fn ->
+                     Replay.script(r, scenario)
+                   end
+    end
+  end
+
   # The model runs OTP's supervisor from its source, and replaces a
   # stubbed function there too: so does the script's copy of it.
   test "a stub of the timer that the supervisor starts for a child's shutdown" do

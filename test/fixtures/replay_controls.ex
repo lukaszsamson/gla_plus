@@ -5,6 +5,24 @@ defmodule Fix.ReplayControls.Server do
   def terminate(_reason, _s), do: :ok
 end
 
+# A server that keeps a request and answers it when it is told to, and
+# that ends with :shutdown when it is told to die.
+defmodule Fix.ReplayControls.Late do
+  use GenServer
+  def init(owner), do: {:ok, owner}
+  def handle_call(:defer, from, _), do: {:noreply, {:deferred, from}}
+
+  def handle_info(:answer, {:deferred, from}) do
+    GenServer.reply(from, :late)
+    {:noreply, :answered}
+  end
+
+  def handle_info(:answer, state), do: {:noreply, state}
+  def handle_info(:die, state), do: {:stop, :shutdown, state}
+
+  def terminate(_reason, _state), do: :ok
+end
+
 defmodule Fix.ReplayControls do
   @moduledoc false
   @compile {:no_warn_undefined, GlaPlus.Node}
@@ -145,6 +163,62 @@ defmodule Fix.ReplayControls do
     receive do: (:two -> :ok)
     :ok = :pg.join(:team, :mine, self())
     {first == [peer], :pg.get_members(:team, :second) == [peer]}
+  end
+
+  # ---- a server that ends with the reason of a stop before it answers it
+  # (the request is behind :die on the connection: the server never gets
+  # to it. proc_lib:stop/3 of OTP 28 takes the end for the stop's success,
+  # that of OTP 27 exits with what sys:terminate/3 exited with.)
+
+  def dying(alice) do
+    {:ok, worker} = GenServer.start(Fix.ReplayControls.Late, :ok)
+    ref = Process.monitor(worker)
+    send(alice, {:ready, worker})
+    receive do: ({:DOWN, ^ref, _, _, reason} -> reason)
+  end
+
+  def stop_dying(_bob) do
+    worker = receive do: ({:ready, pid} -> pid)
+    send(worker, :die)
+
+    try do
+      GenServer.stop(worker, :shutdown)
+    catch
+      :exit,
+      {{:shutdown, {:sys, :terminate, [_, :shutdown, :infinity]}}, {GenServer, :stop, _}} ->
+        :sys_terminate_exit
+    end
+  end
+
+  # ---- an answer to an alias that is closed makes the connection again
+  # (no time limit: the caller closes its alias itself)
+
+  def gives_up(bob) do
+    :ok = :net_kernel.monitor_nodes(true)
+    server = receive do: ({:ready, pid} -> pid)
+    alias = Process.alias()
+    send(server, {:"$gen_call", {self(), [:alias | alias]}, :defer})
+    Process.unalias(alias)
+    true = Node.disconnect(node(bob))
+    receive do: ({:nodedown, _} -> :ok)
+    up_or_not()
+  end
+
+  def answers_late(alice) do
+    :ok = :net_kernel.monitor_nodes(true)
+    {:ok, server} = GenServer.start(Fix.ReplayControls.Late, :ok)
+    send(alice, {:ready, server})
+    receive do: ({:nodedown, _} -> :ok)
+    send(server, :answer)
+    up_or_not()
+  end
+
+  defp up_or_not do
+    receive do
+      {:nodeup, _} -> :up
+    after
+      1000 -> :down
+    end
   end
 
   # ---- a stub of the clock, and :erpc, which reads the clock itself

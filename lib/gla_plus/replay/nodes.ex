@@ -1003,6 +1003,7 @@ defmodule GlaPlus.Replay.Nodes do
       boxes: %{},
       seq: 0,
       waits: %{},
+      acked: %{},
       stopping: %{},
       requests: %{},
       deaths: %{},
@@ -1101,7 +1102,10 @@ defmodule GlaPlus.Replay.Nodes do
           {base, w}
 
         act in ["fire", "tick", "stall"] ->
-          cannot(n, "a timer fires when the trace says so, and the nodes have their own clocks")
+          cannot(
+            n,
+            "a timer fires here, or time passes: the time limit of a call, of a stop or of a start, Process.sleep or a message sent after a time. A trace in which that happens is not replayed: on real nodes a timer fires when their clocks say so, not at this step. (A timer that a stub of the scenario replaces is replayed.)"
+          )
 
         act in @turns or (act == "gn_resume" and match?(["sys", "gl_reply", _], out)) ->
           turn(base, act, last, before, vars, line, w, n, scenario, files)
@@ -1392,7 +1396,7 @@ defmodule GlaPlus.Replay.Nodes do
 
     if not rpc and not internal and not lock and out == "sys" and
          not is_map_key(ops(scenario), hd(args)),
-       do: cannot(n, "#{line.text}: the script has no stop at this operation")
+       do: cannot(n, "#{line.text}: " <> no_stop_at(hd(args)))
 
     here = not_empty(line.loc)
 
@@ -1473,6 +1477,23 @@ defmodule GlaPlus.Replay.Nodes do
     w = if out == "recv", do: put_in(w.waits[p], term(hd(args))), else: w
     links = {links(before), links(vars)}
 
+    # A stop takes the answer to its request (or the end of the process,
+    # for its inner monitor) and then waits for the end of the process.
+    # When that message is there already, the real caller takes both in
+    # one run: the mailbox was compared at the first of the two steps,
+    # which has the second message among those before its own.
+    {taken?, w} =
+      cond do
+        op == "ack" ->
+          {false, put_in(w.acked[p], mailbox(vars, p))}
+
+        act == "receive" and input in Map.get(w.acked, p, []) ->
+          {true, %{w | acked: Map.delete(w.acked, p)}}
+
+        true ->
+          {false, %{w | acked: Map.delete(w.acked, p)}}
+      end
+
     step =
       Map.merge(base, %{
         do: :turn,
@@ -1481,8 +1502,8 @@ defmodule GlaPlus.Replay.Nodes do
         answer: if(out == "chose", do: plain(hd(args))),
         loc: if(op not in ["ret", "receive", "timed_out", "ends"], do: here),
         enter: enter(act, last["in"]),
-        box: box(act, p, input, before, vars),
-        others: others,
+        box: if(taken?, do: nil, else: box(act, p, input, before, vars)),
+        others: if(taken?, do: [], else: others),
         born: started(vars) -- started(before),
         ends_now: Map.new(base.died, fn {p, _} -> {p, true} end),
         allow: elem(links, 1) -- elem(links, 0),
@@ -1564,7 +1585,20 @@ defmodule GlaPlus.Replay.Nodes do
     "this step is in GLA+'s own model of #{Path.rootname(name)} (#{file}), and the script does not replay this part of it"
   end
 
-  defp no_stops(file, _out), do: "the code is in #{file}, where the script has no stops"
+  defp no_stops(file, _out) do
+    if Path.basename(file) in ["gen.erl", "sys.erl", "proc_lib.erl"] do
+      "a request to a process that goes through OTP's #{Path.rootname(Path.basename(file))} module here is not replayed (:sys.get_state, :sys.replace_state and the like, to a process of any node). Of the requests of OTP the script follows GenServer.call and cast, a stop of a process of another node, multi_call and :erpc"
+    else
+      "the code is in #{file}, where the script has no stops"
+    end
+  end
+
+  # an operation of OTP's own code for which the script has no stop
+  defp no_stop_at(op) when op in ["start_timer", "send_after", "cancel_timer", "read_timer"],
+    do:
+      "a timer of OTP's own code is not replayed: the time limit of a GenServer.multi_call, for one. The script follows such a call only without a time limit (:infinity)"
+
+  defp no_stop_at(_op), do: "the script has no stop at this operation"
 
   defp ops(scenario), do: scenario |> gates() |> Map.new(fn {_, op} -> {op, true} end)
 
@@ -1660,7 +1694,7 @@ defmodule GlaPlus.Replay.Nodes do
         ["signal", "linkreq_gone"] -> ["linkreq"]
         ["signal", "exit"] -> ["exit", "gnexit"]
         ["signal", kind] -> [kind]
-        ["exit" | _] -> ["exit", "gnexit", "farexit"]
+        ["exit" | _] -> ["exit", "gnexit", "farexit", "link"]
         ["named" <> _, kind, _] -> [kind]
       end
 

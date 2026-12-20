@@ -76,6 +76,88 @@ defmodule GlaPlus.Step141ReplayCallsTest do
     end
   end
 
+  # The worker of an :erpc call ends with exit({ref, :return, value}), and
+  # a process that the job has linked to it ends with that reason too.
+  test "a process linked to the worker of an :erpc call ends with the worker" do
+    path =
+      pair(:linked, :idle, :gone)
+      |> Map.merge(%{
+        name: "replay_calls_linked",
+        allow_crash: true,
+        bounds: %{max_int: 5000, max_spawns: 2},
+        clients: [
+          alice: {@fix, :linked, [{:pid, :bob}, :call]},
+          bob: {@fix, :idle, [{:pid, :alice}]}
+        ]
+      })
+      |> script()
+
+    text = File.read!(path)
+    # (the step in which it ends, with the worker's reason)
+    assert text =~ ~s(died: [spawned2: {:"$ref", :return, {:"$pid", :spawned2}}])
+    assert reproduced(path) =~ "alice: {:ok, :gone}"
+    not_reproduced(change(path, "ends.exs", "alice: {:ok, :gone}", "alice: {:ok, :alive}"))
+    # another reason for its end
+    bad =
+      change(
+        path,
+        "reason.exs",
+        ~s(died: [spawned2: {:"$ref", :return, {:"$pid", :spawned2}}]),
+        "died: [spawned2: :normal]"
+      )
+
+    could_not(bad, ~r/spawned2 ends with/)
+  end
+
+  # GenServer.reply to an alias that is closed is a send all the same: it
+  # makes the connection again, and both nodes see the other come up.
+  describe "an answer to a closed alias of another node" do
+    @controls Fix.ReplayControls
+
+    defp late(value) do
+      pair(:gives_up, :answers_late, value)
+      |> Map.merge(%{
+        name: "replay_calls_late_reply",
+        files: ["test/fixtures/replay_controls.ex"],
+        bounds: %{max_int: 1000, max_spawns: 1},
+        clients: [
+          alice: {@controls, :gives_up, [{:pid, :bob}]},
+          bob: {@controls, :answers_late, [{:pid, :alice}]}
+        ],
+        finally: [{@controls, :not_this, [:alice, value]}]
+      })
+    end
+
+    test "makes the connection again" do
+      path = script(late(:up))
+      assert reproduced(path) =~ "alice: {:ok, :up}"
+      not_reproduced(change(path, "ends.exs", "alice: {:ok, :up}", "alice: {:ok, :down}"))
+      # a trace without the step in which the nodes connect
+      bad = drop(path, "no_dial.exs", ~r/the nodes reconnect/)
+      could_not(bad, ~r//)
+    end
+
+    test "with the time limit of a multi_call there is no script, in plain words" do
+      scenario =
+        pair(:give_up_and_cut, :late_reply, :answered)
+        |> Map.merge(%{
+          name: "replay_calls_late_timer",
+          bounds: %{max_int: 1000, max_spawns: 1, max_timer_fires: 1},
+          finally: [{@fix, :not_this, [:bob, :answered]}]
+        })
+        |> Scenario.new()
+
+      r = Check.run(scenario)
+      assert r.kind == :counterexample, Check.format(r)
+
+      assert_raise ArgumentError,
+                   ~r/cannot replay this trace: step \d+: start_timer.*a timer of OTP's own code is not replayed: the time limit of a GenServer.multi_call/,
+                   fn ->
+                     Replay.script(r, scenario)
+                   end
+    end
+  end
+
   # :erpc reads the clock itself for a call with a time. The model has
   # :erpc as a part of its own, without that: the stub is for the
   # program's calls, and the script's copy of :erpc keeps the real clock.

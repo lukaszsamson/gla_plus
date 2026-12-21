@@ -7016,3 +7016,38 @@ and cancellation of the temporary subscription with
 Omitting the second ask deadlocks the client in the model. This is
 a control in the application, not a bug in GenStage. The check covers
 one subscription and no resubscription or buffered backlog.
+
+## Step 160. Reuse the segment of a preferred step
+
+On a chain of preferred steps the kernel used to run each selected
+segment twice. `GlaFirst` settled the segment to classify it, then
+`Run`, `Recv` or `Receive` settled it again. The candidate now carries
+the settled value into the action. It lasts for just that step. A wake
+has no prepared value. The actions still check their guards and update
+the mailbox, and TLC still sees every state, bound and trace entry.
+
+For the three-node Group cut from step 158, a temporary invariant
+`TLCGet("distinct") < 12000` stopped TLC at the same prefix each time.
+One worker, TLC 1.7.4, JDK 21, 2500 MB heap, node and far steps enabled.
+The first pair ran the old kernel first (56 s, then 47 s), the second
+ran the new one first (46 s, then 57 s). All four generated 17,236
+states with 337 still queued. Both pairs gave the same 420 states
+in the trace after ignoring kernel source line numbers. The mean
+elapsed time fell by about 18% on this prefix. These runs stopped
+before completing the search.
+
+## Step 161. GenStage resubscription with a backlog
+
+The producer returns three events for one unit of demand. After the
+first event the consumer uses `GenStage.sync_resubscribe/4` with the
+old tag. It sees cancellation of that tag with `{:cancel, :replace}`
+and receives events 2 and 3 under the new tag, one per ask. The
+producer's local client reads `GenStage.estimate_buffered_count/1`
+after each event and before the next ask. A remote call here would
+trip `GlaNodeStepsOk` and repeat the check with steps apart.
+
+The counts were 2, 1 and 0, both in the model (914 distinct states
+apart, 908 together) and on two real nodes. Asking on the old tag
+instead leaves the client waiting for event 3. This control tests
+a caller mistake. The scenario replaces a subscription on a live
+connection and keeps the backlog within the configured buffer size.

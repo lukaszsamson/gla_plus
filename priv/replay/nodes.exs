@@ -43,7 +43,14 @@ defmodule GlaReplay.Gate do
   end
 
   defp spin(k) do
-    :erlang.yield()
+    if :ets.member(:gla_gates, {self(), :timer}) do
+      receive do
+      after
+        1 -> :ok
+      end
+    else
+      :erlang.yield()
+    end
 
     case :ets.lookup(:gla_gates, {self(), :go}) do
       [{_, ^k, value}] -> value
@@ -91,6 +98,19 @@ defmodule GlaReplay.Gate do
   def effect(op, m, f, args, loc) when op in ["call", "start"] do
     stop({:before, op, args, loc})
     apply(m, f, args)
+  end
+
+  def effect(op, m, f, args, loc) when op in ["start_timer", "cancel_timer"] do
+    stop({:before, op, args, loc})
+    result = apply(m, f, args)
+    # OTP 29 pauses a suspended process's timers. While one is set
+    # keep the process at the ETS gate, without suspending it.
+    if op == "start_timer" do
+      :ets.insert(:gla_gates, {{self(), :timer}, true})
+    end
+
+    stop({:timer, result})
+    result
   end
 
   def effect("multi_monitor", m, f, [:process, _, [tag: tag]] = args, loc) do
@@ -166,7 +186,26 @@ defmodule GlaReplay.Gate do
   end
 
   def effect("gn_" <> _ = op, :global, f, args, loc) do
+    args =
+      case args do
+        [name, pid, {mod, fun}] when mod != :global ->
+          [name, pid, Function.capture(mod, fun, 3)]
+
+        _ ->
+          args
+      end
+
     stop({:before, op, args, loc})
+
+    args =
+      case args do
+        [name, pid, fun] when is_function(fun, 3) ->
+          [name, pid, fn n, a, b -> resolve(fun, n, a, b) end]
+
+        _ ->
+          args
+      end
+
     result = apply(:global, f, args)
     stop({:global, result})
 
@@ -221,6 +260,24 @@ defmodule GlaReplay.Gate do
     result
   end
 
+  defp resolve(fun, name, remote, local) do
+    stop({:worker, {:resolver, name, remote, local}})
+
+    # Compare the model's callback result, then let global:resolve_it/4
+    # catch any exception itself, as it would without the stop.
+    try do
+      fun.(name, remote, local)
+    catch
+      kind, reason ->
+        stop({:before, "ret", [if(kind == :throw, do: reason, else: :none)], nil})
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    else
+      result ->
+        stop({:before, "ret", [result], nil})
+        result
+    end
+  end
+
   # For a local request the trace of the spawn already stops the child.
   # On another node the agent first learns of it here.
   def worker(caller, f, args) do
@@ -244,8 +301,11 @@ defmodule GlaReplay.Gate do
 
   # A server is started before all of the processes are known that its
   # argument names, as `{:pid, name}`: they are put in when it goes on.
-  def init(arg, fun) do
-    stop({:enter, :init, [arg]})
+  def init(arg, fun), do: init(arg, fun, :init)
+  def sm_init(arg, fun), do: init(arg, fun, :sm_init)
+
+  defp init(arg, fun, kind) do
+    stop({:enter, kind, [arg]})
     [{_, pids}] = :ets.lookup(:gla_gates, :gla_given)
     result = fun.(given(arg, pids))
     stop({:before, "ret", [result], nil})
@@ -520,7 +580,7 @@ defmodule GlaReplay.Agent do
   defp run(pid, wait, until, quiet, s) do
     receive do
       {:at, ^pid, k, what} ->
-        suspend(pid)
+        unless :ets.member(:gla_gates, {pid, :timer}), do: suspend(pid)
         {{:stop, what}, drain(%{s | pending: Map.put(s.pending, pid, k)})}
 
       {:DOWN, _, :process, ^pid, reason} ->
@@ -678,6 +738,33 @@ defmodule GlaReplay.Instrument do
     for arity <- [2, 3], into: %{}, do: {{mod, :start_link, arity}, {copy, :start_link}}
   end
 
+  # Only redirect wrappers the program actually imports. Keep the
+  # installed release's argument checks and handling of errors.
+  def wrappers(modules, gates) do
+    imports =
+      for {mod, beam} <- modules, reduce: MapSet.new() do
+        set ->
+          {:ok, {^mod, [imports: calls]}} = :beam_lib.chunks(beam, [:imports])
+          MapSet.union(set, MapSet.new(calls))
+      end
+
+    for {mod, copy, calls} <- [
+          {:rpc, :gla_rpc, [:call, :cast, :multicall, :async_call, :yield, :nb_yield]},
+          {GenServer, GlaReplay.GenServer, [:abcast]},
+          {:gen_server, :gla_abcast, [:abcast]}
+        ],
+        redirects =
+          for({m, f, _} = key <- imports, m == mod, f in calls, into: %{}, do: {key, {copy, f}}),
+        map_size(redirects) > 0 do
+      {^mod, beam, _} = :code.get_object_code(mod)
+      # The rpc wrapper delegates to the instrumented erpc copy.
+      calls =
+        if mod == :rpc, do: Map.filter(gates, fn {{m, _, _}, _} -> m == :erpc end), else: gates
+
+      {{copy, module(mod, beam, calls, copy)}, redirects}
+    end
+  end
+
   # Use the installed OTP protocols. Only calls in the program go
   # through these copies, never the peers' own calls.
   def protocols(steps, gates) do
@@ -764,8 +851,20 @@ defmodule GlaReplay.Instrument do
 
     callbacks =
       cond do
-        Enum.any?(behaviours, &(&1 in @servers)) -> Enum.filter(@callbacks, &(&1 in exported))
-        true -> []
+        :gen_statem in behaviours ->
+          states =
+            for {f, 3} <- exported,
+                {:handle_event, 4} not in exported,
+                f not in [:terminate, :format_status],
+                do: {f, 3}
+
+          [:statem | Enum.filter(@callbacks, &(&1 in exported)) ++ states]
+
+        Enum.any?(behaviours, &(&1 in @servers)) ->
+          Enum.filter(@callbacks, &(&1 in exported))
+
+        true ->
+          []
       end
 
     Process.put(:gla_file, "nofile")
@@ -802,13 +901,19 @@ defmodule GlaReplay.Instrument do
                ] ->
           [fun]
 
+        {:function, _, name, _, _} = fun
+        when copy in [:gla_abcast, GlaReplay.GenServer] and
+               name not in [:abcast, :do_abcast, :do_send] ->
+          [fun]
+
         # multi_call also unaliases in its after clause, after mc_recv
         # has already done so. Leave the cleanup alone.
         {:function, _, :multi_call, 4, _} = fun when copy == :gla_multi ->
           form(fun, Map.delete(gates, {:erlang, :unalias, 1}), callbacks)
 
         {:function, _, name, _, _} = fun
-        when copy == :gla_multi and name not in [:multi_call, :mc_send, :mc_recv, :mc_recv_tmo] ->
+        when copy == :gla_multi and
+               name not in [:multi_call, :mc_send, :mc_recv, :mc_recv_tmo, :mc_cancel_timer] ->
           [fun]
 
         other ->
@@ -838,7 +943,22 @@ defmodule GlaReplay.Instrument do
       fun = {:fun, a, {:clauses, [{:clause, a, params, [], [inner]}]}}
 
       to =
-        if name == :init, do: {:init, vars}, else: {:callback, [{:atom, a, name}, list(vars, a)]}
+        cond do
+          name == :init and :statem in callbacks ->
+            {:sm_init, vars}
+
+          name == :init ->
+            {:init, vars}
+
+          :statem in callbacks and arity == 3 and name != :terminate ->
+            [type, message, data] = vars
+
+            {:callback,
+             [{:atom, a, :handle_event}, list([type, message, {:atom, a, name}, data], a)]}
+
+          true ->
+            {:callback, [{:atom, a, name}, list(vars, a)]}
+        end
 
       body =
         {:call, a, {:remote, a, {:atom, a, GlaReplay.Gate}, {:atom, a, elem(to, 0)}},
@@ -1601,6 +1721,7 @@ defmodule GlaReplay.Main do
       names: %{},
       where: %{},
       at: %{},
+      timers: %{},
       callback: %{},
       states: %{},
       results: %{},
@@ -1770,6 +1891,11 @@ defmodule GlaReplay.Main do
         {beam, redirects}, {extra, gates} -> {[beam | extra], Map.merge(gates, redirects)}
       end)
 
+    {extra, gates} =
+      Enum.reduce(Instrument.wrappers(modules, gates), {extra, gates}, fn
+        {beam, redirects}, {extra, gates} -> {[beam | extra], Map.merge(gates, redirects)}
+      end)
+
     {global, redirects} = Instrument.global(c.steps)
     gates = Map.merge(gates, redirects)
     extra ++ global ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
@@ -1854,6 +1980,21 @@ defmodule GlaReplay.Main do
     if step.links, do: links(s, step.links)
     :ok = Wire.ask({:flush, step.flying})
     s
+  end
+
+  defp take(%{do: :timer, proc: p, timer: id}, s) do
+    {ref, msg} = Map.fetch!(s.timers, id)
+    await_timer(s, p, {:timeout, ref, msg}, :erlang.monotonic_time(:millisecond) + 3000)
+    %{s | timers: Map.delete(s.timers, id)}
+  end
+
+  defp take(%{do: :gn_resolve, proc: p, site: site, args: expected}, s) do
+    [name, remote, local] = args(expected, s)
+
+    case ask(s, site, {:worker, {:resolver, name, remote, local}, @time}) do
+      pid when is_pid(pid) -> known(s, p, site, pid)
+      _ -> cannot(s, "no matching :global name resolver on #{site}")
+    end
   end
 
   defp take(%{do: :nothing}, s), do: s
@@ -2094,9 +2235,19 @@ defmodule GlaReplay.Main do
 
   defp reached({{:stop, {:enter, name, args}}, s}, step, p) do
     case step.enter do
-      nil -> :ok
-      {^name, arg} -> same(s, "#{p}, #{name}:", arg, hd(args))
-      {other, _} -> cannot(s, "#{p} is called with #{name}, not with #{other}")
+      nil ->
+        :ok
+
+      {:handle_event, event} when name == :handle_event ->
+        [type, content, state, data] = args
+        same(s, "#{p}, event:", event, {type, content})
+        same(s, "#{p}, state:", norm(s.states[p], s), {state, data})
+
+      {^name, arg} ->
+        same(s, "#{p}, #{name}:", arg, hd(args))
+
+      {other, _} ->
+        cannot(s, "#{p} is called with #{name}, not with #{other}")
     end
 
     s = put_in(s.callback[p], name)
@@ -2147,6 +2298,32 @@ defmodule GlaReplay.Main do
   end
 
   # what the process does at its stop, and where it is then
+  defp perform("start_timer", {_, _, [_, _, msg], _}, step, p, s) do
+    case go(step, p, nil, s) do
+      {{:stop, {:timer, ref}}, s} when is_reference(ref) ->
+        s = put_in(s.timers[step.timer], {ref, msg})
+        put_in(s.at[p], :after)
+
+      _ ->
+        cannot(s, "#{p} did not start a timer")
+    end
+  end
+
+  defp perform("cancel_timer", {_, _, [ref], _}, step, p, s) do
+    if not match?({^ref, _}, s.timers[step.timer]),
+      do: cannot(s, "#{p} cancelled a different timer")
+
+    case go(step, p, nil, s) do
+      {{:stop, {:timer, result}}, s} ->
+        same(s, "#{p}, timer cancelled:", step.answer != false, result != false)
+        s = %{s | timers: Map.delete(s.timers, step.timer)}
+        put_in(s.at[p], :after)
+
+      _ ->
+        cannot(s, "#{p} did not cancel its timer")
+    end
+  end
+
   defp perform("receive", stop, _step, p, s), do: put_in(s.at[p], stop)
   defp perform("timed_out", stop, _step, p, s), do: put_in(s.at[p], stop)
 
@@ -2292,6 +2469,23 @@ defmodule GlaReplay.Main do
 
     for pair <- step.allow, do: Wire.ask({:forbid, pair})
     s
+  end
+
+  # Match the real reference here, before norm/2 erases reference identity.
+  defp await_timer(s, p, timeout, until) do
+    case ask(s, s.where[p], {:mailbox, s.pids[p]}) do
+      {:alive, info} ->
+        unless timeout in info.messages do
+          if :erlang.monotonic_time(:millisecond) >= until,
+            do: cannot(s, "#{p} did not get its timeout")
+
+          Process.sleep(5)
+          await_timer(s, p, timeout, until)
+        end
+
+      _ ->
+        cannot(s, "#{p} died before its timeout")
+    end
   end
 
   # Advance only the peer queue consumed by PgDeliver. Discovery can
@@ -2491,16 +2685,53 @@ defmodule GlaReplay.Main do
   # the state of a server after a callback
   defp state(s, p, callback, result) do
     case {callback, result} do
-      {:init, {:ok, state}} -> put_in(s.states[p], state)
-      {:init, {:ok, state, _}} -> put_in(s.states[p], state)
-      {:terminate, _} -> s
-      {_, {:reply, _, state}} -> put_in(s.states[p], state)
-      {_, {:reply, _, state, _}} -> put_in(s.states[p], state)
-      {_, {:noreply, state}} -> put_in(s.states[p], state)
-      {_, {:noreply, state, _}} -> put_in(s.states[p], state)
-      {_, {:stop, _, state}} -> put_in(s.states[p], state)
-      {_, {:stop, _, _, state}} -> put_in(s.states[p], state)
-      _ -> s
+      {:sm_init, {:ok, name, data}} ->
+        put_in(s.states[p], {name, data})
+
+      {:sm_init, {:ok, name, data, _}} ->
+        put_in(s.states[p], {name, data})
+
+      {:handle_event, {:next_state, name, data}} ->
+        put_in(s.states[p], {name, data})
+
+      {:handle_event, {:next_state, name, data, _}} ->
+        put_in(s.states[p], {name, data})
+
+      {:handle_event, {kind, data}} when kind in [:keep_state, :repeat_state] ->
+        put_in(s.states[p], {elem(s.states[p], 0), data})
+
+      {:handle_event, {kind, data, _}} when kind in [:keep_state, :repeat_state] ->
+        put_in(s.states[p], {elem(s.states[p], 0), data})
+
+      {:init, {:ok, state}} ->
+        put_in(s.states[p], state)
+
+      {:init, {:ok, state, _}} ->
+        put_in(s.states[p], state)
+
+      {:terminate, _} ->
+        s
+
+      {_, {:reply, _, state}} ->
+        put_in(s.states[p], state)
+
+      {_, {:reply, _, state, _}} ->
+        put_in(s.states[p], state)
+
+      {_, {:noreply, state}} ->
+        put_in(s.states[p], state)
+
+      {_, {:noreply, state, _}} ->
+        put_in(s.states[p], state)
+
+      {_, {:stop, _, state}} ->
+        put_in(s.states[p], state)
+
+      {_, {:stop, _, _, state}} ->
+        put_in(s.states[p], state)
+
+      _ ->
+        s
     end
   end
 
@@ -2741,6 +2972,9 @@ defmodule GlaReplay.Main do
           # (a server may have been given its next message already)
           list =
             case s.at[name] do
+              {:enter, :handle_event, [{:call, from}, m | _]} -> [{:"$gen_call", from, m} | list]
+              {:enter, :handle_event, [:cast, m | _]} -> [{:"$gen_cast", m} | list]
+              {:enter, :handle_event, [:info, m | _]} -> [m | list]
               {:enter, :handle_info, [m | _]} -> [m | list]
               {:enter, :handle_cast, [m | _]} -> [{:"$gen_cast", m} | list]
               {:enter, :handle_call, [m, from | _]} -> [{:"$gen_call", from, m} | list]

@@ -137,7 +137,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
       could_not(bad, ~r//)
     end
 
-    test "with the time limit of a multi_call there is no script, in plain words" do
+    test "after the multi_call timeout, :sys.get_state still prevents replay" do
       scenario =
         pair(:give_up_and_cut, :late_reply, :answered)
         |> Map.merge(%{
@@ -151,7 +151,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
       assert r.kind == :counterexample, Check.format(r)
 
       assert_raise ArgumentError,
-                   ~r/cannot replay this trace: step \d+: start_timer.*a timer of OTP's own code is not replayed: the time limit of a GenServer.multi_call/,
+                   ~r/cannot replay this trace: step \d+: monitor.*:sys.get_state/,
                    fn ->
                      Replay.script(r, scenario)
                    end

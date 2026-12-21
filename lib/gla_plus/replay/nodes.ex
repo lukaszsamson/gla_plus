@@ -143,6 +143,8 @@ defmodule GlaPlus.Replay.Nodes do
   # The calls a process of the script stops at, and the name the trace has
   # for each (the compiler's table, without what is left out below).
   @gates %{
+    {:erlang, :start_timer, 3} => "start_timer",
+    {:erlang, :cancel_timer, 1} => "cancel_timer",
     {:global, :register_name, 2} => "gn_register",
     {:global, :register_name, 3} => "gn_register",
     {:global, :re_register_name, 2} => "gn_replace",
@@ -236,6 +238,12 @@ defmodule GlaPlus.Replay.Nodes do
     {Supervisor, :stop, 3} => "stop",
     {:gen_server, :stop, 1} => "stop",
     {:gen_server, :stop, 3} => "stop",
+    {:gen_statem, :call, 2} => "call",
+    {:gen_statem, :call, 3} => "call",
+    {:gen_statem, :cast, 2} => "cast",
+    {:gen_statem, :reply, 2} => "reply",
+    {:gen_statem, :start, 3} => "start",
+    {:gen_statem, :start_link, 3} => "start",
     {:gen_statem, :stop, 1} => "stop",
     {:gen_statem, :stop, 3} => "stop",
     {:sys, :terminate, 2} => "stop",
@@ -377,11 +385,12 @@ defmodule GlaPlus.Replay.Nodes do
   defp config(result, scenario, states, expect, paths, claim) do
     first = hd(states).vars
     last = List.last(states).vars
-    all = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.clients)
+    servers = Keyword.keys(scenario.servers ++ scenario.statems)
+    all = servers ++ Keyword.keys(scenario.clients)
     started = started(last) -- started(first)
 
     ends =
-      for(name <- all, do: {name, ended(name, last, name in Keyword.keys(scenario.servers))}) ++
+      for(name <- all, do: {name, ended(name, last, name in servers)}) ++
         for name <- started, do: {name, ended(name, last, true)}
 
     {wait, expect} = Keyword.pop(expect, :wait, 300)
@@ -407,7 +416,11 @@ defmodule GlaPlus.Replay.Nodes do
       gates: gates(scenario),
       stubs: scenario.stubs,
       servers:
-        for({name, {mod, arg}} <- scenario.servers, do: {name, {GenServer, :start, [mod, arg]}}),
+        for({name, {mod, arg}} <- scenario.servers, do: {name, {GenServer, :start, [mod, arg]}}) ++
+          for(
+            {name, {mod, arg}} <- scenario.statems,
+            do: {name, {:gen_statem, :start, [mod, arg, []]}}
+          ),
       clients: scenario.clients,
       restart: scenario.restart,
       keep_alive: scenario.keep_alive,
@@ -565,8 +578,8 @@ defmodule GlaPlus.Replay.Nodes do
 
           "the stub #{inspect(mod)}.#{fun}/#{arity} must be exported by a module of the scenario's files: or modules: (the script puts its stops into those modules, and runs the stub on the nodes from there)"
 
-        s.statems != [] ->
-          "a gen_statem is not replayed on several nodes"
+        Enum.any?(Keyword.keys(s.statems), fn p -> not Enum.any?(s.nodes, &(p in elem(&1, 1))) end) ->
+          "a gen_statem must be assigned to a node"
 
         s.registry == :source ->
           "a Registry is not replayed on several nodes"
@@ -1017,6 +1030,7 @@ defmodule GlaPlus.Replay.Nodes do
       boxes: %{},
       seq: 0,
       waits: %{},
+      timers: %{},
       enumerating: %{},
       acked: %{},
       stopping: %{},
@@ -1026,7 +1040,7 @@ defmodule GlaPlus.Replay.Nodes do
     }
   end
 
-  @turns ~w(recv run receive resume started down fardown timeout)
+  @turns ~w(recv run receive resume started down fardown timeout event)
 
   defp step(n, before, vars, line, w, scenario, files) do
     {:rec, last} = vars["last"]
@@ -1127,16 +1141,39 @@ defmodule GlaPlus.Replay.Nodes do
         match?(["recv", _], out) and pg_scope?(before, last["p"]) ->
           {base, w}
 
-        act in ["gn_reach", "gn_resolve", "gn_resolved"] ->
-          cannot(
-            n,
-            "#{line.text}: a name server of :global takes this step at its own moment. The script cannot schedule it."
-          )
+        act == "gn_resolve" ->
+          {:rec, job} = Value.get(vars["sys"], "gnResolver")
+          worker = job["worker"]
+          owners = for key <- ["hi", "lo"], do: {:pid, name(Value.get(job[key], "pid"))}
+          args = [term(job["name"]) | owners]
+          step = %{do: :gn_resolve, proc: name(worker), site: place(vars, worker), args: args}
+          {Map.merge(base, step), w}
+
+        act == "gn_resolved" ->
+          {base, w}
+
+        act == "gn_reach" ->
+          cannot(n, "#{line.text}: a :global registrar using a stale peer list is not replayed")
+
+        act == "tick" and Enum.any?(w.timers, fn {_, timer} -> out == ["time", timer.at] end) ->
+          # Only the following Fire is observable. The peer must actually
+          # receive the matching timeout before we release it.
+          {base, w}
+
+        act == "fire" and match?(["timer", {:rec, %{"t" => [_, {:rec, %{"r" => _}}, _]}}], out) ->
+          [_, {:rec, %{"t" => [_, {:rec, %{"r" => ref}}, _]}}] = out
+          timer = w.timers[ref] || cannot(n, "a timeout without a replayed start_timer")
+
+          if timer.proc != p or term(List.last(out)) != {:timeout, :"$ref", timer.msg},
+            do: cannot(n, "the timeout differs from the timer that was started")
+
+          {Map.merge(base, %{do: :timer, timer: timer.id}),
+           %{w | timers: Map.delete(w.timers, ref)}}
 
         act in ["fire", "tick", "stall"] ->
           cannot(
             n,
-            "a timer fires here, or time passes: the time limit of a call, of a stop or of a start, Process.sleep or a message sent after a time. A trace in which that happens is not replayed: on real nodes a timer fires when their clocks say so, not at this step. (A timer that a stub of the scenario replaces is replayed.)"
+            "a timer fires here, or time passes: the time limit of a call, of a stop or of a start, Process.sleep or a message sent after a time. Only a short start_timer to self or a timer replaced by a stub can be replayed here."
           )
 
         act in @turns or (act == "gn_resume" and match?(["sys", "gl_reply", _], out)) ->
@@ -1412,13 +1449,23 @@ defmodule GlaPlus.Replay.Nodes do
     dead? = dead(before, p) == nil and dead(vars, p) != nil
     # The server takes the first mailbox entry. StopAsked and AsCall
     # translate it for the trace (a system request or a raw $gen_call).
+    # A queued or state-enter event has no corresponding mailbox entry.
+    delivery =
+      if act == "event" do
+        frame = Value.get(before["frame"], last["p"])
+        sm = before["sys"] |> Value.get("sm") |> Value.get(last["p"])
+        if Value.get(frame, "pc") == "idle" and Value.get(sm, "q") == [], do: "recv", else: act
+      else
+        act
+      end
+
     input =
-      case {act, mailbox(before, p)} do
+      case {delivery, mailbox(before, p)} do
         {"recv", [m | _]} -> m
         _ -> last["in"]
       end
 
-    others = look(act, p, input, before, w, n)
+    others = look(delivery, p, input, before, w, n)
 
     # (Process.exit/2 is one or the other, with the release of Elixir)
     args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
@@ -1455,7 +1502,8 @@ defmodule GlaPlus.Replay.Nodes do
     protocol =
       prelude and
         (out == "send" or
-           (out == "sys" and hd(args) in ~w(alias monitor demonitor unalias nodes make_ref)))
+           (out == "sys" and
+              hd(args) in ~w(alias monitor demonitor unalias nodes make_ref start_timer cancel_timer)))
 
     pg = match?("lib/gla_plus/models/pg.ex:" <> _, here)
 
@@ -1474,6 +1522,9 @@ defmodule GlaPlus.Replay.Nodes do
 
     {op, value} =
       case {out, args} do
+        {"sys", ["erpc", [_, _, {:rec, %{"a" => "spawn"}}]]} ->
+          cannot(n, "a remote Node.spawn is not replayed")
+
         {"sys", ["erpc", [site, _, _]]} ->
           {"erpc", [term(site)]}
 
@@ -1557,7 +1608,7 @@ defmodule GlaPlus.Replay.Nodes do
         answer: if(out == "chose", do: plain(hd(args))),
         loc: if(op not in ["ret", "receive", "timed_out", "ends"], do: here),
         enter: enter(act, last["in"]),
-        box: if(taken?, do: nil, else: box(act, p, input, before, vars)),
+        box: if(taken?, do: nil, else: box(delivery, p, input, before, vars)),
         others: if(taken?, do: [], else: others),
         born: started(vars) -- started(before),
         ends_now: Map.new(base.died, fn {p, _} -> {p, true} end),
@@ -1598,10 +1649,12 @@ defmodule GlaPlus.Replay.Nodes do
           %{step | value: [term(scope)], born: [name(pid)]}
 
         {"gn_" <> _, [_, params]} ->
-          value = Enum.map(params, &term/1)
-
-          if op in ["gn_register", "gn_replace"] and not match?([_, _, {:global, _}], value),
-            do: cannot(n, "a custom :global name resolver is not replayed")
+          # Models.Global pairs the resolver with its catch wrapper.
+          value =
+            case Enum.map(params, &term/1) do
+              [name, pid, {:"$fun", :"$fun"}] -> [name, pid, :"$fun"]
+              value -> value
+            end
 
           # A blocked call may also consume a message. Check the receive
           # and arguments now and release the caller on GnResume.
@@ -1646,6 +1699,33 @@ defmodule GlaPlus.Replay.Nodes do
           step
       end
 
+    {step, w} =
+      case {op, args} do
+        {"start_timer", [_, [time, dest, msg]]} ->
+          ms = term(time)
+
+          if ms not in 0..2000 or term(dest) != {:"$pid", p},
+            do: cannot(n, "only a start_timer to self of at most 2000 ms is replayed")
+
+          ref = [last["p"], Value.get(before["refc"], last["p"])]
+          timer = %{id: n, proc: p, msg: term(msg), at: Value.get(before["sys"], "now") + ms}
+
+          {Map.merge(step, %{value: [ms, term(dest), term(msg)], timer: n}),
+           put_in(w.timers[ref], timer)}
+
+        {"cancel_timer", [_, [{:rec, %{"r" => ref}}]]} ->
+          timer = w.timers[ref] || cannot(n, "a cancel without a pending start_timer")
+
+          {Map.merge(step, %{timer: timer.id, answer: choice(vars, last["p"])}),
+           %{w | timers: Map.delete(w.timers, ref)}}
+
+        {timer, _} when timer in ["start_timer", "cancel_timer"] ->
+          cannot(n, "timer options are not replayed")
+
+        _ ->
+          {step, w}
+      end
+
     w =
       case step.op do
         "gn_names" when is_list(step.answer) -> put_in(w.enumerating[p], length(step.answer) - 1)
@@ -1681,8 +1761,10 @@ defmodule GlaPlus.Replay.Nodes do
 
   # an operation of OTP's own code for which the script has no stop
   defp no_stop_at(op) when op in ["start_timer", "send_after", "cancel_timer", "read_timer"],
-    do:
-      "a timer of OTP's own code is not replayed: the time limit of a GenServer.multi_call, for one. The script follows such a call only without a time limit (:infinity)"
+    do: "only start_timer/3 to self and cancel_timer/1 are replayed"
+
+  defp no_stop_at(op) when op in ["pg_watch", "pg_unwatch"],
+    do: "a :pg membership monitor is not replayed"
 
   defp no_stop_at(_op), do: "the script has no stop at this operation"
 
@@ -1721,6 +1803,7 @@ defmodule GlaPlus.Replay.Nodes do
   end
 
   # the callback a message is given to, and its first argument
+  defp enter("event", {:rec, ev}), do: {:handle_event, {term(ev["type"]), term(ev["content"])}}
   defp enter("recv", {:rec, %{"k" => "call", "req" => req}}), do: {:handle_call, term(req)}
   defp enter("recv", {:rec, %{"k" => "cast", "req" => req}}), do: {:handle_cast, term(req)}
   defp enter("recv", {:rec, m}), do: {:handle_info, message({:rec, m})}

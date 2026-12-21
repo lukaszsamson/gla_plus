@@ -255,12 +255,12 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       )
     end
 
-    test "a gen_statem" do
+    test "a gen_statem with no node" do
       r = %Check{kind: :counterexample, trace: [%{n: 1, text: "", loc: nil}], states: ""}
       scenario = Scenario.new(pair("no", :asks_cuts, :answers_once, {:bob, 0}))
       scenario = %{scenario | statems: [door: {Fix.RemoteCall.Door, 0}]}
 
-      assert_raise ArgumentError, ~r/a gen_statem is not replayed/, fn ->
+      assert_raise ArgumentError, ~r/a gen_statem must be assigned/, fn ->
         Replay.script(r, scenario)
       end
     end

@@ -115,6 +115,17 @@ Highlander, phoenixframework/group) are listed in "What a result means".
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.
 
+## Installation
+
+Add the beta to `deps/0` in `mix.exs` and run `mix deps.get`.
+
+```elixir
+{:gla_plus, "~> 0.1.0-beta.1", only: [:dev, :test], runtime: false}
+```
+
+See [Getting started](guides/getting_started.md#in-your-own-project)
+for a scenario that uses your compiled modules.
+
 ## Requirements
 
 Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29

@@ -173,8 +173,11 @@ properties":
 
 ## In your own project
 
+Add GLA+ to `deps/0` in `mix.exs` and run `mix deps.get`. Include the
+prerelease in the version requirement so Hex can select a beta.
+
 ```elixir
-{:gla_plus, "~> 0.1", only: [:dev, :test], runtime: false}
+{:gla_plus, "~> 0.1.0-beta.1", only: [:dev, :test], runtime: false}
 ```
 
 A scenario names the modules to check with `modules:`; they are read

@@ -12,6 +12,31 @@ model. Each feature below was compared with real `:peer` nodes (see
 run through them. A pass is a bounded check of the scenario under the
 assumptions the result lists, as on one node.
 
+## OTP support at a glance
+
+The model explores possible schedules. Distributed replay tries one
+counterexample on real peers. A replayable operation can still occur
+in an order that OTP cannot reproduce. The [replay section](#replay-on-real-nodes)
+explains when a script is refused and what a successful run establishes.
+
+| Feature | Model | Distributed replay | Main limit |
+|---|---|---|---|
+| Pid and registered-name sends, receives | Yes | Yes | A real connection delivers earlier packets first. A cut can lose messages. |
+| Links, monitors, exits and aliases | Yes | Partial | Local signals are immediate by default. Use `async_signals: true` to explore delayed delivery. OTP can deliver a disconnect notification earlier. |
+| Node lists, monitors and partitions | Yes | Yes for current nodes and supported monitor options | Up to three nodes. The scenario initiates cuts. `Node.list(:known)` is unsupported. |
+| Node halt and restart | Yes | Yes | Explicit starts with fresh pids. A halt skips graceful shutdown. No halt with shared three-node names. |
+| GenServer calls, casts and replies | Yes | Yes, subject to timeout limits | A lost reply can hide a completed operation. |
+| Remote `GenServer.stop` and supervisor shutdown | Yes | Yes | No replay of local stop, an expired shutdown timer or some races between shutdown and earlier messages. |
+| `GenServer.multi_call` | Yes | Without a time limit | A server counted as bad may have handled the request. No `abcast`. |
+| `:erpc` | Calls, casts, multicalls and individual requests | Supported worker and reply steps | No request collections, absolute timeouts, `:rpc` or `Node.spawn`. |
+| `:global` names | Shared on two nodes and optionally on three | Default resolver and supported partition reports | OTP chooses write timing. No replay of custom resolvers or a registrar reconnecting through a stale peer list. |
+| `:global` locks and transactions | Yes | Single attempts, including rollback | Retries use random delays on real peers. Some lock orders cannot be forced. |
+| `:pg` | Membership, discovery and reads | Partial | A scope can apply several updates together. No membership monitors or duplicate joins by a process. |
+| Registry | Local only | No | No distributed registry. |
+| `:gen_statem` | Yes | No | Distributed replay cannot step through its event loop. |
+| Timers and clocks | Bounded virtual time and stubs | Selected direct clock and timer stubs | Replay cannot force an OTP timer to expire at a particular step. |
+| `:sys` | Selected requests | No | A trace through OTP's system request protocol can be refused. |
+
 ## An example: two instances that each believe they hold
 
 `examples/single_holder/holder.ex` has one instance of a GenServer on
@@ -239,7 +264,32 @@ after the caller was told `nodedown`, or after its timeout, is dropped
 (it goes to an alias that has ended), also when the nodes have a link
 again. `GenServer.cast` is a message on its way and nothing else.
 
-### An example: asking again after `nodedown`
+### OTP support at a glance
+
+The model explores possible schedules. Distributed replay tries one
+counterexample on real peers. A replayable operation can still occur
+in an order that OTP cannot reproduce. The [replay section](#replay-on-real-nodes)
+explains when a script is refused and what a successful run establishes.
+
+| Feature | Model | Distributed replay | Main limit |
+|---|---|---|---|
+| Pid and registered-name sends, receives | Yes | Yes | A real connection delivers earlier packets first. A cut can lose messages. |
+| Links, monitors, exits and aliases | Yes | Partial | Local signals are immediate by default. Use `async_signals: true` to explore delayed delivery. OTP can deliver a disconnect notification earlier. |
+| Node lists, monitors and partitions | Yes | Yes for current nodes and supported monitor options | Up to three nodes. The scenario initiates cuts. `Node.list(:known)` is unsupported. |
+| Node halt and restart | Yes | Yes | Explicit starts with fresh pids. A halt skips graceful shutdown. No halt with shared three-node names. |
+| GenServer calls, casts and replies | Yes | Yes, subject to timeout limits | A lost reply can hide a completed operation. |
+| Remote `GenServer.stop` and supervisor shutdown | Yes | Yes | No replay of local stop, an expired shutdown timer or some races between shutdown and earlier messages. |
+| `GenServer.multi_call` | Yes | Without a time limit | A server counted as bad may have handled the request. No `abcast`. |
+| `:erpc` | Calls, casts, multicalls and individual requests | Supported worker and reply steps | No request collections, absolute timeouts, `:rpc` or `Node.spawn`. |
+| `:global` names | Shared on two nodes and optionally on three | Default resolver and supported partition reports | OTP chooses write timing. No replay of custom resolvers or a registrar reconnecting through a stale peer list. |
+| `:global` locks and transactions | Yes | Single attempts, including rollback | Retries use random delays on real peers. Some lock orders cannot be forced. |
+| `:pg` | Membership, discovery and reads | Partial | A scope can apply several updates together. No membership monitors or duplicate joins by a process. |
+| Registry | Local only | No | No distributed registry. |
+| `:gen_statem` | Yes | No | Distributed replay cannot step through its event loop. |
+| Timers and clocks | Bounded virtual time and stubs | Selected direct clock and timer stubs | Replay cannot force an OTP timer to expire at a particular step. |
+| `:sys` | Selected requests | No | A trace through OTP's system request protocol can be refused. |
+
+## An example: asking again after `nodedown`
 
 `examples/retry/ledger.ex` has a ledger on the node `bank` and a payer
 on the node `shop` that asks again when the node was lost:
@@ -361,6 +411,79 @@ timeout.
 What is not modelled of a call between nodes (the result lists it among
 its assumptions): a link goes only where the scenario's code takes it
 away.
+
+## Checking a batch for missing and late replies
+
+Run the packaged example from the GLA+ checkout with
+`mix gla.check examples/accounting/batch.exs --exhaustive`. In a project
+that depends on GLA+, use `deps/gla_plus/examples/accounting/batch.exs`.
+
+Alice submits `[:a, :b, :a]` to Bob. The second `:a` is a retry. Bob
+answers `:a` with `{:ok, 1}`, rejects `:b` with `{:error, :busy}` and
+sends an end marker. Alice collects replies until the marker and returns
+the requested ids and the answers. These two laws check different
+parts of that exchange.
+
+```elixir
+alias Example.Accounting
+alias GlaPlus.Laws
+
+%{
+  name: "example_batch",
+  files: ["accounting.ex"],
+  nodes: [left: [:alice], right: [:bob]],
+  clients: [
+    alice: {Accounting, :request, [{:pid, :bob}]},
+    bob: {Accounting, :serve, [:all]}
+  ],
+  keep_alive: [:alice],
+  finally: [
+    Laws.requests_accounted_for({Accounting, :requests}, {Accounting, :answers}),
+    Laws.quiescent_mailboxes([:alice])
+  ]
+}
+```
+
+The example passes. Change Bob's argument in a copy of the scenario
+beside `accounting.ex` and run the same check again.
+
+| Argument | What happens | Failing law |
+|---|---|---|
+| `:drop` | Bob omits the rejection. Alice finishes with no terminal answer for `:b`. | `requests_accounted_for/2` |
+| `:late` | Bob sends another success after the marker. Alice's collected answers look correct. | `quiescent_mailboxes/1` |
+
+Keeping Alice alive makes her mailbox observable after she returns.
+The mailbox law also fails if Alice dies. Neither final check proves
+that the end marker ever arrives. Keep the deadlock check enabled.
+
+## GenStage backlog and resubscription
+
+In `test/step159_gen_stage_test.exs` a manual consumer asks for one
+event. The producer emits `[1, 2, 3]` into a stage with a two-event
+buffer. After receiving event 1 the consumer replaces the subscription
+using `GenStage.sync_resubscribe/4`. Its callback asks once on the new
+tag. One further ask drains the buffer.
+
+| Event received | Subscription | Buffered before the next ask |
+|---|---|---|
+| 1 | Original | 2 |
+| 2 | Replacement | 1 |
+| 3 | Replacement | 0 |
+
+The producer's local client reads `GenStage.estimate_buffered_count/1`
+between asks. Asking on the cancelled tag instead leaves event 3
+buffered and the client waiting. For a history law, record the old
+tag's cancellation when the consumer sees it and account for demand
+on each tag separately.
+
+A partition is different. In `test/step163_stage_failures_test.exs`,
+the producer has already dispatched event 1 when the link goes down.
+The consumer can see it before cancellation or miss it entirely.
+After reconnecting it receives event 2 on a fresh subscription.
+Resubscribing alone gives no guarantee of redelivery. The overflow
+checks also show why a delivery law needs an explicit record of drops.
+With capacity two and four queued events, `buffer_keep: :first` keeps
+1 and 2, while `:last` keeps 3 and 4.
 
 ## Calling several servers
 
@@ -833,8 +956,8 @@ An answer to an alias that is closed (`GenServer.reply` after the caller
 has given up) is a send like another: when the nodes are apart it makes
 the connection again, at the step in which the trace has them reconnect.
 
-For `:global` names the script starts the peers with a shared name
-server on two nodes, or on three with `connect_all: true`. It waits for
+For `:global` names the peers share a namespace on two nodes, or on
+three with `connect_all: true`. It waits for
 the initial exchange before starting the clients. The peers call OTP's
 `register_name`, `re_register_name`, `unregister_name`, `whereis_name`,
 `registered_names` and `sync`. The script compares the arguments and

@@ -1,4 +1,4 @@
-defmodule Fix.Accounting do
+defmodule Example.Accounting do
   def request(server) do
     ids = [:a, :b, :a]
     send(server, {:request, self(), ids})

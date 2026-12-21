@@ -61,7 +61,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 154](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 165](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
@@ -100,8 +100,8 @@ package.
 | `shard_t1.exs` | counterexample on three unmodified `Phoenix.Tracker.Shard` processes, with a model of Phoenix.PubSub written in Elixir. [docs/STEP10.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP10.md) |
 
 The examples under `examples/` are in the package: `examples/counter`
-(one node, the getting-started guide), `examples/single_holder` and
-`examples/retry` (two nodes, the distributed guide).
+(one node, the getting-started guide), `examples/single_holder`,
+`examples/retry` and `examples/accounting` (two nodes, the distributed guide).
 
 The checkout protocol of db_connection (`DBConnection.Ownership.Proxy` and
 `DBConnection.Holder`, unmodified) is checked by
@@ -110,7 +110,7 @@ finds the late deadline timeout that db_connection #355 fixed on the code
 before the fix. See
 [docs/STEP14.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP14.md).
 Later libraries (NimblePool, Finch, cowboy, Oban's `Peers.Global`,
-Highlander, phoenixframework/group) are listed in "What a result means".
+Highlander, phoenixframework/group and GenStage) are listed in "What a result means".
 
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.
@@ -120,7 +120,7 @@ every option.
 Add the beta to `deps/0` in `mix.exs` and run `mix deps.get`.
 
 ```elixir
-{:gla_plus, "~> 0.1.0-beta.1", only: [:dev, :test], runtime: false}
+{:gla_plus, "~> 0.1.0-beta.2", only: [:dev, :test], runtime: false}
 ```
 
 See [Getting started](guides/getting_started.md#in-your-own-project)
@@ -137,6 +137,9 @@ cache directory and installed only when its SHA-256 is the pinned one;
 `GLA_TLA2TOOLS` names a jar of your own. `GLA_JAVA_OPTS` gives the JVM
 more options (`-Xmx8g` where a large model runs out of the default
 heap).
+
+The [release checklist](https://github.com/lukaszsamson/gla_plus/blob/main/docs/RELEASE.md)
+covers the version matrix, generators, replay checks and package installation.
 
 In the repository:
 

@@ -53,14 +53,14 @@ clients that each run `Example.Client.increment/1`, and the property.
 ```elixir
 %{
   name: "example_lost_update",
-  files: ["examples/counter/counter.ex"],
+  files: ["counter.ex"],
   servers: [counter: {Example.Counter, 0}],
   clients: [
     alice: {Example.Client, :increment, [{:pid, :counter}]},
     bob: {Example.Client, :increment, [{:pid, :counter}]}
   ],
   bounds: %{max_int: 2},
-  props: "examples/counter/counter_props.tla",
+  props: "counter_props.tla",
   invariants: ["NoLostIncrement"],
   observe: true
 }
@@ -83,6 +83,10 @@ client's function has returned, `Result(c)` is what it returned.
 `TerminalObs` is what a finished run is reported with.
 
 ## Run it
+
+Run from the checkout or prefix the example paths with `deps/gla_plus/`
+in a project using the Hex package. The scenario loads its source and
+property files relative to its own directory.
 
     mix gla.check examples/counter/lost_update.exs --replay
 
@@ -177,7 +181,7 @@ Add GLA+ to `deps/0` in `mix.exs` and run `mix deps.get`. Include the
 prerelease in the version requirement so Hex can select a beta.
 
 ```elixir
-{:gla_plus, "~> 0.1.0-beta.1", only: [:dev, :test], runtime: false}
+{:gla_plus, "~> 0.1.0-beta.2", only: [:dev, :test], runtime: false}
 ```
 
 A scenario names the modules to check with `modules:`; they are read

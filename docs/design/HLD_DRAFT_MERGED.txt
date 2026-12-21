@@ -1729,15 +1729,15 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 161
+Current plan after step 165
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
-Before beta.2, run the full version matrix, slow tests, extended
-generators and repeated peer replays (20 per case). Check the package,
-docs and Dialyzer. Keep the peer isolation changes in the release notes.
+Before publishing beta.2, follow docs/RELEASE.md on the candidate
+commit. The full six-pair matrix, slow suite, extended generators and
+20 replays per case remain outstanding.
 
-Development priorities completed in steps 156 to 161 (see docs/STEP41.md)
+Development priorities completed in steps 156 to 165 (see docs/STEP41.md)
 
   6. Replay :global name operations and shared three-node partitions.
      Custom resolvers and a registrar reconnecting through its old list
@@ -1751,3 +1751,9 @@ Development priorities completed in steps 156 to 161 (see docs/STEP41.md)
   9. Check GenStage across two nodes with manual demand, cancellation on
      disconnect and resubscription while the producer has a backlog.
      Check missing demand and demand on a cancelled subscription.
+ 10. Measure expression evaluation and context lookup on Group.
+ 11. Check GenStage failures, overflow, competing demand, broadcast,
+     partitioning and a ConsumerSupervisor pipeline.
+ 12. Check delivery and demand histories, causal order, read-your-writes
+     and recovery within a probe bound. Linearizability already accepts
+     pending operations.

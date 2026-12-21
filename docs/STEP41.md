@@ -7051,3 +7051,71 @@ apart, 908 together) and on two real nodes. Asking on the old tag
 instead leaves the client waiting for event 3. This control tests
 a caller mistake. The scenario replaces a subscription on a live
 connection and keeps the backlog within the configured buffer size.
+
+## Step 162. Expression evaluation and context lookup
+
+Repeated the three-node Group cut prefix of step 160. One trial
+split the generated `Step` dispatch by membership in constant sets of
+program counters, halving the range down to leaves of at most 48
+cases. Another moved the shared `Calm` scan outside `GlaKind` and
+considered only living processes.
+
+With Java Flight Recorder on JDK 21, the dispatch tree reduced samples
+with `Tool.evalApplImpl` at the top from 813 of 2,057 to 246 of 1,705.
+But `SymbolNodeValueLookupProvider.lookup` then accounted for 411
+samples, in addition to 427 in `Context.lookup` (497 in the original).
+A smaller share for one method does not establish a faster search.
+
+Separate runs used TLC 1.7.4, one worker, seed 7, fingerprint 20, a
+2500 MB heap and `-XX:ActiveProcessorCount=2`. Order was original,
+guards, tree, then the reverse. Other tests ran during some measurements.
+All reached the deliberate 12,000-state cutoff with 17,236 generated
+and 337 queued.
+
+| Variant | Wall seconds | User CPU seconds |
+|---|---|---|
+| Original | 80.67, 78.77 | 125.01, 125.48 |
+| Shared guards | 79.23, 79.62 | 126.29, 125.05 |
+| Dispatch tree | 86.62, 81.72 | 136.00, 133.12 |
+
+Neither change showed a convincing saving. The kernel keeps
+the existing dispatch and guards.
+
+## Step 163. Demand across failure and reconnect
+
+Five two-node checks use GenStage 1.3.2 and its demand dispatcher.
+A killed producer cancels a temporary subscription. When a consumer
+dies with one request outstanding, the replacement uses the outstanding
+demand. The monitor may reach the consumer after it has died, giving
+`:noproc` instead of `:killed`.
+
+A separate check dispatches an event before cutting the link. The
+model includes both loss and delivery. The consumer waits for
+cancellation, reconnects and subscribes with a fresh tag. This time
+the producer gets new demand. With capacity two and a batch of four,
+`:first` and `:last` retain opposite halves and report two discarded.
+Each check compares three runs on real peers with the modeled set.
+That comparison does not require every modeled order to occur.
+
+## Step 164. Competing consumers and a pipeline
+
+On one node the demand dispatcher permits both assignments of two
+events to two subscribers. Broadcast gives both subscribers event 1.
+Withholding the second subscriber's demand deadlocks the client.
+The partition dispatcher routes events 1 and 2 to different partitions
+using the fixture's hash function. In a separate pipeline a producer-
+consumer multiplies the event by ten before ConsumerSupervisor starts
+a temporary worker. The four successful cases also run on the BEAM.
+
+## Step 165. History laws and packaged examples
+
+A two-node feed exercises six laws. Negative controls overdeliver, send
+after cancellation, serve a stale read, lose a disposition, miss a
+recovery deadline or reverse a dependency. Recovery is measured in
+probes. Pending operations already fit `linearizable/3` and count
+toward its limit of four. The step 137 tests include a timed-out write
+and comparisons with a brute-force reference.
+
+The step 157 checks now load the packaged accounting example. The
+counter scenarios resolve both source and property files beside
+the scenario so they also work from a dependency.

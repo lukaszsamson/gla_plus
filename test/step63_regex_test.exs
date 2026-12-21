@@ -297,6 +297,25 @@ defmodule GlaPlus.Step63RegexTest do
     end
   end
 
+  test "a multiline anchor following a positive lookahead changes PCRE 8's search" do
+    for p <- ["(?=b)^b[^a]", "(?=b)^(?!a)b", "(?=b)\\b^b"] do
+      subject = "b a\n"
+      opts = [:multiline]
+
+      if System.otp_release() < "28" do
+        assert :re.run(subject, p, opts) == :nomatch
+        assert {:match, _} = :re.run(subject, p, [:no_start_optimize | opts])
+        assert_raise ErlangError, fn -> Rx.run(p, opts, subject, []) end
+      else
+        assert Rx.run(p, opts, subject, []) == :re.run(subject, p, opts)
+      end
+
+      assert Rx.run(p, [], subject, []) == :re.run(subject, p)
+    end
+
+    assert Rx.run("^(?=b)b", [:multiline], "b", []) == {:match, [{0, 1}]}
+  end
+
   # Nested assertions and groups, the shapes the generators above rarely
   # make: lookahead and lookbehind (positive and negative), groups of
   # both kinds, alternation, every kind of quantifier, references and

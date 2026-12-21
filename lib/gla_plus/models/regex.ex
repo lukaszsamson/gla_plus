@@ -484,10 +484,21 @@ defmodule GlaPlus.Models.Regex do
   # when the two differ in case, with caseless: (?=a)b*A on "A". Refused
   # by shape, wider than where it shows, never narrower.
   if List.to_integer(:erlang.system_info(:otp_release)) < 28 do
-    defp supported(ast, _fl) do
-      if start_look?(ast) and not literal_first?(ast), do: Prelude.unsupported(:regex_lookahead)
+    defp supported(ast, fl) do
+      if start_look?(ast) and (not literal_first?(ast) or (elem(fl, 1) and look_before_bol?(ast))),
+        do: Prelude.unsupported(:regex_lookahead)
+
       look_captures(ast, false, false)
     end
+
+    # With multiline, a ^ after a positive assertion also prevents
+    # PCRE 8 from taking the first literal from the text: (?=b)^b.
+    # Only a plain sequence passed literal_first? above.
+    defp look_before_bol?({:seq, nodes}), do: before_bol?(nodes, false)
+    defp before_bol?([:bol | _], true), do: true
+    defp before_bol?([{:char, _} | _], _), do: false
+    defp before_bol?([node | rest], seen), do: before_bol?(rest, seen or start_look?(node))
+    defp before_bol?([], _), do: false
 
     # PCRE 8 does not undo what a lookaround captured when it backtracks
     # past it: (?:(?=(a?)).)+ on " " gives group 1 at 1, where the

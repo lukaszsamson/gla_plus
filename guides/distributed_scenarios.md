@@ -802,7 +802,12 @@ know which one it was.
 
 For a remote stop the caller runs the real OTP call. The script controls
 the delivery of its monitors, system request, answer and `DOWN` separately.
-It puts stops in a private copy of the installed supervisor code for
+If the nodes are already disconnected and `auto_connect: false`, OTP can
+consume the monitor messages before the script sees them. The script
+checks the target and the actual `:nodedown` exit before the caller
+handles it. It cannot observe the individual notifications in this case.
+
+The script puts stops in a private copy of the installed supervisor code for
 trees started by the scenario. This needs debug information in the
 supervisor modules. A child can run its own `terminate/2` and call a
 sibling before the supervisor moves on to the next child.

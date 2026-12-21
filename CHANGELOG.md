@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Distributed replay now follows a remote stop after a disconnect with
+  `auto_connect: false`, even when OTP has already consumed the monitor
+  notifications.
+
 - Fixed (step 155): a `:global` registration can run before a new
   connection exchanges names or before a name server handles a cut.
   This exposes missed conflicts, deadlocks in `:global.sync/0` and a

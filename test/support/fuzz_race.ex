@@ -204,7 +204,8 @@ defmodule GlaPlus.Fuzz.Race do
         clock: :quiet,
         bounds: %{max_int: 1_000, max_mailbox: 8, max_timer_fires: 8},
         timeout: 90,
-        workers: 4
+        # A crash and a bound can race to be reported first.
+        workers: 1
       },
       opts
     )

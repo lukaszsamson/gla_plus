@@ -70,11 +70,26 @@ defmodule Fix.RemoteStop do
     :exit, {:noconnection, {GenServer, :stop, _}} -> :after_reply
   end
 
+  def reconnect(bob) do
+    receive do
+      {:ready, worker} ->
+        true = Node.disconnect(node(bob))
+        GenServer.stop(worker, :shutdown)
+    end
+  end
+
   def apart(bob) do
     true = Node.disconnect(node(bob))
     GenServer.stop(bob)
   catch
     :exit, {{{:nodedown, _}, {:sys, :terminate, _}}, {GenServer, :stop, _}} -> :down
+  end
+
+  def apart_system(bob) do
+    true = Node.disconnect(node(bob))
+    :sys.terminate({:worker, node(bob)}, :shutdown)
+  catch
+    :exit, {{:nodedown, _}, {:sys, :terminate, _}} -> :down
   end
 
   def slow(alice) do

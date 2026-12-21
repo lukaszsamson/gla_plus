@@ -39,6 +39,7 @@ defmodule GlaPlus.Step139ReplayStopTest do
   for {left, right, value} <- [
         {:by_pid, :serve, :ok},
         {:by_name, :serve, :ok},
+        {:reconnect, :serve, :ok},
         {:system, :serve, :ok},
         {:nobody, :idle, :noproc},
         {:lost, :cut, :after_reply},
@@ -49,6 +50,33 @@ defmodule GlaPlus.Step139ReplayStopTest do
       |> script()
       |> reproduced()
     end
+  end
+
+  test "a stop after disconnect with no automatic connection" do
+    path =
+      pair(@fix, :apart, :idle, {@fix, :not_this, [:alice, :down]})
+      |> Map.put(:auto_connect, false)
+      |> script()
+
+    assert reproduced(path) =~ "alice: {:ok, :down}"
+    down = inspect({:DOWN, :"$ref", :process, {:"$pid", :bob}, :noconnection})
+
+    wrong =
+      change(
+        path,
+        "wrong_down.exs",
+        "], " <> down,
+        "], " <> String.replace(down, ":noconnection", ":noproc")
+      )
+
+    could_not(wrong, ~r/alice, disconnected stop/)
+  end
+
+  test "a disconnected :sys.terminate has just the request monitor" do
+    pair(@fix, :apart_system, :idle, {@fix, :not_this, [:alice, :down]})
+    |> Map.put(:auto_connect, false)
+    |> script()
+    |> reproduced()
   end
 
   defp tree(mode, caller \\ :stop) do

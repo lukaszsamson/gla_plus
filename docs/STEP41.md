@@ -6820,9 +6820,11 @@ its test expects (1,388 REPRODUCED, 5 OUTCOME MATCHED, 302 NOT
 REPRODUCED, 504 COULD NOT REPLAY). Left as a result at run time, because
 the script cannot force the timing: a process that goes on for some
 steps after a kill from its own node; `:pg` discovery and several
-updates handled together. Not understood: a remote stop whose caller
-sends its monitor and request after `Node.disconnect` ended COULD NOT
-REPLAY 3 of 3 times.
+updates handled together. A remote stop after `Node.disconnect` ended
+COULD NOT REPLAY 3 of 3 times. The follow-up tests cover both reconnection to a
+live server and a stop with automatic connections disabled. In the
+latter case OTP can consume the monitor messages before the agent
+suspends the caller. Replay checks the exit at the call site.
 
 Regex (the two commits after step 154). The fix for OTP 27 refused one
 shape and answered its siblings wrongly (`(((?=a)))a` on "a": the model
@@ -6877,11 +6879,11 @@ together is asserted (at least half; 78% of 300). With the faults put
 back, 4 of the 12 default programs differ for the send to a dead process
 and 1 of 12 for the sleep; on the present kernel 300 programs agree, 6
 of them by the one exception that is counted (together stops at the
-mailbox bound). Two things to know: the comparison runs TLC with one
-worker, because with four the same scenario gave different verdicts from
-run to run (not looked into: presumably the violation that is reached
-first); and a cover entry that one side reports as not known matches
-anything.
+mailbox bound). The comparison runs TLC with one worker. With four,
+a choice between exiting after a send and sending
+twice to a mailbox bounded at one can report either `NoCrash` or
+`GlaNoHalt`, whichever TLC reports first. A cover entry that one side
+reports as not known matches anything.
 
 Claims corrected. Step 153 exercises `Horde.NodeListener` and
 `Horde.Cluster.set_members/2` against a server of the fixture: no

@@ -59,8 +59,36 @@ defmodule GlaReplay.Gate do
     value
   end
 
+  # With no connection and no dial, OTP can consume the monitor DOWNs
+  # before the agent can suspend the caller. Stop at the actual exit
+  # instead, before the program can catch it and go on.
+  def effect("stop", m, f, [to | _] = args, loc) do
+    never = stop({:before, "stop", args, loc}) == :never
+    site = if is_pid(to), do: node(to), else: elem(to, 1)
+
+    if never and site not in Node.list(:connected) do
+      try do
+        apply(m, f, args)
+      catch
+        :exit, reason ->
+          error =
+            case reason do
+              {error, {_, :stop, _}} -> error
+              _ -> reason
+            end
+
+          if match?({{:nodedown, ^site}, {:sys, :terminate, [^to | _]}}, error),
+            do: stop({:stop_down, to, m})
+
+          :erlang.raise(:exit, reason, __STACKTRACE__)
+      end
+    else
+      apply(m, f, args)
+    end
+  end
+
   # (the caller can wait: there is no stop behind it)
-  def effect(op, m, f, args, loc) when op in ["call", "start", "stop"] do
+  def effect(op, m, f, args, loc) when op in ["call", "start"] do
     stop({:before, op, args, loc})
     apply(m, f, args)
   end
@@ -2121,6 +2149,7 @@ defmodule GlaReplay.Main do
     value =
       case op do
         "choose" -> {:value, args(step.answer, s)}
+        "stop" when not s.c.auto_connect -> :never
         op when op in ["node_stop", "node_start"] -> {:value, :ok}
         _ -> nil
       end
@@ -2185,11 +2214,22 @@ defmodule GlaReplay.Main do
   # The message the model's process takes has to be the one that the real
   # one takes: the first of its mailbox for a server, and for a receive
   # with nothing before it but what is before it in the model.
-  defp mailbox(%{box: nil}, _s), do: :ok
-
   defp mailbox(%{box: box, proc: p} = step, s) do
-    until = :erlang.monotonic_time(:millisecond) + @time
-    mailbox(box, p, step, until, s)
+    case s.at[p] do
+      {:stop_down, to, m} ->
+        # Only proc_lib.stop has its own monitor ahead of sys.terminate's.
+        down = {:DOWN, :"$ref", :process, to, :noconnection}
+        before = if m == :sys, do: [], else: [down]
+        same(s, "#{p}, disconnected stop:", box, {:after, before, down})
+        :ok
+
+      _ when box == nil ->
+        :ok
+
+      _ ->
+        until = :erlang.monotonic_time(:millisecond) + @time
+        mailbox(box, p, step, until, s)
+    end
   end
 
   defp mailbox(box, p, step, until, s) do

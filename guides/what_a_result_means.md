@@ -18,6 +18,11 @@ without a condition attached.
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
 inconclusive.
 
+When comparing two checks, use `workers: 1` (the default). TLC stops at
+the first violation it reports. With several workers, the same search
+can report a crash on one run and a mailbox bound on another. Keep the
+counterexample. Raise the bound and run again to explore further.
+
 How many random runs to ask for. Measured on three known violations of
 traces of 300 to 900 steps (docs/STEP41.md, steps 112 and 114): ask
 for a depth of at least the length of the trace you are looking for

@@ -27,14 +27,15 @@ explains when a script is refused and what a successful run establishes.
 | Node halt and restart | Yes | Yes | Explicit starts with fresh pids. A halt skips graceful shutdown. No halt with shared three-node names. |
 | GenServer calls, casts and replies | Yes | Yes, subject to timeout limits | A lost reply can hide a completed operation. |
 | Remote `GenServer.stop` and supervisor shutdown | Yes | Yes | No replay of local stop, an expired shutdown timer or some races between shutdown and earlier messages. |
-| `GenServer.multi_call` | Yes | Without a time limit | A server counted as bad may have handled the request. No `abcast`. |
-| `:erpc` | Calls, casts, multicalls and individual requests | Supported worker and reply steps | No request collections, absolute timeouts, `:rpc` or `Node.spawn`. |
-| `:global` names | Shared on two nodes and optionally on three | Default resolver and supported partition reports | OTP chooses write timing. No replay of custom resolvers or a registrar reconnecting through a stale peer list. |
+| `GenServer.multi_call` and `abcast` | Yes | Both, with supported timers or `:infinity` | A server counted as bad may have handled the request. |
+| `:erpc` | Calls, casts, multicalls and request collections | Individual and collected requests, supported worker steps | Relative timeouts only. |
+| `:rpc` and `Node.spawn` | Selected calls and unlinked spawns | Selected RPCs only | Remote spawn requires a stable connection. |
+| `:global` names | Shared on two nodes and optionally on three | Default and custom resolvers, supported partition reports | OTP chooses write timing. No replay of a registrar reconnecting through a stale peer list. |
 | `:global` locks and transactions | Yes | Single attempts, including rollback | Retries use random delays on real peers. Some lock orders cannot be forced. |
-| `:pg` | Membership, discovery and reads | Partial | A scope can apply several updates together. No membership monitors or duplicate joins by a process. |
+| `:pg` | Membership, discovery, reads and monitors | No monitor replay | A scope can apply several updates together. Duplicate joins by a process are unsupported. |
 | Registry | Local only | No | No distributed registry. |
-| `:gen_statem` | Yes | No | Distributed replay cannot step through its event loop. |
-| Timers and clocks | Bounded virtual time and stubs | Selected direct clock and timer stubs | Replay cannot force an OTP timer to expire at a particular step. |
+| `:gen_statem` | Yes | Calls, casts and queued events | No replay of state timeouts. |
+| Timers and clocks | Bounded virtual time and stubs | Selected stubs and short `start_timer` calls to self | Real time can run ahead of the trace. |
 | `:sys` | Selected requests | No | A trace through OTP's system request protocol can be refused. |
 
 ## An example: two instances that each believe they hold
@@ -175,8 +176,14 @@ What the model has between nodes:
 - `GenServer.call` and `GenServer.cast` to a server on another node
   ("A call to another node", below).
 - `GenServer.multi_call` and `:gen_server.multi_call` to a registered name.
-- `:erpc.call`, `:erpc.cast`, `:erpc.multicall` and individual asynchronous
-  requests.
+  `GenServer.abcast` sends a cast to each listed node.
+- `:erpc.call`, `:erpc.cast`, `:erpc.multicall` and asynchronous
+  requests, individually or in labelled collections.
+- `:rpc.call`, `cast`, `multicall`, `async_call`, `yield` and `nb_yield`.
+- `Node.spawn/2,4` without links or monitors. The model sends a private
+  acknowledgement with the pid. Allow a spare mailbox slot and a spawn.
+  A remote spawn requires a connected peer and a scenario without cuts,
+  node halts or `connect_all: true`.
 - Monitors of a process of another node; a link goes and they end with
   `:noconnection`. The request is on its way to the node like a
   message, in its place among the messages of its sender: a link that
@@ -225,6 +232,10 @@ What the model has between nodes:
   has a link to; `get_members` and `which_groups` can lag behind a
   join, leave, death or disconnect on the other node. On three nodes a
   scope does not pass on what it knows of a third node's members.
+  `:pg.monitor/2` and `:pg.monitor_scope/1` return the snapshot and a
+  reference for subsequent join and leave messages. The same observer
+  cannot monitor the same group or scope twice. The checker refuses
+  remote updates with multiple membership changes under observation.
 - `:global` names, locks and transactions (below).
 
 `view.connected` is `true` while every node sees every other (always,
@@ -263,31 +274,6 @@ the server handled it and the reply was lost. A reply that is sent
 after the caller was told `nodedown`, or after its timeout, is dropped
 (it goes to an alias that has ended), also when the nodes have a link
 again. `GenServer.cast` is a message on its way and nothing else.
-
-### OTP support at a glance
-
-The model explores possible schedules. Distributed replay tries one
-counterexample on real peers. A replayable operation can still occur
-in an order that OTP cannot reproduce. The [replay section](#replay-on-real-nodes)
-explains when a script is refused and what a successful run establishes.
-
-| Feature | Model | Distributed replay | Main limit |
-|---|---|---|---|
-| Pid and registered-name sends, receives | Yes | Yes | A real connection delivers earlier packets first. A cut can lose messages. |
-| Links, monitors, exits and aliases | Yes | Partial | Local signals are immediate by default. Use `async_signals: true` to explore delayed delivery. OTP can deliver a disconnect notification earlier. |
-| Node lists, monitors and partitions | Yes | Yes for current nodes and supported monitor options | Up to three nodes. The scenario initiates cuts. `Node.list(:known)` is unsupported. |
-| Node halt and restart | Yes | Yes | Explicit starts with fresh pids. A halt skips graceful shutdown. No halt with shared three-node names. |
-| GenServer calls, casts and replies | Yes | Yes, subject to timeout limits | A lost reply can hide a completed operation. |
-| Remote `GenServer.stop` and supervisor shutdown | Yes | Yes | No replay of local stop, an expired shutdown timer or some races between shutdown and earlier messages. |
-| `GenServer.multi_call` | Yes | Without a time limit | A server counted as bad may have handled the request. No `abcast`. |
-| `:erpc` | Calls, casts, multicalls and individual requests | Supported worker and reply steps | No request collections, absolute timeouts, `:rpc` or `Node.spawn`. |
-| `:global` names | Shared on two nodes and optionally on three | Default resolver and supported partition reports | OTP chooses write timing. No replay of custom resolvers or a registrar reconnecting through a stale peer list. |
-| `:global` locks and transactions | Yes | Single attempts, including rollback | Retries use random delays on real peers. Some lock orders cannot be forced. |
-| `:pg` | Membership, discovery and reads | Partial | A scope can apply several updates together. No membership monitors or duplicate joins by a process. |
-| Registry | Local only | No | No distributed registry. |
-| `:gen_statem` | Yes | No | Distributed replay cannot step through its event loop. |
-| Timers and clocks | Bounded virtual time and stubs | Selected direct clock and timer stubs | Replay cannot force an OTP timer to expire at a particular step. |
-| `:sys` | Selected requests | No | A trace through OTP's system request protocol can be refused. |
 
 ## An example: asking again after `nodedown`
 
@@ -527,6 +513,13 @@ For a single `:erpc.send_request`, `wait_response` can return
 abandons it on timeout. A process doing its own receive can use
 `check_response` to recognise the answer.
 
+Create a collection with `:erpc.reqids_new/0`. Add requests with
+`reqids_add/3` or `send_request/4,6` and take responses with
+`wait_response/3`, `receive_response/3` or `check_response/3`. The label
+identifies the request. Pass `true` for the last argument to remove it
+from the returned collection. A receive timeout abandons the outstanding
+requests. A wait timeout leaves them available for another wait.
+
 The worker of a call or a request ends as OTP's does, with
 `exit({ref, :return, value})`, or with the exception in that place. The
 request's monitor reads the result from that reason. So does everybody
@@ -750,8 +743,7 @@ Each of these stops the check as `unsupported` and names what was
 reached:
 
 - more than three nodes;
-- `GenServer.abcast`, `:erpc` request collections and absolute timeouts,
-  `:rpc`, `Node.spawn` and `GenServer.start` or `start_link` of a process
+- `:erpc` absolute timeouts and `GenServer.start` or `start_link` of a process
   on another node;
 - `Process.exit/2` to an alias of a process on another node;
 - `:erlang.exit_signal/2` of a GenServer or a gen_statem to itself, which
@@ -761,8 +753,7 @@ reached:
   (`exit/1` and `:erlang.exit(self(), reason)` take effect at once and
   are modelled);
 - `monitor/3` with options other than `alias:` and `tag:`;
-- `:pg.monitor/2` and `:pg.monitor_scope/1`, a second join of a group
-  by one process;
+- a second join of a `:pg` group by one process;
 - `Node.list(:known)`, which can include disconnected nodes,
   `:net_kernel.monitor_nodes/2` with options beyond a single
   `node_type` keyword, a second
@@ -939,9 +930,12 @@ followed too: the caller gets what the installed OTP gives (success from
 OTP 28 on, an exit on OTP 27), and takes both of its `DOWN`s in one run
 when both are there.
 
-For `:erpc` and `GenServer.multi_call` the script puts stops in private
-copies of the installed `:erpc` and `:gen_server` modules. These too need
-debug information. A remote worker runs on the destination when the
+For `:erpc` (including labelled requests) and `GenServer.multi_call`
+the script puts stops in private copies of the installed `:erpc` and
+`:gen_server` modules. When the program uses `:rpc`, a private copy
+calls the instrumented `:erpc` so OTP still converts the errors.
+For `abcast` the script checks each send in the installed Elixir or
+Erlang implementation. These copies need debug information. A remote worker runs on the destination when the
 spawn request arrives. Its answer can still be lost if the connection
 ends. The worker of a call ends with `exit({ref, :return, value})`, and
 a process that the job linked to it ends with that reason: the script
@@ -949,8 +943,17 @@ compares it. For `multi_call` each monitor, request and reply travels
 separately. `:erpc` and both multi calls monitor with a tag of their own
 (`monitor(:process, x, tag: t)`), so what they get is
 `{t, ref, :process, who, reason}` and no `DOWN`: the script compares the
-mailbox with that message as it is. The limits on timers below still
-apply: a `multi_call` is followed without a time limit only.
+mailbox with that message as it is.
+
+For `:erlang.start_timer/3` to self up to 2000 ms, including the timer
+inside a finite `multi_call`, the peer starts a real timer. The script
+waits for the timeout message with that exact reference and payload.
+Cancellation checks the reference and whether cancellation succeeded.
+A late cancellation or different mailbox order can prevent replay.
+
+For `:gen_statem`, replay checks the event type, content, state and data
+at callback entry. Both `:handle_event_function` and `:state_functions`
+work. An internal event queued with `:next_event` needs no wire packet.
 
 An answer to an alias that is closed (`GenServer.reply` after the caller
 has given up) is a send like another: when the nodes are apart it makes
@@ -969,7 +972,9 @@ On three shared nodes a cut can make the third node disconnect too.
 The script holds the real `lost_connection` and `remove_connection`
 packets until their steps and checks the links on both sides. The
 default resolver runs on OTP. Its kill can travel over the connection
-and the losing process must die with the expected reason. The script
+and the losing process must die with the expected reason. For a custom
+resolver the script checks the name, both owners in order and the actual
+callback result on the resolving peer. The script
 does not schedule each internal table write or force an exchange to
 lose a race against a registration. Different answers, owners or links
 end the run with `COULD NOT REPLAY`.
@@ -1060,10 +1065,8 @@ Some traces get no script, and the task prints why (`replay: not written
   arrives first. The model lets such signals be late. The trace is
   refused where it depends on that: where a receive gives up, or a server
   takes another message.
-- Time: a timer that fires or time that passes (the time limit of a
-  call, of a stop or of a start that runs out, `Process.sleep`), a timer
-  that OTP's own code starts (the time limit of `GenServer.multi_call`),
-  a receive that gives up after more than two seconds. So there is no
+- Time outside the supported timer cases, including `send_after`,
+  expired stop and start deadlines, and receives over two seconds. So there is no
   script for a stop or a `:sys.get_state` that times out and is answered
   late, nor for a start that times out.
 - A `:sys` request (`:sys.get_state`, `:sys.replace_state`) or another
@@ -1078,7 +1081,7 @@ Some traces get no script, and the task prints why (`replay: not written
   its own node has made it handle an update early.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
   a stub whose function is not in a module of the scenario's `files:` or
-  `modules:`, a `gen_statem`, a custom name resolver, a registrar that
+  `modules:`, a remote `Node.spawn`, a `:pg` monitor, a registrar that
   reconnects through its stale list of peers, a lock that is asked for
   again after a refusal (the
   time between two attempts is random), `Registry` and a stop of a
@@ -1129,11 +1132,13 @@ clock) went before all other steps for ever, so that a message on its
 way to another process never arrived and a crash it led to was passed
 over: these steps are now counted like the others that can come back
 to a state, and after 16 of them in a row one state is taken with all
-its steps (`test/step131_kernel_review_test.exs`). What remains of
-that kind: a process that sends to another node for ever goes first
-until the bound of the mailbox is reached, and the check is
-inconclusive where the steps apart may show a crash of another process
-first. It is never a pass.
+its steps (`test/step131_kernel_review_test.exs`). A process that sends
+to a remote name forever can still fill the mailbox before another
+process gets a chance to crash. If the reduced search reaches the
+mailbox bound, the checker retries once with the steps apart and the
+same bounds. This can cost a full search. The result records the first
+overflow in `stats.node_steps_first.why`. A retry can uncover a crash
+but cannot turn that overflow into a pass.
 
 The option is ignored, and the steps stay apart, for a scenario with a
 property of every state (`invariants:`, `props:`, `refines:`, `cover:`,

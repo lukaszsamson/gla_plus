@@ -1729,7 +1729,7 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 165
+Current plan after step 174
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
@@ -1737,11 +1737,11 @@ Before publishing beta.2, follow docs/RELEASE.md on the candidate
 commit. The full six-pair matrix, slow suite, extended generators and
 20 replays per case remain outstanding.
 
-Development priorities completed in steps 156 to 165 (see docs/STEP41.md)
+Development priorities completed in steps 156 to 174 (see docs/STEP41.md)
 
   6. Replay :global name operations and shared three-node partitions.
-     Custom resolvers and a registrar reconnecting through its old list
-     of peers remain outside replay.
+     A registrar reconnecting through its old list of peers remains
+     outside replay.
   7. Check terminal replies and errors by request id, and stray messages
      in the mailboxes of selected live processes.
   8. Profile Highlander, Oban and Group. Preferred steps form the longest
@@ -1757,3 +1757,22 @@ Development priorities completed in steps 156 to 165 (see docs/STEP41.md)
  12. Check delivery and demand histories, causal order, read-your-writes
      and recovery within a probe bound. Linearizability already accepts
      pending operations.
+
+ 13. Check labelled :erpc requests, selected :rpc calls, abcast, stable
+     remote spawn and :pg membership monitors. Exercise one Horde.Registry
+     replica through DeltaCrdt, including the stale lookup after register.
+ 14. Replay gen_statem events, short start_timer calls to self and
+     custom :global name resolvers.
+ 15. Guard the OTP 27 multiline search case. On mailbox overflow with
+     preferred steps, retry apart to look for a crash.
+ 16. Replay labelled :erpc requests, selected :rpc calls and abcast.
+
+Remaining limits
+  - Replay cannot force the registrar to use stale peers. No replay of
+    :pg monitors, general timer schedules or remote Node.spawn.
+    Real time can run ahead of replay.
+  - Remote Node.spawn with disconnects or node loss, :pg monitor batches
+    with several membership changes, and Horde peer repair are open.
+  - TLC may report a different first violation with several workers.
+    Use one worker for differential testing. The preferred-step reduction
+    remains experimental and off by default.

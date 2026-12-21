@@ -22,8 +22,11 @@ loopback. The harness works on OTP 27 again.
 - Run `mix gla.check FILE --replay` to replay a distributed counterexample
   on real peers. Replay follows connection changes, node stops and
   restarts, registered restart clients, remote server stops, supervisor
-  shutdown, `:erpc`, `GenServer.multi_call`, `:pg` membership, `:global`
-  locks and names, and supported clock and timer stubs.
+  shutdown, `:erpc` request collections, selected `:rpc` calls,
+  `GenServer.multi_call`, `abcast`, `:pg` membership, `:global`
+  locks and names, custom name resolvers, both `:gen_statem` callback
+  modes and supported clock and timer stubs. Replay also follows real
+  `start_timer/3` timeouts to self up to two seconds.
 - Use `connect_all: true` for shared names on three initially connected
   nodes. The checker explores overlapping partition prevention, conflict
   resolution and concurrent lock requests. Replay orders partition
@@ -34,11 +37,21 @@ loopback. The harness works on OTP 27 again.
   but the script did not check the property. Both exit with status 0.
   `NOT REPRODUCED` exits with 1 and `COULD NOT REPLAY` with 3.
 - Check remote `GenServer.stop/3`, graceful supervisor shutdown,
-  `GenServer.multi_call`, `:erpc` calls, casts, multicalls and individual
-  asynchronous requests. Current-node lists and node monitors support
+  `GenServer.multi_call` and `:erpc` calls, casts and multicalls.
+  Track asynchronous requests individually or in labelled collections.
+  Check `GenServer.abcast`, selected
+  `:rpc` calls, unlinked `Node.spawn` on stable connections and `:pg`
+  scope and group monitors. Current-node lists and node monitors support
   node type selection. `GlaPlus.TwoNodes.run/5` accepts `auto_connect: false`.
 
 ### Correctness and compatibility
+
+- When a reduced search reaches the mailbox bound, retry once with
+  `node_steps: :apart` to look for an earlier counterexample.
+- On OTP 27 refuse a positive lookahead followed by a multiline `^`
+  before the first literal. PCRE 8 can skip a match at that position.
+- Separate cached upstream source builds by Elixir and OTP version.
+  This prevents older VMs from loading incompatible BEAM files.
 
 **Rerun earlier passing distributed scenarios.** The checker now explores
 several schedules that earlier versions missed.

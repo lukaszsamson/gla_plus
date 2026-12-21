@@ -35,7 +35,8 @@ stubs can be written out as a script that runs the same schedule on
 the BEAM: on one node, or on real nodes for a scenario with `nodes:`
 (including a node that stops and starts again). The script refuses a
 trace it cannot follow. Distributed replay also supports `:global` names and locks, shared three-node meshes,
-`:pg` membership and direct calls to [stubbed clocks and timers](guides/stubs.md).
+`:pg` membership, `:gen_statem` callbacks, short `start_timer/3` calls to self
+and direct calls to [stubbed clocks and timers](guides/stubs.md).
 
 Status: a research prototype, released as a 0.1 beta. A pass is a
 bounded check of one scenario under stated assumptions, not a proof.
@@ -210,9 +211,10 @@ Nodes (`nodes:`, two or three): sends to a pid or to `{name, node}`,
 `GenServer.call` and `GenServer.cast` to a server on another node,
 monitors and links between processes of two nodes, remote
 `GenServer.stop` and `Supervisor.stop`, `GenServer.multi_call`,
-`:erpc` calls, casts, multicalls and individual requests, `Node.list/0,1`,
+`GenServer.abcast`, `:erpc` calls, casts, multicalls and request collections,
+selected `:rpc` calls, unlinked `Node.spawn`, `Node.list/0,1`,
 `Node.connect/1`, `Node.disconnect/1`, `Node.monitor/2`,
-`:net_kernel.monitor_nodes/1,2`, `:pg` scopes on several nodes, `:global`
+`:net_kernel.monitor_nodes/1,2`, `:pg` scopes and monitors, `:global`
 on two or three nodes, links between nodes that are there or not at the start
 (`links:`, `auto_connect: false`), a node that stops and starts again
 (`GlaPlus.Node`, `restart:`). See the guide "Distributed scenarios".
@@ -224,8 +226,8 @@ on two or three nodes, links between nodes that are there or not at the start
   by default. Use `connect_all: true` for shared names on three nodes
   and OTP's extra disconnects during a partition. No `:global` after
   a node has stopped.
-  `:erpc` request collections, `:rpc`, `Node.spawn`, `:pg.monitor` and
-  `:pg.monitor_scope`, `Node.list(:known)`, node monitor options beyond
+  Remote `Node.spawn` with cuts or halts, `:erpc` absolute timeouts,
+  `Node.list(:known)`, node monitor options beyond
   the `node_type` keyword and a distributed `Registry`. A node stops and starts again only when a
   process of another node says so (`GlaPlus.Node.stop/1`, `start/1`);
   a stop is a halt, not a shutdown; a process that stops its own node

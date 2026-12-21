@@ -21,7 +21,9 @@ The matrix checks out HEAD for each pair and shares the checkout's
    GLA_REPLAY_RUNS=20 mix test \
      test/step130_replay_nodes_test.exs test/step131_replay_review_test.exs \
      test/step139_replay_stop_test.exs test/step141_replay_calls_test.exs \
-     test/step147_replay_membership_test.exs test/step156_global_replay_test.exs
+     test/step147_replay_membership_test.exs test/step156_global_replay_test.exs \
+     test/step169_replay_test.exs test/step171_global_resolver_test.exs \
+     test/step174_replay_calls_test.exs
    ```
 
 6. Run `mix hex.build`. Extract the archive's `contents.tar.gz` into an

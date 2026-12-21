@@ -7119,3 +7119,98 @@ and comparisons with a brute-force reference.
 The step 157 checks now load the packaged accounting example. The
 counter scenarios resolve both source and property files beside
 the scenario so they also work from a dependency.
+
+## Step 166. Request collections, RPC and remote spawn
+
+The collection maps a request reference to its tag and user label.
+The return value or exception carries the label and the remaining
+collection. Waiting can leave a request in the collection. Receiving
+with a timeout abandons the outstanding requests. The RPC wrappers
+use the same workers and translate results to OTP's RPC convention.
+
+The two-node tests compare successful calls, error replies, collections,
+unlinked spawns and broadcasts with real peers. A caller that assumes
+success crashes. A remote spawn uses a private acknowledgement in the
+model to return the pid. It needs a spare mailbox slot, a connected
+peer and no cuts, halts or overlapping partition prevention.
+
+## Step 167. Monitoring a process group
+
+A monitor gets a snapshot of the scope's current view. A remote
+change is reported when that scope sees it. A member's death sends
+a leave notification, and demonitoring flushes that reference's
+notifications. OTP 29 acknowledges an unknown reference where older
+versions return false. The model refuses duplicate watches by one
+observer and remote batches with several membership changes under
+observation. These monitors are outside distributed replay.
+
+## Step 168. Registering and reading on one Horde replica
+
+The test starts Horde.Registry 0.10.0, including its supervisor,
+RegistryImpl, ETS tables and DeltaCrdt's causal CRDT and AWLWWMap.
+The model stubs the clock, replica id, periodic timer, telemetry and
+Merkle index used for peer repair. It checks one replica only.
+Computed calls to a fixed module can now reach a recursive function
+already being compiled.
+
+Registration can return before the registry handles the CRDT diff.
+An immediate lookup gave either no entry or the registered value.
+After a call to the registry for its members, the duplicate was
+rejected and both stores had the value. Removal cleared both. The
+BEAM comparison samples the same sequence on fresh keys without
+requiring both schedules to appear on every run.
+
+## Step 169. State machines on the replay peers
+
+Run the installed gen_statem loop. Check the callback event, state,
+data and result for both callback modes. A next_event queued by a
+callback takes no message from the mailbox. The controls change
+the cast sent by the client.
+
+## Step 170. A timer that really fires
+
+A start_timer to self for up to two seconds records the peer's
+reference and payload. The script waits for that exact message,
+including for a multi_call that times out. It compares cancellation
+by reference and success, since elapsed milliseconds vary. OTP 29
+pauses timers on suspension. The process waits at the ETS gate
+instead once it starts a timer. No timeout message is synthesized.
+Longer timers, send_after and expired stop or start deadlines remain
+outside this replay.
+
+## Step 171. Resolving a global name
+
+The real resolver stops on entry with the name and the two owners.
+The script matches it to the modeled worker and checks the result.
+Changing the selected owner fails replay. A stale list of peers used
+by the registrar still gets no script. After a disconnect the script
+cannot require the name server to answer the registrar's query before
+it processes nodedown.
+
+## Step 172. OTP 27 compatibility
+
+The nested regex generator at seed 166 found a PCRE 8 search
+optimization for (?=b)^b[^a] with multiline. Disabling start
+optimization restores the match. The model refuses that family on
+OTP 27. The same seed then passed with ten million nested cases.
+The upstream test helper now separates compiled source files by
+version pair. Loading Horde compiled with OTP 29 on OTP 27 had
+failed with a corrupt atom table.
+
+## Step 173. Overflow before a crash
+
+A row of preferred sends to a remote name can hit the mailbox bound
+before a pending message causes a crash. Retry the ordinary order
+once with the same bounds, recording the overflow as the reason for
+falling back. A retry cannot promote an overflow to a pass. The loop
+control now requires the original bound and the crash on retry. The
+generated comparisons no longer excuse a difference at the bound.
+
+## Step 174. Replaying collected requests, RPC and broadcasts
+
+The installed erpc code already handles the labelled responses with
+the stops on individual workers. A private copy of rpc calls it, so
+the installed release translates errors. Private copies of the two
+abcast implementations stop at the individual sends. Remote Node.spawn
+has no counterpart to the model's private acknowledgement and is
+refused before writing the script.

@@ -129,17 +129,13 @@ defmodule GlaPlus.Step131KernelReviewTest do
       assert r.exhaustive
     end
 
-    # What is left. Each of these sends makes a message on its way, so
-    # the row ends at the bound of what is on its way to one process, and
-    # the check with it: no pass, and not Carol's crash either, which the
-    # steps apart find first.
-    test "messages to a name of another node for ever: inconclusive, the bound" do
+    test "sends to a remote name reach the bound first, then the retry finds the crash" do
       apart = Check.run(row("apart", :calls_out, []))
       assert verdict(apart) == {:counterexample, "NoCrash"}, Check.format(apart)
 
       together = Check.run(row("together", :calls_out, node_steps: :together))
-      assert together.kind == :inconclusive, Check.format(together)
-      assert together.reason =~ "mailbox bound exceeded"
+      assert together.stats.node_steps_first.why =~ "mailbox bound exceeded"
+      assert verdict(together) == verdict(apart), Check.format(together)
     end
   end
 

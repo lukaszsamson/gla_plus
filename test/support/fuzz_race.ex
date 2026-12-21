@@ -672,11 +672,8 @@ defmodule GlaPlus.Fuzz.Race do
   The two results compared on the kind of result, the property, whether
   the search was exhaustive, the set of ends of runs, the cover (an entry
   that one side reports `:not_known` matches anything) and the limits
-  reached. `:same`; `:bound`, the one difference that
-  is known and allowed (together ends inconclusive at the mailbox bound,
-  where a row of sends to another node went first until it, and apart
-  passes or has a counterexample); or `{:differ, what}`. A together pass
-  where apart has a counterexample is always a difference.
+  reached. Returns `:same` or `{:differ, what}`. A mailbox overflow
+  with preferred sends now retries apart and counts as a fallback.
   """
   def compare(apart, together) do
     view = fn r ->
@@ -704,17 +701,11 @@ defmodule GlaPlus.Fuzz.Race do
         do: {%{a | cover: known.(a.cover, t.cover)}, %{t | cover: known.(t.cover, a.cover)}},
         else: {a, t}
 
-    cond do
-      a == t ->
-        :same
-
-      t.kind == :inconclusive and apart.kind in [:pass, :counterexample] and
-          (together.reason || "") =~ "mailbox bound" ->
-        :bound
-
-      true ->
-        {:differ,
-         for(k <- Map.keys(a), a[k] != t[k], into: %{}, do: {k, {:apart, a[k], :together, t[k]}})}
+    if a == t do
+      :same
+    else
+      {:differ,
+       for(k <- Map.keys(a), a[k] != t[k], into: %{}, do: {k, {:apart, a[k], :together, t[k]}})}
     end
   end
 

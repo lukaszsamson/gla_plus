@@ -28,7 +28,7 @@ defmodule GlaPlus.Step132RaceTest do
     # any shell)
     {apart, together, reduced} = Race.run_both(scenario)
 
-    if kind != :cut, do: assert(reduced == :together, Check.format(together))
+    if kind not in [:cut, :bound], do: assert(reduced == :together, Check.format(together))
 
     case kind do
       :cut ->
@@ -37,15 +37,10 @@ defmodule GlaPlus.Step132RaceTest do
           assert [%{status: :reached}] = r.cover
         end
 
-      # the known difference: a row of sends to a name of another node
-      # goes first until the mailbox bound, where apart finds the crash
       :bound ->
+        assert reduced == :apart
+        assert together.stats.node_steps_first.why =~ "mailbox bound exceeded"
         assert apart.kind == :counterexample and apart.property == "NoCrash", Check.format(apart)
-
-        assert together.kind == :inconclusive and together.reason =~ "mailbox bound",
-               Check.format(together)
-
-        assert Race.compare(apart, together) == :bound
 
       _ ->
         for r <- [apart, together] do
@@ -53,6 +48,6 @@ defmodule GlaPlus.Step132RaceTest do
         end
     end
 
-    if kind != :bound, do: assert(Race.compare(apart, together) == :same)
+    assert Race.compare(apart, together) == :same
   end
 end

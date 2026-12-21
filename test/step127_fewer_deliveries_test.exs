@@ -24,8 +24,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   (`GLA_FUZZ_GROWN`, default 12: loops that send to a gone pid or to a
   name nobody has, sleep or poll for no time, beside monitors, links and
   cuts). Each is checked with the steps apart (forced) and together, and
-  the two must agree but in one known case (together inconclusive at
-  the mailbox bound); the share taken with the steps together is
+  the two must agree. The share taken with the steps together is
   counted. With either fix of step 131 taken out of a copy of the kernel,
   some grown program of seed 1 differs (tag `:race_acceptance`).
   """
@@ -338,18 +337,14 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
 
         context = "seed #{seed}, program #{k}: #{inspect(program, limit: :infinity)}"
         verdict = Race.compare(apart, together)
-        assert verdict in [:same, :bound], context
-        {apart.terminals != nil, reduced, verdict}
+        assert verdict == :same, context
+        {apart.terminals != nil, reduced}
       end
 
     compared = Enum.count(results, &elem(&1, 0))
     reduced = Enum.count(results, &(elem(&1, 1) != :apart))
-    bound = Enum.count(results, &(elem(&1, 2) == :bound))
 
-    IO.puts(
-      "\nstraight-line programs, seed #{seed}: #{reduced} of #{n} with the steps together, " <>
-        "#{bound} inconclusive together at the mailbox bound (the known case)"
-    )
+    IO.puts("\nstraight-line programs, seed #{seed}: #{reduced} of #{n} with the steps together")
 
     assert compared * 2 > n, "not compared: #{n - compared} of #{n}"
     # (a comparison in which the steps together fell back to apart proves nothing)
@@ -373,7 +368,6 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       n: n,
       results: rs,
       differ: differ,
-      bound: Enum.count(rs, &(&1.verdict == :bound)),
       reduced: Enum.count(rs, &(&1.reduced != :apart))
     }
   end
@@ -393,7 +387,6 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
 
     IO.puts(
       "\ngrown programs, seed #{seed}: #{c.reduced} of #{n} with the steps together, " <>
-        "#{c.bound} inconclusive together at the mailbox bound (the known case), " <>
         "#{length(c.differ)} differ"
     )
 

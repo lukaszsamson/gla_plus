@@ -291,6 +291,20 @@ defmodule GlaPlus.Check do
         again = run_scenario(%{scenario | node_steps: :forced_apart})
         %{again | stats: Map.put(again.stats, :node_steps_first, tried(first))}
 
+      # A row of preferred sends can fill the mailbox before the
+      # receiver of an earlier message can crash. Try the ordinary
+      # order once, with exactly the same bounds. Never promote an
+      # overflow to a pass, even if the second search were to disagree.
+      %__MODULE__{kind: :inconclusive, reason: "mailbox bound exceeded at " <> _} = first ->
+        if Scenario.node_steps?(scenario) do
+          again = run_scenario(%{scenario | node_steps: :forced_apart})
+          attempt = Map.put(tried(first), :why, first.reason)
+          result = if again.kind == :pass, do: first, else: again
+          %{result | stats: Map.put(result.stats, :node_steps_first, attempt)}
+        else
+          first
+        end
+
       result ->
         result
     end

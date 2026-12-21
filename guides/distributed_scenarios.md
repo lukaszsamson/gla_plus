@@ -758,9 +758,9 @@ reached:
 - `:erpc` absolute timeouts and `GenServer.start` or `start_link` of a process
   on another node;
 - `Process.exit/2` to an alias of a process on another node;
-- `:erlang.exit_signal/2` of a GenServer or a gen_statem to itself, which
-  is what Elixir 1.21 compiles `Process.exit(self(), reason)` to: the
-  signal can take effect between the reply and the exit of
+- `:erlang.exit_signal(self(), reason)` in a GenServer or gen_statem.
+  Elixir 1.21 compiles `Process.exit(self(), reason)` to this call.
+  The signal can take effect between the reply and the exit of
   `{:stop, reason, reply, state}`, which are one step of the model
   (`exit/1` and `:erlang.exit(self(), reason)` take effect at once and
   are modelled);

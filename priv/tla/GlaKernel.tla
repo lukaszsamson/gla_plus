@@ -2793,8 +2793,7 @@ UnregisterVia(hp, p, via) ==
                         ![q].tabs[k.pids].objs = SelectSeq(@, LAMBDA o :
                             ~(Elem(o, 1) = TPid(p) /\ Elem(o, 2) = key))]
 
-Apply(p, o0, mb, ctx0, lst0) ==
-  \E gla_s \in {Settle(p, o0, StackOf(ctx0))} :
+ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* recursion deeper than the bound stops the exploration (inconclusive)
   IF Len(gla_s.stk) > MaxStack
   THEN Halt(<<"overflow", "stack", p>>, lst0) /\ UNCHANGED <<heap, sys>>
@@ -2897,6 +2896,20 @@ Apply(p, o0, mb, ctx0, lst0) ==
                                             (IF idle = NoneT \/ ~status'[p].alive THEN {}
                                              ELSE {IdleTimer(p, idle)})]
 
+Apply(p, o0, mb, ctx0, lst0) ==
+  \E gla_s \in {Settle(p, o0, StackOf(ctx0))} :
+    ApplySettled(p, gla_s, mb, ctx0, lst0)
+
+\* GlaFirst already settled the segment to decide if it goes first.
+\* Keep that value only for this action. The usual guards, mailbox
+\* changes, stack checks and trace are the same on both paths.
+ApplyReady(p, ready, segment, mb, ctx, act, msg) ==
+  IF ready = {}
+  THEN \E o \in {segment} :
+         Apply(p, o, mb, ctx, [act |-> act, p |-> p, in |-> msg, out |-> Brief(o), loc |-> o.loc])
+  ELSE \E gla_s \in ready :
+         ApplySettled(p, gla_s, mb, ctx, [act |-> act, p |-> p, in |-> msg, out |-> <<>>, loc |-> ""])
+
 -----------------------------------------------------------------------------
 (* Actions *)
 
@@ -2921,17 +2934,16 @@ Init ==
   /\ last   = [act |-> "init"]
 
 (* Run the next segment of a process that is neither idle nor waiting. *)
-Run(p) ==
+RunWith(p, ready) ==
   /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
   /\ ~frame[p].wait.w
-  \* The outcome is bound by ranging over a singleton set rather than with
-  \* LET, so that TLC holds it as a value (see bind_result in the compiler).
   \* (after a receive that timed out: its continuation, told so)
-  /\ \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
+  /\ ApplyReady(p, ready,
+                Via5(Step, p, frame[p].pc, frame[p].env,
                      IF "timedout" \in DOMAIN frame[p].wait THEN TAtom("$timeout") ELSE TAtom("ok"),
-                     HeapOf(p))} :
-       Apply(p, o, mbox, frame[p].ctx,
-             [act |-> "run", p |-> p, in |-> <<>>, out |-> Brief(o), loc |-> o.loc])
+                     HeapOf(p)),
+                mbox, frame[p].ctx, "run", <<>>)
+Run(p) == RunWith(p, {})
 
 GnRunnable(p) ==
   /\ "gn" \in DOMAIN frame[p].wait
@@ -3058,7 +3070,7 @@ OddCalled(p) ==
   /\ UNCHANGED <<heap, sys>>
 
 (* GenServer loop: take the oldest message and dispatch it. *)
-Receive(p) ==
+ReceiveWith(p, ready) ==
   /\ MailboxReady(p)
   /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
   /\ ~FromParent(p, Head(mbox[p]))
@@ -3068,7 +3080,8 @@ Receive(p) ==
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
                   [] m.k = "cast" -> [k |-> "cast"]
                   [] OTHER        -> [k |-> "info"]
-     IN  \E o \in {CASE m.k = "call" ->
+     IN  ApplyReady(p, ready,
+             CASE m.k = "call" ->
                          Via5(HandleCall, p, m.req,
                               TTup(<<TPid(m.from), TagTerm(m.ref)>>),
                               st[p], HeapOf(p))
@@ -3076,9 +3089,9 @@ Receive(p) ==
                     [] m.k = "info" -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))
                     [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
                          Via4(HandleInfo, p, TTup(<<TagTerm(m.ref), m.val>>),
-                              st[p], HeapOf(p))} :
-           Apply(p, o, mb, ctx,
-                 [act |-> "recv", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
+                              st[p], HeapOf(p)),
+             mb, ctx, "recv", m)
+Receive(p) == ReceiveWith(p, {})
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
@@ -3241,16 +3254,16 @@ RecvIdx(p) ==
 (* receive: the oldest message that some clause accepts is taken and the   *)
 (* others stay queued. With an `after` clause, the timeout may happen      *)
 (* whenever no queued message is accepted (time is not modelled).          *)
-Recv(p) ==
+RecvWith(p, ready) ==
   /\ Receiving(p) /\ MailboxReady(p)
   /\ LET i == RecvIdx(p)
      IN  \/ /\ i > 0
             /\ LET m == mbox[p][i]
-               IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env,
-                                  TTup(<<TAtom("$msg"), AsTerm(m)>>), HeapOf(p))} :
-                     Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(RemoveAt(@, i))], frame[p].ctx,
-                           [act |-> "receive", p |-> p, in |-> m, out |-> Brief(o),
-                            loc |-> o.loc])
+               IN  ApplyReady(p, ready,
+                       Via5(Step, p, frame[p].pc, frame[p].env,
+                                  TTup(<<TAtom("$msg"), AsTerm(m)>>), HeapOf(p)),
+                       [mbox EXCEPT ![p] = AliasSeen(RemoveAt(@, i))], frame[p].ctx,
+                       "receive", m)
          \/ /\ i = 0
             /\ frame[p].wait.after # TAtom("infinity")
             /\ GlaClock => frame[p].wait.at <= sys.now
@@ -3264,6 +3277,7 @@ Recv(p) ==
                      [frame[p] EXCEPT !.wait = [w |-> FALSE, timedout |-> TRUE]], st[p],
                      [act |-> "timeout", p |-> p, in |-> <<>>, out |-> <<"timed_out">>, loc |-> ""])
             /\ UNCHANGED <<heap, sys>>
+Recv(p) == RecvWith(p, {})
 
 (* gen_statem loop: the next event is the head of the process's own queue *)
 (* if there is one, else the oldest message.                               *)
@@ -4581,37 +4595,42 @@ GlaKindOf(p, gla_s) ==
   IF Len(gla_s.stk) > MaxStack THEN 0
   ELSE IF GlaAlone(p) THEN GlaKindAlone(p, gla_s, frame[p].ctx)
   ELSE IF GlaAloneBut(p) /\ GlaDozeEnd(p, gla_s.o) THEN 3 ELSE 0
+\* Carry the kind and a singleton containing the settled segment.
+\* A wake has no segment to reuse. The pid stays first in GlaFirst's
+\* tuple, so the extra field never breaks a tie between candidates.
 \* ... of an idle server whose oldest message is m0 (Receive)
 GlaKindTaken(p, m0) ==
   LET m == AsCall(m0)
-  IN  IF FromParent(p, m0) \/ StopReq(m0) \/ SysReq(m0) \/ OddCall(m0) \/ m.k \notin {"cast", "info"} THEN 0
-      ELSE CHOOSE k \in {GlaKindAlone(p, gla_s, [k |-> m.k]) :
+  IN  IF FromParent(p, m0) \/ StopReq(m0) \/ SysReq(m0) \/ OddCall(m0) \/ m.k \notin {"cast", "info"} THEN <<0, {}>>
+      ELSE CHOOSE k \in {<<GlaKindAlone(p, gla_s, [k |-> m.k]), {gla_s}>> :
                             gla_s \in {Settle(p, IF m.k = "cast" THEN Via4(HandleCast, p, m.req, st[p], HeapOf(p))
                                                  ELSE Via4(HandleInfo, p, m.msg, st[p], HeapOf(p)), <<>>)}} : TRUE
 \* ... of a receive that takes the message at i (Recv)
 GlaKindGot(p, i) ==
-  IF i = 0 THEN 0
-  ELSE CHOOSE k \in {GlaKindAlone(p, gla_s, frame[p].ctx) :
+  IF i = 0 THEN <<0, {}>>
+  ELSE CHOOSE k \in {<<GlaKindAlone(p, gla_s, frame[p].ctx), {gla_s}>> :
                         gla_s \in {Settle(p, Via5(Step, p, frame[p].pc, frame[p].env,
                                                   TTup(<<TAtom("$msg"), AsTerm(mbox[p][i])>>), HeapOf(p)),
                                           StackOf(frame[p].ctx))}} : TRUE
+GlaWakeKind(p) ==
+  IF GlaWakes(p) THEN (IF GlaClock /\ frame[p].wait.after.i > 0 THEN 1 ELSE 2) ELSE 0
 GlaKind(p) ==
   \* (the end of a sleep of no time is in the moment of its start: counted)
-  IF GlaWakes(p) THEN (IF GlaClock /\ frame[p].wait.after.i > 0 THEN 1 ELSE 2)
+  IF GlaWakeKind(p) > 0 THEN <<GlaWakeKind(p), {}>>
   ELSE IF /\ Alive(p) /\ Calm /\ ~frame[p].wait.w
           /\ frame[p].pc \notin {"idle", "done", "exited", "smflush", "cont", "timeout_zero", "term", "smenter"}
           /\ GlaAlone(p) \/ GlaAloneBut(p)
   \* (the step is worked out once: a set of one element holds its value)
-  THEN CHOOSE k \in {GlaKindOf(p, gla_s) :
+  THEN CHOOSE k \in {<<GlaKindOf(p, gla_s), {gla_s}>> :
                        gla_s \in {Settle(p, Via5(Step, p, frame[p].pc, frame[p].env,
                                                  IF "timedout" \in DOMAIN frame[p].wait
                                                  THEN TAtom("$timeout") ELSE TAtom("ok"),
                                                  HeapOf(p)), StackOf(frame[p].ctx))}} : TRUE
   ELSE IF GlaFarSteps /\ Alive(p) /\ mbox[p] # <<>> /\ Calm /\ MailboxReady(p) /\ GlaAlone(p)
   THEN (IF IsServer(p) /\ frame[p].pc = "idle" THEN GlaKindTaken(p, Head(mbox[p]))
-        ELSE IF Receiving(p) THEN GlaKindGot(p, RecvIdx(p)) ELSE 0)
-  ELSE 0
-GlaFirst == {x \in {<<p, GlaKind(p)>> : p \in Procs} : x[2] > 0}
+        ELSE IF Receiving(p) THEN GlaKindGot(p, RecvIdx(p)) ELSE <<0, {}>>)
+  ELSE <<0, {}>>
+GlaFirst == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 
 \* Calm scans every process for a death still to deliver. Check it
 \* once before trying the actions of a live process. Bury must be able
@@ -4653,7 +4672,7 @@ KernelStep ==
     IF gla_c # {}
     THEN \E x \in {CHOOSE y \in gla_c : TRUE} :
            /\ Alive(x[1]) /\ Calm
-           /\ Run(x[1]) \/ Recv(x[1]) \/ Receive(x[1])
+           /\ RunWith(x[1], x[3]) \/ RecvWith(x[1], x[3]) \/ ReceiveWith(x[1], x[3])
            /\ gla_far' = GlaFarNext(x[1], IF x[2] = 4 THEN "sent" ELSE IF x[2] = 5 THEN "look" ELSE "")
            /\ gla_turn' = IF x[2] \in {2, 5} THEN gla_turn + 1 ELSE gla_turn
            /\ gla_doze' = IF x[2] = 3

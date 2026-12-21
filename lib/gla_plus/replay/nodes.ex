@@ -23,6 +23,10 @@ defmodule GlaPlus.Replay.Nodes do
       seen. What is still kept when the connection ends is lost. A message
       to a process of an earlier start of a node is passed on, and the
       node drops it.
+    * **A global name changes.** OTP runs the name servers. The script
+      checks the calls, their answers and the registrations on each
+      node at a finished law. It schedules partition reports between
+      three shared nodes. The servers choose when to apply each write.
     * **A lock server answers.** The caller runs OTP's lock code with
       stops around the probe and each request, and the real name servers
       decide. The script orders the requests of a server as the trace has
@@ -139,6 +143,14 @@ defmodule GlaPlus.Replay.Nodes do
   # The calls a process of the script stops at, and the name the trace has
   # for each (the compiler's table, without what is left out below).
   @gates %{
+    {:global, :register_name, 2} => "gn_register",
+    {:global, :register_name, 3} => "gn_register",
+    {:global, :re_register_name, 2} => "gn_replace",
+    {:global, :re_register_name, 3} => "gn_replace",
+    {:global, :unregister_name, 1} => "gn_remove",
+    {:global, :whereis_name, 1} => "gn_lookup",
+    {:global, :registered_names, 0} => "gn_names",
+    {:global, :sync, 0} => "gn_sync",
     {:pg, :start_link, 0} => "pg_new",
     {:pg, :start_link, 1} => "pg_new",
     {:pg, :join, 2} => "pg_join",
@@ -374,12 +386,21 @@ defmodule GlaPlus.Replay.Nodes do
 
     {wait, expect} = Keyword.pop(expect, :wait, 300)
 
+    names =
+      Enum.any?(states, fn state ->
+        match?({:rec, %{"out" => ["sys", "gn_" <> _, _]}}, state.vars["last"]) or
+          Value.get(state.vars["sys"], "gn") != {:set, []}
+      end)
+
     %{
       supervisor: Enum.any?(result.trace, &supervisor?(&1.loc)),
       nodes: scenario.nodes,
       links: links(first),
       otp: to_string(:erlang.system_info(:otp_release)),
       auto_connect: scenario.auto_connect,
+      shared: scenario.connect_all or (length(scenario.nodes) == 2 and names),
+      end_names: if(names, do: global_names(last)),
+      connect_all: scenario.connect_all,
       files: Enum.map(scenario.files, &Path.relative_to_cwd(Path.expand(&1))),
       modules: scenario.modules,
       paths: paths,
@@ -549,13 +570,6 @@ defmodule GlaPlus.Replay.Nodes do
 
         s.registry == :source ->
           "a Registry is not replayed on several nodes"
-
-        # The script starts every node with `-connect_all false` (and
-        # without the check for overlapping partitions): the name servers
-        # of its nodes do not exchange names or connect third nodes, which
-        # is what `connect_all: true` is about.
-        s.connect_all ->
-          "connect_all: true is not replayed. The script starts its nodes with -connect_all false, so their :global name servers share no names and make no connections of their own; a run there would not be under the distribution the scenario is checked with"
 
         true ->
           nil
@@ -1003,6 +1017,7 @@ defmodule GlaPlus.Replay.Nodes do
       boxes: %{},
       seq: 0,
       waits: %{},
+      enumerating: %{},
       acked: %{},
       stopping: %{},
       requests: %{},
@@ -1086,10 +1101,19 @@ defmodule GlaPlus.Replay.Nodes do
         act == "pg_sync" ->
           {pg_sync(base, before, vars, last["p"]), w}
 
-        # No shared mesh or global registration is replayed. On two
-        # nodes an empty name exchange has no client-visible effect.
-        act in ["bury", "late", "gn_sync", "gn_nodedown", "gn_apply"] ->
+        # The real name servers exchange and remove names themselves.
+        # Check the caller's result and any change of links at the wire.
+        act in ["gn_lost", "gn_cut"] ->
+          {partition_packet(base, act, before, vars), w}
+
+        act in ~w(bury late gn_sync gn_nodedown gn_apply gn_write gn_down) ->
           {base, w}
+
+        match?(["sys", "gn_done", _], out) ->
+          {base, w}
+
+        act == "gn_resume" and match?(["sys", "gn_" <> _, _], out) ->
+          turn(base, act, last, before, vars, line, w, n, scenario, files)
 
         # A real pg scope runs on its own. Its spawn and idle loop
         # belong to the model. Bind its pid when start_link returns.
@@ -1103,7 +1127,7 @@ defmodule GlaPlus.Replay.Nodes do
         match?(["recv", _], out) and pg_scope?(before, last["p"]) ->
           {base, w}
 
-        act in ["gn_lost", "gn_cut", "gn_reach"] ->
+        act in ["gn_reach", "gn_resolve", "gn_resolved"] ->
           cannot(
             n,
             "#{line.text}: a name server of :global takes this step at its own moment. The script cannot schedule it."
@@ -1278,6 +1302,23 @@ defmodule GlaPlus.Replay.Nodes do
     end)
   end
 
+  # The receiving name server forwards a loss report before it asks
+  # the other node to disconnect. Both packets use the same connection.
+  defp partition_packet(base, act, before, vars) do
+    key = if act == "gn_lost", do: "gnLost", else: "gnCuts"
+    {:set, old} = Value.get(before["sys"], key)
+    {:set, new} = Value.get(vars["sys"], key)
+
+    {from, to, report} =
+      case old -- new do
+        [[a, b, x, y]] -> {a, b, {:lost_connection, term(x), term(y)}}
+        [[a, b, _]] -> {a, b, {:remove_connection, term(a)}}
+        _ -> cannot(base.n, "the trace does not identify a single :global partition report")
+      end
+
+    Map.merge(base, %{do: :partition, over: {term(from), term(to)}, report: report})
+  end
+
   defp lock_packet(base, "gl_decide", site, site),
     do: Map.put(%{base | do: :local_lock}, :site, site)
 
@@ -1417,7 +1458,13 @@ defmodule GlaPlus.Replay.Nodes do
            (out == "sys" and hd(args) in ~w(alias monitor demonitor unalias nodes make_ref)))
 
     pg = match?("lib/gla_plus/models/pg.ex:" <> _, here)
-    here = if request || internal || protocol || rpc || pg || lock, do: nil, else: here
+
+    global =
+      match?("lib/gla_plus/models/global.ex:" <> _, here) and
+        (out == "send" or match?("gn_" <> _, List.first(args)) or
+           (out == "chose" and Map.get(w.enumerating, p, 0) > 0))
+
+    here = if request || internal || protocol || rpc || pg || lock || global, do: nil, else: here
     file = here && here |> String.split(":") |> hd()
 
     if not supervisor?(here) and
@@ -1550,6 +1597,30 @@ defmodule GlaPlus.Replay.Nodes do
         {"pg_new", [_, [scope, {:rec, %{"p" => pid}}]]} ->
           %{step | value: [term(scope)], born: [name(pid)]}
 
+        {"gn_" <> _, [_, params]} ->
+          value = Enum.map(params, &term/1)
+
+          if op in ["gn_register", "gn_replace"] and not match?([_, _, {:global, _}], value),
+            do: cannot(n, "a custom :global name resolver is not replayed")
+
+          # A blocked call may also consume a message. Check the receive
+          # and arguments now and release the caller on GnResume.
+          if waiting_for(vars, last["p"]) == op do
+            Map.put(%{step | value: value}, :defer, true)
+          else
+            answer =
+              case {op, choice(vars, last["p"])} do
+                {"gn_remove", _} -> :ok
+                {_, :pending} -> :yes
+                {_, result} -> result
+              end
+
+            %{step | value: value, answer: answer}
+          end
+
+        {"choose", [entry]} when global ->
+          %{step | op: "gn_choice", value: [term(entry)]}
+
         {"choose", [group]} when pg ->
           %{step | op: "pg_choice", value: [term(group)]}
 
@@ -1573,6 +1644,13 @@ defmodule GlaPlus.Replay.Nodes do
 
         _ ->
           step
+      end
+
+    w =
+      case step.op do
+        "gn_names" when is_list(step.answer) -> put_in(w.enumerating[p], length(step.answer) - 1)
+        "gn_choice" -> update_in(w.enumerating[p], &(&1 - 1))
+        _ -> w
       end
 
     cond do
@@ -2020,6 +2098,14 @@ defmodule GlaPlus.Replay.Nodes do
   defp doomed(vars) do
     {:set, entries} = Value.get(vars["sys"], "doomed")
     entries
+  end
+
+  defp global_names(vars) do
+    {:set, rows} = Value.get(vars["sys"], "gn")
+
+    for {:rec, row} <- rows, into: %{} do
+      {{term(row["site"]), term(row["name"])}, {:"$pid", name(row["pid"])}}
+    end
   end
 
   defp links(vars) do

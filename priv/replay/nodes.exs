@@ -165,6 +165,21 @@ defmodule GlaReplay.Gate do
     result
   end
 
+  def effect("gn_" <> _ = op, :global, f, args, loc) do
+    stop({:before, op, args, loc})
+    result = apply(:global, f, args)
+    stop({:global, result})
+
+    if f == :registered_names do
+      for name <- Enum.drop(result, -1) do
+        stop({:before, "gn_choice", [name], nil})
+        stop(:after)
+      end
+    end
+
+    result
+  end
+
   def effect("pg_" <> _ = op, :pg, f, args, loc) do
     arity =
       case f do
@@ -466,6 +481,11 @@ defmodule GlaReplay.Agent do
   end
 
   defp handle({:barrier, _n, _time}, s), do: {:ok, s}
+
+  defp handle(:global_names, s) do
+    {Map.new(:global.registered_names(), fn name -> {name, :global.whereis_name(name)} end), s}
+  end
+
   defp handle(:nodes, s), do: {:erlang.nodes(:connected), s}
 
   # everybody may run: for a trace that ends with processes that wait for
@@ -699,8 +719,8 @@ defmodule GlaReplay.Instrument do
     end
   end
 
-  def locks(steps) do
-    if Enum.any?(steps, &match?(%{op: "gl_" <> _}, &1)) do
+  def global(steps) do
+    if Enum.any?(steps, &(match?(%{op: "gl_" <> _}, &1) or match?(%{op: "gn_lookup"}, &1))) do
       {:global, global, _} = :code.get_object_code(:global)
       {:gen_server, server, _} = :code.get_object_code(:gen_server)
 
@@ -719,7 +739,7 @@ defmodule GlaReplay.Instrument do
 
       redirects =
         for {f, arity} <- :global.module_info(:exports),
-            f in [:set_lock, :del_lock, :trans],
+            f in [:set_lock, :del_lock, :trans, :send],
             into: %{},
             do: {{:global, f, arity}, {:gla_global, f}}
 
@@ -764,6 +784,11 @@ defmodule GlaReplay.Instrument do
 
         {:function, _, name, _, _} = fun when copy == :gla_lock and name != :mc_send ->
           [fun]
+
+        # global:send/2 looks up the pid before the send. The name
+        # can be replaced between these two operations.
+        {:function, _, :send, 2, _} = fun when copy == :gla_global ->
+          form(fun, %{global_send: true}, callbacks)
 
         {:function, _, name, _, _} = fun
         when copy == :gla_global and
@@ -852,6 +877,9 @@ defmodule GlaReplay.Instrument do
     end
   end
 
+  defp walk({:call, a, {:atom, _, :whereis_name}, [name]}, %{global_send: true}, _cbs),
+    do: gate("gn_lookup", :global, :whereis_name, [name], a)
+
   defp walk({:call, a, {:atom, b, name}, args}, gates, cbs) do
     name = if {name, length(args)} in cbs, do: own(name), else: name
     {:call, a, {:atom, b, name}, walk(args, gates, cbs)}
@@ -915,13 +943,15 @@ defmodule GlaReplay.Wire do
   @longest_frame 1024
   @longest_packet 0x20000000
 
-  def start do
+  def start(shared) do
     me = self()
 
     pid =
       spawn_link(fn ->
         loop(%{
           me: me,
+          shared: shared,
+          registrars: [],
           ports: %{},
           creations: %{},
           listeners: %{},
@@ -1041,9 +1071,23 @@ defmodule GlaReplay.Wire do
       s = if packet.ref, do: put_in(s.refs[packet.ref], packet.from), else: s
       to = if side == :a, do: c.b, else: c.a
       packet = %{packet | stale: stale?(packet, s.creations[to])}
+      packet = if s.shared and packet.from in s.registrars, do: report(packet), else: packet
 
       update(s, id, fn c ->
-        if side == :a, do: %{c | qa: c.qa ++ [packet]}, else: %{c | qb: c.qb ++ [packet]}
+        queue = if side == :a, do: c.qa, else: c.qb
+        # The peers must be able to finish their own name exchange while
+        # a caller is in :global. Never pass a queued application packet.
+        {_, from, to} = names(packet, s)
+        system = not program?(from, s) and not program?(to, s)
+        watcher = packet.kind == :monitor and packet.from in s.registrars
+
+        if s.shared and packet.kind != :partition and queue == [] and (system or watcher) and
+             not membership?(packet, s) do
+          send_packet(other(c, side), bytes)
+          c
+        else
+          if side == :a, do: %{c | qa: c.qa ++ [packet]}, else: %{c | qb: c.qb ++ [packet]}
+        end
       end)
     else
       _ -> event({:closed, id}, s)
@@ -1097,6 +1141,7 @@ defmodule GlaReplay.Wire do
 
   defp handle({:listeners, node}, s), do: {Map.get(s.listeners, node, []), s}
 
+  defp handle({:registrars, pids}, s), do: {:ok, %{s | registrars: pids}}
   defp handle({:pids, pids, scopes}, s), do: {:ok, %{s | pids: pids, scopes: scopes}}
   defp handle({:lock_alias, tag, pid}, s), do: {:ok, put_in(s.refs[tag], {:lock, pid})}
 
@@ -1361,6 +1406,20 @@ defmodule GlaReplay.Wire do
   defp control({26, from, to}), do: {:exit, from, to, nil}
   defp control(other), do: {:other, elem(other, 0), nil, nil}
 
+  defp report(%{kind: :mail, to: {:name, :global_name_server}, bytes: <<112, rest::binary>>} = p) do
+    {_, used} = :erlang.binary_to_term(rest, [:used])
+
+    case :erlang.binary_to_term(binary_part(rest, used, byte_size(rest) - used), [:safe]) do
+      {:lost_connection, a, _, _, b} -> %{p | kind: :partition, to: {:lost_connection, a, b}}
+      {:remove_connection, a} -> %{p | kind: :partition, to: {:remove_connection, a}}
+      _ -> p
+    end
+  rescue
+    ArgumentError -> p
+  end
+
+  defp report(p), do: p
+
   defp names(%{to: {:alias, ref}} = p, s) do
     case s.refs[ref] do
       {:lock, pid} -> {:lock_reply, name(p.from, s), name(pid, s)}
@@ -1399,6 +1458,13 @@ defmodule GlaReplay.Wire do
 
   defp membership?(_, _), do: false
 
+  # The model attributes the default resolver's kill to the winning
+  # owner. OTP runs the resolver in a separate process on that node.
+  defp same?(p, {:gnexit, _, loser}, s) do
+    names(p, s) == {:exit, :unknown, loser} and kill?(p.bytes)
+  end
+
+  defp same?(p, {:partition, report}, _s), do: p.kind == :partition and p.to == report
   defp same?(p, {:pg, pid}, s), do: p.to == pid and membership?(p, s)
 
   # (a DOWN names what was watched, which can be a name)
@@ -1410,10 +1476,25 @@ defmodule GlaReplay.Wire do
       (t == to or t == :unknown)
   end
 
+  defp kill?(<<112, rest::binary>>) do
+    case :erlang.binary_to_term(rest, [:used]) do
+      {{8, _, _, :kill}, _} ->
+        true
+
+      {{26, _, _}, used} ->
+        :erlang.binary_to_term(binary_part(rest, used, byte_size(rest) - used), [:safe]) == :kill
+
+      _ ->
+        false
+    end
+  end
+
   # Between processes that are not the scenario's; or a signal that the
   # model has no entry for, because nobody can tell whether it has arrived:
   # a monitor of a process that is there, the end of a monitor, an
   # acknowledgement, an exit signal or DOWN that nobody waits for any more.
+  defp silent?(%{kind: :partition}, _, _), do: false
+
   defp silent?(p, flying, s) do
     {kind, from, to} = names(p, s)
 
@@ -1497,7 +1578,7 @@ defmodule GlaReplay.Main do
   defp start_nodes(c, dir) do
     nodes = Keyword.keys(c.nodes)
     real = Map.new(nodes, &{&1, "#{&1}-#{c.id}"})
-    Wire.start()
+    Wire.start(c.shared)
 
     beams = instrumented(c)
 
@@ -1532,6 +1613,11 @@ defmodule GlaReplay.Main do
 
     s = Enum.reduce(nodes, s, &start_node/2)
 
+    if c.shared do
+      registrars = for node <- nodes, do: call(s, node, Process, :whereis, [:global_name_server])
+      :ok = Wire.ask({:registrars, registrars})
+    end
+
     for [a, b] <- c.links do
       :ok = Wire.ask({:allow, [a, b]})
       true = call(s, a, Node, :connect, [long(s, b)])
@@ -1539,6 +1625,11 @@ defmodule GlaReplay.Main do
     end
 
     links(s, c.links)
+
+    if c.shared do
+      for node <- nodes, do: :ok = call(s, node, :global, :sync, [])
+    end
+
     s
   end
 
@@ -1558,7 +1649,13 @@ defmodule GlaReplay.Main do
         Enum.flat_map(s.c.paths, &[~c"-pa", to_charlist(Path.expand(&1))]) ++
         [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}", ~c"-start_epmd", ~c"false"] ++
         [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{s.starts + 4}"] ++
-        [~c"-connect_all", ~c"false", ~c"-kernel", ~c"prevent_overlapping_partitions", ~c"false"] ++
+        [
+          ~c"-connect_all",
+          to_charlist(s.c.shared),
+          ~c"-kernel",
+          ~c"prevent_overlapping_partitions",
+          to_charlist(s.c.connect_all)
+        ] ++
         [~c"-kernel", ~c"logger_level", ~c"critical"] ++
         [~c"-kernel", ~c"net_ticktime", ~c"3600", ~c"-kernel", ~c"net_setuptime", ~c"100"] ++
         ports
@@ -1673,9 +1770,9 @@ defmodule GlaReplay.Main do
         {beam, redirects}, {extra, gates} -> {[beam | extra], Map.merge(gates, redirects)}
       end)
 
-    {locks, redirects} = Instrument.locks(c.steps)
+    {global, redirects} = Instrument.global(c.steps)
     gates = Map.merge(gates, redirects)
-    extra ++ locks ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
+    extra ++ global ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
   # ---- the processes
@@ -1830,6 +1927,11 @@ defmodule GlaReplay.Main do
   end
 
   # a signal between two nodes arrives
+  defp take(%{do: :partition, report: report} = step, s) do
+    report = args(report, s)
+    take(Map.merge(step, %{do: :arrive, want: {:partition, report}, early: []}), s)
+  end
+
   defp take(%{do: :arrive} = step, s) do
     {from, to} = step.over
 
@@ -2099,6 +2201,29 @@ defmodule GlaReplay.Main do
     put_in(s.at[p], :after)
   end
 
+  defp perform("gn_" <> _, stop, %{defer: true}, p, s), do: put_in(s.at[p], stop)
+
+  defp perform("gn_" <> _ = op, _, step, p, s) when op != "gn_choice" do
+    for pair <- step.allow, do: Wire.ask({:allow, pair})
+    {result, s} = go(step, p, nil, s)
+    for pair <- step.allow, do: Wire.ask({:forbid, pair})
+
+    case result do
+      {:stop, {:global, answer}} ->
+        if op == "gn_names" do
+          if Enum.sort(norm(answer, s)) != Enum.sort(step.answer),
+            do: cannot(s, "#{p} saw different global names")
+        else
+          same(s, "#{p}, #{op} returned", step.answer, answer)
+        end
+
+        put_in(s.at[p], :after)
+
+      other ->
+        cannot(s, "#{p} did not finish #{op}: #{inspect(other)}")
+    end
+  end
+
   defp perform("pg_new", _, step, p, s) do
     site = s.where[p]
     :ok = ask(s, site, {:scope, s.pids[p], false})
@@ -2205,6 +2330,9 @@ defmodule GlaReplay.Main do
   end
 
   # what a call says of the model's step: the message, or the value
+  defp value(op, [name, pid]) when op in ["gn_register", "gn_replace"],
+    do: [name, pid, {:global, :random_exit_name}]
+
   defp value("stop", [to]), do: [to, :normal]
   defp value("stop", [to, reason | _]), do: [to, reason]
   defp value("ret", [result]), do: result
@@ -2443,8 +2571,31 @@ defmodule GlaReplay.Main do
 
   # ---- the end
 
+  # A registration can be visible on one node before the other name
+  # servers have applied it. At a finished run all must have caught up.
+  defp await_names(expected, s, until) do
+    actual =
+      for site <- Map.keys(s.peers),
+          {name, pid} <- ask(s, site, :global_names),
+          into: %{},
+          do: {{site, norm(name, s)}, norm(pid, s)}
+
+    if expected != actual do
+      if :erlang.monotonic_time(:millisecond) >= until,
+        do: cannot(s, "global names: #{short(actual)}, not #{short(expected)}")
+
+      Process.sleep(5)
+      await_names(expected, s, until)
+    end
+  end
+
   defp verdict(c, s) do
     s = %{s | step: "the end"}
+
+    if c.finished and c.end_names != nil,
+      do: await_names(c.end_names, s, :erlang.monotonic_time(:millisecond) + @time)
+
+    if c.shared, do: links(s, c.end_links)
     if c.stuck, do: stuck(c, s)
 
     ends =
@@ -2472,7 +2623,13 @@ defmodule GlaReplay.Main do
 
     # What the run has shown, one line for each level that is reached; the
     # last line is the highest one, or NOT REPRODUCED.
-    IO.puts("TRACE MATCHED: every step of the trace was taken on the nodes")
+    if c.shared or c.end_names != nil do
+      IO.puts(
+        "TRACE MATCHED: the program and connections matched, OTP scheduled internal name updates"
+      )
+    else
+      IO.puts("TRACE MATCHED: every step of the trace was taken on the nodes")
+    end
 
     level =
       cond do

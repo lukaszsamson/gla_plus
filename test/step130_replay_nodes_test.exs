@@ -528,13 +528,14 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       {r, Map.merge(scenario, Map.new(more))}
     end
 
-    test "connect_all: true" do
-      {r, scenario} = fake(connect_all: true)
-
+    # Shared meshes are exercised in step156_global_replay_test.exs.
+    test "connect_all requires a complete three-node mesh" do
       assert_raise ArgumentError,
-                   ~r/cannot replay this scenario: connect_all: true is not replayed.*-connect_all false/,
+                   ~r/connect_all: true requires three initially linked nodes/,
                    fn ->
-                     Replay.script(r, scenario)
+                     Scenario.new(
+                       pair("no", :asks_cuts, :answers_once, {:bob, 0}, connect_all: true)
+                     )
                    end
     end
 

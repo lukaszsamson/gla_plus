@@ -301,6 +301,12 @@ receives the view.
 | `Laws.quiescent_mailboxes(names)` | In `finally:`, the named processes are alive and have empty mailboxes. Keep clients alive with `keep_alive:` to inspect their mailboxes. |
 | `Laws.acknowledged_writes_survive(acknowledged, retained)` | Each id acknowledged to a caller appears in the recovered data. Use `finally:` and give each write a unique id. |
 | `Laws.no_resurrection(withdrawn, present)` | No id in the list of withdrawn versions is present. Use `{key, generation}` if a key may be registered again. |
+| `Laws.demand_respected(history)` | Each batch fits the outstanding demand for its tag. Return a list of `{:ask, tag, count}`, `{:events, tag, ids}` and `{:cancel, tag}` in observation order. Counts are nonnegative integers. Each batch consumes one credit per id. Cancellation retires the tag and all its credits. |
+| `Laws.no_events_after_cancel(history)` | No events arrive after cancellation takes effect. Uses the same history as `demand_respected/1`, without checking credits. Record cancellation at the agreed delivery boundary, with a fresh tag for each new subscription. |
+| `Laws.delivery_accounted_for(accepted, delivered, dropped)` | Each accepted event is delivered or explicitly dropped once. Each callback returns event ids. Even accepted ids must be unique. For fan-out use one id per recipient. Check in `finally:` after draining. |
+| `Laws.read_your_writes(history)` | Reads reflect all earlier confirmed writes by that client to that key. Return `{:write, client, key, version}` and `{:read, client, key, version}` in observation order. Versions must be comparable integers that increase on successive writes to the key. |
+| `Laws.causal_delivery(history)` | Each delivery follows its dependencies at that recipient. Return `{recipient, id, predecessor_ids}` in delivery order. The scenario supplies the dependency lists. This checks order only, allowing duplicate or missing deliveries. |
+| `Laws.eventually_recovered(history, bound)` | Every failed probe is followed by success within the next `bound` probes. Use in `finally:` with a list of `:up` and `:down` observations of one service. A trailing failure fails even if the bound is not exhausted. An empty list passes. This checks a finite history and assumes no fairness. |
 | `Laws.monotonic_reads(reads)` | The list of `{client, key, integer_version}` in observation order never goes backwards for one client reading one key. |
 | `Laws.clean_handoff(accepted, completed, handed_on)` | At shutdown each accepted request id occurs exactly once across the original worker’s completions and the successor’s takeovers. No other id occurs. |
 | `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. It trusts the recorded fence. |
@@ -351,9 +357,43 @@ was told `nodedown`) is `{start, :pending, request}`: it may take
 effect at any point after its start, or never, and its reply is not
 compared.
 
-What all of them assume, and none of them hides:
+For example, after a timed-out increment, a read may legally return
+either 0 or 1. In the history `[{1, :pending, :increment}, {3, 4, :read, 0},
+{5, 6, :read, 1}]` the increment can take effect between the two
+reads. Reversing the replies makes the history impossible. A timeout
+is a caller observation and supplies no completion position for the
+server. If you know the operation was rejected, record its actual
+failure and teach the sequential reference that transition.
 
-- **The view is one state.** No law here says "eventually". A law in
+### Recording stream histories
+
+Record asks, deliveries and cancellation at one boundary. For example,
+use a consumer's cancellation confirmation if the producer may still
+send until then. A replacement subscription needs a fresh tag. Record
+independent evidence of drops, since inferring them from the missing
+deliveries would make the accounting check vacuous.
+
+For a consumer that asked once, received event 1 and then switched
+subscriptions, both `demand_respected/1` and `no_events_after_cancel/1`
+accept this history.
+
+```elixir
+[
+  {:ask, :old, 1}, {:events, :old, [1]}, {:cancel, :old},
+  {:ask, :new, 1}, {:events, :new, [2]}
+]
+```
+
+Putting both events in the first batch violates demand even if the
+total number of asks eventually reaches two. Giving the last event
+the old tag violates cancellation. For the corresponding program see
+[GenStage backlog and resubscription](distributed_scenarios.md#genstage-backlog-and-resubscription).
+
+### Limits of the laws
+
+- **The view is one state.** Even `eventually_recovered` checks only
+  recorded probes. Pair it with coverage of an outage and a deadlock
+  check. A law in
   `finally:` is about the runs that end, with what the scenario made
   happen before the end: the exchange after a heal, a turn of an
   anti-entropy timer (`timer_budgets:`), a client's last read. A run in

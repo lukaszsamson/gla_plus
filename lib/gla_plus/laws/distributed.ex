@@ -8,6 +8,8 @@ defmodule GlaPlus.Laws.Distributed do
   `requests_accounted_for/2`, `quiescent_mailboxes/1`,
   `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
+  `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
+  `causal_delivery/1`, `read_your_writes/1`, `eventually_recovered/2`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -217,6 +219,100 @@ defmodule GlaPlus.Laws.Distributed do
   end
 
   defp monotonic?([other | _], _), do: :erlang.error({:bad_read, other})
+
+  @doc "Each batch fits the remaining demand on its subscription."
+  @spec demand_respected(view(), term()) :: boolean()
+  def demand_respected(view, history), do: stream?(entries(view, history), %{}, :demand)
+
+  @doc "A cancelled subscription receives no more events."
+  @spec no_events_after_cancel(view(), term()) :: boolean()
+  def no_events_after_cancel(view, history), do: stream?(entries(view, history), %{}, :cancel)
+
+  defp stream?([], _, _), do: true
+
+  defp stream?([{:ask, tag, n} | rest], credits, mode) when is_integer(n) and n >= 0 do
+    next =
+      case Map.get(credits, tag, 0) do
+        :cancelled -> :cancelled
+        _ when mode == :cancel -> 0
+        count -> count + n
+      end
+
+    stream?(rest, Map.put(credits, tag, next), mode)
+  end
+
+  defp stream?([{:cancel, tag} | rest], credits, mode) do
+    stream?(rest, Map.put(credits, tag, :cancelled), mode)
+  end
+
+  defp stream?([{:events, tag, ids} | rest], credits, mode) when is_list(ids) do
+    case Map.get(credits, tag, 0) do
+      :cancelled ->
+        ids == [] and stream?(rest, credits, mode)
+
+      _ when mode == :cancel ->
+        stream?(rest, credits, mode)
+
+      count ->
+        left = count - length(ids)
+        left >= 0 and stream?(rest, Map.put(credits, tag, left), mode)
+    end
+  end
+
+  defp stream?([bad | _], _, _), do: :erlang.error({:bad_stream_event, bad})
+
+  @doc "Every accepted event has one disposition and all event ids are unique."
+  @spec delivery_accounted_for(view(), term(), term(), term()) :: boolean()
+  def delivery_accounted_for(view, accepted, delivered, dropped) do
+    ids = entries(view, accepted)
+    outcomes = entries(view, delivered) ++ entries(view, dropped)
+
+    length(ids) == length(outcomes) and length(keys_of(ids, [])) == length(ids) and
+      included?(ids, outcomes)
+  end
+
+  @doc "A reader sees at least the highest version it has written."
+  @spec read_your_writes(view(), term()) :: boolean()
+  def read_your_writes(view, history), do: reads?(entries(view, history), %{})
+
+  defp reads?([], _), do: true
+
+  defp reads?([{:write, client, key, version} | rest], seen) when is_integer(version) do
+    id = {client, key}
+    floor = Map.get(seen, id, version)
+    reads?(rest, Map.put(seen, id, max(floor, version)))
+  end
+
+  defp reads?([{:read, client, key, version} | rest], seen) when is_integer(version) do
+    version >= Map.get(seen, {client, key}, version) and reads?(rest, seen)
+  end
+
+  defp reads?([bad | _], _), do: :erlang.error({:bad_session_event, bad})
+
+  @doc "Each recipient has already received the declared dependencies."
+  @spec causal_delivery(view(), term()) :: boolean()
+  def causal_delivery(view, history), do: causal?(entries(view, history), %{})
+
+  defp causal?([], _), do: true
+
+  defp causal?([{recipient, id, predecessors} | rest], seen) when is_list(predecessors) do
+    prior = Map.get(seen, recipient, [])
+    included?(predecessors, prior) and causal?(rest, Map.put(seen, recipient, [id | prior]))
+  end
+
+  defp causal?([bad | _], _), do: :erlang.error({:bad_delivery, bad})
+
+  @doc "Each failed probe is followed by a successful probe within the bound."
+  @spec eventually_recovered(view(), term(), pos_integer()) :: boolean()
+  def eventually_recovered(view, history, bound), do: recovered?(entries(view, history), bound, 0)
+
+  defp recovered?([], _, failures), do: failures == 0
+  defp recovered?([:up | rest], bound, _), do: recovered?(rest, bound, 0)
+
+  defp recovered?([:down | rest], bound, failures),
+    do: failures < bound and recovered?(rest, bound, failures + 1)
+
+  defp recovered?([bad | _], _, _), do: :erlang.error({:bad_probe, bad})
 
   @doc "Each accepted id occurs once across the completions and handoffs."
   @spec clean_handoff(view(), term(), term(), term()) :: boolean()

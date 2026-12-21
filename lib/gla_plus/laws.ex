@@ -67,6 +67,12 @@ defmodule GlaPlus.Laws do
     * `acknowledged_writes_survive/2`: each confirmed write is still present;
     * `linearizable/3`: up to four operations, completed or pending,
       agree with a sequential reference;
+    * `demand_respected/1`: each batch fits the outstanding demand for its tag;
+    * `no_events_after_cancel/1`: no events arrive after cancellation takes effect;
+    * `delivery_accounted_for/3`: each accepted event is delivered or explicitly dropped once;
+    * `read_your_writes/1`: reads reflect all earlier confirmed writes by that client to that key;
+    * `causal_delivery/1`: each delivery follows its dependencies at that recipient;
+    * `eventually_recovered/2`: every failed probe is followed by success within the next `bound` probes;
     * `monotonic_reads/1`: no client reads an older version of a key;
     * `no_resurrection/2`: a withdrawn version is absent at the moment asked;
     * `clean_handoff/3`: every accepted request was completed or handed on once;
@@ -602,6 +608,82 @@ defmodule GlaPlus.Laws do
   """
   @spec monotonic_reads({module(), atom()}) :: GlaPlus.Scenario.law()
   def monotonic_reads(reads), do: {Distributed, :monotonic_reads, [function!(reads)]}
+
+  @doc """
+  Each batch fits the outstanding demand for its tag.
+
+  Return a list of `{:ask, tag, count}`, `{:events, tag, ids}` and
+  `{:cancel, tag}` in observation order. Counts are nonnegative integers. Each
+  batch consumes one credit per id. Cancellation retires the tag and all its
+  credits.
+  """
+  @spec demand_respected({module(), atom()}) :: GlaPlus.Scenario.law()
+  def demand_respected(history) do
+    {Distributed, :demand_respected, [function!(history)]}
+  end
+
+  @doc """
+  No events arrive after cancellation takes effect.
+
+  Uses the same history as `demand_respected/1`, without checking credits.
+  Record cancellation at the agreed delivery boundary, with a fresh tag for
+  each new subscription.
+  """
+  @spec no_events_after_cancel({module(), atom()}) :: GlaPlus.Scenario.law()
+  def no_events_after_cancel(history) do
+    {Distributed, :no_events_after_cancel, [function!(history)]}
+  end
+
+  @doc """
+  Each accepted event is delivered or explicitly dropped once.
+
+  Each callback returns event ids. Even accepted ids must be unique. For
+  fan-out use one id per recipient. Check in `finally:` after draining.
+  """
+  @spec delivery_accounted_for({module(), atom()}, {module(), atom()}, {module(), atom()}) ::
+          GlaPlus.Scenario.law()
+  def delivery_accounted_for(accepted, delivered, dropped) do
+    {Distributed, :delivery_accounted_for,
+     [function!(accepted), function!(delivered), function!(dropped)]}
+  end
+
+  @doc """
+  Reads reflect all earlier confirmed writes by that client to that key.
+
+  Return `{:write, client, key, version}` and `{:read, client, key,
+  version}` in observation order. Versions must be comparable integers that
+  increase on successive writes to the key.
+  """
+  @spec read_your_writes({module(), atom()}) :: GlaPlus.Scenario.law()
+  def read_your_writes(history) do
+    {Distributed, :read_your_writes, [function!(history)]}
+  end
+
+  @doc """
+  Each delivery follows its dependencies at that recipient.
+
+  Return `{recipient, id, predecessor_ids}` in delivery order. The scenario
+  supplies the dependency lists. This checks order only, allowing duplicate or
+  missing deliveries.
+  """
+  @spec causal_delivery({module(), atom()}) :: GlaPlus.Scenario.law()
+  def causal_delivery(history) do
+    {Distributed, :causal_delivery, [function!(history)]}
+  end
+
+  @doc """
+  Every failed probe is followed by success within the next `bound` probes.
+
+  Use in `finally:` with a list of `:up` and `:down` observations of one
+  service. A trailing failure fails even if the bound is not exhausted. An
+  empty list passes. This checks a finite history and assumes no fairness.
+  """
+  @spec eventually_recovered({module(), atom()}, pos_integer()) :: GlaPlus.Scenario.law()
+  def eventually_recovered(history, bound) when is_integer(bound) and bound > 0 do
+    {Distributed, :eventually_recovered, [function!(history), bound]}
+  end
+
+  def eventually_recovered(_, _), do: raise(ArgumentError, "expected a positive probe bound")
 
   @doc """
   The replies in a history agree with some sequential execution that

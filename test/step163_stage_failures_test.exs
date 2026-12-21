@@ -14,10 +14,10 @@ defmodule GlaPlus.Step163StageFailuresTest do
     %{dir: dir}
   end
 
-  defp check(dir, left, right, outcomes, opts \\ []) do
+  defp model(left, right, opts \\ []) do
     opts =
       [
-        name: "stage_failures_#{left}",
+        name: "stage_failures_#{left}_#{right}",
         files: [@fixture],
         modules: [GenStage, GenStage.Utils, GenStage.Buffer, GenStage.DemandDispatcher],
         clients: [alice: {@stage, left, [{:pid, :bob}]}, bob: {@stage, right, [{:pid, :alice}]}],
@@ -29,7 +29,11 @@ defmodule GlaPlus.Step163StageFailuresTest do
       ]
       |> Keyword.merge(opts)
 
-    r = Check.run(Map.new(opts))
+    Check.run(Map.new(opts))
+  end
+
+  defp check(dir, left, right, outcomes, opts \\ []) do
+    r = model(left, right, opts)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert Enum.sort(r.terminals) == Enum.sort(outcomes)
 
@@ -69,6 +73,23 @@ defmodule GlaPlus.Step163StageFailuresTest do
       end
 
     check(dir, :cut, :reconnect, outcomes)
+  end
+
+  test "two cuts carry one outstanding demand and the next ask reaches the producer", %{dir: dir} do
+    check(dir, :cut_twice, :reconnect_twice, [
+      {{:ok, {:outstanding_demand, :outstanding_demand}}, {:ok, {true, [2], [3]}}}
+    ])
+  end
+
+  test "the last subscription drains work buffered before resubscribing", %{dir: dir} do
+    check(dir, :buffer_during_cut, :reconnect_twice, [
+      {{:ok, {:outstanding_demand, :outstanding_demand}}, {:ok, {true, [2], [3]}}}
+    ])
+  end
+
+  test "asking again on the second tag after the second cut leaves both clients waiting" do
+    r = model(:cut_twice, :ask_on_previous)
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
   end
 
   test "buffer_keep :first retains the oldest events after overflow", %{dir: dir} do

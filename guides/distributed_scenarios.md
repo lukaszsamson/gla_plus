@@ -471,6 +471,18 @@ checks also show why a delivery law needs an explicit record of drops.
 With capacity two and four queued events, `buffer_keep: :first` keeps
 1 and 2, while `:last` keeps 3 and 4.
 
+The same fixture also cuts the link twice **before** the producer
+fulfils one outstanding request. Both sides wait for cancellation
+before resubscribing. Each replacement asks for one event. The default
+demand dispatcher reuses the work it already requested, so neither
+replacement should cause a second `handle_demand/2` call.
+
+The third subscription receives event 2 whether it was buffered before
+resubscription or produced afterwards. Asking once more on that tag
+triggers fresh demand and delivers event 3. Asking on the cancelled
+second tag instead leaves both clients waiting. When checking recovery,
+count the producer's callbacks separately from the consumer's asks.
+
 ## Calling several servers
 
 `GenServer.multi_call(nodes, name, request, timeout)` monitors each

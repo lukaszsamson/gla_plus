@@ -15,6 +15,11 @@ defmodule Fix.StageFailureProducer do
     {:noreply, [2], owner}
   end
 
+  def handle_info(:mark_ask, owner) do
+    send(owner, :replacement_requested)
+    {:noreply, [], owner}
+  end
+
   def handle_cancel(reason, _, owner) do
     send(owner, {:producer_cancel, reason})
     {:noreply, [], owner}
@@ -33,8 +38,15 @@ defmodule Fix.StageFailureConsumer do
 
   def handle_subscribe(:producer, opts, {producer, _} = from, owner) do
     :ok = GenStage.ask(from, Keyword.get(opts, :max_demand), [:noconnect])
-    if Keyword.get(opts, :emit), do: send(producer, :emit_replacement)
+
+    if marker = Keyword.get(opts, :marker), do: send(producer, marker)
+
     {:manual, owner}
+  end
+
+  def handle_info({:ask_again, from}, owner) do
+    :ok = GenStage.ask(from, 1, [:noconnect])
+    {:noreply, [], owner}
   end
 
   def handle_events(items, {_, ref}, owner) do
@@ -57,6 +69,7 @@ defmodule Fix.StageFailures do
       {Fix.StageFailureProducer, :handle_cancel},
       {Fix.StageFailureProducer, :format_discarded},
       {Fix.StageFailureConsumer, :handle_events},
+      {Fix.StageFailureConsumer, :handle_info},
       {Fix.StageFailureConsumer, :handle_cancel},
       {GenStage.DemandDispatcher, :ask},
       {GenStage.DemandDispatcher, :cancel}
@@ -75,13 +88,13 @@ defmodule Fix.StageFailures do
     consumer
   end
 
-  defp subscribe(consumer, producer, demand, emit \\ false) do
+  defp subscribe(consumer, producer, demand, marker \\ nil) do
     {:ok, ref} =
       GenStage.sync_subscribe(consumer,
         to: producer,
         cancel: :temporary,
         max_demand: demand,
-        emit: emit
+        marker: marker
       )
 
     ref
@@ -126,7 +139,7 @@ defmodule Fix.StageFailures do
     receive do: (:cancelled -> :ok)
 
     new_consumer = consumer()
-    ref = subscribe(new_consumer, producer, 1, true)
+    ref = subscribe(new_consumer, producer, 1, :emit_replacement)
     {old_consumer != new_consumer, old_ref != ref, take(ref)}
   end
 
@@ -158,7 +171,7 @@ defmodule Fix.StageFailures do
     true = Node.connect(node(alice))
     send(alice, :reconnected)
     receive do: (:ready_again -> :ok)
-    new = subscribe(consumer, producer, 1, true)
+    new = subscribe(consumer, producer, 1, :emit_replacement)
     {before_cut, reason, old != new, take(new)}
   end
 
@@ -167,6 +180,61 @@ defmodule Fix.StageFailures do
       {:events, ^ref, items} -> {items, cancel(ref)}
       {:consumer_cancel, ^ref, reason} -> {[], reason}
     end
+  end
+
+  def cut_twice(bob), do: cut_twice(bob, :after_recovery)
+  def buffer_during_cut(bob), do: cut_twice(bob, :before_resubscribe)
+
+  defp cut_twice(bob, timing) do
+    producer = first_demand(bob)
+    disconnect(bob)
+    first = after_reconnect(bob)
+    disconnect(bob)
+
+    if timing == :before_resubscribe do
+      :ok = GenStage.call(producer, {:emit, [2]})
+      1 = GenStage.estimate_buffered_count(producer)
+    end
+
+    second = after_reconnect(bob)
+    if timing == :after_recovery, do: :ok = GenStage.call(producer, {:emit, [2]})
+    receive do: ({:demand, 1} -> :ok)
+    :ok = GenStage.call(producer, {:emit, [3]})
+    {first, second}
+  end
+
+  defp disconnect(bob) do
+    true = Node.disconnect(node(bob))
+    receive do: ({:producer_cancel, {:down, :noconnection}} -> :ok)
+  end
+
+  defp after_reconnect(bob) do
+    receive do: (:reconnected -> send(bob, :ready_again))
+    replacement_demand()
+  end
+
+  def reconnect_twice(alice), do: reconnect_twice(alice, :current)
+  def ask_on_previous(alice), do: reconnect_twice(alice, :previous)
+
+  defp reconnect_twice(alice, tag) do
+    producer = ready()
+    consumer = consumer()
+    first = subscribe(consumer, producer, 1)
+    second = replace(alice, consumer, producer, first)
+    third = replace(alice, consumer, producer, second)
+    carried = take(third)
+    ref = if tag == :current, do: third, else: second
+    send(consumer, {:ask_again, {producer, ref}})
+    {first != second and second != third and first != third, carried, take(third)}
+  end
+
+  defp replace(alice, consumer, producer, ref) do
+    {:down, :noconnection} = cancel(ref)
+    true = Node.connect(node(alice))
+    send(alice, :reconnected)
+    receive do: (:ready_again -> :ok)
+    # From the same sender as the ask, so the producer handles the ask first.
+    subscribe(consumer, producer, 1, :mark_ask)
   end
 
   def keep_first(bob), do: overflow(bob, :first)

@@ -5,6 +5,7 @@ defmodule GlaPlus.Laws.Distributed do
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
+  `requests_accounted_for/2`, `quiescent_mailboxes/1`,
   `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `answered_agrees/3`), the predicates of `cover:` that it gives
@@ -166,6 +167,29 @@ defmodule GlaPlus.Laws.Distributed do
     ids = entries(view, effects)
     asked = entries(view, requests)
     length(keys_of(ids, [])) == length(ids) and included?(ids, asked)
+  end
+
+  @doc "Every logical request has a single final answer."
+  @spec requests_accounted_for(view(), term(), term()) :: boolean()
+  def requests_accounted_for(view, requests, answers) do
+    accounted?(keys_of(entries(view, requests), []), entries(view, answers))
+  end
+
+  defp accounted?([], []), do: true
+
+  defp accounted?(ids, [{id, {tag, _}} | rest]) when tag in [:ok, :error] do
+    :lists.member(id, ids) and accounted?(:lists.delete(id, ids), rest)
+  end
+
+  defp accounted?(_, _), do: false
+
+  @doc "Each process in the list is alive with an empty mailbox."
+  @spec quiescent_mailboxes(view(), [atom()]) :: boolean()
+  def quiescent_mailboxes(_view, []), do: true
+
+  def quiescent_mailboxes(view, [name | rest]) do
+    Map.get(view.alive, name) == true and Map.get(view.messages, name) == [] and
+      quiescent_mailboxes(view, rest)
   end
 
   @doc "All confirmed writes are among the retained writes."

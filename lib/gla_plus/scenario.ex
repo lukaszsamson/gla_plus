@@ -746,6 +746,8 @@ defmodule GlaPlus.Scenario do
     agreed_owner: 5,
     at_most_once: 2,
     at_most_once_per_request: 2,
+    requests_accounted_for: 2,
+    quiescent_mailboxes: 1,
     acknowledged_writes_survive: 2,
     monotonic_reads: 1,
     no_resurrection: 2,
@@ -782,6 +784,9 @@ defmodule GlaPlus.Scenario do
         {fun, [_outcome, _agrees, callers | _]}
         when fun in [:answered_agrees, :covers_unanswered] and is_list(callers) ->
           for name <- callers, do: law_process!(s, fun, name)
+
+        {:quiescent_mailboxes, [names]} ->
+          for name <- names, do: law_process!(s, fun, name)
 
         {:ends_linked, [nodes]} ->
           for node <- List.wrap(nodes), do: law_node!(s, fun, node)

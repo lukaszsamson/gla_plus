@@ -504,6 +504,34 @@ defmodule GlaPlus.Laws do
   end
 
   @doc """
+  Each distinct request id has exactly one reply or error.
+
+      Laws.requests_accounted_for({Client, :requests}, {Client, :answers})
+
+  Use in `finally:`. The functions return the ids issued (a retry uses
+  the same id) and a list of `{id, {:ok, value}}` or `{id, {:error, reason}}`.
+  Record the final answer per logical request. An error accounts for the
+  request even if the server applied it. This checks finished runs only.
+  """
+  @spec requests_accounted_for({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
+  def requests_accounted_for(requests, answers) do
+    {Distributed, :requests_accounted_for, [function!(requests), function!(answers)]}
+  end
+
+  @doc """
+  The named processes are alive with empty mailboxes at the end of a run.
+
+      Laws.quiescent_mailboxes([:pool, :alice])
+
+  Use in `finally:` with `keep_alive:` for clients whose messages matter.
+  Only messages already delivered to those processes are checked.
+  """
+  @spec quiescent_mailboxes([atom()]) :: GlaPlus.Scenario.law()
+  def quiescent_mailboxes(names) do
+    {Distributed, :quiescent_mailboxes, [callers!(:quiescent_mailboxes, names)]}
+  end
+
+  @doc """
   Every acknowledged write is present at the end of the run.
 
       Laws.acknowledged_writes_survive({Ledger, :confirmed}, {Ledger, :retained})

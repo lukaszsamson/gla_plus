@@ -1729,16 +1729,24 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 154
+Current plan after step 159
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
-
-Step 154 found little to save by merging a step where it is the only
-enabled one (1 to 4% of states, steps apart). Folding rows of the steps
-that node_steps: :together lets go first (step 127's 70%) was not
-measured and stays open. Leave node_steps: :together experimental and
-off by default.
 
 Before beta.2, run the full version matrix, slow tests, extended
 generators and repeated peer replays (20 per case). Check the package,
 docs and Dialyzer. Keep the peer isolation changes in the release notes.
+
+Development priorities completed in steps 156 to 159 (see docs/STEP41.md)
+
+  6. Replay :global name operations and shared three-node partitions.
+     Custom resolvers and a registrar reconnecting through its old list
+     of peers remain outside replay.
+  7. Check terminal replies and errors by request id, and stray messages
+     in the mailboxes of selected live processes.
+  8. Profile Highlander, Oban and Group. Preferred steps form the longest
+     chains in Group's three-node cut. Try folding those chains there
+     first if pursuing this optimization. Keep node_steps: :together
+     experimental and off by default.
+  9. Check GenStage across two nodes with manual demand, cancellation on
+     disconnect and a control that misses a demand.

@@ -833,6 +833,24 @@ An answer to an alias that is closed (`GenServer.reply` after the caller
 has given up) is a send like another: when the nodes are apart it makes
 the connection again, at the step in which the trace has them reconnect.
 
+For `:global` names the script starts the peers with a shared name
+server on two nodes, or on three with `connect_all: true`. It waits for
+the initial exchange before starting the clients. The peers call OTP's
+`register_name`, `re_register_name`, `unregister_name`, `whereis_name`,
+`registered_names` and `sync`. The script compares the arguments and
+answers, including the order in which the caller sees several names.
+It instruments the lookup and send in OTP's `:global.send/2` separately.
+The script checks the names and owners on each node for a finished law.
+
+On three shared nodes a cut can make the third node disconnect too.
+The script holds the real `lost_connection` and `remove_connection`
+packets until their steps and checks the links on both sides. The
+default resolver runs on OTP. Its kill can travel over the connection
+and the losing process must die with the expected reason. The script
+does not schedule each internal table write or force an exchange to
+lose a race against a registration. Different answers, owners or links
+end the run with `COULD NOT REPLAY`.
+
 For `:global.set_lock`, `:global.del_lock` and `:global.trans`, the script
 instruments private copies of OTP's `:global` and `:gen_server` modules.
 Both need debug information. The real name servers decide each request.
@@ -937,9 +955,9 @@ Some traces get no script, and the task prints why (`replay: not written
   its own node has made it handle an update early.
 - Stubs other than the [clock and timer stubs](stubs.md) supported by replay,
   a stub whose function is not in a module of the scenario's `files:` or
-  `modules:`, a `gen_statem`, `:global` names, `connect_all: true` (the
-  script's nodes run with `-connect_all false`, so their name servers
-  share nothing), a lock that is asked for again after a refusal (the
+  `modules:`, a `gen_statem`, a custom name resolver, a registrar that
+  reconnects through its stale list of peers, a lock that is asked for
+  again after a refusal (the
   time between two attempts is random), `Registry` and a stop of a
   process of the caller's own node (`GenServer.stop`).
 

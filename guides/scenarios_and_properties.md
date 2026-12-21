@@ -297,6 +297,8 @@ receives the view.
 |---|---|
 | `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
 | `Laws.at_most_once_per_request(effects, requests)` | Each id in `effects` occurs once and belongs to `requests`. Both callbacks return lists of ids. Retries may repeat a request id. |
+| `Laws.requests_accounted_for(requests, answers)` | In `finally:`, every distinct requested id occurs exactly once in the answers as `{id, {:ok, value}}` or `{id, {:error, reason}}`. No other id occurs. Both callbacks return lists. |
+| `Laws.quiescent_mailboxes(names)` | In `finally:`, the named processes are alive and have empty mailboxes. Keep clients alive with `keep_alive:` to inspect their mailboxes. |
 | `Laws.acknowledged_writes_survive(acknowledged, retained)` | Each id acknowledged to a caller appears in the recovered data. Use `finally:` and give each write a unique id. |
 | `Laws.no_resurrection(withdrawn, present)` | No id in the list of withdrawn versions is present. Use `{key, generation}` if a key may be registered again. |
 | `Laws.monotonic_reads(reads)` | The list of `{client, key, integer_version}` in observation order never goes backwards for one client reading one key. |
@@ -395,6 +397,12 @@ What all of them assume, and none of them hides:
   if the scenario has that caller and loses the reply (a process that
   takes the link away, a call with a time); "An example: asking
   again after `nodedown`" in the guide "Distributed scenarios" has one.
+- **An answer can be an error.** `requests_accounted_for` checks the
+  final answers your clients record. A timeout does not say whether
+  the server applied the request. A second answer may still be in the
+  mailbox. Use `quiescent_mailboxes` for clients that should have no
+  messages left. It checks delivered messages only. The two laws do
+  not check runs that never finish. Keep the deadlock check enabled.
 - **`at_most_once_per_request` sees the ids it is given.** The
   effects have to be what the server applied, not what the caller
   believes; a retry under a new id is a new request to it. The

@@ -34,7 +34,7 @@ the pass would say nothing). A counterexample of a scenario without
 stubs can be written out as a script that runs the same schedule on
 the BEAM: on one node, or on real nodes for a scenario with `nodes:`
 (including a node that stops and starts again). The script refuses a
-trace it cannot follow. Distributed replay also supports `:global` locks,
+trace it cannot follow. Distributed replay also supports `:global` names and locks, shared three-node meshes,
 `:pg` membership and direct calls to [stubbed clocks and timers](guides/stubs.md).
 
 Status: a research prototype, released as a 0.1 beta. A pass is a

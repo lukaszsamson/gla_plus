@@ -6922,3 +6922,97 @@ does not enumerate all finishing runs. The separate rejoin check
 collects all four combinations of the name and link in the global
 group of scripts/slow.sh. The guide lists the remaining approximations
 of the name servers.
+
+## Step 156. Replay of global names and three shared nodes
+
+The script runs the peers' name servers. On two nodes it enables sharing
+for a trace that uses global names. On three it follows `connect_all:`,
+including OTP's prevention of overlapping partitions. The initial mesh
+is synced before the clients run. The script holds the actual reports of
+lost connections and requests to disconnect on their connections. A
+report can be forwarded to the third peer before the disconnect reaches
+it.
+
+The caller stops before a name operation and at its answer. The script
+compares both, checks the owners on each peer for a finished law and
+checks the links. A call delayed by the model stops at the call site
+until the registrar can go on. A private copy of OTP's `:global.send/2`
+has separate stops for lookup and send. The servers choose their own
+order of internal table writes. A trace that needs another order can
+fail to replay. A custom resolver and a registrar that reconnects using
+its old list of peers still get no script.
+
+The two registrations in step 155 can both succeed before the new
+connection exchanges names. The model describes a kill from the winner.
+On the connection it is a kill from the resolver, a separate process.
+The script checks its direction, recipient and reason and waits for
+the losing process to end. The controls in
+`test/step156_global_replay_test.exs` change a registration answer and
+the name looked up by the client.
+
+## Step 157. Accounting for requests and messages
+
+A client sends a batch with a repeated id. The server answers one
+request and rejects the other. The client collects the answers up to
+an end marker. Omitting the rejection fails `requests_accounted_for/2`.
+A second reply behind the end marker leaves the collected answers
+unchanged and fails `quiescent_mailboxes/1` for the live client. The
+first law counts each logical request once. Neither is a liveness
+property. A caller that waits forever needs the deadlock check.
+
+## Step 158. Chains of preferred steps
+
+Step 154 counted states with one successor with the reduction off.
+Here the question is how often the next state also takes a preferred
+step with `node_steps: :together`. In temporary copies of the kernel,
+a counter outside `VIEW` started at zero, advanced on the nonempty
+`gla_c` branch of `KernelStep`, and reset on all other steps. Each
+evaluation recorded the incoming count and whether that branch was
+taken. A continuation is a preferred step with a positive incoming
+count. The longest chain includes the current step.
+
+One worker, TLC 1.7.4 on JDK 21, the generated scenarios with the
+current kernel and far steps enabled. Highlander reached its violation.
+The other rows are breadth-first prefixes of 125 seconds each. At a
+join the count belongs to the first path TLC kept. The counts are
+evaluations, not distinct states or a prediction of runtime saved.
+
+| Scenario | Evaluations | Preferred | Continuations | Share of all evaluations | Longest |
+|---|---:|---:|---:|---:|---:|
+| `group_three_cut` | 36,022 | 24,998 | 10,206 | 28.3% | 13 |
+| `group_restart_in_flight` | 37,536 | 18,404 | 5,860 | 15.6% | 6 |
+| `highlander_third_cut` | 29,609 | 5,823 | 191 | 0.6% | 2 |
+| `oban_peer_heal_all` | 149,672 | 0 | 0 | 0% | 0 |
+
+Separate Java Flight Recorder profiles without the counter, up to 60
+seconds per case. The table counts the top frame of each execution
+sample of the TLC worker. Both Highlander runs stopped at the same
+violation after 123,943 generated and 35,238 distinct states.
+
+| Scenario | Worker samples | Tool.evalApplImpl | Context.lookup |
+|---|---:|---:|---:|
+| Group cut | 3,203 | 1,432 | 759 |
+| Group restart | 3,009 | 842 | 666 |
+| Highlander | 1,424 | 321 | 269 |
+| Oban | 3,969 | 1,212 | 836 |
+
+Group's three-node cut is the first place to try shortening chains.
+A preferred step can still have several outcomes, and intermediate
+states can expose a crash, a bound or a failed property. No steps
+were merged. The Oban prefix gives more reason to investigate
+expression evaluation and lookup there.
+
+## Step 159. GenStage across a connection
+
+`test/step159_gen_stage_test.exs` runs GenStage 1.3.2, its buffer,
+utilities and demand dispatcher. No GenStage function is stubbed.
+The fixture lists the targets of apply/3 whose module and function
+are both variables. A producer on one node and a consumer on the other
+start through GenStage. The consumer subscribes with manual demand
+and asks for one event at a time. Its client cuts the connection
+after two events. The only finished observation has events 1 and 2
+and cancellation of the temporary subscription with
+`{:down, :noconnection}`. Two real nodes give the same result.
+Omitting the second ask deadlocks the client in the model. This is
+a control in the application, not a bug in GenStage. The check covers
+one subscription and no resubscription or buffered backlog.

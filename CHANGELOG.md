@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Replay of `:global` names, including competing registrations on
+  reconnect and partition reports with `connect_all: true` on three nodes.
+- Added `GlaPlus.Laws.requests_accounted_for/2` and
+  `GlaPlus.Laws.quiescent_mailboxes/1` for finished runs.
+- Checked GenStage 1.3.2 manual demand and cancellation across two nodes.
+
 - Distributed replay now follows a remote stop after a disconnect with
   `auto_connect: false`, even when OTP has already consumed the monitor
   notifications.

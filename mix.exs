@@ -105,6 +105,8 @@ defmodule GlaPlus.MixProject do
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:stream_data, "~> 1.1", only: :test},
       {:gen_stage, "1.3.2", only: :test, runtime: false},
+      {:delta_crdt, "0.6.4", only: :test, runtime: false},
+      {:merkle_map, "0.2.1", only: :test, runtime: false},
       # (an abstract specification written with TLX, for `refines:`;
       # test/step65_laws_test.exs)
       {:tlx, "~> 0.5", only: :test, runtime: false},

@@ -9,6 +9,7 @@ defmodule GlaPlus.Emit do
 
   # where the text says GlaCuts until the text is there
   @cuts "@GLA_CUTS@"
+  @halts "@GLA_HALTS@"
 
   @doc "Returns `{tla_text, %Compiler{}}`."
   def code(scenario) do
@@ -165,6 +166,7 @@ defmodule GlaPlus.Emit do
     GlaFarSteps == #{if GlaPlus.Scenario.far_steps?(scenario), do: "TRUE", else: "FALSE"}
     \\* whether the code can cut a link at all
     GlaCuts == #{@cuts}
+    GlaHalts == #{@halts}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
@@ -266,7 +268,8 @@ defmodule GlaPlus.Emit do
     # (the kernel's call, where the code has one. FALSE is never unsafe:
     # then GlaFarOk fails for any link that goes, GlaFarNext)
     cuts = if String.contains?(text, ~s[OSys("disconnect"]), do: "TRUE", else: "FALSE"
-    {String.replace(text, @cuts, cuts), compiled}
+    halts = if String.contains?(text, ~s[OSys("node_stop"]), do: "TRUE", else: "FALSE"
+    {text |> String.replace(@cuts, cuts) |> String.replace(@halts, halts), compiled}
   end
 
   # the processes that have the steps of ets_steps: and yield_after:

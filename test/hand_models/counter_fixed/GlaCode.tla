@@ -65,6 +65,7 @@ CatchSegs == {}
 GlaSleepSegs == {}
 GlaNodeSteps == FALSE
 GlaFarSteps == FALSE
+GlaHalts == FALSE
 GlaCuts == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE

@@ -21,7 +21,7 @@ defmodule GlaPlus.Upstream do
     # 0.3.2): the replacement of Phoenix.Tracker, see
     # test/step90_group_test.exs
     group: {"https://github.com/phoenixframework/group.git", "054b6cc"},
-    # release 0.10.0 (65e9f47), the node listener and membership API
+    # release 0.10.0 (65e9f47), the node listener, membership API and registry
     horde: {"https://github.com/derekkraan/horde.git", "v0.10.0"},
     # main of 2025-10-22 (e35ad71fa729418622e179f84b1df77a116a6f33),
     # mix.exs says 0.2.1; one module, no dependencies at run time
@@ -55,7 +55,7 @@ defmodule GlaPlus.Upstream do
   def erl_ebin(project, files) do
     {url, rev} = Map.fetch!(@pins, project)
     dir = Path.join([GlaPlus.TLC.work_dir(), "upstream", "#{project}-#{rev}"])
-    out = Path.join(dir, "gla_ebin")
+    out = source_ebin(dir)
 
     unless File.dir?(dir) do
       File.mkdir_p!(Path.dirname(dir))
@@ -87,7 +87,7 @@ defmodule GlaPlus.Upstream do
   def ex_ebin(project, files) do
     {url, rev} = Map.fetch!(@pins, project)
     dir = Path.join([GlaPlus.TLC.work_dir(), "upstream", "#{project}-#{rev}"])
-    out = Path.join(dir, "gla_ebin")
+    out = source_ebin(dir)
     stamp = Path.join(out, "files-#{:erlang.phash2(files)}")
 
     unless File.dir?(dir) do
@@ -104,6 +104,11 @@ defmodule GlaPlus.Upstream do
     Code.prepend_path(out)
     out
   end
+
+  # The checkout can be shared across version pairs. OTP 27 cannot
+  # load the atom table written by a newer compiler.
+  defp source_ebin(dir),
+    do: Path.join(dir, "gla_ebin-#{System.version()}-otp-#{System.otp_release()}")
 
   # The build directory is _build/dev, or whatever the project configures
   # (db_connection builds into _build/shared).

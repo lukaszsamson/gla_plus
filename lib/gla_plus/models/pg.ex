@@ -9,8 +9,13 @@ defmodule GlaPlus.Models.Pg do
 
   Modelled: `start_link/0,1`, `join/2,3`, `leave/2,3`, `get_members/1,2`,
   `get_local_members/1,2`, `which_groups/0,1`. A process joins a group
-  once (a second join of the same group stops the check). Not modelled:
-  `monitor`, `monitor_scope`.
+  once (a second join of the same group stops the check).
+  `monitor/1,2` and `monitor_scope/0,1` return a snapshot and then
+  receive updates as the local scope applies them. `demonitor/1,2`
+  flushes the corresponding notifications.
+  Each subscriber can watch a group once and the
+  scope once. A remote update of multiple members with active monitors
+  is unsupported.
 
   Not meant to be called on the BEAM.
   """
@@ -67,6 +72,59 @@ defmodule GlaPlus.Models.Pg do
   defp local(pid) when is_pid(pid), do: local_pid(pid)
   defp local_pid(pid) when is_pid(pid) and node(pid) == node(), do: pid
   defp local_pid(other), do: :erlang.error({:nolocal, other})
+
+  # Since OTP 29 data_publisher acknowledges even an unknown reference.
+  @publisher String.to_integer(System.otp_release()) >= 29
+  def monitor_scope, do: monitor_scope(:pg)
+  def monitor_scope(scope), do: watch(scope, :scope)
+  def monitor(group), do: monitor(:pg, group)
+  def monitor(scope, group), do: watch(scope, {:group, group})
+
+  defp watch(scope, what) do
+    case K.pg_watch(scope, what) do
+      :noproc ->
+        request = subscribe(what)
+        exit({:noproc, {:gen_server, :call, [scope, request, :infinity]}})
+
+      pair ->
+        pair
+    end
+  end
+
+  def demonitor(ref), do: demonitor(:pg, ref)
+
+  def demonitor(scope, ref) do
+    case K.pg_unwatch(scope, ref) do
+      :noproc ->
+        request = unsubscribe(ref)
+        exit({:noproc, {:gen_server, :call, [scope, request, :infinity]}})
+
+      true ->
+        flush(ref)
+
+      false ->
+        unknown(ref)
+    end
+  end
+
+  if @publisher do
+    defp subscribe(what), do: {:subscribe, what}
+    defp unsubscribe(ref), do: {:unsubscribe, ref}
+    defp unknown(ref), do: flush(ref)
+  else
+    defp subscribe(:scope), do: :monitor
+    defp subscribe({:group, group}), do: {:monitor, group}
+    defp unsubscribe(ref), do: {:demonitor, ref}
+    defp unknown(_ref), do: false
+  end
+
+  defp flush(ref) do
+    receive do
+      {^ref, action, _, _} when action in [:join, :leave] -> flush(ref)
+    after
+      0 -> :ok
+    end
+  end
 
   def get_members(group), do: K.pg_members(:pg, group)
   def get_members(scope, group), do: K.pg_members(scope, group)

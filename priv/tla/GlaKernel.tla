@@ -355,6 +355,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             \* (erlang:unique_integer counts per VM: see "unique_int")
             uniq |-> [gla_n \in (IF GlaNodes = {} THEN {TAtom("nonode@nohost")} ELSE GlaNodes) |-> 0],
             rgm |-> {},     \* their metadata: [reg, key, val, owner]
+            pgWatch |-> {}, \* subscriptions to a scope or one of its groups
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* local entries: <<scope pid, group, member, position>>
             gl  |-> {},     \* global locks: [site, res, req, pid]
@@ -568,6 +569,7 @@ Unburied(p) ==
      \/ \E e \in sys.rgk : e.owner = p
      \/ \E e \in sys.rgm : e.owner = p
      \/ \E e \in sys.pgs : e[2] = p
+     \/ \E w \in sys.pgWatch : w.by = p
      \/ \E x \in sys.glCalls : x.by = p
      \/ \E e \in sys.gl : e.pid = p
      \/ \E e \in sys.ldr : e[1] = p
@@ -798,6 +800,31 @@ PgMerge(old, rows, gla_own) ==
       earlier(e, S) == Cardinality({f \in S : f[2] = e[2] /\ f[4] < e[4]})
   IN {[e EXCEPT ![4] = earlier(e, kept)] : e \in kept} \cup
      {[e EXCEPT ![4] = Cardinality({f \in kept : f[2] = e[2]}) + earlier(e, new)] : e \in new}
+
+PgWatch(p, scope, rows, what, mb) ==
+  LET ref == TRef(p, refc[p])
+      w == [by |-> p, scope |-> scope, what |-> what, ref |-> ref]
+      members(g) == TList(PgSeq({e \in rows : e[2] = g}))
+      value == IF what = TAtom("scope") THEN TMap([g \in {e[2] : e \in rows} |-> members(g)])
+               ELSE members(Elem(what, 2))
+  IN IF \E x \in sys.pgWatch : x.scope = scope /\ x.by = p /\ x.what = what
+     THEN SysUnsup("duplicate pg monitor of a group or scope")
+     ELSE OneRef(SysOk(TTup(<<ref, value>>), [sys EXCEPT !.pgWatch = @ \cup {w}], mb))
+
+\* A scope sends to its scope monitors before the monitors of the group.
+\* With at most one of each per subscriber the order within a set is immaterial.
+RECURSIVE PgSend(_, _, _, _, _)
+PgSend(r, watchers, action, group, pids) ==
+  IF watchers = {} \/ r.over # <<>> THEN r
+  ELSE LET w == CHOOSE x \in watchers : TRUE
+           msg == Info(TTup(<<w.ref, TAtom(action), group, TList(pids)>>))
+           next == SysEnq(r.val, r.sys, r.mb, w.by, msg)
+       IN PgSend(next, watchers \ {w}, action, group, pids)
+PgNotify(r, scope, action, group, pids) ==
+  IF sys.pgWatch = {} THEN r
+  ELSE LET interested(what) == {w \in sys.pgWatch : w.scope = scope /\ Alive(w.by) /\ w.what = what}
+           first == PgSend(r, interested(TAtom("scope")), action, group, pids)
+       IN PgSend(first, interested(TTup(<<TAtom("group"), group>>)), action, group, pids)
 
 PgIdle(q) == \A n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] = <<>>
 PgNext(s, q) ==
@@ -1312,7 +1339,10 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
          IF ~IsPid(g2[1]) THEN SysBad ELSE IF Remote(p, PidOf(g2[1])) THEN SysBad ELSE SysOk(Bool(Alive(PidOf(g2[1]))), sys, mb)
-    [] op = "erpc" -> RpcRequest(p, g2[1], g2[2], g2[3], mb)
+    [] op = "erpc" ->
+         IF g2[3] = TAtom("spawn") /\ (GlaHalts \/ GlaCuts \/ GlaConnectAll \/ g2[1] \notin GlaNodes \/ Apart(p, g2[1]))
+         THEN SysUnsup("Node.spawn requires a stable connection")
+         ELSE RpcRequest(p, g2[1], g2[2], g2[3], mb)
     [] op = "spawn" ->           \* spawn(fun), spawn_link(fun), spawn_monitor(fun)
          LET free == FreeSpares
          IN  IF ~IsFun(g2[1]) THEN SysBad
@@ -1603,6 +1633,13 @@ SysCall(p, op, g2, mb, loc) ==
     \* ---- pg (GlaPlus.Models.Pg) -------------------------------------------
     \* (pg_leave_strict: leave of OTP 29, where a scope that is not there
     \* is badarg)
+    [] op \in {"pg_watch", "pg_unwatch"} ->
+         LET scope == PgScope(p, g2[1])
+             rows == IF GlaNodes = {} THEN PgLocal(sys, scope) ELSE pgNet[scope].seen
+             gone == {w \in sys.pgWatch : w.scope = scope /\ w.ref = g2[2]}
+         IN IF scope = NoProc THEN SysOk(TAtom("noproc"), sys, mb)
+            ELSE IF op = "pg_watch" THEN PgWatch(p, scope, rows, g2[2], mb)
+            ELSE SysOk(IF gone = {} THEN False ELSE True, [sys EXCEPT !.pgWatch = @ \ gone], mb)
     [] op \in {"pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_local", "pg_groups"} ->
          \* no such scope: the members of a group are nobody; join and leave
          \* are calls to a server that is not there
@@ -1641,9 +1678,11 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE IF op = "pg_join"
                   THEN (IF out # {} \/ Cardinality(who) # Len(lst)
                         THEN SysUnsup("a process joining a pg group it is in already is not modelled")
-                        ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = @ \cup ents], mb))
+                        ELSE PgNotify(SysOk(TAtom("ok"), [sys EXCEPT !.pg = @ \cup ents], mb),
+                                      scope, "join", g2[2], lst))
                   ELSE (IF out = {} THEN SysOk(TAtom("not_joined"), sys, mb)
-                        ELSE SysOk(TAtom("ok"), [sys EXCEPT !.pg = PgPack(@ \ out)], mb))
+                        ELSE PgNotify(SysOk(TAtom("ok"), [sys EXCEPT !.pg = PgPack(@ \ out)], mb),
+                                      scope, "leave", g2[2], lst))
     [] op \in {"gn_register", "gn_replace"} ->
          IF ~IsPid(g2[2]) \/ PidOf(g2[2]) \notin Procs THEN SysUnsup("global registration of an external pid")
          ELSE LET q == PidOf(g2[2])
@@ -3516,6 +3555,7 @@ Bury(p) ==
                                !.rgm    = {e \in @ : e.owner # p},
                                \* (a member that ends stays listed until PgForget)
                                !.pg     = {e \in @ : e[1] # p},
+                               !.pgWatch = {w \in @ : w.by # p /\ w.scope # p},
                                !.pgs    = {e \in @ : e[2] # p},
                                !.glCalls = {x \in @ : x.by # p},
                                !.gl     = {e \in @ : e.pid # p},
@@ -3656,11 +3696,16 @@ AliasDrop(p) ==
 
 (* A pg scope learns that a member has ended by a monitor of its own, some *)
 (* time after the death: until then the member is still listed.            *)
+PgMail(r) ==
+  /\ mbox' = r.mb
+  /\ halt' = IF r.over = <<>> THEN <<>> ELSE <<"overflow", "mailbox", r.over[1]>>
+
 PgForget(e) ==
   /\ halt = <<>> /\ Settled /\ ~Alive(e[3])
   /\ sys' = [sys EXCEPT !.pg = PgPack(@ \ {e})]
+  /\ PgMail(PgNotify(SysOk(True, sys, mbox), e[1], "leave", e[2], <<TPid(e[3])>>))
   /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
-  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+  /\ UNCHANGED <<status, st, frame, result, refc, heap>>
 
 \* A remote decision can still be lost until the answer arrives.
 \* After that, Disconnect leaves the answer for its caller.
@@ -4220,6 +4265,7 @@ NodeDown(p) ==
                           !.reg = {e \in @ : e[2] \notin gla_gone},
                           !.als = {a \in @ : a.ref[1] \notin gla_gone},
                           !.pt = {e \in @ : e[1][1] # gla_n},
+                          !.pgWatch = {w \in @ : w.by \notin gla_gone /\ w.scope \notin gla_gone},
                           !.pgs = {e \in @ : e[2] \notin gla_gone},
                           !.pg = PgPack({e \in @ : e[1] \notin gla_gone /\ e[3] \notin gla_gone}),
                           !.ldr = {e \in @ : e[1] \notin gla_gone},
@@ -4680,14 +4726,29 @@ KernelStep ==
                           ELSE gla_doze
     ELSE GlaAllSteps /\ gla_turn' = 0 /\ gla_far' = GlaFarNext(NoProc, "") /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
 
+PgChanges(q, before, after) ==
+  LET added == {PgKey(e) : e \in after} \ {PgKey(e) : e \in before}
+      gone == {PgKey(e) : e \in before} \ {PgKey(e) : e \in after}
+      delta == added \cup gone
+  IN IF delta = {} THEN UNCHANGED <<mbox, halt>>
+     ELSE IF Cardinality(delta) > 1
+     THEN /\ halt' = <<"unsupported", "pg monitor of a remote update with multiple membership changes">>
+          /\ UNCHANGED mbox
+     ELSE LET e == CHOOSE x \in delta : TRUE
+          IN PgMail(PgNotify(SysOk(True, sys, mbox), q, IF added # {} THEN "join" ELSE "leave",
+                             e[2], <<TPid(e[3])>>))
+
 PgDeliver(q) ==
   /\ halt = <<>>
   /\ \E n \in {n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] # <<>>} :
        pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, Head(pgNet[q].pending[n]), {x \in Procs : sys.place[x] = n}),
                               ![q].pending[n] = Tail(@)]
+  /\ IF \E w \in sys.pgWatch : w.scope = q
+     THEN PgChanges(q, pgNet[q].seen, pgNet'[q].seen)
+     ELSE UNCHANGED <<mbox, halt>>
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
-  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, sys, halt, lifecycle, gla_doze, gla_far>>
+  /\ UNCHANGED <<status, st, frame, result, refc, heap, sys, lifecycle, gla_doze, gla_far>>
 
 \* (what every step of LocalStep writes after the kernel's step: pg's view
 \* of the nodes, the starts and ends of processes)

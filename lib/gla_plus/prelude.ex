@@ -393,6 +393,8 @@ defmodule GlaPlus.Prelude do
         pg_members: 2,
         pg_local: 2,
         pg_leave_strict: 3,
+        pg_watch: 2,
+        pg_unwatch: 2,
         pg_groups: 1,
         gl_retry_delays: 1,
         gn_register: 3,
@@ -564,6 +566,243 @@ defmodule GlaPlus.Prelude do
   defp erpc_timeout(n) when is_integer(n) and n >= 0, do: n
   defp erpc_timeout({:abs, _}), do: __MODULE__.unsupported(:erpc_timeout)
   defp erpc_timeout(_), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def reqids_new, do: %{}
+
+  @doc false
+  def reqids_size(col) when is_map(col), do: map_size(col)
+  def reqids_size(_), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def reqids_add([tag | ref], label, col)
+      when is_reference(tag) and is_reference(ref) and is_map(col) and not is_map_key(col, ref),
+      do: Map.put(col, ref, [tag | label])
+
+  def reqids_add(_, _, _), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def reqids_to_list(col) when is_map(col), do: request_list(Map.to_list(col), [])
+  def reqids_to_list(_), do: :erlang.error({:erpc, :badarg})
+
+  defp request_list([], acc), do: acc
+
+  defp request_list([{ref, [tag | label]} | rest], acc)
+       when is_reference(ref) and is_reference(tag),
+       do: request_list(rest, [{[tag | ref], label} | acc])
+
+  defp request_list(_, _), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def collection_send(site, job, label, col) when is_map(col),
+    do: reqids_add(erpc_send(site, job), label, col)
+
+  def collection_send(_, _, _, _), do: :erlang.error({:erpc, :badarg})
+
+  @doc false
+  def collection_wait(col, timeout, delete, wrap) when is_map(col) and is_boolean(delete) do
+    time = erpc_timeout(timeout)
+
+    if map_size(col) == 0 do
+      :no_request
+    else
+      receive do
+        {:DOWN, ref, :process, _, reason} when is_reference(ref) and is_map_key(col, ref) ->
+          collection_result(col, ref, delete, wrap, reason)
+
+        {:spawn_reply, ref, :error, reason} when is_reference(ref) and is_map_key(col, ref) ->
+          collection_failure(col, ref, delete, reason)
+      after
+        time -> if wrap, do: :no_response, else: abandon_collection(reqids_to_list(col))
+      end
+    end
+  end
+
+  def collection_wait(_, _, _, _), do: :erlang.error({:erpc, :badarg})
+
+  # receive_response abandons every remaining request, including those
+  # retained after an earlier response with Delete = false.
+  defp abandon_collection([]), do: :erlang.error({:erpc, :timeout})
+
+  defp abandon_collection([{[_ | ref], _} | rest]) do
+    unless Process.demonitor(ref, [:info]) do
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+        {:spawn_reply, ^ref, :error, _} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    abandon_collection(rest)
+  end
+
+  @doc false
+  def collection_check(msg, col, delete) when is_map(col) and is_boolean(delete) do
+    case msg do
+      _ when map_size(col) == 0 ->
+        :no_request
+
+      {:DOWN, ref, :process, _, reason} when is_reference(ref) and is_map_key(col, ref) ->
+        collection_result(col, ref, delete, true, reason)
+
+      {:spawn_reply, ref, :error, reason} when is_reference(ref) and is_map_key(col, ref) ->
+        collection_failure(col, ref, delete, reason)
+
+      _ ->
+        :no_response
+    end
+  end
+
+  def collection_check(_, _, _), do: :erlang.error({:erpc, :badarg})
+
+  defp collection_entry(col, ref, delete) do
+    case Map.fetch!(col, ref) do
+      [tag | label] when is_reference(tag) ->
+        {tag, label, if(delete, do: Map.delete(col, ref), else: col)}
+
+      _ ->
+        :erlang.error({:erpc, :badarg})
+    end
+  end
+
+  defp collection_failure(col, ref, delete, reason) do
+    {_, label, remaining} = collection_entry(col, ref, delete)
+    :erlang.error({{:erpc, reason}, label, remaining})
+  end
+
+  defp collection_result(col, ref, delete, wrap, reason) do
+    {tag, label, remaining} = collection_entry(col, ref, delete)
+
+    try do
+      value = erpc_result(tag, reason)
+      {if(wrap, do: {:response, value}, else: value), label, remaining}
+    catch
+      :throw, value -> throw({value, label, remaining})
+      :exit, value -> exit({value, label, remaining})
+      :error, value -> :erlang.error({value, label, remaining})
+    end
+  end
+
+  @doc false
+  def abcast(name, request), do: abcast([node() | Node.list()], name, request)
+
+  def abcast(nodes, name, request) when is_list(nodes) and is_atom(name),
+    do: abcast_send(nodes, name, {:"$gen_cast", request})
+
+  defp abcast_send([], _, _), do: :abcast
+
+  defp abcast_send([site | rest], name, msg) do
+    try do
+      send({name, site}, msg)
+    catch
+      _, _ -> :ok
+    end
+
+    abcast_send(rest, name, msg)
+  end
+
+  @doc false
+  def rpc_call(site, job), do: rpc_call(site, job, :infinity)
+
+  def rpc_call(site, job, timeout) do
+    rpc_value(erpc_call(site, job, timeout))
+  catch
+    kind, reason -> rpc_error(kind, reason)
+  end
+
+  defp rpc_value({:EXIT, _} = value), do: {:badrpc, value}
+  defp rpc_value(value), do: value
+  defp rpc_error(:throw, value), do: rpc_value(value)
+
+  defp rpc_error(:exit, {kind, reason}) when kind in [:exception, :signal],
+    do: {:badrpc, {:EXIT, reason}}
+
+  defp rpc_error(:error, {:exception, error, stack}), do: {:badrpc, {:EXIT, {error, stack}}}
+  defp rpc_error(:error, {:erpc, :badarg}), do: :erlang.error(:badarg)
+  defp rpc_error(:error, {:erpc, :noconnection}), do: {:badrpc, :nodedown}
+  defp rpc_error(:error, {:erpc, :timeout}), do: {:badrpc, :timeout}
+  defp rpc_error(:error, {:erpc, :notsup}), do: {:badrpc, :notsup}
+  defp rpc_error(:error, {:erpc, reason}), do: {:badrpc, {:EXIT, reason}}
+  defp rpc_error(:error, reason), do: :erlang.error(reason)
+  defp rpc_error(:exit, reason), do: exit(reason)
+
+  @doc false
+  def rpc_async_call(site, job) do
+    erpc_send(site, job)
+  catch
+    :error, {:erpc, :badarg} -> :erlang.error(:badarg)
+  end
+
+  @doc false
+  def rpc_yield(key) do
+    rpc_value(erpc_receive(key, :infinity))
+  catch
+    kind, reason -> rpc_error(kind, reason)
+  end
+
+  @doc false
+  def rpc_nb_yield(key, timeout) do
+    case erpc_wait(key, timeout) do
+      :no_response -> :timeout
+      {:response, value} -> {:value, rpc_value(value)}
+    end
+  catch
+    kind, reason -> {:value, rpc_error(kind, reason)}
+  end
+
+  @doc false
+  def rpc_cast(site, job) do
+    :ok = erpc_cast(site, job)
+    true
+  catch
+    :error, {:erpc, :badarg} -> :erlang.error(:badarg)
+  end
+
+  @doc false
+  def rpc_multi(nodes, job), do: rpc_multi(nodes, job, :infinity)
+
+  def rpc_multi(nodes, job, timeout) do
+    rpc_answers(nodes, erpc_multi(nodes, job, timeout), [], [])
+  catch
+    :error, {:erpc, :badarg} -> :erlang.error(:badarg)
+  end
+
+  defp rpc_answers([], [], replies, bad), do: {:lists.reverse(replies), :lists.reverse(bad)}
+
+  defp rpc_answers([site | rest], [{:error, {:erpc, why}} | answers], replies, bad)
+       when why in [:timeout, :noconnection],
+       do: rpc_answers(rest, answers, replies, [site | bad])
+
+  defp rpc_answers([_ | rest], [{kind, value} | answers], replies, bad) do
+    answer = if kind == :ok, do: rpc_value(value), else: rpc_error(kind, value)
+    rpc_answers(rest, answers, [answer | replies], bad)
+  end
+
+  @doc false
+  def node_spawn(site, job) when is_atom(site) and is_function(job, 0) do
+    if site == node() do
+      spawn(job)
+    else
+      ref = make_ref()
+      caller = self()
+
+      __MODULE__.erpc_request(
+        site,
+        fn ->
+          send(caller, {ref, self()})
+          job.()
+        end,
+        :spawn
+      )
+
+      receive do
+        {^ref, pid} -> pid
+      end
+    end
+  end
+
+  def node_spawn(_, _), do: :erlang.error(:badarg)
 
   @doc false
   def erpc_send(site, job) when is_atom(site) and is_function(job, 0) do

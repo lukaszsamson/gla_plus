@@ -403,6 +403,22 @@ defmodule GlaPlus.Compiler do
   @prelude %{
     {Module, :concat, 2} => {:module_concat, []},
     {:erlang, :phash2, 2} => {:phash2, []},
+    {GenServer, :abcast, 2} => {:abcast, []},
+    {GenServer, :abcast, 3} => {:abcast, []},
+    {:gen_server, :abcast, 2} => {:abcast, []},
+    {:gen_server, :abcast, 3} => {:abcast, []},
+    {Node, :spawn, 2} => {:node_spawn, []},
+    {:erlang, :spawn, 2} => {:node_spawn, []},
+    {:rpc, :yield, 1} => {:rpc_yield, []},
+    {:rpc, :nb_yield, 1} => {:rpc_nb_yield, [0]},
+    {:rpc, :nb_yield, 2} => {:rpc_nb_yield, []},
+    {:erpc, :reqids_new, 0} => {:reqids_new, []},
+    {:erpc, :reqids_size, 1} => {:reqids_size, []},
+    {:erpc, :reqids_add, 3} => {:reqids_add, []},
+    {:erpc, :reqids_to_list, 1} => {:reqids_to_list, []},
+    {:erpc, :wait_response, 3} => {:collection_wait, [true]},
+    {:erpc, :receive_response, 3} => {:collection_wait, [false]},
+    {:erpc, :check_response, 3} => {:collection_check, []},
     {:erpc, :call, 2} => {:erpc_call, [:infinity]},
     {:erpc, :call, 3} => {:erpc_call, []},
     {:erpc, :cast, 2} => {:erpc_cast, []},
@@ -600,7 +616,17 @@ defmodule GlaPlus.Compiler do
     {:erpc, :cast, 4},
     {:erpc, :multicall, 4},
     {:erpc, :multicall, 5},
-    {:erpc, :send_request, 4}
+    {:erpc, :send_request, 4},
+    {:erpc, :send_request, 6},
+    {:rpc, :async_call, 4},
+    {:rpc, :call, 4},
+    {:rpc, :call, 5},
+    {:rpc, :cast, 4},
+    {:rpc, :multicall, 3},
+    {:rpc, :multicall, 4},
+    {:rpc, :multicall, 5},
+    {Node, :spawn, 4},
+    {:erlang, :spawn, 4}
   ]
 
   defp supported_other?(mod, fun, arity) do
@@ -2968,7 +2994,50 @@ defmodule GlaPlus.Compiler do
   # caller (`is_atom(M), is_atom(F), is_list(A)`) and raises
   # `error({erpc, badarg})` there, for cast too: so does the closure's
   # call, before any request is sent.
-  defp erpc_fun(op, [site, mod, fun, args | timeout]) do
+  defp erpc_fun({:erpc, :send_request, 4} = mfa, [site, fun, label, col] = args) do
+    send =
+      :cerl.c_call(:cerl.c_atom(GlaPlus.Prelude), :cerl.c_atom(:collection_send), [
+        site,
+        fun,
+        label,
+        col
+      ])
+
+    cond do
+      :cerl.type(fun) == :fun ->
+        send
+
+      literal_atom?(fun) ->
+        erpc_mfa(mfa, args)
+
+      true ->
+        :cerl.c_case(:cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_function), [fun]), [
+          :cerl.c_clause([:cerl.c_atom(true)], send),
+          :cerl.c_clause([:cerl.c_atom(false)], erpc_mfa(mfa, args))
+        ])
+    end
+  end
+
+  defp erpc_fun({:rpc, :multicall, n} = mfa, [first | _] = args) when n in [3, 4] do
+    default =
+      :cerl.c_cons(
+        :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:node), []),
+        :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:nodes), [])
+      )
+
+    if n == 3 or literal_atom?(first) do
+      erpc_mfa(mfa, [default | args])
+    else
+      :cerl.c_case(:cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:is_list), [first]), [
+        :cerl.c_clause([:cerl.c_atom(true)], erpc_mfa(mfa, args)),
+        :cerl.c_clause([:cerl.c_atom(false)], erpc_mfa(mfa, [default | args]))
+      ])
+    end
+  end
+
+  defp erpc_fun(mfa, args), do: erpc_mfa(mfa, args)
+
+  defp erpc_mfa({module, op, _}, [site, mod, fun, args | timeout]) do
     {values, body, list?} =
       case list_elements(args) do
         {:ok, elems} ->
@@ -2984,7 +3053,19 @@ defmodule GlaPlus.Compiler do
     inputs = [site | values]
     [dest | argv] = vars = for i <- 1..length(inputs), do: :cerl.c_var(:"gla$rpc#{i}")
     job = :cerl.c_fun([], body.(argv))
-    call = :cerl.c_call(:cerl.c_atom(:erpc), :cerl.c_atom(op), [dest, job | timeout])
+
+    {target, method} =
+      case {module, op, timeout} do
+        {:erpc, :send_request, [_, _]} -> {GlaPlus.Prelude, :collection_send}
+        {:erpc, _, _} -> {:erpc, op}
+        {:rpc, :async_call, _} -> {GlaPlus.Prelude, :rpc_async_call}
+        {:rpc, :call, _} -> {GlaPlus.Prelude, :rpc_call}
+        {:rpc, :cast, _} -> {GlaPlus.Prelude, :rpc_cast}
+        {:rpc, :multicall, _} -> {GlaPlus.Prelude, :rpc_multi}
+        {_, :spawn, _} -> {GlaPlus.Prelude, :node_spawn}
+      end
+
+    call = :cerl.c_call(:cerl.c_atom(target), :cerl.c_atom(method), [dest, job | timeout])
 
     tests =
       for(
@@ -2997,7 +3078,7 @@ defmodule GlaPlus.Compiler do
       Enum.reduce(Enum.reverse(tests), call, fn {node, test}, rest ->
         :cerl.c_case(:cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(test), [node]), [
           :cerl.c_clause([:cerl.c_atom(true)], rest),
-          :cerl.c_clause([:cerl.c_var(:"gla$rpcbad")], erpc_badarg())
+          :cerl.c_clause([:cerl.c_var(:"gla$rpcbad")], erpc_badarg(module))
         ])
       end)
 
@@ -3008,7 +3089,10 @@ defmodule GlaPlus.Compiler do
 
   defp literal_atom?(node), do: :cerl.is_literal(node) and is_atom(:cerl.concrete(node))
 
-  defp erpc_badarg do
+  defp erpc_badarg(module) when module != :erpc,
+    do: :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [:cerl.c_atom(:badarg)])
+
+  defp erpc_badarg(:erpc) do
     :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [
       :cerl.c_tuple([:cerl.c_atom(:erpc), :cerl.c_atom(:badarg)])
     ])
@@ -3022,10 +3106,8 @@ defmodule GlaPlus.Compiler do
     mfa = if lit?, do: {:cerl.concrete(m), :cerl.concrete(f), length(args)}
 
     cond do
-      mfa in @erpc_mfa and stub(:erpc, elem(mfa, 1), length(args)) == nil ->
-        if mfa == {:erpc, :send_request, 4} and :cerl.type(Enum.at(args, 1)) == :fun,
-          do: unsup(":erpc request collections", ctx),
-          else: comp(erpc_fun(elem(mfa, 1), args), env, ctx, k)
+      mfa in @erpc_mfa and stub(elem(mfa, 0), elem(mfa, 1), length(args)) == nil ->
+        comp(erpc_fun(mfa, args), env, ctx, k)
 
       # apply(Mod, Fun, [A, B]) and apply(Fun, [A, B]) with the arguments
       # written out: the call they stand for
@@ -3797,7 +3879,10 @@ defmodule GlaPlus.Compiler do
           {fun, ^arity} <- Enum.sort(set),
           named?(mod, fun),
           fun not in [:module_info, :__info__, :behaviour_info],
-          {mod, fun, arity} not in ctx.stack,
+          # A fixed module can dispatch back into a compiled loop,
+          # as DeltaCrdt.AWLWWMap does with join_or_maps/4.
+          {mod, fun, arity} not in ctx.stack or
+            (:cerl.is_literal(m) and recursive?({mod, fun, arity})),
           do: {mod, fun}
 
     cond do
@@ -4028,6 +4113,8 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_members, 2} => {"pg_members", [0, 1]},
     {GlaPlus.Prelude, :pg_local, 2} => {"pg_local", [0, 1]},
     {GlaPlus.Prelude, :pg_leave_strict, 3} => {"pg_leave_strict", [0, 1, 2]},
+    {GlaPlus.Prelude, :pg_watch, 2} => {"pg_watch", [0, 1]},
+    {GlaPlus.Prelude, :pg_unwatch, 2} => {"pg_unwatch", [0, 1]},
     {GlaPlus.Prelude, :pg_groups, 1} => {"pg_groups", [0]},
     {GlaPlus.Prelude, :gn_register, 3} => {"gn_register", [0, 1, 2]},
     {GlaPlus.Prelude, :gn_replace, 3} => {"gn_replace", [0, 1, 2]},

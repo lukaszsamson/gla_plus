@@ -3,6 +3,7 @@ defmodule GlaPlus.Step159GenStageTest do
   alias GlaPlus.{Check, TwoNodes}
 
   @moduletag :tlc
+  @moduletag :upstream
   @moduletag timeout: 180_000
   @fixture "test/fixtures/gen_stage.ex"
 

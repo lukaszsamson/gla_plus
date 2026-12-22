@@ -2,16 +2,23 @@
 # The suite on the supported pairs of Elixir and OTP, on this machine
 # (CI runs only a smoke check). Versions come from asdf.
 #
-#   scripts/matrix.sh                      the default suite of HEAD on every pair
+#   scripts/matrix.sh                      GLA+ tests of HEAD on every pair
 #   scripts/matrix.sh test/a_test.exs ...  only these files (or any `mix test` arguments)
-#   PAIRS="1.19.4-otp-27:27.3.4.6" scripts/matrix.sh    only these pairs
+#   PAIRS="1.19.7-otp-27:27.3.4.21" scripts/matrix.sh   only these pairs
 #   JOBS=3 scripts/matrix.sh               pairs at a time (default 2)
 #   LIMIT=600 scripts/matrix.sh            seconds per mix test (default 32400)
 #
 # Each pair gets its own worktree of HEAD, build and Mix home under
 # ${GLA_MATRIX_DIR:-${TMPDIR:-/tmp}/gla_plus_matrix}; uncommitted changes
 # are not tested. Logs are ELIXIR-OTP.log there. Exit status 1 if a pair failed.
-: "${PAIRS:=1.19.4-otp-27:27.3.4.6 1.19.7-otp-28:28.5.0.8 1.20.4-otp-27:27.3.4.6 1.20.5-otp-28:28.5.0.8 1.20.4-otp-29:29.1.1 1.21.0-rc.0-otp-29:29.1.1}"
+# Keep all builds of a release on the same patch.
+elixir19=1.19.7
+elixir20=1.20.5
+elixir21=1.21.0-rc.0
+otp27=27.3.4.21
+otp28=28.5.0.11
+otp29=29.2.1
+: "${PAIRS:=$elixir19-otp-27:$otp27 $elixir19-otp-28:$otp28 $elixir20-otp-27:$otp27 $elixir20-otp-28:$otp28 $elixir20-otp-29:$otp29 $elixir21-otp-29:$otp29}"
 : "${JOBS:=2}"
 : "${LIMIT:=32400}"
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
@@ -38,7 +45,7 @@ run_tests() {
   git log --oneline -1
   mix local.hex --force --if-missing || return 1
   mix local.rebar --force --if-missing || return 1
-  perl -e 'alarm shift; exec @ARGV or die $!' "$LIMIT" mix test "$@"
+  perl -e 'alarm shift; exec @ARGV or die $!' "$LIMIT" mix test --exclude upstream "$@"
 }
 
 cell() {

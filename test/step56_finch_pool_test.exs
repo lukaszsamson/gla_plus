@@ -20,6 +20,7 @@ defmodule GlaPlus.Step56FinchPoolTest do
   alias GlaPlus.TLC.Value
 
   @moduletag :tlc
+  @moduletag :upstream
   @moduletag :capture_log
   @moduletag timeout: 900_000
   @compile {:no_warn_undefined, [Fix.Finch, Fix.Finch.Conn]}

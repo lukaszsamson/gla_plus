@@ -144,8 +144,10 @@ covers the version matrix, generators, replay checks and package installation.
 
 In the repository:
 
-    mix test                  # everything but the tests tagged :slow; runs TLC, takes hours
-    scripts/slow.sh           # the slow tests, in named groups (scripts/slow.sh --list)
+    mix test --exclude upstream  # GLA+ and OTP checks
+    mix test                     # also verify external libraries, excluding slow checks
+    scripts/slow.sh global       # slow three-node OTP check
+    scripts/slow.sh --list       # list all slow groups, including external libraries
     mix dialyzer
 
     # generated programs against the BEAM, with a seed of your own

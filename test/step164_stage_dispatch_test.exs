@@ -3,6 +3,7 @@ defmodule GlaPlus.Step164StageDispatchTest do
   alias GlaPlus.Check
 
   @moduletag :tlc
+  @moduletag :upstream
   @moduletag timeout: 240_000
   @fixture "test/fixtures/stage_dispatch.ex"
 

@@ -217,7 +217,7 @@ defmodule GlaPlus.Fuzz.Race do
   The reader skips the odd messages. A cut can lose the even one.
   """
   def loop(mod, kind) do
-    [sender, target, reader] = Enum.shuffle(@who)
+    [sender, target, reader] = shuffle(@who)
     even = 2 * Enum.random(1..3)
     skipped = Enum.random([1, 2])
     noise = for i <- 1..skipped, do: "send(reader, {:m, #{2 * i - 1}})"
@@ -335,8 +335,8 @@ defmodule GlaPlus.Fuzz.Race do
     cores =
       if staged do
         looper = if :rand.uniform(5) > 1, do: Enum.random(alone), else: Enum.random(@who)
-        [ender, victim] = Enum.shuffle(@who -- [looper])
-        sent = Enum.take_random([2, 4, 6], 1 + :rand.uniform(2) - 1)
+        [ender, victim] = shuffle(@who -- [looper])
+        sent = Enum.take(shuffle([2, 4, 6]), :rand.uniform(2))
         sends = for k <- sent, do: {victim, k}
         sends = if :rand.uniform(4) == 1, do: sends ++ [{ender, 8}], else: sends
         bad = if :rand.uniform(7) > 1, do: Enum.random(sent), else: 10
@@ -384,6 +384,10 @@ defmodule GlaPlus.Fuzz.Race do
       procs: Map.new(procs)
     }
   end
+
+  # Enum.shuffle and Enum.take_random changed their draws in Elixir 1.21.
+  # Keep one draw per item for these lists of two or three elements.
+  defp shuffle(items), do: Enum.sort_by(items, fn _ -> :rand.uniform() end)
 
   # half the time the looper chooses between ending and going round, so
   # that there are runs that end

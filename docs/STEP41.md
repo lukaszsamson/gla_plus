@@ -6875,11 +6875,13 @@ has, a sleep of no time, a receive that times out at once, a poller),
 links, cuts and a process that crashes on a message that may still be on
 its way. The side with the steps apart is forced whatever the
 environment says, and the share of programs that really take the steps
-together is asserted (at least half; 78% of 300). With the faults put
-back, 4 of the 12 default programs differ for the send to a dead process
-and 1 of 12 for the sleep; on the present kernel 300 programs agree, 6
-of them by the one exception that is counted (together stops at the
-mailbox bound). The comparison runs TLC with one worker. With four,
+together and reach a verdict on both sides is asserted (at least half).
+The first version of this text gave the share of reduced programs only
+(78% of 300), which counted comparisons without a verdict, and its
+detection counts (4 of 12 and 1 of 12) were those of seed 1: seeds 2
+and 3 gave 0 and 0, and 1 and 1. Since step 175 a quarter of the
+programs is made for each of the two faults; the numbers are there.
+The comparison runs TLC with one worker. With four,
 a choice between exiting after a send and sending
 twice to a mailbox bounded at one can report either `NoCrash` or
 `GlaNoHalt`, whichever TLC reports first. A cover entry that one side
@@ -7214,3 +7216,143 @@ the installed release translates errors. Private copies of the two
 abcast implementations stop at the individual sends. Remote Node.spawn
 has no counterpart to the model's private acknowledgement and is
 refused before writing the script.
+
+## Step 175. A review of steps 155 to 174, and the reduction
+
+Four independent reviews of steps 155 to 174 compared the claims with
+the code, with real nodes and with the logs of the release runs. They
+reproduced one false pass, one wrong counterexample and a replay that
+said REPRODUCED for steps the nodes had not taken; steps 176 to 178
+are the corrections. Release claims that did not hold: the six-pair
+matrix was pieced together from hand-made partitions at two commits,
+one slow group of twelve had run, and the replay repetition had run on
+an uncommitted tree. The package is not on Hex; the guides now show
+the git dependency.
+
+With `node_steps: :together` a process that made references, unique
+integers or timers for ever could keep all others from running: the
+check ended inconclusive at the integer or stack bound, or did not
+end, where the steps apart find the crash at 47 distinct states. Every
+such step is now counted, so a row of preferred steps always ends (at
+most 16 counted steps); the argument before showed only that a row
+cannot come back to a state. Generated and distinct states are the
+same on all 35 checks of step 127. A reduced search that stops at any
+bound, budget or time limit is done again with the steps apart; the
+first stop is recorded and never becomes a pass. A vacuous end is not
+retried: that search was exhausted, not stopped.
+
+The generator found the two old kernel faults mainly on seed 1. A
+quarter of the programs is now made for each fault. With a fault put
+back, 3 or 4 of the 12 default programs differ for each fault on each
+of seeds 1 to 5, and the acceptance tests require a find on each of
+three seeds. On the present kernel none of the 60 programs of these
+seeds differs: 51 took the steps together, 58 reached a verdict on
+both sides, 50 did both, and that last share is what the test asserts.
+Two-node cuts that stay reduced have fixed tests (distinct states
+apart and together: 50 and 32, 243 and 164, 2579 and 918).
+
+`:gen_server.abcast` with a node that is not an atom, `Node.spawn` and
+`:erpc.cast` with a function of the wrong arity follow real nodes. A
+`:pg` monitor stops the check only for two changes that a monitor is
+to be told of; changes in groups nobody watches no longer count.
+
+Not run: the new row and cut tests on OTP 27 and 29.
+
+## Step 176. Global names: starts, signals before a cut, the lock
+
+A server started under `{:global, name}` wrote the name on all nodes in
+one step. A check passed with one end where real nodes, with the other
+name server held, show the other (8 of 8). The new process now
+registers itself with the steps of `:global.register_name/2`, and a
+failed `init/1` removes the name step by step; GenServer, gen_statem
+and Supervisor. On one node it stays one step.
+
+When a name server asks for a disconnect, only messages sent before
+the request were kept; an exit signal was dropped, which gave a
+deadlock real nodes do not have (8 of 8). Exit signals, links,
+monitors, DOWN and replies now arrive, in order.
+
+Found on the way: the registrar and the two sides of an exchange
+connect again to delete their lock, so a cut during either is mended
+(real nodes: 2 of 3 and 7 of 7; without a registration 2 of 2 stay
+apart). A registration that arrives without its lock takes the old
+name away. A third node that is late no longer holds up the next
+exchange. A registration by the largest node was refused because of
+an exchange that cannot have started; that `:no` end is gone, and the
+name conflicts of steps 81 and 83 have one verdict each, with the hang
+forced on real nodes (4 of 6, 4 of 6, 3 of 6).
+
+A name server can handle another node's report before its own earlier
+nodedown: traced on a real mailbox, 6 of 18 runs with many monitors.
+The model keeps that order.
+
+A result whose ends were not collected has `terminals: nil` and
+`terminals_reason`, and prints "NOT KNOWN"; it was an empty list.
+
+Cost: three-node checks with names have up to about three times as
+many states (told 20,088 to 49,768; watches_third 94,822 to 237,330).
+The exhaustive check of a rejoin's ends did not finish in 1,500 s and
+is replaced by one search per end. Not modelled: more than one
+exchange at a time through resolve and apply. A program's own lock on
+the resource `:global` is unsupported.
+
+## Step 177. Replay follows the name servers and real timers
+
+A script treated the name servers' steps as nothing: with all six
+removed, or with the exchange moved before the second registration, it
+still said REPRODUCED. Each message the real name server handles is
+now gated, and after every step and at the end each server's names,
+known nodes and pending removals are compared with the model. The
+release of the lock is a step of its own. A report handled before the
+server's own nodedown is replayed by keeping the nodedown back. An
+unknown name-server step, a node stop among global names, a late
+registration and an order the script cannot force are refused when the
+script is written.
+
+A real timer could fire before the trace's step. A timer under 1,000
+ms with steps before it fires is refused when the script is written
+(too slow in 27 of 40 runs at 150 ms, 1 of 40 at 300 ms, none at 600
+and 1,000 ms, under load). The step at which a timer fires observes
+the firing. An error inside a script ends with COULD NOT REPLAY.
+
+A killed script could exit with 0: the trap was set after the script
+had compiled its modules. It is now the first statement (750 of 750
+kills gave 143). A kill before the VM has read the file still gives 0
+and no verdict line; status 0 counts only with a verdict.
+
+Twenty runs of every script on OTP 28, before the last two changes:
+5,027 script runs, one unexpected (a node that did not boot). Known
+limit: the arrival of a signal nobody looks at can be dropped from a
+script without changing its verdict.
+
+## Step 178. Tiers, three pairs, and what a release waits for
+
+`mix test` and `scripts/check.sh` run a fast tier; `scripts/matrix.sh`
+runs the full tier on three pairs (Elixir 1.19 on OTP 27, 1.20 on OTP
+28, 1.21 on OTP 29), in eight VMs with a source copy each. Tests that
+depend on real time run serially afterwards. Checks of other
+projects' code have their own script, `scripts/upstream.sh`; no push
+and no release waits for them: they are evidence for the guides, not
+tests of GLA+.
+
+## Step 179. What TLC did before the first state
+
+Before it explores, TLC 1.7.4 decides for every definition without
+parameters, in each module that has it, whether it is a constant, by
+walking its body with all operators unfolded and nothing remembered.
+For `Next` and the four definitions under it that took 4 to 6 s, 70 to
+85% of a small check. A definition with a parameter is not asked
+about, and an operator given as an argument is not followed, so the
+steps now have an unused parameter and `Next` takes `LocalStep`
+through `Via1`. A new definition that contains the whole step needs
+the same. TLC's C2 compiler starts later, which saves CPU in a run of
+a second and costs a long check 0.5 to 2 s. The driver returns at
+TLC's last line instead of waiting 0.4 s for the JVM. A vacuous check
+no longer runs the probe a second time.
+
+One TLC run of a small check: 5.4 to 7.0 s before, 1.5 to 1.8 s after;
+CPU 7 to 9 s before, 1.7 to 2.2 s after. 166 checks of 27 test files
+gave the same verdicts, counts, ends and traces
+(`scripts/compare_checks.sh`); 11 vacuous ones differ only in the
+probe run. The fast tier on 1.20 went from 1,366 s to 457 s, run back
+to back under different load.

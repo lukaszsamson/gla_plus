@@ -289,8 +289,10 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                %{alice: {:ok, :ok}, bob: {:ok, :taken}}
              ]
 
+      # (mostly both; real nodes showed `:killed` as well)
       for _ <- 1..3 do
-        assert TwoNodes.run(dir, @mod, :starts_apart, :starts_too) == {{:ok, :ok}, {:ok, :ok}}
+        {a, b} = TwoNodes.run(dir, @mod, :starts_apart, :starts_too)
+        assert %{alice: a, bob: b} in ends(r)
       end
     end
   end

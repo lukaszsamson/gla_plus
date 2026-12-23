@@ -32,6 +32,8 @@ defmodule GlaPlus.Check do
             reason: nil,
             trace: [],
             terminals: nil,
+            # why terminals is nil although the scenario asks for the ends
+            terminals_reason: nil,
             # the observations are Elixir terms (an Elixir function made
             # them), not values of TLA+
             elixir_terminals: false,
@@ -73,7 +75,13 @@ defmodule GlaPlus.Check do
       the finished runs ended with; `elixir_terminals` says that they are
       Elixir terms (an Elixir function observed them), not TLA+ values
       (also when the counterexample is a deadlock: the ends of the runs
-      that do finish)
+      that do finish). A list has all of them, an empty one says that no
+      run finished. `nil` when the scenario does not ask for them, or
+      when they are not known: `terminals_reason` then says why
+    * `terminals_reason` - why the ends that the scenario asks for are
+      not known: the search that collects them did not get to its end (a
+      time limit, a bound), or there was none (a random search, a check
+      that stopped before). `nil` when they are, or are not asked for
     * `exhaustive` - `false` when the run was cut short somewhere without
       that being an error: what lies beyond was not explored
     * `assumptions` - what the model assumed about the code it ran
@@ -109,6 +117,7 @@ defmodule GlaPlus.Check do
           reason: String.t() | nil,
           trace: [map()] | nil,
           terminals: [term()] | nil,
+          terminals_reason: String.t() | nil,
           elixir_terminals: boolean(),
           exhaustive: boolean(),
           search: :exhaustive | {:random, keyword()},
@@ -559,10 +568,13 @@ defmodule GlaPlus.Check do
     result =
       if observation(scenario) && result.kind == :counterexample &&
            not Scenario.random?(scenario),
-         do: add_terminals(result, dir, scenario),
+         do: add_terminals(result, dir, compiled, scenario),
          else: result
 
-    result = one_outcome(result, dir, scenario, constants, extends) |> not_covered()
+    result =
+      one_outcome(result, dir, scenario, constants, extends)
+      |> not_covered()
+      |> ends_not_known(scenario)
 
     # (what an Elixir function observed is given as Elixir terms)
     result =
@@ -1763,7 +1775,7 @@ defmodule GlaPlus.Check do
 
   defp one_outcome(result, _dir, _scenario, _constants, _extends), do: result
 
-  defp add_terminals(result, dir, scenario) do
+  defp add_terminals(result, dir, compiled, scenario) do
     out = tlc(dir, "outcomes.cfg", scenario)
 
     case out.outcome do
@@ -1774,10 +1786,39 @@ defmodule GlaPlus.Check do
       {:invariant, inv} when inv in @steps_apart ->
         %{result | kind: :node_steps_apart, property: inv}
 
+      # (what it printed until then is some of the ends: not given, a list
+      # says that these are all)
       _ ->
-        result
+        %{result | terminals: nil, terminals_reason: ends_stopped(out, compiled, dir, scenario)}
     end
   end
+
+  # (what `classify` says of that search, whose trace is not the result's)
+  defp ends_stopped(out, compiled, dir, scenario) do
+    rendered = Process.get(:gla_rendered)
+    stop = classify(%__MODULE__{search: scenario.search}, out, compiled, dir, scenario)
+    if rendered, do: Process.put(:gla_rendered, rendered), else: Process.delete(:gla_rendered)
+
+    "the search that collects them stopped: #{stop.reason || stop.property}"
+  end
+
+  # The scenario asks for the ends of the runs and there are none to give:
+  # the result says so (nil alone could be a scenario that does not ask).
+  defp ends_not_known(%{terminals: nil, terminals_reason: nil, kind: kind} = result, scenario)
+       when kind != :node_steps_apart do
+    cond do
+      !observation(scenario) ->
+        result
+
+      Scenario.random?(scenario) ->
+        %{result | terminals_reason: "a random search does not collect them"}
+
+      true ->
+        %{result | terminals_reason: "the check stopped before all runs were explored"}
+    end
+  end
+
+  defp ends_not_known(result, _scenario), do: result
 
   defp unsupported_text(nil), do: "unsupported code reached"
 
@@ -1983,6 +2024,7 @@ defmodule GlaPlus.Check do
   defp describe_in("gn_apply", [site | _]),
     do: "the name server on #{short(site)} applies the exchanged names"
 
+  defp describe_in("gn_sync", ["unlock"]), do: "the name servers release their lock"
   defp describe_in("gn_sync", _), do: "the name servers exchange registrations"
   defp describe_in("erpc", site), do: "the erpc request reaches #{short(site)}"
   defp describe_in("gn_resolve", _), do: "the name server starts a conflict resolver"
@@ -2176,6 +2218,8 @@ defmodule GlaPlus.Check do
               ", ",
               if(r.elixir_terminals, do: &inspect/1, else: &Value.plain/1)
             ),
+        r.terminals_reason &&
+          "terminal observations: NOT KNOWN (#{r.terminals_reason})",
         r.stats[:distinct] &&
           "states: #{r.stats[:generated]} generated, #{r.stats[:distinct]} distinct" <>
             if(r.stats[:depth], do: ", depth #{r.stats[:depth]}", else: ""),

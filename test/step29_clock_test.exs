@@ -55,6 +55,9 @@ defmodule GlaPlus.Step29ClockTest do
 
   describe "clock: :quiet (code takes no time)" do
     for {fun, value} <- cases do
+      @tag :full
+      if fun == :time_left, do: @tag(timing: :full)
+
       test "#{fun}" do
         fun = unquote(fun)
         value = unquote(Macro.escape(value))
@@ -68,6 +71,7 @@ defmodule GlaPlus.Step29ClockTest do
 
   describe "clock: true (time may pass at any moment)" do
     for {fun, value} <- cases do
+      @tag :full
       test "#{fun}: what the BEAM does is among the outcomes" do
         fun = unquote(fun)
         value = unquote(Macro.escape(value))
@@ -77,11 +81,13 @@ defmodule GlaPlus.Step29ClockTest do
       end
     end
 
+    @tag :full
     test "a process can be late between two timers" do
       {_, results} = run("two", clients: [c1: {Fix.Clock, :two_timers, []}])
       assert results == [[:early, :late], [:late, :early]]
     end
 
+    @tag :full
     test "what was measured is never less than the timer's time" do
       {_, results} = run("waited2", clients: [c1: {Fix.Clock, :waited, []}])
       assert results == [true]
@@ -96,6 +102,7 @@ defmodule GlaPlus.Step29ClockTest do
     assert results == [[:early, :late], [:late, :early]]
   end
 
+  @tag :full
   test "an idle timeout and a timer: the one that is due first" do
     {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
     assert Fix.Clock.idle_or_timer(srv) == [:idle, :timer]
@@ -124,6 +131,7 @@ defmodule GlaPlus.Step29ClockTest do
   end
 
   describe "receive timeouts and call timeouts follow the clock (review round 5)" do
+    @tag :full
     test "a timer that is due before a receive's `after`" do
       assert Fix.Clock.after_and_timer() == :message
 
@@ -147,6 +155,7 @@ defmodule GlaPlus.Step29ClockTest do
       assert results == [:timeout]
     end
 
+    @tag :full
     test "a call with a long timeout that is answered in time" do
       {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
       assert Fix.Clock.call_and_timer(srv) == :answered
@@ -169,6 +178,7 @@ defmodule GlaPlus.Step29ClockTest do
       assert results == [:answered]
     end
 
+    @tag :full
     test "a call with a short timeout that is not" do
       {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
       assert Fix.Clock.call_times_out(srv) == :timeout

@@ -37,6 +37,7 @@ defmodule GlaPlus.Step59CliTest do
     assert out =~ "COUNTEREXAMPLE  NoLostIncrement"
   end
 
+  @tag :full
   test "a pass that is not exhaustive is 0, and 2 with --exhaustive" do
     assert {0, out} = check(["test/fixtures/pending_timer.exs"])
     assert out =~ "PASS" and out =~ "not exhaustive"

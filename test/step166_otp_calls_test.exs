@@ -47,6 +47,8 @@ defmodule GlaPlus.Step166OtpCallsTest do
         remote: :right,
         remote_mfa: :right
       ] do
+    if function not in [:rpc_cast], do: @tag(:full)
+
     test "#{function}", %{dir: dir} do
       r = Check.run(scenario(unquote(function), :idle))
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -57,6 +59,8 @@ defmodule GlaPlus.Step166OtpCallsTest do
   end
 
   for operation <- [:cut, :halt] do
+    if operation not in [:halt], do: @tag(:full)
+
     test "remote spawn refuses #{operation}" do
       r = Check.run(scenario(unquote(operation), :idle))
       assert r.kind == :unsupported and r.reason =~ "stable connection", Check.format(r)
@@ -68,6 +72,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
     assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
   end
 
+  @tag :full
   test "abcast delivers a gen_server cast", %{dir: dir} do
     r = Check.run(scenario(:abcast, :receive_cast))
     assert r.kind == :pass and r.exhaustive, Check.format(r)

@@ -61,6 +61,7 @@ defmodule GlaPlus.Step70SupervisionLawTest do
     assert r.kind == :counterexample and r.property == "permanent_children_alive", Check.format(r)
   end
 
+  @tag :full
   test "a supervisor that survives excessive restarts fails the intensity check" do
     r =
       tree(:one_for_one, %{
@@ -74,6 +75,7 @@ defmodule GlaPlus.Step70SupervisionLawTest do
   end
 
   for strategy <- [:one_for_one, :one_for_all] do
+    @tag :full
     test "#{strategy} does not: a counterexample that names the law" do
       r = tree(unquote(strategy))
       assert r.kind == :counterexample, Check.format(r)

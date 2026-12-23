@@ -59,6 +59,8 @@ defmodule GlaPlus.Step51FloatsTest do
   end
 
   for fun <- [:arith, :interval, :compare, :in_terms, :not_a_number, :by_zero] do
+    if fun not in [:not_a_number], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), [])
@@ -67,6 +69,7 @@ defmodule GlaPlus.Step51FloatsTest do
     end
   end
 
+  @tag :full
   test "a result with floats says what floats are here" do
     {r, _} = run(:interval, [])
     assert Enum.any?(r.assumptions, &(&1 =~ "floats are exact fractions"))

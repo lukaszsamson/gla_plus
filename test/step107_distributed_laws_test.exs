@@ -60,6 +60,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
   defp same_items(opts \\ []), do: Laws.converges({@fix, :items}, [left: :ra, right: :rb], opts)
 
   describe "a property function that is given arguments" do
+    @tag :full
     test "finally: and observe:" do
       r =
         run(
@@ -74,12 +75,14 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       assert r.terminals == [{{:ok, :ok}, {:ok, :ok}}]
     end
 
+    @tag :full
     test "a counterexample names the function with its arity and says what it was given" do
       r = run("args_false", replicas(:union, finally: [{@fix, :answered, [:ca, :no]}]))
       r = fails(r, "Fix.DistLaws.answered/3")
       assert r.reason =~ "[:ca, :no]"
     end
 
+    @tag :full
     test "invariants:, with the pid of a process" do
       r = run("args_always", replicas(:union, invariants: [{@fix, :known, [:ra, {:pid, :ra}]}]))
       passes(r)
@@ -132,6 +135,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       assert r.reason =~ "Fix.DistLaws"
     end
 
+    @tag :full
     test "observed by the clients' results, and by the states with the peer's pid in them" do
       r =
         run(
@@ -157,11 +161,13 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       )
     end
 
+    @tag :full
     test "a run that ends apart: no word of :linked, a counterexample of :always" do
       passes(run("parted", parted([same_items()])))
       fails(run("parted_always", parted([same_items(when: :always)])), @law <> "converges/4")
     end
 
+    @tag :full
     test "... and ends_linked says that it ended apart" do
       r = run("parted_linked", parted([Laws.ends_linked([:left, :right]), same_items()]))
       fails(r, @law <> "ends_linked/2")
@@ -191,6 +197,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       passes(r)
     end
 
+    @tag :full
     test "both lead: found in a state, and at the end" do
       r = run("stubborn", leaders(:stubborn, invariants: [one_leader()]))
       fails(r, @law <> "at_most_one/4")
@@ -209,6 +216,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       )
     end
 
+    @tag :full
     test "apart, each leads: two in every state, none in the states that are linked" do
       fails(run("apart_always", apart([one_leader(when: :always)])), @law <> "at_most_one/4")
       passes(run("apart", apart([one_leader()])))
@@ -230,9 +238,12 @@ defmodule GlaPlus.Step107DistributedLawsTest do
 
   describe "no_stale_incarnation" do
     for where <- [:state, :table] do
+      @tag :full
       test "the pid of a process of a node that stopped, monitored, in a #{where}: taken out" do
         passes(run("dir_#{unquote(where)}", directory(unquote(where), :monitoring, @all)))
       end
+
+      if where not in [:state], do: @tag(:full)
 
       test "... not monitored, in a #{where}: found" do
         r =
@@ -245,6 +256,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       end
     end
 
+    @tag :full
     test "a row of a table: not seen by no_dead_pids_in_state, found by no_dead_pids_in_tables" do
       r = run("dir_table_state", directory(:table, :forgetful, [:no_dead_pids_in_state]))
       passes(r)
@@ -253,6 +265,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
     end
 
     # (one node, a process that ended by itself)
+    @tag :full
     test "a process that ended and whose node did not stop is no stale incarnation" do
       ended = fn checks ->
         %{
@@ -299,6 +312,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       fails(run("names_careless", names(:careless, [])), @law <> "live_owner_kept/5")
     end
 
+    @tag :full
     test "... and owners/3 says who has it at the end of each run" do
       r =
         run(
@@ -318,6 +332,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       assert Enum.any?(r.terminals, &match?([{:key, [_], [na: nil, nb: nil]}], &1))
     end
 
+    @tag :full
     test "an owner that has ended is no owner (a client that is not kept alive)" do
       passes(run("names_ended", names(:careless, keep_alive: [])))
     end
@@ -346,6 +361,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       end
     end
 
+    @tag :full
     test "an addition on its way when the link goes is lost: the sets differ after the heal" do
       r =
         replicas(:union, finally: [Laws.ends_linked([:left, :right]), same_items()])
@@ -357,6 +373,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
 
     # (one addition: with one on each side it is 49 390 states and more,
     # and a mailbox of 4 is too small for the sets that cross)
+    @tag :full
     test "... and with the whole set sent when the peer is back they agree" do
       r =
         replicas(:repair,
@@ -377,6 +394,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
 
     # (step 116) The law of the test above the last, without the process
     # that cuts: the sets agree, because no link went. cover: says so.
+    @tag :full
     test "without the cut the union passes, and cover: says that no partition happened" do
       scenario = replicas(:union, finally: [Laws.ends_linked([:left, :right]), same_items()])
       passes(run("no_cut", scenario))
@@ -388,6 +406,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       assert [%{status: :not_reached}] = r.cover
     end
 
+    @tag :full
     test "leaders: two while apart, two in a state that is linked again, one at the end" do
       healed = fn name, more ->
         leaders(:least, more) |> Laws.partition_heals({:left, :right}) |> then(&run(name, &1))
@@ -406,6 +425,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
     # (a and b each see c and not the other, and each has the least name it
     # sees. Cut off from b and c both, `{:a, [:b, :c]}`, it is the same law
     # and 245 957 states.)
+    @tag :full
     test "three nodes, a link between two of them: two leaders while it is gone, one at the end" do
       three = fn name, more ->
         %{

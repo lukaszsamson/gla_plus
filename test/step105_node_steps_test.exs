@@ -82,6 +82,7 @@ defmodule GlaPlus.Step105NodeStepsTest do
     refute together?(apart)
   end
 
+  @tag :full
   test "the order of two deliveries: both are found" do
     {apart, together} = both("order", [:keeper, :puts_b, :puts_c], [])
     assert apart.kind == :counterexample and apart.property == "one_outcome"
@@ -95,6 +96,7 @@ defmodule GlaPlus.Step105NodeStepsTest do
     assert together.stats.distinct * 4 < apart.stats.distinct
   end
 
+  @tag :full
   test "a reader woken from another node between two writes: all it can read is found" do
     {apart, together} = both("reader", [:writer, :relay, :idle], [])
     same(apart, together)
@@ -110,6 +112,7 @@ defmodule GlaPlus.Step105NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "a reader that sleeps cannot run before the writer has gone on" do
     {apart, together} = both("sleeper", [:writer_sleeper, :relay, :idle], [])
     assert apart.kind == :pass, Check.format(apart)
@@ -118,6 +121,7 @@ defmodule GlaPlus.Step105NodeStepsTest do
     assert together.stats.distinct < apart.stats.distinct
   end
 
+  @tag :full
   test "a link to another node: the check runs again with the steps apart" do
     opts = [expect_exit: [bob: :boom], allow_crash: true]
     {apart, together} = both("ended", [:holder, :ender, :idle], opts)
@@ -175,6 +179,7 @@ defmodule GlaPlus.Step105NodeStepsTest do
   # A return with :noreply is a step taken before all others, and with
   # it the stop could not come first: the steps are left apart where a
   # node stops (GlaNodeStepsOk), and both ends are found.
+  @tag :full
   test "a node that stops: checked with the steps apart, both ends found" do
     run = fn name, opts ->
       Check.run(

@@ -97,6 +97,8 @@ defmodule GlaPlus.Step117RemoteCallTest do
          {{:exit, :timeout}, :nothing, 1}},
         {"cast", :casts, :serves, [], {{:ok, 2}, 2}}
       ] do
+    if name != "asks_again", do: @tag(:full)
+
     test "#{name}: one outcome, and the one two nodes show", %{dir: dir} do
       {_, outcomes} =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))
@@ -111,6 +113,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     end
   end
 
+  @tag :full
   test "the server's node stops while the caller waits: nodedown", %{dir: dir} do
     {_, outcomes} = in_model("halt", :asks_halt, :serves, bounds: %{max_spawns: 2})
 
@@ -134,6 +137,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
         {"race_caller_side", :asks_race, :serves, [bounds: %{max_spawns: 2}]},
         {"race_server_side", :asks_raced, :serves_cuts, []}
       ] do
+    @tag :full
     test "#{name}: a link that goes at any moment of the call", %{dir: dir} do
       {r, outcomes} =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))
@@ -149,6 +153,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     end
   end
 
+  @tag :full
   test "a call with a time and no clock: it gives up at any moment, the late reply is dropped",
        %{dir: dir} do
     {r, outcomes} = in_model("soon", :asks_soon, :serves, bounds: %{max_call_timeouts: 1})
@@ -166,6 +171,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
+  @tag :full
   test "async_signals: the same outcomes with signals that are on their way" do
     for {name, left, right, opts, expected} <- [
           {"async_reply", :asks, :serves, [], {{:ok, 1}, 1}},
@@ -178,6 +184,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     end
   end
 
+  @tag :full
   test "auto_connect: false -- no link and none made: nodedown, and nothing is sent" do
     {_, outcomes} = in_model("apart", :asks_apart, :serves, auto_connect: false)
     assert outcomes == [{{:ok, {@nodedown, 0}}, {:ok, :served}}]
@@ -208,6 +215,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     end
   end
 
+  @tag :full
   test "an at-most-once property written here: the counter never passes 1" do
     # a counter on the right node, a caller on the left that asks again
     # after nodedown, and a process of its node that takes the link away
@@ -243,6 +251,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 
+  @tag :full
   test "node_steps: :together falls back to apart when a call goes to another node" do
     apart = Check.run(scenario("steps_apart", :asks_race, :serves, bounds: %{max_spawns: 2}))
 
@@ -260,6 +269,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert r.stats.distinct == apart.stats.distinct
   end
 
+  @tag :full
   test "the result says what is assumed of a call between nodes" do
     r = Check.run(scenario("assumes", :asks, :serves, []))
     assert Enum.any?(r.assumptions, &(&1 =~ "to a server on another node"))
@@ -277,6 +287,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     refute Enum.any?(r.assumptions, &(&1 =~ "to a server on another node"))
   end
 
+  @tag :full
   test ":gen_statem.call to a gen_statem on another node that answers with reply/2",
        %{dir: dir} do
     {_, outcomes} = in_model("gate", :asks_gate, :serves_gate, [])
@@ -291,6 +302,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert Enum.uniq(seen) == outcomes
   end
 
+  @tag :full
   test "a gen_statem that answers a caller on another node with a reply action", %{dir: dir} do
     {r, outcomes} = in_model("door", :asks_gate, :serves_door, [])
 
@@ -310,6 +322,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
   # The call's alias ends when the call returns (demonitor): a second
   # reply that is already in the mailbox stays there as a message
   # {[:alias | ref], reply}; one that arrives later is dropped.
+  @tag :full
   test "two reply actions to one call: the second is a stray message or is dropped",
        %{dir: dir} do
     stray? = fn x -> x == :nothing or match?({[:alias | _], :again}, x) end
@@ -335,6 +348,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
   end
 
   # (in the model only: on real nodes this is a race)
+  @tag :full
   test "three nodes: a link that goes takes one caller's call, not the other's" do
     r =
       Check.run(%{
@@ -378,6 +392,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
       })
     end
 
+    @tag :full
     test "the reply is lost with the link: nodedown, or the reply" do
       r = door("once", :asks_once)
       assert {r.kind, r.property} == {:counterexample, "one_outcome"}, Check.format(r)
@@ -386,6 +401,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
                [{:ok, {:exit, {:nodedown, :right}}}, {:ok, {:ok, 1}}]
     end
 
+    @tag :full
     test "a caller that asks again after nodedown is counted twice" do
       r = door("insists", :insists)
       assert {r.kind, r.property} == {:counterexample, "one_outcome"}, Check.format(r)

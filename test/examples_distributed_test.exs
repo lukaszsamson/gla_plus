@@ -20,6 +20,7 @@ defmodule GlaPlus.ExamplesDistributedTest do
     assert status == 0 and out =~ ~r/^REPRODUCED$/m, out
   end
 
+  @tag :full
   test "while the nodes are apart both instances are the holder" do
     r = check("split_brain.exs")
 

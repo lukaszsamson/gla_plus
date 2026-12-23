@@ -71,6 +71,7 @@ defmodule GlaPlus.Step76TimeoutsTest do
     assert Fuzz.Proc.compare([source], helpers: @helpers, call_timeouts: 1) == [:same]
   end
 
+  @tag :full
   test "init/1 does not return in time: {:error, :timeout}, the process is killed, no EXIT" do
     for start <- [
           "GenServer.start_link(Slow, {:block, self()}, timeout: 50)",
@@ -90,6 +91,7 @@ defmodule GlaPlus.Step76TimeoutsTest do
     end
   end
 
+  @tag :full
   test "init/1 returns in time: the timeout changes nothing" do
     same("""
     isolated(fn ->
@@ -115,6 +117,7 @@ defmodule GlaPlus.Step76TimeoutsTest do
     """)
   end
 
+  @tag :full
   test "stop: the server does not get to the request in time; its answer is dropped" do
     for stop <- ["GenServer.stop(p, :normal, 50)", ":gen_server.stop(p, :normal, 50)"] do
       same("""
@@ -132,6 +135,7 @@ defmodule GlaPlus.Step76TimeoutsTest do
     end
   end
 
+  @tag :full
   test "stop: in time, the timeout changes nothing" do
     same("""
     isolated(fn ->

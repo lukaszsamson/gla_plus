@@ -69,6 +69,7 @@ defmodule GlaPlus.Step25EffectLoopsTest do
     for {name, _} <- funs, do: receive(do: ({^name, v} -> v))
   end
 
+  @tag :full
   test "a receive loop that collects: every order of two senders" do
     {r, results} =
       run("collect",
@@ -93,6 +94,7 @@ defmodule GlaPlus.Step25EffectLoopsTest do
            ) in results
   end
 
+  @tag :full
   test "a server written as a receive loop" do
     {r, results} =
       run("cell",
@@ -115,6 +117,7 @@ defmodule GlaPlus.Step25EffectLoopsTest do
     assert results == [[7]]
   end
 
+  @tag :full
   test "two functions that call each other, with a receive between" do
     {r, results} =
       run("ping",
@@ -126,6 +129,7 @@ defmodule GlaPlus.Step25EffectLoopsTest do
     assert beam(c1: &Fix.Loops.ping(2, &1.c2), c2: fn _ -> Fix.Loops.ponger(2) end) in results
   end
 
+  @tag :full
   test "a retry after a refusal" do
     {r, results} =
       run("retry",

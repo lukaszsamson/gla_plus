@@ -119,6 +119,7 @@ defmodule GlaPlus.Step95SharedCallsTest do
   # More turns of a loop than a process may have return frames (16): the
   # loop's last call is no frame. (It was one when other process code
   # had been written inside the loop's: see tail_k/1.)
+  @tag :full
   test "a loop called through a frame runs on without a frame for every turn" do
     statements = [~S|{count(40, 0), drain()}|]
     assert Fuzz.compare(statements, helpers: @helpers) == [:same]
@@ -150,11 +151,13 @@ defmodule GlaPlus.Step95SharedCallsTest do
     assert Fuzz.compare(@statements, helpers: @helpers) == same(@statements)
   end
 
+  @tag :full
   test "the same with an operator per call (GLA_SHARED_CALLS=0)" do
     r = with_env("GLA_SHARED_CALLS", "0", fn -> Fuzz.compare(@statements, helpers: @helpers) end)
     assert r == same(@statements)
   end
 
+  @tag :full
   test "functions without steps given a stream with effects: as on the BEAM" do
     assert Fuzz.compare(@lazy, helpers: @helpers) == same(@lazy)
   end
@@ -164,6 +167,7 @@ defmodule GlaPlus.Step95SharedCallsTest do
     assert r == same(@lazy)
   end
 
+  @tag :full
   test "all of it with equal definitions written once (GLA_SHARED_DEFS=1)" do
     all = @statements ++ @lazy
     r = with_env("GLA_SHARED_DEFS", "1", fn -> Fuzz.compare(all, helpers: @helpers) end)

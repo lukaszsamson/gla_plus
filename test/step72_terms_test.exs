@@ -54,6 +54,7 @@ defmodule GlaPlus.Step72TermsTest do
     assert reason =~ text
   end
 
+  @tag :full
   test "exception/1 of defexception: defaults, a message, fields" do
     same([
       ~S|try do raise ArgumentError rescue e -> e.message end|,
@@ -77,6 +78,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "raise/1 of a value in a variable: a string, an exception; a module stops the check" do
     same([
       ~S|try do raise v(%RuntimeError{message: "q"}) rescue e -> {e.__struct__, e.message} end|,
@@ -87,6 +89,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|try do raise v(7) rescue e -> e.message end|, "raise/1")
   end
 
+  @tag :full
   test "atoms whose names differ by a newline and a space are two atoms" do
     same([
       ~S|v(:"a\nb") == v(:"a b")|,
@@ -107,12 +110,14 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "to_existing_atom of a name the scenario does not contain stops the check" do
     same([~S|String.to_existing_atom(v("ok"))|])
     stops(~S|String.to_existing_atom(v("erts_internal"))|, "to_existing_atom")
     stops(~S|:erlang.list_to_existing_atom(v(~c"erts_internal"))|, "to_existing_atom")
   end
 
+  @tag :full
   test "String.trim of text that is not ASCII stops the check" do
     same([
       ~S|{String.trim(v("  a b \n")), String.trim_leading(v(" a ")), String.trim_trailing(v(" a "))}|
@@ -122,6 +127,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|String.trim_leading(v(<<0xC2, 0xA0, ?a>>))|, "String function")
   end
 
+  @tag :full
   test "node/1, is_function/2, atom_to_binary/2, erlang:raise/3" do
     same([
       ~S|{gnode(v(:a)), gnode(self()), gnode(make_ref())}|,
@@ -143,6 +149,7 @@ defmodule GlaPlus.Step72TermsTest do
     )
   end
 
+  @tag :full
   test "functions of lists and maps: no function, no boolean, an improper list" do
     same([
       ~S|try do :lists.filter(fn x -> x end, v([1])) rescue e -> e.original end|,
@@ -204,6 +211,7 @@ defmodule GlaPlus.Step72TermsTest do
     end
   end
 
+  @tag :full
   test "inspect: quoted keys, DEL, an interpolation, bytes that are no text; options" do
     same([
       ~S|inspect(v("a\#{b"))|,
@@ -221,6 +229,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|inspect(v([1, 2, 3, 4]), limit: 2)|, "inspect/2 with options")
   end
 
+  @tag :full
   test "receive after a time that is no timeout is the error timeout_value" do
     same([
       ~S|x = v(-1); try do receive do :m -> :m after x -> :t end rescue e -> e.original end|,
@@ -231,6 +240,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "ETS: last/1 of a set, options given twice, options the BEAM refuses" do
     same([
       ~S|t = :ets.new(:t, [:set]); :ets.insert(t, [{1, :a}, {2, :b}]); :ets.first(t) == :ets.last(t)|,
@@ -245,6 +255,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "ETS match specifications: maps, [a | rest], '$0', unbound variables, select/3" do
     same([
       ~S|t = :ets.new(:t, [:set]); :ets.insert(t, {1, %{k: 1, j: 2}}); {:ets.match(t, {:"$1", %{k: 1}}), :ets.match(t, {:_, %{k: :"$1"}}), :ets.match_object(t, {:_, %{}}), :ets.match(t, {:"$1", %{k: 2}})}|,
@@ -260,6 +271,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "atomics and counters: options; spawn of a function that takes an argument" do
     same([
       ~S|try do :atomics.new(1, v([:bogus])) rescue e -> e.__struct__ end|,
@@ -274,6 +286,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|:atomics.new(1, signed: false)|, "signed: false")
   end
 
+  @tag :full
   test "an observation with atoms and strings that look like TLA+ brackets" do
     same([
       ~S|v(:">>")|,

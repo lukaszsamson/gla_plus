@@ -88,6 +88,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
   defp ends(r, who),
     do: r.terminals |> Enum.map(&Map.fetch!(&1, who)) |> Enum.uniq() |> Enum.sort()
 
+  @tag :full
   test "two senders on two nodes, one mailbox, a look without waiting in between" do
     {apart, together} = both("race", [:taker, :puts_b, :puts_c])
     assert apart.kind == :counterexample and apart.property == "one_outcome"
@@ -103,12 +104,14 @@ defmodule GlaPlus.Step110NodeStepsTest do
     refute together?(apart)
   end
 
+  @tag :full
   test "a message on its way when the link goes: it arrives or it is lost" do
     {_apart, together} = both("cut", [:cutter, :cut_off, :idle])
     assert ends(together, :bob) == [{:ok, :lost}, {:ok, {:got, :a}}]
     assert together?(together)
   end
 
+  @tag :full
   test "a message on its way when the receiver's node stops (checked with the steps apart)" do
     {apart, together} = both("stop", [:stopper, :passes_on, :told_or_not])
     assert ends(together, :bob) == [{:exit, :"$nodedown"}, {:ok, :passed}]
@@ -120,6 +123,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     refute together?(together)
   end
 
+  @tag :full
   test "an answer that races two receives that do not wait" do
     {_apart, together} = both("timeout", [:asker, :answerer, :idle])
 
@@ -132,6 +136,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "three nodes, a tells b and c, b tells c: three orders at c, not the other three" do
     {_apart, together} = both("triangle", [:tells_both, :forwards, :takes_three])
 
@@ -144,6 +149,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "a wait for a server of the same node that its end ends, not its answer" do
     for {name, client} <- [{"down", :waits_for_server}, {"call_down", :calls_server}] do
       {_apart, together} = both(name, [client, :stops_server, :idle])
@@ -158,6 +164,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     end
   end
 
+  @tag :full
   test "a receive that does not wait, beside a process of its node that can run" do
     {_apart, together} = both("beside", [:looks_beside, :idle, :idle])
 
@@ -175,6 +182,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "a receive that does not wait, after a read that a process of its node changed since" do
     {apart, together} =
       both("linked", [:polls_linked, :links_and_ends, :relays_end],
@@ -208,6 +216,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "a sleep beside an idle server of its node begins before all others" do
     {apart, together} = both("doze_server", [:sleeps_then_asks, :tells_server_later, :idle])
     assert ends(together, :alice) == [{:ok, :started}, {:ok, :told}]
@@ -215,6 +224,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert together.stats.distinct < apart.stats.distinct
   end
 
+  @tag :full
   test "a sleep whose step read what a process of its node changes: found, and checked apart" do
     {apart, together} = both("doze", [:sleeps_beside, :idle, :idle])
     assert ends(together, :alice) == [{:ok, false}, {:ok, true}]

@@ -29,6 +29,8 @@ defmodule GlaPlus.Step21LibsTest do
   end
 
   for fun <- ~w(q_fifo q_empty q_more lists1 lists2 lists3 enum1 enum2 enum3 enum4 enum5 ord)a do
+    if fun not in [:enum5], do: @tag(:full)
+
     test "#{fun}" do
       r = run(unquote(fun))
       assert r.kind == :pass, Check.format(r)
@@ -49,6 +51,8 @@ defmodule GlaPlus.Step21LibsTest do
           {Fix.Misc, :refs},
           {Fix.Misc, :timers}
         ] do
+      if fun not in [:rng], do: @tag(:full)
+
       test "#{inspect(mod)}.#{fun}" do
         r =
           Check.run(%{

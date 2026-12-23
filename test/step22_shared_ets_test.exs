@@ -72,6 +72,7 @@ defmodule GlaPlus.Step22SharedEtsTest do
     end
   end
 
+  @tag :full
   test "a table given away arrives with its transfer message; the new owner writes" do
     clients = [c1: {Fix.ShEts, :giver, [{:pid, :c2}]}, c2: {Fix.ShEts, :taker, []}]
     {r, results} = run("give", clients)
@@ -88,6 +89,7 @@ defmodule GlaPlus.Step22SharedEtsTest do
     assert beam(c1: &Fix.ShEts.short_lived(&1.c2), c2: fn _ -> Fix.ShEts.heir() end) == results
   end
 
+  @tag :full
   test "a protected table can be read by another process, not written" do
     clients = [
       c1: {Fix.ShEts, :named_owner, [{:pid, :c2}]},

@@ -59,6 +59,8 @@ defmodule GlaPlus.Step91NodeNewsTest do
         {"trans_raises", :thrower, :follower, [{{:ok, :raised}, {:ok, :in}}]},
         {"trans_race", :racer, :racer, nil}
       ] do
+    if name not in ["visible"], do: @tag(:full)
+
     test "#{name}: the model's outcomes, and two nodes show one of them", %{dir: dir} do
       outcomes = model(unquote(name), unquote(left), unquote(right))
 

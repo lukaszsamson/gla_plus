@@ -1,26 +1,43 @@
 #!/bin/sh
-# The suite on the supported pairs of Elixir and OTP, on this machine
-# (CI runs only a smoke check). Versions come from asdf.
+# The GLA+ tests on the supported pairs of Elixir and OTP, on this machine
+# (CI runs only a smoke check). Versions come from asdf. The tests of
+# other projects' code are not part of this: scripts/upstream.sh.
 #
-#   scripts/matrix.sh                      GLA+ tests of HEAD on every pair
-#   scripts/matrix.sh test/a_test.exs ...  only these files (or any `mix test` arguments)
+#   scripts/matrix.sh                      the full tier of HEAD on every pair
+#   scripts/matrix.sh test/a_test.exs ...  only these files (or `mix test` options)
+#   TIER=fast scripts/matrix.sh            the fast tier (what `mix test` runs)
 #   PAIRS="1.19.7-otp-27:27.3.4.21" scripts/matrix.sh   only these pairs
-#   JOBS=3 scripts/matrix.sh               pairs at a time (default 2)
-#   LIMIT=600 scripts/matrix.sh            seconds per mix test (default 32400)
+#   PARTS=4 scripts/matrix.sh              VMs for each pair (default: two for
+#                                          every three cores, over JOBS)
+#   JOBS=3 scripts/matrix.sh               pairs at a time (default 1)
+#   LIMIT=600 scripts/matrix.sh            seconds for the tests of a pair
+#                                          (default 7200, fast tier 1800)
 #
-# Each pair gets its own worktree of HEAD, build and Mix home under
+# Each pair gets its own worktree of HEAD and Mix home under
 # ${GLA_MATRIX_DIR:-${TMPDIR:-/tmp}/gla_plus_matrix}; uncommitted changes
-# are not tested. Logs are ELIXIR-OTP.log there. Exit status 1 if a pair failed.
-# Keep all builds of a release on the same patch.
+# are not tested. There, ELIXIR-OTP.log has the build and the summary, and
+# ELIXIR-OTP/ the log of each partition and the times of the tests
+# (scripts/partitions.sh). Exit status 1 if a pair failed.
+# One pair for each Elixir series, with the newest OTP it is meant for;
+# the latest patch of both. Keep all builds of a release on the same patch.
 elixir19=1.19.7
 elixir20=1.20.5
 elixir21=1.21.0-rc.0
 otp27=27.3.4.21
 otp28=28.5.0.11
 otp29=29.2.1
-: "${PAIRS:=$elixir19-otp-27:$otp27 $elixir19-otp-28:$otp28 $elixir20-otp-27:$otp27 $elixir20-otp-28:$otp28 $elixir20-otp-29:$otp29 $elixir21-otp-29:$otp29}"
-: "${JOBS:=2}"
-: "${LIMIT:=32400}"
+: "${PAIRS:=$elixir19-otp-27:$otp27 $elixir20-otp-28:$otp28 $elixir21-otp-29:$otp29}"
+: "${TIER:=full}"
+: "${JOBS:=1}"
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+: "${PARTS:=$((cores * 2 / 3 / JOBS))}"
+[ "$PARTS" -ge 1 ] || PARTS=1
+case "$TIER" in
+  fast) : "${LIMIT:=1800}" ;;
+  full) : "${LIMIT:=7200}" ;;
+  *) echo "TIER is fast or full, not $TIER" >&2; exit 1 ;;
+esac
+export TIER PARTS LIMIT
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 dir=${GLA_MATRIX_DIR:-${TMPDIR:-/tmp}/gla_plus_matrix}
 mkdir -p "$dir" || exit 1
@@ -45,7 +62,8 @@ run_tests() {
   git log --oneline -1
   mix local.hex --force --if-missing || return 1
   mix local.rebar --force --if-missing || return 1
-  perl -e 'alarm shift; exec @ARGV or die $!' "$LIMIT" mix test --exclude upstream "$@"
+  mix compile || return 1
+  OUT=$dir/$name scripts/partitions.sh "$@"
 }
 
 cell() {
@@ -63,8 +81,8 @@ cell() {
   cd "$wt" || return 1
   ln -sfn "$root/deps" deps
   export ASDF_ELIXIR_VERSION=$elixir ASDF_ERLANG_VERSION=$erlang
-  export MIX_ENV=test MIX_BUILD_ROOT=$dir/build_$name
-  rm -rf "$MIX_BUILD_ROOT"
+  export MIX_ENV=test
+  unset MIX_BUILD_ROOT MIX_BUILD_PATH
   # An archive compiled for a newer OTP may not load on the older one.
   export MIX_HOME=$dir/mix_$name
   run_tests "$@" >"$log" 2>&1
@@ -100,12 +118,12 @@ for p in $pids; do wait "$p" || failed=1; done
 for pair in $PAIRS; do
   name=${pair%%:*}-${pair##*:}
   log=$dir/$name.log
-  line=$(grep -E "Result:|[0-9]+ tests?, " "$log" | tail -1)
+  line=$(grep -E "^[0-9]+ passed, " "$log" | tail -1)
   if [ "$(tail -1 "$log")" = "exit 0" ]; then
     echo "ok    $name  $line"
   else
     failed=1
-    echo "FAIL  $name  $line  ($log)"
+    echo "FAIL  $name  $line  ($log, $dir/$name/)"
   fi
 done
 exit $failed

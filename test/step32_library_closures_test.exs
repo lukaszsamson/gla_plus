@@ -69,6 +69,8 @@ defmodule GlaPlus.Step32LibraryClosuresTest do
         flat: [[1, 2]],
         own: [[7, 8]]
       ] do
+    if fun not in [:own], do: @tag(:full)
+
     test "#{fun}: one step per effect, in order" do
       fun = unquote(fun)
       args = unquote(Macro.escape(args))
@@ -86,6 +88,8 @@ defmodule GlaPlus.Step32LibraryClosuresTest do
   end
 
   for {fun, value} <- [filter: [2, 4], find: 2, any: true] do
+    if fun not in [:find], do: @tag(:full)
+
     test "#{fun}: the closure sends and waits for an answer at every element" do
       fun = unquote(fun)
       value = unquote(Macro.escape(value))
@@ -102,6 +106,7 @@ defmodule GlaPlus.Step32LibraryClosuresTest do
     end
   end
 
+  @tag :full
   test "a closure without effects through the same call sites" do
     {r, results} = run("quiet", c1: {Hof, :quiet, [[1, 2]]})
     assert r.kind == :pass and r.exhaustive, Check.format(r)

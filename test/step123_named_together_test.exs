@@ -82,6 +82,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
     do: r.terminals |> Enum.map(&Map.fetch!(&1, who)) |> Enum.uniq() |> Enum.sort()
 
   describe "the name is taken, given up and taken again between uses of a table" do
+    @tag :full
     test "a message, a monitor and a message to the name: every end of the steps apart" do
       {apart, together} =
         both(
@@ -98,6 +99,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
       assert together.stats.distinct < apart.stats.distinct
     end
 
+    @tag :full
     test "the name is of a process that sleeps beside one that uses a table" do
       {apart, together} =
         both(
@@ -120,6 +122,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
       assert ends(together, :bob) == for(got <- [[], [1, 2], [2]], do: {:ok, got})
     end
 
+    @tag :full
     test "two nodes: a monitor of a name nobody has, and the link goes" do
       {_, together} =
         both(two("cut", {Fix.LateLookup, :watches_nobody_cut}, {Fix.LateLookup, :boxes}, []))
@@ -133,6 +136,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
           {"cast", [:casts, :relays, :serves_on_go]},
           {"monitor", [:watches, :relays, :boxes_on_go]}
         ] do
+      @tag :full
       test "three nodes in a line, #{name}: the name is taken while the signal is on its way" do
         {apart, _} =
           both(three(unquote(name) <> "_line", unquote(funs), links: [{:a, :b}, {:b, :c}]))
@@ -141,6 +145,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
       end
     end
 
+    @tag :full
     test "a monitor of a pid whose process is gone, and the link goes" do
       {_, together} =
         both(
@@ -155,6 +160,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
       assert ends(together, :alice) == [{:ok, :noconnection}, {:ok, :noproc}]
     end
 
+    @tag :full
     test "the same with a round trip behind the monitor" do
       {_, together} =
         both(

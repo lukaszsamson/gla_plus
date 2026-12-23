@@ -15,6 +15,7 @@ defmodule GlaPlus.Step93EtsMoreTest do
   @moduletag :tlc
   @moduletag timeout: 900_000
 
+  @tag :full
   test "update_counter/3 and /4" do
     exprs = [
       ~S|t = :ets.new(:t, []); :ets.insert(t, {:k, 1, 10}); {:ets.update_counter(t, :k, 2), :ets.update_counter(t, :k, -5), :ets.lookup(t, :k)}|,
@@ -49,6 +50,7 @@ defmodule GlaPlus.Step93EtsMoreTest do
     assert Fuzz.compare(exprs) == List.duplicate(:same, length(exprs))
   end
 
+  @tag :full
   test "next/2 and prev/2" do
     exprs = [
       ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, [{3, :c}, {1, :a}, {2, :b}]); {:ets.first(t), :ets.next(t, 1), :ets.next(t, 2), :ets.next(t, 3), :ets.prev(t, 3), :ets.prev(t, 1), :ets.last(t)}|,
@@ -77,6 +79,7 @@ defmodule GlaPlus.Step93EtsMoreTest do
     assert Fuzz.compare(exprs) == List.duplicate(:same, length(exprs))
   end
 
+  @tag :full
   test "a key deleted from a fixed set: next/2 stops the check" do
     # (the BEAM gives the key that came after it in its own order)
     assert [unsupported: reason] =

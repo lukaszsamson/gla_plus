@@ -76,6 +76,8 @@ defmodule GlaPlus.Step40TaskTest do
         supervised_nolink: [spawned2: :boom],
         supervised_child: []
       ] do
+    if fun not in [:crash_trapped], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))
@@ -98,6 +100,7 @@ defmodule GlaPlus.Step40TaskTest do
     {on_beam, r, results}
   end
 
+  @tag :full
   test "two tasks call one server: whatever the order, one result" do
     {on_beam, r, results} = with_server(:with_server)
     assert r.kind == :pass and r.exhaustive, Check.format(r)

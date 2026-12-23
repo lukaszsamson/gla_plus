@@ -103,6 +103,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- what is on its way when a process ends
 
+  @tag :full
   test "a message of another node arrives after the DOWN of a process", %{dir: dir} do
     funs = [:sends_late, :passes_on, :hears_death]
     outcomes = three("late", funs)
@@ -116,6 +117,7 @@ defmodule GlaPlus.Step126LastMessageTest do
     among(real3(dir, funs), outcomes)
   end
 
+  @tag :full
   test "a call: its monitor finds the first server, its request the second", %{dir: dir} do
     outcomes = two("restarts", :asks_big, :restarts, @killed)
 
@@ -132,6 +134,7 @@ defmodule GlaPlus.Step126LastMessageTest do
     among(real(dir, :asks_big, :restarts), outcomes)
   end
 
+  @tag :full
   test "a server answers and ends, and the link goes: the answer, or nodedown", %{dir: dir} do
     outcomes = two("bye", :asks_bye, :serves_bye)
     assert outcomes == [bye: :cut, nodedown: :cut]
@@ -140,6 +143,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- what the dead process sent is ahead of the news
 
+  @tag :full
   test "a last message to a name is ahead of the DOWN", %{dir: dir} do
     outcomes = [{{:last, :normal, :none}, :told}, {{:none, :normal, :none}, :told}]
     assert two("box", :boxes, :last_to_box) == outcomes
@@ -148,6 +152,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # (one of alice and anna is the carrier of the message: GlaKernel,
   # NameCarrier. The other takes the name.)
+  @tag :full
   test "... and of noproc, also when the name was nobody's when it was sent", %{dir: dir} do
     none = {:ok, {:none, :noproc, :none}}
     last = {:ok, {:last, :noproc, :none}}
@@ -192,6 +197,7 @@ defmodule GlaPlus.Step126LastMessageTest do
     among(real3(dir, funs), outcomes)
   end
 
+  @tag :full
   test "a link to a process that is gone: its last message is ahead of noproc", %{dir: dir} do
     funs = [:links_gone, :passes, :ends_tells]
     assert three("links_gone", funs) == [{{:last, :noproc}, :passed, :told}]
@@ -200,6 +206,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- what nobody gets any more does not hold back what is behind it
 
+  @tag :full
   test "a message to a process that ends, and one to a name behind it", %{dir: dir} do
     assert two("sends_two", :sends_two, :ends_first) == [sent: :got]
     assert Enum.uniq(real(dir, :sends_two, :ends_first)) == [sent: :got]
@@ -209,6 +216,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- demonitor while the DOWN is on its way
 
+  @tag :full
   test "demonitor with :info, with :info and :flush, and without options", %{dir: dir} do
     for {fun, before} <- [
           unwatches_info: {false, :down},
@@ -221,6 +229,7 @@ defmodule GlaPlus.Step126LastMessageTest do
     end
   end
 
+  @tag :full
   test "... does not wait for the dead process's last message", %{dir: dir} do
     funs = [:unwatches_last, :passes, :ends_tells]
     outcomes = three("unwatches_last", funs)
@@ -244,6 +253,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- an alias that ends before the message arrives
 
+  @tag :full
   test "a message through an alias that has ended is dropped when it arrives", %{dir: dir} do
     outcomes = two("alias", :unaliases, :sends_alias)
     assert outcomes == [{{:hello, :none}, :sent}, {{:none, :none}, :sent}]
@@ -252,6 +262,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- the steps of a node taken together
 
+  @tag :full
   test "node_steps: :together, a last message on its way while both nodes use tables", %{dir: dir} do
     run = fn tag, opts ->
       check(

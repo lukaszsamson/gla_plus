@@ -40,6 +40,7 @@ defmodule GlaPlus.Step9ChoiceTest do
     Process.delete(:gla_choices)
   end
 
+  @tag :full
   test "an empty list of options is an error, not a silent dead end" do
     r = run("choice_empty", {Fix.Choice, :nothing_to_choose, [[]]})
     assert terminals(r) == ["(c1 :> <<\"exit\", {:badarg, []}>>)"]

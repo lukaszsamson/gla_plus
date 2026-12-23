@@ -64,11 +64,13 @@ defmodule GlaPlus.Step140DistributedCallsTest do
         cut: :noconnection,
         cast: :right
       ] do
+    @tag :full
     test ":erpc #{function}", %{dir: dir} do
       same(dir, unquote(function), :idle, {unquote(Macro.escape(expected)), :ok})
     end
   end
 
+  @tag :full
   test "a multicall keeps a completed result when the other worker times out", %{dir: dir} do
     same(dir, :deadline, :idle, {[ok: :yes, error: {:erpc, :timeout}], :ok},
       clock: :quiet,
@@ -76,6 +78,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     )
   end
 
+  @tag :full
   test "halting the destination before or after the spawn reports noconnection", %{dir: dir} do
     r = Check.run(scenario(:stopped, :park))
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -84,6 +87,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert TwoNodes.run(dir, Fix.DistributedCalls, :stopped, :park) == expected
   end
 
+  @tag :full
   test "the request follows the monitor over a connection being established", %{dir: dir} do
     same(dir, :reconnect, :serve, {{[right: :right], []}, :ok})
   end
@@ -92,40 +96,49 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     same(dir, :disconnected, :idle, {{[], [:right]}, :ok}, auto_connect: false)
   end
 
+  @tag :full
   test "the first server can wait for the second request", %{dir: dir} do
     same(dir, :barrier, :serve, {{[left: false, right: true], []}, :ok}, bounds: %{max_spawns: 2})
   end
 
   if String.to_integer(System.otp_release()) >= 28 do
+    @tag :full
     test "always_spawn forces a local worker", %{dir: dir} do
       same(dir, :forced, :idle, {false, :ok})
     end
   end
 
+  @tag :full
   test "a finite local call starts a worker", %{dir: dir} do
     same(dir, :local_worker, :idle, {false, :ok}, clock: :quiet, bounds: %{max_int: 100})
   end
 
+  @tag :full
   test ":erpc to a disconnected peer", %{dir: dir} do
     same(dir, :apart, :idle, {:noconnection, :ok}, auto_connect: false)
   end
 
+  @tag :full
   test "the worker continues after the caller times out", %{dir: dir} do
     same(dir, :late, :idle, {:late, :ok}, clock: :quiet, bounds: %{max_int: 100})
   end
 
+  @tag :full
   test "replies keep the requested order", %{dir: dir} do
     same(dir, :both, :serve, {{[right: :right, left: :left], []}, :ok}, bounds: %{max_spawns: 2})
   end
 
+  @tag :full
   test "the default nodes include the missing local server", %{dir: dir} do
     same(dir, :partial, :serve, {{[right: :right], [:left]}, :ok}, bounds: %{max_spawns: 1})
   end
 
+  @tag :full
   test "a missing name is a bad node", %{dir: dir} do
     same(dir, :missing, :idle, {{[], [:right]}, :ok})
   end
 
+  @tag :full
   test "timeout closes the reply alias", %{dir: dir} do
     same(dir, :timeout, :serve, {{{[], [:right]}, :right}, :ok},
       clock: :quiet,
@@ -188,6 +201,8 @@ defmodule GlaPlus.Step140DistributedCallsTest do
         # (a cast's worker ends normally)
         cast: :alive
       ] do
+    if how not in [:multicall_local], do: @tag(:full)
+
     test "a process linked to the worker of :erpc #{how} is #{expected} afterwards", %{dir: dir} do
       same_with(
         dir,
@@ -199,6 +214,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     end
   end
 
+  @tag :full
   test "a server started with start_link in an :erpc call ends with the worker", %{dir: dir} do
     r =
       Check.run(
@@ -213,6 +229,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert TwoNodes.run(dir, Fix.DistributedCalls, :linked_server, :idle) == expected
   end
 
+  @tag :full
   test "the check finds the call to a server that an :erpc call started with start_link", %{
     dir: dir
   } do
@@ -231,6 +248,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
         exit: {{:exited, :left}, {:exit, :left}},
         error: {{:raised, :broken}, {:error, :broken}}
       ] do
+    @tag :full
     test "a trapping process linked to an :erpc worker reads the result (#{how})", %{dir: dir} do
       same_with(dir, :trapped, [unquote(how)], unquote(Macro.escape(expected)), @quiet)
     end
@@ -241,6 +259,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
         cast: {:normal, :ok},
         cast_error: {{:cast_error, :broken}, :ok}
       ] do
+    @tag :full
     test "an ordinary monitor of an :erpc worker reads its exit reason (#{how})", %{dir: dir} do
       same_with(dir, :watched, [unquote(how)], unquote(Macro.escape(expected)),
         bounds: %{max_spawns: 1},
@@ -252,6 +271,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   # ---- what stays in the mailbox (gen_server:mc_recv_tmo, erpc:mcall_abandon)
 
+  @tag :full
   test "a multi_call that times out leaves the tagged message of a server that answered and ended",
        %{dir: dir} do
     same(
@@ -265,6 +285,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     )
   end
 
+  @tag :full
   test "a multi_call that does not time out flushes the monitor of a reply", %{dir: dir} do
     same(dir, :no_leftover, :idle, {{{[left: :bye], []}, :none}, :ok},
       clock: :quiet,
@@ -272,6 +293,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     )
   end
 
+  @tag :full
   test "an :erpc multicall that times out leaves nothing", %{dir: dir} do
     same(
       dir,
@@ -297,6 +319,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   # ---- something fails in the middle of a multi_call
 
   for how <- [:cut, :kill, :stop] do
+    @tag :full
     test "a multi_call whose server is lost meanwhile (#{how}) has a bad node", %{dir: dir} do
       how = unquote(how)
       right = if how in [:stop], do: :serve_and_park, else: :serve
@@ -326,6 +349,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     end
   end
 
+  @tag :full
   test "a server that cuts the link and answers: a bad node, and the reply is lost or late",
        %{dir: dir} do
     r =
@@ -349,6 +373,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert {{:ok, {{[], [:right]}, false}}, {:ok, :ok}} in real
   end
 
+  @tag :full
   test "an :erpc multicall whose jobs cut the link", %{dir: dir} do
     same(
       dir,
@@ -359,6 +384,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     )
   end
 
+  @tag :full
   test "the check finds the program that takes every node of a multi_call for answering",
        %{dir: dir} do
     r =
@@ -375,6 +401,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
              TwoNodes.run(dir, Fix.DistributedCalls, :all_answer, :serve)
   end
 
+  @tag :full
   test "the check finds the program that takes every :erpc worker for answering in time",
        %{dir: dir} do
     r = Check.run(Map.merge(scenario(:everyone_in_time, :idle), Map.new(@quiet)))
@@ -386,6 +413,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   # ---- a reply to an alias that is closed
 
+  @tag :full
   test "GenServer.reply to the closed alias of a multi_call still makes the link again",
        %{dir: dir} do
     opts = [
@@ -408,6 +436,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   # ---- module, function and arguments of an :erpc call
 
   for how <- [:call, :multicall, :send_request] do
+    @tag :full
     test "module, function and arguments of :erpc #{how} are computed once, in the caller",
          %{dir: dir} do
       how = unquote(how)
@@ -424,6 +453,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   for op <- [:call, :call_timeout, :cast, :send_request, :multicall, :multicall_timeout],
       what <- [:module, :function, :args] do
+    @tag :full
     test ":erpc #{op} with an invalid #{what} is badarg in the caller", %{dir: dir} do
       same_with(dir, :invalid, [unquote(op), unquote(what)], :badarg,
         clock: :quiet,

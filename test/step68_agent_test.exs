@@ -16,6 +16,7 @@ defmodule GlaPlus.Step68AgentTest do
   @moduletag :capture_log
   @moduletag timeout: 900_000
 
+  @tag :full
   test "get, update, get_and_update, cast, stop: the BEAM's one outcome" do
     statements = [
       """

@@ -36,6 +36,7 @@ defmodule GlaPlus.Step12StubsTest do
     assert r.reason =~ "System.system_time/1"
   end
 
+  @tag :full
   test "a public and a private function are replaced, and the result says so" do
     r =
       Check.run(

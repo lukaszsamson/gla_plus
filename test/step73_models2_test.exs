@@ -49,6 +49,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    @tag :full
     test "del_lock/2 with an empty list leaves the caller's own lock" do
       source = """
       isolated(fn ->
@@ -65,6 +66,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    @tag :full
     test "a malformed node list raises badarg" do
       sources =
         for nodes <- ["%{}", "[:ok, 42]"] do
@@ -74,6 +76,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare(sources) == [:same, :same]
     end
 
+    @tag :full
     test "a non-distributed node ignores unreachable lock servers" do
       source = """
       isolated(fn -> :global.set_lock({:fz_g, :me}, [:"other@host"], 0) end)
@@ -86,6 +89,7 @@ defmodule GlaPlus.Step73Models2Test do
   describe "Task.async_stream" do
     @describetag :tlc
 
+    @tag :full
     test "an input with effects is enumerated once" do
       source = """
       isolated(fn ->
@@ -99,6 +103,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    @tag :full
     test "Stream.resource/3 as the input: its start and its end run once" do
       source = """
       isolated(fn ->
@@ -114,6 +119,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    @tag :full
     test "a stream that is halted early ends its input" do
       source = """
       isolated(fn ->
@@ -129,6 +135,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    @tag :full
     test "an input that raises: the stream closes, the error is the caller's" do
       source = """
       isolated(fn ->

@@ -59,11 +59,13 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   end
 
   describe "node stops and restarts" do
+    @tag :full
     test "a connection attempted while the peer is down fails" do
       scenario = pair("while_down", :while_down, :idles, {:alice, false})
       assert reproduced(script(scenario)) =~ "alice: {:ok, false}"
     end
 
+    @tag :full
     test "the monitor and the law see the node go down" do
       scenario =
         pair("stops", :stops, :idles, {:alice, :unused}, finally: [{@fix, :stays_up, []}])
@@ -71,6 +73,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert reproduced(script(scenario)) =~ "alice: {:ok, :noconnection}"
     end
 
+    @tag :full
     test "a law cannot be asked about the pid of a future client" do
       scenario =
         pair("unborn", :stops, :idles, {:alice, :noconnection},
@@ -82,6 +85,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert out =~ "bob2: :not_started"
     end
 
+    @tag :full
     test "two successive starts take their clients in order" do
       greet = {@fix, :greets, [{:pid, :alice}]}
 
@@ -94,6 +98,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert reproduced(script(scenario)) =~ "bob3: {:ok, :ok}"
     end
 
+    @tag :full
     test "the new client connects under the old node name with another pid" do
       scenario =
         pair("restarts", :restarts, :idles, {:alice, true},
@@ -106,6 +111,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   end
 
   describe "replayed" do
+    @tag :full
     test "a message that is lost with the link, and the same one that arrives" do
       out = reproduced(script(pair("sends", :sends_cuts, :got_first, {:alice, :lost})))
       assert out =~ "alice: {:ok, :lost}"
@@ -113,38 +119,45 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert out =~ "alice: {:ok, :got}"
     end
 
+    @tag :full
     test "a worker ends and the link goes: the DOWN is lost" do
       ends = [expect_exit: [spawned1: :done]]
       reproduced(script(pair("down", :watches, :worker_cuts, {:alice, :noconnection}, ends)))
     end
 
+    @tag :full
     test "link/1 that the other end never hears of, and unlink/1" do
       lost = {:alice, {:noconnection, :nothing}}
       reproduced(script(pair("link", :links_cuts, :hears, lost)))
       reproduced(script(pair("unlink", :unlinks_cuts, :hears, {:alice, :noconnection})))
     end
 
+    @tag :full
     test "the exit signal of a link ends a process of the other node" do
       ends = [expect_exit: [alice: :shutdown, spawned1: :shutdown]]
       reproduced(script(pair("linked", :ends_linked, :linked_worker, {:bob, :shutdown}, ends)))
     end
 
+    @tag :full
     test "Process.exit/2 that is lost with the link, and one that arrives" do
       ends = [expect_exit: [spawned1: :killed]]
       reproduced(script(pair("exit", :exits_cuts, :has_worker, {:alice, :lives}, ends)))
       reproduced(script(pair("killed", :exits_cuts, :has_worker, {:alice, :killed}, ends)))
     end
 
+    @tag :full
     test "two messages to a name that is taken between them" do
       reproduced(script(pair("name", :sends_name, :takes_name, {:bob, 2})))
     end
 
+    @tag :full
     test "a receive that leaves a nodedown before its message where it is" do
       path = script(pair("hears_first", :hears_cut_first, :idles, {:alice, :both}))
       assert File.read!(path) =~ ~s(others: ["{:nodedown, :right} is before it)
       reproduced(path)
     end
 
+    @tag :full
     test "a server that raises, and a wait for ever" do
       path = script(Map.delete(pair("boom", :calls_boom, :serves, {:bob, nil}), :finally))
       out = reproduced(path)
@@ -157,6 +170,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert out =~ "Deadlock: every process was let go, and none went on in 300 ms"
     end
 
+    @tag :full
     test "three nodes: a message that another one overtakes" do
       path =
         script(%{
@@ -175,6 +189,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       reproduced(path)
     end
 
+    @tag :full
     test "a law of GlaPlus.Laws, servers that name each other, a cut that Laws adds" do
       leaders = %{
         name: "replay_nodes_leaders",
@@ -196,6 +211,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert reproduced(path) =~ "spawned1: {:alive, {:state, 0}}"
     end
 
+    @tag :full
     test "a trace that is tampered with", %{path: path} do
       # the server's answer
       bad = change(path, "answer.exs", "value: {:reply, 0, 0}", "value: {:reply, 1, 1}")
@@ -239,6 +255,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   end
 
   describe "no script" do
+    @tag :full
     test "an order that the connection does not have" do
       refused(
         pair("told", :watches_told, :worker_tells, {:alice, :told_first},
@@ -248,6 +265,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       )
     end
 
+    @tag :full
     test "a receive that waits a minute and gives up" do
       refused(
         pair("gives_up", :gives_up, :answers_once, {:alice, :gave_up}),
@@ -265,6 +283,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       end
     end
 
+    @tag :full
     test "a trace that the script finds impossible on the nodes ends it" do
       path = script(pair("hears", :hears_cut, :idles, {:alice, :told}))
       {out, status} = elixir(path)
@@ -319,6 +338,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       end
     end
 
+    @tag :timing
     test "have no cookie in their arguments, and listen on this machine only", %{path: path} do
       {port, pid} = open(path)
       new = until(fn -> if length(p = peers_of(pid)) >= 2, do: p end)
@@ -330,6 +350,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       end
     end
 
+    @tag :timing
     test "end with a script that is killed, which does not say REPRODUCED", %{path: path} do
       for {signal, code} <- [{"-TERM", 143}, {"-KILL", 137}] do
         {port, pid} = open(path)
@@ -389,6 +410,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   }
 
   describe "clock and timer stubs" do
+    @tag :full
     test "the stub sends a clock reading over the real connection" do
       scenario =
         pair("clock", :clocked, :reads_time, {:bob, 42}, stubs: @clock_stubs)
@@ -414,6 +436,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
   describe "controls: nodes that stop and start, a dial, stubs" do
     @greets [restart: [right: [bob2: {@fix, :greets, [{:pid, :alice}]}]]]
 
+    @tag :full
     test "a node that starts again" do
       path =
         script(
@@ -443,6 +466,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       could_not(bad, ~r/bob2 has not been started/)
     end
 
+    @tag :full
     test "a dial while the other node is down" do
       path = script(pair("while_down_c", :while_down, :idles, {:alice, false}))
       text = "    Node.connect(node(bob))\n  end\n\n  def restarts"
@@ -454,6 +478,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       could_not(bad, ~r//)
     end
 
+    @tag :full
     test "a stub of the clock" do
       path =
         script(pair("clock_c", :clocked, :reads_time, {:bob, 42}, stubs: @clock_stubs))
@@ -491,6 +516,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       )
     end
 
+    @tag :full
     test "has the names of registered: for its new processes" do
       scenario =
         again("asks_name", :asks_name, {@c, :not_this, [:alice, true]},
@@ -505,6 +531,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       could_not(bad, ~r/the mailbox of bob2 is \[\]/)
     end
 
+    @tag :full
     test "drops a message to a process of its earlier start" do
       scenario =
         again("stale", :stale, {@c, :not_this, [:bob2, :fresh]},
@@ -566,6 +593,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     end
   end
 
+  @tag :full
   test "a typed nodedown and the visible nodes after the cut" do
     scenario = pair("visible", :visible, :idles, {:alice, [:left]})
     assert reproduced(script(scenario)) =~ "alice: {:ok, [:left]}"

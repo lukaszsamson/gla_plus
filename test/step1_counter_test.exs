@@ -35,6 +35,7 @@ defmodule GlaPlus.Step1CounterTest do
     assert r.stats.distinct == 22
   end
 
+  @tag :full
   test "manifest records inputs, bounds, assumptions and toolchain" do
     r = Check.run(GlaPlus.Scenario.load("scenarios/two_increments_fixed.exs"))
     manifest = r.dir |> Path.join("manifest.json") |> File.read!() |> :json.decode()
@@ -47,6 +48,7 @@ defmodule GlaPlus.Step1CounterTest do
   end
 
   describe "mutations of the repaired counter" do
+    @tag :full
     test "a wrong reply with the right count is caught by the property" do
       file = mutate(@fixed, "MutReply", [{"{:reply, :ok, n + 1}", "{:reply, :error, n + 1}"}])
 
@@ -60,6 +62,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert terminals(r) == ["2"]
     end
 
+    @tag :full
     test "wrong arithmetic does not pass" do
       file = mutate(@fixed, "MutArith", [{"n + 1}", "n + 2}"}])
 
@@ -81,6 +84,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.kind == :counterexample and terminals(r) == ["4"]
     end
 
+    @tag :full
     test "a changed return shape is a crash, found without any user property" do
       file = mutate(@fixed, "MutShape", [{"{:reply, :ok, n + 1}", "{:replied, :ok, n + 1}"}])
 
@@ -94,6 +98,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert Check.format(r) =~ "EXITS with {:bad_return_value, {:replied, :ok, 1}}"
     end
 
+    @tag :full
     test "an unknown side effect is reported as unsupported, with its line" do
       file =
         mutate(@fixed, "MutEffect", [
@@ -112,6 +117,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.reason =~ "MutEffect.CounterFixed.handle_call/3"
     end
 
+    @tag :full
     test "a request with no clause crashes the server" do
       file =
         mutate(@fixed, "MutClause", [
@@ -140,6 +146,7 @@ defmodule GlaPlus.Step1CounterTest do
     assert r.kind == :inconclusive and r.reason =~ "integer bound exceeded at srv"
   end
 
+  @tag :full
   test "a mailbox bound that is too small is inconclusive, never a pass" do
     scenario =
       counter("small_mbox", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, 2, %{
@@ -165,11 +172,13 @@ defmodule GlaPlus.Step1CounterTest do
       )
     end
 
+    @tag :full
     test "the repaired counter refines it" do
       r = Check.run(refine("refine_fixed", @fixed, Fix.CounterFixed, Fix.CounterFixedClient))
       assert r.kind == :pass
     end
 
+    @tag :full
     test "wrong arithmetic breaks refinement" do
       file = mutate(@fixed, "RefArith", [{"n + 1}", "n + 2}"}])
       wide = %{bounds: %{max_mailbox: 2, min_int: 0, max_int: 4}, invariants: []}
@@ -182,6 +191,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.kind == :counterexample and r.property =~ "RefinesAbstractCounter"
     end
 
+    @tag :full
     test "a wrong reply still refines the abstract counter; only the reply property sees it" do
       file = mutate(@fixed, "RefReply", [{"{:reply, :ok, n + 1}", "{:reply, :error, n + 1}"}])
 
@@ -203,6 +213,7 @@ defmodule GlaPlus.Step1CounterTest do
     end
   end
 
+  @tag :full
   test "scaling: 1 to 4 clients, expected terminal sets" do
     rows =
       for n <- 1..4 do

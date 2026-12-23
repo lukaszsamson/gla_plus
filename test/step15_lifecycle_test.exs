@@ -91,6 +91,8 @@ defmodule GlaPlus.Step15LifecycleTest do
         {:trap, :remind_and_forget, [:watcher], [ok: {false, [:tick]}, ok: {true, []}]},
         {:trap, :kill, [:worker], [ok: false]}
       ] do
+    if {mode, fun} != {:trap, :remind}, do: @tag(:full)
+
     test "#{mode}: #{fun}" do
       outcomes = model(unquote(mode), unquote(fun), unquote(roles))
       assert outcomes == Enum.sort(unquote(Macro.escape(expected)))

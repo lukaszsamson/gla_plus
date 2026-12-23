@@ -40,6 +40,8 @@ defmodule GlaPlus.Step20TryTest do
         :lookup_gone,
         :in_closure
       ] do
+    if fun not in [:lookup_gone], do: @tag(:full)
+
     test "#{fun} returns what the BEAM returns" do
       r = run(unquote(fun))
       assert r.kind == :pass, Check.format(r)
@@ -54,6 +56,8 @@ defmodule GlaPlus.Step20TryTest do
         uncaught_throw: "nocatch",
         reraise_in_rescue: "first"
       ] do
+    if fun not in [:uncaught_throw], do: @tag(:full)
+
     test "#{fun}: an error nobody handles ends the process" do
       r = run(unquote(fun))
       assert r.kind in [:pass, :inconclusive], Check.format(r)

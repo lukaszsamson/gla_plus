@@ -55,6 +55,7 @@ defmodule GlaPlus.Step60FuzzTest do
     assert length(unsupported) * 4 < length(results)
   end
 
+  @tag :full
   test "generated protocols between processes: the BEAM's one outcome and no other" do
     statements = env("GLA_FUZZ_PROTOCOLS", "12")
     seed = env("GLA_FUZZ_SEED", "20261129")
@@ -74,6 +75,7 @@ defmodule GlaPlus.Step60FuzzTest do
 
   # async_signals: true gives a program more outcomes (a death and its
   # messages are no longer one moment). The BEAM's has to be one of them.
+  @tag :full
   test "generated protocols with async_signals: the BEAM's outcome is one of the model's" do
     statements = env("GLA_FUZZ_PROTOCOLS", "8")
     seed = env("GLA_FUZZ_SEED", "20261130")
@@ -120,6 +122,8 @@ defmodule GlaPlus.Step60FuzzTest do
         {"[:flush] and nothing is left", "a = Process.demonitor(r, [:flush])\n  {a, #{@none}}",
          false}
       ] do
+    if name not in ["no options"], do: @tag(:full)
+
     test "demonitor of a monitor of a process that is gone: #{name}" do
       source = "isolated(fn ->\n  " <> @dead <> unquote(body) <> "\nend)\n"
       assert Fuzz.Proc.compare([source], race: unquote(race)) == [:same]
@@ -198,6 +202,8 @@ defmodule GlaPlus.Step60FuzzTest do
         {"inspect of a string with a quote and a newline", ~S|inspect("a\"b\n")|},
         {"inspect of mixed keys", ~S|inspect(%{:a => 1, 2 => 3})|}
       ] do
+    if name not in ["KeyError from Map.fetch!/2"], do: @tag(:full)
+
     test "found by the generator: #{name}" do
       assert Fuzz.compare([unquote(source)]) == [:same]
     end

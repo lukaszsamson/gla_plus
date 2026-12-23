@@ -63,6 +63,8 @@ defmodule GlaPlus.Step42StartedStatemTest do
         stop: [],
         sup_stop: []
       ] do
+    if fun not in [:stop], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))

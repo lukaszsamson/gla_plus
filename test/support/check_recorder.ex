@@ -17,7 +17,9 @@ defmodule GlaPlus.CheckRecorder do
     me = self()
     tracer = spawn_link(fn -> collect(me, []) end)
     :erlang.trace(:all, true, [:call, {:tracer, tracer}])
-    :erlang.trace_pattern({GlaPlus.Check, :run, 1}, [{:_, [], [{:return_trace}]}], [:local])
+    # (a pattern for a module that is not loaded matches nothing)
+    Code.ensure_loaded!(GlaPlus.Check)
+    1 = :erlang.trace_pattern({GlaPlus.Check, :run, 1}, [{:_, [], [{:return_trace}]}], [:local])
     {:ok, tracer}
   end
 

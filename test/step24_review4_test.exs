@@ -47,6 +47,7 @@ defmodule GlaPlus.Step24Review4Test do
   end
 
   describe "a timer that is cancelled after the budget stopped it from firing" do
+    @tag :full
     test "with no firing allowed the pass is not called exhaustive" do
       r =
         run("cancel0", clients: [c1: {Fix.R4, :start_cancel, []}], bounds: %{max_timer_fires: 0})
@@ -56,6 +57,7 @@ defmodule GlaPlus.Step24Review4Test do
       assert hd(r.limits) =~ "timers never fire"
     end
 
+    @tag :full
     test "with one firing allowed the crash is found" do
       r = run("cancel1", clients: [c1: {Fix.R4, :start_cancel, []}])
       assert r.kind == :counterexample, Check.format(r)
@@ -64,6 +66,7 @@ defmodule GlaPlus.Step24Review4Test do
   end
 
   describe "cancel_timer(ref, async: true)" do
+    @tag :full
     test "answers with {:cancel_timer, ref, result}, as on the BEAM" do
       assert Fix.R4.cancel_async() == :cancelled
       r = run("async", clients: [c1: {Fix.R4, :cancel_async, []}])
@@ -72,6 +75,7 @@ defmodule GlaPlus.Step24Review4Test do
       assert results(r, [:c1]) == [[:cancelled], [:fired]]
     end
 
+    @tag :full
     test "answers false when there is no such timer" do
       assert Fix.R4.cancel_async_nothing() == false
       r = run("async_none", clients: [c1: {Fix.R4, :cancel_async_nothing, []}])
@@ -98,6 +102,7 @@ defmodule GlaPlus.Step24Review4Test do
     end
 
     # since step 16 the protected part is cut into steps like other code
+    @tag :full
     test "both in the protected part: the lost update is found" do
       r = bump(:in_try)
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -113,6 +118,7 @@ defmodule GlaPlus.Step24Review4Test do
     end
   end
 
+  @tag :full
   test "whereis: undefined or nil, badarg for a pid, and no name after death" do
     r =
       run("whereis",
@@ -129,6 +135,7 @@ defmodule GlaPlus.Step24Review4Test do
   end
 
   describe "expect_exit" do
+    @tag :full
     test "an exit the scenario expects is neither a crash nor an unfinished run" do
       r = run("leave", clients: [c1: {Fix.R4, :leave, [:boom]}], expect_exit: [c1: :boom])
       assert r.kind == :pass, Check.format(r)

@@ -24,6 +24,7 @@ defmodule GlaPlus.Step3OrderingTest do
     assert Check.format(r) =~ "handle_call(:get) from c1, returns {:reply, :unset, :unset}"
   end
 
+  @tag :full
   test "cast then call from the same process always arrive in order" do
     r =
       Check.run(
@@ -37,6 +38,7 @@ defmodule GlaPlus.Step3OrderingTest do
     assert terminals(r) == ["(c1 :> :set)"]
   end
 
+  @tag :full
   test "repaired with a synchronous chain: always reads :set" do
     r =
       Check.run(
@@ -52,6 +54,7 @@ defmodule GlaPlus.Step3OrderingTest do
     assert terminals(r) == ["(c1 :> :set)"]
   end
 
+  @tag :full
   test "two racing clients: the repaired one is never affected by the buggy one's schedule" do
     r =
       Check.run(
@@ -75,12 +78,14 @@ defmodule GlaPlus.Step3OrderingTest do
     defp busy(extra),
       do: Map.merge(Map.from_struct(Scenario.load("scenarios/busy_cast.exs")), extra)
 
+    @tag :full
     test "that interleaving is reachable (the probe invariant is violated)" do
       r = Check.run(busy(%{name: "busy_probe", invariants: ["CastNeverWaitsBehindACall"]}))
       assert r.kind == :counterexample and r.property == "CastNeverWaitsBehindACall"
       assert List.last(r.trace).text =~ "casts :note to busy"
     end
 
+    @tag :full
     test "the server takes the reply first, then the cast; nothing is lost or stuck" do
       r = Check.run(busy(%{}))
       assert r.kind == :pass

@@ -60,6 +60,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
   # async_signals that one had normal only, and the nodes show
   # noconnection (bob's node still writes the large message when the
   # link goes, the DOWN is behind it).
+  @tag :full
   test "async_signals, the link goes behind the death: normal, or noconnection (what the nodes show)",
        %{dir: dir} do
     {r, outcomes} = two("backlog_async", :watches, :backlog_cuts, async_signals: true)
@@ -70,6 +71,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
+  @tag :full
   test "async_signals, the same with nothing ahead of the DOWN: the two; the nodes show normal",
        %{dir: dir} do
     {_, outcomes} = two("cut_async", :watches, :ends_cuts, async_signals: true)
@@ -90,6 +92,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
     end
   end
 
+  @tag :full
   test "no link goes: normal", %{dir: dir} do
     for {tag, opts} <- [{"", []}, {"_async", [async_signals: true]}] do
       {r, outcomes} = two("stays" <> tag, :watches, :ends, opts)
@@ -114,6 +117,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
   # its way without async_signals (step 122 had normal only, where the
   # nodes show noconnection with the large message ahead), and since step
   # 128 a link to a process of another node can be made with the option.
+  @tag :full
   test "a link instead of a monitor: normal, or noconnection (what the nodes show)",
        %{dir: dir} do
     for right <- [:ends_cuts, :backlog_cuts], opts <- [[], [async_signals: true]] do
@@ -128,6 +132,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
 
   # The DOWN of the call's monitor is on its way when the link goes: the
   # caller exits with nodedown where the server ended with normal.
+  @tag :full
   test "GenServer.call to a server that ends without a reply, and the link goes", %{dir: dir} do
     {r, outcomes} = two("call", :asks, :serves_cuts)
     assert r.kind == :counterexample

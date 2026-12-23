@@ -57,6 +57,8 @@ defmodule GlaPlus.Step46ModelsTest do
   end
 
   for fun <- [:registry, :registry_down, :duplicate, :via_name, :via_noproc, :global_lock] do
+    if fun not in [:registry], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), [])

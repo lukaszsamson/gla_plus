@@ -14,9 +14,10 @@
 # Each partition is a copy of the sources with a `_gla` and a TMPDIR of
 # its own, because tests write files with fixed names there, and names
 # made with System.unique_integer/1 are unique in one VM only. The build
-# (_build, made before) is copied too, not shared: some tests run Mix
-# tasks, which may compile again and take the modules away from the others.
-# test/support/times.csv says how long
+# (_build, made before) is copied too and compiled again there, since Mix
+# compiles everything for another directory. That must not be left to the
+# tests that run Mix tasks: `mix test` compiles without debug information,
+# which the model compiler reads. test/support/times.csv says how long
 # each file takes; the files are divided by that. Tests tagged :timing
 # (real time decides what they see) run after the partitions, one by one.
 #
@@ -32,6 +33,13 @@ unset MIX_BUILD_ROOT MIX_BUILD_PATH
 [ -d "_build/${MIX_ENV:=test}" ] || { echo "partitions.sh: compile first" >&2; exit 1; }
 export MIX_ENV
 
+# The generators make fewer programs in the fast tier (each test has its
+# own, larger, default; scripts/fuzz.sh makes many more).
+if [ "$TIER" = fast ]; then
+  export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-1}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-3}" \
+    GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-3}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
+fi
+
 files=""
 for arg; do
   shift
@@ -41,14 +49,17 @@ for arg; do
   esac
 done
 
-upstream=$(grep -lE '@(module|describe)?tag :upstream' test/*_test.exs)
+all=$(find test -name '*_test.exs' -not -path 'test/fixtures/*' | sort)
+# shellcheck disable=SC2086
+upstream=$(grep -lE '@(module|describe)?tag :upstream' $all)
 if [ -z "$files" ]; then
   case "$TIER" in
     upstream*) files=$upstream ;;
     *)
       # (a file all of whose tests are upstream's has nothing to run)
-      whole=$(grep -lE '@moduletag :upstream' test/*_test.exs)
-      for f in test/*_test.exs; do
+      # shellcheck disable=SC2086
+      whole=$(grep -lE '@moduletag :upstream' $all)
+      for f in $all; do
         echo "$whole" | grep -qx "$f" || files="$files $f"
       done
       ;;
@@ -104,6 +115,9 @@ run() {
   began=$(date +%s)
   (
     cd "$OUT/$name.dir/src" || exit 1
+    mix compile --no-deps-check >"$OUT/$name.compile" 2>&1 ||
+      { cat "$OUT/$name.compile"; exit 1; }
+    rm "$OUT/$name.compile"
     TMPDIR="$OUT/$name.dir/tmp" MIX_TEST_PARTITION=$name \
       perl -e 'alarm shift; exec @ARGV or die $!' "$left" \
       mix test --no-compile --no-deps-check "$@"

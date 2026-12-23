@@ -81,6 +81,8 @@ defmodule GlaPlus.Step31BytesTest do
   ]
 
   for {name, fun, args} <- string_cases do
+    if name != "str_cases", do: @tag(:full)
+
     test name do
       fun = unquote(fun)
       args = unquote(Macro.escape(args))
@@ -107,6 +109,8 @@ defmodule GlaPlus.Step31BytesTest do
     ]
 
     for {name, fun, args} <- r5 do
+      if name not in ["r5_part_bad"], do: @tag(:full)
+
       test name do
         fun = unquote(fun)
         args = unquote(Macro.escape(args))
@@ -140,6 +144,8 @@ defmodule GlaPlus.Step31BytesTest do
   end
 
   for {name, fun, args} <- cases do
+    if name not in ["frame", "sorted"], do: @tag(:full)
+
     test name do
       fun = unquote(fun)
       args = unquote(Macro.escape(args))

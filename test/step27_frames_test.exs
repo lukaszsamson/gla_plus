@@ -65,6 +65,7 @@ defmodule GlaPlus.Step27FramesTest do
 
   defp sink, do: spawn(fn -> Process.sleep(:infinity) end)
 
+  @tag :full
   test "a recursive call that is not the last one" do
     assert in_process(fn -> Fix.Frames.count(3) end) == 3
     {r, results} = run("count", clients: [c1: {Fix.Frames, :count, [3]}])
@@ -83,6 +84,7 @@ defmodule GlaPlus.Step27FramesTest do
     assert r.reason =~ "stack bound exceeded"
   end
 
+  @tag :full
   test "a receive at every level, the result built on the way back" do
     {r, results} =
       run("gather",
@@ -111,6 +113,7 @@ defmodule GlaPlus.Step27FramesTest do
     assert results == [[{10, 20}, [1, 2]]]
   end
 
+  @tag :full
   test "which closure runs is decided at run time" do
     for {which, value, notes} <- [{:loud, :said, [5, :end]}, {:quiet, :silent, [:end]}] do
       assert in_process(fn -> Fix.Frames.pick(sink(), which) end) == value
@@ -175,6 +178,7 @@ defmodule GlaPlus.Step27FramesTest do
     assert results == [[{:caught_at, 2}]]
   end
 
+  @tag :full
   test "a call to a server that is gone, inside a closure, caught by the caller" do
     assert in_process(fn -> Fix.Frames.call_in_closure(srv(1)) end) == :caught
 
@@ -202,6 +206,7 @@ defmodule GlaPlus.Step27FramesTest do
       %{ebin: dir}
     end
 
+    @tag :full
     test "a send per element, with a filter", %{ebin: ebin} do
       {r, results} =
         run("lc_tell",
@@ -222,6 +227,7 @@ defmodule GlaPlus.Step27FramesTest do
       assert_receive {:notes, [1, 2]}
     end
 
+    @tag :full
     test "erlang:apply/3 with the arguments written out", %{ebin: ebin} do
       assert :gla_lc.via_apply(:gla_lc, :double, 4) == 8
 
@@ -236,6 +242,7 @@ defmodule GlaPlus.Step27FramesTest do
       assert results == [[8]]
     end
 
+    @tag :full
     test "catch Expr", %{ebin: ebin} do
       assert :gla_lc.old_catch(:thrown) == :value
       assert :gla_lc.old_catch(:exited) == {:EXIT, :reason}
@@ -274,6 +281,7 @@ defmodule GlaPlus.Step27FramesTest do
       assert [[{:EXIT, {:noproc, {:gen_server, :call, [:nobody_here, :x]}}}, [1]]] = results
     end
 
+    @tag :full
     test "a call per element, the answers collected on the way back", %{ebin: ebin} do
       assert :gla_lc.ask_all([srv(3), srv(4)]) == [3, 4]
 
@@ -290,6 +298,7 @@ defmodule GlaPlus.Step27FramesTest do
     end
   end
 
+  @tag :full
   test "read and write of a shared table inside one closure: the lost update is found" do
     {r, results} =
       run("bump",

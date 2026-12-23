@@ -97,6 +97,8 @@ defmodule GlaPlus.Step117RemoteCallTest do
          {{:exit, :timeout}, :nothing, 1}},
         {"cast", :casts, :serves, [], {{:ok, 2}, 2}}
       ] do
+    if name != "asks_again", do: @tag(:full)
+
     test "#{name}: one outcome, and the one two nodes show", %{dir: dir} do
       {_, outcomes} =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))
@@ -134,6 +136,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
         {"race_caller_side", :asks_race, :serves, [bounds: %{max_spawns: 2}]},
         {"race_server_side", :asks_raced, :serves_cuts, []}
       ] do
+    @tag :full
     test "#{name}: a link that goes at any moment of the call", %{dir: dir} do
       {r, outcomes} =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))
@@ -149,6 +152,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     end
   end
 
+  @tag :full
   test "a call with a time and no clock: it gives up at any moment, the late reply is dropped",
        %{dir: dir} do
     {r, outcomes} = in_model("soon", :asks_soon, :serves, bounds: %{max_call_timeouts: 1})
@@ -166,6 +170,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
+  @tag :full
   test "async_signals: the same outcomes with signals that are on their way" do
     for {name, left, right, opts, expected} <- [
           {"async_reply", :asks, :serves, [], {{:ok, 1}, 1}},
@@ -243,6 +248,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 
+  @tag :full
   test "node_steps: :together falls back to apart when a call goes to another node" do
     apart = Check.run(scenario("steps_apart", :asks_race, :serves, bounds: %{max_spawns: 2}))
 
@@ -277,6 +283,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
     refute Enum.any?(r.assumptions, &(&1 =~ "to a server on another node"))
   end
 
+  @tag :full
   test ":gen_statem.call to a gen_statem on another node that answers with reply/2",
        %{dir: dir} do
     {_, outcomes} = in_model("gate", :asks_gate, :serves_gate, [])
@@ -310,6 +317,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
   # The call's alias ends when the call returns (demonitor): a second
   # reply that is already in the mailbox stays there as a message
   # {[:alias | ref], reply}; one that arrives later is dropped.
+  @tag :full
   test "two reply actions to one call: the second is a stray message or is dropped",
        %{dir: dir} do
     stray? = fn x -> x == :nothing or match?({[:alias | _], :again}, x) end

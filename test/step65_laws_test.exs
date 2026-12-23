@@ -85,6 +85,7 @@ defmodule GlaPlus.Step65LawsTest do
     end
   end
 
+  @tag :full
   test "observe: a function gives what a finished run is reported with, as Elixir terms" do
     r = counter("observe", :increment, observe: {Props, :counter})
     assert r.kind == :pass, Check.format(r)
@@ -139,6 +140,7 @@ defmodule GlaPlus.Step65LawsTest do
       assert length(r.terminals) == 1
     end
 
+    @tag :full
     test "with an observation of the scenario's own" do
       r = counter("one_obs", :increment, checks: [:one_outcome], observe: {Props, :counter})
       assert r.kind == :counterexample and r.property == "one_outcome"
@@ -146,6 +148,7 @@ defmodule GlaPlus.Step65LawsTest do
     end
   end
 
+  @tag :full
   test ":no_dead_pids_in_state: a server that remembers a client and does not watch it" do
     room = fn name, monitor? ->
       Check.run(%{
@@ -165,6 +168,7 @@ defmodule GlaPlus.Step65LawsTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 
+  @tag :full
   test ":no_unexpected_messages: a message that only the injected handle_info/2 takes" do
     quiet = fn name, how ->
       Check.run(%{
@@ -187,6 +191,8 @@ defmodule GlaPlus.Step65LawsTest do
   # Review round 10 (GPT): a pid in the tail of an improper list was not
   # seen, and the check passed. Also: one that a stored closure captured.
   for how <- [:tail, :head, :closure] do
+    if how != :closure, do: @tag(:full)
+
     test ":no_dead_pids_in_state: the pid is in #{(how == :closure && "a closure") || "an improper list (#{how})"}" do
       r =
         Check.run(%{
@@ -208,6 +214,7 @@ defmodule GlaPlus.Step65LawsTest do
     ]
 
     for {how, spec, module} <- @abstract do
+      @tag :full
       test "#{how}: increments refine the counter that goes up by one" do
         for fun <- [:increment_atomically, :increment] do
           r =
@@ -221,6 +228,8 @@ defmodule GlaPlus.Step65LawsTest do
           assert r.kind == :pass and r.exhaustive, Check.format(r)
         end
       end
+
+      if how not in ["a .tla file"], do: @tag(:full)
 
       test "#{how}: a client that sets the counter does not" do
         r =
@@ -240,6 +249,8 @@ defmodule GlaPlus.Step65LawsTest do
         assert r.property == "refines #{unquote(module)}"
         assert length(r.trace) > 3
       end
+
+      if how not in ["a .tla file"], do: @tag(:full)
 
       test "#{how}: an invariant of the abstract specification" do
         r =
@@ -274,6 +285,7 @@ defmodule GlaPlus.Step65LawsTest do
           {:no_leftover_timers, {:starts_timer, [false]}, {:starts_timer, [true]},
            [keep_alive: [:alice], timer_budgets: %{"laws.ex:44" => 0}]}
         ] do
+      @tag :full
       test "#{check}" do
         check = unquote(check)
         opts = unquote(Macro.escape(opts))

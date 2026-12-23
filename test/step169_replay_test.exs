@@ -52,6 +52,7 @@ defmodule GlaPlus.Step169ReplayTest do
   end
 
   for mode <- [:wait, :cancel] do
+    @tag :full
     test "real timer: #{mode}" do
       path =
         script(%{
@@ -70,6 +71,7 @@ defmodule GlaPlus.Step169ReplayTest do
   end
 
   for mod <- [Replay169.Door, Replay169.States] do
+    @tag :full
     test "remote cast and call with #{inspect(mod)}" do
       path =
         script(%{

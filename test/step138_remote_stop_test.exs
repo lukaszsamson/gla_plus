@@ -50,6 +50,8 @@ defmodule GlaPlus.Step138RemoteStopTest do
         {:by_name, :serve, {:ok, :shutdown}},
         {:nobody, :idle, {:noproc, :ok}}
       ] do
+    if left not in [:system], do: @tag(:full)
+
     test "#{left} agrees with the nodes", %{dir: dir} do
       same(dir, unquote(left), unquote(right), unquote(Macro.escape(expected)))
     end
@@ -59,6 +61,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     same(dir, :missing_system, :idle, {:noproc, :ok}, clock: :quiet, bounds: %{max_int: 5000})
   end
 
+  @tag :full
   test "a stop cannot make a link with auto_connect off", %{dir: dir} do
     same(dir, :apart, :idle, {:down, :ok}, auto_connect: false)
   end
@@ -76,6 +79,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert TwoNodes.run(dir, Fix.RemoteStop, :lost, :cut) in outcomes
   end
 
+  @tag :full
   test "waiting for the acknowledgement and the exit share one timeout", %{dir: dir} do
     same(dir, :shared_timeout, :slow, {:timeout, :shutdown},
       clock: :quiet,
@@ -93,6 +97,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
                 do: :ok,
                 else: :sys_terminate_exit
 
+  @tag :full
   test "a server that ends with the stop's reason before answering it, on another node",
        %{dir: dir} do
     same(dir, :stop_dying, :dying, {@unanswered, :shutdown},
@@ -109,6 +114,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     )
   end
 
+  @tag :full
   test "an acknowledgement to a closed alias still makes the link again", %{dir: dir} do
     opts = [clock: :quiet, bounds: %{max_int: 1000, max_spawns: 1}]
     same(dir, :give_up_and_cut, :late_ack, {{:timeout, true}, :shutdown}, opts)
@@ -144,6 +150,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert TwoNodes.run(dir, Fix.RemoteStop.State, :ask, :serve) == expected
   end
 
+  @tag :full
   test "remote stop falls back to the steps apart" do
     r = Check.run(Map.put(scenario(:by_pid, :serve), :node_steps, :together))
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -185,6 +192,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert TwoNodes.run(dir, Tree, :stop, :serve) == {{:ok, [:job]}, {:ok, [:job]}}
   end
 
+  @tag :full
   test "brutal kill skips the handoff", %{dir: dir} do
     r = tree(:brutal)
 
@@ -194,6 +202,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert TwoNodes.run(dir, Fix.RemoteStop.Tree, :stop, :brutal) == {{:ok, [:job]}, {:ok, []}}
   end
 
+  @tag :full
   test "a supervisor's exit does not guarantee delivery of its child's last message", %{dir: dir} do
     r = tree(:forward, :halt)
 

@@ -39,6 +39,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
   end
 
   describe "controls" do
+    @tag :full
     test ":erpc: another program, another end, an answer before its request" do
       path = script(pair(:remote, :idle, {:right, :left, :left, false}))
       text = "def remote(bob), do: :erpc.call(node(bob),"
@@ -196,6 +197,8 @@ defmodule GlaPlus.Step141ReplayCallsTest do
         {:raised, :idle, :broken},
         {:checked, :idle, {:response, {:right, :left, :left, false}}}
       ] do
+    if left not in [:async_request], do: @tag(:full)
+
     test "#{left} on two nodes" do
       pair(unquote(left), unquote(right), unquote(Macro.escape(value)))
       |> script()

@@ -77,6 +77,7 @@ defmodule GlaPlus.Step67TaskFixesTest do
     for %{c1: {:ok, outcome}} <- r.terminals, do: outcome
   end
 
+  @tag :full
   test "Task.ignore/1 (#16064): the reply is left where this Elixir's source leaves it" do
     outcomes = outcomes(:ignore)
     assert {{:ok, :done}, :clean} in outcomes
@@ -133,6 +134,7 @@ defmodule GlaPlus.Step67TaskFixesTest do
     end)
   end
 
+  @tag :full
   test "Task.await_many/2 and a timer that has fired (#16020): its message is left where this Elixir leaves it" do
     # (no clock: the timer may fire at any moment; async_signals: it has
     # fired before its message is there)
@@ -153,6 +155,7 @@ defmodule GlaPlus.Step67TaskFixesTest do
     assert [] == for({[:done], {:stray, _}} = o <- quiet, do: o)
   end
 
+  @tag :full
   test "Task.shutdown/1 while the DOWN is on its way (#16115): :noproc where this Elixir says it" do
     outcomes = outcomes(:shutdown, async_signals: true, allow_crash: true)
     assert {:exit, :boom} in outcomes
@@ -172,6 +175,8 @@ defmodule GlaPlus.Step67TaskFixesTest do
         {:stream_exit, :spawned2, {:spawn_link_monitor, 2}},
         {:supervised_stream_exit, :spawned3, {:stream_monitor_spawned, 6}}
       ] do
+    if fun not in [:stream_exit], do: @tag(:full)
+
     test "#{fun} preserves the exit reason where Elixir's stream monitors in time" do
       fun = unquote(fun)
 

@@ -77,6 +77,7 @@ defmodule GlaPlus.Step108CrashPointsTest do
       assert left(r) == Enum.sort([@none, {1, 1, nil, nil}])
     end
 
+    @tag :full
     test "ets_steps: :owner -- one row without the other is found" do
       r = run("pair_owner", :pair, ets_steps: :owner, finally: [{@props, :rows_together}])
       assert r.kind == :counterexample, Check.format(r)
@@ -120,6 +121,7 @@ defmodule GlaPlus.Step108CrashPointsTest do
       assert left(r) == Enum.sort([@none, {1, 1, 1, 1}])
     end
 
+    @tag :full
     test "yield_after: between two requests, not inside one" do
       opts = [yield_after: [{Fix.CrashPoints.Store, :put, 3}]]
       r = run("requests_yield", :requests, opts ++ [finally: [{@props, :rows_together}]])
@@ -135,6 +137,7 @@ defmodule GlaPlus.Step108CrashPointsTest do
              )
     end
 
+    @tag :full
     test "ets_steps: :owner -- inside a request too" do
       r =
         run("requests_owner", :requests, ets_steps: :owner, finally: [{@props, :no_torn_request}])
@@ -179,6 +182,7 @@ defmodule GlaPlus.Step108CrashPointsTest do
           owner: [ets_steps: :owner],
           yield: [yield_after: [{Fix.CrashPoints.Store, :put, 3}]]
         ] do
+      @tag :full
       test "#{label}: the same ends of runs apart and together" do
         opts = unquote(Macro.escape(opts))
         apart = two_nodes("nodes_#{unquote(label)}_apart", :requests, opts)
@@ -200,6 +204,8 @@ defmodule GlaPlus.Step108CrashPointsTest do
       # the killer sleeps first: under the quiet clock the writer has
       # done both requests when the sleep ends (the clock does not move
       # while the writer can take a step), apart and together
+      if label not in [:yield], do: @tag(:full)
+
       test "#{label}: a killer that sleeps first comes after both requests" do
         opts = [killer: :late_killer] ++ unquote(Macro.escape(opts))
         apart = two_nodes("nodes_#{unquote(label)}_late_apart", :requests, opts)

@@ -86,12 +86,14 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
     among(real(dir, :told, :cuts, :cut), outcomes)
   end
 
+  @tag :full
   test "bob tells alice of the death before the DOWN arrives", %{dir: dir} do
     outcomes = two("told", :told, :tells, :told)
     assert outcomes == [down: @bye, over: @bye]
     among(real(dir, :told, :tells, :told), outcomes)
   end
 
+  @tag :full
   test "three nodes: alice hears of the death through b before the DOWN arrives", %{dir: dir} do
     r =
       check(
@@ -120,6 +122,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
   end
 
   # (the second death does not wait until the first one's DOWN is in)
+  @tag :full
   test "two deaths, and the link goes: each is normal or noconnection", %{dir: dir} do
     outcomes = two("two", :watches_two, :two_end, :cut)
 
@@ -151,6 +154,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
     among(for({a, _} <- seen, do: a), outcomes)
   end
 
+  @tag :full
   test "the exit signal of a link is on its way too", %{dir: dir} do
     outcomes = two("link_cuts", :told_link, :cuts, :cut)
     assert outcomes == [exit: :noconnection, exit: @bye]
@@ -163,6 +167,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
   # normal does nothing to a process that does not trap exits,
   # noconnection ends it
+  @tag :full
   test "a linked process that does not trap exits, and the worker ends with normal",
        %{dir: dir} do
     outcomes =
@@ -183,6 +188,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
   # ---- the steps of a node taken together
 
+  @tag :full
   test "node_steps: :together, a DOWN on its way while both nodes use tables: the same ends" do
     run = fn tag, opts ->
       check(
@@ -220,6 +226,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
   # (an exit signal between nodes can end a process: such a scenario is
   # checked with the steps apart, for the link it has)
+  @tag :full
   test "node_steps: :together, a link between nodes: checked again with the steps apart" do
     ends =
       two("link_together", :helper_links, :cuts_tells, :cut,
@@ -246,6 +253,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
   # ---- one outcome, as before
 
+  @tag :full
   test "linked again while the exit signal is on its way: the first EXIT has the reason",
        %{dir: dir} do
     assert two("links_again", :links_again, :tells, :told) == [@bye]
@@ -260,6 +268,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
   # What the worker sent before it ended is ahead of the DOWN, and the
   # link that goes can take both along, as the nodes show, the message
   # being large. (Until step 126 that was a run with async_signals only.)
+  @tag :full
   test "the last message of the process that ends is ahead of the DOWN", %{dir: dir} do
     outcomes = two("last", :last_word, :last_cuts, :cut)
     assert outcomes == [last: :noconnection, last: :normal, none: :noconnection]

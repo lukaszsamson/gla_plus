@@ -59,6 +59,8 @@ defmodule GlaPlus.Step52StreamsTest do
   end
 
   for fun <- [:lazy, :unfold, :more] do
+    if fun not in [:lazy], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), [])
@@ -81,6 +83,8 @@ defmodule GlaPlus.Step52StreamsTest do
     end
 
     for fun <- [:maps_fold, :maps_map, :reduce_while, :map_update, :find, :filter_map] do
+      if fun not in [:maps_map], do: @tag(:full)
+
       test "#{fun}: one outcome, the BEAM's" do
         fun = unquote(fun)
         {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix.HofMore, fun, [])}) end)

@@ -44,6 +44,8 @@ defmodule GlaPlus.Step6EtsTest do
   end
 
   for {fun, inputs} <- @cases do
+    if fun not in [:loops_touch_the_table], do: @tag(:full)
+
     test "#{fun}: BEAM and model agree on #{length(inputs)} inputs" do
       fun = unquote(fun)
       inputs = unquote(Macro.escape(inputs))
@@ -110,6 +112,7 @@ defmodule GlaPlus.Step6EtsTest do
     assert r.reason =~ "does not own it"
   end
 
+  @tag :full
   test "creating a table under a name another process holds fails with badarg" do
     Loader.compile_file("test/fixtures/ets_shared.ex")
 

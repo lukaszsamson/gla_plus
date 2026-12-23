@@ -62,6 +62,7 @@ defmodule GlaPlus.Step133WriteLawsTest do
 
   @tag :tlc
   @tag timeout: 300_000
+  @tag :full
   test "a caller that asks again after a timeout: applied twice unless the ledger knows the id" do
     law = Laws.at_most_once_per_request({WriteLaws, :applied}, {WriteLaws, :sent})
 
@@ -111,6 +112,7 @@ defmodule GlaPlus.Step133WriteLawsTest do
 
   @tag :tlc
   @tag timeout: 300_000
+  @tag :full
   test "a stale owner writes after the new one: only a checking store refuses it" do
     weak = Laws.fenced_writes({WriteLaws, :accepted})
     strong = Laws.fenced_in_order({WriteLaws, :tokens})

@@ -41,6 +41,7 @@ defmodule GlaPlus.Step79WhereisStepTest do
     """)
   end
 
+  @tag :full
   test "in a closure and in the function of a loop" do
     same("""
     isolated(fn ->

@@ -80,6 +80,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
 
   describe "a registration and the exchange of names over a new connection" do
     # The exchange was done before any registration: `{:yes, :no}` only.
+    @tag :full
     test "both sides of a cut can have the name", %{dir: dir} do
       r = two("both", :first2, :second2, expect_exit: [spawned1: :killed])
 
@@ -110,6 +111,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # node, here the second, which is in `sync/0`: the first node hears
     # of it from a process that watches. The model had two ends, both
     # with `:done`.
+    @tag :full
     test "the exchange then ends the process of the larger node", %{dir: dir} do
       r = two("killed", :waits2, :answers2, expect_exit: [bob: :killed])
 
@@ -160,6 +162,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # a - b is cut, and the reports make a disconnect from c. What a sent
     # to c before is in the connection ahead of all that. The cut of the
     # model dropped it: a deadlock that no node shows.
+    @tag :full
     test "does not lose what the node that disconnects had sent", %{dir: dir} do
       funs = [:tells_third, :idle, :told]
       r = three("told", funs)
@@ -190,6 +193,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # The model has this as a process that waits in sync/0 for ever
     # (test/step96_three_nodes_test.exs, "the rejoining node can
     # wait in sync forever").
+    @tag :full
     test "two nodes can stay connected without exchanging names", %{dir: dir} do
       seen = held(dir, [:held_rejoin, :holds_later, :holds_reports])
       assert {:sync_waits, [:b]} in seen

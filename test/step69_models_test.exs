@@ -38,6 +38,7 @@ defmodule GlaPlus.Step69ModelsTest do
     end
   """
 
+  @tag :full
   test ":global.del_lock/2 takes the caller's lock and nobody else's" do
     source = """
     isolated(fn ->
@@ -96,6 +97,7 @@ defmodule GlaPlus.Step69ModelsTest do
     assert Fuzz.Proc.compare([source]) == [:same]
   end
 
+  @tag :full
   test "a registry hears of a process's end later: the entry is seen or not, a new owner takes the key" do
     seen = """
     isolated(fn ->

@@ -29,6 +29,8 @@ defmodule GlaPlus.Step103LawHelpersTest do
   end
 
   for law <- [:counted, :summed, :described, :mapped, :reduced] do
+    if law not in [:counted], do: @tag(:full)
+
     test "finally: #{law}" do
       r = run("finally_#{unquote(law)}", finally: [{Fix.LawHelpers, unquote(law)}])
       assert r.kind == :pass, Check.format(r)
@@ -40,6 +42,7 @@ defmodule GlaPlus.Step103LawHelpersTest do
     assert r.kind == :pass, Check.format(r)
   end
 
+  @tag :full
   test "observe:" do
     r = run("observe", observe: {Fix.LawHelpers, :outcome})
     assert r.kind == :pass, Check.format(r)
@@ -61,6 +64,7 @@ defmodule GlaPlus.Step103LawHelpersTest do
 
   # (before, the helper's value was read as the law's, and the first of these
   # was a counterexample)
+  @tag :full
   test "a helper that returns true or false is not the law" do
     r = run("no_four", finally: [{Fix.LawHelpers, :no_four}])
     assert r.kind == :pass, Check.format(r)
@@ -68,6 +72,7 @@ defmodule GlaPlus.Step103LawHelpersTest do
     assert {r.kind, r.property} == {:counterexample, "Fix.LawHelpers.no_three/1"}, Check.format(r)
   end
 
+  @tag :full
   test "more calls inside each other than max_stack: the check says so" do
     r =
       run("deep",

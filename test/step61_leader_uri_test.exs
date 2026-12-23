@@ -56,6 +56,8 @@ defmodule GlaPlus.Step61LeaderUriTest do
         :leader_of_the_dead,
         :leader_not_a_pid
       ] do
+    if fun not in [:leader_inherited], do: @tag(:full)
+
     test "group leader: #{fun}" do
       {r, results} = run(unquote(fun), unquote(fun), [])
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -95,6 +97,8 @@ defmodule GlaPlus.Step61LeaderUriTest do
         ]
         |> Enum.with_index() do
     {{fun, [first | _] = args}, i} = {fun, args}
+
+    if i != 17, do: @tag(:full)
 
     test "URI #{i}: #{fun} #{inspect(first)}" do
       fun = unquote(fun)

@@ -64,6 +64,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     end
   end
 
+  @tag :full
   test "a call to a server that stops without answering: the exit is caught" do
     assert in_process(fn -> Fix.TryFx.call_stopping(srv(1)) end) == :caught
 
@@ -123,6 +124,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert in_process(fn -> Fix.TryFx.receive_throw(peer) end) == {:caught, 7}
   end
 
+  @tag :full
   test "after: on both ways out, with its sends in order" do
     for {fail?, n, value, notes} <- [
           {false, 3, :fine, [1, 2, :after]},
@@ -146,6 +148,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     end
   end
 
+  @tag :full
   test "an inner handler that does not match leaves it to the outer one" do
     assert in_process(fn -> Fix.TryFx.nested(srv(1)) end) == :outer
 
@@ -174,6 +177,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert results == [[[:down, 4]]]
   end
 
+  @tag :full
   test "an error, an exit and a throw from a closure, after an effect" do
     sink = spawn(fn -> Process.sleep(:infinity) end)
     assert in_process(fn -> Fix.TryFx.raise_after_send(sink) end) == {:rescued, :boom}
@@ -199,6 +203,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     end
   end
 
+  @tag :full
   test "link to a process that is gone raises noproc" do
     assert in_process(fn -> Fix.TryFx.link_gone(srv(1)) end) == :noproc
 
@@ -212,6 +217,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert results == [[:noproc]]
   end
 
+  @tag :full
   test "a callback that protects its call to another server" do
     {r, results} =
       run("front",
@@ -228,6 +234,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert [in_process(fn -> Fix.TryFx.Front.get_twice(front, back) end)] in results
   end
 
+  @tag :full
   test "a recursive call inside the try" do
     assert in_process(fn -> Fix.TryFx.deep(2) end) == :done
     {r, results} = run("deep", clients: [c1: {Fix.TryFx, :deep, [2]}])

@@ -57,6 +57,9 @@ defmodule GlaPlus.Step13EffectLoopsTest do
         {:collect, false, "a comprehension and Enum.map of calls return the replies in order"},
         {:nested, false, "a loop in a loop, the effect inside a called function"}
       ] do
+    if what not in ["a comprehension and Enum.map of calls return the replies in order"],
+      do: @tag(:full)
+
     test what do
       assert model(unquote(fun), unquote(with_hub?)) == [beam(unquote(fun), unquote(with_hub?))]
     end

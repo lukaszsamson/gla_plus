@@ -37,6 +37,8 @@ defmodule GlaPlus.Step62LazyEffectsTest do
         :raise_in_stream,
         :pure
       ] do
+    if fun not in [:flat_map], do: @tag(:full)
+
     test "#{fun}" do
       fun = unquote(fun)
       beam = Task.async(fn -> apply(LazyFx, fun, []) end) |> Task.await()

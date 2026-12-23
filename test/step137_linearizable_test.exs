@@ -138,6 +138,7 @@ defmodule GlaPlus.Step137LinearizableTest do
 
   @tag :tlc
   @tag timeout: 240_000
+  @tag :full
   test "two clients compete for a counter, a registry key or one pool slot" do
     for mode <- [:registry, :pool, :leaky, :split, :atomic] do
       {runner, initial} =

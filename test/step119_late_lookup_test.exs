@@ -108,6 +108,7 @@ defmodule GlaPlus.Step119LateLookupTest do
           {"monitor", [:watches, :relays, :boxes_on_go], {{{:box, :c}, :noproc}, :boxed},
            [{{{:box, :c}, :normal}, :boxed}]}
         ] do
+      @tag :full
       test "#{name}: lost or noproc, and found (which the lookup at the send did not have)",
            %{dir: dir} do
         {a, c} = unquote(Macro.escape(before))
@@ -130,6 +131,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       end
     end
 
+    @tag :full
     test "call: the monitor finds nobody and the request finds the server", %{dir: dir} do
       funs = [:asks, :relays, :serves_on_go]
       {r, outcomes} = three("call", funs, [])
@@ -163,6 +165,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert outcomes == [ok3(:sent, [])]
     end
 
+    @tag :full
     test "async_signals: the same outcomes" do
       {_, outcomes} = three("send_async", [:sends, :relays, :takes_name], async_signals: true)
       assert outcomes == Enum.sort(for l <- [[], [2], [1, 2]], do: ok3(:sent, l))
@@ -190,6 +193,8 @@ defmodule GlaPlus.Step119LateLookupTest do
           # there, and no DOWN message comes when the process ends
           {"demonitor", :unwatches, :boxes_tells, {{true, :nothing}, :boxed}}
         ] do
+      if name not in ["demonitor"], do: @tag(:full)
+
       test "#{name}", %{dir: dir} do
         {a, b} = unquote(Macro.escape(expected))
         {r, outcomes} = two(unquote(name), unquote(left), unquote(right), [])
@@ -273,6 +278,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
+    @tag :full
     test "the server is killed and a new one takes the name while a call is made", %{dir: dir} do
       opts = @timed ++ [expect_exit: [spawned1: :killed]]
       restarted = fn reply, count -> {{:ok, {reply, count}}, {:ok, :restarted}} end

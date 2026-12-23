@@ -45,6 +45,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
              [:same]
   end
 
+  @tag :full
   test "register, lookup, keys, count, unregister, update_value: unique keys" do
     same("""
     isolated(fn ->
@@ -65,6 +66,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
   # (the kernel finds the process of a name by :via where Registry keeps
   # it, in the registry's tables, and a start with such a name writes
   # what Registry.register_name/2 writes)
+  @tag :full
   test "a name by :via: a start, a second start, a call, the end of the process" do
     same("""
     isolated(fn ->
@@ -99,6 +101,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     assert reason =~ "not unique"
   end
 
+  @tag :full
   test "dispatch/3 and metadata" do
     same("""
     isolated(fn ->
@@ -115,6 +118,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     """)
   end
 
+  @tag :full
   test "a process with a key that crashes leaves the registry and its starter alone" do
     same("""
     isolated(fn ->
@@ -156,6 +160,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     """)
   end
 
+  @tag :full
   test "a registry that is not there" do
     same("""
     isolated(fn ->
@@ -166,6 +171,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     """)
   end
 
+  @tag :full
   test "select/2 and match/3, which the model does not have" do
     same("""
     isolated(fn ->

@@ -65,11 +65,13 @@ defmodule GlaPlus.Step120DeadMonitorTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
+  @tag :full
   test "async_signals: the same two" do
     {_, outcomes} = two("cut_async", :watches_dead_cut, :sends_dead, async_signals: true)
     assert outcomes == both({:ok, :sent})
   end
 
+  @tag :full
   test "no link goes: noproc", %{dir: dir} do
     for {tag, opts} <- [{"", []}, {"_async", [async_signals: true]}] do
       {r, outcomes} = two("stays" <> tag, :watches_dead, :sends_dead, opts)
@@ -84,6 +86,7 @@ defmodule GlaPlus.Step120DeadMonitorTest do
   # on the connection. The model has noconnection too: what a node sends
   # back has no place among the messages of that node's processes (step
   # 119, the first of its additional runs).
+  @tag :full
   test "a round trip after the monitor, then the link goes: the nodes show noproc", %{dir: dir} do
     {_, outcomes} = two("asks_cut", :watches_dead_asks_cut, :sends_dead_pongs)
     assert outcomes == both({:ok, :sent})
@@ -119,6 +122,7 @@ defmodule GlaPlus.Step120DeadMonitorTest do
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
+  @tag :full
   test "GenServer.call to the pid: noproc; and nodedown when the other side takes the link away",
        %{dir: dir} do
     {r, outcomes} = two("call", :asks_dead, :sends_dead_waits)
@@ -140,6 +144,7 @@ defmodule GlaPlus.Step120DeadMonitorTest do
 
   # Until step 123 such a run failed GlaNodeStepsOk and was checked again
   # with the steps apart.
+  @tag :full
   test "node_steps: :together: the ends of the steps apart" do
     {apart, _} = two("steps_apart", :watches_dead_cut, :sends_dead)
     {r, _} = two("steps_together", :watches_dead_cut, :sends_dead, node_steps: :together)

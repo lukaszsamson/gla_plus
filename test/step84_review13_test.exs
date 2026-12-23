@@ -51,6 +51,7 @@ defmodule GlaPlus.Step84Review13Test do
   # (bad_return and throw: the BEAM gives terminate/3 {:b, 2}; exit and
   # raise: {:a, 1})
   for how <- [:bad_return, :throw, :exit, :raise] do
+    @tag :full
     test "terminate/3 after a state enter call that ends by #{how}" do
       assert compare("""
              isolated(fn ->
@@ -64,6 +65,7 @@ defmodule GlaPlus.Step84Review13Test do
     end
   end
 
+  @tag :full
   test "Process.info/2 of a process arrives behind the exit signal sent to it" do
     assert compare("""
            isolated(fn ->

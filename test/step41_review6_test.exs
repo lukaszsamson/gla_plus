@@ -72,6 +72,8 @@ defmodule GlaPlus.Step41Review6Test do
         closure_param: [],
         closure_param_enum: []
       ] do
+    if fun not in [:closure_param], do: @tag(:full)
+
     test "#{fun}: as on the BEAM" do
       {r, results} = model(unquote(fun), unquote(opts))
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -124,6 +126,7 @@ defmodule GlaPlus.Step41Review6Test do
       {:ok, r: r, scenario: scenario(:exits_normal, [])}
     end
 
+    @tag :full
     test "without an expectation there is no verdict", %{r: r, scenario: scenario} do
       path =
         Path.join(System.tmp_dir!(), "gla_r6_replay_#{System.unique_integer([:positive])}.exs")
@@ -136,6 +139,7 @@ defmodule GlaPlus.Step41Review6Test do
       assert code == 2
     end
 
+    @tag :full
     test "a client that ends with exit(:normal) is not reported as waiting", %{
       r: r,
       scenario: scenario

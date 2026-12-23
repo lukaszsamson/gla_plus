@@ -73,6 +73,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
     """)
   end
 
+  @tag :timing
   test "repeat_state: the enter call once more, the state timeout started again" do
     same(
       """
@@ -91,6 +92,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
     )
   end
 
+  @tag :full
   test "repeat_state without state enter calls is keep_state" do
     same("""
     isolated(fn ->
@@ -104,6 +106,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
 
   # (not found by a generator: the last thing of gen_statem's timeouts
   # that stopped the check; the generators have it since)
+  @tag :full
   test "a timeout with the time :update: the content of the one that runs, or a timeout of 0" do
     same(
       """
@@ -120,6 +123,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
     )
   end
 
+  @tag :full
   test "a registry that is not there: the ArgumentError says so" do
     msg = fn call -> "try do #{call} rescue e in ArgumentError -> e.message end" end
 

@@ -196,6 +196,8 @@ defmodule GlaPlus.Step63RegexTest do
         {:escape, "a+b"}
       ] do
     @tag :tlc
+    if arg not in ["ba"], do: @tag(:full)
+
     test "#{fun} #{inspect(arg)}: the BEAM's result" do
       fun = unquote(fun)
       arg = unquote(arg)

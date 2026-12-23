@@ -129,6 +129,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
   end
 
   for action <- [:link, :unlink, :relink] do
+    @tag :full
     test "local #{action} can lag behind registration but precedes a later message" do
       action = unquote(action)
       clients = [alice: {@fix, :change, [{:pid, :bob}, action]}, bob: {@fix, :inspect_link, []}]
@@ -203,6 +204,8 @@ defmodule GlaPlus.Step148LinkSignalsTest do
   # it again in init/1 has a link of two halves (sys.flk), which the
   # kernel's start did not take away: the caller got the child's exit.
   for {how, error} <- [hang: :timeout, stop: :refused, crash: :crashed] do
+    if how not in [:stop], do: @tag(:full)
+
     test "a start that gives no process leaves no link of halves either (#{how})" do
       clients = [alice: {Fix.LinkSignals.Start, :start, [unquote(how)]}]
       how = unquote(how)
@@ -224,6 +227,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
     end
   end
 
+  @tag :full
   test "a real exit with reason noconnection can end the next link", %{dir: dir} do
     clients = [
       alice: {@fix, :relink, [{:pid, :carol}]},
@@ -268,6 +272,8 @@ defmodule GlaPlus.Step148LinkSignalsTest do
   end
 
   for how <- [:monitor, :link] do
+    if how not in [:monitor], do: @tag(:full)
+
     test "an exit with reason noconnection follows the last send (#{how})" do
       scenario =
         Scenario.new(%{

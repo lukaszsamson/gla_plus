@@ -327,6 +327,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     "isolated(fn ->\n  {:ok, s} = :gen_statem.start_link(Am, [], [])\n#{Enum.join(casts, "\n")}\n  :gen_statem.call(s, :get)\nend)\n"
   end
 
+  @tag :full
   test "gen_statem: generated lists of actions (timeouts of 0, cancels, next_event, postpone)" do
     seed!()
     check(for(_ <- 1..(3 * count()), do: statem_program()), [])
@@ -432,6 +433,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     """
   end
 
+  @tag :full
   test "gen_statem: a function per state, enter calls, timeouts that fire, terminate/3" do
     seed!()
     check(for(_ <- 1..(3 * count()), do: sf_program()), mailbox: 8, timer_fires: 12)
@@ -493,6 +495,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     """
   end
 
+  @tag :full
   test "Registry: generated sequences of operations by three processes" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_program()), spawns: 6)
@@ -500,6 +503,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
 
   # (registry: :source -- Elixir's own Registry, translated, in place of
   # the model: the same programs, and the same seed)
+  @tag :full
   test "Registry from Elixir's source: generated sequences of operations by three processes" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_program()), spawns: 6, registry: :source)
@@ -558,11 +562,13 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     """
   end
 
+  @tag :full
   test "Registry: processes with keys end, by themselves or killed" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7)
   end
 
+  @tag :full
   test "Registry from Elixir's source: processes with keys end, by themselves or killed" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7, registry: :source)
@@ -606,6 +612,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     check(for(_ <- 1..(2 * count()), do: via_program()), spawns: 12)
   end
 
+  @tag :full
   test "Registry from Elixir's source: servers with names by via" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: via_program()), spawns: 12, registry: :source)
@@ -668,6 +675,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     """
   end
 
+  @tag :timing
   test "timers: send_after and start_timer, cancel and read, waits, what arrives" do
     seed!()
     check(for(_ <- 1..(3 * count()), do: timer_program()), timer_fires: 12, mailbox: 12)

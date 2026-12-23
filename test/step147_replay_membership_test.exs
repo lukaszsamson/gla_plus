@@ -66,6 +66,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     # Each server refuses the caller of the other node. A request is on
     # the connection ahead of the other server's reply, and reaches its
     # server with it.
+    @tag :full
     test "both are refused" do
       path = script(control(:grab, :grab, {@controls, :not_both, [false, false]}))
       assert File.read!(path) =~ "release: [:bob]"
@@ -96,6 +97,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       )
     end
 
+    @tag :full
     test "one of them wins" do
       reproduced(script(control(:grab, :grab, {@controls, :not_both, [true, false]})))
     end
@@ -109,6 +111,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       )
     end
 
+    @tag :full
     test "and the request that is granted after it is replayed" do
       reproduced(script(control(:hold_remote, :cut_then_ask, this(:bob, true))))
     end
@@ -125,6 +128,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     # The scope is told at once and forgets the members at a step of its
     # own: a read before that still finds them. The script suspends the
     # scope before the cut.
+    @tag :full
     test "a read after the cut still finds the member" do
       path = script(control(:owner, :reader_cut, this(:bob, {true, true})))
       assert reproduced(path) =~ "bob: {:ok, {true, true}}"
@@ -147,6 +151,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
   end
 
   describe "pg: a join on the connection before a message" do
+    @tag :full
     test "the scope is suspended, and a read does not find the member yet" do
       assert reproduced(script(control(:publishes_twice, :listens, this(:bob, {true, false})))) =~
                "bob: {:ok, {true, false}}"
@@ -161,6 +166,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
   end
 
   describe "controls" do
+    @tag :full
     test "locks: another program, another end, another reply" do
       path =
         script(
@@ -183,6 +189,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       could_not(bad, ~r/alice, gl_reply: /)
     end
 
+    @tag :full
     test "pg: another program, another end, another read, another membership" do
       path = script(Map.put(pair_(:owner, :reader, :bob, true), :name, "replay_membership_pg_c"))
       text = "seen = :pg.get_members(:team, :workers)"
@@ -218,6 +225,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       could_not(bad, ~r/pg membership: /)
     end
 
+    @tag :full
     test "a local decision that waits: decided before the rival asks" do
       path =
         script(%{
@@ -239,6 +247,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       not_reproduced(change(path, "ends.exs", "carol: {:ok, true}", "carol: {:ok, false}"))
     end
 
+    @tag :full
     test "pg discovery that waits: the update before the first read" do
       path =
         script(
@@ -252,6 +261,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     end
   end
 
+  @tag :full
   test "a competing request wins while the local decision is pending" do
     replay(%{
       name: "replay_membership_delayed_lock",
@@ -271,22 +281,27 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     replay(:both, :remote_rival, :bob, true)
   end
 
+  @tag :full
   test "the first read can precede peer discovery" do
     replay(:owner, :reader, :bob, false)
   end
 
+  @tag :full
   test "a named scope propagates a join before a read" do
     replay(:owner, :reader, :bob, true)
   end
 
+  @tag :full
   test "set and release on two nodes" do
     replay(:lock, :idle, :alice, {true, true})
   end
 
+  @tag :full
   test "a transaction runs the callback while holding a remote lock" do
     replay(:transaction, :idle, :alice, :held)
   end
 
+  @tag :full
   test "a remote refusal rolls back the local grant" do
     replay(:contend, :reserve, :alice, true)
   end
@@ -295,14 +310,17 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     replay(:default_lock, :idle, :alice, true)
   end
 
+  @tag :full
   test "a disconnected lock server is omitted" do
     replay(:attempt, :cut, :alice, true)
   end
 
+  @tag :full
   test "a server can grant the lock and then lose its connection" do
     replay(:granted, :cut_after_grant, :alice, {true, []})
   end
 
+  @tag :full
   test "a transaction across two remote servers" do
     replay(%{
       name: "replay_membership_three",
@@ -322,6 +340,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     replay(:local, :idle, :alice, {[:workers], true, :ok})
   end
 
+  @tag :full
   test "which_groups follows the order of the installed OTP" do
     {:ok, scope} = :pg.start_link(__MODULE__)
     :ok = :pg.join(__MODULE__, :workers, self())

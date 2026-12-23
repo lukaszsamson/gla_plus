@@ -59,6 +59,7 @@ defmodule GlaPlus.Step19Review3Test do
       assert r.property == "NoCrash"
     end
 
+    @tag :full
     test "a stuck process is not hidden by a periodic timer elsewhere" do
       r =
         run("masked",
@@ -83,6 +84,7 @@ defmodule GlaPlus.Step19Review3Test do
       assert Check.format(r) =~ "not exhaustive"
     end
 
+    @tag :full
     test "a run without pending timers stays exhaustive" do
       r = run("quick", clients: [c1: {Fix.R3, :quick, []}])
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -91,6 +93,8 @@ defmodule GlaPlus.Step19Review3Test do
 
   describe "gen_statem timeouts" do
     for kind <- [:state, :named, :positive] do
+      if kind not in [:positive], do: @tag(:full)
+
       test "of two #{kind} timeouts in one action list only the last one counts" do
         r =
           run("zero_#{unquote(kind)}",
@@ -109,6 +113,7 @@ defmodule GlaPlus.Step19Review3Test do
       end
     end
 
+    @tag :full
     test "a later :infinity cancels an earlier timeout of the same kind" do
       r =
         run("zero_cancelled",
@@ -120,6 +125,7 @@ defmodule GlaPlus.Step19Review3Test do
       assert results(r, [:c1]) == [[{:waiting, []}]]
     end
 
+    @tag :full
     test "a timeout that fired behind a queued message is dropped when that message cancels it" do
       r =
         run("lamp",
@@ -136,6 +142,7 @@ defmodule GlaPlus.Step19Review3Test do
     end
   end
 
+  @tag :full
   test "several replies of one gen_statem callback are sent one at a time" do
     r =
       run("gate",
@@ -166,6 +173,7 @@ defmodule GlaPlus.Step19Review3Test do
   end
 
   describe "a client whose function returns" do
+    @tag :full
     test "exits with reason normal: a monitor is told" do
       r =
         run("watch",
@@ -177,6 +185,7 @@ defmodule GlaPlus.Step19Review3Test do
       assert results(r, [:c1]) == [[:noproc], [:normal]]
     end
 
+    @tag :full
     test "kept alive on request: the monitor is never told" do
       r =
         run("watch_kept",

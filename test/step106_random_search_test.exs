@@ -48,6 +48,7 @@ defmodule GlaPlus.Step106RandomSearchTest do
       assert out =~ "REPRODUCED" and not (out =~ "NOT REPRODUCED"), out
     end
 
+    @tag :full
     test "the same seed makes the same runs" do
       a = Check.run(random(@lost, runs: 50, depth: 30, seed: 4))
       b = Check.run(random(@lost, runs: 50, depth: 30, seed: 4))
@@ -75,6 +76,7 @@ defmodule GlaPlus.Step106RandomSearchTest do
       assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
     end
 
+    @tag :full
     test "a bound that is exceeded is inconclusive, as in an exhaustive search" do
       r =
         Check.run(%{
@@ -132,6 +134,7 @@ defmodule GlaPlus.Step106RandomSearchTest do
       assert manifest["search"] == %{"runs" => 30, "depth" => 30, "seed" => 1}
     end
 
+    @tag :full
     test "the same seed makes the same runs" do
       a = Check.run(random(@fixed, runs: 30, depth: 30, seed: 9))
       b = Check.run(random(@fixed, runs: 30, depth: 30, seed: 9))
@@ -139,12 +142,14 @@ defmodule GlaPlus.Step106RandomSearchTest do
       assert a.stats.checked == b.stats.checked
     end
 
+    @tag :full
     test "is vacuous (inconclusive) when no run reaches a successful end" do
       r = Check.run(random(@fixed, runs: 20, depth: 3, seed: 1))
       assert r.kind == :inconclusive, Check.format(r)
       assert r.reason =~ "vacuous: none of the 20 random runs of at most 3 steps"
     end
 
+    @tag :full
     test "a seed is chosen when none is given, and said" do
       r = Check.run(random(@fixed, runs: 5, depth: 30))
       assert {:random, opts} = r.search
@@ -152,6 +157,7 @@ defmodule GlaPlus.Step106RandomSearchTest do
       assert Check.format(r) =~ "(seed #{opts[:seed]})"
     end
 
+    @tag :full
     test "GlaPlus.Laws.check!/2 does not take it, even with exhaustive: false" do
       scenario = @fixed |> Scenario.load() |> Map.from_struct()
       scenario = %{scenario | search: {:random, runs: 20, depth: 30, seed: 1}}
@@ -163,6 +169,7 @@ defmodule GlaPlus.Step106RandomSearchTest do
       end
     end
 
+    @tag :full
     test "mix gla.check --random exits with 2" do
       Mix.shell(Mix.Shell.IO)
 

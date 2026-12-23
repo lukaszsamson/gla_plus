@@ -185,6 +185,7 @@ defmodule GlaPlus.Step113LawNamesTest do
       assert {r.kind, r.property} == {:counterexample, @law <> "converges/4"}, Check.format(r)
     end
 
+    @tag :full
     test "a predicate that returns no boolean stops the check, it does not count as false" do
       leaders = %{
         name: "law_names_role",

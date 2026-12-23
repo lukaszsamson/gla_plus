@@ -38,6 +38,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert r.reason =~ "integer bound exceeded inside a guard"
     end
 
+    @tag :full
     test "inside the range it agrees with the BEAM" do
       Loader.compile_file(@file_)
       assert Fix.Review.guard_overflow(1) == :bigger
@@ -45,6 +46,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert terminals(r) == ["(c1 :> <<\"ok\", :bigger>>)"]
     end
 
+    @tag :full
     test "a real guard error still just fails the guard" do
       Loader.compile_file(@file_)
       assert Fix.Review.guard_overflow(:a) == :fallback
@@ -54,6 +56,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
   end
 
   describe "send/2 destinations" do
+    @tag :full
     test "an unregistered name raises badarg, as on the BEAM" do
       Loader.compile_file(@file_)
       assert_raise ArgumentError, fn -> Fix.Review.send_to(:gla_no_such_process) end
@@ -62,6 +65,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert terminals(r) == ["(c1 :> <<\"exit\", {:badarg, []}>>)"]
     end
 
+    @tag :full
     test "a registered name receives the message" do
       r =
         results("send_registered", [c1: {Fix.Review, :send_to, [:srv]}], %{
@@ -93,6 +97,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert terminals(r) == ["(c1 :> <<\"ok\", :hello>>)"]
     end
 
+    @tag :full
     test "something that is neither a pid nor a name raises badarg" do
       Loader.compile_file(@file_)
       assert_raise ArgumentError, fn -> Fix.Review.send_to(42) end
@@ -130,6 +135,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert Check.format(r) =~ "EXITS with {:bad_return_value, :nonsense}"
     end
 
+    @tag :full
     test "{:stop, reason, reply, state}: the caller gets the reply, the state is kept, a normal stop is not a failure" do
       r = call("return_stop_reply", :bye, %{props: "scenarios/results_props.tla", observe: true})
       assert r.kind == :pass
@@ -144,6 +150,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
     end
   end
 
+  @tag :full
   test "deferred replies switch the wait-for-cycle check off and say so" do
     r = Check.run(GlaPlus.Scenario.load("scenarios/ping_pong_fixed.exs"))
     assert r.kind == :pass

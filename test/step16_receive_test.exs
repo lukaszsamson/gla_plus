@@ -82,6 +82,8 @@ defmodule GlaPlus.Step16ReceiveTest do
         {:monitored, [:echo, true], [{:down, :boom}], "the DOWN message of a monitor"},
         {:sleepy, [], [{:woke, true}], "a timer the process set for itself"}
       ] do
+    if {fun, args} != {:selective, [:echo]}, do: @tag(:full)
+
     test "#{fun}#{inspect(args)}: #{what}" do
       name = "receive_#{unquote(fun)}_#{:erlang.phash2(unquote(args))}"
       outcomes = model(name, unquote(fun), unquote(args))

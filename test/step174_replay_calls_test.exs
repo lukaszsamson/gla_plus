@@ -43,6 +43,8 @@ defmodule GlaPlus.Step174ReplayCallsTest do
         erl_abcast: :abcast,
         abcast: :abcast
       ] do
+    if function not in [:rpc_cast], do: @tag(:full)
+
     test "replay #{function} on real peers" do
       path = script(unquote(function), unquote(Macro.escape(expected)))
       reproduced(path)

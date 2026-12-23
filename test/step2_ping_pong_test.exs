@@ -26,11 +26,13 @@ defmodule GlaPlus.Step2PingPongTest do
     assert List.last(r.trace).loc == "test/fixtures/ping_pong.ex:9"
   end
 
+  @tag :full
   test "buggy: without the cycle invariant, TLC's deadlock check finds the same state" do
     r = Check.run(buggy(%{name: "ping_pong_deadlock", skip_generic: ["NoWaitCycle"]}))
     assert r.kind == :counterexample and r.property == "Deadlock"
   end
 
+  @tag :full
   test "buggy: an unrelated process that can still run does not hide the cycle" do
     scenario =
       buggy(%{
@@ -66,6 +68,7 @@ defmodule GlaPlus.Step2PingPongTest do
     assert GlaPlus.ModelCase.terminals(r) == ["(c1 :> :pong)"]
   end
 
+  @tag :full
   test "a server that calls itself exits with calling_self" do
     scenario =
       buggy(%{
@@ -86,6 +89,7 @@ defmodule GlaPlus.Step2PingPongTest do
     assert GlaPlus.ModelCase.terminals(r) == ["(c1 :> :pong @@ c2 :> :pong)"]
   end
 
+  @tag :full
   test "a repair that only stops blocking, without doing the work, does not pass" do
     scenario =
       buggy(%{

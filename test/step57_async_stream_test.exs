@@ -68,6 +68,8 @@ defmodule GlaPlus.Step57AsyncStreamTest do
         exit_kills: [spawned2: :boom, spawned1: :boom, c1: :boom],
         one_at_a_time: []
       ] do
+    if fun not in [:take_one], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))

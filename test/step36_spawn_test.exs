@@ -77,6 +77,8 @@ defmodule GlaPlus.Step36SpawnTest do
         monitored_error: [spawned1: {:bad, []}],
         nested: []
       ] do
+    if fun not in [:monitored], do: @tag(:full)
+
     test "#{fun}: as on the BEAM" do
       expected = beam(fn -> apply(S, unquote(fun), []) end)
       {r, results} = one(unquote(fun), more: [expect_exit: unquote(exits)])
@@ -92,6 +94,7 @@ defmodule GlaPlus.Step36SpawnTest do
     assert results == [[{:exit, :boom}]]
   end
 
+  @tag :full
   test "the one that started a linked process dies: the linked one goes too" do
     # (the monitor is set before or after that: both on the BEAM too)
     assert beam(&S.orphan/0) in [{:kid_down, :gone}, {:kid_down, :noproc}]
@@ -100,12 +103,14 @@ defmodule GlaPlus.Step36SpawnTest do
     assert results == [[kid_down: :gone], [kid_down: :noproc]]
   end
 
+  @tag :full
   test "without expect_exit that is a counterexample" do
     {r, _} = one(:linked_crash)
     assert r.kind == :counterexample, Check.format(r)
     assert Check.format(r) =~ "spawned1"
   end
 
+  @tag :full
   test "two started processes: both orders" do
     assert Enum.sort(beam(&S.race/0)) == [:a, :b]
     {r, results} = one(:race)
@@ -155,6 +160,7 @@ defmodule GlaPlus.Step36SpawnTest do
     assert results == [[:ok]]
   end
 
+  @tag :full
   test "a program that starts no process has no spare processes" do
     Loader.compile_file("test/fixtures/gs_rest.ex")
 

@@ -93,6 +93,8 @@ defmodule GlaPlus.Step37StartTest do
         {:named_in_init, [], []},
         {:registers, [], []}
       ] do
+    if fun not in [:init_first], do: @tag(:full)
+
     test "#{fun}(#{Enum.map_join(args, ", ", &inspect/1)}): as on the BEAM" do
       expected = beam(unquote(fun), unquote(args))
 

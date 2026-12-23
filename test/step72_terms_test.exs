@@ -77,6 +77,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "raise/1 of a value in a variable: a string, an exception; a module stops the check" do
     same([
       ~S|try do raise v(%RuntimeError{message: "q"}) rescue e -> {e.__struct__, e.message} end|,
@@ -107,12 +108,14 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "to_existing_atom of a name the scenario does not contain stops the check" do
     same([~S|String.to_existing_atom(v("ok"))|])
     stops(~S|String.to_existing_atom(v("erts_internal"))|, "to_existing_atom")
     stops(~S|:erlang.list_to_existing_atom(v(~c"erts_internal"))|, "to_existing_atom")
   end
 
+  @tag :full
   test "String.trim of text that is not ASCII stops the check" do
     same([
       ~S|{String.trim(v("  a b \n")), String.trim_leading(v(" a ")), String.trim_trailing(v(" a "))}|
@@ -122,6 +125,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|String.trim_leading(v(<<0xC2, 0xA0, ?a>>))|, "String function")
   end
 
+  @tag :full
   test "node/1, is_function/2, atom_to_binary/2, erlang:raise/3" do
     same([
       ~S|{gnode(v(:a)), gnode(self()), gnode(make_ref())}|,
@@ -143,6 +147,7 @@ defmodule GlaPlus.Step72TermsTest do
     )
   end
 
+  @tag :full
   test "functions of lists and maps: no function, no boolean, an improper list" do
     same([
       ~S|try do :lists.filter(fn x -> x end, v([1])) rescue e -> e.original end|,
@@ -204,6 +209,7 @@ defmodule GlaPlus.Step72TermsTest do
     end
   end
 
+  @tag :full
   test "inspect: quoted keys, DEL, an interpolation, bytes that are no text; options" do
     same([
       ~S|inspect(v("a\#{b"))|,
@@ -260,6 +266,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "atomics and counters: options; spawn of a function that takes an argument" do
     same([
       ~S|try do :atomics.new(1, v([:bogus])) rescue e -> e.__struct__ end|,
@@ -274,6 +281,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|:atomics.new(1, signed: false)|, "signed: false")
   end
 
+  @tag :full
   test "an observation with atoms and strings that look like TLA+ brackets" do
     same([
       ~S|v(:">>")|,

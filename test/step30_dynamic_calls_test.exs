@@ -59,6 +59,8 @@ defmodule GlaPlus.Step30DynamicCallsTest do
         {"fun_list", :call_list, [[9, 4]]},
         {"iolist", :pieces, ["ann", 7]}
       ] do
+    if name not in ["iolist"], do: @tag(:full)
+
     test name do
       fun = unquote(fun)
       args = unquote(Macro.escape(args))

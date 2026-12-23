@@ -46,6 +46,8 @@ defmodule GlaPlus.Step1DifferentialTest do
   end
 
   for {fun, inputs} <- @cases do
+    if fun not in [:guard_error], do: @tag(:full)
+
     test "#{fun}: BEAM and model agree on #{length(inputs)} inputs" do
       fun = unquote(fun)
       inputs = unquote(Macro.escape(inputs))

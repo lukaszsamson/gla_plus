@@ -32,6 +32,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     })
   end
 
+  @tag :full
   test "concurrent calls to register the same name" do
     path =
       script(%{
@@ -63,6 +64,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     assert reproduced(path) =~ "alice: {:ok, true}"
   end
 
+  @tag :full
   test "a competing registration on two peers, a lookup and removal" do
     path = names(false)
     assert reproduced(path) =~ "bob: {:ok, {:no, true, [:leader]}}"
@@ -73,6 +75,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  @tag :full
   test "the three peers share a name and a changed program is caught" do
     path = names(true)
     assert reproduced(path) =~ "alice: {:ok, :undefined}"
@@ -107,6 +110,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     assert reproduced(path) =~ "spawned1: {:exit, :killed}"
   end
 
+  @tag :full
   test "a third name server forwards a loss report and removes a connection" do
     path =
       script(%{

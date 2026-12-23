@@ -55,6 +55,8 @@ defmodule GlaPlus.Step29ClockTest do
 
   describe "clock: :quiet (code takes no time)" do
     for {fun, value} <- cases do
+      if fun not in [:waited], do: @tag(:full)
+
       test "#{fun}" do
         fun = unquote(fun)
         value = unquote(Macro.escape(value))
@@ -68,6 +70,8 @@ defmodule GlaPlus.Step29ClockTest do
 
   describe "clock: true (time may pass at any moment)" do
     for {fun, value} <- cases do
+      if fun not in [:absolute], do: @tag(:full)
+
       test "#{fun}: what the BEAM does is among the outcomes" do
         fun = unquote(fun)
         value = unquote(Macro.escape(value))
@@ -82,6 +86,7 @@ defmodule GlaPlus.Step29ClockTest do
       assert results == [[:early, :late], [:late, :early]]
     end
 
+    @tag :full
     test "what was measured is never less than the timer's time" do
       {_, results} = run("waited2", clients: [c1: {Fix.Clock, :waited, []}])
       assert results == [true]
@@ -96,6 +101,7 @@ defmodule GlaPlus.Step29ClockTest do
     assert results == [[:early, :late], [:late, :early]]
   end
 
+  @tag :full
   test "an idle timeout and a timer: the one that is due first" do
     {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
     assert Fix.Clock.idle_or_timer(srv) == [:idle, :timer]
@@ -124,6 +130,7 @@ defmodule GlaPlus.Step29ClockTest do
   end
 
   describe "receive timeouts and call timeouts follow the clock (review round 5)" do
+    @tag :full
     test "a timer that is due before a receive's `after`" do
       assert Fix.Clock.after_and_timer() == :message
 

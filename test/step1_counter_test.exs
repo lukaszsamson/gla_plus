@@ -47,6 +47,7 @@ defmodule GlaPlus.Step1CounterTest do
   end
 
   describe "mutations of the repaired counter" do
+    @tag :full
     test "a wrong reply with the right count is caught by the property" do
       file = mutate(@fixed, "MutReply", [{"{:reply, :ok, n + 1}", "{:reply, :error, n + 1}"}])
 
@@ -60,6 +61,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert terminals(r) == ["2"]
     end
 
+    @tag :full
     test "wrong arithmetic does not pass" do
       file = mutate(@fixed, "MutArith", [{"n + 1}", "n + 2}"}])
 
@@ -81,6 +83,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.kind == :counterexample and terminals(r) == ["4"]
     end
 
+    @tag :full
     test "a changed return shape is a crash, found without any user property" do
       file = mutate(@fixed, "MutShape", [{"{:reply, :ok, n + 1}", "{:replied, :ok, n + 1}"}])
 
@@ -170,6 +173,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.kind == :pass
     end
 
+    @tag :full
     test "wrong arithmetic breaks refinement" do
       file = mutate(@fixed, "RefArith", [{"n + 1}", "n + 2}"}])
       wide = %{bounds: %{max_mailbox: 2, min_int: 0, max_int: 4}, invariants: []}
@@ -182,6 +186,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.kind == :counterexample and r.property =~ "RefinesAbstractCounter"
     end
 
+    @tag :full
     test "a wrong reply still refines the abstract counter; only the reply property sees it" do
       file = mutate(@fixed, "RefReply", [{"{:reply, :ok, n + 1}", "{:reply, :error, n + 1}"}])
 
@@ -203,6 +208,7 @@ defmodule GlaPlus.Step1CounterTest do
     end
   end
 
+  @tag :full
   test "scaling: 1 to 4 clients, expected terminal sets" do
     rows =
       for n <- 1..4 do

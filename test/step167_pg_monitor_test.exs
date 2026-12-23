@@ -22,6 +22,7 @@ defmodule GlaPlus.Step167PgMonitorTest do
     })
   end
 
+  @tag :full
   test "group and scope snapshots, selective demonitor and mailbox flush" do
     r = single(:local)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -42,6 +43,7 @@ defmodule GlaPlus.Step167PgMonitorTest do
     assert r.kind == :unsupported and r.reason =~ "duplicate pg", Check.format(r)
   end
 
+  @tag :full
   test "a remote member joins and leaves" do
     r =
       Check.run(%{

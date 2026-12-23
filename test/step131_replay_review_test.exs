@@ -54,6 +54,7 @@ defmodule GlaPlus.Step131ReplayReviewTest do
   end
 
   describe "the law that is asked of the nodes" do
+    @tag :full
     test "is the one of the counterexample: two laws of one function" do
       laws = [{@fix, :not_this, [:alice, :never]}, {@fix, :not_this, [:alice, :lost]}]
       {r, scenario} = counterexample(pair("second", :sends_cuts, :got_first, finally: laws))
@@ -70,6 +71,7 @@ defmodule GlaPlus.Step131ReplayReviewTest do
                "Fix.ReplayNodes.not_this/3 is false for what the nodes have; it was given [:alice, :lost]"
     end
 
+    @tag :full
     test "has the model's `finished`: an invariant that is false where a run has ended" do
       laws = [{@fix, :not_at_end, [:alice, :lost]}]
       {r, scenario} = counterexample(pair("at_end", :sends_cuts, :got_first, invariants: laws))
@@ -88,6 +90,7 @@ defmodule GlaPlus.Step131ReplayReviewTest do
       assert out =~ "not_at_end/3 was not asked of the nodes: the result does not say which"
     end
 
+    @tag :full
     test "... and one that is false before the end" do
       laws = [{@fix, :not_before_end, [:alice, :lost]}]
       {r, scenario} = counterexample(pair("before", :sends_cuts, :got_first, invariants: laws))
@@ -109,6 +112,7 @@ defmodule GlaPlus.Step131ReplayReviewTest do
       refute out =~ "REPRODUCED"
     end
 
+    @tag :full
     test "a check by name is not asked of the nodes" do
       {r, scenario} =
         counterexample(pair("stray", :sends_name, :takes_name, checks: [:no_stray_messages]))
@@ -123,6 +127,7 @@ defmodule GlaPlus.Step131ReplayReviewTest do
   describe "modules:" do
     @lost [finally: [{Fix.ReplayNodes, :not_this, [:alice, :lost]}]]
 
+    @tag :full
     test "a step in a module that is named is replayed", %{far: far} do
       clients = [clients: [alice: {Fix.ReplayFar, :sends_cuts, [{:pid, :bob}]}]]
       scenario = pair("far", :sends_cuts, :got_first, @lost ++ far)

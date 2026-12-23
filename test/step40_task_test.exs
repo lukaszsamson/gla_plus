@@ -76,6 +76,8 @@ defmodule GlaPlus.Step40TaskTest do
         supervised_nolink: [spawned2: :boom],
         supervised_child: []
       ] do
+    if fun not in [:crash_trapped], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))

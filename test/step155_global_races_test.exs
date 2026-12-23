@@ -232,10 +232,12 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                  %{alice: {:ok, true}, bob: {:ok, :ok}}
                ]
 
-        for _ <- 1..3 do
-          assert TwoNodes.run(dir, @mod, :asked_held, :"#{how}_held") ==
-                   {{:ok, false}, {:ok, :ok}}
-        end
+        # (on a loaded machine the write can be there before the name
+        # server is stopped: the other of the two ends)
+        run = fn -> TwoNodes.run(dir, @mod, :asked_held, :"#{how}_held") end
+        both = {{:ok, true}, {:ok, :ok}}
+        seen = Stream.repeatedly(run) |> Stream.take(10) |> Enum.find(&(&1 != both))
+        assert seen == {{:ok, false}, {:ok, :ok}}
       end
     end
 

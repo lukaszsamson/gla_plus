@@ -57,6 +57,7 @@ view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecyc
 (* it calls; through a parameter it does not look, which keeps that walk   *)
 (* out of the generated code. Without this, startup time grows             *)
 (* exponentially with the size of the compiled program.                    *)
+Via1(Op(_), g1)                             == Op(g1)
 Via2(Op(_, _), g1, g2)                      == Op(g1, g2)
 Via4(Op(_, _, _, _), g1, g2, g3, g4)        == Op(g1, g2, g3, g4)
 Via5(Op(_, _, _, _, _), g1, g2, g3, g4, g5) == Op(g1, g2, g3, g4, g5)
@@ -4834,7 +4835,10 @@ GlaProcessStep(p) ==
 (* with all operators written out: seconds for the whole step, and longer  *)
 (* than a small model takes. It does not ask of a definition with a        *)
 (* parameter, nor follow an operator given as an argument. So a definition *)
-(* that has the whole step in it needs a parameter.                        *)
+(* that has the whole step in it needs a parameter. (GlaSimNext, of MC in  *)
+(* a random search, has none and cannot take GlaSimStep as an argument, or *)
+(* TLC would not take it apart; so GlaSimStep has the large part of it     *)
+(* through Via1.)                                                          *)
 GlaAllSteps(gla_any) ==
   \/ \E p \in Procs : GlaProcessStep(p)
   \/ \E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)
@@ -4959,7 +4963,7 @@ GlaSimStep(gla_any) ==
            /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
   \/ \E p \in Procs :
        /\ ~GlaSimFull
-       /\ GlaProcessStep(p)
+       /\ Via1(GlaProcessStep, p)
        /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter

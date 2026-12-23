@@ -8,7 +8,7 @@ defmodule GlaPlus.Step171GlobalResolverTest do
   @moduletag timeout: 240_000
   @file_ "test/fixtures/global_resolver.ex"
 
-  test "a custom resolver decides between two owners" do
+  defp custom do
     scenario =
       Scenario.new(%{
         name: "shared_custom",
@@ -27,12 +27,50 @@ defmodule GlaPlus.Step171GlobalResolverTest do
     assert r.kind == :counterexample, Check.format(r)
     path = Path.expand(Path.join(r.dir, "replay.exs"))
     File.write!(path, Replay.script(r, scenario))
+    path
+  end
+
+  test "a custom resolver decides between two owners" do
+    path = custom()
     assert reproduced(path) =~ "bob: {:ok, :yes}"
 
     dir =
       changed_program(path, @file_, "_remote, local), do: local", "remote, _local), do: remote")
 
     could_not(path, ~r/spawned1, ret/, dir)
+
+    not_reproduced(change(path, "end.exs", "bob: {:ok, :yes}", "bob: {:ok, :no}"))
+  end
+
+  @tag :full
+  test "a resolver's step that is missing or another one" do
+    path = custom()
+
+    for {step, why} <- [
+          {~r/starts a conflict resolver/, ~r/spawned1 has not been started/},
+          {~r/applies the resolver's result/, ~r/no conflict of names has been decided/},
+          {~r/exchange registrations/, ~r/no exchange of names has come so far/}
+        ] do
+      could_not(drop(path, "without.exs", step), why)
+    end
+
+    start = ~r/starts a conflict resolver/
+    owners = "{:pid, :bob}, {:pid, :alice}"
+
+    could_not(
+      change_step(path, "owners.exs", start, owners, "{:pid, :alice}, {:pid, :bob}"),
+      ~r/no matching :global name resolver/
+    )
+
+    could_not(
+      change_step(path, "site.exs", start, "site: :left", "site: :right"),
+      ~r/no matching :global name resolver/
+    )
+
+    could_not(
+      swap(path, "early.exs", start, ~r/\[bob\] receive takes :go/),
+      ~r/step \d+/
+    )
   end
 
   test "a registrar reconnecting from a stale peer list is refused" do

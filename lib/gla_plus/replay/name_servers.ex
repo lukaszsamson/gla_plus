@@ -1,0 +1,573 @@
+defmodule GlaPlus.Replay.NameServers do
+  @moduledoc false
+  # The steps of a trace that the name servers of `:global` take, for the
+  # script of `GlaPlus.Replay.Nodes`.
+  #
+  # The script holds each real name server in front of the messages that
+  # the model has a step for, and lets it handle one at the step. So a
+  # step says which message of which server it is (`do: :gn_let`, ...),
+  # and every step says what the name servers have after it (`gn:`, see
+  # `view/2`), which the script compares with the real ones.
+  #
+  # A real server handles its mailbox in order, and a connection has one
+  # order. A trace that has another one is refused here.
+
+  alias GlaPlus.Replay.Nodes
+  alias GlaPlus.TLC.Value
+
+  @steps ~w(gn_nodedown gn_down gn_lost gn_cut gn_write gn_sync gn_apply gn_resolve gn_resolved)
+
+  # Without a global name, and with connect_all: false, the script starts
+  # the nodes with `-connect_all false`: their name servers take no part.
+  # These are the steps the model still has then.
+  @left_out ~w(gn_nodedown gn_sync gn_apply)
+
+  def step?(act), do: act in @steps
+  def left_out?(act), do: act in @left_out
+
+  def new(nodes, connect_all, on?),
+    do: %{on: on?, nodes: nodes, connect_all: connect_all, since: %{}, sent: %{}, cuts: %{}}
+
+  @doc "What the name servers of a state have."
+  def view(vars, nodes) do
+    rows = rows(vars)
+    known = pairs(vars, "gnKnown")
+    downs = pairs(vars, "gnDowns")
+
+    %{
+      servers:
+        for n <- nodes, into: %{} do
+          {n,
+           %{
+             known: Enum.sort(for {^n, m} <- known, do: m),
+             downs: Enum.sort(for {^n, m} <- downs, do: m),
+             names:
+               for(r <- rows, site(r) == n, into: %{}, do: {Nodes.term(r["name"]), pid(r["pid"])})
+           }}
+        end,
+      packets: Enum.sort(packets(vars)),
+      kills: Enum.sort(for {from, _, _, loser} <- kills(vars), do: {from, loser})
+    }
+  end
+
+  # ---- the order in which things came to a server, or on a connection
+
+  @doc "What has come to the name servers and the connections in step n."
+  def track(%{on: false} = gn, _before, _vars, _n), do: gn
+
+  def track(gn, before, vars, n) do
+    keep = fn old, keys, value ->
+      Map.new(keys, fn key -> {key, Map.get(old, key) || value.(key)} end)
+    end
+
+    sent = fn
+      {_, _, {:lost_connection, _, _}} -> {n, 0}
+      _ -> {n, 1}
+    end
+
+    %{
+      gn
+      | since: keep.(gn.since, pending(vars), fn _ -> n end),
+        sent: keep.(gn.sent, packets(vars), sent),
+        cuts: Map.merge(gn.cuts, Map.new(cut(before, vars), &{&1, n}))
+    }
+  end
+
+  # ---- the steps
+
+  def step(act, base, last, before, vars, w, n)
+
+  def step("gn_nodedown", base, _last, before, vars, w, n) do
+    [{a, b}] = pairs(before, "gnDowns") -- pairs(vars, "gnDowns")
+    first!(w.gn, a, {:nodedown, b}, n)
+    quiet!(before, n, "the name server of #{a} handles the end of its connection to #{b}")
+
+    if w.gn.connect_all and {a, b} not in pairs(before, "gnRemoving"),
+      do: for(c <- w.gn.nodes -- [a, b], do: fresh!(before, a, c, n))
+
+    Map.merge(base, %{do: :gn_let, site: a, class: {:nodedown, b}})
+  end
+
+  def step("gn_down", base, _last, before, vars, w, n) do
+    [row] = rows(before) -- rows(vars)
+    a = site(row)
+    name = Nodes.term(row["name"])
+    first!(w.gn, a, {:down, name}, n)
+    home = Nodes.place(before, row["pid"])
+    if home != a and not row["gone"], do: clear!(w, [{home, a}], n)
+    ex = exchange(before)
+
+    if Enum.any?(writes(before), &(a in sites(&1["todo"]))) or
+         (ex["on"] and ex["phase"] == "apply" and a in sites(ex["todo"]) and
+            name not in names(ex["dec"])),
+       do:
+         Nodes.cannot(
+           n,
+           "the name server of #{a} removes the name #{inspect(name)} of a process that has ended, and a change of names that the trace has it make later is in its mailbox before that"
+         )
+
+    Map.merge(base, %{do: :gn_let, site: a, class: {:down, plain(row["name"])}})
+  end
+
+  def step(act, base, _last, before, vars, w, n) when act in ["gn_lost", "gn_cut"] do
+    {from, to, report} = packet = handled(act, before, vars, n)
+
+    quiet!(before, n, "the name server of #{to} handles #{what(report, from)}")
+    free!(w.gn, to, n, what(report, from))
+    mine = w.gn.sent[packet]
+
+    for {{^from, ^to, other}, at} <- w.gn.sent, other != report, at < mine do
+      Nodes.cannot(
+        n,
+        "#{what(report, from)} arrives at #{to}, and #{what(other, from)} was sent before it over the same connection (step #{elem(at, 0)}); the trace has that one arrive later, or not at all"
+      )
+    end
+
+    clear!(w, [{from, to}], n, false)
+
+    case report do
+      {:lost_connection, ^to, a} -> fresh!(before, to, a, n)
+      {:lost_connection, a, b} -> fresh!(before, to, if(b == to, do: a, else: b), n)
+      {:remove_connection, _} -> fresh!(before, to, from, n)
+    end
+
+    Map.merge(base, %{
+      do: :partition,
+      over: {from, to},
+      report: report,
+      stays: act == "gn_cut" and cut(before, vars) == []
+    })
+  end
+
+  def step("gn_write", base, _last, before, vars, w, n) do
+    [old] = writes(before) -- writes(vars)
+    sites = sites(old["held"])
+    # (the lock, the requests and their answers use these connections)
+    clear!(w, both(sites), n)
+
+    case writes(vars) -- writes(before) do
+      [] ->
+        Map.merge(base, %{do: :gn_written, by: base.proc})
+
+      [new] ->
+        case sites(old["todo"]) -- sites(new["todo"]) do
+          [a] ->
+            if old["cut"] != new["cut"], do: lost_write(n)
+            Map.merge(base, %{do: :gn_let, site: a, class: write(old)})
+
+          _ ->
+            lost_write(n)
+        end
+    end
+  end
+
+  def step("gn_sync", base, _last, before, vars, w, n) do
+    old = exchange(before)
+    ex = exchange(vars)
+    begins = not old["on"]
+    if begins, do: begin!(w, before, ex, n)
+    [lo, hi] = edge(ex)
+
+    if ex["phase"] == "apply" do
+      clear!(w, both(involved(ex)), n, true, kills(before))
+
+      ready =
+        for a <- [lo, hi], not Enum.any?(kills(before), &(elem(&1, 1) == a)) do
+          case for({^a, item} <- pending(before), do: item) do
+            [] ->
+              {a, :apply}
+
+            [{:down, name}] = item ->
+              if name in names(old["dec"]), do: {a, hd(item)}, else: busy!(w.gn, a, n)
+
+            _ ->
+              busy!(w.gn, a, n)
+          end
+        end
+
+      Map.merge(base, %{do: :gn_ready, begins: begins, sites: [lo, hi], ready: ready})
+    else
+      case kills(vars) -- kills(before) do
+        [{from, _, _, loser}] ->
+          Map.merge(base, %{do: :gn_decide, begins: begins, sites: [lo, hi], kill: {from, loser}})
+
+        _ ->
+          Nodes.cannot(
+            n,
+            "a conflict of two global names that :global.random_notify_name or :global.notify_all_name decides is not replayed: the model has the message in the mailbox at this step, and on real nodes it is on the connection"
+          )
+      end
+    end
+  end
+
+  def step("gn_resolve", base, _last, before, vars, w, n) do
+    ex = exchange(vars)
+    begins = not exchange(before)["on"]
+    if begins, do: begin!(w, before, ex, n)
+    Map.merge(base, %{do: :gn_resolve, begins: begins, sites: edge(ex)})
+  end
+
+  def step("gn_resolved", base, _last, before, _vars, w, n) do
+    ex = exchange(before)
+    clear!(w, both(involved(ex)), n)
+    Map.merge(base, %{do: :gn_resolved, sites: edge(ex)})
+  end
+
+  def step("gn_apply", base, last, before, vars, w, n) do
+    a = Nodes.term(hd(last["in"]))
+    old = exchange(before)
+    ex = exchange(vars)
+    clear!(w, both(involved(old)), n, true, kills(before))
+
+    if set(old["late"]) != [] or set(ex["late"]) != [] or
+         (ex["on"] and (old["ga"] != ex["ga"] or old["gb"] != ex["gb"])) do
+      Nodes.cannot(
+        n,
+        "the name server of #{a} applies the exchanged names while a connection of one of the nodes is gone or comes back: this is not replayed"
+      )
+    end
+
+    # The process of a name that the exchange replaces can be dead: the
+    # real server has the DOWN before the names, and takes both here.
+    before_it =
+      for {^a, item} <- pending(before) do
+        case item do
+          {:down, name} ->
+            row = Enum.find(rows(before), &(site(&1) == a and Nodes.term(&1["name"]) == name))
+
+            if {a, item} in pending(vars),
+              do: busy!(w.gn, a, n),
+              else: {:down, plain(row["name"])}
+
+          _ ->
+            busy!(w.gn, a, n)
+        end
+      end
+
+    if length(before_it) > 1, do: busy!(w.gn, a, n)
+
+    Map.merge(base, %{
+      do: :gn_apply,
+      site: a,
+      first: before_it,
+      done: if(not ex["on"], do: edge(old)),
+      sites: involved(old)
+    })
+  end
+
+  @doc """
+  What is known of a step of any kind: the messages of name servers that
+  the model leaves out, since they change nothing (`quiet`).
+  """
+  def quiet_downs(%{on: false}, _before, _vars, _n), do: []
+
+  def quiet_downs(gn, before, vars, n) do
+    cut = cut(before, vars)
+
+    if cut != [] do
+      quiet!(before, n, "a connection ends")
+
+      for [a, b] <- cut, {x, y} <- [{a, b}, {b, a}] do
+        if is_map_key(gn.since, {x, {:nodedown, y}}) and
+             {x, y} in pairs(before, "gnDowns") do
+          Nodes.cannot(
+            n,
+            "the connection between #{a} and #{b} ends a second time before the name server of #{x} has handled its first end: this is not replayed"
+          )
+        end
+
+        for {^x, ^y, report} <- packets(vars) do
+          Nodes.cannot(
+            n,
+            "the connection between #{a} and #{b} ends, and the trace has #{what(report, x)} arrive after that: the script ends a connection on both nodes at once, with what is on it"
+          )
+        end
+      end
+    end
+
+    for [a, b] <- cut,
+        {x, y} <- [{a, b}, {b, a}],
+        {x, y} not in pairs(vars, "gnDowns"),
+        do: {x, {:nodedown, y}}
+  end
+
+  @doc "A request of p to :global: the changes of names it makes at once."
+  def request(op, p, before, vars, w, n) do
+    a = Nodes.place(before, p)
+
+    cond do
+      not w.gn.on ->
+        []
+
+      op in ["gn_register", "gn_replace"] or
+          (op == "gn_remove" and (rows(before) != rows(vars) or writes(before) != writes(vars))) ->
+        sites = [a | for({^a, m} <- pairs(before, "gnKnown"), do: m)]
+        quiet!(before, n, "a global name is registered or removed")
+        for site <- sites, do: free!(w.gn, site, n, "the request of #{Nodes.name(p)}")
+        clear!(w, both(sites), n)
+
+        if rows(before) == rows(vars) do
+          []
+        else
+          case rows(vars) -- rows(before) do
+            [row | _] -> [{a, write(row)}]
+            [] -> [{a, write(%{"name" => gone(before, vars), "pid" => nil})}]
+          end
+        end
+
+      op == "gn_sync" ->
+        free!(w.gn, a, n, "the request of #{Nodes.name(p)}")
+        []
+
+      true ->
+        []
+    end
+  end
+
+  @doc "A lock server, which is the name server, is asked at step n."
+  def asked!(%{on: false}, _site, _n), do: :ok
+  def asked!(gn, site, n), do: free!(gn, site, n, "a request for a lock")
+
+  @doc "A signal that was sent at step `born` arrives from a to b."
+  def behind!(gn, {a, b}, born, what, n) do
+    for {{^a, ^b, report}, {at, _}} <- gn.sent, at < born do
+      Nodes.cannot(
+        n,
+        "#{what} arrives, and #{what(report, a)} was sent before it over the same connection (step #{at}); the trace has that one arrive later, or not at all"
+      )
+    end
+
+    :ok
+  end
+
+  # ---- what real name servers cannot do
+
+  # The exchange over the connection of the two nodes begins.
+  defp begin!(w, before, ex, n) do
+    [lo, hi] = edge(ex)
+    ga = sites(ex["ga"])
+    gb = sites(ex["gb"])
+    sites = involved(ex)
+    if writes(before) != [], do: quiet!(before, n, "names are exchanged")
+
+    if ga -- (ga -- gb) != [] do
+      Nodes.cannot(
+        n,
+        "#{lo} and #{hi} exchange names, and both list a third node: this is not replayed"
+      )
+    end
+
+    owners = fn a ->
+      for r <- rows(before), site(r) == a, into: %{}, do: {Nodes.term(r["name"]), r["pid"]}
+    end
+
+    {mine, his} = {owners.(lo), owners.(hi)}
+
+    if Enum.count(mine, fn {name, pid} -> Map.get(his, name, pid) != pid end) > 1 do
+      Nodes.cannot(
+        n,
+        "#{lo} and #{hi} have more than one global name with two owners: real name servers decide all of them in one go, in an order of their own"
+      )
+    end
+
+    for a <- sites, do: free!(w.gn, a, n, "the exchange of names")
+    clear!(w, both(sites), n)
+  end
+
+  # Neither a registration nor an exchange is under way.
+  defp quiet!(vars, n, what) do
+    if writes(vars) != [] or exchange(vars)["on"] do
+      Nodes.cannot(
+        n,
+        "#{what} while a registration or an exchange of names is under way between the name servers: this is not replayed"
+      )
+    end
+  end
+
+  # (is_node_potentially_known: whether a server has had the first message
+  # of the other one is not in the model's state, and the trace takes one)
+  defp fresh!(vars, a, b, n) do
+    if {a, b} in pairs(vars, "gnFresh") and {a, b} not in pairs(vars, "gnKnown") do
+      Nodes.cannot(
+        n,
+        "the name server of #{a} acts on a connection to #{b} over which no names have been exchanged: what it does depends on how far the two have come, which the trace does not say"
+      )
+    end
+  end
+
+  defp free!(gn, a, n, what) do
+    case Enum.sort(for {{^a, item}, at} <- gn.since, do: {at, item}) do
+      [] ->
+        :ok
+
+      [{at, item} | _] ->
+        Nodes.cannot(
+          n,
+          "#{what} comes to the name server of #{a}, which has #{what(item)} in its mailbox since step #{at} and handles that first; the trace has it handle that later, or not at all"
+        )
+    end
+  end
+
+  defp busy!(gn, a, n), do: free!(gn, a, n, "the exchange of names")
+
+  # The item has to be the first of its server's mailbox.
+  defp first!(gn, a, item, n) do
+    mine = Map.fetch!(gn.since, {a, item})
+
+    for {{^a, other}, at} <- gn.since,
+        other != item,
+        at < mine or (at == mine and not match?({{:down, _}, {:nodedown, _}}, {item, other})) do
+      Nodes.cannot(
+        n,
+        "the name server of #{a} handles #{what(item)}, and it has #{what(other)} in its mailbox too, since step #{at}: " <>
+          if(at < mine,
+            do: "it handles that first, and the trace has it do so later, or not at all",
+            else: "the order of the two is not known"
+          )
+      )
+    end
+  end
+
+  # Nothing of the program is on its way, nor (unless `reports` is false)
+  # a report of a name server: what the name servers send each other over
+  # these connections would be behind it.
+  defp clear!(w, pairs, n, reports \\ true, except \\ []) do
+    except = for {_, _, key, _} <- except, do: key
+
+    for {a, b} = over <- pairs do
+      case Enum.find(w.all, &(&1.born < n and on_wire?(&1, over, w) and &1.key not in except)) do
+        nil ->
+          :ok
+
+        e ->
+          Nodes.cannot(
+            n,
+            "#{Nodes.what(e)} is on the connection from #{a} to #{b} since step #{e.born}, ahead of what the name servers send each other over it for this step; the trace has it arrive later, or not at all"
+          )
+      end
+
+      if reports do
+        for {{^a, ^b, report}, {at, _}} <- w.gn.sent do
+          Nodes.cannot(
+            n,
+            "#{what(report, a)} is on the connection from #{a} to #{b} since step #{at}, ahead of what the name servers send each other over it for this step; the trace has it arrive later, or not at all"
+          )
+        end
+      end
+    end
+
+    :ok
+  end
+
+  # (a message that nobody waits for any more is still on the connection,
+  # until something behind it arrives or the connection ends)
+  defp on_wire?(e, {a, b} = over, w) do
+    e.wire and e.over == over and e.real == nil and
+      Map.get(w.gn.cuts, Enum.sort([a, b]), 0) < e.born and
+      (e.gone == :infinity or
+         (e.how == :void and e.kind == :mail and
+            not Enum.any?(w.all, &(&1.over == over and &1.how == :arrived and &1.id > e.id))))
+  end
+
+  defp both(sites), do: for(a <- sites, b <- sites, a != b, do: {a, b})
+
+  @spec lost_write(integer()) :: no_return()
+  defp lost_write(n) do
+    Nodes.cannot(
+      n,
+      "a registration whose connection to one of the nodes has ended goes on: this is not replayed"
+    )
+  end
+
+  # ---- reading a state
+
+  defp handled(act, before, vars, n) do
+    kind = if act == "gn_lost", do: :lost_connection, else: :remove_connection
+
+    case packets(before) -- packets(vars) do
+      [one] ->
+        one
+
+      # (with a connection what was on it went too)
+      gone ->
+        case Enum.filter(gone, &(elem(elem(&1, 2), 0) == kind)) do
+          [one] ->
+            one
+
+          _ ->
+            Nodes.cannot(
+              n,
+              "the trace does not identify a single report of a :global name server"
+            )
+        end
+    end
+  end
+
+  defp packets(vars) do
+    lost =
+      for [a, b, x, y] <- set(vars["sys"], "gnLost"),
+          do: {Nodes.term(a), Nodes.term(b), {:lost_connection, Nodes.term(x), Nodes.term(y)}}
+
+    lost ++
+      for [a, b | _] <- set(vars["sys"], "gnCuts"),
+          do: {Nodes.term(a), Nodes.term(b), {:remove_connection, Nodes.term(a)}}
+  end
+
+  # what is in a server's mailbox and has a step of its own
+  defp pending(vars) do
+    for({a, b} <- pairs(vars, "gnDowns"), do: {a, {:nodedown, b}}) ++
+      for r <- rows(vars),
+          r["gone"] or not Nodes.alive?(vars, Nodes.name(r["pid"])),
+          do: {site(r), {:down, Nodes.term(r["name"])}}
+  end
+
+  # the kills of the default resolver that have not arrived
+  defp kills(vars) do
+    for [to, _, from, "gnexit" | _] = d <- Nodes.doomed(vars) do
+      {Nodes.place(vars, from), Nodes.place(vars, to), Nodes.signal_key(d), Nodes.name(to)}
+    end
+  end
+
+  defp gone(before, vars) do
+    [row | _] = rows(before) -- rows(vars)
+    row["name"]
+  end
+
+  defp write(%{"name" => name, "pid" => pid}),
+    do: {:write, plain(name), if(match?({:mv, _}, pid), do: {:pid, Nodes.name(pid)})}
+
+  defp pid(pid), do: {:"$pid", Nodes.name(pid)}
+  defp plain(term), do: Nodes.plain(term)
+
+  defp rows(vars), do: for({:rec, r} <- set(vars["sys"], "gn"), do: r)
+  defp writes(vars), do: for({:rec, r} <- set(vars["sys"], "gnWrites"), do: r)
+  defp site(row), do: Nodes.term(row["site"])
+  defp names(set), do: for({:rec, d} <- set(set), do: Nodes.term(d["name"]))
+  defp sites(set), do: set |> set() |> Enum.map(&Nodes.term/1) |> Enum.sort()
+  defp involved(ex), do: Enum.uniq(edge(ex) ++ sites(ex["ga"]) ++ sites(ex["gb"]))
+  defp edge(ex), do: sites(ex["edge"])
+
+  defp exchange(vars) do
+    {:rec, ex} = Value.get(vars["sys"], "gnEx")
+    ex
+  end
+
+  defp pairs(vars, key),
+    do: for([a, b] <- set(vars["sys"], key), do: {Nodes.term(a), Nodes.term(b)})
+
+  defp set(sys, key), do: set(Value.get(sys, key))
+  defp set({:set, list}), do: list
+  defp set(_), do: []
+
+  defp cut(before, vars), do: Nodes.links(before) -- Nodes.links(vars)
+
+  # ---- in words
+
+  defp what({:nodedown, m}), do: "the end of its connection to #{m}"
+  defp what({:down, name}), do: "the end of the process with the name #{inspect(name)}"
+
+  defp what({:lost_connection, a, b}, from),
+    do: "the report of #{from} that #{a} has lost its connection to #{b}"
+
+  defp what({:remove_connection, _}, from), do: "the request of #{from} to disconnect"
+end

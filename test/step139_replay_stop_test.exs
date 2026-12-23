@@ -58,7 +58,15 @@ defmodule GlaPlus.Step139ReplayStopTest do
       |> Map.put(:auto_connect, false)
       |> script()
 
-    assert reproduced(path) =~ "alice: {:ok, :down}"
+    out = reproduced(path)
+    assert out =~ "alice: {:ok, :down}"
+
+    # OTP has taken the DOWNs before the script can see them, and it says so
+    assert out =~ ~r/only the exit reason of alice was observed, :nodedown/
+
+    assert out =~
+             ~r/^TRACE MATCHED: .*\(of step \d+ only the exit reason of the caller was observed\)$/m
+
     down = inspect({:DOWN, :"$ref", :process, {:"$pid", :bob}, :noconnection})
 
     wrong =
@@ -70,6 +78,11 @@ defmodule GlaPlus.Step139ReplayStopTest do
       )
 
     could_not(wrong, ~r/alice, disconnected stop/)
+
+    fewer = change(path, "fewer.exs", "[" <> down <> "], " <> down, "[], " <> down)
+    could_not(fewer, ~r/alice, disconnected stop/)
+
+    not_reproduced(change(path, "end.exs", "alice: {:ok, :down}", "alice: {:ok, :ok}"))
   end
 
   test "a disconnected :sys.terminate has just the request monitor" do

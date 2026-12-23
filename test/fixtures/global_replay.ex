@@ -36,4 +36,20 @@ defmodule Fix.GlobalReplay do
   def idle, do: :ok
 
   def not_shared(view), do: view.result.bob != {:ok, {:no, true, [:leader]}}
+
+  # ---- three nodes: a leaves b and registers, and c reads the name when
+  # a has told it
+  def tells(bob, carol) do
+    true = Node.disconnect(node(bob))
+    result = :global.register_name(:n, self())
+    send(carol, :go)
+    result
+  end
+
+  def reads(alice, _bob) do
+    receive do: (:go -> :ok)
+    :global.whereis_name(:n) == alice
+  end
+
+  def not_read(view), do: view.result.carol != {:ok, true}
 end

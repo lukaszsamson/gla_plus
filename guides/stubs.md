@@ -175,9 +175,13 @@ without a unit (`System.system_time/0`, `System.monotonic_time/0`,
 arguments. Stub that function. `Process.sleep/1` and the clock readings
 with a unit stay calls of `Process` and `System`.
 
-For `Process.send_after/3`, the same source can call
-`:erlang.send_after(delay, pid, message)` on Elixir 1.19 and
-`Process.send_after(pid, message, delay)` on 1.20. To replay on both,
+`Process.send_after/3` and `/4` differ between the versions. Elixir 1.19
+compiles `Process.send_after(pid, message, delay)` to
+`:erlang.send_after(delay, pid, message)`, and
+`Process.send_after(pid, message, delay, opts)` to
+`:erlang.send_after(delay, pid, message, opts)`: the time comes first.
+Elixir 1.20 and 1.21 keep both as calls of `Process`, with the arguments
+as written. To replay on all of them,
 stub both calls and account for the different argument order.
 
 Where a stub applies in the script follows the model. The model replaces

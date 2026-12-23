@@ -63,6 +63,16 @@ defmodule GlaPlus.NodeStepsRowsTest do
   end
 
   test "the time limit: done again with the steps apart, and the result says so" do
+    # (the whole check takes about a second: without a compiler, several)
+    before = System.get_env("GLA_JAVA_OPTS")
+    System.put_env("GLA_JAVA_OPTS", "-Xint")
+
+    on_exit(fn ->
+      if before,
+        do: System.put_env("GLA_JAVA_OPTS", before),
+        else: System.delete_env("GLA_JAVA_OPTS")
+    end)
+
     r = Check.run(row(:timers, name: "node_steps_row_time", node_steps: :together, timeout: 1))
     assert r.kind == :inconclusive, Check.format(r)
     assert r.stats.node_steps_first.why =~ "TLC did not finish within 1 s"

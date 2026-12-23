@@ -663,9 +663,14 @@ defmodule GlaPlus.Check do
   # nodes did 38 states in 20 minutes). Comparing every variable with
   # itself, an invariant that is always true and is checked first, makes
   # TLC turn each function into a table, which it keeps.
+  #
+  # And the next-state relation of the search (sim_next/1): TLC takes a
+  # definition apart into actions when its arguments are constants.
   defp sim_normalize(scenario) do
     if Scenario.random?(scenario),
-      do: "GlaSimNormalize == <<view, last>> = <<view, last>>\nASSUME ~GlaNodeSteps\n",
+      do:
+        "GlaSimNormalize == <<view, last>> = <<view, last>>\nASSUME ~GlaNodeSteps\n" <>
+          "GlaSimNext == GlaSimStep(0)\n",
       else: ""
   end
 
@@ -673,7 +678,7 @@ defmodule GlaPlus.Check do
   # step works out the successors of one process (or one kind of step
   # of the system) instead of all; and a run ends where nothing but the
   # stutter is left, instead of stuttering to the depth (GlaKernel.tla,
-  # GlaSimNext and GlaSimGoOn).
+  # GlaSimStep and GlaSimGoOn).
   defp sim_next(scenario) do
     if Scenario.random?(scenario),
       do: [next: "GlaSimNext", constraint: "GlaSimGoOn"],
@@ -955,15 +960,18 @@ defmodule GlaPlus.Check do
       :no_error ->
         # A pass only counts if a successful run exists at all. The run
         # that checked the properties says when it has seen one
-        # (GlaSuccessProbe); when it has not said so, a run of its own
-        # looks for one.
+        # (GlaSuccessProbe). It has been in every state, so when it has
+        # not said so there is none; a run of its own looks for one only
+        # when the scenario took that probe out.
         lines = String.split(out.raw, ~r/\r?\n/)
         reached = ~s("GLA_SUCCESS_REACHED") in lines
 
         probe =
-          if reached,
-            do: %Output{outcome: {:invariant, "GlaNotSuccess"}},
-            else: tlc(dir, "probe.cfg", scenario)
+          cond do
+            reached -> %Output{outcome: {:invariant, "GlaNotSuccess"}}
+            "GlaSuccessProbe" in generic(scenario) -> %Output{outcome: :no_error}
+            true -> tlc(dir, "probe.cfg", scenario)
+          end
 
         if probe.outcome == {:invariant, "GlaNotSuccess"} do
           cut = ~s("GLA_TIMER_CUT") in lines

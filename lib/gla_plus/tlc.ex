@@ -16,6 +16,19 @@ defmodule GlaPlus.TLC do
     "/usr/local/opt/openjdk/bin/java"
   ]
 
+  # HotSpot's second compiler, at a hundred times its usual thresholds.
+  # A small check runs for a second or two, and a third of its CPU time
+  # went into compiling TLC's parser for speed it had no time to use. A
+  # check of a minute gets to the same code a second or two later. (No
+  # limits as with TieredStopAtLevel=1, which makes a long check much
+  # slower.) Checked with Java 17, 21 and 27.
+  @late_c2 [
+    "-XX:Tier4InvocationThreshold=500000",
+    "-XX:Tier4MinInvocationThreshold=60000",
+    "-XX:Tier4CompileThreshold=1500000",
+    "-XX:Tier4BackEdgeThreshold=4000000"
+  ]
+
   @doc "Where runs are written: `_gla` in the directory the check is run from."
   @spec work_dir() :: Path.t()
   def work_dir, do: Path.join(File.cwd!(), "_gla")
@@ -136,14 +149,19 @@ defmodule GlaPlus.TLC do
   end
 
   # TLC after 1.7 writes a specification of the error trace next to the
-  # model unless it is told not to; 1.7 does not know the option.
+  # model unless it is told not to; 1.7 does not know the option. (The
+  # pinned release is 1.7.4: no JVM is started to ask it.)
   defp no_spec_te do
     once({:no_spec_te, jar!()}, fn ->
-      {out, _} =
-        System.cmd(java!(), ["-cp", jar!(), "tlc2.TLC", "-h"], stderr_to_stdout: true)
-
-      if out =~ "noGenerateSpecTE", do: ["-noGenerateSpecTE"], else: []
+      if jar_sha256() != @jar_sha256 and tlc_help() =~ "noGenerateSpecTE",
+        do: ["-noGenerateSpecTE"],
+        else: []
     end)
+  end
+
+  defp tlc_help do
+    {out, _} = System.cmd(java!(), ["-cp", jar!(), "tlc2.TLC", "-h"], stderr_to_stdout: true)
+    out
   end
 
   @doc "The SHA-256 of the jar in use."
@@ -206,9 +224,9 @@ defmodule GlaPlus.TLC do
     # TLC 1.7 unpacks its standard modules into the JVM's temporary
     # directory and removes them when it ends: two runs at the same time
     # (two test VMs, two shells) took each other's files away ("Cannot
-    # find source file for module Naturals"). Every run gets its own.
-    tmp = Path.expand(meta <> "_tmp")
-    File.rm_rf!(tmp)
+    # find source file for module Naturals"). Every run gets its own, of
+    # a new name: the JVM of the run before may still be removing its.
+    tmp = Path.expand("#{meta}_tmp#{System.unique_integer([:positive])}")
     File.mkdir_p!(tmp)
 
     # GLA_JAVA_OPTS: more options for the JVM, e.g. "-Xmx8g" where
@@ -219,6 +237,8 @@ defmodule GlaPlus.TLC do
         "-Djava.io.tmpdir=#{tmp}",
         "-XX:+UseParallelGC"
       ] ++
+        gc_threads(workers) ++
+        @late_c2 ++
         String.split(System.get_env("GLA_JAVA_OPTS") || "") ++
         [
           # a long stretch of pure code is one deeply nested expression
@@ -254,12 +274,16 @@ defmodule GlaPlus.TLC do
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     deadline = System.monotonic_time(:millisecond) + timeout * 1000
     {out, code} = collect(port, os_pid, deadline, [])
-    File.rm_rf!(tmp)
-
-    File.rm_rf!(meta)
+    remove!(tmp)
+    remove!(meta)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)
     {if(code == :timeout, do: :timeout, else: :finished), out}
   end
+
+  # (one worker makes garbage for two threads at most; by default there
+  # is one for nearly every core)
+  defp gc_threads(1), do: ["-XX:ParallelGCThreads=2"]
+  defp gc_threads(_workers), do: []
 
   # TLC's simulation mode: `runs` random behaviours (num=, the total over
   # all workers), each of at most `depth` steps, from `seed`.
@@ -276,12 +300,28 @@ defmodule GlaPlus.TLC do
     ]
   end
 
-  defp collect(port, os_pid, deadline, acc) do
+  # (`last`: the end of what was read, enough for TLC's last line)
+  defp collect(port, os_pid, deadline, acc, last \\ "") do
     left = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
       {^port, {:data, data}} ->
-        collect(port, os_pid, deadline, [acc | data])
+        acc = [acc | data]
+        last = binary_slice(last <> data, -200..-1//1)
+
+        if String.match?(last, ~r/(^|\n)Finished in [^\n]*\n\z/) do
+          # The last line of a run, whatever its result. The JVM then takes
+          # 0.4 s to exit, doing nothing: it gives a thread that waits for
+          # connections (TLC's set of fingerprints is an object for remote
+          # calls) time to come back. That is a quarter of a small check,
+          # so the JVM is left to exit by itself. (An output without the
+          # line, of a module with an error, ends with the JVM.)
+          close(port)
+          flush(port)
+          {IO.iodata_to_binary(acc), 0}
+        else
+          collect(port, os_pid, deadline, acc, last)
+        end
 
       {^port, {:exit_status, code}} ->
         {IO.iodata_to_binary(acc), code}
@@ -299,6 +339,29 @@ defmodule GlaPlus.TLC do
         flush(port)
         {IO.iodata_to_binary(acc), :timeout}
     end
+  end
+
+  # (the JVM removes its files too as it ends, and one that is gone in the
+  # middle of this leaves a directory that is not empty)
+  defp remove!(dir, tries \\ 50) do
+    case File.rm_rf(dir) do
+      {:ok, _} ->
+        :ok
+
+      {:error, _, _} when tries > 0 ->
+        Process.sleep(20)
+        remove!(dir, tries - 1)
+
+      _ ->
+        File.rm_rf!(dir)
+    end
+  end
+
+  # (it may have ended just now)
+  defp close(port) do
+    Port.close(port)
+  rescue
+    ArgumentError -> true
   end
 
   defp flush(port) do

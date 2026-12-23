@@ -46,10 +46,10 @@ defmodule GlaPlus.Step114RandomSpeedTest do
     body
   end
 
-  test "GlaSimNext has the steps of GlaAllSteps, and those of Next around it" do
+  test "GlaSimStep has the steps of GlaAllSteps, and those of Next around it" do
     text = File.read!(@kernel)
-    all = block(text, "\nGlaAllSteps ==", "\nKernelStep ==")
-    sim = block(text, "\nGlaSimNext ==", "\nGlaSimGoOn ==")
+    all = block(text, "\nGlaAllSteps(gla_any) ==", "\nKernelStep(gla_any) ==")
+    sim = block(text, "\nGlaSimStep(gla_any) ==", "\nGlaSimGoOn ==")
 
     names = fn body ->
       Regex.scan(

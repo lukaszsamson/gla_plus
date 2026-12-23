@@ -96,7 +96,8 @@ defmodule GlaPlus.CheckRecorder do
 
   # what a result says, without its times and paths
   defp facts(r) do
-    found_at_random = r.search != :exhaustive and r.kind == :counterexample
+    # (a random search goes on while the trace of what it found is printed)
+    stopped = r.search != :exhaustive and r.kind != :no_violation_found
 
     %{
       kind: r.kind,
@@ -112,14 +113,16 @@ defmodule GlaPlus.CheckRecorder do
       trace: r.trace,
       states: r.states && :erlang.binary_to_term(r.states),
       runs: for({config, _ms} <- r.stats[:tlc_runs] || [], do: config),
-      # (a random search goes on while the trace is printed)
-      stats:
-        Map.drop(
-          r.stats,
-          [:translate_ms, :tlc_ms, :tlc_runs, :code_bytes] ++
-            if(found_at_random, do: [:checked], else: [])
-        )
+      stats: r.stats |> untimed() |> Map.drop(if stopped, do: [:checked], else: [])
     }
+  end
+
+  # (node_steps_first and node_steps_far are the stats of a run before)
+  defp untimed(stats) do
+    for {k, v} <- stats,
+        k not in [:translate_ms, :tlc_ms, :tlc_runs, :code_bytes],
+        into: %{},
+        do: {k, if(is_map(v), do: untimed(v), else: v)}
   end
 
   defp short(v), do: inspect(v, limit: 30, printable_limit: 300)

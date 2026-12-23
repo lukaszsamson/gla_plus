@@ -670,7 +670,7 @@ defmodule GlaPlus.Check do
     if Scenario.random?(scenario),
       do:
         "GlaSimNormalize == <<view, last>> = <<view, last>>\nASSUME ~GlaNodeSteps\n" <>
-          "GlaSimNext == GlaSimStep(0)\n",
+          "GlaSimSearch == GlaSimNext(0)\n",
       else: ""
   end
 
@@ -678,10 +678,10 @@ defmodule GlaPlus.Check do
   # step works out the successors of one process (or one kind of step
   # of the system) instead of all; and a run ends where nothing but the
   # stutter is left, instead of stuttering to the depth (GlaKernel.tla,
-  # GlaSimStep and GlaSimGoOn).
+  # GlaSimNext and GlaSimGoOn).
   defp sim_next(scenario) do
     if Scenario.random?(scenario),
-      do: [next: "GlaSimNext", constraint: "GlaSimGoOn"],
+      do: [next: "GlaSimSearch", constraint: "GlaSimGoOn"],
       else: []
   end
 

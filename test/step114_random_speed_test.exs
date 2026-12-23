@@ -46,14 +46,14 @@ defmodule GlaPlus.Step114RandomSpeedTest do
     body
   end
 
-  test "GlaSimStep has the steps of GlaAllSteps, and those of Next around it" do
+  test "GlaSimNext has the steps of GlaAllSteps, and those of Next around it" do
     text = File.read!(@kernel)
     all = block(text, "\nGlaAllSteps(gla_any) ==", "\nKernelStep(gla_any) ==")
 
     # (Via1(Op, x) is Op(x))
     sim =
       text
-      |> block("\nGlaSimStep(gla_any) ==", "\nGlaSimGoOn ==")
+      |> block("\nGlaSimNext(gla_any) ==", "\nGlaSimGoOn ==")
       |> String.replace("Via1(GlaProcessStep, p)", "GlaProcessStep(p)")
 
     names = fn body ->
@@ -74,7 +74,7 @@ defmodule GlaPlus.Step114RandomSpeedTest do
   test "a random search runs TLC with GlaSimNext and the constraint" do
     r = counter("cfg", :increment_atomically, runs: 2, depth: 40, seed: 1)
     cfg = File.read!(Path.join(r.dir, "MC.cfg"))
-    assert cfg =~ "NEXT GlaSimNext" and cfg =~ "CONSTRAINT GlaSimGoOn"
+    assert cfg =~ "NEXT GlaSimSearch" and cfg =~ "CONSTRAINT GlaSimGoOn"
 
     e = counter("cfg_exhaustive", :increment_atomically, nil) |> Map.get(:dir)
     refute File.read!(Path.join(e, "MC.cfg")) =~ "GlaSim"

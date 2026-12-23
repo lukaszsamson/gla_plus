@@ -4828,17 +4828,15 @@ GlaProcessStep(p) ==
         \/ NodeDown(p)
   \/ NodeUp(p)
 
-(* The parameter of GlaFirst, GlaAllSteps, KernelStep, LocalStep,         *)
-(* GlaNextStep and GlaSimStep is not used, and Next takes the step as an argument. Before  *)
-(* it explores, TLC asks of each definition without parameters, in every   *)
-(* module that has it, whether it is a constant, by a walk of the text     *)
-(* with all operators written out: seconds for the whole step, and longer  *)
-(* than a small model takes. It does not ask of a definition with a        *)
-(* parameter, nor follow an operator given as an argument. So a definition *)
-(* that has the whole step in it needs a parameter. (GlaSimNext, of MC in  *)
-(* a random search, has none and cannot take GlaSimStep as an argument, or *)
-(* TLC would not take it apart; so GlaSimStep has the large part of it     *)
-(* through Via1.)                                                          *)
+(* The parameter of GlaFirst, GlaAllSteps, KernelStep, LocalStep and       *)
+(* GlaSimNext is not used, and Next and GlaSimNext take the large part of  *)
+(* the step through Via1. Before it explores, TLC asks of each definition  *)
+(* without parameters, in every module that has it, whether it is a        *)
+(* constant, by a walk of the text with all operators written out: seconds *)
+(* for the whole step, longer than a small model takes. It does not ask of *)
+(* a definition with a parameter, nor follow an operator given as an       *)
+(* argument (see Via2). So a definition that has the whole step in it      *)
+(* needs a parameter.                                                      *)
 GlaAllSteps(gla_any) ==
   \/ \E p \in Procs : GlaProcessStep(p)
   \/ \E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)
@@ -4922,7 +4920,7 @@ GlaStepAfter ==
                ELSE lifecycle
 LocalStep(gla_any) == KernelStep(gla_any) /\ GlaStepAfter
 
-GlaNextStep(gla_any) ==
+Next ==
   LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
   IN IF halt = <<>> /\ full # {}
      THEN LET q == CHOOSE q \in full : TRUE
@@ -4930,11 +4928,7 @@ GlaNextStep(gla_any) ==
                      [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
              /\ gla_turn' = 0
              /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
-     ELSE LocalStep(gla_any) \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
-
-\* (`halt` is no constant, so neither is Next for TLC)
-GlaTake(Step_(_)) == Step_(halt)
-Next == GlaTake(GlaNextStep)
+     ELSE Via1(LocalStep, halt) \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
 (* that TLC's simulation takes it apart into actions (one for each process *)
@@ -4953,7 +4947,7 @@ GlaSimAfter ==
   /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
   /\ gla_far' = GlaNoFar
   /\ GlaStepAfter
-GlaSimStep(gla_any) ==
+GlaSimNext(gla_any) ==
   \/ /\ GlaSimFull
      /\ LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
             q == CHOOSE q \in full : TRUE

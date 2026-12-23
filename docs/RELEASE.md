@@ -12,16 +12,19 @@ The matrix checks out HEAD for each pair and shares the checkout's
    that can turn earlier passes into counterexamples.
 2. Run `mix format --check-formatted`, `MIX_ENV=test mix compile --warnings-as-errors`,
    `mix dialyzer` and `mix docs --warnings-as-errors`.
-3. Run `JOBS=1 scripts/matrix.sh` for the six version pairs. The matrix
-   excludes external library checks (`:upstream`) and slow tests.
-   Run `scripts/slow.sh global` for the slow three-node OTP check.
+   (`DIALYZER=1 scripts/check.sh` does the first three and the fast tier.)
+3. Run `scripts/matrix.sh`: the full tier of the GLA+ tests on the three
+   version pairs (Elixir 1.19 on OTP 27, 1.20 on OTP 28, 1.21 on OTP 29),
+   one pair after another, each in several VMs. It prints a line for
+   each pair. Then run `scripts/slow.sh --gla` for the large state spaces
+   of GLA+'s own tests.
 4. Run `scripts/fuzz.sh` and `scripts/fuzz.sh --race`. Reuse the printed
    seed as the final argument to investigate a failure. Compare races
    with one TLC worker so the first reported violation is repeatable.
 5. Exercise the positive and negative distributed replays on a quiet machine.
 
    ```sh
-   GLA_REPLAY_RUNS=20 mix test \
+   GLA_REPLAY_RUNS=20 mix test --include full \
      test/step130_replay_nodes_test.exs test/step131_replay_review_test.exs \
      test/step139_replay_stop_test.exs test/step141_replay_calls_test.exs \
      test/step147_replay_membership_test.exs test/step156_global_replay_test.exs \
@@ -37,9 +40,32 @@ The matrix checks out HEAD for each pair and shares the checkout's
    with the expected counterexample.
 7. Resolve failures and rerun affected checks before tagging and publishing.
 
-## Separate upstream checks
+## The tiers of the tests
 
-Run external library scenarios on one selected pair. Use
-`mix test $(grep -l '@moduletag :upstream' test/*_test.exs)` for the
-ordinary cases. Use `scripts/slow.sh --list` to select the corresponding
-slow groups. Check each group's summary for timeouts.
+| Tier | Tests | Run by |
+|---|---|---|
+| fast | those without a tag below | `mix test`, `scripts/check.sh` (before a push) |
+| full | the fast ones and `:full` | `scripts/matrix.sh`, `mix test --include full` |
+| slow | `:slow` | `scripts/slow.sh --gla` |
+| upstream | `:upstream`, with their slow ones | `scripts/upstream.sh` |
+
+A test file keeps in the fast tier at least a check that passes, a
+control (a broken variant that has to be found) and, where it has one, a
+comparison with real nodes or the BEAM. Tests named after a false pass
+stay there too. Other tests above about five seconds are `:full`.
+
+`:timing` marks tests that depend on real time. The scripts run them
+after the others, one by one. They run in both tiers.
+
+The scripts divide the test files among VMs by the times in
+`test/support/times.csv`. After larger changes, refresh them from a run of
+the full tier: `elixir scripts/times.exs PATH/times.csv`, with the
+`times.csv` the run left in its log directory.
+
+## Upstream checks are not a gate
+
+`scripts/upstream.sh` and the upstream groups of `scripts/slow.sh` check
+other projects' code at pinned commits: they are evidence for the guides,
+not a test of GLA+, so no push or release waits for them. Run them by
+choice, on one pair (`SLOW=0 scripts/upstream.sh` leaves out the ones
+that take hours).

@@ -129,9 +129,9 @@ for a scenario that uses your compiled modules.
 
 ## Requirements
 
-Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29
-([docs/STEP38.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP38.md)
-has what was run on which pair). A JDK 11 or newer: `GLA_JAVA`, or
+Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29. A release is tested on
+three pairs, the latest patch of each: Elixir 1.19 on OTP 27, 1.20 on
+OTP 28 and 1.21 on OTP 29. A JDK 11 or newer: `GLA_JAVA`, or
 Homebrew's OpenJDK, or `java` on the path. Nothing else:
 `tla2tools.jar` (TLC 1.7.4) is fetched on first use into the user's
 cache directory and installed only when its SHA-256 is the pinned one;
@@ -144,10 +144,12 @@ covers the version matrix, generators, replay checks and package installation.
 
 In the repository:
 
-    mix test --exclude upstream  # GLA+ and OTP checks
-    mix test                     # also verify external libraries, excluding slow checks
-    scripts/slow.sh global       # slow three-node OTP check
-    scripts/slow.sh --list       # list all slow groups, including external libraries
+    scripts/check.sh             # before a push: format, warnings, the fast tests in several VMs
+    mix test                     # the fast tests, in one VM
+    mix test --include full      # and the heavier ones
+    scripts/matrix.sh            # all of these on the three version pairs
+    scripts/slow.sh --gla        # large state spaces
+    scripts/upstream.sh          # by choice: checks of other projects' code (hours)
     mix dialyzer
 
     # generated programs against the BEAM, with a seed of your own

@@ -344,6 +344,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  @tag :full
   test "a request of a process before the end of a connection gets no script" do
     {r, scenario} =
       counterexample(
@@ -414,6 +415,12 @@ defmodule GlaPlus.Step156GlobalReplayTest do
       move_before(path, "sooner.exs", {changes, 2}, ~r/\[alice\] receive takes :go/),
       ~r/gn_lookup|the name server of left|has no answer from :global/
     )
+  end
+
+  @tag :full
+  test "a changed start under a global name" do
+    path = script(starts("changed", {:asked, :starts_server}, false))
+    changes = ~r/the name server processes a registration change/
 
     could_not(
       drop(path, "one_less.exs", {changes, 2}),
@@ -424,11 +431,6 @@ defmodule GlaPlus.Step156GlobalReplayTest do
       drop(path, "unasked.exs", ~r/\[spawned2\] gn_register/),
       ~r/the name server|has not asked/
     )
-  end
-
-  @tag :full
-  test "a changed start under a global name" do
-    path = script(starts("changed", {:asked, :starts_server}, false))
 
     dir =
       changed_program(

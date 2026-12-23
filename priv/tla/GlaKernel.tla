@@ -4036,6 +4036,10 @@ GnNodedown ==
 \* which disconnects when it gets it (GnCut). The receiver's messages go
 \* out in that order. A node that asked for a removal sends no report
 \* when the nodedown comes.
+\* The receiver may still have a nodedown of its own to handle, also of
+\* the same cut: that one comes from its own node (after a DOWN for each
+\* monitor over the connection), the report from another node, and real
+\* servers get them in both orders (test/step155_global_races_test.exs).
 GnLost ==
   /\ halt = <<>>
   /\ \E d \in sys.gnLost :

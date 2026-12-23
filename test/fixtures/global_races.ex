@@ -424,6 +424,40 @@ defmodule Fix.GlobalRaces do
     send(a, :registered)
     r
   end
+
+  # ---- for real nodes: which of the two the name server of the third
+  # node gets first, the nodedown of the first node or the report of the
+  # same cut that the second node passes on. The many monitors make the
+  # nodedown late.
+  def report_cuts(_b, c) do
+    receive do: (:armed -> :ok)
+    true = Node.disconnect(node(c))
+    receive do: (:never -> :ok)
+  end
+
+  def report_passes(_a, _c), do: :ok
+
+  def report_first(a, _b) do
+    me = self()
+    gone = node(a)
+
+    spawn(fn ->
+      for _ <- 1..300_000, do: Process.monitor(a)
+      send(me, :monitors)
+      receive do: (:never -> :ok)
+    end)
+
+    receive do: (:monitors -> :ok)
+    :erlang.trace(Process.whereis(:global_name_server), true, [:receive])
+    send(a, :armed)
+
+    receive do
+      {:trace, _, :receive, {:nodedown, ^gone, _}} -> :nodedown
+      {:trace, _, :receive, {:lost_connection, ^gone, _, _, _}} -> :report
+    after
+      10_000 -> :neither
+    end
+  end
 end
 
 defmodule Fix.GlobalRaces.Srv do

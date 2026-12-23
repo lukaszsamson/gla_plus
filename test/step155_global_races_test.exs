@@ -351,6 +351,23 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     end
   end
 
+  # A server's nodedown comes from its own node, the report of the same
+  # cut from another one: no order between them, and the kernel (GnLost)
+  # has both.
+  @tag :full
+  test "a report can come before the server's own nodedown", %{dir: dir} do
+    run = fn ->
+      ThreeNodes.run(dir, @mod, [:report_cuts, :report_passes, :report_first],
+        connect_all: true,
+        await: [:c]
+      )
+    end
+
+    seen = Stream.repeatedly(run) |> Stream.take(30) |> Stream.map(&elem(&1, 2))
+    first = Enum.find(seen, &(&1 != {:ok, :nodedown}))
+    assert first == {:ok, :report}
+  end
+
   describe "what is not modelled stops the check" do
     test "a node stop with shared names" do
       r = three("stop", [:stopper, :idle, :idle])

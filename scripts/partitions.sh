@@ -149,7 +149,7 @@ for p in $pids; do wait "$p" || failed=1; done
 
 timing=""
 for f in $files; do
-  grep -qE '@(module|describe)?tag :timing' "${f%%:*}" && timing="$timing $f"
+  grep -qE '@(module|describe)?tag[ (]:timing' "${f%%:*}" && timing="$timing $f"
 done
 if [ -n "$timing" ]; then
   copy "$OUT/timing.dir"

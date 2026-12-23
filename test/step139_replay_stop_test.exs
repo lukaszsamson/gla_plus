@@ -135,6 +135,7 @@ defmodule GlaPlus.Step139ReplayStopTest do
     end
 
     @tag :full
+    @tag :timing
     test "the shutdown of a supervisor: a child that is killed, another end" do
       path = script(tree_scenario(:serve, []))
       text = "def serve(alice), do: tree(alice, 5000, self())"
@@ -248,6 +249,7 @@ defmodule GlaPlus.Step139ReplayStopTest do
   # The model runs OTP's supervisor from its source, and replaces a
   # stubbed function there too: so does the script's copy of it.
   @tag :full
+  @tag :timing
   test "a stub of the timer that the supervisor starts for a child's shutdown" do
     scenario =
       tree_scenario(:serve,
@@ -279,16 +281,19 @@ defmodule GlaPlus.Step139ReplayStopTest do
   end
 
   @tag :full
+  @tag :timing
   test "draining before the halt delivers the job" do
     assert reproduced(tree(:forward, :drain)) =~ "alice: {:ok, {[:job], [:job]}}"
   end
 
   @tag :full
+  @tag :timing
   test "the worker hands the job to the sink during termination" do
     assert reproduced(tree(:serve)) =~ "bob: {:ok, [:job]}"
   end
 
   @tag :full
+  @tag :timing
   test "a registered supervisor uses the same shutdown order" do
     assert reproduced(tree(:named)) =~ "bob: {:ok, [:job]}"
   end

@@ -5,7 +5,7 @@ defmodule GlaPlus.Step174ReplayCallsTest do
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
-  @moduletag timeout: 240_000
+  @moduletag timeout: timeout(240_000)
   @file_ "test/fixtures/otp_calls.ex"
 
   defp script(left, value) do

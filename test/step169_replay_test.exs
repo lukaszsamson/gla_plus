@@ -4,7 +4,7 @@ defmodule GlaPlus.Step169ReplayTest do
   alias Fix.Replay169
   import GlaPlus.ReplayRuns
   @moduletag :tlc
-  @moduletag timeout: 300_000
+  @moduletag timeout: timeout(300_000)
   @file_ "test/fixtures/replay169.ex"
 
   defp script(opts) do

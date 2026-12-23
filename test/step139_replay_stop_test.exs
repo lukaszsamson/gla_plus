@@ -11,7 +11,7 @@ defmodule GlaPlus.Step139ReplayStopTest do
 
   @moduletag :tlc
   @moduletag :capture_log
-  @moduletag timeout: 600_000
+  @moduletag timeout: timeout(600_000)
 
   @file_ "test/fixtures/remote_stop.ex"
   @fix Fix.RemoteStop

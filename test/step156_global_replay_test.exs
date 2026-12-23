@@ -5,7 +5,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
   @moduletag :tlc
   @moduletag :capture_log
-  @moduletag timeout: 240_000
+  @moduletag timeout: timeout(240_000)
   @fix Fix.GlobalReplay
   @file_ "test/fixtures/global_replay.ex"
 

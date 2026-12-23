@@ -5,7 +5,7 @@ defmodule GlaPlus.Step171GlobalResolverTest do
 
   @moduletag :tlc
   @moduletag :capture_log
-  @moduletag timeout: 240_000
+  @moduletag timeout: timeout(240_000)
   @file_ "test/fixtures/global_resolver.ex"
 
   defp custom do

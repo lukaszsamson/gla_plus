@@ -5,7 +5,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
 
   @moduletag :tlc
   @moduletag :capture_log
-  @moduletag timeout: 300_000
+  @moduletag timeout: timeout(300_000)
   @file_ "test/fixtures/replay_timers.ex"
 
   defp counterexample(fun, ms, value, {bob, args} \\ {:ponger, []}) do

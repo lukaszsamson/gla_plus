@@ -56,7 +56,7 @@ defmodule GlaPlus.Step29ClockTest do
   describe "clock: :quiet (code takes no time)" do
     for {fun, value} <- cases do
       @tag :full
-      if fun == :time_left, do: @tag(timing: :full)
+      if fun in [:time_left, :two_timers], do: @tag(timing: :full)
 
       test "#{fun}" do
         fun = unquote(fun)
@@ -103,6 +103,7 @@ defmodule GlaPlus.Step29ClockTest do
   end
 
   @tag :full
+  @tag timing: :full
   test "an idle timeout and a timer: the one that is due first" do
     {:ok, srv} = GenServer.start(Fix.Clock.Srv, nil)
     assert Fix.Clock.idle_or_timer(srv) == [:idle, :timer]

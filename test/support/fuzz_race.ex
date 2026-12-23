@@ -312,11 +312,22 @@ defmodule GlaPlus.Fuzz.Race do
             | :selective0        # a selective receive that times out at once
       bound = :forever | 1..3
 
-  Six of seven programs are staged: a looper waits for the end of an
-  ender, sends a victim a message that may crash it, and goes round;
-  the verdict then depends on whether that message is delivered while the
-  looper goes round, which is what a row of steps that go first for ever
-  could keep from happening. The others draw each core freely.
+  `shape` says what is drawn. `{:starve, :dead}` and `{:starve, :sleep0}`
+  are the program in which a row of steps that goes first for ever
+  changes the verdict, with one of the two loop bodies that did so in
+  the kernel as it was (`old_kernels/0`): the looper is alone on its
+  node, the first message it sends is the one the victim crashes on,
+  nothing else is sent to the victim, and the check stops for nothing
+  but the crash. The rest (who and where, the statements before, what is
+  sent behind, whether the looper may also end, the clock) is drawn.
+  `grown/5` makes a fixed share of its programs that way (`shape/1`), so
+  that finding such a fault does not hang on the seed.
+
+  `:any` draws everything. Six of seven programs are staged: a looper
+  waits for the end of an ender, sends a victim a message that may crash
+  it, and goes round; the verdict then depends on whether that message
+  is delivered while the looper goes round, which is what a row of steps
+  that go first for ever could keep from happening. The others draw each core freely.
 
   Two things keep the first counterexample of a check from depending on
   the order of the search rather than on what the runs can do: a victim
@@ -326,7 +337,52 @@ defmodule GlaPlus.Fuzz.Race do
   mailbox bound a search meets first can change from one check to the
   next of the same scenario).
   """
-  def grow(len) do
+  def grow(len, shape \\ :any)
+
+  def grow(len, {:starve, body}) do
+    nodes = Enum.random(@places)
+    looper = Enum.random(for {_n, [p]} <- nodes, do: p)
+    [ender, victim] = shuffle(@who -- [looper])
+    [bad | more] = Enum.take(shuffle([2, 4, 6]), :rand.uniform(2))
+    sends = for k <- [bad | more], do: {victim, k}
+    sends = if :rand.uniform(4) == 1, do: sends ++ [{ender, 8}], else: sends
+    loop = {:loop, if(body == :dead, do: {:dead, ender}, else: body), :forever}
+
+    cores = %{
+      looper => {:after_down, ender, sends, maybe(loop)},
+      ender => :return,
+      victim => {:victim, bad, 50}
+    }
+
+    # (nothing that the victim could take before the message, that would
+    # let time pass, or that makes the steps of the nodes apart again)
+    {procs, _} =
+      Enum.map_reduce(@who, 11, fn who, k ->
+        n = :rand.uniform(if(who == looper, do: min(len, 1), else: len) + 1) - 1
+
+        pre =
+          for i <- 1..n//1 do
+            Enum.random(
+              [:register, :trap, {:sleep, 0}, {:take, 0}, {:monitor, Enum.random(@who -- [who])}] ++
+                if(who == ender, do: [{:send, looper, k + i}], else: [])
+            )
+          end
+
+        {{who, %{pre: pre, core: cores[who]}}, k + n}
+      end)
+
+    %{
+      nodes: nodes,
+      staged: true,
+      # (a sleep of no time goes round without being counted only there)
+      clock: if(body == :sleep0, do: :quiet, else: Enum.random([:quiet, false])),
+      one_outcome: false,
+      cover: :rand.uniform(3) == 1,
+      procs: Map.new(procs)
+    }
+  end
+
+  def grow(len, :any) do
     nodes = Enum.random(@places)
     place = for {n, ps} <- nodes, p <- ps, into: %{}, do: {p, n}
     alone = for {_n, [p]} <- nodes, do: p
@@ -339,7 +395,8 @@ defmodule GlaPlus.Fuzz.Race do
         sent = Enum.take(shuffle([2, 4, 6]), :rand.uniform(2))
         sends = for k <- sent, do: {victim, k}
         sends = if :rand.uniform(4) == 1, do: sends ++ [{ender, 8}], else: sends
-        bad = if :rand.uniform(7) > 1, do: Enum.random(sent), else: 10
+        # (the victim takes one message: most often it crashes on the first)
+        bad = Enum.random(List.duplicate(hd(sent), 5) ++ [List.last(sent), 10])
 
         %{
           looper => {:after_down, ender, sends, maybe(tail(looper, ender, place, true))},
@@ -389,10 +446,15 @@ defmodule GlaPlus.Fuzz.Race do
   # Keep one draw per item for these lists of two or three elements.
   defp shuffle(items), do: Enum.sort_by(items, fn _ -> :rand.uniform() end)
 
-  # half the time the looper chooses between ending and going round, so
-  # that there are runs that end
+  # Most often a looper that goes round for ever chooses between that and
+  # ending: without a run that ends the check has no verdict to compare
+  # ("vacuous") but for a crash.
   defp maybe(:done), do: :done
-  defp maybe(tail), do: if(:rand.uniform(2) == 1, do: {:choose, tail}, else: tail)
+
+  defp maybe(tail) do
+    share = if elem(tail, tuple_size(tail) - 1) == :forever, do: 5, else: 3
+    if :rand.uniform(6) <= share, do: {:choose, tail}, else: tail
+  end
 
   defp tail(who, dead, place, staged) do
     far = Enum.filter(@who -- [who], &(place[&1] != place[who]))
@@ -413,11 +475,14 @@ defmodule GlaPlus.Fuzz.Race do
 
     # (a row that goes round for ever is what could starve the others)
     bound = if :rand.uniform(5) > 1, do: :forever, else: :rand.uniform(3)
+    body = Enum.random(bodies)
+    # (sends to a name for ever end at the bound of the mailbox)
+    few = if :rand.uniform(4) > 1, do: :rand.uniform(3), else: bound
 
     case :rand.uniform(if(staged, do: 12, else: 8)) do
       1 -> :done
       2 -> {:poll, bound}
-      _ -> {:loop, Enum.random(bodies), bound}
+      _ -> {:loop, body, if(match?({:far_name, _}, body), do: few, else: bound)}
     end
   end
 
@@ -676,8 +741,9 @@ defmodule GlaPlus.Fuzz.Race do
   The two results compared on the kind of result, the property, whether
   the search was exhaustive, the set of ends of runs, the cover (an entry
   that one side reports `:not_known` matches anything) and the limits
-  reached. Returns `:same` or `{:differ, what}`. A mailbox overflow
-  with preferred sends now retries apart and counts as a fallback.
+  reached. Returns `:same` or `{:differ, what}`. Two checks that
+  stopped before a verdict (at a bound, at the time limit) are `:same`
+  too and show nothing: count them apart (`tally/1`).
   """
   def compare(apart, together) do
     view = fn r ->
@@ -714,35 +780,81 @@ defmodule GlaPlus.Fuzz.Race do
   end
 
   @doc """
+  What `n` comparisons are worth. `results` are maps with `:apart`,
+  `:together` and `:reduced` (`run_both/1`), as `grown/5` returns them:
+
+    * `reduced`: the together side was taken with the steps together;
+    * `conclusive`: both sides have a verdict (neither is inconclusive);
+    * `both`: the two at once. Only these compare the reduction with the
+      steps apart;
+    * `stopped`: reduced, and the together side is inconclusive.
+  """
+  def tally(results) do
+    reduced? = &(&1.reduced != :apart)
+    conclusive? = &(&1.apart.kind != :inconclusive and &1.together.kind != :inconclusive)
+
+    %{
+      n: length(results),
+      reduced: Enum.count(results, reduced?),
+      conclusive: Enum.count(results, conclusive?),
+      both: Enum.count(results, &(reduced?.(&1) and conclusive?.(&1))),
+      stopped: Enum.count(results, &(reduced?.(&1) and &1.together.kind == :inconclusive))
+    }
+  end
+
+  @doc "What `grow/2` draws for program `k` of a seed: a quarter each starves by one of the two bodies."
+  def shape(k) do
+    case rem(k, 4) do
+      1 -> {:starve, :sleep0}
+      2 -> {:starve, :dead}
+      _ -> :any
+    end
+  end
+
+  @doc """
   The comparison of `n` grown programs of `seed` (each of at most `len`
   statements before its core), written to `dir`: a map for each, with
   `:program`, `:source`, `:verdict` (as `compare/2`), `:reduced` (as
   `run_both/1`) and the two results. `tag` goes into the module names, so
   that a run with another kernel compiles its own.
   """
-  def grown(seed, n, len, dir, tag \\ "") do
-    for k <- 1..n do
-      :rand.seed(:exsss, {seed, 1_000 + k, :erlang.phash2({seed, k, 133})})
-      program = grow(len)
-      mod = Module.concat(Fix, "Grown#{tag}#{seed}x#{k}")
-      file = Path.join(dir, "grown_#{tag}#{seed}_#{k}.ex")
-      source = grown_source(mod, program)
-      File.write!(file, source)
-      s = grown_scenario("grown_#{tag}#{seed}_#{k}", mod, file, program)
-      {apart, together, reduced} = run_both(s)
+  def grown(seed, n, len, dir, tag \\ ""),
+    do: for(k <- 1..n, do: grown_one(seed, k, len, dir, tag))
 
-      %{
-        k: k,
-        seed: seed,
-        program: program,
-        source: source,
-        file: file,
-        apart: apart,
-        together: together,
-        reduced: reduced,
-        verdict: compare(apart, together)
-      }
-    end
+  @doc "Program `k` of `grown/5`."
+  def grown_one(seed, k, len, dir, tag \\ "") do
+    :rand.seed(:exsss, {seed, 1_000 + k, :erlang.phash2({seed, k, 133})})
+    program = grow(len, shape(k))
+    mod = Module.concat(Fix, "Grown#{tag}#{seed}x#{k}")
+    file = Path.join(dir, "grown_#{tag}#{seed}_#{k}.ex")
+    source = grown_source(mod, program)
+    File.write!(file, source)
+    s = grown_scenario("grown_#{tag}#{seed}_#{k}", mod, file, program)
+    {apart, together, reduced} = run_both(s)
+
+    %{
+      k: k,
+      seed: seed,
+      program: program,
+      source: source,
+      file: file,
+      apart: apart,
+      together: together,
+      reduced: reduced,
+      verdict: compare(apart, together)
+    }
+  end
+
+  @doc """
+  The name of a directory of this test run's own in the system's
+  temporary directory. (With the VM's process id: two VMs count their
+  unique integers from the same start.)
+  """
+  def tmp_dir(name) do
+    Path.join(
+      System.tmp_dir!(),
+      "#{name}_#{System.pid()}_#{System.unique_integer([:positive])}"
+    )
   end
 
   @doc """
@@ -751,10 +863,11 @@ defmodule GlaPlus.Fuzz.Race do
   `GLA_PRIV` set to the copy.
   """
   def with_kernel({old, fixed}, fun) do
-    dir = Path.join(System.tmp_dir!(), "gla_race_kernel_#{System.unique_integer([:positive])}")
+    dir = tmp_dir("gla_kernel")
     File.mkdir_p!(dir)
     priv = GlaPlus.RunDir.priv()
 
+    # (one by one: the directory itself is a link in a build)
     for entry <- File.ls!(priv), do: File.cp_r!(Path.join(priv, entry), Path.join(dir, entry))
 
     file = Path.join(dir, "tla/GlaKernel.tla")

@@ -13,7 +13,7 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
   @moduletag :tlc
   @moduletag :capture_log
-  @moduletag timeout: 600_000
+  @moduletag timeout: timeout(600_000)
 
   @file_ "test/fixtures/replay_nodes.ex"
   @fix Fix.ReplayNodes
@@ -320,9 +320,8 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     end
 
     test "have no cookie in their arguments, and listen on this machine only", %{path: path} do
-      before = peers()
-      {port, _} = open(path)
-      new = until(fn -> if length(p = peers() -- before) >= 2, do: p end)
+      {port, pid} = open(path)
+      new = until(fn -> if length(p = peers_of(pid)) >= 2, do: p end)
       assert status(port) == 0
 
       for line <- new do
@@ -332,18 +331,17 @@ defmodule GlaPlus.Step130ReplayNodesTest do
     end
 
     test "end with a script that is killed, which does not say REPRODUCED", %{path: path} do
-      dirs = fn -> Path.wildcard(Path.join(System.tmp_dir!(), "gla_replay_*")) end
-      old = dirs.()
-      # (nothing can be tidied up after a KILL)
-      on_exit(fn -> for dir <- dirs.() -- old, do: File.rm_rf!(dir) end)
-
       for {signal, code} <- [{"-TERM", 143}, {"-KILL", 137}] do
-        before = peers()
         {port, pid} = open(path)
-        until(fn -> length(peers() -- before) >= 2 end)
+        # (its own nodes: other scripts can run on the machine)
+        mine = until(fn -> if length(p = peers_of(pid)) >= 2, do: p end)
+        [dir | _] = Regex.run(~r/\S*gla_replay_\w+/, hd(mine))
+        # (nothing can be tidied up after a KILL)
+        on_exit(fn -> File.rm_rf!(dir) end)
+
         {_, 0} = System.cmd("kill", [signal, "#{pid}"])
         assert status(port) == code
-        until(fn -> peers() -- before == [] end)
+        until(fn -> not Enum.any?(peers(), fn line -> Enum.any?(mine, &(line =~ &1)) end) end)
       end
     end
 

@@ -405,8 +405,8 @@ defmodule GlaPlus.Compiler do
     {:erlang, :phash2, 2} => {:phash2, []},
     {GenServer, :abcast, 2} => {:abcast, []},
     {GenServer, :abcast, 3} => {:abcast, []},
-    {:gen_server, :abcast, 2} => {:abcast, []},
-    {:gen_server, :abcast, 3} => {:abcast, []},
+    {:gen_server, :abcast, 2} => {:erl_abcast, []},
+    {:gen_server, :abcast, 3} => {:erl_abcast, []},
     {Node, :spawn, 2} => {:node_spawn, []},
     {:erlang, :spawn, 2} => {:node_spawn, []},
     {:rpc, :yield, 1} => {:rpc_yield, []},
@@ -4658,8 +4658,13 @@ defmodule GlaPlus.Compiler do
         if op == "erpc" do
           Process.put(:gla_spawns, true)
 
+          # (the third argument is the mode: a literal of GlaPlus.Prelude)
           assume(
-            ":erpc workers use max_spawns. A worker of a call ends as erpc:execute_call/4 does, with exit({Ref, return, Value}) or the exception in that place: the request's monitor reads the result from that reason, a process linked to the worker ends with it, and it is no crash of the worker. Exception stacks are empty."
+            if match?([_, _, {~S|TAtom("spawn")|, _}], args),
+              do:
+                "Node.spawn on another node: the process is one of max_spawns; the caller goes on with the pid when the process has told it, in a message that takes a place in the caller's mailbox until then (the BEAM's answer is a signal, not a message); no link and no monitor; an uncaught error ends the process with the bare reason, without a stacktrace; no run in which the connection goes is explored",
+              else:
+                ":erpc workers use max_spawns. A worker of a call ends as erpc:execute_call/4 does, with exit({Ref, return, Value}) or the exception in that place: the request's monitor reads the result from that reason, a process linked to the worker ends with it, and it is no crash of the worker. Exception stacks are empty."
           )
         end
 

@@ -32,36 +32,15 @@ defmodule GlaPlus.Step131KernelReviewTest do
   @replies "test/fixtures/kernel_review_131_reply.ex"
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_131_reply_#{System.unique_integer([:positive])}")
+    dir = GlaPlus.Fuzz.Race.tmp_dir("gla_131_reply")
     :ok = TwoNodes.compile(dir, [@replies])
     on_exit(fn -> File.rm_rf!(dir) end)
     {:ok, dir: dir}
   end
 
-  # the check with a copy of the kernel in which `to` (once in it) is
-  # `from` again: the kernel as it was
-  defp before_fix({from, to}, fun) do
-    dir = Path.join(System.tmp_dir!(), "gla_131_#{System.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
-
-    # (one by one: the directory itself is a link in a build)
-    for entry <- File.ls!(GlaPlus.RunDir.priv()),
-        do: File.cp_r!(Path.join(GlaPlus.RunDir.priv(), entry), Path.join(dir, entry))
-
-    file = Path.join(dir, "tla/GlaKernel.tla")
-    text = File.read!(file)
-    assert length(String.split(text, to)) == 2, "not once in the kernel: #{to}"
-    File.write!(file, String.replace(text, to, from))
-    before = System.get_env("GLA_PRIV")
-    System.put_env("GLA_PRIV", dir)
-
-    try do
-      fun.()
-    after
-      if before, do: System.put_env("GLA_PRIV", before), else: System.delete_env("GLA_PRIV")
-      File.rm_rf!(dir)
-    end
-  end
+  # the check with a copy of the kernel in which the second (once in it)
+  # is the first again: the kernel as it was
+  defp before_fix(change, fun), do: GlaPlus.Fuzz.Race.with_kernel(change, fun)
 
   describe "a row of steps that go first and comes back to a state" do
     @dead_send {"THEN (IF GlaRound(gla_s.o) THEN 5 ELSE 4)",

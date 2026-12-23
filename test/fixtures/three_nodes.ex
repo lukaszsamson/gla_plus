@@ -542,4 +542,6 @@ defmodule Fix.ThreeNodes do
   def kills(x, _y), do: Process.exit(x, :kill)
   def stops(x, _y), do: GenServer.stop(x)
   def calls(x, _y), do: GenServer.call(x, :ping)
+
+  def not_separate(view), do: view.links != []
 end

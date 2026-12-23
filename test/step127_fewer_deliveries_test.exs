@@ -24,9 +24,10 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   (`GLA_FUZZ_GROWN`, default 12: loops that send to a gone pid or to a
   name nobody has, sleep or poll for no time, beside monitors, links and
   cuts). Each is checked with the steps apart (forced) and together, and
-  the two must agree. The share taken with the steps together is
-  counted. With either fix of step 131 taken out of a copy of the kernel,
-  some grown program of seed 1 differs (tag `:race_acceptance`).
+  the two must agree. The share taken with the steps together and to a
+  verdict on both sides is counted. With either fix of step 131 taken out
+  of a copy of the kernel, some grown program of each of three seeds
+  differs (tag `:race_acceptance`).
   """
   use ExUnit.Case, async: false
   alias GlaPlus.Check
@@ -77,26 +78,9 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   # the scenario with the steps together on a copy of the kernel with
   # `from` (once in it) replaced by `to`
   defp wrong(name, funs, {from, to}, opts \\ []) do
-    dir = Path.join(System.tmp_dir!(), "gla_127_#{System.unique_integer([:positive])}")
-    File.mkdir_p!(dir)
-
-    # (one by one: the directory itself is a link in a build)
-    for entry <- File.ls!(GlaPlus.RunDir.priv()),
-        do: File.cp_r!(Path.join(GlaPlus.RunDir.priv(), entry), Path.join(dir, entry))
-
-    file = Path.join(dir, "tla/GlaKernel.tla")
-    text = File.read!(file)
-    assert length(String.split(text, from)) == 2, "not once in the kernel: #{from}"
-    File.write!(file, String.replace(text, from, to))
-    before = System.get_env("GLA_PRIV")
-    System.put_env("GLA_PRIV", dir)
-
-    try do
+    Race.with_kernel({to, from}, fn ->
       Check.run(three(name <> "_wrong", funs, [node_steps: :together] ++ opts))
-    after
-      if before, do: System.put_env("GLA_PRIV", before), else: System.delete_env("GLA_PRIV")
-      File.rm_rf!(dir)
-    end
+    end)
   end
 
   defp ends(r, who),
@@ -319,7 +303,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   test "generated programs: the same verdict and the same ends of runs" do
     n = String.to_integer(System.get_env("GLA_FUZZ_RACE") || "6")
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
-    dir = Path.join(System.tmp_dir!(), "gla_fuzz_race_#{System.unique_integer([:positive])}")
+    dir = Race.tmp_dir("gla_fuzz_race")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
 
@@ -338,39 +322,37 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
         context = "seed #{seed}, program #{k}: #{inspect(program, limit: :infinity)}"
         verdict = Race.compare(apart, together)
         assert verdict == :same, context
-        {apart.terminals != nil, reduced}
+        %{apart: apart, together: together, reduced: reduced}
       end
 
-    compared = Enum.count(results, &elem(&1, 0))
-    reduced = Enum.count(results, &(elem(&1, 1) != :apart))
-
-    IO.puts("\nstraight-line programs, seed #{seed}: #{reduced} of #{n} with the steps together")
+    compared = Enum.count(results, &(&1.apart.terminals != nil))
+    c = Race.tally(results)
+    IO.puts("\nstraight-line programs, seed #{seed}: " <> counts(c))
 
     assert compared * 2 > n, "not compared: #{n - compared} of #{n}"
     # (a comparison in which the steps together fell back to apart proves nothing)
-    assert reduced * 2 >= n, "with the steps together: #{reduced} of #{n}"
+    assert c.reduced * 2 >= n, counts(c)
   end
+
+  defp counts(c),
+    do:
+      "of #{c.n} programs #{c.reduced} with the steps together, #{c.conclusive} with a verdict " <>
+        "on both sides, #{c.both} with both (#{c.stopped} with the steps together to no verdict)"
 
   # Programs with recursion (`GlaPlus.Fuzz.Race.grow/1`). Each entry is a
   # `{seed, program}` whose difference is known and kept to be looked at;
   # any other difference fails the test. None is known.
   @known_differences []
 
-  # the comparison of the grown programs of a seed: the counts
-  defp grown(seed, n, tag \\ "") do
-    dir = Path.join(System.tmp_dir!(), "gla_grown_#{System.unique_integer([:positive])}")
+  # `fun` with a directory for the grown programs
+  defp in_dir(fun) do
+    dir = Race.tmp_dir("gla_grown")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
-    rs = Race.grown(seed, n, 2, dir, tag)
-    differ = for %{verdict: {:differ, _}} = r <- rs, do: r
-
-    %{
-      n: n,
-      results: rs,
-      differ: differ,
-      reduced: Enum.count(rs, &(&1.reduced != :apart))
-    }
+    fun.(dir)
   end
+
+  defp differs?(r), do: match?({:differ, _}, r.verdict)
 
   defp describe_difference(r),
     do:
@@ -383,37 +365,50 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   test "generated programs with recursion: apart and together agree" do
     n = String.to_integer(System.get_env("GLA_FUZZ_GROWN") || "#{@grown_default}")
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
-    c = grown(seed, n)
+    results = in_dir(&Race.grown(seed, n, 2, &1))
+    differ = Enum.filter(results, &differs?/1)
+    c = Race.tally(results)
 
-    IO.puts(
-      "\ngrown programs, seed #{seed}: #{c.reduced} of #{n} with the steps together, " <>
-        "#{length(c.differ)} differ"
-    )
+    IO.puts("\ngrown programs, seed #{seed}: #{counts(c)}, #{length(differ)} differ")
 
-    unknown = for r <- c.differ, {r.seed, r.k} not in @known_differences, do: r
+    unknown = for r <- differ, {r.seed, r.k} not in @known_differences, do: r
     assert unknown == [], Enum.map_join(unknown, "\n\n", &describe_difference/1)
-    # (a comparison in which the steps together fell back to apart proves nothing)
-    assert c.reduced * 2 >= n, "with the steps together: #{c.reduced} of #{n}"
+    # (a comparison in which the steps together fell back to apart proves
+    # nothing, and neither do two checks that stopped without a verdict)
+    assert c.both * 2 >= n, counts(c)
   end
 
   # The generator has to be able to catch what it is for: with either
   # fix of step 131 taken out of a copy of the kernel, some program of
   # the default size differs (a pass together where apart finds the
-  # crash). Not in `--only race`: a fixed seed, not the one of the day.
+  # crash), and on each of three seeds: `Race.shape/1` makes a quarter of
+  # the programs for each of the two. The programs of a seed are compared
+  # until one differs. Not in `--only race`: fixed seeds, not the one of
+  # the day.
+  @acceptance_seeds [1, 2, 3]
+
   for {bug, _} <- Race.old_kernels() do
     @tag :race_acceptance
     test "generated programs with recursion catch the old kernel: #{bug}" do
-      c =
-        Race.with_kernel(Race.old_kernels()[unquote(bug)], fn ->
-          grown(1, @grown_default, "#{unquote(bug)}")
+      found =
+        in_dir(fn dir ->
+          Race.with_kernel(Race.old_kernels()[unquote(bug)], fn ->
+            for seed <- @acceptance_seeds do
+              {seed,
+               Enum.find(1..@grown_default, fn k ->
+                 differs?(Race.grown_one(seed, k, 2, dir, "#{unquote(bug)}"))
+               end)}
+            end
+          end)
         end)
 
       IO.puts(
-        "\nthe kernel without the fix #{unquote(bug)}: #{length(c.differ)} of #{c.n} grown programs differ" <>
-          " (#{Enum.map_join(c.differ, ", ", & &1.k)}), #{c.reduced} with the steps together"
+        "\nthe kernel without the fix #{unquote(bug)}: " <>
+          Enum.map_join(found, ", ", fn {seed, k} -> "seed #{seed}: program #{k || "none"}" end)
       )
 
-      assert c.differ != [], "no grown program of seed 1 finds the old kernel #{unquote(bug)}"
+      for {seed, k} <- found,
+          do: assert(k, "no grown program of seed #{seed} finds the old kernel #{unquote(bug)}")
     end
   end
 end

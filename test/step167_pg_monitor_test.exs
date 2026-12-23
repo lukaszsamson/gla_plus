@@ -42,26 +42,89 @@ defmodule GlaPlus.Step167PgMonitorTest do
     assert r.kind == :unsupported and r.reason =~ "duplicate pg", Check.format(r)
   end
 
-  test "a remote member joins and leaves" do
-    r =
-      Check.run(%{
-        name: "pg_mon_remote",
-        files: [@file_],
-        clients: [
-          alice: {PgMonitor, :watch, [{:pid, :bob}]},
-          bob: {PgMonitor, :join, [{:pid, :alice}]}
-        ],
-        nodes: [left: [:alice], right: [:bob]],
-        keep_alive: [:alice, :bob],
-        bounds: %{max_spawns: 2},
-        checks: [:one_outcome]
-      })
+  defp two(left, right, opts \\ []) do
+    Check.run(
+      Map.merge(
+        %{
+          name: "pg_mon_#{left}",
+          files: [@file_],
+          clients: [
+            alice: {PgMonitor, left, [{:pid, :bob}]},
+            bob: {PgMonitor, right, [{:pid, :alice}]}
+          ],
+          nodes: [left: [:alice], right: [:bob]],
+          keep_alive: [:alice, :bob],
+          bounds: %{max_spawns: 3},
+          checks: [:one_outcome]
+        },
+        Map.new(opts)
+      )
+    )
+  end
 
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
-    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, :ok}}]
-    dir = Path.join(System.tmp_dir!(), "pg_monitor_#{System.unique_integer([:positive])}")
+  # what `n` runs on two nodes show
+  defp real(left, right, n) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "pg_monitor_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
     on_exit(fn -> File.rm_rf!(dir) end)
     TwoNodes.compile(dir, [@file_])
-    assert TwoNodes.run(dir, PgMonitor, :watch, :join) == {{:ok, :ok}, {:ok, :ok}}
+    for _ <- 1..n, uniq: true, do: TwoNodes.run(dir, PgMonitor, left, right)
+  end
+
+  test "a remote member joins and leaves" do
+    r = two(:watch, :join)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, :ok}}]
+    assert real(:watch, :join, 1) == [{{:ok, :ok}, {:ok, :ok}}]
+  end
+
+  test "a wrong program, which reads the group before it subscribes, misses a join" do
+    r = two(:watch_late, :join_once)
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+  end
+
+  # bob is in :red and :blue, and alice watches :red. All that is told of
+  # his node comes in one update with a change of each group; she hears of
+  # the one she watches.
+  describe "one update with changes of two groups, one of them watched" do
+    for {watch, ends} <- [
+          watch_cut: [{{:ok, []}, {:ok, :joined}}],
+          # (the node can stop before bob's function has returned)
+          watch_stop: [
+            {{:ok, []}, {:exit, :"$nodedown"}},
+            {{:ok, []}, {:ok, :joined}}
+          ],
+          # the scope starts late and is told of both groups at once
+          watch_found: [{{:ok, :snapshot}, {:ok, :joined}}, {{:ok, :told}, {:ok, :joined}}]
+        ] do
+      test "#{watch}" do
+        r = two(unquote(watch), :join_both)
+        # (two ends are a counterexample to :one_outcome)
+        assert r.exhaustive and
+                 r.kind == unquote(if(length(ends) == 1, do: :pass, else: :counterexample)),
+               Check.format(r)
+
+        assert r.property in [nil, "one_outcome"], Check.format(r)
+        ends = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
+        assert Enum.sort(Enum.uniq(ends)) == unquote(Macro.escape(ends))
+        assert real(unquote(watch), :join_both, 3) -- ends == []
+      end
+    end
+  end
+
+  test "two changes that are watched in one update from another node: refused" do
+    for {left, right} <- [watch_two: :join_two, scope_cut: :join_both] do
+      r = two(left, right)
+      assert r.kind == :unsupported, Check.format(r)
+      assert r.reason =~ "remote update with multiple membership changes"
+    end
+
+    # (what the nodes do: one message with both processes, in the order of
+    # the list, and one message for each group)
+    assert [{{:ok, {2, true}}, {:ok, :ok}}] = real(:watch_two, :join_two, 1)
   end
 end

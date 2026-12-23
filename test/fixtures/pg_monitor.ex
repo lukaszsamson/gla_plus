@@ -51,4 +51,81 @@ defmodule Fix.PgMonitor do
     :pg.monitor(:team, :red)
     :ok
   end
+
+  # reads the group and only then subscribes, without a look at the
+  # snapshot: a join between the two is missed
+  def watch_late(bob) do
+    {:ok, _} = :pg.start_link(:team)
+    send(bob, :ready)
+    members = :pg.get_members(:team, :red)
+    {ref, _} = :pg.monitor(:team, :red)
+    if members == [], do: receive(do: ({^ref, :join, :red, [^bob]} -> :ok)), else: :ok
+  end
+
+  def join_once(_alice) do
+    {:ok, _} = :pg.start_link(:team)
+    receive do: (:ready -> :ok)
+    :pg.join(:team, :red, self())
+  end
+
+  # two processes in one call: one message with both, in that order
+  def watch_two(bob) do
+    {:ok, _} = :pg.start_link(:team)
+    {ref, []} = :pg.monitor(:team, :red)
+    send(bob, :ready)
+    receive do: ({^ref, :join, :red, pids} -> {length(pids), hd(pids) == bob})
+  end
+
+  def join_two(_alice) do
+    {:ok, _} = :pg.start_link(:team)
+    receive do: (:ready -> :ok)
+    other = spawn(fn -> receive do: (:never -> :ok) end)
+    :pg.join(:team, :red, [self(), other])
+  end
+
+  # bob is in two groups, and one of them is watched
+  def join_both(alice) do
+    {:ok, _} = :pg.start_link(:team)
+    receive do: (:ready -> :ok)
+    :ok = :pg.join(:team, :blue, self())
+    :ok = :pg.join(:team, :red, self())
+    send(alice, :joined)
+  end
+
+  def watch_cut(bob), do: watch_gone(bob, fn -> Node.disconnect(node(bob)) end)
+  def watch_stop(bob), do: watch_gone(bob, fn -> GlaPlus.Node.stop(node(bob)) end)
+
+  defp watch_gone(bob, go) do
+    {:ok, _} = :pg.start_link(:team)
+    {ref, []} = :pg.monitor(:team, :red)
+    send(bob, :ready)
+    receive do: ({^ref, :join, :red, [^bob]} -> :ok)
+    # (nothing of bob's is left to be sent, which would make the link again)
+    receive do: (:joined -> :ok)
+    go.()
+    receive do: ({^ref, :leave, :red, [^bob]} -> :pg.get_members(:team, :red))
+  end
+
+  def scope_cut(bob) do
+    {:ok, _} = :pg.start_link(:team)
+    {ref, _} = :pg.monitor_scope(:team)
+    send(bob, :ready)
+    receive do: ({^ref, :join, :blue, [^bob]} -> :ok)
+    receive do: ({^ref, :join, :red, [^bob]} -> :ok)
+    Node.disconnect(node(bob))
+    receive do: ({^ref, :leave, group, [^bob]} -> group)
+  end
+
+  # the scope starts when bob is in both groups already, and is told of
+  # them in one message
+  def watch_found(bob) do
+    send(bob, :ready)
+    receive do: (:joined -> :ok)
+    {:ok, _} = :pg.start_link(:team)
+
+    case :pg.monitor(:team, :red) do
+      {_, [^bob]} -> :snapshot
+      {ref, []} -> receive do: ({^ref, :join, :red, [^bob]} -> :told)
+    end
+  end
 end

@@ -72,11 +72,17 @@ defmodule GlaPlus.Replay do
   replay this scenario: ...". Direct calls to clocks and timers in the
   instrumented modules can use the scenario's stubs. Replay follows
   `:global` locks and transactions and checks `:pg` membership on real
-  scopes. Other stubs, a `gen_statem`, `:global` names, `connect_all:
-  true`, lock retry delays, `Registry`, local `GenServer.stop`, timers,
-  the time of a call, and a receive that gives up after more than two
-  seconds are not replayed. What the script only sees when it runs
-  ends it with `COULD NOT REPLAY: step N: ...`. A program that compares `node()` with
+  scopes. It follows `:gen_statem` callbacks, `:global` names on two
+  nodes, or on three with `connect_all: true` (each step of a name server
+  is one message that the real one handles), `:rpc`, `:erpc` and real
+  `:erlang.start_timer/3` timers to self of up to 2000 ms. A timer with
+  other steps before it fires or is cancelled needs a delay of at least
+  1000 ms. Not replayed are other stubs, lock retry delays, `Registry`,
+  local `GenServer.stop`, state timeouts, `send_after`, the time of a
+  call, a receive that gives up after more than two seconds, and orders
+  that real name servers or connections cannot have. What the script only
+  sees when it runs ends it with `COULD NOT REPLAY: step N: ...`, which is
+  the last line for an error of the script itself too. A program that compares `node()` with
   the names of the scenario sees other names here (`:"left-1a2b@..."`),
   also in the arguments of the scenario.
 

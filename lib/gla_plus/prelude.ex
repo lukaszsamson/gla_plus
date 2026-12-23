@@ -702,6 +702,22 @@ defmodule GlaPlus.Prelude do
     abcast_send(rest, name, msg)
   end
 
+  # gen_server:abcast/2,3 wants an atom for each node: do_abcast/3 has no
+  # clause for anything else, when it comes to it (the nodes before it
+  # have been sent the request). GenServer.abcast/3 ignores the badarg.
+  @doc false
+  def erl_abcast(name, request), do: erl_abcast([node() | Node.list()], name, request)
+
+  def erl_abcast(nodes, name, request) when is_list(nodes) and is_atom(name),
+    do: do_abcast(nodes, name, {:"$gen_cast", request})
+
+  defp do_abcast([site | rest], name, msg) when is_atom(site) do
+    abcast_send([site], name, msg)
+    do_abcast(rest, name, msg)
+  end
+
+  defp do_abcast([], _, _), do: :abcast
+
   @doc false
   def rpc_call(site, job), do: rpc_call(site, job, :infinity)
 
@@ -779,8 +795,14 @@ defmodule GlaPlus.Prelude do
     rpc_answers(rest, answers, [answer | replies], bad)
   end
 
+  # erlang:spawn/2 takes a function of any arity, and a {Mod, Fun}: it is
+  # applied to no arguments in the new process, which ends with badarity
+  # (or badfun).
   @doc false
-  def node_spawn(site, job) when is_atom(site) and is_function(job, 0) do
+  def node_spawn(site, {mod, fun} = job) when is_atom(mod) and is_atom(fun),
+    do: node_spawn(site, fn -> :erlang.error({:badfun, job}) end)
+
+  def node_spawn(site, job) when is_atom(site) and is_function(job) do
     if site == node() do
       spawn(job)
     else
@@ -886,8 +908,11 @@ defmodule GlaPlus.Prelude do
 
   # erpc:execute_cast/3: no monitor and no reply. The worker ends normally
   # with any value; an error is raised again as {exception, {Reason, Stack}}.
+  # erpc:cast/2 looks at the node only (it is cast(N, erlang, apply, [Fun,
+  # []])): a function of another arity, or no function, fails in the
+  # worker.
   @doc false
-  def erpc_cast(site, job) when is_atom(site) and is_function(job, 0) do
+  def erpc_cast(site, job) when is_atom(site) do
     worker = fn ->
       try do
         job.()

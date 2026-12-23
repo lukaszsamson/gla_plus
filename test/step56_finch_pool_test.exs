@@ -1,7 +1,7 @@
 defmodule GlaPlus.Step56FinchPoolTest do
   @moduledoc """
   A protocol that did not drive the implementation: Finch's HTTP/1 pool
-  (finch 0.21.0, `Finch.HTTP1.Pool` over NimblePool 1.1.0), unmodified.
+  (finch 0.21.0, `Finch.HTTP1.Pool` over NimblePool 1.2.0), unmodified.
   It keeps itself in a `Registry`, its metrics in `atomics` behind a
   `persistent_term`, and starts its connections lazily.
 

@@ -30,12 +30,12 @@ explains when a script is refused and what a successful run establishes.
 | `GenServer.multi_call` and `abcast` | Yes | Both, with supported timers or `:infinity` | A server counted as bad may have handled the request. |
 | `:erpc` | Calls, casts, multicalls and request collections | Individual and collected requests, supported worker steps | Relative timeouts only. |
 | `:rpc` and `Node.spawn` | Selected calls and unlinked spawns | Selected RPCs only | Remote spawn requires a stable connection. |
-| `:global` names | Shared on two nodes and optionally on three | Default and custom resolvers, supported partition reports | OTP chooses write timing. No replay of a registrar reconnecting through a stale peer list. |
+| `:global` names | Shared on two nodes and optionally on three | Default and custom resolvers, supported partition reports | Each step of a name server is one message that the real one handles. Orders that a mailbox or a connection cannot have get no script. |
 | `:global` locks and transactions | Yes | Single attempts, including rollback | Retries use random delays on real peers. Some lock orders cannot be forced. |
 | `:pg` | Membership, discovery, reads and monitors | No monitor replay | A scope can apply several updates together. Duplicate joins by a process are unsupported. |
 | Registry | Local only | No | No distributed registry. |
 | `:gen_statem` | Yes | Calls, casts and queued events | No replay of state timeouts. |
-| Timers and clocks | Bounded virtual time and stubs | Selected stubs and short `start_timer` calls to self | Real time can run ahead of the trace. |
+| Timers and clocks | Bounded virtual time and stubs | Selected stubs and `start_timer` calls to self of up to 2 s | A timer with steps before it fires needs at least 1 s. |
 | `:sys` | Selected requests | No | A trace through OTP's system request protocol can be refused. |
 
 ## An example: two instances that each believe they hold
@@ -235,7 +235,8 @@ What the model has between nodes:
   `:pg.monitor/2` and `:pg.monitor_scope/1` return the snapshot and a
   reference for subsequent join and leave messages. The same observer
   cannot monitor the same group or scope twice. The checker refuses
-  remote updates with multiple membership changes under observation.
+  an update from another node with several changes of groups that are
+  watched; changes of other groups do not count.
 - `:global` names, locks and transactions (below).
 
 `view.connected` is `true` while every node sees every other (always,
@@ -775,7 +776,18 @@ reached:
   (`exit/1` and `:erlang.exit(self(), reason)` take effect at once and
   are modelled);
 - `monitor/3` with options other than `alias:` and `tag:`;
+- `Node.spawn/2` and `/4` on another node in a scenario whose code cuts
+  a link or stops a node, with `connect_all: true`, or while the two
+  nodes are not connected; and `Node.spawn_link`, `Node.spawn_monitor`
+  and `Node.spawn` with options, always;
 - a second join of a `:pg` group by one process;
+- a second `:pg.monitor` of a group, or `:pg.monitor_scope` of a scope,
+  by a process that has one already;
+- an update from another node with two or more changes that a `:pg`
+  monitor on this node is to be told of: two processes that join a
+  watched group in one call, or are cut off with it, or two watched
+  groups (with `monitor_scope` all are) of a process that is cut off.
+  Changes of groups that nobody watches do not count;
 - `Node.list(:known)`, which can include disconnected nodes,
   `:net_kernel.monitor_nodes/2` with options beyond a single
   `node_type` keyword, a second
@@ -890,6 +902,11 @@ What it does to the nodes besides passing packets on:
 - It asks the `:global` name server and the scopes of `:pg` for their
   state (`:sys.get_state/1`), to know that they have handled what they
   were given.
+- When the trace has `:global` names or the scenario `connect_all: true`,
+  it installs a debug function in each `:global` name server
+  (`:sys.install/2`), which holds the server in front of a message until
+  the trace's step for it. It suspends the process with which `:global`
+  begins an exchange of names until the trace has one.
 - A lock request of a process to the name server of its own node is not
   sent when the process sends it. The script keeps it and sends it, for
   that process, at the step in which the trace has the server handle it,
@@ -941,7 +958,9 @@ the delivery of its monitors, system request, answer and `DOWN` separately.
 If the nodes are already disconnected and `auto_connect: false`, OTP can
 consume the monitor messages before the script sees them. The script
 checks the target and the actual `:nodedown` exit before the caller
-handles it. It cannot observe the individual notifications in this case.
+handles it. It cannot observe the individual notifications in this case,
+and says so: the output has a line at the step ("only the exit reason of
+alice was observed"), and the line `TRACE MATCHED` names the step.
 
 The script puts stops in a private copy of the installed supervisor code for
 trees started by the scenario. This needs debug information in the
@@ -968,10 +987,18 @@ separately. `:erpc` and both multi calls monitor with a tag of their own
 mailbox with that message as it is.
 
 For `:erlang.start_timer/3` to self up to 2000 ms, including the timer
-inside a finite `multi_call`, the peer starts a real timer. The script
-waits for the timeout message with that exact reference and payload.
+inside a finite `multi_call`, the peer starts a real timer. At the step
+in which it fires the script waits until the timer is over and its
+message, with that reference and payload, is in the mailbox.
 Cancellation checks the reference and whether cancellation succeeded.
-A late cancellation or different mailbox order can prevent replay.
+A real timer runs while the script takes other steps. If the trace has
+any between the start of a timer and the step in which it fires or is
+cancelled, at least 1000 ms of the timer have to be left at each of them.
+Otherwise there is no script ("a timer of 30 ms with 8 steps before it
+fires is not replayed"): use a longer delay or a [stub](stubs.md). After
+each such step the script checks that the timer is still running. On a
+machine so busy that it is not, the run ends with `COULD NOT REPLAY: ...
+the machine was too slow for this timer`.
 
 For `:gen_statem`, replay checks the event type, content, state and data
 at callback entry. Both `:handle_event_function` and `:state_functions`
@@ -990,16 +1017,31 @@ answers, including the order in which the caller sees several names.
 It instruments the lookup and send in OTP's `:global.send/2` separately.
 The script checks the names and owners on each node for a finished law.
 
+Each step of a name server in the trace is one message that the real
+name server handles at that step: the end of a connection, the `DOWN` of
+a process with a name, a registration or removal, a report of a lost
+connection, a request to disconnect, the exchanged names. The script
+holds the server in front of such a message until then. After every step
+of the trace it compares the nodes each server lists, its names and their
+owners, the ends of connections it has not handled, and the reports and
+kills that are on the connections, with the model's state. A report that
+the trace never delivers, or a step that is missing, ends the run with
+`COULD NOT REPLAY`.
+
 On three shared nodes a cut can make the third node disconnect too.
 The script holds the real `lost_connection` and `remove_connection`
-packets until their steps and checks the links on both sides. The
-default resolver runs on OTP. Its kill can travel over the connection
-and the losing process must die with the expected reason. For a custom
+packets until their steps and checks the links on both sides, also where
+the trace has a server ignore a request to disconnect. The
+default resolver runs on OTP. Its kill comes from the node that
+resolves, can travel over the connection, and the losing process must die
+with the expected reason. For a custom
 resolver the script checks the name, both owners in order and the actual
-callback result on the resolving peer. The script
-does not schedule each internal table write or force an exchange to
-lose a race against a registration. Different answers, owners or links
-end the run with `COULD NOT REPLAY`.
+callback result on the resolving peer.
+
+If two nodes never use a global name in the trace, they run with
+`-connect_all false`. The model still has steps of their name servers
+after a cut or a reconnection. The script leaves these out and prints how
+many there were.
 
 For `:global.set_lock`, `:global.del_lock` and `:global.trans`, the script
 instruments private copies of OTP's `:global` and `:gen_server` modules.
@@ -1071,6 +1113,10 @@ What a step that matches has shown, by the kind of step:
 | a step of a process (a send, a call, a return, ...) | The process is let go and stops before the same operation, at the same line, with the same message or value (references, functions and stack traces are not told apart). |
 | a signal arrives | A packet of that kind between those two processes was on the connection and is handed to the node, with what was sent before it. |
 | a process takes a message | The real mailbox has it, with nothing before it but what the model has before it (or what the trace allows to be passed over). |
+| a step of a `:global` name server (a nodedown, a report, a request to disconnect, a registration change, applied names) | The real server was held in front of that message and has handled it now, and nothing else that the trace has a step for. The nodes it lists, its names and owners are the model's. |
+| "the name servers exchange registrations" | The real servers have begun the exchange (their locker was suspended until then) and have come as far as the trace says; a kill of the default resolver was sent by the resolving node. |
+| "time passes" | Nothing is done. The step in which the timer fires asks for this one. |
+| a timer fires | The real timer was running after the step before, and is over now. Its message, with its reference and content, is in the mailbox. |
 | "the lock server on N handles the request" | The request is given to the real name server now, or was given earlier (ahead of another packet), and for a server on another node the answer is on its way back. Not shown: that the server decided at this step. |
 | "the lock reply from N arrives" | The reply is handed to the caller's node, or was earlier. What it says is compared when the caller has all replies (`gl_reply`). |
 | "the lock server releases a disconnected holder" | Nothing is done: the real server did so when the connection ended. |
@@ -1087,6 +1133,18 @@ Some traces get no script, and the task prints why (`replay: not written
   arrives first. The model lets such signals be late. The trace is
   refused where it depends on that: where a receive gives up, or a server
   takes another message.
+- An order the `:global` name servers do not have. A name server handles
+  its mailbox in order: a report, a registration or a lock request that
+  the trace has it handle while the end of a connection is in its mailbox
+  gets no script. What name servers send each other is behind everything
+  that was sent before over the same connection: a registration on three
+  nodes that the trace has overtake a report of a lost connection gets
+  none either, which includes most registrations made directly after a
+  cut. Nor do a node that stops while the name servers are connected, a
+  cut while a registration or an exchange is under way, two
+  names in conflict in one exchange, and a conflict that
+  `:global.random_notify_name/3` or `:global.notify_all_name/3` decides.
+- A timer with less than 1000 ms left at a step before it fires.
 - Time outside the supported timer cases, including `send_after`,
   expired stop and start deadlines, and receives over two seconds. So there is no
   script for a stop or a `:sys.get_state` that times out and is answered
@@ -1156,11 +1214,14 @@ over: these steps are now counted like the others that can come back
 to a state, and after 16 of them in a row one state is taken with all
 its steps (`test/step131_kernel_review_test.exs`). A process that sends
 to a remote name forever can still fill the mailbox before another
-process gets a chance to crash. If the reduced search reaches the
-mailbox bound, the checker retries once with the steps apart and the
-same bounds. This can cost a full search. The result records the first
-overflow in `stats.node_steps_first.why`. A retry can uncover a crash
-but cannot turn that overflow into a pass.
+process gets a chance to crash, and one that takes unique integers or
+recurses can reach the integer or stack bound. If the reduced search
+stops at any bound, at a budget or at the time limit, the checker
+retries once with the steps apart and the same bounds and time limit.
+This can cost a full search, and twice the time limit. The result
+records what stopped the first search in
+`stats.node_steps_first.why`. A retry can uncover a crash but cannot
+turn that stop into a pass.
 
 The option is ignored, and the steps stay apart, for a scenario with a
 property of every state (`invariants:`, `props:`, `refines:`, `cover:`,

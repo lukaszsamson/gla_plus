@@ -3,7 +3,8 @@ defmodule GlaPlus.ReplayRuns do
   Runs the scripts of `GlaPlus.Replay` for the tests of the replay on
   several nodes, and counts the runs.
 
-  `GLA_REPLAY_RUNS` (1 unless set) is how often a test runs a script.
+  `GLA_REPLAY_RUNS` (1 unless set) is how often a test runs a script,
+  and `GLA_REPLAY_JOBS` (1) how many of these runs go at once.
   With `GLA_REPLAY_LOG` set to a file, every run adds a line to it: what
   the script's last line says (`REPRODUCED`, `OUTCOME MATCHED`, `NOT
   REPRODUCED`, `COULD NOT REPLAY`, or `OTHER`), its exit status and the
@@ -16,6 +17,32 @@ defmodule GlaPlus.ReplayRuns do
   @verdicts ["REPRODUCED", "OUTCOME MATCHED", "NOT REPRODUCED", "COULD NOT REPLAY"]
 
   def runs, do: String.to_integer(System.get_env("GLA_REPLAY_RUNS", "1"))
+
+  @doc "The time limit of a test (ms) for as many runs of its scripts."
+  def timeout(ms), do: ms * runs()
+
+  # The first result of `fun`, called for each run.
+  defp each_run(fun) do
+    jobs = String.to_integer(System.get_env("GLA_REPLAY_JOBS", "1"))
+
+    1..runs()
+    |> Task.async_stream(
+      fn _ ->
+        try do
+          {:ok, fun.()}
+        rescue
+          e in ExUnit.AssertionError -> {:failed, e, __STACKTRACE__}
+        end
+      end,
+      max_concurrency: jobs,
+      timeout: :infinity
+    )
+    |> Enum.map(fn
+      {:ok, {:ok, out}} -> out
+      {:ok, {:failed, e, stacktrace}} -> reraise(e, stacktrace)
+    end)
+    |> hd()
+  end
 
   @doc "Runs the script once, in `cwd`: `{output, exit status}`."
   def elixir(path, cwd \\ ".") do
@@ -38,12 +65,11 @@ defmodule GlaPlus.ReplayRuns do
 
   @doc "Each run ends with `REPRODUCED` and status 0. The output of the first."
   def reproduced(path) do
-    for _ <- 1..runs() do
+    each_run(fn ->
       {out, status} = elixir(path)
       assert {status, last(out)} == {0, "REPRODUCED"}, out
       out
-    end
-    |> hd()
+    end)
   end
 
   @doc """
@@ -51,12 +77,11 @@ defmodule GlaPlus.ReplayRuns do
   was taken, and the end is another one.
   """
   def not_reproduced(path, cwd \\ ".") do
-    for _ <- 1..runs() do
+    each_run(fn ->
       {out, status} = elixir(path, cwd)
       assert {status, last(out)} == {1, "NOT REPRODUCED"}, out
       out
-    end
-    |> hd()
+    end)
   end
 
   @doc """
@@ -64,12 +89,11 @@ defmodule GlaPlus.ReplayRuns do
   REPLAY: ...` that matches `reason`.
   """
   def could_not(path, reason, cwd \\ ".") do
-    for _ <- 1..runs() do
+    each_run(fn ->
       {out, status} = elixir(path, cwd)
       assert status == 3 and last(out) =~ "COULD NOT REPLAY" and last(out) =~ reason, out
       out
-    end
-    |> hd()
+    end)
   end
 
   @doc "A copy of the script in which `text`, which is there once, is `by`."

@@ -14,7 +14,8 @@ defmodule GlaPlus.Models.Pg do
   receive updates as the local scope applies them. `demonitor/1,2`
   flushes the corresponding notifications.
   Each subscriber can watch a group once and the
-  scope once. A remote update of multiple members with active monitors
+  scope once. An update from another node with more than one change in
+  the groups that are watched (all of them with a monitor of the scope)
   is unsupported.
 
   Not meant to be called on the BEAM.

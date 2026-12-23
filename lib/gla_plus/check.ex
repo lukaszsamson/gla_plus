@@ -300,12 +300,14 @@ defmodule GlaPlus.Check do
         again = run_scenario(%{scenario | node_steps: :forced_apart})
         %{again | stats: Map.put(again.stats, :node_steps_first, tried(first))}
 
-      # A row of preferred sends can fill the mailbox before the
-      # receiver of an earlier message can crash. Try the ordinary
-      # order once, with exactly the same bounds. Never promote an
-      # overflow to a pass, even if the second search were to disagree.
-      %__MODULE__{kind: :inconclusive, reason: "mailbox bound exceeded at " <> _} = first ->
-        if Scenario.node_steps?(scenario) do
+      # A process whose steps go first can reach a bound (a mailbox, an
+      # integer, the stack), a budget or the time limit before the
+      # receiver of an earlier message can crash. Whatever stopped the
+      # search, try the ordinary order once, with exactly the same
+      # bounds. Never promote such an end to a pass, even if the second
+      # search passes.
+      %__MODULE__{kind: :inconclusive} = first ->
+        if Scenario.node_steps?(scenario) and stopped?(first) do
           again = run_scenario(%{scenario | node_steps: :forced_apart})
           attempt = Map.put(tried(first), :why, first.reason)
           result = if again.kind == :pass, do: first, else: again
@@ -318,6 +320,13 @@ defmodule GlaPlus.Check do
         result
     end
   end
+
+  # Whether an inconclusive search was stopped before it had seen every
+  # state. Not when it was finished and no run ended well (vacuous: with
+  # the steps together the same runs end the same way), and not when TLC
+  # was never started (the translation took too long).
+  defp stopped?(%{reason: "vacuous: " <> _}), do: false
+  defp stopped?(%{stats: stats}), do: is_map_key(stats, :tlc_ms)
 
   # what an attempt cost that was given up, and why: the invariant that
   # failed in it

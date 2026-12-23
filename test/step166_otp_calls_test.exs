@@ -74,4 +74,85 @@ defmodule GlaPlus.Step166OtpCallsTest do
     assert [%{alice: {:ok, :abcast}, bob: {:ok, :hi}}] = r.terminals
     assert TwoNodes.run(dir, Fix.OtpCalls, :abcast, :receive_cast) == {{:ok, :abcast}, {:ok, :hi}}
   end
+
+  # what OTP takes and what it refuses late: the model has the outcomes
+  # that two nodes show
+  describe "arguments" do
+    for {function, expected} <- [
+          # (the node before the bad one has been sent the request)
+          erl_abcast_no_atom: [{:error, :function_clause}],
+          abcast_no_atom: [:abcast],
+          cast_arity: [{:ok, :ok}],
+          cast_no_function: [:ok],
+          cast_no_node: [{:error, {:erpc, :badarg}}],
+          spawn_atom: [{:error, :badarg}],
+          # (the monitor comes before or after the end)
+          spawn_arity: [{true, :badarity}, {true, :noproc}],
+          spawn_no_function: [{true, :badfun}, {true, :noproc}],
+          spawn_here: [{true, :badfun}, {true, :noproc}]
+        ] do
+      test "#{function}", %{dir: dir} do
+        {other, bob} =
+          if unquote(function in [:erl_abcast_no_atom, :abcast_no_atom]),
+            do: {:receive_cast, :hi},
+            else: {:idle, :ok}
+
+        expected = for e <- unquote(Macro.escape(expected)), do: {{:ok, e}, {:ok, bob}}
+
+        # (the process on the other node ends with an error, as it does there)
+        r =
+          Check.run(Map.put(scenario(unquote(function), other), :skip_generic, ["NoCrash"]))
+
+        ends = Enum.uniq(for t <- r.terminals || [], do: TwoNodes.norm({t.alice, t.bob}))
+        assert Enum.sort(ends) == expected, Check.format(r)
+
+        for _ <- 1..2 do
+          assert TwoNodes.run(dir, Fix.OtpCalls, unquote(function), other) in expected
+        end
+      end
+    end
+
+    test "a function of the wrong arity ends the worker of a cast and the spawned process" do
+      for function <- [:cast_arity, :spawn_arity] do
+        r = Check.run(scenario(function, :idle))
+        assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+      end
+    end
+  end
+
+  # programs with a mistake: the check finds it
+  describe "a wrong program" do
+    test "that takes the answers of a collection to come in the order of the requests" do
+      r = Check.run(scenario(:in_order, :idle))
+      assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+    end
+
+    test "that broadcasts before the other node has the name" do
+      r = Check.run(scenario(:early_abcast, :late_sink))
+      assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+    end
+
+    test "that takes a process of Node.spawn to send before its parent", %{dir: dir} do
+      r = Check.run(scenario(:spawn_then_send, :two_messages))
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+      ends = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
+
+      assert Enum.sort(Enum.uniq(ends)) ==
+               for(
+                 order <- [{:parent, :spawned}, {:spawned, :parent}],
+                 do: {{:ok, :ok}, {:ok, order}}
+               )
+
+      assert TwoNodes.run(dir, Fix.OtpCalls, :spawn_then_send, :two_messages) in ends
+    end
+  end
+
+  test "the assumptions say what a remote spawn is, and not that it is an :erpc call" do
+    r = Check.run(scenario(:remote, :idle))
+    assert Enum.any?(r.assumptions, &(&1 =~ "Node.spawn on another node"))
+    refute Enum.any?(r.assumptions, &(&1 =~ ":erpc workers"))
+    r = Check.run(scenario(:rpc, :idle))
+    assert Enum.any?(r.assumptions, &(&1 =~ ":erpc workers"))
+    refute Enum.any?(r.assumptions, &(&1 =~ "Node.spawn"))
+  end
 end

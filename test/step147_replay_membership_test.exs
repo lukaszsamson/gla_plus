@@ -5,7 +5,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
 
   @moduletag :tlc
   @moduletag :capture_log
-  @moduletag timeout: 600_000
+  @moduletag timeout: timeout(600_000)
   @fix Fix.ReplayMembership
 
   defp replay(left, right, who, value), do: replay(pair_(left, right, who, value))

@@ -42,7 +42,7 @@ EOF
 all=$(groups | awk '{print $1}')
 
 # (a file with slow tests that no group has would never run)
-grep -l -E '@(module|describe)?tag :slow' test/*.exs | while read -r f; do
+grep -l -E '@(module|describe)?tag[ (]:slow' test/*.exs | while read -r f; do
   groups | grep -qE " $f( |\$)" || echo "slow.sh: $f has slow tests and is in no group" >&2
 done
 chosen=""

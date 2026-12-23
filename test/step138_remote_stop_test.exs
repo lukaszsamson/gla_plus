@@ -79,7 +79,9 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert TwoNodes.run(dir, Fix.RemoteStop, :lost, :cut) in outcomes
   end
 
+  # (a stop within 120 ms, on real nodes too)
   @tag :full
+  @tag timing: :full
   test "waiting for the acknowledgement and the exit share one timeout", %{dir: dir} do
     same(dir, :shared_timeout, :slow, {:timeout, :shutdown},
       clock: :quiet,

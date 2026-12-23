@@ -55,12 +55,14 @@ stay there too. Other tests above about five seconds are `:full`.
 after the others, one by one. One that belongs to the full tier has
 `@tag :full` and `@tag timing: :full`.
 
-The generators of programs run in both tiers, with few programs:
-`scripts/partitions.sh` sets the sizes for each tier (`GLA_FUZZ_*`).
+The generators of programs run in both tiers: with the size given in
+each test in the full tier, and fewer programs in the fast one
+(`GLA_FUZZ_*` in `scripts/partitions.sh`).
 
 The budget is 10 minutes for the fast tier and 30 minutes for the full
 one, for each pair, with eight VMs on a machine with 12 cores. A test
-above about three minutes is `:slow`.
+above about three minutes is `:slow`. None of GLA+'s own is at present,
+so `scripts/slow.sh --gla` says so and runs nothing.
 
 The scripts divide the test files among VMs by the times in
 `test/support/times.csv`. After larger changes, refresh them from a run of

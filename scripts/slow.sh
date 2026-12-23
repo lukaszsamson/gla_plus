@@ -11,8 +11,9 @@
 #   scripts/slow.sh group97 group94 these groups only (to run one again)
 #   scripts/slow.sh --from group98  the groups from this one on (to resume)
 #   scripts/slow.sh --gla           the groups that test GLA+ itself: what a
-#                                   release runs. The others (upstream) check
-#                                   other projects' code and are no gate
+#                                   release runs (none at present: they fit
+#                                   in the full tier). The others (upstream)
+#                                   check other projects' code and are no gate
 #   scripts/slow.sh --list          the groups, their limits, kinds and files
 #
 # SLOW_LIMIT=SECONDS gives every group that limit instead of its own.
@@ -27,7 +28,6 @@ groups() {
 tracker  3600  upstream test/step10_tracker_lossy_test.exs test/step14_shard_model_test.exs
 db       3600  upstream test/step23_db_connection_test.exs test/step43_db_tree_test.exs
 oban     3600  upstream test/step87_oban_peer_test.exs test/step92_highlander_test.exs
-global   3600  gla      test/step96_three_nodes_test.exs
 group94  10800 upstream test/step94_group_two_shards_test.exs
 group97  10800 upstream test/step97_group_restart_test.exs
 group98  7200  upstream test/step98_group_three_nodes_test.exs
@@ -52,7 +52,10 @@ mode=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) mode=list ;;
-    --gla) chosen="$chosen $(groups | awk '$3 == "gla" {print $1}')" ;;
+    --gla)
+      gla=$(groups | awk '$3 == "gla" {print $1}')
+      [ -n "$gla" ] || { echo "slow.sh: no group tests GLA+ itself now"; exit 0; }
+      chosen="$chosen $gla" ;;
     --from) shift; from="$1" ;;
     --) shift; break ;;
     -*) echo "slow.sh: unknown option $1" >&2; exit 2 ;;

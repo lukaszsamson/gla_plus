@@ -106,8 +106,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
         {"pg_line", [:pg_far_a, :pg_far_b, :pg_far_c], [links: @line, auto_connect: false],
          {true, :both, :both}}
       ] do
-    if name == "pg", do: @tag(:slow)
-    if name not in ["global_shared", "apart", "pg"], do: @tag(:full)
+    if name not in ["global_shared", "apart"], do: @tag(:full)
 
     test "#{name}: one outcome in the model, and three nodes show it", %{dir: dir} do
       opts = unquote(Macro.escape(opts))

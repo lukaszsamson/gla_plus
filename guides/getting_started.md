@@ -10,8 +10,8 @@ schedule that produces it, the same schedule on the BEAM, and the repair.
 
 ## What you need
 
-- Elixir 1.19 or newer on Erlang/OTP 27 or newer (developed on Elixir
-  1.21-dev and OTP 28).
+- One of the three supported pairs: Elixir 1.19 on Erlang/OTP 27,
+  Elixir 1.20 on OTP 28, or Elixir 1.21 on OTP 29.
 - A JDK, version 11 or newer. `GLA_JAVA` names the `java` to use;
   otherwise Homebrew's OpenJDK and the `java` on the path are tried.
 - Nothing else. On first use `tla2tools.jar` (TLC 1.7.4) is downloaded
@@ -85,7 +85,7 @@ client's function has returned, `Result(c)` is what it returned.
 ## Run it
 
 Run from the checkout or prefix the example paths with `deps/gla_plus/`
-in a project using the Hex package. The scenario loads its source and
+in a project that depends on GLA+. The scenario loads its source and
 property files relative to its own directory.
 
     mix gla.check examples/counter/lost_update.exs --replay
@@ -177,11 +177,12 @@ properties":
 
 ## In your own project
 
-Add GLA+ to `deps/0` in `mix.exs` and run `mix deps.get`. Include the
-prerelease in the version requirement so Hex can select a beta.
+GLA+ is not on Hex yet; a Hex release may follow. Add the tag of the
+beta to `deps/0` in `mix.exs` as a git dependency and run `mix deps.get`.
 
 ```elixir
-{:gla_plus, "~> 0.1.0-beta.2", only: [:dev, :test], runtime: false}
+{:gla_plus,
+ github: "lukaszsamson/gla_plus", tag: "v0.1.0-beta.2", only: [:dev, :test], runtime: false}
 ```
 
 A scenario names the modules to check with `modules:`; they are read

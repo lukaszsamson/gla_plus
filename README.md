@@ -62,7 +62,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 165](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 174](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
@@ -85,8 +85,9 @@ the scenarios under `scenarios/` and the tests under `test/`.
 
 ## Scenarios in the repository
 
-These are in the repository's `scenarios/` directory, not in the Hex
-package.
+These are in the repository's `scenarios/` directory. They are not among
+the files of the package (a git dependency has them, as
+`deps/gla_plus/scenarios/`).
 
 | Scenario | Expected |
 |---|---|
@@ -111,17 +112,20 @@ finds the late deadline timeout that db_connection #355 fixed on the code
 before the fix. See
 [docs/STEP14.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP14.md).
 Later libraries (NimblePool, Finch, cowboy, Oban's `Peers.Global`,
-Highlander, phoenixframework/group and GenStage) are listed in "What a result means".
+Highlander, phoenixframework/group, GenStage and one replica of
+Horde.Registry) are listed in "What a result means".
 
 Scenario code can call `GlaPlus.Model.choose(options)`; the checker explores
 every option.
 
 ## Installation
 
-Add the beta to `deps/0` in `mix.exs` and run `mix deps.get`.
+GLA+ is not on Hex yet; a Hex release may follow. Add the tag of the
+beta to `deps/0` in `mix.exs` as a git dependency and run `mix deps.get`.
 
 ```elixir
-{:gla_plus, "~> 0.1.0-beta.2", only: [:dev, :test], runtime: false}
+{:gla_plus,
+ github: "lukaszsamson/gla_plus", tag: "v0.1.0-beta.2", only: [:dev, :test], runtime: false}
 ```
 
 See [Getting started](guides/getting_started.md#in-your-own-project)
@@ -129,9 +133,8 @@ for a scenario that uses your compiled modules.
 
 ## Requirements
 
-Elixir 1.19, 1.20 or 1.21 on OTP 27, 28 or 29
-([docs/STEP38.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP38.md)
-has what was run on which pair). A JDK 11 or newer: `GLA_JAVA`, or
+Elixir 1.19 on OTP 27, Elixir 1.20 on OTP 28 or Elixir 1.21 on OTP 29:
+these three pairs are supported and tested. A JDK 11 or newer: `GLA_JAVA`, or
 Homebrew's OpenJDK, or `java` on the path. Nothing else:
 `tla2tools.jar` (TLC 1.7.4) is fetched on first use into the user's
 cache directory and installed only when its SHA-256 is the pinned one;

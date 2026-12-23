@@ -235,7 +235,8 @@ What the model has between nodes:
   `:pg.monitor/2` and `:pg.monitor_scope/1` return the snapshot and a
   reference for subsequent join and leave messages. The same observer
   cannot monitor the same group or scope twice. The checker refuses
-  remote updates with multiple membership changes under observation.
+  an update from another node with several changes of groups that are
+  watched; changes of other groups do not count.
 - `:global` names, locks and transactions (below).
 
 `view.connected` is `true` while every node sees every other (always,
@@ -765,7 +766,18 @@ reached:
   (`exit/1` and `:erlang.exit(self(), reason)` take effect at once and
   are modelled);
 - `monitor/3` with options other than `alias:` and `tag:`;
+- `Node.spawn/2` and `/4` on another node in a scenario whose code cuts
+  a link or stops a node, with `connect_all: true`, or while the two
+  nodes are not connected; and `Node.spawn_link`, `Node.spawn_monitor`
+  and `Node.spawn` with options, always;
 - a second join of a `:pg` group by one process;
+- a second `:pg.monitor` of a group, or `:pg.monitor_scope` of a scope,
+  by a process that has one already;
+- an update from another node with two or more changes that a `:pg`
+  monitor on this node is to be told of: two processes that join a
+  watched group in one call, or are cut off with it, or two watched
+  groups (with `monitor_scope` all are) of a process that is cut off.
+  Changes of groups that nobody watches do not count;
 - `Node.list(:known)`, which can include disconnected nodes,
   `:net_kernel.monitor_nodes/2` with options beyond a single
   `node_type` keyword, a second
@@ -1146,11 +1158,14 @@ over: these steps are now counted like the others that can come back
 to a state, and after 16 of them in a row one state is taken with all
 its steps (`test/step131_kernel_review_test.exs`). A process that sends
 to a remote name forever can still fill the mailbox before another
-process gets a chance to crash. If the reduced search reaches the
-mailbox bound, the checker retries once with the steps apart and the
-same bounds. This can cost a full search. The result records the first
-overflow in `stats.node_steps_first.why`. A retry can uncover a crash
-but cannot turn that overflow into a pass.
+process gets a chance to crash, and one that takes unique integers or
+recurses can reach the integer or stack bound. If the reduced search
+stops at any bound, at a budget or at the time limit, the checker
+retries once with the steps apart and the same bounds and time limit.
+This can cost a full search, and twice the time limit. The result
+records what stopped the first search in
+`stats.node_steps_first.why`. A retry can uncover a crash but cannot
+turn that stop into a pass.
 
 The option is ignored, and the steps stay apart, for a scenario with a
 property of every state (`invariants:`, `props:`, `refines:`, `cover:`,

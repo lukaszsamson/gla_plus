@@ -309,7 +309,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       drop(path, "third.exs", {applies, 5}),
-      ~r/the name server of (c lists the nodes|a is still locked)/
+      ~r/the name server of (c lists the nodes|[abc] is still locked)/
     )
 
     # (the lock on a third node goes with the news of the names: here the

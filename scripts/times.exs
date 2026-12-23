@@ -4,9 +4,10 @@
 #     elixir scripts/times.exs RAW...
 #
 # RAW: a times.csv that a full or upstream run left in its log directory
-# (scripts/check.sh, scripts/matrix.sh, scripts/upstream.sh). A run of the
-# full tier gives the times of the fast one too. A file that RAW does not have keeps its line, unless
-# it is gone.
+# (scripts/check.sh, scripts/matrix.sh, scripts/upstream.sh). A run
+# refreshes the lines of its own tier only: the generators are smaller in
+# the fast one. A file that RAW does not have keeps its line, unless it is
+# gone.
 path = "test/support/times.csv"
 
 raw =
@@ -23,7 +24,7 @@ tiers = fn tags ->
     "upstream" in tags -> ["upstream"]
     "slow" in tags -> []
     "full" in tags -> ["full"]
-    full? -> ["fast", "full"]
+    full? -> ["full"]
     true -> ["fast"]
   end
 end

@@ -55,11 +55,12 @@ comparison with real nodes or the BEAM. Tests named after a false pass
 stay there too. Other tests above about five seconds are `:full`.
 
 `:timing` marks tests that depend on real time. The scripts run them
-after the others, one by one. They run in both tiers.
+after the others, one by one. One that belongs to the full tier has
+`@tag :full` and `@tag timing: :full`.
 
 The scripts divide the test files among VMs by the times in
 `test/support/times.csv`. After larger changes, refresh them from a run of
-the full tier: `elixir scripts/times.exs PATH/times.csv`, with the
+each tier: `elixir scripts/times.exs PATH/times.csv`, with the
 `times.csv` the run left in its log directory.
 
 ## Upstream checks are not a gate

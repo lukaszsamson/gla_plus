@@ -147,14 +147,20 @@ done
 failed=0
 for p in $pids; do wait "$p" || failed=1; done
 
+# (--only wins over the tier's excludes, so a test of the full tier says
+# `timing: :full`, and the fast tier takes only those with `:timing`)
 timing=""
+case "$TIER" in
+  fast) only=timing:true tagged='tag[ (]:timing' ;;
+  *) only=timing tagged='tag[ (](:timing|timing:)' ;;
+esac
 for f in $files; do
-  grep -qE '@(module|describe)?tag[ (]:timing' "${f%%:*}" && timing="$timing $f"
+  grep -qE "$tagged" "${f%%:*}" && timing="$timing $f"
 done
 if [ -n "$timing" ]; then
   copy "$OUT/timing.dir"
   # shellcheck disable=SC2086
-  run timing --only timing "$@" $timing || failed=1
+  run timing --only "$only" "$@" $timing || failed=1
 fi
 
 # (what was fetched and compiled for the first time is kept)

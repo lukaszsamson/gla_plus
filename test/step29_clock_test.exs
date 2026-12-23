@@ -56,7 +56,7 @@ defmodule GlaPlus.Step29ClockTest do
   describe "clock: :quiet (code takes no time)" do
     for {fun, value} <- cases do
       @tag :full
-      if fun == :time_left, do: @tag(:timing)
+      if fun == :time_left, do: @tag(timing: :full)
 
       test "#{fun}" do
         fun = unquote(fun)

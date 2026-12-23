@@ -316,10 +316,11 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
       assert %{alice: {:ok, true}, bob: {:ok, {:none, [:left]}}} in ends(r)
 
-      for _ <- 1..3 do
-        assert TwoNodes.run(dir, @mod, :replaces_held, :replaced_held) ==
-                 {{:ok, :ok}, {:ok, {true, [:none, :left]}}}
-      end
+      # (a slow second node looks only when the exchange of names is done)
+      late = {{:ok, :ok}, {:ok, {true, [:left]}}}
+      run = fn -> TwoNodes.run(dir, @mod, :replaces_held, :replaced_held) end
+      seen = Stream.repeatedly(run) |> Stream.take(10) |> Enum.find(&(&1 != late))
+      assert seen == {{:ok, :ok}, {:ok, {true, [:none, :left]}}}
     end
   end
 

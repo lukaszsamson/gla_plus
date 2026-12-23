@@ -1,0 +1,189 @@
+#!/bin/sh
+# Runs one tier of the tests in several VMs at the same time, in a
+# checkout that is compiled already. scripts/matrix.sh, scripts/check.sh
+# and scripts/upstream.sh use it; it is not meant to be run by hand.
+#
+#   TIER   fast, full, or upstream (upstream-default: without :slow)
+#   PARTS  partitions
+#   LIMIT  seconds for the whole run
+#   OUT    a directory for the logs and the partitions' files (absolute)
+#
+# Arguments: test files (none: all that have tests of the tier) and
+# options for `mix test`.
+#
+# Each partition is a copy of the sources with a `_gla` and a TMPDIR of
+# its own, because tests write files with fixed names there, and names
+# made with System.unique_integer/1 are unique in one VM only. The build
+# (_build, made before) is copied too and compiled again there, since Mix
+# compiles everything for another directory. That must not be left to the
+# tests that run Mix tasks: `mix test` compiles without debug information,
+# which the model compiler reads. test/support/times.csv says how long
+# each file takes; the files are divided by that. Tests tagged :timing
+# (real time decides what they see) run after the partitions, one by one.
+#
+# OUT/N.log, OUT/timing.log and OUT/times.csv (for scripts/times.exs) stay.
+# The last line printed is the summary. Exit status 1 if anything failed.
+# (read to its end before it starts: it can be edited during a long run)
+{
+: "${TIER:=fast}"
+: "${PARTS:=8}"
+: "${LIMIT:=3600}"
+: "${OUT:?a directory for the logs}"
+start=$(date +%s)
+export GLA_TIER="$TIER"
+unset MIX_BUILD_ROOT MIX_BUILD_PATH
+[ -d "_build/${MIX_ENV:=test}" ] || { echo "partitions.sh: compile first" >&2; exit 1; }
+export MIX_ENV
+
+# The generators make fewer programs in the fast tier (each test has its
+# own, larger, default; scripts/fuzz.sh makes many more).
+if [ "$TIER" = fast ]; then
+  export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-1}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-3}" \
+    GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-1}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
+fi
+
+files=""
+for arg; do
+  shift
+  case "$arg" in
+    test/*.exs|test/*.exs:*) files="$files $arg" ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
+
+all=$(find test -name '*_test.exs' -not -path 'test/fixtures/*' | sort)
+# shellcheck disable=SC2086
+upstream=$(grep -lE '@(module|describe)?tag :upstream' $all)
+if [ -z "$files" ]; then
+  case "$TIER" in
+    upstream*) files=$upstream ;;
+    *)
+      # (a file all of whose tests are upstream's has nothing to run)
+      # shellcheck disable=SC2086
+      whole=$(grep -lE '@moduletag :upstream' $all)
+      for f in $all; do
+        echo "$whole" | grep -qx "$f" || files="$files $f"
+      done
+      ;;
+  esac
+fi
+
+for f in $files; do
+  [ -f "${f%%:*}" ] || { echo "partitions.sh: no file ${f%%:*}" >&2; exit 1; }
+done
+
+rm -rf "$OUT"
+mkdir -p "$OUT" || exit 1
+export GLA_TIMES="$OUT/times.csv"
+: >"$GLA_TIMES"
+
+# The longest file first, each to the partition with the least to do. A
+# file without a recorded time counts as 20 s.
+# shellcheck disable=SC2086
+printf '%s\n' $files | awk -F, -v tier="${TIER%%-*}" '
+  FILENAME != "-" { if ($1 == tier) ms[$2] = $3; next }
+  { f = $1; sub(/:.*/, "", f); print (f in ms ? ms[f] : 20000), $1 }
+' test/support/times.csv - | sort -k1,1rn -k2 | awk -v parts="$PARTS" -v out="$OUT" '
+  { best = 1
+    for (i = 2; i <= parts; i++) if (sum[i] < sum[best]) best = i
+    sum[best] += $1 + 200
+    print $2 > (out "/" best ".files") }
+'
+
+# (a clone where the disk can)
+clone() { cp -cR "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -R "$1" "$2"; }; }
+
+# A copy of the sources (uncommitted changes and new files too).
+copy() {
+  mkdir -p "$1/tmp" "$1/src/_gla" || return 1
+  git ls-files -co --exclude-standard | while IFS= read -r f; do
+    [ -e "$f" ] && printf '%s\n' "$f"
+  done | tar -cf - -T - | tar -xf - -C "$1/src" || return 1
+  ln -sfn "$(cd deps && pwd -P)" "$1/src/deps"
+  mkdir "$1/src/_build" && clone "_build/$MIX_ENV" "$1/src/_build/$MIX_ENV" || return 1
+  # (the checkouts of other projects)
+  case "$TIER" in
+    upstream*) [ ! -d _gla/upstream ] || clone _gla/upstream "$1/src/_gla/upstream" ;;
+  esac
+}
+
+# mix test in a copy, stopped when the time of the whole run is over
+# (with the JVMs it started, which the path of the copy names)
+run() {
+  name=$1
+  shift
+  left=$((LIMIT - $(date +%s) + start))
+  [ "$left" -gt 0 ] || { echo "no time left" >"$OUT/$name.log"; return 142; }
+  began=$(date +%s)
+  (
+    cd "$OUT/$name.dir/src" || exit 1
+    mix compile --no-deps-check >"$OUT/$name.compile" 2>&1 ||
+      { cat "$OUT/$name.compile"; exit 1; }
+    rm "$OUT/$name.compile"
+    TMPDIR="$OUT/$name.dir/tmp" MIX_TEST_PARTITION=$name \
+      perl -e 'alarm shift; exec @ARGV or die $!' "$left" \
+      mix test --no-compile --no-deps-check "$@"
+  ) >"$OUT/$name.log" 2>&1
+  status=$?
+  if [ "$status" -eq 142 ]; then
+    pkill -9 -f "$OUT/$name.dir/"
+    echo "cut off by LIMIT=$LIMIT" >>"$OUT/$name.log"
+  fi
+  echo "exit $status after $(($(date +%s) - began)) s" >>"$OUT/$name.log"
+  return "$status"
+}
+
+pids=""
+for list in "$OUT"/*.files; do
+  [ -e "$list" ] || continue
+  i=$(basename "$list" .files)
+  (
+    copy "$OUT/$i.dir" || { echo "no copy" >"$OUT/$i.log"; exit 1; }
+    # shellcheck disable=SC2046
+    run "$i" --exclude timing "$@" $(cat "$list")
+  ) &
+  pids="$pids $!"
+done
+failed=0
+for p in $pids; do wait "$p" || failed=1; done
+
+# (--only wins over the tier's excludes, so a test of the full tier says
+# `timing: :full`, and the fast tier takes only those with `:timing`)
+timing=""
+case "$TIER" in
+  fast) only=timing:true tagged='tag[ (]:timing' ;;
+  *) only=timing tagged='tag[ (](:timing|timing:)' ;;
+esac
+for f in $files; do
+  grep -qE "$tagged" "${f%%:*}" && timing="$timing $f"
+done
+if [ -n "$timing" ]; then
+  copy "$OUT/timing.dir"
+  # shellcheck disable=SC2086
+  run timing --only "$only" "$@" $timing || failed=1
+fi
+
+# (what was fetched and compiled for the first time is kept)
+case "$TIER" in
+  upstream*)
+    mkdir -p _gla/upstream
+    for d in "$OUT"/*.dir/src/_gla/upstream/*; do
+      [ -d "$d" ] && [ ! -e "_gla/upstream/$(basename "$d")" ] && mv "$d" _gla/upstream/
+    done
+    ;;
+esac
+
+# The directories of failed runs would fill the disk; KEEP=1 keeps them.
+[ -n "$KEEP" ] || rm -rf "$OUT"/*.dir
+
+excluded=$(grep -hoE '[0-9]+ excluded' "$OUT"/*.log | awk '{n += $1} END {print n + 0}')
+counts=$(awk -F, '$0 !~ /"\(module\)"$/ {if ($3 == "passed") p++; else f++}
+  END {printf "%d passed, %d failed", p, f}' "$GLA_TIMES")
+spread=$(sed -n 's/^exit .* after \([0-9]*\) s$/\1/p' "$OUT"/[0-9]*.log | sort -n |
+  awk 'NR == 1 {a = $1} {b = $1} END {printf "%d-%d s", a, b}')
+cut=""
+[ -s "$GLA_TIMES" ] || { echo "no test ran" >&2; failed=1; }
+grep -lE '^(cut off by LIMIT|no time left)' "$OUT"/*.log >/dev/null 2>&1 && cut=", CUT OFF"
+echo "$counts, $excluded excluded$cut, $(($(date +%s) - start)) s (partitions $spread)"
+exit $failed
+}

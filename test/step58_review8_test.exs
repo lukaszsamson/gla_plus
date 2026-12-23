@@ -75,6 +75,8 @@ defmodule GlaPlus.Step58Review8Test do
         sup_stream: [spawned6: :boom],
         six: []
       ] do
+    if fun not in [:alias_start], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))

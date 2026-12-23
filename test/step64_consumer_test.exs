@@ -53,6 +53,7 @@ defmodule GlaPlus.Step64ConsumerTest do
     %{umbrella: umbrella, consumer: Path.join(umbrella, "apps/consumer")}
   end
 
+  @tag :full
   test "from the umbrella's root: the pass, the counterexample with each application's own file",
        %{umbrella: umbrella} do
     {out, status} = mix(umbrella, ["gla.check", "apps/consumer/gla/repaired.exs", "--exhaustive"])
@@ -85,6 +86,7 @@ defmodule GlaPlus.Step64ConsumerTest do
     assert out =~ "REPRODUCED"
   end
 
+  @tag :full
   test "mix test in the application: checks run from ExUnit", %{consumer: consumer} do
     {out, status} = mix(consumer, ["test"], "test")
     assert status == 0, out

@@ -72,6 +72,7 @@ defmodule GlaPlus.Step41Review6Test do
         closure_param: [],
         closure_param_enum: []
       ] do
+    @tag :full
     test "#{fun}: as on the BEAM" do
       {r, results} = model(unquote(fun), unquote(opts))
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -81,6 +82,7 @@ defmodule GlaPlus.Step41Review6Test do
 
   # (since step 41 of the notes: the start gives up, within the bound
   # max_call_timeouts; the process it killed is the one the run started)
+  @tag :full
   test "a start with a finite timeout gives up as on the BEAM" do
     assert beam(:start_timeout) == {:error, :timeout}
 
@@ -96,6 +98,7 @@ defmodule GlaPlus.Step41Review6Test do
 
   # (since step 33: the request goes through OTP's own gen:call, whose tag
   # is the improper list [alias | ref], and the kernel answers get_state)
+  @tag :full
   test "sys:get_state of a GenServer, through sys and written out by hand" do
     for {fun, expected} <- [sys_get_state: 7, sys_by_hand: {:ok, 7}] do
       assert beam(fun) == expected
@@ -124,6 +127,7 @@ defmodule GlaPlus.Step41Review6Test do
       {:ok, r: r, scenario: scenario(:exits_normal, [])}
     end
 
+    @tag :full
     test "without an expectation there is no verdict", %{r: r, scenario: scenario} do
       path =
         Path.join(System.tmp_dir!(), "gla_r6_replay_#{System.unique_integer([:positive])}.exs")
@@ -136,6 +140,7 @@ defmodule GlaPlus.Step41Review6Test do
       assert code == 2
     end
 
+    @tag :full
     test "a client that ends with exit(:normal) is not reported as waiting", %{
       r: r,
       scenario: scenario
@@ -160,6 +165,7 @@ defmodule GlaPlus.Step41Review6Test do
       end
     end
 
+    @tag :full
     test "an expectation for something that is not a client is refused", %{
       r: r,
       scenario: scenario

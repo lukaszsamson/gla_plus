@@ -65,6 +65,7 @@ defmodule GlaPlus.Step114RandomSpeedTest do
     assert sim =~ ~s{Halt(<<"overflow", "mailbox", q>>}
   end
 
+  @tag :full
   test "a random search runs TLC with GlaSimNext and the constraint" do
     r = counter("cfg", :increment_atomically, runs: 2, depth: 40, seed: 1)
     cfg = File.read!(Path.join(r.dir, "MC.cfg"))
@@ -75,6 +76,7 @@ defmodule GlaPlus.Step114RandomSpeedTest do
   end
 
   describe "with the run ended at its end" do
+    @tag :full
     test "a law of the end state is found, with a trace that is formatted" do
       for seed <- 1..3 do
         r =
@@ -89,6 +91,7 @@ defmodule GlaPlus.Step114RandomSpeedTest do
       end
     end
 
+    @tag :full
     test "code that passes is no violation found, never a pass, and the runs end early" do
       for seed <- 1..3 do
         r =

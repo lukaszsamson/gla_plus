@@ -68,6 +68,8 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
         {"custom_resolver", :custom_owner, :custom_challenger, [clock: :quiet]},
         {"lost_reply", :lock_disconnect_race, :lock_reply_race, []}
       ] do
+    if name not in ["lock_refused"], do: @tag(:full)
+
     test "#{name}: what two nodes show is one of the model's outcomes", %{dir: dir} do
       outcomes =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))

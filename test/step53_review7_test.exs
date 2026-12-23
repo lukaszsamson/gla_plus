@@ -63,6 +63,8 @@ defmodule GlaPlus.Step53Review7Test do
         :pg_stop,
         :timer_to_name
       ] do
+    if fun not in [:timer_to_name], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), [])
@@ -80,6 +82,7 @@ defmodule GlaPlus.Step53Review7Test do
     assert r.reason =~ "enumeration of a struct"
   end
 
+  @tag :full
   test "two processes start the same registry: one starts it, the other is told" do
     r =
       Check.run(%{

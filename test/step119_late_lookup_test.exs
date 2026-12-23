@@ -108,6 +108,7 @@ defmodule GlaPlus.Step119LateLookupTest do
           {"monitor", [:watches, :relays, :boxes_on_go], {{{:box, :c}, :noproc}, :boxed},
            [{{{:box, :c}, :normal}, :boxed}]}
         ] do
+      @tag :full
       test "#{name}: lost or noproc, and found (which the lookup at the send did not have)",
            %{dir: dir} do
         {a, c} = unquote(Macro.escape(before))
@@ -130,6 +131,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       end
     end
 
+    @tag :full
     test "call: the monitor finds nobody and the request finds the server", %{dir: dir} do
       funs = [:asks, :relays, :serves_on_go]
       {r, outcomes} = three("call", funs, [])
@@ -163,6 +165,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert outcomes == [ok3(:sent, [])]
     end
 
+    @tag :full
     test "async_signals: the same outcomes" do
       {_, outcomes} = three("send_async", [:sends, :relays, :takes_name], async_signals: true)
       assert outcomes == Enum.sort(for l <- [[], [2], [1, 2]], do: ok3(:sent, l))
@@ -190,6 +193,8 @@ defmodule GlaPlus.Step119LateLookupTest do
           # there, and no DOWN message comes when the process ends
           {"demonitor", :unwatches, :boxes_tells, {{true, :nothing}, :boxed}}
         ] do
+      if name not in ["demonitor"], do: @tag(:full)
+
       test "#{name}", %{dir: dir} do
         {a, b} = unquote(Macro.escape(expected))
         {r, outcomes} = two(unquote(name), unquote(left), unquote(right), [])
@@ -204,6 +209,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       end
     end
 
+    @tag :full
     test "the node stops while the monitor is on its way, or after: noconnection", %{dir: dir} do
       {_, outcomes} = two("monitor_halt", :watches_halt, :boxes, [])
       down = {:ok, {{:box, :right}, :noconnection}}
@@ -221,6 +227,7 @@ defmodule GlaPlus.Step119LateLookupTest do
   end
 
   describe "two nodes, races" do
+    @tag :full
     test "sent and taken at any moment: none, the second, or both in their order", %{dir: dir} do
       {r, outcomes} = two("now", :sends_now, :takes_name_now, [])
       assert r.kind == :counterexample
@@ -232,6 +239,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
+    @tag :full
     test "the monitor of a name nobody has, and the link goes: noproc, or noconnection when its answer was on its way",
          %{dir: dir} do
       {_, outcomes} = two("monitor_nobody_cut", :watches_nobody_cut, :boxes, [])
@@ -249,6 +257,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
+    @tag :full
     test "the name goes from one server to another while a call is made", %{dir: dir} do
       {_, outcomes} = two("moving", :asks_moving, :moves, @timed)
       moved = fn reply, counts -> {{:ok, {reply, counts}}, {:ok, :moved}} end
@@ -273,6 +282,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
+    @tag :full
     test "the server is killed and a new one takes the name while a call is made", %{dir: dir} do
       opts = @timed ++ [expect_exit: [spawned1: :killed]]
       restarted = fn reply, count -> {{:ok, {reply, count}}, {:ok, :restarted}} end
@@ -310,6 +320,7 @@ defmodule GlaPlus.Step119LateLookupTest do
 
   # Until step 123 such a run failed GlaNodeStepsOk and was checked again
   # with the steps apart (test/step123_named_together_test.exs has more).
+  @tag :full
   test "node_steps: :together with a signal to a name of another node: the ends of the steps apart" do
     {apart, _} = two("steps_apart", :sends_now, :takes_name_now, [])
     {r, _} = two("steps_together", :sends_now, :takes_name_now, node_steps: :together)
@@ -321,6 +332,7 @@ defmodule GlaPlus.Step119LateLookupTest do
     assert r.stats.distinct <= apart.stats.distinct
   end
 
+  @tag :full
   test "the result says when a name of another node is looked up" do
     {r, _} = two("assumes", :sends_after, :has_name, [])
     delivery = Enum.find(r.assumptions, &String.starts_with?(&1, "delivery:"))

@@ -26,6 +26,7 @@ defmodule GlaPlus.Step94TranslationFixesTest do
     {:ok, dir: dir}
   end
 
+  @tag :full
   test "a receive with a guard of several alternatives on the whole message" do
     exprs = [
       ~S|send(self(), {:b, 1, 2}); send(self(), {:a, 1}); receive do m when (elem(m, 0) == :a and tuple_size(m) == 2) or (elem(m, 0) == :c and tuple_size(m) == 3) -> m after 0 -> :none end|,
@@ -38,6 +39,8 @@ defmodule GlaPlus.Step94TranslationFixesTest do
   end
 
   for fun <- [:after_case, :in_message] do
+    if fun not in [:after_case], do: @tag(:full)
+
     test "#{fun}: the model's outcome is the nodes'", %{dir: dir} do
       r =
         Check.run(%{

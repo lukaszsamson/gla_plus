@@ -13,6 +13,7 @@ defmodule GlaPlus.Step66RequestsTest do
   @moduletag :capture_log
   @moduletag timeout: 900_000
 
+  @tag :full
   test "send_request and the three ways to take the reply: the BEAM's outcome and no other" do
     stmts = [
       # the reply
@@ -72,6 +73,7 @@ defmodule GlaPlus.Step66RequestsTest do
   # Review round 10 (GPT): the reply was {Ref, Reply} in the model, so a
   # message of the program's own with that shape was taken for it. It is
   # {[alias | Ref], Reply}, as gen.erl has it.
+  @tag :full
   test "a message that only looks like a reply is not one" do
     source = """
     isolated(fn ->
@@ -115,6 +117,7 @@ defmodule GlaPlus.Step66RequestsTest do
   end)
   """
 
+  @tag :full
   test "a reply after the timeout: dropped after receive_response/2, taken after wait_response/2" do
     given_up = String.replace(@late, "WAIT", "receive_response")
     kept = String.replace(@late, "WAIT", "wait_response")

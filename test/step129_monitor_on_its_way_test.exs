@@ -88,12 +88,14 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
     assert Enum.uniq(real(dir, funs)) -- outcomes == []
   end
 
+  @tag :full
   test "send, monitor, the link goes: the message can be lost", %{dir: dir} do
     outcomes = [{:noconnection, :got}, {:noconnection, :lost}]
     same(dir, [:sends_watches_cuts, :hears_note], outcomes)
     same(dir, [:casts_watches_cuts, :hears_note], outcomes)
   end
 
+  @tag :full
   test "the process ends before the request arrives: noproc", %{dir: dir} do
     same(dir, [:watches_late, :passes, :ends_worker], [
       {:noproc, :passed, :shutdown},
@@ -101,6 +103,7 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
     ])
   end
 
+  @tag :full
   test "... the monitor of a request, and of a call", %{dir: dir} do
     outcomes = [
       {1, :passed, :shutdown},
@@ -112,22 +115,26 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
     same(dir, [:calls_late, :passes, :ends_server], outcomes)
   end
 
+  @tag :full
   test "the request keeps its place among its sender's messages", %{dir: dir} do
     same(dir, [:watches_stops, :ends_one], [{:shutdown, :shutdown}])
     same(dir, [:stops_watches, :ends_one], [{:noproc, :shutdown}, {:shutdown, :shutdown}])
   end
 
+  @tag :full
   test "... and among those to other processes of that node", %{dir: dir} do
     same(dir, [:notes_watches, :passes, :hears_first], [{:shutdown, :passed, :note_first}])
     same(dir, [:large_watches, :passes, :hears_large], [{:shutdown, :passed, :large_first}])
     same(dir, [:watches_notes, :idles, :note_ends], [{:shutdown, :idle, :ended}])
   end
 
+  @tag :full
   test "demonitor while the request is on its way, and after the link has gone", %{dir: dir} do
     same(dir, [:unwatches_cuts, :answers], [{{true, :none, :none}, :told}])
     same(dir, [:cut_unwatches, :answers], [{{false, :none}, :told}, {{true, :none}, :told}])
   end
 
+  @tag :full
   test "a call under way when the link goes", %{dir: dir} do
     same(dir, [:calls_cut, :serves], [{1, 2}, {:nodedown, 1}, {:nodedown, 2}])
   end

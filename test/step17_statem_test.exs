@@ -68,6 +68,8 @@ defmodule GlaPlus.Step17StatemTest do
          "next_event before queued messages; a zero timeout is an event at once"},
         {"light_stop", {Fix.Light, nil}, [c1: :stop], [[bye: false]], "stop_and_reply"}
       ] do
+    if name not in ["door_script"], do: @tag(:full)
+
     test "#{name}: #{what}" do
       outcomes = model(unquote(name), unquote(Macro.escape(statem)), unquote(clients))
       assert outcomes == unquote(Macro.escape(expected))

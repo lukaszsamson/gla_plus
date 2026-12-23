@@ -39,6 +39,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
   end
 
   describe "controls" do
+    @tag :full
     test ":erpc: another program, another end, an answer before its request" do
       path = script(pair(:remote, :idle, {:right, :left, :left, false}))
       text = "def remote(bob), do: :erpc.call(node(bob),"
@@ -58,6 +59,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
       could_not(bad, ~r/cannot arrive|has not been started/)
     end
 
+    @tag :full
     test "multi_call: the nodes in another order, another end" do
       path = script(pair(:both, :serve, {[right: :right, left: :left], []}))
       text = "GenServer.multi_call([node(bob), node()], :worker, :where)"
@@ -78,6 +80,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
 
   # The worker of an :erpc call ends with exit({ref, :return, value}), and
   # a process that the job has linked to it ends with that reason too.
+  @tag :full
   test "a process linked to the worker of an :erpc call ends with the worker" do
     path =
       pair(:linked, :idle, :gone)
@@ -128,6 +131,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
       })
     end
 
+    @tag :full
     test "makes the connection again" do
       path = script(late(:up))
       assert reproduced(path) =~ "alice: {:ok, :up}"
@@ -161,6 +165,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
   # :erpc reads the clock itself for a call with a time. The model has
   # :erpc as a part of its own, without that: the stub is for the
   # program's calls, and the script's copy of :erpc keeps the real clock.
+  @tag :full
   test "a stub of the clock is not put into the script's copy of :erpc" do
     fix = Fix.ReplayControls
 
@@ -196,6 +201,8 @@ defmodule GlaPlus.Step141ReplayCallsTest do
         {:raised, :idle, :broken},
         {:checked, :idle, {:response, {:right, :left, :left, false}}}
       ] do
+    if left not in [:async_request], do: @tag(:full)
+
     test "#{left} on two nodes" do
       pair(unquote(left), unquote(right), unquote(Macro.escape(value)))
       |> script()

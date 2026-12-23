@@ -61,6 +61,8 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
         rest_for_one: [spawned3: :crashed],
         simple_one_for_one: []
       ] do
+    if fun not in [:terminate_restart_delete], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))
@@ -70,6 +72,7 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
   end
 
   # (more of it in step 57)
+  @tag :full
   test "Task.async_stream: the BEAM's outcome" do
     {r, results} = run(:async_stream, [])
     assert r.kind == :pass and r.exhaustive, Check.format(r)

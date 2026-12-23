@@ -49,6 +49,7 @@ defmodule GlaPlus.Step0HandModelTest do
     assert length(out.trace) > 5
   end
 
+  @tag :full
   test "buggy counter: terminal counter values are exactly {1, 2}" do
     out = run("counter_buggy", @generic)
     assert out.outcome == :no_error
@@ -61,11 +62,13 @@ defmodule GlaPlus.Step0HandModelTest do
     assert out.terminals == [2]
   end
 
+  @tag :full
   test "repaired counter: the successful terminal state is reachable" do
     out = run("counter_fixed", ["GlaNotSuccess"])
     assert out.outcome == {:invariant, "GlaNotSuccess"}
   end
 
+  @tag :full
   test "mailbox bound exceeded stops the run as a halt, not as a deadlock or a pass" do
     dir =
       RunDir.prepare(

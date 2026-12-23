@@ -130,6 +130,8 @@ defmodule GlaPlus.Step99NodeRestartTest do
           {"pg", :pg_watch, :pg_member, :pg_member_again,
            {{:ok, {:back, false}}, @gone, {:ok, true}}}
         ] do
+      if name not in ["watch"], do: @tag(:full)
+
       test name, %{dir: dir} do
         expected = unquote(Macro.escape(expected))
         again = unquote(again)
@@ -162,6 +164,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
            {{:ok, {:b, :noconnection, :nothing, :b, false, [:b, :c]}}, @gone,
             {:ok, {:b, :b, [:a, :b]}}, {:ok, [:a, :c]}}}
         ] do
+      @tag :full
       test name, %{dir: dir} do
         expected = unquote(Macro.escape(expected))
         again = unquote(again)
@@ -178,6 +181,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
     end
   end
 
+  @tag :full
   test "a node stopped at any moment of a request: answered or noconnection", %{dir: dir} do
     funs = [:asks_when_told, :serves_once, :stops_any_time]
     outcomes = outcomes(three("any_moment", funs, nil))
@@ -222,6 +226,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
                {{:ok, :no_answer}, @gone, {:ok, :nobody_asked}}
     end
 
+    @tag :full
     test "one that asks at the name is answered", %{dir: dir} do
       r = Check.run(two("keeps_name", :keeps_name, :serves, :serves_again, @law))
       assert r.kind == :pass, Check.format(r)
@@ -233,6 +238,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
     end
   end
 
+  @tag :full
   test "what a node had is gone when it starts again, twice", %{dir: dir} do
     expected =
       {{:ok, {{:undefined, :none, nil, nil, nil}, {:undefined, :none, nil, nil, nil}, false}},
@@ -274,6 +280,8 @@ defmodule GlaPlus.Step99NodeRestartTest do
           {"global_after", :global_after, nil, [], ":global after a node has stopped"},
           {"lifecycle", :stops, nil, [lifecycle: true], "with lifecycle"}
         ] do
+      if name not in ["global_after"], do: @tag(:full)
+
       test name do
         r =
           Check.run(

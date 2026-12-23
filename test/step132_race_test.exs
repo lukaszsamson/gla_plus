@@ -7,6 +7,8 @@ defmodule GlaPlus.Step132RaceTest do
   @moduletag timeout: 600_000
 
   for kind <- [:dead, :sleep, :poll, :cut, :bound] do
+    if kind not in [:dead], do: @tag(:full)
+
     test "generated race with a loop: #{kind}" do
       compare(unquote(kind))
     end

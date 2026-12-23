@@ -5,6 +5,7 @@ defmodule GlaPlus.Step81PlanTest do
   @moduletag :tlc
   @moduletag timeout: 600_000
 
+  @tag :full
   test "large integer maps use hash traversal, and ordered iterators sort" do
     map = Map.new(-17..17, &{&1 * 1000, &1}) |> inspect(limit: :infinity)
     sources = ["Map.keys(v(#{map}))", ":maps.to_list(:maps.iterator(v(#{map}), :ordered))"]
@@ -15,6 +16,7 @@ defmodule GlaPlus.Step81PlanTest do
            ) == [:same, :same]
   end
 
+  @tag :full
   test "two nodes have local names and tables and a disconnect can lose an in-flight request" do
     r =
       Check.run(%{
@@ -38,6 +40,7 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.all?(r.terminals, &(&1.alice == {:ok, {:noconnection, [], true, [node: :left]}}))
   end
 
+  @tag :full
   test "a remote name identifies its node even if the name is unregistered" do
     r =
       Check.run(%{
@@ -73,6 +76,7 @@ defmodule GlaPlus.Step81PlanTest do
     Check.run(Map.merge(scenario, Map.new(opts)))
   end
 
+  @tag :full
   test "a peer scope receives joins and leaves independently of the caller" do
     r = cluster("pg_cluster", :pg_publisher, :pg_reader)
     assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -82,12 +86,14 @@ defmodule GlaPlus.Step81PlanTest do
              for(a <- [false, true], b <- [false, true], do: {:ok, {a, b, []}})
   end
 
+  @tag :full
   test "a reconnected scope rediscovers the group without losing its local member" do
     r = cluster("pg_reconnect", :pg_anchor, :pg_reconnect)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, true}}]
   end
 
+  @tag :full
   test "a finite retry can expire before or after a remote holder releases the lock" do
     r =
       cluster("global_retry", :timed_lock_owner, :retry_lock,
@@ -99,12 +105,14 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
   end
 
+  @tag :full
   test "an unlimited retry can acquire the lock after its holder releases it" do
     r = cluster("global_wait", :timed_lock_owner, :wait_for_lock)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert r.terminals == [%{alice: {:ok, true}, bob: {:ok, true}}]
   end
 
+  @tag :full
   test "competing two-node locks may both roll back" do
     r = cluster("global_compete", :race_lock, :race_lock)
     assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -122,12 +130,14 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
   end
 
+  @tag :full
   test "a refused two-node lock releases its partial acquisition" do
     r = cluster("global_cluster", :lock_owner, :lock_client)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {false, true, true}}}]
   end
 
+  @tag :full
   test "an explicit remote lock request reconnects and sees the peer's existing lock" do
     r = cluster("global_reconnect_lock", :lock_owner, :reconnect_lock)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -156,11 +166,13 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.uniq(r.terminals) == [%{alice: {:ok, :ok}, bob: {:ok, {:yes, true}}}]
   end
 
+  @tag :full
   test "a name conflict on reconnect uses the smaller node's resolver" do
     r = cluster("global_name_conflict", :partition_owner, :partition_challenger)
     stale(r)
   end
 
+  @tag :full
   test "the default resolver kills the losing name owner on reconnect" do
     r =
       cluster("global_default_resolver", :default_owner, :default_challenger,
@@ -171,11 +183,13 @@ defmodule GlaPlus.Step81PlanTest do
     stale(r)
   end
 
+  @tag :full
   test "a caller-supplied conflict resolver runs on the owner's node" do
     r = cluster("global_custom_resolver", :custom_owner, :custom_challenger, clock: :quiet)
     stale(r)
   end
 
+  @tag :full
   test "multi_call ignores a refusal if a disconnect loses the reply" do
     r = cluster("global_lost_reply", :lock_disconnect_race, :lock_reply_race)
     assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -196,6 +210,7 @@ defmodule GlaPlus.Step81PlanTest do
     assert r.terminals == [%{alice: {:ok, {42, nil}}}]
   end
 
+  @tag :full
   test "Task.Supervised.stream/7 from the installed Elixir" do
     r =
       Check.run(%{

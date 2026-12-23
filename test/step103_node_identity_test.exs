@@ -74,6 +74,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
     for t <- r.terminals, do: TwoNodes.norm(List.to_tuple(for n <- names, do: t[n]))
   end
 
+  @tag :full
   test "two nodes count on their own", %{dir: dir} do
     expected = {{:ok, {true, true, false, true}}, {:ok, :told}}
     assert outcomes(two("counts", :counts, :counts_later, nil)) == [expected]
@@ -83,6 +84,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
     end
   end
 
+  @tag :full
   test "a node that starts again counts from the start, with new pids and references",
        %{dir: dir} do
     expected =
@@ -101,6 +103,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
   describe "a hello that is stale unless its integer is greater" do
     @law [finally: [{Fix.NodeIdentity, :has_peer}], checks: []]
 
+    @tag :full
     test "is found with a node that starts again", %{dir: dir} do
       r = Check.run(two("tracks", :tracks, :old_server, :new_server, @law))
       text = Check.format(r)
@@ -182,6 +185,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
   # The options of unique_integer/1 against the BEAM: without :positive
   # the integers are negative, and anything but :positive and :monotonic
   # is an ArgumentError.
+  @tag :full
   test "the options of unique_integer/1" do
     statements = [
       ~S|:erlang.unique_integer([:monotonic]) > 0|,

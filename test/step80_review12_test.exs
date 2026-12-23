@@ -25,6 +25,7 @@ defmodule GlaPlus.Step80Review12Test do
     assert [%{c1: {:ok, {:ets, "c1", 0}}}] = r.terminals
   end
 
+  @tag :full
   test "ordered and exact keys, ETS body errors and continuations" do
     exprs = [
       ~S|t = :ets.new(:t, [:ordered_set]); :ets.insert(t, {1, :a}); :ets.insert(t, {1.0, :b}); {:ets.lookup(t, 1), :ets.take(t, 1)}|,
@@ -43,6 +44,7 @@ defmodule GlaPlus.Step80Review12Test do
              List.duplicate(:same, length(exprs))
   end
 
+  @tag :full
   test "OTP and Elixir argument checks and callback results" do
     exprs = [
       ~S|Enum.map(v([1]), v(:not_a_function))|,
@@ -64,6 +66,7 @@ defmodule GlaPlus.Step80Review12Test do
              List.duplicate(:same, length(exprs))
   end
 
+  @tag :full
   test "a second cancellation leaves the asynchronous acknowledgement pending" do
     r =
       Check.run(%{
@@ -103,6 +106,7 @@ defmodule GlaPlus.Step80Review12Test do
   # A gen_server callback may return `{:timeout, time, message}` from OTP
   # 28; on OTP 27 it is a bad return value. The model follows the OTP it
   # runs on, so this is the same program with two results.
+  @tag :full
   test "an immediate custom timeout precedes queued info" do
     src =
       "isolated(fn -> {:ok, p} = GenServer.start_link(Server, self()); " <>
@@ -111,6 +115,7 @@ defmodule GlaPlus.Step80Review12Test do
     assert Fuzz.Proc.compare([src], helpers: @servers) == [:same]
   end
 
+  @tag :full
   test "calls end their aliases" do
     for expr <- [
           "{GenServer.call(p, :tag, :infinity), GenServer.call(p, :tag, 100)}",
@@ -121,6 +126,7 @@ defmodule GlaPlus.Step80Review12Test do
     end
   end
 
+  @tag :full
   test "an invalid state-machine action preserves the earlier reply and the new state" do
     helpers = ~S"""
     defmodule Machine do

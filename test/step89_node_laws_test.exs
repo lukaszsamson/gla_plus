@@ -65,6 +65,7 @@ defmodule GlaPlus.Step89NodeLawsTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 
+  @tag :full
   test "after a partition both are in, also once the nodes are connected again" do
     clients = [
       ca: {Fix.LockLaw, :apart, [{:pid, :ua}, {:pid, :ub}]},

@@ -30,6 +30,7 @@ defmodule GlaPlus.Step85Review14Test do
     )
   end
 
+  @tag :full
   test "which_groups/1 has no order: the BEAM's is one of the model's" do
     src = """
     isolated(fn ->

@@ -10,28 +10,32 @@
 #   scripts/slow.sh                 every group, in the order below
 #   scripts/slow.sh group97 group94 these groups only (to run one again)
 #   scripts/slow.sh --from group98  the groups from this one on (to resume)
-#   scripts/slow.sh --list          the groups, their limits and files
+#   scripts/slow.sh --gla           the groups that test GLA+ itself: what a
+#                                   release runs. The others (upstream) check
+#                                   other projects' code and are no gate
+#   scripts/slow.sh --list          the groups, their limits, kinds and files
 #
 # SLOW_LIMIT=SECONDS gives every group that limit instead of its own.
 # Extra arguments for mix test go after --: scripts/slow.sh group97 -- --seed 0
 # Exit status: 0 when every group that ran passed, 1 otherwise.
 cd "$(dirname "$0")/.." || exit 1
 
-# name, limit in seconds, files (a test file can be in one group only)
+# name, limit in seconds, kind (gla or upstream), files (a test file can be
+# in one group only)
 groups() {
   cat <<'EOF'
-tracker  3600  test/step10_tracker_lossy_test.exs test/step14_shard_model_test.exs
-db       3600  test/step23_db_connection_test.exs test/step43_db_tree_test.exs
-oban     3600  test/step87_oban_peer_test.exs test/step92_highlander_test.exs
-global   3600  test/step96_three_nodes_test.exs
-group94  10800 test/step94_group_two_shards_test.exs
-group97  10800 test/step97_group_restart_test.exs
-group98  7200  test/step98_group_three_nodes_test.exs
-group101 7200  test/step101_group_node_restart_test.exs test/step102_group_shard_node_restart_test.exs
-group104 10800 test/step104_group_published_issues_test.exs
-group109 10800 test/step109_group_data_process_test.exs
-group111 14400 test/step111_group_laws_test.exs
-group125 5400  test/step125_group_repair_paths_test.exs
+tracker  3600  upstream test/step10_tracker_lossy_test.exs test/step14_shard_model_test.exs
+db       3600  upstream test/step23_db_connection_test.exs test/step43_db_tree_test.exs
+oban     3600  upstream test/step87_oban_peer_test.exs test/step92_highlander_test.exs
+global   3600  gla      test/step96_three_nodes_test.exs
+group94  10800 upstream test/step94_group_two_shards_test.exs
+group97  10800 upstream test/step97_group_restart_test.exs
+group98  7200  upstream test/step98_group_three_nodes_test.exs
+group101 7200  upstream test/step101_group_node_restart_test.exs test/step102_group_shard_node_restart_test.exs
+group104 10800 upstream test/step104_group_published_issues_test.exs
+group109 10800 upstream test/step109_group_data_process_test.exs
+group111 14400 upstream test/step111_group_laws_test.exs
+group125 5400  upstream test/step125_group_repair_paths_test.exs
 EOF
 }
 
@@ -48,6 +52,7 @@ mode=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) mode=list ;;
+    --gla) chosen="$chosen $(groups | awk '$3 == "gla" {print $1}')" ;;
     --from) shift; from="$1" ;;
     --) shift; break ;;
     -*) echo "slow.sh: unknown option $1" >&2; exit 2 ;;
@@ -57,7 +62,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$mode" = list ]; then
-  groups | awk '{printf "%-9s %6d s  ", $1, $2; for (i = 3; i <= NF; i++) printf "%s ", $i; print ""}'
+  groups | awk '{printf "%-9s %6d s  %-8s  ", $1, $2, $3; for (i = 4; i <= NF; i++) printf "%s ", $i; print ""}'
   exit 0
 fi
 
@@ -82,7 +87,7 @@ failed=0
 for g in $chosen; do
   line=$(groups | awk -v g="$g" '$1 == g')
   limit=${SLOW_LIMIT:-$(echo "$line" | awk '{print $2}')}
-  files=$(echo "$line" | awk '{for (i = 3; i <= NF; i++) printf "%s ", $i}')
+  files=$(echo "$line" | awk '{for (i = 4; i <= NF; i++) printf "%s ", $i}')
   log=_gla/slow/$g.log
   started=$(date +%s)
 

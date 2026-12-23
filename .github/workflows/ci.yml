@@ -1,8 +1,9 @@
 # A quick check only: formatting, warnings, dialyzer and a handful of
-# small suites on one pair of versions. The whole suite, on every
-# supported pair of Elixir and OTP, is run on a developer's machine with
-# scripts/matrix.sh before a push; the generated programs with
-# scripts/fuzz.sh, the slow suite with scripts/slow.sh.
+# small suites on one pair of versions. The rest is run on a developer's
+# machine: the fast tests with scripts/check.sh before a push; before a
+# release, the full tier on three pairs of Elixir and OTP with
+# scripts/matrix.sh, the generated programs with scripts/fuzz.sh and the
+# large state spaces with scripts/slow.sh --gla.
 name: CI
 
 on:

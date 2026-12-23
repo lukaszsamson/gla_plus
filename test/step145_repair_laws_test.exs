@@ -40,6 +40,7 @@ defmodule GlaPlus.Step145RepairLawsTest do
 
   @tag :tlc
   @tag timeout: 240_000
+  @tag :full
   test "repair_equivalent? tells two repairs with the same ends from a stale one" do
     snapshot = run(:snapshot, [])
     journal = run(:journal, [])
@@ -66,6 +67,7 @@ defmodule GlaPlus.Step145RepairLawsTest do
 
   @tag :tlc
   @tag timeout: 300_000
+  @tag :full
   test "anti-entropy brings a removed version back unless the removal is a tombstone" do
     law = Laws.no_resurrection({Fix.Replicas, :withdrawn}, {Fix.Replicas, :present})
 

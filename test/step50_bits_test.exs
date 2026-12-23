@@ -57,6 +57,8 @@ defmodule GlaPlus.Step50BitsTest do
   end
 
   for fun <- [:frames, :nibbles, :literals, :endian, :truncation] do
+    if fun not in [:frames], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), [])

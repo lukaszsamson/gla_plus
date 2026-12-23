@@ -72,6 +72,7 @@ defmodule GlaPlus.Step74Review11Test do
   end
 
   describe "GenServer" do
+    @tag :full
     test "a bad return value: terminate/2 runs, with the state as it was" do
       for request <- [
             "GenServer.call(p, {:ret, :junk})",
@@ -91,6 +92,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "{:stop, reason, reply, state}: the caller has the reply after terminate/2 has run" do
       same("""
       isolated(fn ->
@@ -101,6 +103,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "init/1 returning {:error, reason}: start_link gives that, the process ends normally" do
       for {mod, start} <- [
             {"Gs", "GenServer.start_link(Gs, {:ret, {:error, :why}})"},
@@ -118,6 +121,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "{:\"$gen_cast\", message} sent as a plain message is a cast" do
       same("""
       isolated(fn ->
@@ -147,6 +151,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "{name, node()} is the process with that name" do
       same("""
       isolated(fn ->
@@ -165,6 +170,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "arguments GenServer.call/3 has no clause for" do
       same("""
       isolated(fn ->
@@ -176,6 +182,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "a value thrown by a callback with a timeout or an action is that result" do
       same("""
       isolated(fn ->
@@ -188,6 +195,7 @@ defmodule GlaPlus.Step74Review11Test do
   end
 
   describe "gen_statem" do
+    @tag :full
     test "terminate/3 runs: after a stop, after an error, after a bad return" do
       for request <- [
             ":gen_statem.call(p, {:ret, fn from -> {:stop_and_reply, :why, [{:reply, from, :stopping}]} end})",
@@ -208,6 +216,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "a timeout of 0 is a timeout still: a change of state, a cancel, a new time take it away" do
       for actions <- [
             # the state changes before the state timeout is taken
@@ -231,6 +240,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "the last of :postpone and {:postpone, false} counts" do
       same("""
       isolated(fn ->
@@ -242,6 +252,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "a state and data named :\"$keep\" are a state and data" do
       same("""
       isolated(fn ->
@@ -252,6 +263,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "the reasons gen_statem ends with" do
       for request <- [
             ":gen_statem.cast(p, {:ret, :junk})",
@@ -280,6 +292,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test ":gen_statem.call/2 names its timeout in the exit reason" do
       same("""
       isolated(fn ->
@@ -295,6 +308,7 @@ defmodule GlaPlus.Step74Review11Test do
   end
 
   describe "process primitives" do
+    @tag :full
     test "Process.monitor(self()) is a reference and nothing else" do
       same("""
       isolated(fn ->
@@ -307,6 +321,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "Process.exit(self(), :normal), as the running Elixir has it" do
       same("""
       isolated(fn ->
@@ -324,6 +339,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "the table of a dead process is its heir's before the DOWN arrives" do
       same("""
       isolated(fn ->
@@ -342,6 +358,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "no timer for a pid that is gone; a timer goes with its process" do
       same("""
       isolated(fn ->
@@ -358,6 +375,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "{name, node()} as the destination of a message" do
       same("""
       isolated(fn ->
@@ -370,6 +388,7 @@ defmodule GlaPlus.Step74Review11Test do
   end
 
   describe "Registry" do
+    @tag :full
     test "a process with keys that ends, with any reason, leaves the registry and its starter alone" do
       for how <- ["exit(:boom)", "receive do :never -> :ok end"] do
         same("""
@@ -390,6 +409,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "the registry is a supervisor: who can end it, and what the processes with keys get" do
       # an exit signal from a process that did not start it is ignored
       same("""
@@ -428,6 +448,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "lookup/2 and dispatch/3 in the order of registration, keys/2 the newest first" do
       same("""
       isolated(fn ->
@@ -451,6 +472,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "whereis_name/1: of a unique registry, and nobody once the process has ended" do
       same("""
       isolated(fn ->
@@ -465,6 +487,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "update_value/3 writes the entry even if its function unregistered the key" do
       same("""
       isolated(fn ->
@@ -478,6 +501,7 @@ defmodule GlaPlus.Step74Review11Test do
   end
 
   describe ":pg" do
+    @tag :full
     test "the newest member first; a list in its own order" do
       same("""
       isolated(fn ->
@@ -496,6 +520,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "no scope: nobody is a member, join and leave are calls to nobody; empty lists" do
       same("""
       isolated(fn ->
@@ -514,6 +539,7 @@ defmodule GlaPlus.Step74Review11Test do
   describe "what a finished run is" do
     @files ["test/fixtures/review11.ex"]
 
+    @tag :full
     test "a run with a timer that will still fire has not ended" do
       scenario = %{
         name: "r11_ticker",
@@ -533,6 +559,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert r.kind == :counterexample and r.property == "no_leftover_timers", Check.format(r)
     end
 
+    @tag :full
     test ":one_outcome tells a server that has ended from one that has not" do
       r =
         Check.run(%{
@@ -547,6 +574,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
     end
 
+    @tag :full
     test "{:pid, name} inside a map argument is that process's pid" do
       r =
         Check.run(%{
@@ -563,6 +591,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert [%{alice: {:ok, {true, false}}, bob: {:ok, {true, true}}}] = r.terminals
     end
 
+    @tag :full
     test "calls whose timeouts the scenario allows are not a wait cycle" do
       scenario = %{
         name: "r11_peers",
@@ -582,6 +611,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert r.kind == :counterexample, Check.format(r)
     end
 
+    @tag :full
     test "Process.monitor(self()) leaves no monitor behind" do
       r =
         Check.run(%{
@@ -625,6 +655,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert Enum.sort(seen) == [:gone, :noproc, :normal], inspect(seen)
     end
 
+    @tag :full
     test "async_signals: signals of one process to another arrive in the order they were sent" do
       assert outcomes(:kill_then_ask, %{async_signals: true}) == [false]
       assert outcomes(:two_signals, %{async_signals: true}) == [:first]

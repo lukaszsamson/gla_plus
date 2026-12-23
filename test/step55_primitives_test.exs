@@ -81,6 +81,8 @@ defmodule GlaPlus.Step55PrimitivesTest do
         timer_order start_timer_shape timer_to_dead read_timer name_free_after_death
         send_to_no_name unregister_unknown raise_in_spawned throw_in_spawned after_runs
         catch_kinds reraise_keeps call_dead)a do
+    if fun not in [:monitor_dead], do: @tag(:full)
+
     test "#{fun}" do
       fun = unquote(fun)
       expected = beam(fun)
@@ -109,6 +111,8 @@ defmodule GlaPlus.Step55PrimitivesTest do
     for fun <- ~w(owner_dies heir_inherits give_away protected_table private_table named_table
           kinds lookups selects unique_two_processes duplicate_two_processes via_name_freed
           registry_dies unknown_registry)a do
+      if fun not in [:kinds], do: @tag(:full)
+
       test "#{fun}" do
         fun = unquote(fun)
         expected = beam(fun, Fix.Prim2)

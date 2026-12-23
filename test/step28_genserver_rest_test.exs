@@ -60,6 +60,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
   end
 
   describe "handle_continue" do
+    @tag :full
     test "after init, before the first request" do
       assert Cont.first_log(start(Cont, self())) == [:init, :loaded]
 
@@ -87,6 +88,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[expected]]
     end
 
+    @tag :full
     test "a continue that continues, with a message already waiting" do
       expected = [:init, :loaded, :cast, :first, :after_reply, :ping]
       assert Cont.cast_ping_log(start(Cont, self())) == expected
@@ -101,6 +103,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[expected]]
     end
 
+    @tag :full
     test "effects in it, and a stop from it" do
       assert Cont.tell(start(Cont, self())) == :continued
       assert Cont.stop_by_continue(start(Cont, self())) == :normal
@@ -126,6 +129,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
   end
 
   describe "the timeout a callback returns" do
+    @tag :full
     test "fires when nothing arrives" do
       start(Idle, self())
       assert Idle.wait_idle() == {:idle, 0}
@@ -141,6 +145,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[{:idle, 0}]]
     end
 
+    @tag :full
     test "a message before it starts it again; within the budget both orders are seen" do
       {r, results} =
         run("idle_bump",
@@ -180,6 +185,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
           {:leave, {:exit, {:terminated, :leaving, 0}}, [s1: :leaving]},
           {:thrown, :thrown, []}
         ] do
+      @tag :full
       test "#{fun}" do
         fun = unquote(fun)
         value = unquote(Macro.escape(value))
@@ -199,6 +205,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       end
     end
 
+    @tag :full
     test "a terminate/2 that fails decides the exit reason" do
       assert BadTerm.stop(start(BadTerm, nil)) == :terminate_failed
 
@@ -215,6 +222,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
   end
 
   describe "GenServer.call with a timeout" do
+    @tag :full
     test "without the bound every call waits: here that is a deadlock" do
       {r, _} =
         run("call_wait",
@@ -225,6 +233,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert r.kind == :counterexample, Check.format(r)
     end
 
+    @tag :full
     test "with it: the caller gives up, the request is carried out, the late answer is dropped" do
       assert Slow.bump_with_timeout(start(Slow, 0)) == {:timeout, 1, :none}
 
@@ -239,6 +248,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[{:timeout, 1, :none}]]
     end
 
+    @tag :full
     test "answer or timeout, whichever comes first" do
       {r, results} =
         run("call_race",
@@ -251,6 +261,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[{1, 1, :none}, :ok], [{:timeout, 1, :none}, :ok]]
     end
 
+    @tag :full
     test "nobody catches it: the caller ends with {:timeout, {GenServer, :call, _}}" do
       {r, _} =
         run("call_uncaught",
@@ -264,6 +275,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert Check.format(r) =~ "timeout"
     end
 
+    @tag :full
     test "the budget used up while a call still waits: the pass says so" do
       {r, _} =
         run("call_cut",
@@ -280,6 +292,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
   end
 
   describe "the process dictionary" do
+    @tag :full
     test "put, get, delete in both spellings" do
       {r, results} =
         run("dict", clients: [c1: {Dict, :put_get, []}, c2: {Dict, :erlang_forms, []}])
@@ -293,6 +306,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[mine.(:put_get), mine.(:erlang_forms)]]
     end
 
+    @tag :full
     test "one per process" do
       {r, results} =
         run("dict_mine",
@@ -303,6 +317,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[1, 2]]
     end
 
+    @tag :full
     test "kept between the callbacks of a server" do
       assert DictSrv.twice(start(DictSrv, nil)) == {1, 2}
 

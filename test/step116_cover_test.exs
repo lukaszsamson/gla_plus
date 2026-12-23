@@ -39,6 +39,7 @@ defmodule GlaPlus.Step116CoverTest do
   defp status(r), do: Map.new(r.cover, &{&1.name, &1.status})
 
   describe "an exhaustive check" do
+    @tag :full
     test "an entry that is reached: a pass, and the entry says reached" do
       r = Check.run(counter("reached", cover: [{@fix, :bumped}, busy: {@fix, :busy}]))
 
@@ -53,6 +54,7 @@ defmodule GlaPlus.Step116CoverTest do
       assert {:error, _} = Check.cover_witness(r, :nothing)
     end
 
+    @tag :full
     test "an entry no run reaches turns what would be a pass into :not_covered" do
       r = Check.run(counter("not_reached", cover: [{@fix, :bumped}, {@fix, :over, [3]}]))
 
@@ -73,6 +75,7 @@ defmodule GlaPlus.Step116CoverTest do
       end
     end
 
+    @tag :full
     test "true in a state between, never at an end: cover: reached, cover_finally: not" do
       r = Check.run(counter("between", cover: [{@fix, :busy}]))
       assert r.kind == :pass, Check.format(r)
@@ -88,6 +91,7 @@ defmodule GlaPlus.Step116CoverTest do
       assert r.reason =~ "Fix.Cover.busy (cover_finally:, at an end of a run)"
     end
 
+    @tag :full
     test "cut by a bound: not reached within the bounds, still :not_covered" do
       r =
         Check.run(
@@ -126,6 +130,7 @@ defmodule GlaPlus.Step116CoverTest do
       assert Check.format(r) =~ "Fix.Cover.over(3) not known"
     end
 
+    @tag :full
     test "with :one_outcome: two outcomes are a counterexample, not :not_covered" do
       r =
         Check.run(%{
@@ -219,6 +224,7 @@ defmodule GlaPlus.Step116CoverTest do
   end
 
   describe "a random search" do
+    @tag :full
     test "an entry it reached is reached; one it did not says nothing" do
       r =
         Check.run(
@@ -269,6 +275,7 @@ defmodule GlaPlus.Step116CoverTest do
       refute Enum.any?(r.assumptions, &(&1 =~ "node_steps: :together"))
     end
 
+    @tag :full
     test "cover_finally: looks at the ends of runs, which are kept: the steps stay together" do
       s = replicas("together_end", cover_finally: [both: {@fix, :holds, [:ra, [1, 2]]}])
       assert Scenario.node_steps?(Scenario.new(s))

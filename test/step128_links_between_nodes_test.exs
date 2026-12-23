@@ -106,6 +106,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # ---- unlink/1 and the exit signal, in the two orders
 
+  @tag :full
   test "the worker's end before unlink/1, and after it", %{dir: dir} do
     # alice unlinks when bob has said that the worker is gone: the exit
     # signal was there, or it arrives later and is dropped
@@ -116,6 +117,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     same(dir, [:unlinks_first, :hears_end], [{:none, :told}])
   end
 
+  @tag :full
   test "a link made again is ended by the exit signal of the first one", %{dir: dir} do
     funs = [:relinks, :passes, :ends_behind]
 
@@ -128,10 +130,12 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # ---- the link between the nodes goes
 
+  @tag :full
   test "... before bob has heard of unlink/1: he has noconnection", %{dir: dir} do
     same(dir, [:unlinks_cuts, :hears], [{{:none, :none}, :noconnection}, {{:none, :none}, :none}])
   end
 
+  @tag :full
   test "... before bob has heard of link/1: he is told nothing", %{dir: dir} do
     outcomes = [{:noconnection, :noconnection}, {:noconnection, :none}]
     same(dir, [:links_cuts, :hears], outcomes)
@@ -139,6 +143,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     same(dir, [:links_watches_cuts, :hears], outcomes)
   end
 
+  @tag :full
   test "... and alice unlinks, or links again, at once", %{dir: dir} do
     same(dir, [:cut_unlinks, :hears], [
       {{:noconnection, :none}, :noconnection},
@@ -148,11 +153,13 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     same(dir, [:cut_links, :hears], [{{:noconnection, :none}, :noconnection}])
   end
 
+  @tag :full
   test "... and others of the node can be told before the noconnection is in", %{dir: dir} do
     outcomes = [{:ok, {:shutdown, :noconnection}}, {:ok, {:shutdown, :told}}]
     same(dir, [:has_crowd, :cuts_and_tells], outcomes, expect_exit: [spawned1: :noconnection])
   end
 
+  @tag :full
   test "no link between the nodes and none is made", %{dir: dir} do
     never = [auto_connect: false]
 
@@ -168,10 +175,12 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # ---- the other end is gone
 
+  @tag :full
   test "link/1 is on its way when the worker ends: noproc, or its reason", %{dir: dir} do
     same(dir, [:links_late, :ends_it], [{:noproc, :told}, {:shutdown, :told}])
   end
 
+  @tag :full
   test "a worker that is gone: noproc, also for one that does not trap exits", %{dir: dir} do
     same(dir, [:links_dead, :dead], [{:noproc, :told}])
 
@@ -182,6 +191,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # ---- both ends use the link at the same time
 
+  @tag :full
   test "both link, one unlinks and ends", %{dir: dir} do
     same(dir, [:helper_both, :links_too], [
       {:ended, :none},
@@ -190,12 +200,14 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     ])
   end
 
+  @tag :full
   test "both link, both unlink, one links again and ends", %{dir: dir} do
     same(dir, [:helper_again, :unlinks_too], [{:ended, :none}, {:ended, :shutdown}])
   end
 
   # ---- the exit signal arrives
 
+  @tag :full
   test "whether the process traps exits is asked when the signal arrives", %{dir: dir} do
     same(dir, [:traps_late, :tells_only], [
       {@bye, :told},
@@ -203,6 +215,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     ])
   end
 
+  @tag :full
   test "the reason :kill of a link can be trapped, and stays :kill", %{dir: dir} do
     kill = [expect_exit: [spawned1: :kill, spawned2: :kill]]
     same(dir, [:linked_to_it, :ends_with_kill], [{:kill, :kill}], kill)
@@ -210,6 +223,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   end
 
   # (the programs of step 124 with a link; what the nodes show is there)
+  @tag :full
   test "the news of a death is lost with the link between the nodes" do
     for {funs, n} <- [
           {[:told_link, :cuts], 2},
@@ -228,6 +242,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # ---- the node of the other end stops
 
+  @tag :full
   test "a node that stops: noconnection, or the reason that was in", %{dir: dir} do
     gone = :"$nodedown"
 
@@ -245,6 +260,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # ---- Process.exit/2 to a process of another node
 
+  @tag :full
   test "an exit signal keeps its place among its sender's messages", %{dir: dir} do
     boom = [expect_exit: [spawned1: :boom]]
 
@@ -261,6 +277,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     same(dir, [:helper_exits, :hears_both], [{:normal, {:exit, :normal}}])
   end
 
+  @tag :full
   test "its reasons: :kill, :normal, another", %{dir: dir} do
     killed = [expect_exit: [spawned1: :killed, spawned2: :killed]]
     same(dir, [:exits, :traps_kill], [{:sent, :killed}], killed)
@@ -271,6 +288,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     same(dir, [:kills_linked, :stopped], [{:killed, :killed}], killed)
   end
 
+  @tag :full
   test "it is lost with the link between the nodes", %{dir: dir} do
     same(dir, [:exits_cuts, :stops_after], [{:cut, :shutdown}, {:cut, {:shutdown, :lives}}])
 
@@ -287,6 +305,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     same(dir, [:exits_dead, :dead_pongs], [{:sent, :told}])
   end
 
+  @tag :full
   test "a death does not wait for one that is on its way", %{dir: dir} do
     same(dir, [:exits_late, :passes_on, :hears_death], [
       {:sent, :passed, :there},
@@ -294,6 +313,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     ])
   end
 
+  @tag :full
   test "node_steps: :together falls back, with the same ends", %{dir: dir} do
     for {funs, why, outcomes} <- [
           {[:works_exits, :works_until], "GlaNodeStepsOk", [{3, :shutdown}, {3, {:shutdown, 2}}]},

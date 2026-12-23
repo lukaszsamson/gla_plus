@@ -65,6 +65,8 @@ defmodule GlaPlus.Step38SupervisorTest do
         shutdown: [],
         all: [spawned2: :crashed]
       ] do
+    if fun not in [:children], do: @tag(:full)
+
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))
       {r, results} = run(unquote(fun), unquote(exits))

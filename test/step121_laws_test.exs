@@ -363,6 +363,7 @@ defmodule GlaPlus.Step121LawsTest do
   describe "agreed_owner, in the model" do
     @describetag :tlc
 
+    @tag :full
     test "one client registers and lives: both registries name it" do
       r = run(registries("owner", finally: [Laws.ends_linked([:left, :right]), agreed([:ca])]))
       passes(r)
@@ -372,6 +373,7 @@ defmodule GlaPlus.Step121LawsTest do
       fails(r, "agreed_owner/6")
     end
 
+    @tag :full
     test "the owner has ended: converges and exactly_one pass, agreed_owner does not" do
       alone = [
         Laws.converges({@fix, :key_owner}, @both),
@@ -386,6 +388,7 @@ defmodule GlaPlus.Step121LawsTest do
       fails(r, "agreed_owner/6")
     end
 
+    @tag :full
     test "each registry names one, and not the same: exactly_one passes, agreed_owner does not" do
       two = [
         nodes: [left: [:na, :ca], right: [:nb, :cb]],
@@ -425,6 +428,7 @@ defmodule GlaPlus.Step121LawsTest do
   describe "at_most_once, in the model" do
     @describetag :tlc
 
+    @tag :full
     test "examples/retry: what the invariant written there gives" do
       law = Laws.at_most_once({Example.LedgerLaws, :entries}, 1)
 
@@ -457,6 +461,7 @@ defmodule GlaPlus.Step121LawsTest do
       end
     end
 
+    @tag :full
     test "Fix.RemoteCall: a caller that asks again after nodedown, and one that does not" do
       r =
         run(
@@ -485,6 +490,7 @@ defmodule GlaPlus.Step121LawsTest do
       fails(r, "at_most_once/3")
     end
 
+    @tag :full
     test "a call that times out, on one node: asked again, counted twice" do
       timed = fn name, again ->
         run(%{

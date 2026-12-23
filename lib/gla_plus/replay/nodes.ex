@@ -436,6 +436,7 @@ defmodule GlaPlus.Replay.Nodes do
       auto_connect: scenario.auto_connect,
       shared: shared?,
       end_names: if(names?, do: global_names(last)),
+      end_servers: if(shared?, do: NameServers.view(last, Keyword.keys(scenario.nodes))),
       connect_all: scenario.connect_all,
       files: Enum.map(scenario.files, &Path.relative_to_cwd(Path.expand(&1))),
       modules: scenario.modules,
@@ -1210,6 +1211,12 @@ defmodule GlaPlus.Replay.Nodes do
 
         act in ["signal", "killed"] ->
           arrive(base, arrived, before, w, n)
+
+        act in ["node_down", "node_up"] and w.gn.on ->
+          cannot(
+            n,
+            "#{line.text}: a node that stops or starts while the name servers of :global are connected (connect_all: true, or a global name) is not replayed"
+          )
 
         act in ["node_down", "node_up"] ->
           [_, node, _] = out

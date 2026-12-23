@@ -273,6 +273,38 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  @tag :full
+  test "three nodes come apart and join again, one after the other" do
+    path =
+      script(%{
+        name: "shared_rejoin",
+        files: [@file_, "test/fixtures/three_nodes.ex"],
+        clock: :quiet,
+        bounds: %{max_int: 4001, max_timer_fires: 2},
+        nodes: [a: [:alice], b: [:bob], c: [:carol]],
+        clients: [
+          alice: {@fix, :rejoins, [{:pid, :bob}, {:pid, :carol}]},
+          bob: {Fix.ThreeNodes, :idle, [{:pid, :alice}, {:pid, :carol}]},
+          carol: {Fix.ThreeNodes, :idle, [{:pid, :alice}, {:pid, :bob}]}
+        ],
+        keep_alive: [:alice, :bob, :carol],
+        connect_all: true,
+        finally: [{@fix, :not_joined}]
+      })
+
+    assert reproduced(path) =~ "alice: {:ok, {[], true}}"
+
+    # (the third node learns of the new one from the second)
+    applies = ~r/applies the exchanged names/
+    could_not(drop(path, "second.exs", {applies, 4}), ~r/the nodes are connected as/)
+
+    # the last step of the trace: the name servers are looked at at the end
+    could_not(
+      drop(path, "third.exs", {applies, 5}),
+      ~r/step the end: the name server of c lists the nodes/
+    )
+  end
+
   test "orders that name servers cannot have get no script" do
     # a report of c is handled before the end of the connection, which a
     # has in its mailbox since the cut

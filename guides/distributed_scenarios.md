@@ -1130,7 +1130,8 @@ Some traces get no script, and the task prints why (`replay: not written
   that was sent before over the same connection: a registration on three
   nodes that the trace has overtake a report of a lost connection gets
   none either, which includes most registrations made directly after a
-  cut. Nor do a cut while a registration or an exchange is under way, two
+  cut. Nor do a node that stops while the name servers are connected, a
+  cut while a registration or an exchange is under way, two
   names in conflict in one exchange, and a conflict that
   `:global.random_notify_name/3` or `:global.notify_all_name/3` decides.
 - A timer with less than 1000 ms left at a step before it fires.

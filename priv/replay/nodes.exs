@@ -3601,7 +3601,13 @@ defmodule GlaReplay.Main do
     if c.finished and c.end_names != nil,
       do: await_names(c.end_names, s, :erlang.monotonic_time(:millisecond) + @time)
 
-    if c.shared, do: links(s, c.end_links)
+    if c.shared do
+      links(s, c.end_links)
+      # (a step of a name server that is missing at the end of the trace)
+      flying = if c.steps == [], do: [], else: List.last(c.steps).flying
+      name_servers(%{gn: c.end_servers, flying: flying}, s, soon())
+    end
+
     if c.stuck, do: stuck(c, s)
 
     ends =

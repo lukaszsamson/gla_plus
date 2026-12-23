@@ -357,6 +357,7 @@ defmodule GlaPlus.Replay.Nodes do
     #   NOT REPRODUCED   the steps, and another end (status 1)
     #   COULD NOT REPLAY a step was not what the trace says (status 3)
 
+    #{GlaPlus.Replay.killed()}
     for dir <- #{inspect(paths, limit: :infinity)}, File.dir?(dir), do: Code.append_path(dir)
 
     #{runtime()}

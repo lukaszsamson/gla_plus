@@ -2054,15 +2054,9 @@ defmodule GlaReplay.Main do
   def run(c) do
     Process.flag(:trap_exit, true)
     dir = Path.join(System.tmp_dir!(), "gla_replay_" <> c.id)
+    # (for the first lines of the script, which end it when it is killed)
+    :persistent_term.put(:gla_dir, dir)
     limit(c.limit, dir)
-
-    # (the default for SIGTERM is an orderly stop with status 0, which says
-    # REPRODUCED here)
-    {:ok, _} =
-      System.trap_signal(:sigterm, fn ->
-        File.rm_rf(dir)
-        System.halt(143)
-      end)
 
     status =
       try do
@@ -2088,6 +2082,9 @@ defmodule GlaReplay.Main do
       end
 
     System.halt(status)
+  catch
+    # (nobody reads the output any more)
+    _, _ -> System.halt(3)
   end
 
   # (a node ends when this process of the operating system ends: it reads
@@ -2095,9 +2092,13 @@ defmodule GlaReplay.Main do
   defp limit(ms, dir) do
     spawn(fn ->
       Process.sleep(ms)
-      IO.puts("COULD NOT REPLAY: not done after #{div(ms, 1000)} s")
-      File.rm_rf(dir)
-      System.halt(3)
+
+      try do
+        IO.puts("COULD NOT REPLAY: not done after #{div(ms, 1000)} s")
+        File.rm_rf(dir)
+      after
+        System.halt(3)
+      end
     end)
   end
 

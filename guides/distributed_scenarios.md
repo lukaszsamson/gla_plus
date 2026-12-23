@@ -958,6 +958,13 @@ The exit status is 0 for `OUTCOME MATCHED` too: nothing that the script
 has looked at differs from the counterexample. Read the last line to
 know which one it was.
 
+A script that is killed ends with 143 (`SIGTERM`) or 131 (`SIGQUIT`), and
+its nodes with it. This holds from its first lines on. Before them, while
+the VM and Elixir start (some tenths of a second), OTP's own handler ends
+any `elixir FILE` in order at `SIGTERM`, with status 0. The script has
+printed nothing then. So take status 0 for a result only together with a
+last line that says `REPRODUCED` or `OUTCOME MATCHED`.
+
 For a remote stop the caller runs the real OTP call. The script controls
 the delivery of its monitors, system request, answer and `DOWN` separately.
 If the nodes are already disconnected and `auto_connect: false`, OTP can

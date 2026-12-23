@@ -49,6 +49,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare([source]) == [:same]
     end
 
+    @tag :full
     test "del_lock/2 with an empty list leaves the caller's own lock" do
       source = """
       isolated(fn ->
@@ -75,6 +76,7 @@ defmodule GlaPlus.Step73Models2Test do
       assert Fuzz.Proc.compare(sources) == [:same, :same]
     end
 
+    @tag :full
     test "a non-distributed node ignores unreachable lock servers" do
       source = """
       isolated(fn -> :global.set_lock({:fz_g, :me}, [:"other@host"], 0) end)

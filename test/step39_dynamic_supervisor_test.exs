@@ -67,7 +67,7 @@ defmodule GlaPlus.Step39DynamicSupervisorTest do
         stop: [],
         under: []
       ] do
-    if fun not in [:start, :gives_up], do: @tag(:full)
+    if fun != :gives_up, do: @tag(:full)
 
     test "#{fun}: one outcome, the BEAM's" do
       expected = beam(unquote(fun))

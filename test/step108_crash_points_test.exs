@@ -89,6 +89,7 @@ defmodule GlaPlus.Step108CrashPointsTest do
       assert left(r) == Enum.sort([@none, {1, nil, nil, nil}, {1, 1, nil, nil}])
     end
 
+    @tag :full
     test "extra_steps_in: the processes that have the steps" do
       r = run("pair_in_writer", :pair, ets_steps: :owner, extra_steps_in: [:writer])
       assert left(r) == Enum.sort([@none, {1, nil, nil, nil}, {1, 1, nil, nil}])
@@ -102,6 +103,7 @@ defmodule GlaPlus.Step108CrashPointsTest do
       end
     end
 
+    @tag :full
     test "writes of one closure, and in the protected part of one try, are steps too" do
       for what <- [:closure, :in_try] do
         r = run("#{what}_owner", what, ets_steps: :owner)

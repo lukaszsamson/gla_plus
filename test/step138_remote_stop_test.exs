@@ -50,13 +50,13 @@ defmodule GlaPlus.Step138RemoteStopTest do
         {:by_name, :serve, {:ok, :shutdown}},
         {:nobody, :idle, {:noproc, :ok}}
       ] do
-    if left not in [:system], do: @tag(:full)
-
+    @tag :full
     test "#{left} agrees with the nodes", %{dir: dir} do
       same(dir, unquote(left), unquote(right), unquote(Macro.escape(expected)))
     end
   end
 
+  @tag :full
   test "the exit of sys:terminate/2 keeps its two arguments", %{dir: dir} do
     same(dir, :missing_system, :idle, {:noproc, :ok}, clock: :quiet, bounds: %{max_int: 5000})
   end
@@ -87,6 +87,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     )
   end
 
+  @tag :full
   test "a timeout closes the reply alias but leaves the stop request in the mailbox", %{dir: dir} do
     same(dir, :timeout, :blocked, {:timeout, :shutdown}, clock: :quiet, bounds: %{max_int: 100})
   end
@@ -106,6 +107,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     )
   end
 
+  @tag :full
   test "a server that ends with the stop's reason before answering it, on the caller's node",
        %{dir: dir} do
     same(dir, :stop_dying_here, :idle, {@unanswered, :ok},
@@ -182,6 +184,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     Check.run(s)
   end
 
+  @tag :full
   test "a supervisor waits for a worker to hand off a job before stopping the sink", %{dir: dir} do
     alias Fix.RemoteStop.Tree
     r = tree(:serve)

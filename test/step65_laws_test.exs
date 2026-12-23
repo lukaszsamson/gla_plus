@@ -48,6 +48,7 @@ defmodule GlaPlus.Step65LawsTest do
   end
 
   describe "a function that has to hold when a run has ended (finally:)" do
+    @tag :full
     test "the lost update: a counterexample that names the function" do
       r = counter("finally_lost", :increment, finally: [{Props, :no_lost}])
       assert r.kind == :counterexample, Check.format(r)
@@ -63,6 +64,7 @@ defmodule GlaPlus.Step65LawsTest do
   end
 
   describe "a function that has to hold in every state (invariants:)" do
+    @tag :full
     test "holds" do
       r = counter("always_ok", :increment, invariants: [{Props, :bounded}, {Props, :shape}])
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -74,6 +76,7 @@ defmodule GlaPlus.Step65LawsTest do
       assert r.reason =~ "a state that is reached"
     end
 
+    @tag :full
     test "next to predicates written in TLA+" do
       r =
         counter("always_mixed", :increment,
@@ -96,12 +99,14 @@ defmodule GlaPlus.Step65LawsTest do
   end
 
   describe "a property function that is not one" do
+    @tag :full
     test "it raises: said, with the reason; not a counterexample, not a pass" do
       r = counter("raises", :increment, invariants: [{Props, :raises}])
       assert r.kind == :unsupported, Check.format(r)
       assert r.reason =~ "Fix.Laws.Props.raises/1 raised"
     end
 
+    @tag :full
     test "it returns something else" do
       r = counter("maybe", :increment, finally: [{Props, :maybe}])
       assert r.kind == :unsupported, Check.format(r)
@@ -229,8 +234,7 @@ defmodule GlaPlus.Step65LawsTest do
         end
       end
 
-      if how not in ["a .tla file"], do: @tag(:full)
-
+      @tag :full
       test "#{how}: a client that sets the counter does not" do
         r =
           Check.run(%{
@@ -250,8 +254,7 @@ defmodule GlaPlus.Step65LawsTest do
         assert length(r.trace) > 3
       end
 
-      if how not in ["a .tla file"], do: @tag(:full)
-
+      @tag :full
       test "#{how}: an invariant of the abstract specification" do
         r =
           counter("refines_bound", :increment_atomically,

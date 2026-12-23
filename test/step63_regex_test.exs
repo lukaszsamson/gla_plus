@@ -491,6 +491,7 @@ defmodule GlaPlus.Step63RegexTest do
     if model == real, do: :same, else: {:different, p, s, compile, run, real, model}
   end
 
+  @tag :full
   test "the matcher gives what :re.run/3 gives, on nested assertions and groups" do
     n = String.to_integer(System.get_env("GLA_FUZZ_NESTED") || "3000000")
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
@@ -560,6 +561,7 @@ defmodule GlaPlus.Step63RegexTest do
   end
 
   @tag :tlc
+  @tag :full
   test "Regex.compile/1 of a pattern PCRE refuses never takes the success branch" do
     for p <- ["(?<1>a)", "(?<x>a)(?<x>b)", "a{3,2}"] do
       assert F.compile_branch(p) == :rejected
@@ -613,6 +615,7 @@ defmodule GlaPlus.Step63RegexTest do
   end
 
   @tag :tlc
+  @tag :full
   test "what the matcher does not have stops the run: lookbehind, text that is not ASCII" do
     for {fun, arg} <- [lookbehind: "ab", non_ascii: "é"] do
       {r, _} = in_model(fun, [arg])

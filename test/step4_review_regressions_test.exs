@@ -32,6 +32,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
   end
 
   describe "a guard that leaves the integer range" do
+    @tag :full
     test "is inconclusive, never a silent fall-through to the next clause" do
       r = results("guard_overflow", c1: {Fix.Review, :guard_overflow, [2]})
       assert r.kind == :inconclusive
@@ -88,6 +89,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert terminals(r) == ["(c1 :> <<\"ok\", :hello>>)"]
     end
 
+    @tag :full
     test "a pid that is dead or dying is fine: the message is dropped" do
       r =
         results("send_dead_pid", [c1: {Fix.Review, :send_to, [{:pid, :srv}]}], %{
@@ -129,6 +131,7 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
       assert Check.format(r) =~ "undef"
     end
 
+    @tag :full
     test "a form OTP rejects is a crash" do
       r = call("return_nonsense", :nonsense)
       assert r.kind == :counterexample and r.property == "NoCrash"

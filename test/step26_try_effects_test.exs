@@ -101,6 +101,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert r.property == "NoCrash"
   end
 
+  @tag :full
   test "send to a name nobody has" do
     assert in_process(&Fix.TryFx.send_nobody/0) == :badarg
     {r, results} = run("nobody", clients: [c1: {Fix.TryFx, :send_nobody, []}])
@@ -108,6 +109,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert results == [[:badarg]]
   end
 
+  @tag :full
   test "a throw after a send and a receive" do
     {r, results} =
       run("throw",
@@ -162,6 +164,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
     assert results == [[:outer]]
   end
 
+  @tag :full
   test "a try inside a loop with effects" do
     a = srv(3)
     b = srv(4)

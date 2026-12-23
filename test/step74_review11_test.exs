@@ -92,6 +92,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "{:stop, reason, reply, state}: the caller has the reply after terminate/2 has run" do
       same("""
       isolated(fn ->
@@ -181,6 +182,7 @@ defmodule GlaPlus.Step74Review11Test do
       """)
     end
 
+    @tag :full
     test "a value thrown by a callback with a timeout or an action is that result" do
       same("""
       isolated(fn ->
@@ -238,6 +240,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test "the last of :postpone and {:postpone, false} counts" do
       same("""
       isolated(fn ->
@@ -289,6 +292,7 @@ defmodule GlaPlus.Step74Review11Test do
       end
     end
 
+    @tag :full
     test ":gen_statem.call/2 names its timeout in the exit reason" do
       same("""
       isolated(fn ->
@@ -497,6 +501,7 @@ defmodule GlaPlus.Step74Review11Test do
   end
 
   describe ":pg" do
+    @tag :full
     test "the newest member first; a list in its own order" do
       same("""
       isolated(fn ->
@@ -534,6 +539,7 @@ defmodule GlaPlus.Step74Review11Test do
   describe "what a finished run is" do
     @files ["test/fixtures/review11.ex"]
 
+    @tag :full
     test "a run with a timer that will still fire has not ended" do
       scenario = %{
         name: "r11_ticker",
@@ -568,6 +574,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
     end
 
+    @tag :full
     test "{:pid, name} inside a map argument is that process's pid" do
       r =
         Check.run(%{
@@ -584,6 +591,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert [%{alice: {:ok, {true, false}}, bob: {:ok, {true, true}}}] = r.terminals
     end
 
+    @tag :full
     test "calls whose timeouts the scenario allows are not a wait cycle" do
       scenario = %{
         name: "r11_peers",
@@ -603,6 +611,7 @@ defmodule GlaPlus.Step74Review11Test do
       assert r.kind == :counterexample, Check.format(r)
     end
 
+    @tag :full
     test "Process.monitor(self()) leaves no monitor behind" do
       r =
         Check.run(%{

@@ -137,6 +137,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       could_not(bad, ~r/bob, pg_members: \[\], not/)
     end
 
+    @tag :full
     test "a read after the scope has handled it does not" do
       assert reproduced(script(control(:owner, :reader_cut, this(:bob, {true, false})))) =~
                "bob: {:ok, {true, false}}"
@@ -277,6 +278,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     })
   end
 
+  @tag :full
   test "the remote rival's reply is ahead of the loser's rollback" do
     replay(:both, :remote_rival, :bob, true)
   end
@@ -306,6 +308,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     replay(:contend, :reserve, :alice, true)
   end
 
+  @tag :full
   test "default lock sites" do
     replay(:default_lock, :idle, :alice, true)
   end
@@ -336,6 +339,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     })
   end
 
+  @tag :full
   test "the default scope and a list of members" do
     replay(:local, :idle, :alice, {[:workers], true, :ok})
   end
@@ -350,6 +354,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     replay(:groups, :idle, :alice, groups)
   end
 
+  @tag :full
   test "a scope can handle a join after a later message reaches another process" do
     replay(:publish, :listen, :bob, false)
   end

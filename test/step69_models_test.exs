@@ -129,6 +129,7 @@ defmodule GlaPlus.Step69ModelsTest do
     assert Fuzz.Proc.compare([taken]) == [:same]
   end
 
+  @tag :full
   test "gen_statem: a thrown result, in init/1 too; {Timeout, :cancel}" do
     statements = [
       """

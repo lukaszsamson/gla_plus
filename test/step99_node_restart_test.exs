@@ -164,8 +164,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
            {{:ok, {:b, :noconnection, :nothing, :b, false, [:b, :c]}}, @gone,
             {:ok, {:b, :b, [:a, :b]}}, {:ok, [:a, :c]}}}
         ] do
-      if name not in ["told"], do: @tag(:full)
-
+      @tag :full
       test name, %{dir: dir} do
         expected = unquote(Macro.escape(expected))
         again = unquote(again)
@@ -227,6 +226,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
                {{:ok, :no_answer}, @gone, {:ok, :nobody_asked}}
     end
 
+    @tag :full
     test "one that asks at the name is answered", %{dir: dir} do
       r = Check.run(two("keeps_name", :keeps_name, :serves, :serves_again, @law))
       assert r.kind == :pass, Check.format(r)
@@ -238,6 +238,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
     end
   end
 
+  @tag :full
   test "what a node had is gone when it starts again, twice", %{dir: dir} do
     expected =
       {{:ok, {{:undefined, :none, nil, nil, nil}, {:undefined, :none, nil, nil, nil}, false}},

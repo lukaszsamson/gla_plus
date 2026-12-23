@@ -209,6 +209,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       end
     end
 
+    @tag :full
     test "the node stops while the monitor is on its way, or after: noconnection", %{dir: dir} do
       {_, outcomes} = two("monitor_halt", :watches_halt, :boxes, [])
       down = {:ok, {{:box, :right}, :noconnection}}
@@ -226,6 +227,7 @@ defmodule GlaPlus.Step119LateLookupTest do
   end
 
   describe "two nodes, races" do
+    @tag :full
     test "sent and taken at any moment: none, the second, or both in their order", %{dir: dir} do
       {r, outcomes} = two("now", :sends_now, :takes_name_now, [])
       assert r.kind == :counterexample
@@ -237,6 +239,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
+    @tag :full
     test "the monitor of a name nobody has, and the link goes: noproc, or noconnection when its answer was on its way",
          %{dir: dir} do
       {_, outcomes} = two("monitor_nobody_cut", :watches_nobody_cut, :boxes, [])
@@ -254,6 +257,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
+    @tag :full
     test "the name goes from one server to another while a call is made", %{dir: dir} do
       {_, outcomes} = two("moving", :asks_moving, :moves, @timed)
       moved = fn reply, counts -> {{:ok, {reply, counts}}, {:ok, :moved}} end
@@ -316,6 +320,7 @@ defmodule GlaPlus.Step119LateLookupTest do
 
   # Until step 123 such a run failed GlaNodeStepsOk and was checked again
   # with the steps apart (test/step123_named_together_test.exs has more).
+  @tag :full
   test "node_steps: :together with a signal to a name of another node: the ends of the steps apart" do
     {apart, _} = two("steps_apart", :sends_now, :takes_name_now, [])
     {r, _} = two("steps_together", :sends_now, :takes_name_now, node_steps: :together)
@@ -327,6 +332,7 @@ defmodule GlaPlus.Step119LateLookupTest do
     assert r.stats.distinct <= apart.stats.distinct
   end
 
+  @tag :full
   test "the result says when a name of another node is looked up" do
     {r, _} = two("assumes", :sends_after, :has_name, [])
     delivery = Enum.find(r.assumptions, &String.starts_with?(&1, "delivery:"))

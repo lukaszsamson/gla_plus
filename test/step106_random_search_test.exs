@@ -59,6 +59,7 @@ defmodule GlaPlus.Step106RandomSearchTest do
       # trace is printed, and how far it gets differs)
     end
 
+    @tag :full
     test "a deadlock is reported as one" do
       r =
         Check.run(%{

@@ -72,6 +72,7 @@ defmodule GlaPlus.Step19Review3Test do
       assert r.reason =~ "still waiting"
     end
 
+    @tag :full
     test "a finished run with a timer still pending passes, marked as not exhaustive" do
       r =
         run("periodic",
@@ -93,8 +94,7 @@ defmodule GlaPlus.Step19Review3Test do
 
   describe "gen_statem timeouts" do
     for kind <- [:state, :named, :positive] do
-      if kind not in [:positive], do: @tag(:full)
-
+      @tag :full
       test "of two #{kind} timeouts in one action list only the last one counts" do
         r =
           run("zero_#{unquote(kind)}",

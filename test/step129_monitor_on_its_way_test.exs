@@ -95,6 +95,7 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
     same(dir, [:casts_watches_cuts, :hears_note], outcomes)
   end
 
+  @tag :full
   test "the process ends before the request arrives: noproc", %{dir: dir} do
     same(dir, [:watches_late, :passes, :ends_worker], [
       {:noproc, :passed, :shutdown},

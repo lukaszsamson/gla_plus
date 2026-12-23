@@ -95,6 +95,7 @@ defmodule GlaPlus.Step24Review4Test do
       )
     end
 
+    @tag :full
     test "read in the protected part, write in else: the lost update is found" do
       r = bump(:try_else)
       assert r.kind == :pass and r.exhaustive, Check.format(r)

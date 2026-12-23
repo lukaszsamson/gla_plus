@@ -130,6 +130,7 @@ defmodule GlaPlus.Step31BytesTest do
       assert r.reason =~ "to_existing_atom"
     end
 
+    @tag :full
     test "String.length of text that is not ASCII stops the run (graphemes are not modelled)" do
       assert Fix.Review5.combining("e\u0301") == 1
       {r, _} = run("r5_combining", c1: {Fix.Review5, :combining, ["e\u0301"]})
@@ -137,6 +138,7 @@ defmodule GlaPlus.Step31BytesTest do
     end
   end
 
+  @tag :full
   test "case mapping of text that is not ASCII stops the run" do
     {r, _} = run("str_unicode", c1: {Fix.Str, :cases, ["Żółw"]})
     assert r.kind == :unsupported, Check.format(r)
@@ -144,7 +146,7 @@ defmodule GlaPlus.Step31BytesTest do
   end
 
   for {name, fun, args} <- cases do
-    if name not in ["frame", "sorted"], do: @tag(:full)
+    if name != "frame", do: @tag(:full)
 
     test name do
       fun = unquote(fun)
@@ -155,6 +157,7 @@ defmodule GlaPlus.Step31BytesTest do
     end
   end
 
+  @tag :full
   test "a frame sent as a message and taken apart by a receive" do
     {r, results} =
       run("message",

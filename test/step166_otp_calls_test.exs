@@ -72,6 +72,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
     assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
   end
 
+  @tag :full
   test "abcast delivers a gen_server cast", %{dir: dir} do
     r = Check.run(scenario(:abcast, :receive_cast))
     assert r.kind == :pass and r.exhaustive, Check.format(r)

@@ -88,6 +88,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[expected]]
     end
 
+    @tag :full
     test "a continue that continues, with a message already waiting" do
       expected = [:init, :loaded, :cast, :first, :after_reply, :ping]
       assert Cont.cast_ping_log(start(Cont, self())) == expected
@@ -184,8 +185,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
           {:leave, {:exit, {:terminated, :leaving, 0}}, [s1: :leaving]},
           {:thrown, :thrown, []}
         ] do
-      if fun not in [:stop_by_call], do: @tag(:full)
-
+      @tag :full
       test "#{fun}" do
         fun = unquote(fun)
         value = unquote(Macro.escape(value))
@@ -205,6 +205,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       end
     end
 
+    @tag :full
     test "a terminate/2 that fails decides the exit reason" do
       assert BadTerm.stop(start(BadTerm, nil)) == :terminate_failed
 
@@ -247,6 +248,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[{:timeout, 1, :none}]]
     end
 
+    @tag :full
     test "answer or timeout, whichever comes first" do
       {r, results} =
         run("call_race",
@@ -290,6 +292,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
   end
 
   describe "the process dictionary" do
+    @tag :full
     test "put, get, delete in both spellings" do
       {r, results} =
         run("dict", clients: [c1: {Dict, :put_get, []}, c2: {Dict, :erlang_forms, []}])
@@ -314,6 +317,7 @@ defmodule GlaPlus.Step28GenServerRestTest do
       assert results == [[1, 2]]
     end
 
+    @tag :full
     test "kept between the callbacks of a server" do
       assert DictSrv.twice(start(DictSrv, nil)) == {1, 2}
 

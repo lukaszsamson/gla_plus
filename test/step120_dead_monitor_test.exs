@@ -95,6 +95,7 @@ defmodule GlaPlus.Step120DeadMonitorTest do
     assert Enum.uniq(seen) == [{{:ok, :noproc}, {:ok, :sent}}]
   end
 
+  @tag :full
   test "the monitor is taken away at once: no DOWN message later", %{dir: dir} do
     for {tag, opts} <- [{"", []}, {"_async", [async_signals: true]}] do
       {r, outcomes} = two("demonitor" <> tag, :unwatches_dead, :sends_dead_pongs, opts)
@@ -108,6 +109,7 @@ defmodule GlaPlus.Step120DeadMonitorTest do
 
   # (the kernel before had both here: a node that stops ended such a
   # monitor already)
+  @tag :full
   test "the node stops after the monitor: noproc or noconnection", %{dir: dir} do
     {_, outcomes} = two("halt", :watches_dead_halt, :sends_dead)
 

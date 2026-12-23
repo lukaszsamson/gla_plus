@@ -84,6 +84,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
   # Step 122 left this at normal only (a death and its DOWN on another
   # node were one moment without the option). Since step 124 the DOWN is
   # on its way, and the model has what the nodes show above.
+  @tag :full
   test "without async_signals: the same two" do
     for right <- [:ends_cuts, :backlog_cuts] do
       {r, outcomes} = two("sync_#{right}", :watches, right)
@@ -103,6 +104,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
     assert Enum.uniq(real(dir, :watches, :ends)) == ends([:normal], :stays)
   end
 
+  @tag :full
   test "the link goes when the DOWN has been received: normal", %{dir: dir} do
     for {tag, opts} <- [{"", []}, {"_async", [async_signals: true]}] do
       {r, outcomes} = two("late" <> tag, :watches_tells, :ends_cuts_late, opts)

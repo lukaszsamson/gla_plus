@@ -108,6 +108,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   defp again?(r), do: match?(%{why: "GlaFarOk"}, r.stats[:node_steps_far])
 
   describe "another node's step does not commute: found, and checked again" do
+    @tag :full
     test "a message, and the receiver cuts the link" do
       {_, r} = both("cut", [:sends, :idle, :cuts_takes])
 
@@ -124,12 +125,14 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert again?(r)
     end
 
+    @tag :full
     test "monitor_nodes, and a cut" do
       {_, r} = both("subscribe", [:subscribes, :idle, :cuts])
       assert ends(r, :alice) == oks([:down, :none])
       assert again?(r)
     end
 
+    @tag :full
     test "a message for a process that ends, whose watcher then cuts the link" do
       {_, r} =
         both("dead_cut", [:sends_looks, :watches_cuts, :ends],
@@ -159,6 +162,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
     end
   end
 
+  @tag :full
   test "a node that stops: the steps of a node are apart" do
     apart = Check.run(three("stop_apart", [:sends, :stops, :takes], []))
     r = Check.run(three("stop_together", [:sends, :stops, :takes], node_steps: :together))
@@ -174,6 +178,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   end
 
   describe "the steps go first" do
+    @tag :full
     test "a timer that is due when the message is sent: not this send" do
       {_, r} = both("due", [:sends_later, :idle, :ticks_later])
       assert ends(r, :carol) == oks([{1, :tick}, {:tick, 1}])
@@ -206,6 +211,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert r.stats.distinct < apart.stats.distinct
     end
 
+    @tag :full
     test "a name that goes from one process to another while messages to it are sent" do
       {apart, r} =
         both("names", [:sends_names, :had_name, :gets_name],
@@ -217,6 +223,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert r.stats.distinct < apart.stats.distinct
     end
 
+    @tag :full
     test "the sender ends behind its message" do
       {_, r} = both("dies", [:sends_dies, :idle, :watches_takes])
       assert ends(r, :carol) == oks([{:boom, 1}, {:noproc, 1}])
@@ -233,6 +240,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       refute again?(r)
     end
 
+    @tag :full
     test "a server that takes messages of two nodes" do
       {apart, r} =
         both("server", [:idle, :idle, :idle],
@@ -264,6 +272,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert ends(r, :alice) == oks([2])
     end
 
+    @tag :full
     test "... the timer that fires before the message is sent: a pass too" do
       r = wrong("timer", [:sends, :idle, :ticks], @never_again)
       assert r.kind == :pass
@@ -281,6 +290,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert ends(r, :carol) == oks([{1, :tick}])
     end
 
+    @tag :full
     test "a node that stops is seen by GlaFarOk too, where the code has no cut" do
       # (GlaNodeStepsOk has it first: taken out here)
       r =
@@ -307,6 +317,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert ends(r, :alice) == oks([0])
     end
 
+    @tag :full
     test "a step goes first beside a process that can run: the end of the sender before it sends" do
       r =
         wrong(

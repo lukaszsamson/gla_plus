@@ -117,6 +117,7 @@ defmodule GlaPlus.Step126LastMessageTest do
     among(real3(dir, funs), outcomes)
   end
 
+  @tag :full
   test "a call: its monitor finds the first server, its request the second", %{dir: dir} do
     outcomes = two("restarts", :asks_big, :restarts, @killed)
 
@@ -196,6 +197,7 @@ defmodule GlaPlus.Step126LastMessageTest do
     among(real3(dir, funs), outcomes)
   end
 
+  @tag :full
   test "a link to a process that is gone: its last message is ahead of noproc", %{dir: dir} do
     funs = [:links_gone, :passes, :ends_tells]
     assert three("links_gone", funs) == [{{:last, :noproc}, :passed, :told}]
@@ -251,6 +253,7 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   # ---- an alias that ends before the message arrives
 
+  @tag :full
   test "a message through an alias that has ended is dropped when it arrives", %{dir: dir} do
     outcomes = two("alias", :unaliases, :sends_alias)
     assert outcomes == [{{:hello, :none}, :sent}, {{:none, :none}, :sent}]

@@ -101,6 +101,7 @@ defmodule GlaPlus.Step27FramesTest do
              Enum.sort(for order <- [[1, 2, 9], [1, 9, 2], [9, 1, 2]], do: [order, :fed, :fed])
   end
 
+  @tag :full
   test "a closure with effects called through a variable" do
     assert in_process(fn -> Fix.Frames.with_fun(sink()) end) == {10, 20}
 
@@ -131,6 +132,7 @@ defmodule GlaPlus.Step27FramesTest do
     end
   end
 
+  @tag :full
   test "a closure that calls a server" do
     assert in_process(fn -> Fix.Frames.ask_through(srv(4)) end) == 8
 
@@ -171,6 +173,7 @@ defmodule GlaPlus.Step27FramesTest do
     assert r.property == "NoCrash"
   end
 
+  @tag :full
   test "a try around the recursive call: the handler of the right level takes it" do
     assert in_process(fn -> Fix.Frames.deep(3) end) == {:caught_at, 2}
     {r, results} = run("deep", clients: [c1: {Fix.Frames, :deep, [3]}])

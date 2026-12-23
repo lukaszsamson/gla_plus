@@ -51,12 +51,14 @@ defmodule GlaPlus.Step174ReplayCallsTest do
     end
   end
 
+  @tag :full
   test "a changed remote return is caught inside rpc" do
     path = script(:rpc, :right)
     dir = changed_program(path, @file_, "def report, do: node()", "def report, do: :elsewhere")
     could_not(path, ~r/spawned1 ends with|alice, ret|mailbox of alice/, dir)
   end
 
+  @tag :full
   test "a changed broadcast is caught before it is sent" do
     path = script(:abcast, :abcast)
     dir = changed_program(path, @file_, ":sink, :hi", ":sink, :changed")

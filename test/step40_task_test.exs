@@ -100,6 +100,7 @@ defmodule GlaPlus.Step40TaskTest do
     {on_beam, r, results}
   end
 
+  @tag :full
   test "two tasks call one server: whatever the order, one result" do
     {on_beam, r, results} = with_server(:with_server)
     assert r.kind == :pass and r.exhaustive, Check.format(r)

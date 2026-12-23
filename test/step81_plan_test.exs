@@ -5,6 +5,7 @@ defmodule GlaPlus.Step81PlanTest do
   @moduletag :tlc
   @moduletag timeout: 600_000
 
+  @tag :full
   test "large integer maps use hash traversal, and ordered iterators sort" do
     map = Map.new(-17..17, &{&1 * 1000, &1}) |> inspect(limit: :infinity)
     sources = ["Map.keys(v(#{map}))", ":maps.to_list(:maps.iterator(v(#{map}), :ordered))"]
@@ -85,6 +86,7 @@ defmodule GlaPlus.Step81PlanTest do
              for(a <- [false, true], b <- [false, true], do: {:ok, {a, b, []}})
   end
 
+  @tag :full
   test "a reconnected scope rediscovers the group without losing its local member" do
     r = cluster("pg_reconnect", :pg_anchor, :pg_reconnect)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -103,6 +105,7 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
   end
 
+  @tag :full
   test "an unlimited retry can acquire the lock after its holder releases it" do
     r = cluster("global_wait", :timed_lock_owner, :wait_for_lock)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -127,12 +130,14 @@ defmodule GlaPlus.Step81PlanTest do
     assert Enum.sort(for obs <- r.terminals, do: obs.bob) == [{:ok, false}, {:ok, true}]
   end
 
+  @tag :full
   test "a refused two-node lock releases its partial acquisition" do
     r = cluster("global_cluster", :lock_owner, :lock_client)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, {false, true, true}}}]
   end
 
+  @tag :full
   test "an explicit remote lock request reconnects and sees the peer's existing lock" do
     r = cluster("global_reconnect_lock", :lock_owner, :reconnect_lock)
     assert r.kind == :pass and r.exhaustive, Check.format(r)

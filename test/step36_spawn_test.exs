@@ -77,8 +77,7 @@ defmodule GlaPlus.Step36SpawnTest do
         monitored_error: [spawned1: {:bad, []}],
         nested: []
       ] do
-    if fun not in [:monitored], do: @tag(:full)
-
+    @tag :full
     test "#{fun}: as on the BEAM" do
       expected = beam(fn -> apply(S, unquote(fun), []) end)
       {r, results} = one(unquote(fun), more: [expect_exit: unquote(exits)])
@@ -118,6 +117,7 @@ defmodule GlaPlus.Step36SpawnTest do
     assert results == [[[:a, :b]], [[:b, :a]]]
   end
 
+  @tag :full
   test "a worker per item" do
     assert beam(fn -> S.pmap([1, 2, 3]) end) == [2, 4, 6]
     {r, results} = one(:pmap, args: [[1, 2, 3]])
@@ -125,6 +125,7 @@ defmodule GlaPlus.Step36SpawnTest do
     assert results == [[[2, 4, 6]]]
   end
 
+  @tag :full
   test "a started process calls a server" do
     {r, results} =
       run("worker_calls",
@@ -136,6 +137,7 @@ defmodule GlaPlus.Step36SpawnTest do
     assert results == [[7]]
   end
 
+  @tag :full
   test "a server answers a call from a process it starts" do
     {:ok, pid} = GenServer.start(S.Srv, 7)
     assert S.Srv.work(pid, 1) == 8

@@ -54,6 +54,7 @@ defmodule GlaPlus.Step72TermsTest do
     assert reason =~ text
   end
 
+  @tag :full
   test "exception/1 of defexception: defaults, a message, fields" do
     same([
       ~S|try do raise ArgumentError rescue e -> e.message end|,
@@ -88,6 +89,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|try do raise v(7) rescue e -> e.message end|, "raise/1")
   end
 
+  @tag :full
   test "atoms whose names differ by a newline and a space are two atoms" do
     same([
       ~S|v(:"a\nb") == v(:"a b")|,
@@ -227,6 +229,7 @@ defmodule GlaPlus.Step72TermsTest do
     stops(~S|inspect(v([1, 2, 3, 4]), limit: 2)|, "inspect/2 with options")
   end
 
+  @tag :full
   test "receive after a time that is no timeout is the error timeout_value" do
     same([
       ~S|x = v(-1); try do receive do :m -> :m after x -> :t end rescue e -> e.original end|,
@@ -237,6 +240,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "ETS: last/1 of a set, options given twice, options the BEAM refuses" do
     same([
       ~S|t = :ets.new(:t, [:set]); :ets.insert(t, [{1, :a}, {2, :b}]); :ets.first(t) == :ets.last(t)|,
@@ -251,6 +255,7 @@ defmodule GlaPlus.Step72TermsTest do
     ])
   end
 
+  @tag :full
   test "ETS match specifications: maps, [a | rest], '$0', unbound variables, select/3" do
     same([
       ~S|t = :ets.new(:t, [:set]); :ets.insert(t, {1, %{k: 1, j: 2}}); {:ets.match(t, {:"$1", %{k: 1}}), :ets.match(t, {:_, %{k: :"$1"}}), :ets.match_object(t, {:_, %{}}), :ets.match(t, {:"$1", %{k: 2}})}|,

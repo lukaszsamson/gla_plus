@@ -739,6 +739,7 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
     """
   end
 
+  @tag :full
   test ":pg: generated joins and leaves, members that end, the members in their order" do
     seed!()
     check(for(_ <- 1..(2 * count()), do: pg_program()), spawns: 6)

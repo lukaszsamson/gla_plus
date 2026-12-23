@@ -45,8 +45,7 @@ defmodule GlaPlus.Step139ReplayStopTest do
         {:lost, :cut, :after_reply},
         {:lost, :cut, :before_reply}
       ] do
-    if left not in [:system], do: @tag(:full)
-
+    @tag :full
     test "#{left} returns #{value}" do
       pair(@fix, unquote(left), unquote(right), {@fix, :not_this, [:alice, unquote(value)]})
       |> script()
@@ -75,6 +74,7 @@ defmodule GlaPlus.Step139ReplayStopTest do
     could_not(wrong, ~r/alice, disconnected stop/)
   end
 
+  @tag :full
   test "a disconnected :sys.terminate has just the request monitor" do
     pair(@fix, :apart_system, :idle, {@fix, :not_this, [:alice, :down]})
     |> Map.put(:auto_connect, false)
@@ -271,20 +271,24 @@ defmodule GlaPlus.Step139ReplayStopTest do
     assert out =~ "bob: {:ok, [:job]}"
   end
 
+  @tag :full
   test "the same connection carries the saved job before the supervisor DOWN" do
     assert_raise ArgumentError, ~r/sent before the DOWN .* over the same connection/, fn ->
       tree(:forward, :halt)
     end
   end
 
+  @tag :full
   test "draining before the halt delivers the job" do
     assert reproduced(tree(:forward, :drain)) =~ "alice: {:ok, {[:job], [:job]}}"
   end
 
+  @tag :full
   test "the worker hands the job to the sink during termination" do
     assert reproduced(tree(:serve)) =~ "bob: {:ok, [:job]}"
   end
 
+  @tag :full
   test "a registered supervisor uses the same shutdown order" do
     assert reproduced(tree(:named)) =~ "bob: {:ok, [:job]}"
   end

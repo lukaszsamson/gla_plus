@@ -363,6 +363,7 @@ defmodule GlaPlus.Step121LawsTest do
   describe "agreed_owner, in the model" do
     @describetag :tlc
 
+    @tag :full
     test "one client registers and lives: both registries name it" do
       r = run(registries("owner", finally: [Laws.ends_linked([:left, :right]), agreed([:ca])]))
       passes(r)

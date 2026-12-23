@@ -106,6 +106,7 @@ defmodule GlaPlus.Step32LibraryClosuresTest do
     end
   end
 
+  @tag :full
   test "a closure without effects through the same call sites" do
     {r, results} = run("quiet", c1: {Hof, :quiet, [[1, 2]]})
     assert r.kind == :pass and r.exhaustive, Check.format(r)

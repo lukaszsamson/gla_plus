@@ -112,6 +112,7 @@ defmodule GlaPlus.Step105NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "a reader that sleeps cannot run before the writer has gone on" do
     {apart, together} = both("sleeper", [:writer_sleeper, :relay, :idle], [])
     assert apart.kind == :pass, Check.format(apart)

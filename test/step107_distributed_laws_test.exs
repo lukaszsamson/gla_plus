@@ -60,6 +60,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
   defp same_items(opts \\ []), do: Laws.converges({@fix, :items}, [left: :ra, right: :rb], opts)
 
   describe "a property function that is given arguments" do
+    @tag :full
     test "finally: and observe:" do
       r =
         run(
@@ -74,12 +75,14 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       assert r.terminals == [{{:ok, :ok}, {:ok, :ok}}]
     end
 
+    @tag :full
     test "a counterexample names the function with its arity and says what it was given" do
       r = run("args_false", replicas(:union, finally: [{@fix, :answered, [:ca, :no]}]))
       r = fails(r, "Fix.DistLaws.answered/3")
       assert r.reason =~ "[:ca, :no]"
     end
 
+    @tag :full
     test "invariants:, with the pid of a process" do
       r = run("args_always", replicas(:union, invariants: [{@fix, :known, [:ra, {:pid, :ra}]}]))
       passes(r)
@@ -164,6 +167,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       fails(run("parted_always", parted([same_items(when: :always)])), @law <> "converges/4")
     end
 
+    @tag :full
     test "... and ends_linked says that it ended apart" do
       r = run("parted_linked", parted([Laws.ends_linked([:left, :right]), same_items()]))
       fails(r, @law <> "ends_linked/2")
@@ -212,6 +216,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       )
     end
 
+    @tag :full
     test "apart, each leads: two in every state, none in the states that are linked" do
       fails(run("apart_always", apart([one_leader(when: :always)])), @law <> "at_most_one/4")
       passes(run("apart", apart([one_leader()])))
@@ -233,8 +238,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
 
   describe "no_stale_incarnation" do
     for where <- [:state, :table] do
-      if where not in [:state], do: @tag(:full)
-
+      @tag :full
       test "the pid of a process of a node that stopped, monitored, in a #{where}: taken out" do
         passes(run("dir_#{unquote(where)}", directory(unquote(where), :monitoring, @all)))
       end
@@ -308,6 +312,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       fails(run("names_careless", names(:careless, [])), @law <> "live_owner_kept/5")
     end
 
+    @tag :full
     test "... and owners/3 says who has it at the end of each run" do
       r =
         run(
@@ -327,6 +332,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       assert Enum.any?(r.terminals, &match?([{:key, [_], [na: nil, nb: nil]}], &1))
     end
 
+    @tag :full
     test "an owner that has ended is no owner (a client that is not kept alive)" do
       passes(run("names_ended", names(:careless, keep_alive: [])))
     end
@@ -355,6 +361,7 @@ defmodule GlaPlus.Step107DistributedLawsTest do
       end
     end
 
+    @tag :full
     test "an addition on its way when the link goes is lost: the sets differ after the heal" do
       r =
         replicas(:union, finally: [Laws.ends_linked([:left, :right]), same_items()])

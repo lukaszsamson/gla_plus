@@ -70,6 +70,7 @@ defmodule GlaPlus.Step30DynamicCallsTest do
     end
   end
 
+  @tag :full
   test "the function that is chosen has an effect" do
     for mod <- [A, B] do
       {r, results} =

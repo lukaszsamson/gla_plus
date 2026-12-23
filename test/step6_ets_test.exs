@@ -149,6 +149,7 @@ defmodule GlaPlus.Step6EtsTest do
     assert Value.to_elixir(v) == {false, true, true, true}
   end
 
+  @tag :full
   test "a match-spec guard that leaves the integer range is inconclusive, not a non-match" do
     scenario = fn max ->
       %{

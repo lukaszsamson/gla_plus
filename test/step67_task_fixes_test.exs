@@ -111,6 +111,7 @@ defmodule GlaPlus.Step67TaskFixesTest do
     end
   end
 
+  @tag :full
   test "Task.await/2 that times out (#16114): the reply is left where this Elixir leaves it" do
     outcomes = outcomes(:await)
     assert {:done, :clean} in outcomes

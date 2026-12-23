@@ -208,6 +208,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.reason =~ "a node stop with connect_all: true is not modelled"
     end
 
+    @tag :full
     test "Node.list(:known)" do
       r = three("known", [:known, :idle, :idle])
       assert r.kind == :unsupported, Check.format(r)
@@ -215,6 +216,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     end
 
     # `node_type:` is the one option of monitor_nodes/2 the model has
+    @tag :full
     test "an option of monitor_nodes/2 other than node_type" do
       r = three("reasons", [:reasons, :idle, :idle])
       assert r.kind == :unsupported, Check.format(r)
@@ -224,6 +226,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
 
+    @tag :full
     test "a disconnect while a resolver of the program runs" do
       r = two("resolver", :left, :right, bounds: %{max_spawns: 2})
       assert r.kind == :unsupported, Check.format(r)

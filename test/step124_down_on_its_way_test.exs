@@ -80,6 +80,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
   # ---- the tests whose result differs from the kernel before this step
 
+  @tag :full
   test "the link goes before the DOWN has been sent: the reason, or noconnection", %{dir: dir} do
     outcomes = two("cuts", :told, :cuts, :cut)
     assert outcomes == [down: :noconnection, down: @bye]
@@ -136,6 +137,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
     among(real(dir, :watches_two, :two_end, :cut), outcomes)
   end
 
+  @tag :full
   test "the node stops behind the death: the reason, or noconnection", %{dir: dir} do
     r =
       check(
@@ -180,6 +182,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
     assert Enum.uniq(real(dir, :helper_links, :normal_tells, :told)) == [:lives]
   end
 
+  @tag :full
   test "the link is taken away while its exit signal is on its way", %{dir: dir} do
     outcomes = two("unlinks", :unlinks, :tells_pongs, :told)
     assert outcomes == [{:none, :none}, {@bye, :none}]

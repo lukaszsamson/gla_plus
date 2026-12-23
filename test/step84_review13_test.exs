@@ -112,6 +112,7 @@ defmodule GlaPlus.Step84Review13Test do
     assert Fuzz.compare(exprs) == List.duplicate(:same, length(exprs))
   end
 
+  @tag :full
   test "a '$gen_call' whose from is no {pid, tag} stops the check" do
     assert [unsupported: reason] =
              compare("""

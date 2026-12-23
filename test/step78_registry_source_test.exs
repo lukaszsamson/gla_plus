@@ -185,6 +185,7 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     """)
   end
 
+  @tag :full
   test "more than one partition stops the check" do
     source = """
     isolated(fn ->

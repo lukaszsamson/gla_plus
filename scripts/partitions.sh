@@ -39,7 +39,7 @@ export MIX_ENV
 # own, larger, default; scripts/fuzz.sh makes many more).
 if [ "$TIER" = fast ]; then
   export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-1}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-3}" \
-    GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-3}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
+    GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-1}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
 fi
 
 files=""

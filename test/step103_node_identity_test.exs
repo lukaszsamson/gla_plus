@@ -74,6 +74,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
     for t <- r.terminals, do: TwoNodes.norm(List.to_tuple(for n <- names, do: t[n]))
   end
 
+  @tag :full
   test "two nodes count on their own", %{dir: dir} do
     expected = {{:ok, {true, true, false, true}}, {:ok, :told}}
     assert outcomes(two("counts", :counts, :counts_later, nil)) == [expected]

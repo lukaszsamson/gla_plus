@@ -175,6 +175,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
     agree(model, real(clients, :alice), [{:early, false}, {true, false}])
   end
 
+  @tag :full
   test "a local link can arrive after the process has exited" do
     clients = [alice: {@fix, :await_exit, [{:pid, :bob}]}, bob: {@fix, :finish, []}]
 
@@ -204,8 +205,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
   # it again in init/1 has a link of two halves (sys.flk), which the
   # kernel's start did not take away: the caller got the child's exit.
   for {how, error} <- [hang: :timeout, stop: :refused, crash: :crashed] do
-    if how not in [:stop], do: @tag(:full)
-
+    @tag :full
     test "a start that gives no process leaves no link of halves either (#{how})" do
       clients = [alice: {Fix.LinkSignals.Start, :start, [unquote(how)]}]
       how = unquote(how)
@@ -272,8 +272,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
   end
 
   for how <- [:monitor, :link] do
-    if how not in [:monitor], do: @tag(:full)
-
+    @tag :full
     test "an exit with reason noconnection follows the last send (#{how})" do
       scenario =
         Scenario.new(%{

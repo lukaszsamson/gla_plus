@@ -136,6 +136,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :counterexample and r.property == "SerialLocks", Check.format(r)
   end
 
+  @tag :full
   test "a refused lock rolls back the third node only if the refusal gets through", %{dir: dir} do
     funs = [:global_lost, :global_cut_holder, :idle]
     results = model("global_lost", funs, [])
@@ -230,6 +231,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # it waits for never comes: the check ends with that run. The ends of
   # the runs that finish are not collected: that search was at more than
   # four million states after 25 minutes.
+  @tag :full
   test "the winner of a name conflict reaches the third node on rejoining", %{dir: dir} do
     funs = [:global_incumbent, :global_challenger, :global_witness]
 
@@ -262,6 +264,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   @rejoin [:global_rejoin, :idle, :global_third]
   @ends [ok: {false, false}, ok: {false, true}, ok: {true, false}, ok: {true, true}]
 
+  @tag :full
   test "the rejoining node can wait in sync forever", %{dir: dir} do
     r = Check.run(scenario("global_pair_wait", @rejoin, connect_all: true, checks: []))
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
@@ -357,6 +360,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       assert r.kind == :unsupported and r.reason =~ "connect_all: false", Check.format(r)
     end
 
+    @tag :full
     test ":global on two nodes that do not connect by themselves, or start apart" do
       for {opts, text} <- [
             {[auto_connect: false], "auto_connect: false"},

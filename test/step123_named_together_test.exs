@@ -82,6 +82,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
     do: r.terminals |> Enum.map(&Map.fetch!(&1, who)) |> Enum.uniq() |> Enum.sort()
 
   describe "the name is taken, given up and taken again between uses of a table" do
+    @tag :full
     test "a message, a monitor and a message to the name: every end of the steps apart" do
       {apart, together} =
         both(
@@ -135,8 +136,7 @@ defmodule GlaPlus.Step123NamedTogetherTest do
           {"cast", [:casts, :relays, :serves_on_go]},
           {"monitor", [:watches, :relays, :boxes_on_go]}
         ] do
-      if name not in ["send"], do: @tag(:full)
-
+      @tag :full
       test "three nodes in a line, #{name}: the name is taken while the signal is on its way" do
         {apart, _} =
           both(three(unquote(name) <> "_line", unquote(funs), links: [{:a, :b}, {:b, :c}]))

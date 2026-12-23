@@ -35,6 +35,7 @@ defmodule GlaPlus.Step1CounterTest do
     assert r.stats.distinct == 22
   end
 
+  @tag :full
   test "manifest records inputs, bounds, assumptions and toolchain" do
     r = Check.run(GlaPlus.Scenario.load("scenarios/two_increments_fixed.exs"))
     manifest = r.dir |> Path.join("manifest.json") |> File.read!() |> :json.decode()
@@ -97,6 +98,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert Check.format(r) =~ "EXITS with {:bad_return_value, {:replied, :ok, 1}}"
     end
 
+    @tag :full
     test "an unknown side effect is reported as unsupported, with its line" do
       file =
         mutate(@fixed, "MutEffect", [
@@ -115,6 +117,7 @@ defmodule GlaPlus.Step1CounterTest do
       assert r.reason =~ "MutEffect.CounterFixed.handle_call/3"
     end
 
+    @tag :full
     test "a request with no clause crashes the server" do
       file =
         mutate(@fixed, "MutClause", [
@@ -143,6 +146,7 @@ defmodule GlaPlus.Step1CounterTest do
     assert r.kind == :inconclusive and r.reason =~ "integer bound exceeded at srv"
   end
 
+  @tag :full
   test "a mailbox bound that is too small is inconclusive, never a pass" do
     scenario =
       counter("small_mbox", @fixed, Fix.CounterFixed, Fix.CounterFixedClient, 2, %{
@@ -168,6 +172,7 @@ defmodule GlaPlus.Step1CounterTest do
       )
     end
 
+    @tag :full
     test "the repaired counter refines it" do
       r = Check.run(refine("refine_fixed", @fixed, Fix.CounterFixed, Fix.CounterFixedClient))
       assert r.kind == :pass

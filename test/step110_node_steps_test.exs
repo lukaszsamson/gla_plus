@@ -123,6 +123,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     refute together?(together)
   end
 
+  @tag :full
   test "an answer that races two receives that do not wait" do
     {_apart, together} = both("timeout", [:asker, :answerer, :idle])
 
@@ -135,6 +136,7 @@ defmodule GlaPlus.Step110NodeStepsTest do
     assert together?(together)
   end
 
+  @tag :full
   test "three nodes, a tells b and c, b tells c: three orders at c, not the other three" do
     {_apart, together} = both("triangle", [:tells_both, :forwards, :takes_three])
 

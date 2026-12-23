@@ -91,6 +91,7 @@ defmodule GlaPlus.Step116CoverTest do
       assert r.reason =~ "Fix.Cover.busy (cover_finally:, at an end of a run)"
     end
 
+    @tag :full
     test "cut by a bound: not reached within the bounds, still :not_covered" do
       r =
         Check.run(

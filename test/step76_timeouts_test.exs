@@ -91,6 +91,7 @@ defmodule GlaPlus.Step76TimeoutsTest do
     end
   end
 
+  @tag :full
   test "init/1 returns in time: the timeout changes nothing" do
     same("""
     isolated(fn ->

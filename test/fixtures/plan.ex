@@ -240,6 +240,62 @@ defmodule Fix.Plan do
     if :global.whereis_name(:team) != :undefined, do: await_name_removal()
   end
 
+  # For real nodes: the three challengers with the nodedown of the
+  # owner's node late. Its connection ends with a DOWN for each monitor
+  # over it, in the order of the monitors, and then a nodedown: with a
+  # few hundred thousand monitors made after the name server's own, the name
+  # is gone some milliseconds before the name server hears that the node
+  # is. A challenger that is still waiting after four seconds is let go,
+  # with what the two nodes have under the name by then.
+  def late_partition_challenger(owner) do
+    late(owner, &partition_challenger/1, fn me, _ -> send(me, {:global_name_conflict, :team}) end)
+  end
+
+  def late_custom_challenger(owner) do
+    late(owner, &custom_challenger/1, fn me, _ ->
+      send(me, {:resolved, :team, owner, node(owner)})
+    end)
+  end
+
+  def late_default_challenger(owner) do
+    late(owner, &default_challenger/1, fn _, holder -> Process.exit(holder, :kill) end)
+  end
+
+  defp late(owner, challenger, let_go) do
+    await_name()
+    me = self()
+
+    spawn(fn ->
+      for _ <- 1..300_000, do: Process.monitor(owner)
+      send(me, :monitors)
+      receive do: (:never -> :ok)
+    end)
+
+    receive do: (:monitors -> :ok)
+
+    helper =
+      spawn(fn ->
+        receive do
+          :finished -> send(me, {:late, :finished})
+        after
+          4_000 ->
+            here = :global.whereis_name(:team)
+            there = :erpc.call(node(owner), :global, :whereis_name, [:team])
+            let_go.(me, here)
+            receive do: (:finished -> :ok)
+            send(me, {:late, {:stuck, node(here) == node(), here == there}})
+        end
+      end)
+
+    result = challenger.(owner)
+    send(helper, :finished)
+    receive do: ({:late, how} -> {how, result})
+  end
+
+  defp await_name do
+    if :global.whereis_name(:team) == :undefined, do: await_name()
+  end
+
   def lock_disconnect_race(client) do
     true = :global.set_lock({:resource, :owner}, [node()], 0)
     send(client, :locked)

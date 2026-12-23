@@ -36,14 +36,17 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     r = Check.run(Map.merge(scenario, Map.new(opts)))
     # (a pass, or more than one outcome: no deadlock, crash or cut-off
     # behind which the outcomes could hide)
-    # (or, for the three scenarios with a name conflict, the run in
-    # which the challenger's registration replaces the name on the
-    # owner's node and no conflict comes: test/step81_plan_test.exs)
-    assert r.kind == :pass or
-             {r.kind, r.property} == {:counterexample, "one_outcome"} or
-             (name in ~w(name_conflict default_resolver custom_resolver) and
-                {r.kind, r.property} == {:counterexample, "Deadlock"}),
-           Check.format(r)
+    # (in the three scenarios with a name conflict the challenger's
+    # registration can replace the name on the owner's node, and no
+    # conflict comes: "late", below. The ends are those of the runs that
+    # finish.)
+    verdict =
+      if name in ~w(name_conflict default_resolver custom_resolver),
+        do: r.kind == :counterexample and r.property == "Deadlock",
+        else: r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"}
+
+    assert verdict, Check.format(r)
+    assert is_list(r.terminals), Check.format(r)
 
     for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
   end
@@ -71,6 +74,27 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
 
       seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.Plan, unquote(left), unquote(right))
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
+    end
+  end
+
+  # The deadlock that the model has for the three name conflicts (here
+  # and in test/step81_plan_test.exs), on real nodes: the challenger's
+  # name server hears of the nodedown late (Fix.Plan.late/3). The
+  # registration goes to the owner's node, both nodes have the
+  # challenger under the name, and nobody is told of a conflict. A run
+  # in which the nodedown was in time ends as usual.
+  for {owner, challenger, let_go} <- [
+        {:partition_owner, :late_partition_challenger, {:yes, false}},
+        {:default_owner, :late_default_challenger, {:yes, false}},
+        {:custom_owner, :late_custom_challenger, {:yes, true}}
+      ] do
+    test "#{challenger}: a registration can replace the name without a conflict", %{dir: dir} do
+      stuck = {{:ok, :ok}, {:ok, {{:stuck, true, true}, unquote(let_go)}}}
+      in_time = {{:ok, :ok}, {:ok, {:finished, {:yes, true}}}}
+
+      run = fn -> TwoNodes.run(dir, Fix.Plan, unquote(owner), unquote(challenger)) end
+      seen = Stream.repeatedly(run) |> Stream.take(20) |> Enum.find(&(&1 != in_time))
+      assert seen == stuck
     end
   end
 end

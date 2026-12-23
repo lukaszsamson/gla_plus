@@ -145,20 +145,20 @@ defmodule GlaPlus.Step81PlanTest do
   # gone. The registration then connects to the owner's node and
   # replaces the name there (global.erl, ins_name) without a conflict,
   # and the challenger waits for one for ever: the check ends with that
-  # run. Or the names are exchanged first and the registration is
-  # refused. Check the finishing runs for both registration results.
-  defp stale(r, owner_on_refusal) do
+  # run, which two real nodes show as well (test/step83_two_nodes_beam_test.exs).
+  # Every run that does finish has resolved the conflict. (The
+  # registration was also refused, `:no`, when the names were exchanged
+  # first. No node does that: the challenger's node is the larger one,
+  # so its registrar has the lock of its own node before it connects,
+  # and the exchange needs that lock.)
+  defp stale(r) do
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
-
-    assert Enum.sort(Enum.uniq(r.terminals)) == [
-             %{alice: {:ok, :ok}, bob: {:ok, {:no, owner_on_refusal}}},
-             %{alice: {:ok, :ok}, bob: {:ok, {:yes, true}}}
-           ]
+    assert Enum.uniq(r.terminals) == [%{alice: {:ok, :ok}, bob: {:ok, {:yes, true}}}]
   end
 
   test "a name conflict on reconnect uses the smaller node's resolver" do
     r = cluster("global_name_conflict", :partition_owner, :partition_challenger)
-    stale(r, true)
+    stale(r)
   end
 
   test "the default resolver kills the losing name owner on reconnect" do
@@ -168,13 +168,12 @@ defmodule GlaPlus.Step81PlanTest do
         bounds: %{max_spawns: 1}
       )
 
-    stale(r, true)
+    stale(r)
   end
 
   test "a caller-supplied conflict resolver runs on the owner's node" do
     r = cluster("global_custom_resolver", :custom_owner, :custom_challenger, clock: :quiet)
-    # (`false`: the registration was refused, the owner has the name)
-    stale(r, false)
+    stale(r)
   end
 
   test "multi_call ignores a refusal if a disconnect loses the reply" do

@@ -361,14 +361,10 @@ defmodule Fix.ThreeNodes do
   def partitioned(view), do: separate(view) or with_a(view) or with_b(view)
   def healed(view), do: view.connected
 
-  def pair(view), do: view.links == [{:a, :b}]
-  def delayed_link(view), do: view.result.alice == {:ok, {true, false}}
-
-  def knows_third(view) do
-    case view.result.alice do
-      {:ok, {known, _}} -> known == view.connected
-      _ -> false
-    end
+  # (false for the end in which these are the results: a search that
+  # finds it shows that the model has it)
+  def not_end(view, alice, bob, carol) do
+    view.result != %{alice: {:ok, alice}, bob: {:ok, bob}, carol: {:ok, carol}}
   end
 
   def global_third(a, _) do
@@ -427,6 +423,42 @@ defmodule Fix.ThreeNodes do
 
   defp await_removal do
     if :global.whereis_name(:team) != :undefined, do: await_removal()
+  end
+
+  # for real nodes: as Fix.Plan.late_partition_challenger/1
+  def late_challenger(a, c) do
+    await_name()
+    me = self()
+
+    spawn(fn ->
+      for _ <- 1..300_000, do: Process.monitor(a)
+      send(me, :monitors)
+      receive do: (:never -> :ok)
+    end)
+
+    receive do: (:monitors -> :ok)
+
+    helper =
+      spawn(fn ->
+        receive do
+          :finished -> send(me, {:late, :finished})
+        after
+          4_000 ->
+            here = :global.whereis_name(:team)
+            there = :erpc.call(node(a), :global, :whereis_name, [:team])
+            send(me, {:global_name_conflict, :team})
+            receive do: (:finished -> :ok)
+            send(me, {:late, {:stuck, here == me, here == there}})
+        end
+      end)
+
+    result = global_challenger(a, c)
+    send(helper, :finished)
+    receive do: ({:late, how} -> {how, result})
+  end
+
+  defp await_name do
+    if :global.whereis_name(:team) == :undefined, do: await_name()
   end
 
   def global_witness(a, _) do

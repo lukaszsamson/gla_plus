@@ -219,13 +219,35 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts) in results)
   end
 
-  # A report of the first cut that a name server handles late ends the
-  # new connection as well (real nodes do that when the third node's
-  # name server is suspended meanwhile). The challenger then has its
-  # name, sync/0 has returned with no node to wait for, and the conflict
-  # it waits for never comes: the check ends with that run. The ends of
-  # the runs that finish are not collected: that search was at more than
-  # four million states after 25 minutes.
+  # Does a random search find a run that ends with these results? (Each
+  # search stops at the first run that does, or that waits for ever: the
+  # next one has another seed.)
+  defp ends_with?(name, funs, results) do
+    Enum.any?(1..10, fn seed ->
+      r =
+        Check.run(
+          scenario(name, funs,
+            connect_all: true,
+            checks: [],
+            finally: [{Fix.ThreeNodes, :not_end, results}],
+            search: {:random, runs: 40_000, depth: 250, seed: seed}
+          )
+        )
+
+      assert r.kind == :counterexample or r.kind == :no_violation_found, Check.format(r)
+      r.kind == :counterexample and r.property =~ "not_end"
+    end)
+  end
+
+  # The challenger's name server can hear of the first cut after the
+  # name is gone. The registration then replaces the name on the
+  # incumbent's node and the conflict the challenger waits for never
+  # comes (as with two nodes, test/step81_plan_test.exs): the check ends
+  # with a run that waits for ever. Real nodes show it when that
+  # nodedown is late (late_challenger/2 makes it so, in most runs, and
+  # lets the challenger go after four seconds). All the ends of the runs
+  # that finish are too many states (more than four million after 25
+  # minutes): a random search finds the one that real nodes have.
   test "the winner of a name conflict reaches the third node on rejoining", %{dir: dir} do
     funs = [:global_incumbent, :global_challenger, :global_witness]
 
@@ -239,6 +261,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       )
 
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+    assert ends_with?("global_heal_end", funs, [:ok, true, true])
 
     for _ <- 1..@trials do
       assert ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) ==
@@ -246,36 +269,65 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  test "real nodes: the challenger can replace the name without a conflict", %{dir: dir} do
+    funs = [:global_incumbent, :late_challenger, :global_witness]
+    in_time = {{:ok, :ok}, {:ok, {:finished, true}}, {:ok, true}}
+    run = fn -> ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) end
+    seen = Stream.repeatedly(run) |> Stream.take(20) |> Enum.find(&(&1 != in_time))
+
+    # (both nodes have the challenger under the name, and the third node
+    # has not the incumbent)
+    assert seen == {{:ok, :ok}, {:ok, {{:stuck, true, true}, false}}, {:ok, false}}
+  end
+
   # After the cut and the new connection the two name servers can each
   # remove the other for a report of the first cut and ignore the
   # other's request to disconnect: the connection stays, no names are
-  # exchanged over it and sync/0 does not return (seen on real nodes
-  # with slow name servers, test/step155_global_races_test.exs). The
-  # check ends with that run; the ends of the runs that finish are all
-  # here. `{true, false}`: the name is known and the third node is not
-  # in the list, when its connection went after the names were exchanged
-  # or the second node passed the name on.
+  # exchanged over it and sync/0 does not return (on real nodes with
+  # slow name servers: test/step155_global_races_test.exs, "two nodes can
+  # stay connected without exchanging names"). The check ends with that
+  # run.
+  #
+  # The runs that finish: `{known, linked}`, whether the rejoining node
+  # has the third node's name and is connected to it. The third node is
+  # told of the cut by both sides. It leaves both (`{false, false}`,
+  # what real nodes nearly always show) or handles one report when it is
+  # no longer connected to the other side and keeps this node
+  # (`{true, true}`, one run of ten). The other two need a step between
+  # the two reads or between a name and its connection: the name comes
+  # from the second node before the connection to the third is made
+  # (`{true, false}`), or that connection is there again before the
+  # names are exchanged over it (`{false, true}`).
   @rejoin [:global_rejoin, :idle, :global_third]
-  @ends [ok: {false, false}, ok: {false, true}, ok: {true, false}, ok: {true, true}]
+  @usual [ok: {false, false}, ok: {true, true}]
+  @rare [ok: {false, true}, ok: {true, false}]
 
-  test "the rejoining node can wait in sync forever", %{dir: dir} do
+  test "the rejoining node can wait in sync forever" do
     r = Check.run(scenario("global_pair_wait", @rejoin, connect_all: true, checks: []))
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+  end
 
+  # (a random search for each end: all of them together took a search of
+  # 25 minutes, and are all there can be)
+  for {:ok, {known, linked}} = result <- @usual ++ @rare do
+    test "the rejoining node can end with name #{known} and link #{linked}" do
+      {:ok, pair} = unquote(Macro.escape(result))
+
+      assert ends_with?(
+               "global_pair_#{unquote(known)}_#{unquote(linked)}",
+               @rejoin,
+               [pair, :ok, :ok]
+             )
+    end
+  end
+
+  test "three nodes show the usual ends of a rejoin", %{dir: dir} do
     for _ <- 1..@trials do
       assert {a, {:ok, :ok}, {:ok, :ok}} =
                ThreeNodes.run(dir, Fix.ThreeNodes, @rejoin, connect_all: true)
 
-      assert a in @ends
+      assert a in @usual
     end
-  end
-
-  @tag :slow
-  test "all four combinations of the third node's name and link are reachable" do
-    r = Check.run(scenario("global_pair", @rejoin, connect_all: true, timeout: 1_500))
-    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
-    ends = r.terminals |> Enum.map(& &1.alice) |> Enum.uniq() |> Enum.sort()
-    assert ends == @ends
   end
 
   test "a linked process that does not trap exits ends with the link", %{dir: dir} do

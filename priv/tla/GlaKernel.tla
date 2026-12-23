@@ -4743,9 +4743,18 @@ KernelStep ==
                           ELSE gla_doze
     ELSE GlaAllSteps /\ gla_turn' = 0 /\ gla_far' = GlaFarNext(NoProc, "") /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
 
+\* What q's watchers are told of an update from another node. A watcher of
+\* a group is told of that group only, so the changes that count are those
+\* of the watched groups (of every group with a watcher of the scope). The
+\* real scope sends one message for each group of an update: with one
+\* change that counts there is one, with that process. With more than one
+\* (two processes in a group: their order in the list; two groups: the
+\* order of the messages) the check stops.
 PgChanges(q, before, after) ==
-  LET added == {PgKey(e) : e \in after} \ {PgKey(e) : e \in before}
-      gone == {PgKey(e) : e \in before} \ {PgKey(e) : e \in after}
+  LET seen(k) == \E w \in sys.pgWatch :
+                   w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), k[2]>>))
+      added == {k \in {PgKey(e) : e \in after} \ {PgKey(e) : e \in before} : seen(k)}
+      gone == {k \in {PgKey(e) : e \in before} \ {PgKey(e) : e \in after} : seen(k)}
       delta == added \cup gone
   IN IF delta = {} THEN UNCHANGED <<mbox, halt>>
      ELSE IF Cardinality(delta) > 1

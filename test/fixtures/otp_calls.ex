@@ -97,4 +97,80 @@ defmodule Fix.OtpCalls do
   catch
     :throw, {reason, label, rest} -> {reason, label, :erpc.reqids_size(rest)}
   end
+
+  # arguments OTP takes, or refuses late
+
+  def erl_abcast_no_atom(peer) do
+    receive do: (:ready -> :ok)
+    caught(fn -> :gen_server.abcast([node(peer), 123], :sink, :hi) end)
+  end
+
+  def abcast_no_atom(peer) do
+    receive do: (:ready -> :ok)
+    caught(fn -> GenServer.abcast([123, node(peer)], :sink, :hi) end)
+  end
+
+  def spawn_arity(peer), do: spawn_end(peer, fn x -> x end)
+  def spawn_no_function(peer), do: spawn_end(peer, {__MODULE__, :report})
+  def spawn_here(_), do: spawn_end(self(), {__MODULE__, :report})
+  def spawn_atom(peer), do: caught(fn -> Node.spawn(node(peer), :report) end)
+
+  # (public, so that the compiler does not know the function's arity here:
+  # in a private function called with `fn x -> x end` only, the compilers
+  # of OTP 27 to 29 drop what comes after the spawn)
+  def spawn_end(peer, job) do
+    pid = Node.spawn(node(peer), job)
+    ref = Process.monitor(pid)
+    receive do: ({:DOWN, ^ref, _, ^pid, why} -> {node(pid) == node(peer), short(why)})
+  end
+
+  defp short({{kind, {_, []}}, stack}) when is_list(stack), do: kind
+  defp short({{kind, _}, stack}) when is_list(stack), do: kind
+  defp short({kind, _}), do: kind
+  defp short(why), do: why
+
+  def cast_arity(peer) do
+    {caught(fn -> :erpc.cast(node(peer), fn x -> x end) end),
+     caught(fn -> :erpc.cast(node(), fn x -> x end) end)}
+  end
+
+  def cast_no_function(peer), do: caught(fn -> :erpc.cast(node(peer), :report) end)
+  def cast_no_node(_), do: caught(fn -> :erpc.cast(123, fn x -> x end) end)
+
+  defp caught(fun) do
+    fun.()
+  catch
+    kind, reason -> {kind, reason}
+  end
+
+  # mistakes a check has to find
+
+  # the answers come in any order, not in that of the requests
+  def in_order(peer) do
+    col = :erpc.send_request(node(peer), __MODULE__, :report, [], :first, :erpc.reqids_new())
+    col = :erpc.send_request(node(), __MODULE__, :report, [], :second, col)
+    {value, :first, _} = :erpc.receive_response(col, :infinity, true)
+    value
+  end
+
+  # nobody waits for the name
+  def early_abcast(peer), do: GenServer.abcast([node(peer)], :sink, :hi)
+
+  def late_sink(_) do
+    Process.register(self(), :sink)
+    receive do: ({:"$gen_cast", msg} -> msg)
+  end
+
+  # the new process may send later than its parent
+  def spawn_then_send(peer) do
+    Node.spawn(node(peer), fn -> send(peer, :spawned) end)
+    send(peer, :parent)
+    :ok
+  end
+
+  def two_messages(_) do
+    first = receive do: (msg -> msg)
+    second = receive do: (msg -> msg)
+    {first, second}
+  end
 end

@@ -23,6 +23,8 @@
 #
 # OUT/N.log, OUT/timing.log and OUT/times.csv (for scripts/times.exs) stay.
 # The last line printed is the summary. Exit status 1 if anything failed.
+# (read to its end before it starts: it can be edited during a long run)
+{
 : "${TIER:=fast}"
 : "${PARTS:=8}"
 : "${LIMIT:=3600}"
@@ -178,3 +180,4 @@ cut=""
 grep -lE '^(cut off by LIMIT|no time left)' "$OUT"/*.log >/dev/null 2>&1 && cut=", CUT OFF"
 echo "$counts, $excluded excluded$cut, $(($(date +%s) - start)) s (partitions $spread)"
 exit $failed
+}

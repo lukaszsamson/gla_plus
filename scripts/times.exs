@@ -4,8 +4,8 @@
 #     elixir scripts/times.exs RAW...
 #
 # RAW: a times.csv that a full or upstream run left in its log directory
-# (scripts/matrix.sh, scripts/upstream.sh). A full run gives the times of
-# the fast tier too. A file that RAW does not have keeps its line, unless
+# (scripts/check.sh, scripts/matrix.sh, scripts/upstream.sh). A run of the
+# full tier gives the times of the fast one too. A file that RAW does not have keeps its line, unless
 # it is gone.
 path = "test/support/times.csv"
 
@@ -15,18 +15,23 @@ raw =
     {test_file, String.to_integer(ms), String.split(tags, "|", trim: true)}
   end
 
+full? = Enum.any?(raw, fn {_, _, tags} -> "full" in tags end)
+
+tiers = fn tags ->
+  cond do
+    "timing" in tags -> []
+    "upstream" in tags -> ["upstream"]
+    "slow" in tags -> []
+    "full" in tags -> ["full"]
+    full? -> ["fast", "full"]
+    true -> ["fast"]
+  end
+end
+
 new =
-  for {file, ms, tags} <- raw,
-      "timing" not in tags,
-      tier <-
-        cond do
-          "upstream" in tags -> ["upstream"]
-          "slow" in tags -> []
-          "full" in tags -> ["full"]
-          true -> ["fast", "full"]
-        end,
-      reduce: %{},
-      do: (acc -> Map.update(acc, {tier, file}, ms, &(&1 + ms)))
+  for {file, ms, tags} <- raw, tier <- tiers.(tags), reduce: %{} do
+    sums -> Map.update(sums, {tier, file}, ms, &(&1 + ms))
+  end
 
 old =
   for line <- String.split(File.read!(path), "\n", trim: true),

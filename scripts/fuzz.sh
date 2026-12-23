@@ -1,7 +1,10 @@
 #!/bin/sh
-# The generators against the BEAM with a seed of the day and more
-# programs than the default suite runs (what CI did daily until it
-# became a smoke check). A failure names its seed.
+# The large campaign: the generators against the BEAM with a seed of the
+# day and several times the programs of the full tier. Optional, no gate
+# for a push or a release (docs/RELEASE.md). A failure names its seed.
+# The sizes are below; each can be set in the environment. It runs in
+# several VMs (PARTS, default two for every three cores) for at most
+# LIMIT seconds (default 10800); the logs are in _gla/fuzz.
 #
 #   scripts/fuzz.sh            seed: today's date
 #   scripts/fuzz.sh 20261202   a seed
@@ -22,8 +25,17 @@ fi
 
 seed=${1:-$(date +%Y%m%d)}
 echo "seed $seed"
-GLA_FUZZ_SEED=$seed GLA_FUZZ_PROGRAMS=10 GLA_FUZZ_PROTOCOLS=40 GLA_FUZZ_REGEX=200000 GLA_FUZZ_NESTED=10000000 \
-  GLA_FUZZ_STATEM=40 GLA_FUZZ_HAND=20 GLA_FUZZ_NODES=40 \
-  perl -e 'alarm 10800; exec @ARGV' mix test --include full \
+export GLA_FUZZ_SEED="$seed" GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-10}" \
+  GLA_FUZZ_PROTOCOLS="${GLA_FUZZ_PROTOCOLS:-40}" GLA_FUZZ_REGEX="${GLA_FUZZ_REGEX:-200000}" \
+  GLA_FUZZ_NESTED="${GLA_FUZZ_NESTED:-10000000}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-40}" \
+  GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-20}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-40}"
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+: "${PARTS:=$((cores * 2 / 3))}"
+[ "$PARTS" -ge 1 ] || PARTS=1
+export MIX_ENV=test PARTS LIMIT="${LIMIT:-10800}" TIER=full
+mix compile || exit 1
+OUT=$(pwd -P)/_gla/fuzz exec scripts/partitions.sh \
   test/step60_fuzz_test.exs test/step63_regex_test.exs test/step71_statem_fuzz_test.exs \
-  test/step73_models2_test.exs test/step75_hand_models_fuzz_test.exs test/step88_two_node_fuzz_test.exs
+  test/step73_models2_test.exs test/step75_hand_models_fuzz_test.exs \
+  test/step75_registry_fuzz_test.exs test/step75_statem_fuzz_test.exs \
+  test/step88_two_node_fuzz_test.exs

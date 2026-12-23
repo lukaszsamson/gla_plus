@@ -18,10 +18,7 @@ The matrix checks out HEAD for each pair and shares the checkout's
    one pair after another, each in several VMs. It prints a line for
    each pair. Then run `scripts/slow.sh --gla` for the large state spaces
    of GLA+'s own tests.
-4. Run `scripts/fuzz.sh` and `scripts/fuzz.sh --race`. Reuse the printed
-   seed as the final argument to investigate a failure. Compare races
-   with one TLC worker so the first reported violation is repeatable.
-5. Exercise the positive and negative distributed replays on a quiet machine.
+4. Exercise the positive and negative distributed replays on a quiet machine.
 
    ```sh
    GLA_REPLAY_RUNS=20 mix test --include full \
@@ -32,13 +29,13 @@ The matrix checks out HEAD for each pair and shares the checkout's
      test/step174_replay_calls_test.exs
    ```
 
-6. Run `mix hex.build`. Extract the archive's `contents.tar.gz` into an
+5. Run `mix hex.build`. Extract the archive's `contents.tar.gz` into an
    empty directory and use that directory as a path dependency in a
    fresh Mix project with `runtime: false`. Compile and run the packaged
    counter and accounting examples with `mix gla.check FILE --exhaustive`.
    Confirm the repaired counter and batch pass and the lost update fails
    with the expected counterexample.
-7. Resolve failures and rerun affected checks before tagging and publishing.
+6. Resolve failures and rerun affected checks before tagging and publishing.
 
 ## The tiers of the tests
 
@@ -58,10 +55,27 @@ stay there too. Other tests above about five seconds are `:full`.
 after the others, one by one. One that belongs to the full tier has
 `@tag :full` and `@tag timing: :full`.
 
+The generators of programs run in both tiers, with few programs:
+`scripts/partitions.sh` sets the sizes for each tier (`GLA_FUZZ_*`).
+
+The budget is 10 minutes for the fast tier and 30 minutes for the full
+one, for each pair, with eight VMs on a machine with 12 cores. A test
+above about three minutes is `:slow`.
+
 The scripts divide the test files among VMs by the times in
 `test/support/times.csv`. After larger changes, refresh them from a run of
 each tier: `elixir scripts/times.exs PATH/times.csv`, with the
 `times.csv` the run left in its log directory.
+
+## Large random campaigns are not a gate
+
+`scripts/fuzz.sh` runs the generators with several times the programs of
+the full tier and a seed of the day (up to three hours), and
+`scripts/fuzz.sh --race` compares `node_steps` apart and together. They
+are optional evidence: run them by choice, after work on the kernel or
+on what a generator covers. Give the printed seed as the last argument
+to investigate a failure. Races are compared with one TLC worker, so
+that the first violation reported is repeatable.
 
 ## Upstream checks are not a gate
 

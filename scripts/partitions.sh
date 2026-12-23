@@ -35,12 +35,21 @@ unset MIX_BUILD_ROOT MIX_BUILD_PATH
 [ -d "_build/${MIX_ENV:=test}" ] || { echo "partitions.sh: compile first" >&2; exit 1; }
 export MIX_ENV
 
-# The generators make fewer programs in the fast tier (each test has its
-# own, larger, default; scripts/fuzz.sh makes many more).
-if [ "$TIER" = fast ]; then
-  export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-1}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-3}" \
-    GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-1}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
-fi
+# How many programs the generators make in each tier. scripts/fuzz.sh is
+# the large campaign (optional, docs/RELEASE.md). The full tier's sizes
+# keep what each generator asserts of itself (most programs compared),
+# and the two faults planted in test/step127, found by the second program
+# of each seed at the latest, are well inside GLA_FUZZ_GROWN.
+case "$TIER" in
+  fast)
+    export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-1}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-3}" \
+      GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-1}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}" ;;
+  full)
+    export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-2}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-5}" \
+      GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-3}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-4}" \
+      GLA_FUZZ_PROTOCOLS="${GLA_FUZZ_PROTOCOLS:-6}" GLA_FUZZ_RACE="${GLA_FUZZ_RACE:-6}" \
+      GLA_FUZZ_GROWN="${GLA_FUZZ_GROWN:-6}" ;;
+esac
 
 files=""
 for arg; do

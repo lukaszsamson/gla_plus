@@ -57,6 +57,7 @@ view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecyc
 (* it calls; through a parameter it does not look, which keeps that walk   *)
 (* out of the generated code. Without this, startup time grows             *)
 (* exponentially with the size of the compiled program.                    *)
+Via1(Op(_), g1)                             == Op(g1)
 Via2(Op(_, _), g1, g2)                      == Op(g1, g2)
 Via4(Op(_, _, _, _), g1, g2, g3, g4)        == Op(g1, g2, g3, g4)
 Via5(Op(_, _, _, _, _), g1, g2, g3, g4, g5) == Op(g1, g2, g3, g4, g5)
@@ -4811,7 +4812,7 @@ GlaKind(p) ==
   THEN (IF IsServer(p) /\ frame[p].pc = "idle" THEN GlaKindTaken(p, Head(mbox[p]))
         ELSE IF Receiving(p) THEN GlaKindGot(p, RecvIdx(p)) ELSE <<0, {}>>)
   ELSE <<0, {}>>
-GlaFirst == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
+GlaFirst(gla_any) == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 
 \* Calm scans every process for a death still to deliver. Check it
 \* once before trying the actions of a live process. Bury must be able
@@ -4827,7 +4828,16 @@ GlaProcessStep(p) ==
         \/ NodeDown(p)
   \/ NodeUp(p)
 
-GlaAllSteps ==
+(* The parameter of GlaFirst, GlaAllSteps, KernelStep, LocalStep and       *)
+(* GlaSimNext is not used, and Next and GlaSimNext take the large part of  *)
+(* the step through Via1. Before it explores, TLC asks of each definition  *)
+(* without parameters, in every module that has it, whether it is a        *)
+(* constant, by a walk of the text with all operators written out: seconds *)
+(* for the whole step, longer than a small model takes. It does not ask of *)
+(* a definition with a parameter, nor follow an operator given as an       *)
+(* argument (see Via2). So a definition that has the whole step in it      *)
+(* needs a parameter.                                                      *)
+GlaAllSteps(gla_any) ==
   \/ \E p \in Procs : GlaProcessStep(p)
   \/ \E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)
   \/ \E m \in sys.mons : LateDown(m)
@@ -4848,8 +4858,8 @@ GlaAllSteps ==
   \/ CallStall
   \/ Stutter
 
-KernelStep ==
-  \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst ELSE {}} :
+KernelStep(gla_any) ==
+  \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst(gla_any) ELSE {}} :
     IF gla_c # {}
     THEN \E x \in {CHOOSE y \in gla_c : TRUE} :
            /\ Alive(x[1]) /\ Calm
@@ -4859,7 +4869,7 @@ KernelStep ==
            /\ gla_doze' = IF x[2] = 3
                           THEN gla_doze \cup {<<x[1], frame[x[1]], GlaDozeSeen(x[1], frame[x[1]])>>}
                           ELSE gla_doze
-    ELSE GlaAllSteps /\ gla_turn' = 0 /\ gla_far' = GlaFarNext(NoProc, "") /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+    ELSE GlaAllSteps(gla_any) /\ gla_turn' = 0 /\ gla_far' = GlaFarNext(NoProc, "") /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
 
 \* What q's watchers are told of an update from another node. A watcher of
 \* a group is told of that group only, so the changes that count are those
@@ -4908,7 +4918,7 @@ GlaStepAfter ==
                ELSE IF died # {} THEN LET q == CHOOSE x \in died : TRUE
                                       IN Append(lifecycle, TTup(<<TAtom("exit"), TPid(q), status'[q].reason>>))
                ELSE lifecycle
-LocalStep == KernelStep /\ GlaStepAfter
+LocalStep(gla_any) == KernelStep(gla_any) /\ GlaStepAfter
 
 Next ==
   LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
@@ -4918,7 +4928,7 @@ Next ==
                      [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
              /\ gla_turn' = 0
              /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
-     ELSE LocalStep \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
+     ELSE Via1(LocalStep, halt) \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
 (* that TLC's simulation takes it apart into actions (one for each process *)
@@ -4937,7 +4947,7 @@ GlaSimAfter ==
   /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
   /\ gla_far' = GlaNoFar
   /\ GlaStepAfter
-GlaSimNext ==
+GlaSimNext(gla_any) ==
   \/ /\ GlaSimFull
      /\ LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
             q == CHOOSE q \in full : TRUE
@@ -4947,7 +4957,7 @@ GlaSimNext ==
            /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
   \/ \E p \in Procs :
        /\ ~GlaSimFull
-       /\ GlaProcessStep(p)
+       /\ Via1(GlaProcessStep, p)
        /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter

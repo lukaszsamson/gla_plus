@@ -344,6 +344,47 @@ defmodule GlaReplay.Gate do
     :ets.insert(:gla_gates, {:gn_known, :lists.sort(known)})
   end
 
+  # Has the messages of net_kernel about connections come through the
+  # script's process (nodedowns/1), which the server gets them from as
+  # soon as they are there, but for the end of the connections to `held`.
+  # Run in the name server.
+  def gn_nodes(server, held) do
+    me = self()
+
+    pid =
+      spawn(fn ->
+        :ok = :net_kernel.monitor_nodes(true, %{connection_id: true})
+        send(me, {:gla_ready, self()})
+        nodedowns(me, held)
+      end)
+
+    receive do
+      {:gla_ready, ^pid} -> :ok
+    end
+
+    :ok = :net_kernel.monitor_nodes(false, %{connection_id: true})
+    server
+  end
+
+  defp nodedowns(server, held) do
+    receive do
+      {:nodedown, node, _} = message ->
+        if node in held,
+          do: :ets.insert(:gla_gates, {{:gn_held, node}, message}),
+          else: send(server, message)
+
+      message ->
+        send(server, message)
+    end
+
+    nodedowns(server, held)
+  end
+
+  # gen's own where/1, for a start that finds its name taken
+  def where({:global, name}), do: effect("gn_lookup", :global, :whereis_name, [name], nil)
+  def where({:via, mod, name}), do: mod.whereis_name(name)
+  def where({:local, name}), do: :erlang.whereis(name)
+
   defp gn_wait(class) do
     case :ets.lookup(:gla_gates, {:gn_pass, class}) do
       [{_, n}] when n > 0 ->
@@ -714,7 +755,7 @@ defmodule GlaReplay.Agent do
   # Puts the hold into the name server and stops the process that begins
   # an exchange of names (its "locker"): false while the server has
   # something to do.
-  defp handle({:hold_name_server, nodes}, s) do
+  defp handle({:hold_name_server, nodes, held}, s) do
     server = :sys.get_state(:global_name_server)
     known = for node <- Map.keys(elem(server, 2)), is_atom(node), do: node
 
@@ -725,6 +766,9 @@ defmodule GlaReplay.Agent do
           :global_name_server,
           {:gla_replay, &GlaReplay.Gate.name_server/3, nil}
         )
+
+      if held != [],
+        do: :sys.replace_state(:global_name_server, &GlaReplay.Gate.gn_nodes(&1, held))
 
       GlaReplay.Gate.gn_known(server)
       locker = :global.get_locker()
@@ -742,7 +786,9 @@ defmodule GlaReplay.Agent do
     {:messages, messages} = Process.info(Process.whereis(:global_name_server), :messages)
 
     downs =
-      for({:nodedown, node} <- at, do: node) ++ for {:nodedown, node, _} <- messages, do: node
+      for({:nodedown, node} <- at, do: node) ++
+        for({:nodedown, node, _} <- messages, do: node) ++
+        for {{:gn_held, node}, _} <- :ets.tab2list(:gla_gates), do: node
 
     # (those the trace has no step for: they pass)
     quiet =
@@ -766,6 +812,14 @@ defmodule GlaReplay.Agent do
   defp handle({:gn_done, class}, s) do
     at = for {_, class} <- :ets.lookup(:gla_gates, :gn_at), do: class
     {{done(class), at}, s}
+  end
+
+  # The nodedown that was kept back comes to the name server.
+  defp handle({:give_nodedown, node}, s) do
+    case :ets.take(:gla_gates, {:gn_held, node}) do
+      [{_, message}] -> {true, tap(s, fn _ -> send(:global_name_server, message) end)}
+      [] -> {false, s}
+    end
   end
 
   defp handle({:locker, :go}, s), do: {:ok, tap(s, &resume(&1.locker))}
@@ -1094,6 +1148,21 @@ defmodule GlaReplay.Instrument do
     end
   end
 
+  # A server that is started under a global name registers itself in
+  # OTP's gen module, before its init/1. The nodes get that module with
+  # stops at these calls and nothing else changed.
+  def gen do
+    {:gen, beam, _} = :code.get_object_code(:gen)
+
+    gates = %{
+      {:global, :register_name, 2} => "gn_register",
+      {:global, :unregister_name, 1} => "gn_remove",
+      where: true
+    }
+
+    {:gen, module(:gen, beam, gates)}
+  end
+
   def module(mod, beam, gates), do: module(mod, beam, gates, mod)
 
   defp module(mod, beam, gates, copy) do
@@ -1140,6 +1209,10 @@ defmodule GlaReplay.Instrument do
           [{:attribute, a, :module, copy}]
 
         {:function, _, name, _, _} = fun when copy == :gla_lock and name != :mc_send ->
+          [fun]
+
+        {:function, _, name, _, _} = fun
+        when copy == :gen and name not in [:register_name, :unregister_name] ->
           [fun]
 
         # global:send/2 looks up the pid before the send. The name
@@ -1257,6 +1330,11 @@ defmodule GlaReplay.Instrument do
 
   defp walk({:call, a, {:atom, _, :whereis_name}, [name]}, %{global_send: true}, _cbs),
     do: gate("gn_lookup", :global, :whereis_name, [name], a)
+
+  defp walk({:call, a, {:atom, _, :where}, [_] = args}, %{where: true} = gates, cbs) do
+    {:call, a, {:remote, a, {:atom, a, GlaReplay.Gate}, {:atom, a, :where}},
+     walk(args, gates, cbs)}
+  end
 
   defp walk({:call, a, {:atom, b, name}, args}, gates, cbs) do
     name = if {name, length(args)} in cbs, do: own(name), else: name
@@ -1976,15 +2054,9 @@ defmodule GlaReplay.Main do
   def run(c) do
     Process.flag(:trap_exit, true)
     dir = Path.join(System.tmp_dir!(), "gla_replay_" <> c.id)
+    # (for the first lines of the script, which end it when it is killed)
+    :persistent_term.put(:gla_dir, dir)
     limit(c.limit, dir)
-
-    # (the default for SIGTERM is an orderly stop with status 0, which says
-    # REPRODUCED here)
-    {:ok, _} =
-      System.trap_signal(:sigterm, fn ->
-        File.rm_rf(dir)
-        System.halt(143)
-      end)
 
     status =
       try do
@@ -2010,6 +2082,9 @@ defmodule GlaReplay.Main do
       end
 
     System.halt(status)
+  catch
+    # (nobody reads the output any more)
+    _, _ -> System.halt(3)
   end
 
   # (a node ends when this process of the operating system ends: it reads
@@ -2017,9 +2092,13 @@ defmodule GlaReplay.Main do
   defp limit(ms, dir) do
     spawn(fn ->
       Process.sleep(ms)
-      IO.puts("COULD NOT REPLAY: not done after #{div(ms, 1000)} s")
-      File.rm_rf(dir)
-      System.halt(3)
+
+      try do
+        IO.puts("COULD NOT REPLAY: not done after #{div(ms, 1000)} s")
+        File.rm_rf(dir)
+      after
+        System.halt(3)
+      end
     end)
   end
 
@@ -2066,6 +2145,7 @@ defmodule GlaReplay.Main do
       gn_calls: %{},
       gn_answers: %{},
       gn_exchange: nil,
+      gn_told: [],
       gn_resolver: nil,
       callback: %{},
       states: %{},
@@ -2103,9 +2183,10 @@ defmodule GlaReplay.Main do
 
   defp hold_name_server(s, node, until) do
     others = for {other, _} <- s.real, other != node, do: long(s, other)
+    held = for {^node, other} <- s.c.late, do: long(s, other)
 
     cond do
-      ask(s, node, {:hold_name_server, others}) ->
+      ask(s, node, {:hold_name_server, others, held}) ->
         :ok
 
       :erlang.monotonic_time(:millisecond) > until ->
@@ -2157,6 +2238,9 @@ defmodule GlaReplay.Main do
     s = put_in(s.peers[node], peer)
     secret(s, node)
     {:ok, _} = call(s, node, :application, :ensure_all_started, [:elixir])
+
+    # (only `gen` is a module of OTP's own)
+    if List.keymember?(s.beams, :gen, 0), do: call(s, node, :code, :unstick_mod, [:gen])
 
     for {mod, code} <- s.c.runtime ++ s.beams,
         do: {:module, ^mod} = call(s, node, :code, :load_binary, [mod, ~c"replay", code])
@@ -2260,7 +2344,11 @@ defmodule GlaReplay.Main do
 
     {global, redirects} = Instrument.global(c.steps)
     gates = Map.merge(gates, redirects)
-    extra ++ global ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
+    gen = if c.shared, do: [Instrument.gen()], else: []
+
+    gen ++
+      extra ++
+      global ++ for {mod, beam} <- modules, do: {mod, Instrument.module(mod, beam, gates)}
   end
 
   # ---- the processes
@@ -2400,6 +2488,13 @@ defmodule GlaReplay.Main do
   # (GlaReplay.Gate.name_server/3).
 
   # a name server handles the message that the step is about
+  defp take(%{do: :gn_let, site: site, class: {:nodedown, node} = class, late: true}, s) do
+    unless ask(s, site, {:give_nodedown, long(s, node)}),
+      do: cannot(s, "#{site} has no end of the connection to #{node} that was kept back")
+
+    let(s, site, class)
+  end
+
   defp take(%{do: :gn_let, site: site, class: class}, s), do: let(s, site, class)
 
   # The registrar has the answers of all nodes: so has the caller. (It is
@@ -2478,21 +2573,38 @@ defmodule GlaReplay.Main do
       end
 
     for {site, class} <- step.ready, do: held_at(s, site, args(class, s), soon())
-    %{s | gn_exchange: :ready}
+    # (they have the lock, and wait for their servers to be done)
+    for site <- step.sites, do: :ok = ask(s, site, {:locker, :stop})
+    %{s | gn_exchange: :ready, gn_told: []}
   end
 
   defp take(%{do: :gn_apply, site: site} = step, s) do
     if s.gn_exchange != :ready, do: cannot(s, "no exchange of names has come so far")
-    s = Enum.reduce(step.first, s, &let(&2, site, &1))
-    s = let(s, site, :apply)
+    # A third node is told the names by the locker of the node that lists
+    # it, which deletes its lock right behind that.
+    told = step.told_by -- s.gn_told
+    for a <- told, do: :ok = ask(s, a, {:locker, :go})
+    s = %{s | gn_told: s.gn_told ++ told}
 
-    if step.done do
-      for a <- step.sites, do: unlocked(s, a, soon())
-      for a <- step.done, do: :ok = ask(s, a, {:locker, :stop})
-      %{s | gn_exchange: nil}
-    else
-      s
+    s = Enum.reduce(step.first, s, &let(&2, site, &1))
+    let(s, site, :apply)
+  end
+
+  # The lockers delete their lock on all nodes. The script has kept them
+  # from it until now (but those that had to tell a third node).
+  defp take(%{do: :gn_unlock} = step, s) do
+    if s.gn_exchange != :ready, do: cannot(s, "no exchange of names has come so far")
+
+    for a <- step.edge -- s.gn_told do
+      unless ask(s, a, :name_server).locked,
+        do: cannot(s, "the name server of #{a} has no lock of the exchange of names")
+
+      :ok = ask(s, a, {:locker, :go})
     end
+
+    for a <- step.sites, do: unlocked(s, a, soon())
+    for a <- step.edge, do: :ok = ask(s, a, {:locker, :stop})
+    %{s | gn_exchange: nil, gn_told: []}
   end
 
   defp take(%{do: :left_out}, s), do: %{s | left_out: s.left_out + 1}
@@ -2571,6 +2683,7 @@ defmodule GlaReplay.Main do
   # the server that gets it handles it. (That can close the connection:
   # no marker of the script goes behind it.)
   defp take(%{do: :partition, over: {from, to}} = step, s) do
+    s = if step[:kept], do: take(Map.merge(step, step.kept), s), else: s
     report = args(step.report, s)
     want = {:partition, report}
     barrier = {:disconnect, s.agents[from], s.peers[to]}
@@ -2842,10 +2955,10 @@ defmodule GlaReplay.Main do
   # After each step: what the name servers have, and what they have sent
   # each other that has not arrived, is what the model has.
   defp name_servers(%{gn: want} = step, s, until) do
-    seen =
-      for {node, _} <- s.peers, into: %{} do
-        server = ask(s, node, :name_server)
+    servers = for {node, _} <- s.peers, do: {node, ask(s, node, :name_server)}
 
+    seen =
+      for {node, server} <- servers, into: %{} do
         {node,
          %{
            known: server.known |> norm(s) |> Enum.sort(),
@@ -2855,7 +2968,18 @@ defmodule GlaReplay.Main do
       end
 
     kept = Wire.ask(:reports)
-    real = %{servers: seen, packets: Enum.sort(norm(kept.packets, s)), kills: kept.kills}
+
+    # (a lock that nobody has in the trace; while somebody has it the
+    # nodes on which it is are not compared)
+    locked = for {node, %{locked: true}} <- servers, want.unlocked, do: node
+    over = want.unlocked and s.gn_exchange != nil
+
+    real = %{
+      servers: seen,
+      packets: Enum.sort(norm(kept.packets, s)),
+      kills: kept.kills,
+      unlocked: if(locked == [] and not over, do: want.unlocked, else: {:locked, locked})
+    }
 
     if real != want do
       if :erlang.monotonic_time(:millisecond) > until, do: cannot(s, differs(real, want))
@@ -2894,7 +3018,21 @@ defmodule GlaReplay.Main do
         ],
         else: []
 
-    hd(nodes ++ more ++ less ++ kills)
+    locks =
+      case real.unlocked do
+        {:locked, []} ->
+          ["an exchange of names has not ended: its lock has not been released"]
+
+        {:locked, nodes} ->
+          [
+            "the name server of #{Enum.join(nodes, " and ")} still has the lock of :global, and nobody has it in the trace"
+          ]
+
+        _ ->
+          []
+      end
+
+    hd(nodes ++ more ++ less ++ kills ++ locks)
   end
 
   defp words(class, s) do
@@ -3040,6 +3178,10 @@ defmodule GlaReplay.Main do
     case go(step, p, nil, s, true) do
       {:waiting, s} ->
         %{s | at: Map.delete(s.at, p)}
+
+      # (init/1 has given no server: the process removes its global name)
+      {{:stop, {:before, "gn_remove", _, _} = stop}, s} when is_map_key(step, :unname) ->
+        put_in(s.at[p], stop)
 
       # (terminate/2, where the model has the process end at once)
       {{:stop, {:enter, :terminate, _}} = stop, s}

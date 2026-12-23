@@ -906,7 +906,12 @@ What it does to the nodes besides passing packets on:
   it installs a debug function in each `:global` name server
   (`:sys.install/2`), which holds the server in front of a message until
   the trace's step for it. It suspends the process with which `:global`
-  begins an exchange of names until the trace has one.
+  begins an exchange of names until the trace has one, and again until
+  the trace has the lock released. Where a trace has a nodedown after
+  another node's report, a process of the script subscribes to the
+  nodedowns in place of that name server and passes them on.
+- With shared `:global` names it loads a copy of OTP's `:gen` on the
+  nodes that stops before a name is registered or removed.
 - A lock request of a process to the name server of its own node is not
   sent when the process sends it. The script keeps it and sends it, for
   that process, at the step in which the trace has the server handle it,
@@ -952,6 +957,13 @@ the view is given the real terms.
 The exit status is 0 for `OUTCOME MATCHED` too: nothing that the script
 has looked at differs from the counterexample. Read the last line to
 know which one it was.
+
+A script that is killed ends with 143 (`SIGTERM`) or 131 (`SIGQUIT`), and
+its nodes with it. This holds from its first lines on. Before them, while
+the VM and Elixir start (some tenths of a second), OTP's own handler ends
+any `elixir FILE` in order at `SIGTERM`, with status 0. The script has
+printed nothing then. So take status 0 for a result only together with a
+last line that says `REPRODUCED` or `OUTCOME MATCHED`.
 
 For a remote stop the caller runs the real OTP call. The script controls
 the delivery of its monitors, system request, answer and `DOWN` separately.
@@ -1027,6 +1039,20 @@ owners, the ends of connections it has not handled, and the reports and
 kills that are on the connections, with the model's state. A report that
 the trace never delivers, or a step that is missing, ends the run with
 `COULD NOT REPLAY`.
+
+A name server can handle another node's report of a lost connection
+before it is told of the end of its own connection to that node. In a
+trace with this order the script takes the nodedown out of that server's
+mailbox and hands it over at its step. This needs two nodes that do not
+connect again later in the trace. The real lock of an exchange of names
+is released at the trace's step for that ("the name servers release their
+lock"), except on three nodes: a locker that tells the third node of the
+new names deletes its lock directly after.
+
+A server started under `{:global, name}` registers itself before its
+`init/1`. The script stops the new process in front of that registration
+(and of the removal after an `init/1` that gives no server) and lets each
+name server handle it at its step.
 
 On three shared nodes a cut can make the third node disconnect too.
 The script holds the real `lost_connection` and `remove_connection`
@@ -1113,8 +1139,10 @@ What a step that matches has shown, by the kind of step:
 | a step of a process (a send, a call, a return, ...) | The process is let go and stops before the same operation, at the same line, with the same message or value (references, functions and stack traces are not told apart). |
 | a signal arrives | A packet of that kind between those two processes was on the connection and is handed to the node, with what was sent before it. |
 | a process takes a message | The real mailbox has it, with nothing before it but what the model has before it (or what the trace allows to be passed over). |
-| a step of a `:global` name server (a nodedown, a report, a request to disconnect, a registration change, applied names) | The real server was held in front of that message and has handled it now, and nothing else that the trace has a step for. The nodes it lists, its names and owners are the model's. |
+| a step of a `:global` name server (a nodedown, a report, a request to disconnect, a registration change, applied names) | The real server was held in front of that message and has handled it now, and nothing else that the trace has a step for. The nodes it lists, its names and owners are the model's. A nodedown that the trace has after another node's report was kept by the script until now. |
 | "the name servers exchange registrations" | The real servers have begun the exchange (their locker was suspended until then) and have come as far as the trace says; a kill of the default resolver was sent by the resolving node. |
+| "the name servers release their lock" | The locks of `:global` were held up to here (not checked for a server whose locker told a third node: that lock can be gone earlier) and are deleted now. |
+| a request to disconnect ends a connection | What the closing node sent before and the trace has arrive later is handed to the other node first. The connection is closed then. |
 | "time passes" | Nothing is done. The step in which the timer fires asks for this one. |
 | a timer fires | The real timer was running after the step before, and is over now. Its message, with its reference and content, is in the mailbox. |
 | "the lock server on N handles the request" | The request is given to the real name server now, or was given earlier (ahead of another packet), and for a server on another node the answer is on its way back. Not shown: that the server decided at this step. |
@@ -1133,15 +1161,18 @@ Some traces get no script, and the task prints why (`replay: not written
   arrives first. The model lets such signals be late. The trace is
   refused where it depends on that: where a receive gives up, or a server
   takes another message.
-- An order the `:global` name servers do not have. A name server handles
-  its mailbox in order: a report, a registration or a lock request that
-  the trace has it handle while the end of a connection is in its mailbox
-  gets no script. What name servers send each other is behind everything
+- An order of the `:global` name servers that the script cannot force. A
+  registration or a lock request that the trace has a name server handle
+  while the end of a connection is in its mailbox gets no script. Nor
+  does a report in that place when the two nodes connect again later.
+  Real nodes can have some of these orders.
+- An order the `:global` name servers do not have. What name servers send each other is behind everything
   that was sent before over the same connection: a registration on three
   nodes that the trace has overtake a report of a lost connection gets
   none either, which includes most registrations made directly after a
   cut. Nor do a node that stops while the name servers are connected, a
-  cut while a registration or an exchange is under way, two
+  cut while a registration or an exchange is under way, names that come
+  to a node without the lock of an exchange, two
   names in conflict in one exchange, and a conflict that
   `:global.random_notify_name/3` or `:global.notify_all_name/3` decides.
 - A timer with less than 1000 ms left at a step before it fires.

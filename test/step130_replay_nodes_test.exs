@@ -352,7 +352,16 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
     @tag :timing
     test "end with a script that is killed, which does not say REPRODUCED", %{path: path} do
-      for {signal, code} <- [{"-TERM", 143}, {"-KILL", 137}] do
+      # (it has not ended by itself when the signal comes)
+      path =
+        change(
+          path,
+          "waits.exs",
+          "    verdict(c, s)\n",
+          "    Process.sleep(60_000)\n    verdict(c, s)\n"
+        )
+
+      for {signal, code} <- [{"-TERM", 143}, {"-QUIT", 131}, {"-KILL", 137}] do
         {port, pid} = open(path)
         # (its own nodes: other scripts can run on the machine)
         mine = until(fn -> if length(p = peers_of(pid)) >= 2, do: p end)
@@ -363,6 +372,19 @@ defmodule GlaPlus.Step130ReplayNodesTest do
         {_, 0} = System.cmd("kill", [signal, "#{pid}"])
         assert status(port) == code
         until(fn -> not Enum.any?(peers(), fn line -> Enum.any?(mine, &(line =~ &1)) end) end)
+      end
+    end
+
+    # OTP's own handler ends a program with status 0. It must be out of
+    # the way before the script compiles its modules, which takes a second.
+    test "are not started by a script that is killed at its first lines", %{path: path} do
+      path = change(path, "first.exs", "\nfor dir <- ", "\nIO.puts(\"first\")\nfor dir <- ")
+
+      for _ <- 1..5 do
+        {port, pid} = open(path)
+        assert_receive {^port, {:data, "first" <> _}}, 30_000
+        {_, 0} = System.cmd("kill", ["-TERM", "#{pid}"])
+        assert status(port) == 143
       end
     end
 

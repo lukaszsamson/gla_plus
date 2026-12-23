@@ -79,8 +79,9 @@ defmodule GlaPlus.Replay do
   other steps before it fires or is cancelled needs a delay of at least
   1000 ms. Not replayed are other stubs, lock retry delays, `Registry`,
   local `GenServer.stop`, state timeouts, `send_after`, the time of a
-  call, a receive that gives up after more than two seconds, and orders
-  that real name servers or connections cannot have. What the script only
+  call, a receive that gives up after more than two seconds, orders
+  that real connections cannot have, and some orders of the name servers
+  that the script cannot force. What the script only
   sees when it runs ends it with `COULD NOT REPLAY: step N: ...`, which is
   the last line for an error of the script itself too. A program that compares `node()` with
   the names of the scenario sees other names here (`:"left-1a2b@..."`),
@@ -89,7 +90,10 @@ defmodule GlaPlus.Replay do
   The nodes listen on the loopback interface, without epmd, with a random
   cookie that is in no argument, and end with the script, however it
   ends. Exit status: 0 reproduced or outcome matched, 1 not reproduced,
-  3 could not replay.
+  3 could not replay, 143 or 131 killed (`SIGTERM`, `SIGQUIT`). A signal
+  that comes before the first line of the script, while Elixir starts, is
+  OTP's to handle, which ends with 0 and prints no verdict: status 0 is a
+  result only with a verdict in the last line.
   """
 
   alias GlaPlus.Scenario
@@ -205,6 +209,8 @@ defmodule GlaPlus.Replay do
     #
     # Run from the directory the scenario's files are relative to:
     #   elixir THIS_FILE
+
+    #{killed()}
     # The compiled code the scenario's modules were read from (this
     # project's applications and its dependencies, as they were when the
     # script was written) is put at the end of the code path here: what
@@ -465,6 +471,48 @@ defmodule GlaPlus.Replay do
 
     IO.puts(if same?, do: "REPRODUCED", else: "NOT REPRODUCED")
     System.halt(if same?, do: 0, else: 1)
+    """
+  end
+
+  @doc false
+  # The first lines of every script. (With their own handler instead of
+  # OTP's: that one stays behind a trap of `System.trap_signal/2`, and
+  # would run if the trap failed.)
+  def killed do
+    ~S"""
+    # A script that is killed must not end with status 0, which says REPRODUCED.
+    # OTP ends in order at SIGTERM, with status 0: here the script ends at once
+    # with 143, also when OTP has begun to end before this line. (Before that,
+    # while Elixir starts and reads this file, a script has no say. So status 0
+    # counts with a verdict in the last line only.)
+    try do
+      for {signal, status} <- [sigterm: 143, sigquit: 131] do
+        {:ok, _} =
+          System.trap_signal(signal, fn ->
+            try do
+              if dir = :persistent_term.get(:gla_dir, nil), do: File.rm_rf(dir)
+            after
+              :erlang.halt(status, flush: false)
+            end
+          end)
+      end
+
+      :gen_event.delete_handler(:erl_signal_server, :erl_signal_handler, [])
+      :os.set_signal(:sigusr1, :default)
+
+      ending? = fn _ ->
+        [current_function: {_, at, _}, messages: messages] =
+          Process.info(Process.whereis(:init), [:current_function, :messages])
+
+        at not in [:loop, :boot_loop] or Enum.any?(messages, &match?({:stop, _}, &1))
+      end
+
+      # (init can be busy with something else for a moment)
+      if Enum.all?(1..3, ending?), do: throw(:ending)
+    catch
+      _, _ -> :erlang.halt(143, flush: false)
+    end
+
     """
   end
 

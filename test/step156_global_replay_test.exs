@@ -172,8 +172,10 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     could_not(path, ~r/bob, gn_lookup/, dir)
   end
 
-  defp conflict do
-    script(%{
+  defp conflict, do: script(conflict_scenario())
+
+  defp conflict_scenario do
+    %{
       name: "shared_conflict",
       files: ["test/fixtures/global_races.ex"],
       nodes: [left: [:alice], right: [:bob]],
@@ -185,7 +187,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
       bounds: %{max_spawns: 1},
       expect_exit: [spawned1: :killed],
       finally: [{Fix.GlobalRaces, :not_both}]
-    })
+    }
   end
 
   @tag :full
@@ -215,13 +217,20 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     for {step, why} <- [
           {{~r/exchange registrations/, 1}, ~r/cannot arrive|kills/},
           {{~r/exchange registrations/, 2}, ~r/no exchange of names has come so far/},
-          {{~r/applies the exchanged/, 1}, ~r/still locked/},
-          {{~r/applies the exchanged/, 2}, ~r/global names|the name server of right/},
+          {{~r/applies the exchanged/, 1}, ~r/the name server of left|still locked/},
+          {{~r/applies the exchanged/, 2}, ~r/global names|the name server of (left|right)/},
+          {{~r/release their lock/, 1}, ~r/still has the lock of :global/},
           {{~r/handles a nodedown/, 1}, ~r/name server of left/},
           {{~r/handles a nodedown/, 2}, ~r/name server of right/}
         ] do
       could_not(drop(path, "without.exs", step), why)
     end
+
+    # the lock is not released before all is applied
+    could_not(
+      move_before(path, "unlock.exs", ~r/release their lock/, {~r/applies the exchanged/, 1}),
+      ~r/no exchange of names has come so far|the name server of left|still locked/
+    )
 
     # the kill comes from the node whose name server resolves
     could_not(
@@ -303,21 +312,236 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     applies = ~r/applies the exchanged names/
     could_not(drop(path, "second.exs", {applies, 4}), ~r/the nodes are connected as/)
 
-    # the last step of the trace: the name servers are looked at at the end
     could_not(
       drop(path, "third.exs", {applies, 5}),
-      ~r/step the end: the name server of c lists the nodes/
+      ~r/the name server of (c lists the nodes|[abc] is still locked)/
+    )
+
+    # (the lock on a third node goes with the news of the names: here the
+    # step is one that the script has not taken)
+    could_not(
+      drop(path, "locked.exs", {~r/release their lock/, 2}),
+      ~r/has not ended|has the lock/
     )
   end
 
-  test "orders that name servers cannot have get no script" do
-    # a report of c is handled before the end of the connection, which a
-    # has in its mailbox since the cut
-    {r, scenario} = counterexample(partition(:separate))
+  # The nodedown comes from a server's own node, the report from another
+  # one: the script keeps the nodedown back until the trace has it.
+  test "a report comes before the end of the server's own connection" do
+    path = script(partition(:separate))
+    assert File.read!(path) =~ "overtakes: [a: :b]"
+    reproduced(path)
+
+    could_not(
+      move_before(
+        path,
+        "in_order.exs",
+        {~r/handles a nodedown/, 2},
+        {~r/report of a lost connection/, 1}
+      ),
+      ~r/name server of/
+    )
+
+    # (not kept back, it is ahead of the report)
+    could_not(
+      change(path, "not_kept.exs", "late: [a: :b]", "late: []"),
+      ~r/has the end of the connection to b before it/
+    )
+  end
+
+  @tag :full
+  test "a request of a process before the end of a connection gets no script" do
+    {r, scenario} =
+      counterexample(
+        three(
+          "shared_waits",
+          "test/fixtures/three_nodes.ex",
+          {Fix.ThreeNodes, [:global_rejoin, :idle, :global_third]},
+          {Fix.ThreeNodes, :separate}
+        )
+        |> Map.delete(:finally)
+        |> Map.put(:checks, [])
+      )
 
     assert_raise ArgumentError,
-                 ~r/step \d+: the report of c .* comes to the name server of a, which has the end of its connection to b in its mailbox since step 1/,
+                 ~r/the request of alice comes to the name server of a, which has the end of its connection to b in its mailbox since step \d+; .* the script cannot force that order/,
                  fn -> Replay.script(r, scenario) end
+  end
+
+  # (the state of such a step, made from another one)
+  @tag :full
+  test "names that come without the lock of their exchange get no script" do
+    {r, scenario} = counterexample(conflict_scenario())
+
+    states =
+      for state <- :erlang.binary_to_term(r.states) do
+        case state.vars["last"] do
+          {:rec, %{"act" => "gn_apply"}} ->
+            {:rec, sys} = state.vars["sys"]
+            put_in(state.vars["sys"], {:rec, %{sys | "gnLate" => {:set, [:one]}}})
+
+          _ ->
+            state
+        end
+      end
+
+    assert_raise ArgumentError, ~r/by a lock that the trace does not show/, fn ->
+      Replay.script(%{r | states: :erlang.term_to_binary(states)}, scenario)
+    end
+  end
+
+  defp starts(name, {alice, bob}, value, more \\ %{}) do
+    Map.merge(
+      %{
+        name: "shared_start_#{name}",
+        files: ["test/fixtures/global_races.ex", @file_],
+        nodes: [left: [:alice], right: [:bob]],
+        clients: [
+          alice: {Fix.GlobalRaces, alice, [{:pid, :bob}]},
+          bob: {Fix.GlobalRaces, bob, [{:pid, :alice}]}
+        ],
+        keep_alive: [:alice, :bob],
+        bounds: %{max_spawns: 2},
+        finally: [{@fix, :ends_not, [:alice, value]}]
+      },
+      more
+    )
+  end
+
+  # The new process registers itself on one node after the other, before
+  # its init/1: here alice looks when her node does not have the name yet.
+  test "a server started under a global name registers step by step" do
+    path = script(starts("server", {:asked, :starts_server}, false))
+    assert reproduced(path) =~ "alice: {:ok, false}"
+
+    changes = ~r/the name server processes a registration change/
+
+    could_not(
+      move_before(path, "sooner.exs", {changes, 2}, ~r/\[alice\] receive takes :go/),
+      ~r/gn_lookup|the name server of left|has no answer from :global/
+    )
+  end
+
+  @tag :full
+  test "a changed start under a global name" do
+    path = script(starts("changed", {:asked, :starts_server}, false))
+    changes = ~r/the name server processes a registration change/
+
+    could_not(
+      drop(path, "one_less.exs", {changes, 2}),
+      ~r/the name server of left|has no answer from :global/
+    )
+
+    could_not(
+      drop(path, "unasked.exs", ~r/\[spawned2\] gn_register/),
+      ~r/the name server|has not asked/
+    )
+
+    dir =
+      changed_program(
+        path,
+        "test/fixtures/global_races.ex",
+        "GenServer.start(Fix.GlobalRaces.Srv, :ok, name: {:global, :n})",
+        "GenServer.start(Fix.GlobalRaces.Srv, :ok, name: {:global, :m})"
+      )
+
+    File.cp!(@file_, Path.join(dir, @file_))
+
+    could_not(path, ~r/spawned2, gn_register/, dir)
+  end
+
+  @tag :full
+  test "a gen_statem under a global name" do
+    path = script(starts("statem", {:asked, :starts_statem}, false))
+    assert reproduced(path) =~ "alice: {:ok, false}"
+    could_not(change(path, "wrong.exs", "answer: :undefined", "answer: :other"), ~r/gn_lookup/)
+  end
+
+  @tag :full
+  test "a start that finds the global name taken" do
+    path = script(starts("taken", {:races, :races}, {:theirs, true}))
+    assert reproduced(path) =~ "alice: {:ok, {:theirs, true}}"
+
+    could_not(
+      drop(path, "no_start.exs", ~r/\[alice\] start\(/),
+      ~r/alice/
+    )
+  end
+
+  @tag :full
+  test "a start whose init/1 gives no server removes the global name" do
+    path =
+      script(
+        starts("refused", {:looks, :refuses}, {true, false}, %{expect_exit: [spawned1: :no]})
+      )
+
+    assert reproduced(path) =~ "alice: {:ok, {true, false}}"
+    could_not(drop(path, "kept.exs", ~r/\] gn_remove/), ~r/the name server|has not asked/)
+  end
+
+  defp kept(name, {mod, alice}, {to, carol}, value, more \\ %{}) do
+    three(
+      "shared_kept_#{name}",
+      "test/fixtures/global_races.ex",
+      {mod, [alice, :idle, carol]},
+      {@fix, :ends_not, [:carol, value]}
+    )
+    |> Map.merge(%{files: files(), bounds: %{max_spawns: 1}})
+    |> put_in([:clients, :carol], {to, carol, [{:pid, :alice}, {:pid, :bob}]})
+    |> Map.merge(more)
+  end
+
+  defp files, do: ["test/fixtures/global_races.ex", @file_, "test/fixtures/three_nodes.ex"]
+
+  # A process of a links to one of c, and c's name server asks a to
+  # disconnect: the request to link is ahead of the end of the connection.
+  test "what was sent before a requested disconnect arrives" do
+    path =
+      script(kept("link", {@fix, :linked}, {Fix.GlobalRaces, :traps}, :noconnection))
+
+    want = "kept: %{do: :arrive, want: {:linkreq, :spawned1, :carol}"
+    assert File.read!(path) =~ want
+    assert reproduced(path) =~ "a crash of spawned1"
+
+    could_not(
+      change(path, "other.exs", want, String.replace(want, ":spawned1", ":alice")),
+      ~r/request to disconnect|it is not on its way/
+    )
+  end
+
+  # On the same connection, what the name servers send comes behind it.
+  @tag :full
+  test "a message that a report of the name servers overtakes gets no script" do
+    {r, scenario} =
+      counterexample(kept("late", {@fix, :tells_late}, {@fix, :told_late}, {[], false, true}))
+
+    assert_raise ArgumentError,
+                 ~r/the message of alice to carol is on the connection from a to c since step \d+, ahead of what the name servers send/,
+                 fn -> Replay.script(r, scenario) end
+  end
+
+  # The process has ended before the connection does. Its DOWN is there
+  # or not: as the trace says.
+  @tag :full
+  test "a DOWN that is ahead of a requested disconnect, or overtaken by it" do
+    watch = fn value ->
+      script(
+        kept(
+          "watch_#{value}",
+          {Fix.GlobalRaces, :ends_watched},
+          {Fix.GlobalRaces, :hears_end},
+          value,
+          %{expect_exit: [spawned1: :bye]}
+        )
+      )
+    end
+
+    assert reproduced(watch.(:bye)) =~ "carol: {:ok, :bye}"
+
+    path = watch.(:noconnection)
+    assert reproduced(path) =~ "carol: {:ok, :noconnection}"
+
+    not_reproduced(change(path, "end.exs", "carol: {:ok, :noconnection}", "carol: {:ok, :bye}"))
   end
 
   @tag :full

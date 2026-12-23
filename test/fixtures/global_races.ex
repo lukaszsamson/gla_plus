@@ -78,6 +78,277 @@ defmodule Fix.GlobalRaces do
     receive do: (:go -> :got)
   end
 
+  # ---- the same with other signals than a message (the third process is
+  # ready before: it traps exits)
+  def exits_third(b, c) do
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(b))
+    Process.exit(c, :bye)
+    :sent
+  end
+
+  def links_third(b, c) do
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(b))
+
+    spawn(fn ->
+      Process.link(c)
+      exit(:bye)
+    end)
+
+    :sent
+  end
+
+  def traps(a, _b) do
+    Process.flag(:trap_exit, true)
+    send(a, :ready)
+    receive do: ({:EXIT, _, why} -> why)
+  end
+
+  # a monitor of the third process, whose end is on its way back or is
+  # overtaken by the end of the connection. The request to end is not
+  # lost.
+  def watches_third(b, c) do
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(b))
+    ref = Process.monitor(c)
+    send(c, :stop)
+    receive do: ({:DOWN, ^ref, _, _, why} -> why)
+  end
+
+  def watched(a, _b) do
+    send(a, :ready)
+    receive do: (:stop -> exit(:bye))
+  end
+
+  # the third process watches one of the first node, which ends: the DOWN
+  # is ahead of the report
+  def ends_watched(b, c) do
+    pid = spawn(fn -> receive do: (:stop -> exit(:bye)) end)
+    send(c, {:watch, pid})
+    receive do: (:watching -> :ok)
+    true = Node.disconnect(node(b))
+    send(pid, :stop)
+    :sent
+  end
+
+  def hears_end(a, _b) do
+    receive do: ({:watch, pid} -> Process.monitor(pid))
+    send(a, :watching)
+    receive do: ({:DOWN, _, _, _, why} -> why)
+  end
+
+  # ---- a server started under a global name. The second (larger) node
+  # starts it (its own name server is asked for the lock first), waits
+  # until its node has the name and asks the first node. The new process
+  # registers itself on one node after the other, as register_name/2.
+  def starts(a, how) do
+    spawn(fn -> how.() end)
+    name_there()
+    send(a, :go)
+    :ok
+  end
+
+  def starts_server(a),
+    do: starts(a, fn -> GenServer.start(Fix.GlobalRaces.Srv, :ok, name: {:global, :n}) end)
+
+  def starts_statem(a),
+    do: starts(a, fn -> :gen_statem.start({:global, :n}, Fix.GlobalRaces.Sm, :ok, []) end)
+
+  def starts_supervisor(a) do
+    starts(a, fn ->
+      {:ok, _} = Supervisor.start_link([], strategy: :one_for_one, name: {:global, :n})
+      receive do: (:never -> :ok)
+    end)
+  end
+
+  def asked(_a) do
+    receive do: (:go -> :ok)
+    :global.whereis_name(:n) != :undefined
+  end
+
+  defp name_there do
+    if :global.whereis_name(:n) == :undefined, do: name_there(), else: :ok
+  end
+
+  # for real nodes: the first node's name server is stopped the moment it
+  # has given the lock, what the registrar writes waits in its mailbox
+  def asked_held(b) do
+    me = self()
+    server = Process.whereis(:global_name_server)
+    holder = spawn(fn -> hold_when_locked(server, me) end)
+    send(b, :armed)
+    receive do: (:held -> :ok)
+    there = asked(b)
+    send(holder, :release)
+    there
+  end
+
+  defp hold_when_locked(server, tell) do
+    if :ets.member(:global_locks, :global) do
+      true = :erlang.suspend_process(server)
+      send(tell, :held)
+      receive do: (:release -> :erlang.resume_process(server))
+    else
+      hold_when_locked(server, tell)
+    end
+  end
+
+  def starts_server_held(a), do: when_armed(a, &starts_server/1)
+  def starts_statem_held(a), do: when_armed(a, &starts_statem/1)
+  def starts_supervisor_held(a), do: when_armed(a, &starts_supervisor/1)
+
+  defp when_armed(a, f) do
+    receive do: (:armed -> :ok)
+    f.(a)
+  end
+
+  # ... a start on each node at once: one of them finds the name taken
+  def races(_other) do
+    case GenServer.start(Fix.GlobalRaces.Srv, :ok, name: {:global, :n}) do
+      {:ok, pid} -> {:mine, node(pid) == node()}
+      {:error, {:already_started, :undefined}} -> :nobody
+      {:error, {:already_started, pid}} -> {:theirs, node(pid) != node()}
+    end
+  end
+
+  # ... whose init/1 gives no server: the name is there while it runs and
+  # removed before the starter is told
+  def refuses(a) do
+    r = GenServer.start(Fix.GlobalRaces.Srv, :stop, name: {:global, :n})
+    after_it = :global.whereis_name(:n)
+    send(a, :go)
+    {r, after_it}
+  end
+
+  def looks(_b) do
+    first = :global.whereis_name(:n) != :undefined
+    receive do: (:go -> :ok)
+    {first, :global.whereis_name(:n) != :undefined}
+  end
+
+  # ... with a name on each side of a cut
+  def starts_apart(b) do
+    true = Node.disconnect(node(b))
+    {:ok, _} = GenServer.start(Fix.GlobalRaces.Srv, :ok, name: {:global, :n})
+    send(b, :go)
+    :ok
+  end
+
+  def starts_too(_a) do
+    receive do: (:go -> :ok)
+
+    case GenServer.start(Fix.GlobalRaces.Srv, :ok, name: {:global, :n}) do
+      {:ok, _} -> :ok
+      {:error, {:already_started, _}} -> :taken
+      {:error, :killed} -> :killed
+    end
+  end
+
+  # ---- a second cut that can come while the names are exchanged. The
+  # lockers then delete their lock on each other's node, which connects
+  # the nodes again.
+  def cuts_twice(b) do
+    true = Node.disconnect(node(b))
+    true = Node.connect(node(b))
+    Node.disconnect(node(b))
+  end
+
+  def nothing(_), do: :ok
+  def links(view), do: view.links
+
+  # for real nodes: the second cut comes when the second node has locked
+  def cuts_when_locked(b) do
+    receive do: (:armed -> :ok)
+    true = Node.disconnect(node(b))
+    Process.sleep(200)
+    true = Node.connect(node(b))
+    receive do: (:held -> :ok)
+    true = Node.disconnect(node(b))
+    gone = Node.list()
+    Process.sleep(2_000)
+    {gone, Node.list()}
+  end
+
+  def holds_lock(a) do
+    me = self()
+    server = Process.whereis(:global_name_server)
+    holder = spawn(fn -> hold_when_locked(server, me) end)
+    send(a, :armed)
+    receive do: (:held -> :ok)
+    send(a, :held)
+    Process.sleep(500)
+    send(holder, :release)
+    :ok
+  end
+
+  # ---- a name of the second node is replaced by the first, and a cut
+  # comes. The request can reach the second node over a new connection,
+  # when the registrar's lock is gone there: the node drops the name,
+  # its own process too.
+  def replaces(b) do
+    receive do: (:registered -> :ok)
+    me = self()
+    spawn(fn -> :global.re_register_name(:n, me) end)
+    Node.disconnect(node(b))
+  end
+
+  def replaced(a) do
+    :yes = :global.register_name(:n, self())
+    send(a, :registered)
+    owner = owner()
+    {owner, Node.list()}
+  end
+
+  defp owner do
+    case :global.whereis_name(:n) do
+      :undefined -> :none
+      pid -> node(pid)
+    end
+  end
+
+  # for real nodes: the first node's registrar is stopped between the
+  # lock and the request, until the second node has forgotten the lock
+  def replaces_held(b) do
+    receive do: (:registered -> :ok)
+    me = self()
+    registrar = registrar()
+    holder = spawn(fn -> hold_when_locked(registrar, me) end)
+    spawn(fn -> :global.re_register_name(:n, me) end)
+    receive do: (:held -> :ok)
+    true = Node.disconnect(node(b))
+    Process.sleep(500)
+    send(holder, :release)
+    Process.sleep(2_000)
+    :ok
+  end
+
+  # (what the node has under the name when it is connected again)
+  def replaced_held(a) do
+    :ok = :net_kernel.monitor_nodes(true)
+    :yes = :global.register_name(:n, self())
+    send(a, :registered)
+    receive do: ({:nodedown, _} -> :ok)
+    before = owner()
+    receive do: ({:nodeup, _} -> :ok)
+    {before == node(), Enum.uniq(for _ <- 1..150, do: owner_soon()) -- [node()]}
+  end
+
+  defp owner_soon do
+    Process.sleep(1)
+    owner()
+  end
+
+  defp registrar do
+    {:links, links} = Process.info(Process.whereis(:global_name_server), :links)
+
+    Enum.find(links, fn p ->
+      is_pid(p) and
+        Process.info(p, :current_function) ==
+          {:current_function, {:global, :loop_the_registrar, 0}}
+    end)
+  end
+
   # ---- for real nodes only: name servers that are slow at the wrong
   # moment (suspended here). The third node's handles the two reports of
   # the lost connection when the two nodes are connected again and each
@@ -153,4 +424,17 @@ defmodule Fix.GlobalRaces do
     send(a, :registered)
     r
   end
+end
+
+defmodule Fix.GlobalRaces.Srv do
+  use GenServer
+  def init(:ok), do: {:ok, nil}
+  def init(:stop), do: {:stop, :no}
+end
+
+defmodule Fix.GlobalRaces.Sm do
+  @behaviour :gen_statem
+  def callback_mode, do: :handle_event_function
+  def init(:ok), do: {:ok, :on, nil}
+  def handle_event(_, _, _, _), do: :keep_state_and_data
 end

@@ -76,9 +76,11 @@ name independently. After reconnect, `:global.sync/0` waits for the name
 servers to reconcile. The default resolver kills the owner on the larger
 node. A caller-supplied resolver runs on the owner's node and uses one
 process from `max_spawns`. A server started under a `{:global, name}`
-has its name on all participating nodes in one step. Two cases stop the check as
-unsupported: a disconnect while such a resolver runs, and a conflict
-between two processes of one node.
+registers itself on one node after the other, as
+`:global.register_name/2` does. Three cases stop the check as
+unsupported: a disconnect while such a resolver runs, a conflict
+between two processes of one node, and a lock of the program on the
+resource `:global`.
 
 `:pg.which_groups` has no order (the groups are keys of an ETS table):
 every order is explored, which is six runs for three groups.
@@ -104,7 +106,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `finally` | `[{Module, :function}]` (or `{Module, :function, args}`): Elixir functions of the view that must hold whenever a run has ended. |
 | `cover` | Predicates of the view (as for `invariants`), each maybe with a name (`[{MyProps, :retried}, partition: Laws.covers_partition(:a, :b)]`): for each, some reachable state must make it true. A check that would pass with an entry no run reached is `NOT COVERED`, not a pass. See "What the runs must reach". |
 | `cover_finally` | The same for the ends of runs: some run must end in a state that makes it true. |
-| `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. `true`: the TLA+ module defines `TerminalObs`. |
+| `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. When the search that collects them does not get to its end, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
 | `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. |

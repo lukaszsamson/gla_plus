@@ -709,9 +709,18 @@ these steps, so a node can still have the name of a process it is no
 longer connected to. A registration whose name server still lists a
 node it lost connects to that node again.
 
-A node that is asked to disconnect closes the connection. Messages it
-had already sent and messages sent to it before the request arrive. A
-message sent to it after the request can be lost.
+A server started under `{:global, name}` (GenServer, `:gen_statem`,
+Supervisor) registers itself before its `init/1`, with the same steps
+as `:global.register_name/2`: one node can have the name while another
+does not yet, and a cut can come between. A start that finds the name
+taken makes a process that ends at once, and counts for `max_spawns`.
+When `init/1` gives no server the name is removed, also step by step,
+before the starter is told.
+
+A node that is asked to disconnect closes the connection. What its
+processes had already sent and what was sent to it before the request
+arrives, in order: messages, exit signals, links, monitors and their
+`:DOWN`. What is sent to it after the request can be lost.
 
 When two groups reconnect, the model resolves conflicting names
 within the joining groups. A registration does not wait for that
@@ -734,9 +743,10 @@ Limits. Whether a name server already lists a newly connected node as
 pending is not followed: where it matters both answers are explored,
 which can add runs that nodes do not have. Repeated notices about one
 connection and the name servers' protocol timers are abstracted. A
-GenServer started under `{:global, name}` still registers on all nodes
-in one step. A disconnect asked for by a program (`Node.disconnect/1`)
-drops messages in flight in both directions. These checks cost more
+disconnect asked for by a program (`Node.disconnect/1`) drops messages
+in flight in both directions. A lock of a program on the resource
+`:global`, which the name servers use themselves, stops the check as
+unsupported. These checks cost more
 than others: a cut and a registration on three nodes with shared names
 take some hundred thousand states.
 

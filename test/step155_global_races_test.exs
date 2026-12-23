@@ -76,7 +76,11 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     )
   end
 
-  defp ends(r), do: r.terminals |> Enum.map(&TwoNodes.norm/1) |> Enum.uniq() |> Enum.sort()
+  # (nil: the ends are not known, `terminals_reason` says why)
+  defp ends(r) do
+    assert is_list(r.terminals), Check.format(r)
+    r.terminals |> Enum.map(&TwoNodes.norm/1) |> Enum.uniq() |> Enum.sort()
+  end
 
   describe "a registration and the exchange of names over a new connection" do
     # The exchange was done before any registration: `{:yes, :no}` only.
@@ -170,6 +174,149 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       for _ <- 1..5 do
         assert ThreeNodes.run(dir, @mod, funs, connect_all: true) ==
                  {{:ok, :sent}, {:ok, :ok}, {:ok, :got}}
+      end
+    end
+  end
+
+  describe "other signals before a disconnect that a name server asks for" do
+    # The model kept the messages and dropped the rest. (Two ends where
+    # the end of the connection can come before the exit or the DOWN: the
+    # process that ends has not ended yet. A link or a monitor that comes
+    # after the end connects the nodes again: 150,180 and 237,330 states.)
+    for {name, funs, opts, expected} <- [
+          {"an exit signal", [:exits_third, :idle, :traps], [], [{{:ok, :sent}, {:ok, :bye}}]},
+          {"a link and its exit signal", [:links_third, :idle, :traps],
+           [bounds: %{max_spawns: 1}, expect_exit: [spawned1: :bye, spawned1: :noconnection]],
+           [{{:ok, :sent}, {:ok, :bye}}, {{:ok, :sent}, {:ok, :noconnection}}]},
+          {"a DOWN", [:ends_watched, :idle, :hears_end],
+           [bounds: %{max_spawns: 1}, expect_exit: [spawned1: :bye]],
+           [{{:ok, :sent}, {:ok, :bye}}, {{:ok, :sent}, {:ok, :noconnection}}]},
+          {"a monitor and a message", [:watches_third, :idle, :watched],
+           [expect_exit: [carol: :bye]],
+           [{{:ok, :bye}, {:exit, :bye}}, {{:ok, :noconnection}, {:exit, :bye}}]}
+        ] do
+      if hd(funs) in [:links_third, :watches_third], do: @tag(:full)
+
+      test "#{name} arrives", %{dir: dir} do
+        funs = unquote(funs)
+        expected = unquote(Macro.escape(expected))
+        r = three("before_#{hd(funs)}", funs, unquote(Macro.escape(opts)))
+
+        verdict =
+          if length(expected) == 1, do: {:pass, nil}, else: {:counterexample, "one_outcome"}
+
+        assert {r.kind, r.property} == verdict, Check.format(r)
+        assert ends(r) == for({a, c} <- expected, do: %{alice: a, bob: {:ok, :ok}, carol: c})
+
+        for _ <- 1..3 do
+          assert {a, {:ok, :ok}, c} = ThreeNodes.run(dir, @mod, funs, connect_all: true)
+          assert {a, c} in expected
+        end
+      end
+    end
+  end
+
+  describe "a server that is started under a global name" do
+    # It registered on all nodes in one step: `true` only, a pass. The
+    # new process registers itself, on one node after the other.
+    for how <- [:starts_server, :starts_statem, :starts_supervisor] do
+      test "#{how}: is on one node before the other", %{dir: dir} do
+        how = unquote(how)
+        r = two("#{how}", :asked, how, bounds: %{max_spawns: 2})
+        assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+        assert ends(r) == [
+                 %{alice: {:ok, false}, bob: {:ok, :ok}},
+                 %{alice: {:ok, true}, bob: {:ok, :ok}}
+               ]
+
+        for _ <- 1..3 do
+          assert TwoNodes.run(dir, @mod, :asked_held, :"#{how}_held") ==
+                   {{:ok, false}, {:ok, :ok}}
+        end
+      end
+    end
+
+    test "one of two starts finds the name taken", %{dir: dir} do
+      r = two("start_race", :races, :races, bounds: %{max_spawns: 2})
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+      assert ends(r) == [
+               %{alice: {:ok, {:mine, true}}, bob: {:ok, {:theirs, true}}},
+               %{alice: {:ok, {:theirs, true}}, bob: {:ok, {:mine, true}}}
+             ]
+
+      for _ <- 1..5 do
+        {a, b} = TwoNodes.run(dir, @mod, :races, :races)
+        assert %{alice: a, bob: b} in ends(r)
+      end
+    end
+
+    test "init/1 that gives no server removes the name before the starter is told", %{dir: dir} do
+      r = two("start_refused", :looks, :refuses, expect_exit: [spawned1: :no])
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+      refused = {:ok, {{:error, :no}, :undefined}}
+
+      assert ends(r) == [
+               %{alice: {:ok, {false, false}}, bob: refused},
+               %{alice: {:ok, {true, false}}, bob: refused}
+             ]
+
+      for _ <- 1..3 do
+        {a, b} = TwoNodes.run(dir, @mod, :looks, :refuses)
+        assert %{alice: a, bob: b} in ends(r)
+      end
+    end
+
+    # as "both sides of a cut can have the name", with starts
+    test "a start on each side of a cut", %{dir: dir} do
+      r =
+        two("start_apart", :starts_apart, :starts_too,
+          bounds: %{max_spawns: 2},
+          expect_exit: [spawned1: :killed, spawned2: :killed]
+        )
+
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+      # (`:killed`: the exchange was before the new server's init/1)
+      assert ends(r) == [
+               %{alice: {:ok, :ok}, bob: {:ok, :killed}},
+               %{alice: {:ok, :ok}, bob: {:ok, :ok}},
+               %{alice: {:ok, :ok}, bob: {:ok, :taken}}
+             ]
+
+      for _ <- 1..3 do
+        assert TwoNodes.run(dir, @mod, :starts_apart, :starts_too) == {{:ok, :ok}, {:ok, :ok}}
+      end
+    end
+  end
+
+  describe "a cut while a node has global's lock" do
+    # The lockers of an exchange (and a registrar) delete their lock on
+    # every node they had asked, with a request that connects again. The
+    # model had two nodes without a link as the only end.
+    test "a cut during the exchange of names is mended", %{dir: dir} do
+      r = two("mended", :cuts_twice, :nothing, observe: {@mod, :links})
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+      assert Enum.sort(r.terminals) == [[], [{:left, :right}]]
+
+      for _ <- 1..3 do
+        assert TwoNodes.run(dir, @mod, :cuts_when_locked, :holds_lock) ==
+                 {{:ok, {[], [:right]}}, {:ok, :ok}}
+      end
+    end
+
+    # The node drops a name it is given without the lock, and what it
+    # had under the name before (global.erl, insert_global_name). The
+    # model kept the old owner: connected again and no name was no end.
+    test "a replacement that comes too late takes the old name away", %{dir: dir} do
+      r = two("replaced", :replaces, :replaced, expect_exit: [bob: :killed])
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+      assert %{alice: {:ok, true}, bob: {:ok, {:none, [:left]}}} in ends(r)
+
+      for _ <- 1..3 do
+        assert TwoNodes.run(dir, @mod, :replaces_held, :replaced_held) ==
+                 {{:ok, :ok}, {:ok, {true, [:none, :left]}}}
       end
     end
   end

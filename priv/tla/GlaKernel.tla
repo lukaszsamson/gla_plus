@@ -197,9 +197,17 @@ GnKnownOf(s, n) == {m \in GlaNodes : <<n, m>> \in s.gnKnown}
 GnGroup(n) == {n} \cup GnKnownOf(sys, n)
 GnUp(n, m) == {n, m} \in sys.conn
 \* A registrar that found a node of its list unreachable keeps the list
-\* it got from get_known (set_lock_known): sys.gnReach.
+\* it got from get_known (set_lock_known): sys.gnReach. It takes the lock
+\* of the largest node of the list first (the boss). When that is its own
+\* node it has that lock before it connects to any other, and keeps it
+\* (`first`) unless another node refuses: no exchange of names with its
+\* node can start before the registration. Another node can refuse only
+\* when somebody else has its lock, and GnReleased then takes `first`
+\* back, whether that one came first or not.
 GnReachOf(p) == {r \in sys.gnReach : r.by = p}
 GnSites(p) == IF GnReachOf(p) # {} THEN (CHOOSE r \in GnReachOf(p) : TRUE).sites ELSE GnGroup(NodeAt(p))
+GnBoss(sites) == CHOOSE n \in sites : \A m \in sites : ~TermLess(n, m)
+GnReleased(reach, sites) == {IF r.sites \cap sites # {} THEN [r EXCEPT !.first = FALSE] ELSE r : r \in reach}
 GnChanging == sys.gnLost # {} \/ sys.gnCuts # {} \/ sys.gnDowns # {}
 \* "is_node_potentially_known": known, or a connection whose init_connect
 \* has arrived ({pending, Node}); whether it has is not followed, so a
@@ -207,17 +215,26 @@ GnChanging == sys.gnLost # {} \/ sys.gnCuts # {} \/ sys.gnDowns # {}
 GnFreshAt(n, m) == <<n, m>> \in sys.gnFresh /\ GnUp(n, m) /\ <<n, m>> \notin sys.gnDowns
 GnMaybe(n, m) == IF <<n, m>> \in sys.gnKnown THEN {TRUE} ELSE IF GnFreshAt(n, m) THEN {TRUE, FALSE} ELSE {FALSE}
 GnPairs(e) == {<<n, m>> \in e \X e : n # m}
-\* A remove_connection on its way is <<from, to, after>>. What a process
-\* of its sender's node sends to one of the receiver's node meanwhile is
-\* behind it in the connection: `after` counts those messages, <<sender,
-\* receiver, how many>>. They are lost when the receiver disconnects;
-\* what was sent before the request has arrived by then.
-GnNoted(s, p, q) ==
-  IF s.gnCuts = {} \/ q \notin Procs THEN s.gnCuts
-  ELSE {IF c[1] # s.place[p] \/ c[2] # s.place[q] THEN c
-        ELSE LET old == {a \in c[3] : a[1] = p /\ a[2] = q}
-                 n == IF old = {} THEN 0 ELSE (CHOOSE a \in old : TRUE)[3]
-             IN <<c[1], c[2], (c[3] \ old) \cup {<<p, q, n + 1>>}>> : c \in s.gnCuts}
+\* A remove_connection on its way is <<from, to, {}>>. What the processes of
+\* its sender's node had sent to the receiver's node is ahead of it in the
+\* connection and arrives before it. What they send later is behind it,
+\* at the positions from GlaGap on (GapPos), and is lost when the
+\* receiver disconnects.
+GlaGap == 1000
+GapPos(s, p, q, pos) ==
+  IF s.gnCuts = {} \/ pos >= GlaGap \/ p \notin Procs \/ q \notin Procs THEN pos
+  ELSE IF <<s.place[p], s.place[q], {}>> \in s.gnCuts THEN GlaGap ELSE pos
+\* The request is dealt with: the signals from the node n to the node m
+\* that came after it move up behind those before it.
+Evened(D, n, m) ==
+  LET line(p, q) == {d[5] : d \in {d \in D : d[3] = p /\ d[1] = q /\ d[5] < GlaGap}}
+      size(p, q) == IF line(p, q) = {} THEN 0 ELSE 1 + (CHOOSE k \in line(p, q) : \A l \in line(p, q) : k >= l)
+      moved(p, q, k) == IF k < GlaGap - 1 THEN k ELSE k - GlaGap + size(p, q)
+      over(d) == d[3] \in Procs /\ d[1] \in Procs /\ NodeAt(d[3]) = n /\ NodeAt(d[1]) = m
+  IN IF \A d \in D : d[5] < GlaGap THEN D
+     ELSE {IF ~over(d) THEN d
+           ELSE LET e == [d EXCEPT ![5] = moved(d[3], d[1], @)]
+                IN IF Len(d) = 7 THEN [e EXCEPT ![7] = {<<a[1], moved(d[3], a[1], a[2])>> : a \in @}] ELSE e : d \in D}
 \* a nodedown that is not reported to the other nodes
 GnQuietDown(d) == d \in sys.gnRemoving \/ ~(GlaConnectAll /\ ManyNodes)
 GnLo(e) == CHOOSE n \in e : \A m \in e : ~TermLess(m, n)
@@ -227,13 +244,26 @@ GnHi(e) == CHOOSE n \in e : n # GnLo(e)
 \* locked (ga of the smaller, gb of the other), the conflicts decided,
 \* and then the operations every node of both sides is to apply and the
 \* nodes that have not yet done so.
-\* late: <<node, of the smaller node's side>>, a node that one of the two
-\* still listed with the connection gone: its new_nodes comes over a new
-\* connection, when the lock of the exchange is gone there.
+\* A node that one of the two still listed with the connection gone gets
+\* its new_nodes over a new connection, when the lock of the exchange is
+\* gone there: sys.gnLate, [at, from, ops, add]. Nothing waits for that,
+\* another exchange neither (but one over that connection, whose messages
+\* are behind it).
 GnExOff == [on |-> FALSE, edge |-> {}, phase |-> "", dec |-> {}, ops |-> {}, todo |-> {},
-            ga |-> {}, gb |-> {}, adda |-> {}, addb |-> {}, late |-> {}]
-GnExTidy(ex) == IF ex.phase # "apply" \/ ex.todo # {} THEN ex
-                ELSE IF ex.late = {} THEN GnExOff ELSE [ex EXCEPT !.ga = {}, !.gb = {}]
+            ga |-> {}, gb |-> {}, adda |-> {}, addb |-> {}]
+GnExTidy(ex) == IF ex.phase # "apply" \/ ex.todo # {} THEN ex ELSE GnExOff
+GnExDone(ex) == IF ex.todo # {} THEN ex ELSE [ex EXCEPT !.phase = "unlock"]
+\* The lockers of the two nodes have global's lock on their own nodes, on
+\* those these list and on each other until everything is applied (phase
+\* "unlock"). They then ask each of these nodes to delete it (del_lock,
+\* a gen_server:multi_call, which connects): a connection of a locker that
+\* goes before that is made again, whoever closed it. So is one of a
+\* registrar (GnDeliver).
+GnExLocks(ex, lk) ==
+  /\ ex.on
+  /\ \/ lk = ex.edge
+     \/ GnLo(ex.edge) \in lk /\ lk \subseteq ex.ga \cup {GnLo(ex.edge)}
+     \/ GnHi(ex.edge) \in lk /\ lk \subseteq ex.gb \cup {GnHi(ex.edge)}
 \* An end of the exchange gives up before it has applied the operations:
 \* it and the nodes it would have told keep what they had.
 GnExDropSide(ex, e) ==
@@ -251,9 +281,8 @@ GnExCut(ex, lk) ==
            x == CHOOSE n \in lk : n # e
            lo == e = GnLo(ex.edge)
            todo == IF x \in (IF lo THEN ex.gb ELSE ex.ga) THEN ex.todo ELSE ex.todo \ {x}
-           late == ex.late \ {<<x, lo>>}
-           nx == IF lo THEN [ex EXCEPT !.ga = @ \ {x}, !.todo = todo, !.late = late]
-                 ELSE [ex EXCEPT !.gb = @ \ {x}, !.todo = todo, !.late = late]
+           nx == IF lo THEN [ex EXCEPT !.ga = @ \ {x}, !.todo = todo]
+                 ELSE [ex EXCEPT !.gb = @ \ {x}, !.todo = todo]
        IN GnExTidy(nx)
 GnWithout(rows, sites, name) == {e \in rows : e.site \notin sites \/ e.name # name}
 GnUpdate(rows, sites, name, q, method) ==
@@ -364,7 +393,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             gnKnown |-> IF GnShared THEN UNION {GnPairs(e) : e \in GlaInitialLinks} ELSE {},
             gnDowns |-> {}, gnFresh |-> {}, gnRemoving |-> {},
             gnLost |-> {}, gnCuts |-> {}, \* lost_connection and remove_connection
-            gnEx |-> GnExOff, gnReach |-> {},
+            gnEx |-> GnExOff, gnLate |-> {}, gnReach |-> {},
             gnWrites |-> {}, gnResolver |-> [worker |-> NoProc],
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
             atag |-> {},    \* references of requests made with send_request
@@ -447,8 +476,8 @@ FarReplyLands(q, ref) ==
 \* the place of a new signal of p to q among those on their way, in s
 PosIn(s, p, q) ==
   LET gla_earlier == {d \in s.doomed : d[3] = p /\ d[1] = q}
-  IN IF gla_earlier = {} THEN 0
-     ELSE 1 + (CHOOSE d \in gla_earlier : \A e \in gla_earlier : d[5] >= e[5])[5]
+  IN GapPos(s, p, q, IF gla_earlier = {} THEN 0
+                     ELSE 1 + (CHOOSE d \in gla_earlier : \A e \in gla_earlier : d[5] >= e[5])[5])
 
 (* A signal to a name of another node (step 119).                          *)
 (*                                                                         *)
@@ -512,9 +541,11 @@ NamedSignal(s, p, t, gla_payload, kind) ==
       top(q) == (CHOOSE e \in line(q) : \A x \in line(q) : e[5] >= x[5])[5]
   IN  <<c, gla_payload, p, kind, PosIn(s, p, c), t, {<<q, top(q)>> : q \in {e[1] : e \in rest}}>>
 \* an entry leaves the signals on their way: those behind it move up
+\* (but not over the place of a request to disconnect: GlaGap)
 Passed(D, d) ==
-  LET moved == {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in D \ {d}}
-      step(x) == {IF x[3] = d[3] /\ a[1] = d[1] /\ a[2] >= d[5] THEN <<a[1], a[2] - 1>> ELSE a : a \in x[7]}
+  LET up(k) == k < GlaGap \/ d[5] >= GlaGap
+      moved == {IF e[1] = d[1] /\ e[3] = d[3] /\ e[5] > d[5] /\ up(e[5]) THEN [e EXCEPT ![5] = @ - 1] ELSE e : e \in D \ {d}}
+      step(x) == {IF x[3] = d[3] /\ a[1] = d[1] /\ a[2] >= d[5] /\ up(a[2]) THEN <<a[1], a[2] - 1>> ELSE a : a \in x[7]}
       left(x) == {a \in step(x) : \E e \in moved : e[3] = x[3] /\ e[1] = a[1] /\ Sent(e) /\ e[5] <= a[2]}
   IN  {IF Len(x) = 7 THEN [x EXCEPT ![7] = left(x)] ELSE x : x \in moved}
 \* d does not arrive before a signal to a name that its sender sent to
@@ -622,12 +653,14 @@ LastNews(d) == /\ FarNews(d)
 \* for them any more.
 ForNobody(q, d) == \/ d[1] = q /\ Len(d) # 7 /\ OnWire(d) /\ d[4] \notin {"linkreq", "unlinkreq"}
                    \/ d[3] = q /\ Len(d) = 7 /\ d[4] = "monitor"
+StillBefore(D) ==
+  {IF Len(x) = 7
+   THEN [x EXCEPT ![7] = {a \in @ : \E e \in D : e[3] = x[3] /\ e[1] = a[1] /\ Sent(e) /\ e[5] <= a[2]}]
+   ELSE x : x \in D}
 WithoutFor(D, q) ==
   LET gla_left == {d \in D : ~ForNobody(q, d)}
   IN  IF gla_left = D THEN D
-      ELSE {IF Len(x) = 7
-            THEN [x EXCEPT ![7] = {a \in @ : \E e \in gla_left : e[3] = x[3] /\ e[1] = a[1] /\ Sent(e) /\ e[5] <= a[2]}]
-            ELSE x : x \in gla_left}
+      ELSE StillBefore(gla_left)
 (* Links between two nodes (step 128), with and without async_signals.     *)
 (* With async_signals, local link and unlink use the same requests (step   *)
 (* 148). A link created by spawn_link starts with both ends in sys.links.  *)
@@ -681,13 +714,18 @@ IsCut(p, q) == \E d \in sys.doomed : CutHalf(d, p, q)
 Unlinking(p, q) == <<p, q>> \notin sys.flk /\ \E d \in sys.doomed : d[1] = q /\ d[3] = p /\ d[4] = "unlinkreq"
 LinkValid == TAtom("link")
 LinkVoid  == TAtom("void")
+\* a request that was ahead of the end of its connection (CutLink)
+LinkCut   == TAtom("cut")
+\* what is on its way over a connection between two nodes
+Wire(d) == OnWire(d) /\ d[4] \notin {"cutexit", "cutdown"}
 \* the other ends of p's links (what process_info(self(), links) reads)
 LinkedTo(p) == {q \in Procs : {p, q} \in sys.links \/ <<p, q>> \in sys.flk}
 \* what is lost with a link between two nodes (of what is on its way over
 \* it): nobody is told, but for what the end of the link itself makes
 WireOnly(d) == d[4] \in {"mail", "erpc", "monitor", "linkreq", "unlinkreq", "exit", "farexit", "cutexit"}
 \* a half of a link whose connection has gone
-HalfLost(h) == <<h[1], TAtom("noconnection"), h[2], "cutexit", 0>>
+HalfLostAt(h, pos) == <<h[1], TAtom("noconnection"), h[2], "cutexit", pos>>
+HalfLost(h) == HalfLostAt(h, 0)
 
 LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 
@@ -723,7 +761,7 @@ SignalPos(p, q) ==
   LET gla_earlier == Between(p, q)
       pos == IF gla_earlier = {} THEN 0
              ELSE 1 + (CHOOSE d \in gla_earlier : \A e \in gla_earlier : d[5] >= e[5])[5]
-  IN pos
+  IN GapPos(sys, p, q, pos)
 Signal(p, q, gla_payload, kind) == <<q, gla_payload, p, kind, SignalPos(p, q)>>
 
 \* As for a send, bound the line even in a loop of link and unlink.
@@ -895,11 +933,13 @@ Connect(s, e) == [s EXCEPT !.conn = @ \cup {e}, !.connecting = @ \ {e}, !.gl = N
 GnBegin(p, name, q, method, mb) ==
   LET sites == GnSites(p)
       \* (held: where the registrar has global's lock)
-      w == [by |-> p, name |-> name, pid |-> q, method |-> method, todo |-> sites, held |-> sites, cut |-> {}]
+      w == [by |-> p, name |-> name, pid |-> q, method |-> method, todo |-> sites, held |-> sites, cut |-> {},
+            \* (asked: the nodes that are asked to delete the lock at the end)
+            asked |-> sites \ {NodeAt(p)}]
       s == IF q # NoProc /\ Remote(p, q) THEN Dial(sys, NodeAt(p), NodeAt(q)) ELSE sys
   IN IF Cardinality(sites) = 1
-     THEN SysOk(TAtom("yes"), [s EXCEPT !.gn = GnUpdate(@, sites, name, q, method)], mb)
-     ELSE SysOk(TAtom("pending"), [s EXCEPT !.gnWrites = @ \cup {w}], mb)
+     THEN SysOk(TAtom("yes"), [s EXCEPT !.gn = GnUpdate(@, sites, name, q, method), !.gnReach = GnReleased(@, sites)], mb)
+     ELSE SysOk(TAtom("pending"), [s EXCEPT !.gnWrites = @ \cup {w}, !.gnReach = GnReleased(@, sites)], mb)
 
 \* a DOWN message that is lost with the link: noconnection
 FarCut(d) == [d EXCEPT ![2] = DownMsg(RefOf(Elem(@.msg, 2)), Elem(@.msg, 4), TAtom("noconnection")), ![4] = "cutdown"]
@@ -907,10 +947,13 @@ FarCut(d) == [d EXCEPT ![2] = DownMsg(RefOf(Elem(@.msg, 2)), Elem(@.msg, 4), TAt
 \* The link gla_lk goes. Each of its two name servers has a nodedown to
 \* handle (GnNodedown): until then the other node is in its `known`.
 \* closer is the node that closes the connection because global asked it
-\* to (remove_connection), or Nil: what its processes had sent is in the
-\* connection before it is closed and arrives, what was on its way to it
-\* is lost.
-CutLink(gla_lk, closer, gla_drop) ==
+\* to (remove_connection), or Nil. What its processes had sent, of every
+\* kind, is in the connection before it is closed and arrives, in its
+\* order and before the noconnection that the other node makes. What was
+\* sent to it before the request has arrived (GnCut waits for it) and
+\* what was sent later is lost. A monitor it asked for ends with
+\* noconnection on its own node.
+CutLink(gla_lk, closer) ==
   LET conns == sys.conn \ {gla_lk}
       \* (a monitor of a pid of the other node whose process was gone
       \* is not in sys.mons: it is in gla_pend or gla_back, step 120)
@@ -918,7 +961,18 @@ CutLink(gla_lk, closer, gla_drop) ==
       \* (a monitor of a name that is on its way, or whose noproc is on
       \* its way back: noconnection, as for a monitor that is there)
       gla_pend == {d \in sys.doomed : Len(d) = 7 /\ Watching(d) /\ Across(gla_lk, d[3], d[1])}
-      gla_back == {d \in sys.doomed : Len(d) = 6 /\ Across(gla_lk, d[3], d[1])}
+      gla_kept == IF closer = Nil THEN {}
+                  ELSE {d \in sys.doomed : Wire(d) /\ Across(gla_lk, d[3], d[1]) /\ NodeAt(d[3]) = closer /\ d[4] # "monitor"}
+      gla_back == {d \in sys.doomed : Len(d) = 6 /\ Across(gla_lk, d[3], d[1])} \ gla_kept
+      \* (what the end of the link makes comes behind what is kept)
+      behind(p, q) == LET ks == {d[5] : d \in {d \in gla_kept : d[3] = p /\ d[1] = q}}
+                      IN IF ks = {} THEN 0 ELSE 1 + (CHOOSE k \in ks : \A l \in ks : k >= l)
+      \* (a request to link that is kept gives the other end its half,
+      \* which then ends as the halves that are there)
+      asked(d) == d[4] = "linkreq" /\ d[2] = LinkValid
+      \* (nobody waits any more for the answer of an erpc request)
+      late(d) == IF asked(d) THEN [d EXCEPT ![2] = LinkCut]
+                 ELSE IF d[4] = "erpc" THEN [d EXCEPT ![2].watch = FALSE] ELSE d
       \* (the DOWN message of a death that is on its way over the link
       \* (Bury): it is lost with the connection, the
       \* monitor is still the watcher's node's, and that node ends it
@@ -927,12 +981,16 @@ CutLink(gla_lk, closer, gla_drop) ==
       \* earlier end of the link made is such an entry too and stays
       \* what it is. The exit signal of a link is lost, WireOnly, and
       \* each half of a link has its noconnection, step 128.)
-      gla_late == {d \in sys.doomed : FarNews(d) /\ d[4] = "down" /\ Across(gla_lk, d[3], d[1])}
-      down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "cutdown", 1>> : m \in mons}
-                \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "cutdown", 1>> : d \in gla_pend}
-                \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "cutdown", 1>> : d \in gla_back}
-      lost == {HalfLost(h) : h \in {h \in sys.flk : Across(gla_lk, h[1], h[2]) /\ Alive(h[1])}}
-      gla_kept(d) == closer # Nil /\ Len(d) = 5 /\ d[4] = "mail" /\ d \notin gla_drop
+      gla_late == {d \in sys.doomed : FarNews(d) /\ d[4] = "down" /\ Across(gla_lk, d[3], d[1])} \ gla_kept
+      down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "cutdown", 1 + behind(m.of, m.by)>> : m \in mons}
+                \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "cutdown", 1 + behind(d[1], d[3])>> : d \in gla_pend}
+                \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "cutdown", 1 + behind(d[3], d[1])>> : d \in gla_back}
+      halves == {h \in sys.flk : Across(gla_lk, h[1], h[2])} \cup {<<d[1], d[3]>> : d \in {d \in gla_kept : asked(d)}}
+      lost == {HalfLostAt(h, behind(h[2], h[1])) : h \in {h \in halves : Alive(h[1])}}
+      wires == {IF d \in gla_late THEN FarCut(d) ELSE IF d \in gla_kept THEN late(d) ELSE d :
+                  d \in {d \in sys.doomed \ gla_back : ~WireOnly(d) \/ ~Across(gla_lk, d[3], d[1]) \/ d \in gla_kept}}
+      signals == (IF gla_kept = {} THEN wires ELSE StillBefore(wires))
+                   \cup lost \cup down \cup NodeNews("nodedown", gla_lk) \cup NodeDowns(gla_lk)
   IN [sys EXCEPT !.conn = conns,
                 \* (a nodedown that changes nothing, of a node that is no
                 \* longer listed and whose removal was asked for or is not
@@ -943,6 +1001,8 @@ CutLink(gla_lk, closer, gla_drop) ==
                 !.gnLost = {d \in @ : {d[1], d[2]} # gla_lk \/ d[1] = closer},
                 !.gnCuts = {d \in @ : {d[1], d[2]} # gla_lk},
                 !.gnEx = GnExCut(@, gla_lk),
+                !.connecting = IF GnExLocks(sys.gnEx, gla_lk) THEN @ \cup {gla_lk} ELSE @,
+                !.gnLate = {l \in @ : {l.at, l.from} # gla_lk},
                 !.glCalls = {x \in @ : x.phase = "done" \/ {NodeAt(x.by), x.site} # gla_lk},
                 !.nodemon = {x \in @ : {NodeAt(x[1]), x[2]} # gla_lk},
                 !.gnWrites = {[w EXCEPT !.todo = {n \in @ : {NodeAt(w.by), n} # gla_lk},
@@ -950,10 +1010,10 @@ CutLink(gla_lk, closer, gla_drop) ==
                                          !.cut = @ \cup {n \in w.todo : {NodeAt(w.by), n} = gla_lk}] : w \in @},
                 !.gn = {IF HeldAcross(e, gla_lk) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @},
                 !.gl = {IF HeldAcross(e, gla_lk) THEN [e EXCEPT !.gone = TRUE] ELSE e : e \in @}, !.mons = @ \ mons,
-                !.doomed = {IF d \in gla_late THEN FarCut(d) ELSE d :
-                              d \in {d \in @ \ gla_back : ~WireOnly(d) \/ ~Across(gla_lk, d[3], d[1]) \/ gla_kept(d)}}
-                             \cup lost \cup down
-                             \cup NodeNews("nodedown", gla_lk) \cup NodeDowns(gla_lk)]
+                !.doomed = IF sys.gnCuts = {} THEN signals
+                           ELSE LET gla_n == CHOOSE n \in gla_lk : TRUE
+                                    gla_m == CHOOSE n \in gla_lk : n # gla_n
+                                IN Evened(Evened(signals, gla_n, gla_m), gla_m, gla_n)]
 
 Disconnect(p, site, mb) ==
   IF ~IsAtom(site) THEN SysBad
@@ -963,7 +1023,7 @@ Disconnect(p, site, mb) ==
   \* is gone: what the name servers do then has not been compared with OTP)
   ELSE IF sys.gnResolver.worker # NoProc
   THEN SysUnsup("a disconnect while a resolver of a global name conflict runs is not modelled")
-  ELSE SysOk(True, CutLink({NodeAt(p), site}, Nil, {}), mb)
+  ELSE SysOk(True, CutLink({NodeAt(p), site}, Nil), mb)
 
 GnStart(op, args) ==
   op = "start" /\
@@ -980,11 +1040,11 @@ NodeWait(p) == Alive(p) /\ "gn" \in DOMAIN frame[p].wait /\ frame[p].wait.gn \in
 NodeOpOk(p, args) == Len(args) = 1 /\ args[1] \in GlaNodes /\ args[1] # NodeAt(p) /\ ~GlaLifecycle
 
 \* register_name, re_register_name, unregister_name of a name that is
-\* there, and a server started under a global name: the registrar
+\* there: the registrar. (A server started under a global name registers
+\* itself, see GlaNaming.)
 GnWriter(p, op, args) ==
   \/ op \in {"gn_register", "gn_replace"}
   \/ op = "gn_remove" /\ GnOwner(p, args[1]) # NoProc
-  \/ GnStart(op, args)
 GnBusy(p, op, args) ==
   \* sync waits for the nodes the caller's node is connected to (nodes()
   \* when it is called) and has not exchanged names with. A nodedown that
@@ -1442,6 +1502,8 @@ SysCall(p, op, g2, mb, loc) ==
                                                               ELSE TAtom("nil"),
                                                       owner |-> k.owner, n |-> RgNext(Elem(via, 1))]},
                                       !.links = @ \cup {{q, k.owner}}]
+                          \* (with nodes the new process registers itself, step by step)
+                          ELSE IF GlobalName(nm) /\ GlaNodes # {} THEN sysA
                           ELSE IF GlobalName(nm) THEN GnWrite(sysA, p, Elem(nm, 2), q, GnDefault)
                           ELSE Named(sysA, nm, q, p)
               \* (val: the time the start waits for init/1, or none)
@@ -1454,7 +1516,9 @@ SysCall(p, op, g2, mb, loc) ==
                                                              ELSE TAtom("nil")>>)>>)>>>>
                              ELSE <<>>,
                      !.born = q, !.hold = TRUE,
-                     !.bfr = [pc |-> "gla_started", env |-> [m |-> g2[1], a |-> g2[2]],
+                     !.bfr = [pc |-> IF GlobalName(nm) /\ GlaNodes # {} THEN "gla_naming" ELSE "gla_started",
+                              env |-> IF GlobalName(nm) /\ GlaNodes # {} THEN [m |-> g2[1], a |-> g2[2], n |-> Elem(nm, 2)]
+                                      ELSE [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
                               ctx |-> [k |-> IF g2[1] \in StartSmMods THEN "sminit" ELSE "init",
                                        starter |-> p, sref |-> <<p, refc[p]>>, name |-> nm]]]
@@ -1702,6 +1766,8 @@ SysCall(p, op, g2, mb, loc) ==
              x == [by |-> p, site |-> site, id |-> g2[1], op |-> g2[3], phase |-> "sent", ok |-> False]
              s == IF site = NodeAt(p) THEN sys ELSE Connect(sys, {NodeAt(p), site})
          IN IF site \notin GlaNodes THEN SysUnsup("a lock of :global on a node outside the scenario")
+            \* (the registrar's and the locker's own: it would hold them up)
+            ELSE IF Elem(g2[1], 1) = TAtom("global") THEN SysUnsup("a lock of :global on the resource :global")
             ELSE IF Apart(p, site) THEN SysOk(False, sys, mb)
             ELSE SysOk(True, [s EXCEPT !.glCalls = @ \cup {x}], mb)
     [] op = "gl_reply" ->
@@ -2077,8 +2143,39 @@ Die(p, reason, mb, ctx, lst) ==
   ELSE IF ctx.k = "term" THEN TermExit(p, reason, mb, ctx, lst)
   ELSE DoExit(p, reason, mb, lst)
 
+StackOf(ctx) == IF "stk" \in DOMAIN ctx THEN ctx.stk ELSE <<>>
+WithStack(ctx, s) ==
+  IF s = <<>> THEN [x \in DOMAIN ctx \ {"stk"} |-> ctx[x]]
+  ELSE [x \in DOMAIN ctx \cup {"stk"} |-> IF x = "stk" THEN s ELSE ctx[x]]
+CustomTime(x) == GlaOtp >= 28 /\ \E n \in {3, 4} : IsTagged(x, n, "timeout") \/ IsTagged(x, n, "hibernate")
+CustomOk(x) == /\ CustomTime(x)
+               /\ \A i \in 1..Len(TimeOpts(x)) : IsTagged(TimeOpts(x)[i], 2, "abs") /\ IsBool(Elem(TimeOpts(x)[i], 2))
+               /\ Elem(x, 2) = TAtom("infinity") \/ (IsInt(Elem(x, 2)) /\ (AbsTime(x) \/ Elem(x, 2).i >= 0))
+ExtraOk(x) == \/ IsTagged(x, 2, "continue") \/ x = TAtom("infinity") \/ x = TAtom("hibernate")
+              \/ IsInt(x) /\ x.i >= 0
+              \/ CustomOk(x)
+(* A server started under a global name, on nodes (gen.erl, init_it/7):    *)
+(* the new process calls global:register_name/2 itself before init/1, as   *)
+(* any registrar does (segment gla_naming of the generated module, then    *)
+(* gla_naming_done). With the answer no it looks up who has the name, tells the  *)
+(* starter {error, {already_started, Pid}} and ends with normal            *)
+(* (gla_taken). When init/1 gives no server or raises, it calls            *)
+(* global:unregister_name/1 before it tells the starter or ends (the       *)
+(* segments gla_unname, gla_unnamed, which goes on with the outcome o).    *)
+GlaNaming(p, ctx) ==
+  /\ GlaNodes # {} /\ ctx.k \in {"init", "sminit"} /\ "name" \in DOMAIN ctx /\ GlobalName(ctx.name)
+  /\ frame[p].pc \notin {"gla_taken", "gla_unnamed"}
+GlaInitOk(v, ctx) ==
+  IF ctx.k = "init" THEN IsTagged(v, 2, "ok") \/ (IsTagged(v, 3, "ok") /\ ExtraOk(Elem(v, 3)))
+  ELSE IsTagged(v, 3, "ok") \/ IsTagged(v, 4, "ok")
+GlaUnname(p, o, mb, ctx, lst) ==
+  Local(p, mb, [pc |-> "gla_unname", env |-> [n |-> Elem(ctx.name, 2), o |-> o], wait |-> NoWait,
+                ctx |-> WithStack(ctx, <<>>)], st[p], lst)
+
 DieA(p, reason, arg, mb, ctx, lst) ==
-  IF HasTerm(p) /\ ctx.k = "statem"
+  IF GlaNaming(p, ctx)
+  THEN GlaUnname(p, [tag |-> "exit", reason |-> reason, class |-> TAtom("error"), raw |-> arg, loc |-> ""], mb, ctx, lst)
+  ELSE IF HasTerm(p) /\ ctx.k = "statem"
   THEN Local(p, mb, TermFrameA(reason, arg), IF "enter" \in DOMAIN ctx THEN ctx.prior ELSE st[p], lst)
   \* an error in the init/1 of a gen_statem: start gives {error, Reason}
   \* with the reason as it was raised (a gen_server's has the stack
@@ -2096,13 +2193,6 @@ DieA(p, reason, arg, mb, ctx, lst) ==
 (* {:continue, Arg}.                                                       *)
 \* (gen_server takes {timeout, Time, Message} and {hibernate, Time,
 \* Message} from OTP 28; before, they are a bad return value)
-CustomTime(x) == GlaOtp >= 28 /\ \E n \in {3, 4} : IsTagged(x, n, "timeout") \/ IsTagged(x, n, "hibernate")
-CustomOk(x) == /\ CustomTime(x)
-               /\ \A i \in 1..Len(TimeOpts(x)) : IsTagged(TimeOpts(x)[i], 2, "abs") /\ IsBool(Elem(TimeOpts(x)[i], 2))
-               /\ Elem(x, 2) = TAtom("infinity") \/ (IsInt(Elem(x, 2)) /\ (AbsTime(x) \/ Elem(x, 2).i >= 0))
-ExtraOk(x) == \/ IsTagged(x, 2, "continue") \/ x = TAtom("infinity") \/ x = TAtom("hibernate")
-              \/ IsInt(x) /\ x.i >= 0
-              \/ CustomOk(x)
 Immediate(x) == CustomOk(x) /\ Elem(x, 2) = TInt(0) /\ ~AbsTime(x)
 FrameAfter(x) == IF IsTagged(x, 2, "continue") THEN ContFrame(Elem(x, 2))
                  ELSE IF Immediate(x) THEN [ContFrame(Elem(x, 3)) EXCEPT !.pc = "timeout_zero"]
@@ -2123,7 +2213,8 @@ BadReturn(p, v, mb, ctx, lst) == Die(p, TTup(<<TAtom("bad_return_value"), v>>), 
 
 (* What a callback's return value means, per kind of callback. *)
 Return(p, v, mb, ctx, lst) ==
-  CASE ctx.k = "script" ->
+  CASE GlaNaming(p, ctx) /\ ~GlaInitOk(v, ctx) -> GlaUnname(p, [tag |-> "ret", val |-> v, loc |-> ""], mb, ctx, lst)
+    [] ctx.k = "script" ->
          \* A process whose function returns exits with reason normal,
          \* unless the scenario keeps it alive (it stands for a process
          \* that goes on living, such as a test process).
@@ -2256,10 +2347,6 @@ Return(p, v, mb, ctx, lst) ==
 (* call of a function with effects from inside itself) returns to the      *)
 (* segment the frame names. The stack is kept with the process's context   *)
 (* (field stk, absent when empty).                                         *)
-StackOf(ctx) == IF "stk" \in DOMAIN ctx THEN ctx.stk ELSE <<>>
-WithStack(ctx, s) ==
-  IF s = <<>> THEN [x \in DOMAIN ctx \ {"stk"} |-> ctx[x]]
-  ELSE [x \in DOMAIN ctx \cup {"stk"} |-> IF x = "stk" THEN s ELSE ctx[x]]
 CatchIdx(s) == LET m == {i \in 1..Len(s) : s[i].k \in CatchSegs}
                IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
 
@@ -2870,13 +2957,13 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
               IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
                   THEN HeapIns(base, r.ins)
                   ELSE IF GlaRegistrySource /\ FailedVia(ctx, o) THEN UnregisterVia(base, p, Elem(ctx.name, 3)) ELSE base
-  /\ LET sysA0 == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name)
+  /\ LET sysA0 == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name) /\ GlaNodes = {}
                THEN [sys EXCEPT !.gn = GnWithout(@, GnSites(p), Elem(ctx.name, 2))]
                ELSE IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
                THEN LET via == Elem(ctx.name, 3)
                         gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
                     IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
-               ELSE IF halt' # <<>> \/ ~status'[p].alive THEN sys
+               ELSE IF halt' # <<>> \/ ~status'[p].alive \/ frame'[p].pc = "gla_unname" THEN sys
                \* (a call to another node: its monitor and its request)
                ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
                THEN FarCall(p, o, mb)
@@ -2889,8 +2976,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                              EXCEPT !.doomed = @ \cup {NamedSignal(sys, p, o.to, MailOf(o), "mail")}])
                ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
                ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
-                                             EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")},
-                                                    !.gnCuts = GnNoted(sys, p, MailDest(p, o))]
+                                             EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
                ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to)
                THEN Dial(sys, NodeAt(p), AddrNode(p, o.to))
                ELSE IF o.tag = "sys"
@@ -3050,8 +3136,7 @@ StopAsked(p) ==
          THEN /\ DoStop(p, m.reason, st[p], mb, lst)
               /\ sys' = IF Apart(p, NodeAt(m.from)) THEN s
                         ELSE [Dial(s, NodeAt(p), NodeAt(m.from)) EXCEPT
-                               !.doomed = @ \cup {Signal(p, m.from, [k |-> "info", msg |-> ack, al |-> m.ref], "mail")},
-                               !.gnCuts = GnNoted(s, p, m.from)]
+                               !.doomed = @ \cup {Signal(p, m.from, [k |-> "info", msg |-> ack, al |-> m.ref], "mail")}]
          ELSE /\ sys' = s
               /\ IF ~Alive(m.from) \/ m.ref \in sys.late THEN DoStop(p, m.reason, st[p], mb, lst)
                  ELSE IF Len(mbox[m.from]) >= MaxMailbox
@@ -3392,7 +3477,7 @@ ReapNamed(d) ==
                                    THEN @ \cup {[ref |-> RefOf(d[2]), by |-> d[3], of |-> q, obj |-> d[6]]} ELSE @,
                           !.doomed = IF mon /\ q = NoProc
                                      THEN rest \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noproc")), d[1], "down",
-                                                       PosIn([doomed |-> rest], d[1], d[3]), d[6]>>}
+                                                       PosIn([sys EXCEPT !.doomed = rest], d[1], d[3]), d[6]>>}
                                      ELSE rest]
              /\ last' = lst
              /\ UNCHANGED <<status, frame, st, result, refc, halt, heap>>
@@ -3426,12 +3511,12 @@ ReapLink(d) ==
   /\ LET q    == d[1]
          p    == d[3]
          rest == Passed(sys.doomed, d)
-         gla_new == d[4] = "linkreq" /\ Alive(q) /\ d[2] = LinkValid /\ ~Unlinking(q, p)
+         gla_new == d[4] = "linkreq" /\ Alive(q) /\ d[2] # LinkVoid /\ ~Unlinking(q, p)
      IN  /\ sys' = [sys EXCEPT
                       !.flk = IF gla_new THEN @ \cup {<<q, p>>}
                               ELSE IF d[4] = "unlinkreq" THEN @ \ {<<q, p>>} ELSE @,
-                      !.doomed = IF d[4] = "linkreq" /\ ~Alive(q) /\ Alive(p)
-                                 THEN rest \cup {<<p, TAtom("noproc"), q, "farexit", PosIn([doomed |-> rest], q, p)>>}
+                      !.doomed = IF d[4] = "linkreq" /\ ~Alive(q) /\ Alive(p) /\ d[2] # LinkCut
+                                 THEN rest \cup {<<p, TAtom("noproc"), q, "farexit", PosIn([sys EXCEPT !.doomed = rest], q, p)>>}
                                  ELSE IF d[4] = "unlinkreq"
                                  THEN {IF x[1] = p /\ x[3] = q /\ x[4] = "linkreq" THEN [x EXCEPT ![2] = LinkVoid] ELSE x : x \in rest}
                                  ELSE rest]
@@ -3786,7 +3871,7 @@ TimerDue == \E t \in sys.timers :
               \/ t.ack # NoProc /\ Alive(t.ack)
               \/ /\ t.fly \/ (~t.done /\ ~Spent(t) /\ ~Held(t))
                  /\ LET q == ResAt(t.ref[1], t.to) IN q # NoProc /\ Alive(q) /\ ~t.gone
-GnQuiet == /\ sys.gnWrites = {} /\ sys.glCalls = {} /\ ~sys.gnEx.on /\ sys.gnReach = {} /\ ~GnChanging
+GnQuiet == /\ sys.gnWrites = {} /\ sys.glCalls = {} /\ ~sys.gnEx.on /\ sys.gnLate = {} /\ sys.gnReach = {} /\ ~GnChanging
            /\ (\A e \in sys.conn : ~\A d \in GnPairs(e) : d \in sys.gnFresh)
            /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
 Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : PgIdle(q))
@@ -3882,7 +3967,13 @@ ConnectPending ==
 
 GnDeliver(w) ==
   /\ halt = <<>>
-  /\ \/ /\ w.todo = {} /\ w.cut = {} /\ sys' = [sys EXCEPT !.gnWrites = @ \ {w}]
+  /\ \/ /\ w.todo = {} /\ w.cut = {}
+        \* The registrar deletes its lock on every node it had asked, and
+        \* connects for that to one that is no longer connected.
+        /\ LET apart == {n \in w.asked : ~GnUp(NodeAt(w.by), n)}
+               n == CHOOSE m \in apart : TRUE
+           IN sys' = IF apart = {} THEN [sys EXCEPT !.gnWrites = @ \ {w}]
+                     ELSE [Connect(sys, {NodeAt(w.by), n}) EXCEPT !.gnWrites = (@ \ {w}) \cup {[w EXCEPT !.asked = @ \ {n}]}]
      \/ \E site \in w.todo :
           LET rest == w.todo \ {site}
               \* The receiving name server monitors the registered pid.
@@ -3893,10 +3984,15 @@ GnDeliver(w) ==
      \* The connection to a node went before its answer. The request was
      \* there or lost; or it had not been sent, and sending it connects
      \* again: the node then takes the name, or drops it at once because
-     \* the registrar's lock went with the connection.
+     \* the registrar's lock went with the connection (insert_global_name:
+     \* the name is in the table for a moment, and what the node had under
+     \* it is gone).
      \/ \E site \in w.cut :
           \/ sys' = [sys EXCEPT !.gnWrites = (@ \ {w}) \cup {[w EXCEPT !.cut = @ \ {site}]}]
-          \/ sys' = [sys EXCEPT !.gnWrites = (@ \ {w}) \cup {[w EXCEPT !.cut = @ \ {site}]},
+          \/ w.pid # NoProc /\
+             sys' = [sys EXCEPT !.gnWrites = (@ \ {w}) \cup {[w EXCEPT !.cut = @ \ {site}]},
+                                !.gn = {[e EXCEPT !.gone = @ \/ (e.site = site /\ e.name = w.name)] :
+                                          e \in GnUpdate(@, {site}, w.name, w.pid, w.method)},
                                 !.connecting = @ \cup ({{NodeAt(w.by), site}} \ sys.conn)]
           \/ sys' = [sys EXCEPT !.gnWrites = (@ \ {w}) \cup {[w EXCEPT !.cut = @ \ {site}, !.todo = @ \cup {site}]},
                                 !.connecting = @ \cup ({{NodeAt(w.by), site}} \ sys.conn)]
@@ -3976,20 +4072,20 @@ GnCut ==
        LET x == c[1]
            r == c[2]
            lst == [act |-> "gn_cut", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
-           line(a) == {d \in sys.doomed : Len(d) = 5 /\ d[4] = "mail" /\ d[3] = a[1] /\ d[1] = a[2]}
-           late == UNION {{d \in line(a) : Cardinality({e \in line(a) : e[5] > d[5]}) < a[3]} : a \in c[3]}
        IN /\ ~\E d \in sys.gnLost : d[1] = x /\ d[2] = r
+          \* (what x's processes sent before the request arrives before it)
+          /\ ~\E d \in sys.doomed : Wire(d) /\ d[5] < GlaGap /\ d[1] \in Procs /\ NodeAt(d[3]) = x /\ NodeAt(d[1]) = r
           \* The sender listed r on this connection, so its init_connect
           \* is ahead of the request: r lists the sender as pending by
           \* now unless it removed it itself. r's nodedown of an earlier
           \* connection is ahead of both.
           /\ <<r, x>> \notin sys.gnDowns
           /\ \E k \in {Cardinality({<<r, x>>} \cap (sys.gnKnown \cup sys.gnFresh)) = 1} :
-               IF ~k THEN sys' = [sys EXCEPT !.gnCuts = @ \ {c}] /\ last' = lst /\ UNCHANGED halt
+               IF ~k THEN sys' = [sys EXCEPT !.gnCuts = @ \ {c}, !.doomed = Evened(@, x, r)] /\ last' = lst /\ UNCHANGED halt
                ELSE IF sys.gnResolver.worker # NoProc
                THEN Halt(<<"unsupported", "a disconnect while a resolver of a global name conflict runs is not modelled">>, lst) /\ UNCHANGED sys
                \* (r's own nodedown of x, which it removed: nothing to do)
-               ELSE /\ sys' = [CutLink({x, r}, r, late) EXCEPT !.gnKnown = @ \ {<<r, x>>}, !.gnDowns = @ \ {<<r, x>>},
+               ELSE /\ sys' = [CutLink({x, r}, r) EXCEPT !.gnKnown = @ \ {<<r, x>>}, !.gnDowns = @ \ {<<r, x>>},
                                                         !.gnRemoving = @ \ {<<r, x>>}]
                     /\ last' = lst /\ UNCHANGED halt
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap>>
@@ -4010,7 +4106,12 @@ GnReach ==
              /\ GnReachOf(p) = {}
              /\ \E m \in GnKnownOf(sys, gla_n) : ~GnUp(gla_n, m)
              /\ ~\E m \in GlaNodes \ {gla_n} : GnUp(gla_n, m) /\ <<gla_n, m>> \in sys.gnDowns
-             /\ sys' = [sys EXCEPT !.gnReach = @ \cup {[by |-> p, sites |-> GnGroup(gla_n)]},
+             /\ sys' = [sys EXCEPT !.gnReach = GnReleased(@, GnGroup(gla_n)) \cup
+                                      {[by |-> p, sites |-> GnGroup(gla_n),
+                                        first |-> /\ GnBoss(GnGroup(gla_n)) = gla_n
+                                                  /\ \A w \in sys.gnWrites : w.held \cap GnGroup(gla_n) = {}
+                                                  /\ \A x \in sys.gnReach : x.sites \cap GnGroup(gla_n) = {}
+                                                  /\ ~(sys.gnEx.on /\ (sys.gnEx.ga \cup sys.gnEx.gb) \cap GnGroup(gla_n) # {})]},
                                    !.connecting = @ \cup {{gla_n, m} : m \in {x \in GnKnownOf(sys, gla_n) : ~GnUp(gla_n, x)}}]
      \/ \E r \in sys.gnReach :
           /\ \/ ~Alive(r.by) \/ "gn" \notin DOMAIN frame[r.by].wait
@@ -4044,7 +4145,10 @@ GnUpGroup(n) == {n} \cup {m \in GnKnownOf(sys, n) : GnUp(n, m)}
 GnReady(e) ==
   /\ e \in sys.conn
   /\ \A d \in GnPairs(e) : d \in sys.gnFresh /\ d \notin sys.gnDowns
+  /\ ~\E l \in sys.gnLate : {l.at, l.from} = e
   /\ \A w \in sys.gnWrites : w.held \cap UNION {GnUpGroup(n) : n \in e} = {}
+  /\ ~\E x \in sys.gnReach : x.first /\ NodeAt(x.by) \in UNION {GnUpGroup(n) : n \in e}
+                             /\ Alive(x.by) /\ "gn" \in DOMAIN frame[x.by].wait
   \* (the DOWN of a name of the other node, from the old connection, is
   \* in the mailbox before the nodeup of the new one)
   /\ \A row \in sys.gn : ~(row.gone /\ row.site \in e /\ NodeAt(row.pid) \in e)
@@ -4063,8 +4167,10 @@ GnReconcile(ex) ==
                ELSE LET r == CHOOSE e \in GnRow(a, n) \cup GnRow(b, n) : TRUE
                     IN [name |-> n, pid |-> r.pid, method |-> r.method]
       lst == [act |-> "gn_sync", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
+      reach == GnReleased(sys.gnReach, ex.ga \cup ex.gb)
   IN IF clashes = {}
-     THEN /\ sys' = [sys EXCEPT !.gnEx = [ex EXCEPT !.phase = "apply", !.ops = {op(n) : n \in names},
+     THEN /\ sys' = [sys EXCEPT !.gnReach = reach,
+                                !.gnEx = [ex EXCEPT !.phase = "apply", !.ops = {op(n) : n \in names},
                                                  !.todo = ex.ga \cup ex.gb,
                                                  !.adda = {b} \cup GnKnownOf(sys, b),
                                                  !.addb = {a} \cup GnKnownOf(sys, a)]]
@@ -4094,15 +4200,20 @@ GnReconcile(ex) ==
                ELSE LET q == FirstSpare
                         job == [worker |-> q, name |-> n, lo |-> lo, hi |-> hi]
                         env == [f |-> Elem(lo.method, 2), args |-> <<n, TPid(hi.pid), TPid(lo.pid)>>]
-                    IN /\ sys' = [sys EXCEPT !.gnResolver = job, !.gnEx = ex, !.place[q] = NodeAt(lo.pid)]
+                    IN /\ sys' = [sys EXCEPT !.gnReach = reach, !.gnResolver = job, !.gnEx = ex, !.place[q] = NodeAt(lo.pid)]
                        /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
                        /\ frame' = [frame EXCEPT ![q] = [pc |-> "gla_resolver", env |-> env, wait |-> NoWait, ctx |-> [k |-> "script"]]]
                        /\ last' = [lst EXCEPT !.act = "gn_resolve"]
                        /\ UNCHANGED <<mbox, halt>>
           ELSE IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst) /\ UNCHANGED sys
-          ELSE /\ sys' = [sys EXCEPT !.gnEx = [ex EXCEPT !.dec = @ \cup {decided}],
+          ELSE /\ sys' = [sys EXCEPT !.gnReach = reach, !.gnEx = [ex EXCEPT !.dec = @ \cup {decided}],
                            !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "gnexit")} ELSE @]
                /\ last' = lst /\ mbox' = sent.mb /\ UNCHANGED <<halt, status, frame>>
+
+GnUnlock ==
+  /\ sys' = [sys EXCEPT !.gnEx = GnExOff]
+  /\ last' = [act |-> "gn_sync", p |-> NoProc, in |-> <<"unlock">>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<halt, mbox, status, frame>>
 
 \* The node s applies the operations of the exchange.
 GnApplyAt(s) ==
@@ -4124,9 +4235,9 @@ GnApplyAt(s) ==
       far == IF s \in ex.edge THEN {x \in GnKnownOf(sys, s) \ ex.edge : ~GnUp(s, x) \/ <<s, x>> \in sys.gnDowns} ELSE {}
       out == {x \in mine : <<s, x>> \notin sys.gnKnown} \cup far
       todo == (ex.todo \ {s}) \ (out \ other)
-      late == ex.late \cup {<<x, s = a>> : x \in far}
-      next == GnExTidy(IF s = a THEN [ex EXCEPT !.todo = todo, !.ga = @ \ out, !.late = late]
-                       ELSE IF s = b THEN [ex EXCEPT !.todo = todo, !.gb = @ \ out, !.late = late]
+      late == {[at |-> x, from |-> s, ops |-> ex.ops, add |-> (IF s = a THEN ex.adda ELSE ex.addb) \ {x}] : x \in far}
+      next == GnExDone(IF s = a THEN [ex EXCEPT !.todo = todo, !.ga = @ \ out]
+                       ELSE IF s = b THEN [ex EXCEPT !.todo = todo, !.gb = @ \ out]
                        ELSE [ex EXCEPT !.todo = todo])
       dials == {m \in add \cup far \cup {NodeAt(o.pid) : o \in new} : m # s /\ ~GnUp(s, m)}
       lst == [act |-> "gn_apply", p |-> NoProc, in |-> <<s>>, out |-> <<>>, loc |-> ""]
@@ -4135,7 +4246,7 @@ GnApplyAt(s) ==
      \* is at a node before that node, or one told by the resolver's
      \* node, applies the operations)
      /\ (s \in ex.edge \/ inA) => ~\E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = s
-     /\ sys' = [sys EXCEPT !.gn = rows, !.gnEx = next,
+     /\ sys' = [sys EXCEPT !.gn = rows, !.gnEx = next, !.gnLate = @ \cup late,
                            !.gnKnown = @ \cup {<<s, m>> : m \in add},
                            !.gnFresh = @ \ {<<s, m>> : m \in add},
                            !.connecting = @ \cup {{s, m} : m \in dials}]
@@ -4146,21 +4257,22 @@ GnApplyAt(s) ==
 \* into its `known`. The lock of the exchange went with the old
 \* connection, so a name of the operations is dropped (insert_global_name,
 \* lock_still_set), unless global's lock was taken and given back there
-\* since: then it is kept.
+\* since: then it is kept. (A name that is dropped was in the table for a
+\* moment, where a process could read it, and takes with it what the node
+\* had under the name.)
 GnApplyLate(l) ==
-  LET ex == sys.gnEx
-      x == l[1]
-      e == IF l[2] THEN GnLo(ex.edge) ELSE GnHi(ex.edge)
-      add == (IF l[2] THEN ex.adda ELSE ex.addb) \ {x}
-      names == {o.name : o \in ex.ops}
-      dropped == {r \in sys.gn : r.site # x \/ r.name \notin names}
-      keep(r) == r.site # x \/ ~\E o \in ex.ops : o.name = r.name /\ o.pid # r.pid
-      new == {o \in ex.ops : o.pid # NoProc /\ ~\E r \in sys.gn : r.site = x /\ r.name = o.name /\ r.pid = o.pid}
-      taken == {r \in sys.gn : keep(r)} \cup
-                 {[site |-> x, name |-> o.name, pid |-> o.pid, method |-> o.method, gone |-> FALSE] : o \in new}
-      next == GnExTidy([ex EXCEPT !.late = @ \ {l}])
+  LET x == l.at
+      e == l.from
+      add == l.add
+      names == {o.name : o \in l.ops}
+      row(o, gone) == [site |-> x, name |-> o.name, pid |-> o.pid, method |-> o.method, gone |-> gone]
+      dropped == {r \in sys.gn : r.site # x \/ r.name \notin names} \cup
+                   {row(o, TRUE) : o \in {o \in l.ops : o.pid # NoProc}}
+      keep(r) == r.site # x \/ ~\E o \in l.ops : o.name = r.name /\ o.pid # r.pid
+      new == {o \in l.ops : o.pid # NoProc /\ ~\E r \in sys.gn : r.site = x /\ r.name = o.name /\ r.pid = o.pid}
+      taken == {r \in sys.gn : keep(r)} \cup {row(o, FALSE) : o \in new}
       dials(pids) == {m \in add \cup pids : m # x /\ ~GnUp(x, m)}
-      base(rows, pids) == [sys EXCEPT !.gn = rows, !.gnEx = next,
+      base(rows, pids) == [sys EXCEPT !.gn = rows, !.gnLate = @ \ {l},
                                       !.gnKnown = @ \cup {<<x, m>> : m \in add},
                                       !.gnFresh = @ \ {<<x, m>> : m \in add},
                                       !.connecting = @ \cup {{x, m} : m \in dials(pids)}]
@@ -4175,8 +4287,10 @@ GnExchange ==
   /\ IF sys.gnEx.on
      THEN \/ sys.gnEx.phase = "resolve" /\ sys.gnResolver.worker = NoProc /\ GnReconcile(sys.gnEx)
           \/ sys.gnEx.phase = "apply" /\ \E s \in sys.gnEx.todo : GnApplyAt(s)
-          \/ sys.gnEx.phase = "apply" /\ \E l \in sys.gnEx.late : GnApplyLate(l)
-     ELSE \E e \in AllLinks : GnReady(e) /\ GnReconcile(GnExNew(e))
+          \/ sys.gnEx.phase = "unlock" /\ GnUnlock
+          \/ \E l \in sys.gnLate : GnApplyLate(l)
+     ELSE \/ \E e \in AllLinks : GnReady(e) /\ GnReconcile(GnExNew(e))
+          \/ \E l \in sys.gnLate : GnApplyLate(l)
   /\ UNCHANGED <<st, result, refc, heap>>
 
 GnResolved ==
@@ -4252,7 +4366,7 @@ NodeDown(p) ==
                           !.conn = @ \ gla_all, !.connecting = @ \ gla_all, !.down = @ \cup {gla_n},
                           \* Only two nodes can share names here. Discard any
                           \* exchange still in flight when the peer stops.
-                          !.gnKnown = {}, !.gnFresh = {}, !.gnDowns = {}, !.gnEx = GnExOff, !.gnReach = {},
+                          !.gnKnown = {}, !.gnFresh = {}, !.gnDowns = {}, !.gnEx = GnExOff, !.gnLate = {}, !.gnReach = {},
                           \* (a new VM counts its unique integers from the start)
                           !.uniq[gla_n] = 0,
                           !.nmon = {sub \in @ : sub[1] \notin gla_gone},

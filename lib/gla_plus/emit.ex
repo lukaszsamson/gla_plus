@@ -11,6 +11,10 @@ defmodule GlaPlus.Emit do
   @cuts "@GLA_CUTS@"
   @halts "@GLA_HALTS@"
 
+  # the segments a process that is started during the run begins with
+  @started_segments ~w(gla_spawned gla_started gla_naming gla_naming_done gla_taken gla_unname
+                       gla_unnamed gla_resolver)
+
   @doc "Returns `{tla_text, %Compiler{}}`."
   def code(scenario) do
     servers = scenario.servers
@@ -227,8 +231,23 @@ defmodule GlaPlus.Emit do
     gla_started(self, e, r, h) ==
       #{cases(Enum.map(started ++ started_sm, &"e.m = #{&1.name} -> #{&1.init}(self, e.a, h)"))}
 
+    \\* ... under a global name on nodes: it registers itself first, and
+    \\* removes the name when init/1 gives no server (GlaNaming)
+    gla_naming(self, e, r, h) ==
+      OSys("gn_register", <<e.n, TPid(self), TTup(<<TAtom("global"), TAtom("random_exit_name")>>)>>, "gla_naming_done", e, h, "")
+    gla_naming_done(self, e, r, h) ==
+      IF e.gla_choice = TAtom("pending") THEN OSys("gn_done", <<>>, "gla_naming_done", e, h, "")
+      ELSE IF e.gla_choice = TAtom("yes") THEN gla_started(self, [m |-> e.m, a |-> e.a], r, h)
+      ELSE OSys("gn_lookup", <<e.n>>, "gla_taken", [n |-> e.n], h, "")
+    gla_taken(self, e, r, h) ==
+      ORet(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), e.gla_choice>>)>>), h, "")
+    gla_unname(self, e, r, h) == OSys("gn_remove", <<e.n>>, "gla_unnamed", e, h, "")
+    gla_unnamed(self, e, r, h) ==
+      IF e.gla_choice = TAtom("pending") THEN OSys("gn_done", <<>>, "gla_unnamed", e, h, "")
+      ELSE [x \\in DOMAIN e.o \\cup {"h"} |-> IF x = "h" THEN h ELSE e.o[x]]
+
     Step(self, pc, e, r, h) ==
-      #{cases(Enum.map(compiled.segments ++ ["gla_spawned", "gla_started", "gla_resolver"], &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
+      #{cases(Enum.map(compiled.segments ++ @started_segments, &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
 
     RecvMatch(self, pc, e, m, h) ==
       #{recv_cases(compiled.receives)}

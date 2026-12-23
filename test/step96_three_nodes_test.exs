@@ -248,6 +248,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # lets the challenger go after four seconds). All the ends of the runs
   # that finish are too many states (more than four million after 25
   # minutes): a random search finds the one that real nodes have.
+  # (68,673 states and the searches; two nodes, untagged, in step 81)
+  @tag :full
   test "the winner of a name conflict reaches the third node on rejoining", %{dir: dir} do
     funs = [:global_incumbent, :global_challenger, :global_witness]
 
@@ -269,6 +271,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  @tag :full
   test "real nodes: the challenger can replace the name without a conflict", %{dir: dir} do
     funs = [:global_incumbent, :late_challenger, :global_witness]
     in_time = {{:ok, :ok}, {:ok, {:finished, true}}, {:ok, true}}
@@ -302,8 +305,23 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   @usual [ok: {false, false}, ok: {true, true}]
   @rare [ok: {false, true}, ok: {true, false}]
 
+  @tag :full
   test "the rejoining node can wait in sync forever" do
     r = Check.run(scenario("global_pair_wait", @rejoin, connect_all: true, checks: []))
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+  end
+
+  # (the same without the 146,360 states)
+  test "a random search finds that wait as well" do
+    r =
+      Check.run(
+        scenario("global_pair_wait_random", @rejoin,
+          connect_all: true,
+          checks: [],
+          search: {:random, runs: 40_000, depth: 250, seed: 1}
+        )
+      )
+
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
   end
 

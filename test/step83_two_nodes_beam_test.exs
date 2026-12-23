@@ -88,6 +88,8 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
         {:default_owner, :late_default_challenger, {:yes, false}},
         {:custom_owner, :late_custom_challenger, {:yes, true}}
       ] do
+    if owner != :partition_owner, do: @tag(:full)
+
     test "#{challenger}: a registration can replace the name without a conflict", %{dir: dir} do
       stuck = {{:ok, :ok}, {:ok, {{:stuck, true, true}, unquote(let_go)}}}
       in_time = {{:ok, :ok}, {:ok, {:finished, {:yes, true}}}}

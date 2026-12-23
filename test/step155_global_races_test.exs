@@ -164,6 +164,8 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # a - b is cut, and the reports make a disconnect from c. What a sent
     # to c before is in the connection ahead of all that. The cut of the
     # model dropped it: a deadlock that no node shows.
+    # (49,768 states; the exit signal below is the untagged one)
+    @tag :full
     test "does not lose what the node that disconnects had sent", %{dir: dir} do
       funs = [:tells_third, :idle, :told]
       r = three("told", funs)

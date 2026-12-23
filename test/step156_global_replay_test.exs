@@ -124,5 +124,15 @@ defmodule GlaPlus.Step156GlobalReplayTest do
       })
 
     assert reproduced(path) =~ "alice: {:ok, true}"
+
+    early =
+      move_before(
+        path,
+        "early.exs",
+        ~r/request to disconnect/,
+        {~r/report of a lost connection/, 2}
+      )
+
+    could_not(early, ~r/is ahead of it on the connection/)
   end
 end

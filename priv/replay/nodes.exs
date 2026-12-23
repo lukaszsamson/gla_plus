@@ -1356,16 +1356,27 @@ defmodule GlaReplay.Wire do
               :ok = :peer.call(peer, GlaReplay.Agent, :ask, [{:pause_scope, p.to}])
             end
 
-            hello = [
-              <<112>>,
-              :erlang.term_to_binary({6, agent, :"", :gla_agent}),
-              :erlang.term_to_binary({:gla_barrier, n})
-            ]
+            socket = other(c, side)
+            for p <- ahead, do: send_packet(socket, p.bytes)
 
-            for p <- ahead ++ [packet], do: send_packet(other(c, side), p.bytes)
-            send_packet(other(c, side), IO.iodata_to_binary(hello))
-            s = update(s, c.id, &if(side == :a, do: %{&1 | qa: rest}, else: %{&1 | qb: rest}))
-            {{:ok, for(p <- ahead, not silent?(p, flying, s), do: names(p, s))}, s}
+            case send_packet(socket, packet.bytes) do
+              :ok ->
+                unless n == :disconnect do
+                  hello = [
+                    <<112>>,
+                    :erlang.term_to_binary({6, agent, :"", :gla_agent}),
+                    :erlang.term_to_binary({:gla_barrier, n})
+                  ]
+
+                  send_packet(socket, IO.iodata_to_binary(hello))
+                end
+
+                s = update(s, c.id, &if(side == :a, do: %{&1 | qa: rest}, else: %{&1 | qb: rest}))
+                {{:ok, for(p <- ahead, not silent?(p, flying, s), do: names(p, s))}, s}
+
+              {:error, reason} ->
+                {{:error, "send failed: #{inspect(reason)}"}, s}
+            end
 
           [first | _] ->
             {{:error, "#{inspect(names(first, s))} is ahead of it on the connection"}, s}
@@ -2068,6 +2079,25 @@ defmodule GlaReplay.Main do
   end
 
   # a signal between two nodes arrives
+  # A remove_connection can close its own socket before a following
+  # marker arrives. Only when the trace cuts that link, use the check
+  # of the actual topology at both ends in step/2 as the barrier.
+  defp take(
+         %{do: :partition, report: {:remove_connection, from}, over: {from, to}, links: links} =
+           step,
+         s
+       )
+       when is_list(links) do
+    if Enum.sort([from, to]) in links, do: cannot(s, "the requested disconnect kept its link")
+    want = {:partition, args(step.report, s)}
+    barrier = {:disconnect, s.agents[from], s.peers[to]}
+
+    case Wire.ask({:arrive, from, to, want, step.flying, [], barrier, @time}) do
+      {:ok, []} -> s
+      {:error, text} -> cannot(s, "the signal #{inspect(want)} cannot arrive: #{text}")
+    end
+  end
+
   defp take(%{do: :partition, report: report} = step, s) do
     report = args(report, s)
     take(Map.merge(step, %{do: :arrive, want: {:partition, report}, early: []}), s)

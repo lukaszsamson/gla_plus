@@ -10,7 +10,10 @@ defmodule GlaPlus.Replay.NameServers do
   # `view/2`), which the script compares with the real ones.
   #
   # A real server handles its mailbox in order, and a connection has one
-  # order. A trace that has another one is refused here.
+  # order. A trace that has another one is refused here, but for one case:
+  # the end of a connection comes from the server's own node and a report
+  # from another one, so either can be first. Where the trace has the
+  # report first the script keeps the `nodedown` back (`late`).
 
   alias GlaPlus.Replay.Nodes
   alias GlaPlus.TLC.Value
@@ -26,7 +29,15 @@ defmodule GlaPlus.Replay.NameServers do
   def left_out?(act), do: act in @left_out
 
   def new(nodes, connect_all, on?),
-    do: %{on: on?, nodes: nodes, connect_all: connect_all, since: %{}, sent: %{}, cuts: %{}}
+    do: %{
+      on: on?,
+      nodes: nodes,
+      connect_all: connect_all,
+      since: %{},
+      sent: %{},
+      cuts: %{},
+      late: []
+    }
 
   @doc "What the name servers of a state have."
   def view(vars, nodes) do
@@ -46,6 +57,9 @@ defmodule GlaPlus.Replay.NameServers do
            }}
         end,
       packets: Enum.sort(packets(vars)),
+      # nobody has the lock of :global: no server may have one
+      unlocked:
+        not exchange(vars)["on"] and writes(vars) == [] and set(vars["sys"], "gnReach") == [],
       kills: Enum.sort(for {from, _, _, loser} <- kills(vars), do: {from, loser})
     }
   end
@@ -79,13 +93,18 @@ defmodule GlaPlus.Replay.NameServers do
 
   def step("gn_nodedown", base, _last, before, vars, w, n) do
     [{a, b}] = pairs(before, "gnDowns") -- pairs(vars, "gnDowns")
-    first!(w.gn, a, {:nodedown, b}, n)
+    late = {a, b} in w.gn.late
+    # (one that was kept back comes behind all that is there)
+    if late,
+      do: free!(w.gn, a, n, "the end of the connection to #{b}"),
+      else: first!(w.gn, a, {:nodedown, b}, n)
+
     quiet!(before, n, "the name server of #{a} handles the end of its connection to #{b}")
 
     if w.gn.connect_all and {a, b} not in pairs(before, "gnRemoving"),
       do: for(c <- w.gn.nodes -- [a, b], do: fresh!(before, a, c, n))
 
-    Map.merge(base, %{do: :gn_let, site: a, class: {:nodedown, b}})
+    Map.merge(base, %{do: :gn_let, site: a, class: {:nodedown, b}, late: late})
   end
 
   def step("gn_down", base, _last, before, vars, w, n) do
@@ -113,7 +132,7 @@ defmodule GlaPlus.Replay.NameServers do
     {from, to, report} = packet = handled(act, before, vars, n)
 
     quiet!(before, n, "the name server of #{to} handles #{what(report, from)}")
-    free!(w.gn, to, n, what(report, from))
+    late = overtaken!(w.gn, to, n, what(report, from), before)
     mine = w.gn.sent[packet]
 
     for {{^from, ^to, other}, at} <- w.gn.sent, other != report, at < mine do
@@ -123,7 +142,8 @@ defmodule GlaPlus.Replay.NameServers do
       )
     end
 
-    clear!(w, [{from, to}], n, false)
+    # (what was sent after it is behind it)
+    clear!(w, [{from, to}], elem(mine, 0), false, [], n)
 
     case report do
       {:lost_connection, ^to, a} -> fresh!(before, to, a, n)
@@ -135,6 +155,7 @@ defmodule GlaPlus.Replay.NameServers do
       do: :partition,
       over: {from, to},
       report: report,
+      overtakes: late,
       stays: act == "gn_cut" and cut(before, vars) == []
     })
   end
@@ -161,10 +182,94 @@ defmodule GlaPlus.Replay.NameServers do
     end
   end
 
-  def step("gn_sync", base, _last, before, vars, w, n) do
+  def step("gn_sync", base, last, before, vars, w, n) do
     old = exchange(before)
     ex = exchange(vars)
     begins = not old["on"]
+
+    if last["in"] == ["unlock"],
+      do: unlock(base, old, before, w, n),
+      else: decide(base, old, ex, begins, before, vars, w, n)
+  end
+
+  def step("gn_resolve", base, _last, before, vars, w, n) do
+    ex = exchange(vars)
+    begins = not exchange(before)["on"]
+    if begins, do: begin!(w, before, ex, n)
+    Map.merge(base, %{do: :gn_resolve, begins: begins, sites: edge(ex)})
+  end
+
+  def step("gn_resolved", base, _last, before, _vars, w, n) do
+    ex = exchange(before)
+    clear!(w, both(involved(ex)), n)
+    Map.merge(base, %{do: :gn_resolved, sites: edge(ex)})
+  end
+
+  def step("gn_apply", base, last, before, vars, w, n) do
+    a = Nodes.term(hd(last["in"]))
+    old = exchange(before)
+    ex = exchange(vars)
+    if not old["on"], do: Nodes.cannot(n, "names are applied outside an exchange of names")
+    [lo, hi] = edge(old)
+    clear!(w, both(involved(old)), n, true, kills(before))
+
+    if late(before) != [] or late(vars) != [] do
+      Nodes.cannot(
+        n,
+        "the exchanged names go to a node over a new connection (the one that the server of a node still listed is gone), after the lock of the exchange or without it: the name server of that node keeps or drops them by a lock that the trace does not show, so this is not replayed"
+      )
+    end
+
+    if ex["on"] and (old["ga"] != ex["ga"] or old["gb"] != ex["gb"]) do
+      Nodes.cannot(
+        n,
+        "the name server of #{a} applies the exchanged names while a connection of one of the nodes is gone or comes back: this is not replayed"
+      )
+    end
+
+    # The process of a name that the exchange replaces can be dead: the
+    # real server has the DOWN before the names, and takes both here.
+    before_it =
+      for {^a, item} <- pending(before) do
+        case item do
+          {:down, name} ->
+            row = Enum.find(rows(before), &(site(&1) == a and Nodes.term(&1["name"]) == name))
+
+            if {a, item} in pending(vars),
+              do: busy!(w.gn, a, n),
+              else: {:down, plain(row["name"])}
+
+          _ ->
+            busy!(w.gn, a, n)
+        end
+      end
+
+    if length(before_it) > 1, do: busy!(w.gn, a, n)
+
+    Map.merge(base, %{
+      do: :gn_apply,
+      site: a,
+      first: before_it,
+      # (a third node is told by the locker of the node that lists it)
+      told_by:
+        if(a in [lo, hi],
+          do: [],
+          else: for({e, g} <- [{lo, old["ga"]}, {hi, old["gb"]}], a in sites(g), do: e)
+        )
+    })
+  end
+
+  # Everything is applied: the lockers of the two nodes delete their lock
+  # on every node that was part of the exchange.
+  defp unlock(base, old, before, w, n) do
+    if old["phase"] != "unlock" or set(old["todo"]) != [],
+      do: Nodes.cannot(n, "the lock of an exchange of names is released before its end")
+
+    clear!(w, both(involved(old)), n, true, kills(before))
+    Map.merge(base, %{do: :gn_unlock, edge: edge(old), sites: involved(old)})
+  end
+
+  defp decide(base, old, ex, begins, before, vars, w, n) do
     if begins, do: begin!(w, before, ex, n)
     [lo, hi] = edge(ex)
 
@@ -198,61 +303,6 @@ defmodule GlaPlus.Replay.NameServers do
           )
       end
     end
-  end
-
-  def step("gn_resolve", base, _last, before, vars, w, n) do
-    ex = exchange(vars)
-    begins = not exchange(before)["on"]
-    if begins, do: begin!(w, before, ex, n)
-    Map.merge(base, %{do: :gn_resolve, begins: begins, sites: edge(ex)})
-  end
-
-  def step("gn_resolved", base, _last, before, _vars, w, n) do
-    ex = exchange(before)
-    clear!(w, both(involved(ex)), n)
-    Map.merge(base, %{do: :gn_resolved, sites: edge(ex)})
-  end
-
-  def step("gn_apply", base, last, before, vars, w, n) do
-    a = Nodes.term(hd(last["in"]))
-    old = exchange(before)
-    ex = exchange(vars)
-    clear!(w, both(involved(old)), n, true, kills(before))
-
-    if set(old["late"]) != [] or set(ex["late"]) != [] or
-         (ex["on"] and (old["ga"] != ex["ga"] or old["gb"] != ex["gb"])) do
-      Nodes.cannot(
-        n,
-        "the name server of #{a} applies the exchanged names while a connection of one of the nodes is gone or comes back: this is not replayed"
-      )
-    end
-
-    # The process of a name that the exchange replaces can be dead: the
-    # real server has the DOWN before the names, and takes both here.
-    before_it =
-      for {^a, item} <- pending(before) do
-        case item do
-          {:down, name} ->
-            row = Enum.find(rows(before), &(site(&1) == a and Nodes.term(&1["name"]) == name))
-
-            if {a, item} in pending(vars),
-              do: busy!(w.gn, a, n),
-              else: {:down, plain(row["name"])}
-
-          _ ->
-            busy!(w.gn, a, n)
-        end
-      end
-
-    if length(before_it) > 1, do: busy!(w.gn, a, n)
-
-    Map.merge(base, %{
-      do: :gn_apply,
-      site: a,
-      first: before_it,
-      done: if(not ex["on"], do: edge(old)),
-      sites: involved(old)
-    })
   end
 
   @doc """
@@ -396,19 +446,70 @@ defmodule GlaPlus.Replay.NameServers do
   end
 
   defp free!(gn, a, n, what) do
-    case Enum.sort(for {{^a, item}, at} <- gn.since, do: {at, item}) do
+    case Enum.sort(for {{^a, item}, at} <- gn.since, {a, item} not in downs(gn), do: {at, item}) do
       [] ->
         :ok
 
       [{at, item} | _] ->
         Nodes.cannot(
           n,
-          "#{what} comes to the name server of #{a}, which has #{what(item)} in its mailbox since step #{at} and handles that first; the trace has it handle that later, or not at all"
+          "#{what} comes to the name server of #{a}, which has #{what(item)} in its mailbox since step #{at}; the trace has it handle that later, or not at all, and the script cannot force that order"
         )
     end
   end
 
-  defp busy!(gn, a, n), do: free!(gn, a, n, "the exchange of names")
+  # A report, or a request to disconnect, comes from another node than the
+  # `nodedown` that the server has not handled yet. (Not so the DOWN of a
+  # process: that is not told apart here.) The script can keep the nodedown
+  # back as long as the two nodes do not connect again.
+  defp overtaken!(gn, a, n, what, before) do
+    case for {{^a, item}, _} <- gn.since, {a, item} not in downs(gn), do: item do
+      [] ->
+        []
+
+      items ->
+        if Enum.all?(items, &match?({:nodedown, _}, &1)) do
+          for {:nodedown, b} <- items do
+            if Enum.sort([a, b]) in Nodes.links(before) do
+              Nodes.cannot(
+                n,
+                "#{what} is handled before the end of an earlier connection of #{a} to #{b}, and the two are connected again: the script cannot force that order"
+              )
+            end
+
+            {a, b}
+          end
+        else
+          free!(gn, a, n, what)
+        end
+    end
+  end
+
+  defp downs(gn), do: for({a, b} <- gn.late, do: {a, {:nodedown, b}})
+
+  @doc "The nodes whose nodedown the script keeps back, for each server."
+  def late(%{overtakes: more}, gn), do: %{gn | late: Enum.uniq(gn.late ++ more)}
+  def late(_, gn), do: gn
+
+  @doc "The script does not keep a nodeup in its place then."
+  def together!(late, steps, links) do
+    Enum.reduce(steps, links, fn step, links ->
+      now = step.links || links
+      for link <- now -- links, {a, b} <- late, a in link, do: apart!(link, a, b, step.n)
+      now
+    end)
+
+    :ok
+  end
+
+  defp apart!(link, a, b, n) do
+    Nodes.cannot(
+      n,
+      "#{Enum.join(link, " and ")} connect, and in this trace the name server of #{a} handles the end of its connection to #{b} later than a report: the script cannot force that order on a node that connects again"
+    )
+  end
+
+  defp busy!(gn, a, n), do: free!(%{gn | late: []}, a, n, "the exchange of names")
 
   # The item has to be the first of its server's mailbox.
   defp first!(gn, a, item, n) do
@@ -431,11 +532,16 @@ defmodule GlaPlus.Replay.NameServers do
   # Nothing of the program is on its way, nor (unless `reports` is false)
   # a report of a name server: what the name servers send each other over
   # these connections would be behind it.
-  defp clear!(w, pairs, n, reports \\ true, except \\ []) do
+  # (`before`: sent before that step)
+  defp clear!(w, pairs, before, reports \\ true, except \\ [], n \\ nil) do
+    n = n || before
     except = for {_, _, key, _} <- except, do: key
 
     for {a, b} = over <- pairs do
-      case Enum.find(w.all, &(&1.born < n and on_wire?(&1, over, w) and &1.key not in except)) do
+      case Enum.find(
+             w.all,
+             &(&1.born < before and on_wire?(&1, over, w) and &1.key not in except)
+           ) do
         nil ->
           :ok
 
@@ -540,6 +646,7 @@ defmodule GlaPlus.Replay.NameServers do
   defp plain(term), do: Nodes.plain(term)
 
   defp rows(vars), do: for({:rec, r} <- set(vars["sys"], "gn"), do: r)
+  defp late(vars), do: set(vars["sys"], "gnLate")
   defp writes(vars), do: for({:rec, r} <- set(vars["sys"], "gnWrites"), do: r)
   defp site(row), do: Nodes.term(row["site"])
   defp names(set), do: for({:rec, d} <- set(set), do: Nodes.term(d["name"]))

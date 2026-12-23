@@ -53,6 +53,64 @@ defmodule Fix.GlobalReplay do
 
   def not_read(view), do: view.result.carol != {:ok, true}
 
+  # a leaves b and tells c, and is asked to leave c: what it had sent
+  # gets there. (c is in its receive until all is over.)
+  def told(_alice, _bob) do
+    receive do: (:go -> Node.list())
+  end
+
+  # the same with a link, a monitor and an exit signal
+  def signals(bob, carol) do
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(bob))
+    Process.exit(carol, :bye)
+    send(carol, :go)
+    :sent
+  end
+
+  # (sent while connected; it arrives when carol sees nobody any more)
+  def tells_late(bob, carol) do
+    true = Node.disconnect(node(bob))
+    send(carol, :go)
+    :sent
+  end
+
+  def told_late(_alice, _bob) do
+    nodes = Node.list()
+
+    early =
+      receive do
+        :go -> true
+      after
+        0 -> false
+      end
+
+    {nodes, early, early or receive(do: (:go -> true))}
+  end
+
+  # (the process that links ends with the connection only)
+  def linked(bob, carol) do
+    receive do: (:ready -> :ok)
+    true = Node.disconnect(node(bob))
+
+    spawn(fn ->
+      Process.link(carol)
+      receive do: (:never -> :ok)
+    end)
+
+    :sent
+  end
+
+  def traps(alice, _bob) do
+    Process.flag(:trap_exit, true)
+    send(alice, :ready)
+    reason = receive do: ({:EXIT, _, reason} -> reason)
+    receive do: (:go -> {reason, Node.list()})
+  end
+
+  # any other end than this one
+  def ends_not(view, who, value), do: view.result[who] != {:ok, value}
+
   # a cuts b, and all three come apart; when that is over a connects to b,
   # and then to c. (With `clock: :quiet` a timer fires when nothing else
   # goes on.)

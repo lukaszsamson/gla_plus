@@ -79,8 +79,9 @@ defmodule GlaPlus.Replay do
   other steps before it fires or is cancelled needs a delay of at least
   1000 ms. Not replayed are other stubs, lock retry delays, `Registry`,
   local `GenServer.stop`, state timeouts, `send_after`, the time of a
-  call, a receive that gives up after more than two seconds, and orders
-  that real name servers or connections cannot have. What the script only
+  call, a receive that gives up after more than two seconds, orders
+  that real connections cannot have, and some orders of the name servers
+  that the script cannot force. What the script only
   sees when it runs ends it with `COULD NOT REPLAY: step N: ...`, which is
   the last line for an error of the script itself too. A program that compares `node()` with
   the names of the scenario sees other names here (`:"left-1a2b@..."`),

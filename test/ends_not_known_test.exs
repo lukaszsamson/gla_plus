@@ -70,6 +70,7 @@ defmodule GlaPlus.EndsNotKnownTest do
     assert Check.format(r) =~ "terminal observations: NOT KNOWN (the search that collects them"
   end
 
+  @tag :full
   test "a random search does not collect them, and a scenario without ends says nothing" do
     r =
       run("random", 2,

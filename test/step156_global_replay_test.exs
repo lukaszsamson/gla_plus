@@ -91,6 +91,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     %{r | states: :erlang.term_to_binary(states)}
   end
 
+  @tag :full
   test "concurrent calls to register the same name" do
     {r, scenario} = counterexample(race())
     path = Path.expand(Path.join(r.dir, "replay.exs"))
@@ -127,6 +128,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  @tag :full
   test "send goes to the replacement owner on another node" do
     path =
       script(%{
@@ -144,6 +146,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     assert reproduced(path) =~ "alice: {:ok, true}"
   end
 
+  @tag :full
   test "a competing registration on two peers, a lookup and removal" do
     path = names(false)
     assert reproduced(path) =~ "bob: {:ok, {:no, true, [:leader]}}"
@@ -185,6 +188,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     })
   end
 
+  @tag :full
   test "both owners register before the exchange, then the default resolver kills one" do
     path = conflict()
     assert reproduced(path) =~ "spawned1: {:exit, :killed}"
@@ -232,6 +236,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  @tag :full
   test "three nodes come apart: each report and request is a step" do
     path = script(partition(:not_separate))
     assert reproduced(path) =~ "alice: {:ok, true}"

@@ -96,6 +96,8 @@ defmodule GlaPlus.Step166OtpCallsTest do
           spawn_no_function: [{true, :badfun}, {true, :noproc}],
           spawn_here: [{true, :badfun}, {true, :noproc}]
         ] do
+      if function not in [:cast_no_node], do: @tag(:full)
+
       test "#{function}", %{dir: dir} do
         {other, bob} =
           if unquote(function in [:erl_abcast_no_atom, :abcast_no_atom]),
@@ -117,6 +119,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
       end
     end
 
+    @tag :full
     test "a function of the wrong arity ends the worker of a cast and the spawned process" do
       for function <- [:cast_arity, :spawn_arity] do
         r = Check.run(scenario(function, :idle))
@@ -132,11 +135,13 @@ defmodule GlaPlus.Step166OtpCallsTest do
       assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
     end
 
+    @tag :full
     test "that broadcasts before the other node has the name" do
       r = Check.run(scenario(:early_abcast, :late_sink))
       assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
     end
 
+    @tag :full
     test "that takes a process of Node.spawn to send before its parent", %{dir: dir} do
       r = Check.run(scenario(:spawn_then_send, :two_messages))
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)

@@ -53,6 +53,8 @@ defmodule GlaPlus.Step174ReplayCallsTest do
   ]
 
   for {function, expected, {text, by}, says} <- @calls do
+    if function != :rpc, do: @tag(:full)
+
     test "replay #{function} on real peers, and not with a changed program" do
       path = script(unquote(function), unquote(Macro.escape(expected)))
       reproduced(path)
@@ -87,6 +89,7 @@ defmodule GlaPlus.Step174ReplayCallsTest do
     end
   end
 
+  @tag :full
   test "a remote spawn does not issue the model's private acknowledgement on the peers" do
     assert_raise ArgumentError, ~r/Node.spawn/, fn -> script(:remote, :right) end
   end

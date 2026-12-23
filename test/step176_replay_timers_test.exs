@@ -48,6 +48,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
                  fn -> Replay.script(r, scenario) end
   end
 
+  @tag :full
   test "a timer that is still running when the reply is taken" do
     path = script(:race, 1000, :pong)
     assert reproduced(path) =~ "alice: {:ok, :pong}"
@@ -61,6 +62,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
     could_not(short, ~r/the machine was too slow for this timer/)
   end
 
+  @tag :full
   test "two timers: one is cancelled, one fires, and a round trip after both" do
     path = script(:two, 1000, :done)
     assert reproduced(path) =~ "alice: {:ok, :done}"
@@ -140,6 +142,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
     end
   end
 
+  @tag :full
   test "an error of the script itself ends with a verdict" do
     path = script(:race, 1000, :pong)
     # (run where the scenario's file is not to be found)

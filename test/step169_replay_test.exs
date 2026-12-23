@@ -27,6 +27,7 @@ defmodule GlaPlus.Step169ReplayTest do
     })
   end
 
+  @tag :full
   test "a multi_call cancels its timer when there are no peers to wait for" do
     assert reproduced(single(:empty)) =~ "alice: {:ok, true}"
   end
@@ -48,6 +49,7 @@ defmodule GlaPlus.Step169ReplayTest do
     })
   end
 
+  @tag :full
   test "the OTP multi_call timer expires before an answer" do
     path = multi()
     assert reproduced(path) =~ "alice: {:ok, true}"
@@ -65,6 +67,8 @@ defmodule GlaPlus.Step169ReplayTest do
   end
 
   for mode <- [:wait, :cancel] do
+    if mode != :cancel, do: @tag(:full)
+
     test "real timer: #{mode}" do
       path =
         script(%{
@@ -127,6 +131,7 @@ defmodule GlaPlus.Step169ReplayTest do
       not_reproduced(change(path, "end.exs", "alice: {:ok, 2}", "alice: {:ok, 3}"))
     end
 
+    @tag :full
     test "remote cast and call with #{inspect(mod)}" do
       path = statem(unquote(mod))
       assert reproduced(path) =~ "door: {:alive, {:state, {:open, 2}}}"

@@ -84,6 +84,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
 
   describe "a registration and the exchange of names over a new connection" do
     # The exchange was done before any registration: `{:yes, :no}` only.
+    @tag :full
     test "both sides of a cut can have the name", %{dir: dir} do
       r = two("both", :first2, :second2, expect_exit: [spawned1: :killed])
 
@@ -114,6 +115,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # node, here the second, which is in `sync/0`: the first node hears
     # of it from a process that watches. The model had two ends, both
     # with `:done`.
+    @tag :full
     test "the exchange then ends the process of the larger node", %{dir: dir} do
       r = two("killed", :waits2, :answers2, expect_exit: [bob: :killed])
 
@@ -197,8 +199,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
            [expect_exit: [carol: :bye]],
            [{{:ok, :bye}, {:exit, :bye}}, {{:ok, :noconnection}, {:exit, :bye}}]}
         ] do
-      if hd(funs) in [:links_third, :watches_third], do: @tag(:full)
-
+      @tag :full
       test "#{name} arrives", %{dir: dir} do
         funs = unquote(funs)
         expected = unquote(Macro.escape(expected))
@@ -222,6 +223,8 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # It registered on all nodes in one step: `true` only, a pass. The
     # new process registers itself, on one node after the other.
     for how <- [:starts_server, :starts_statem, :starts_supervisor] do
+      if how != :starts_statem, do: @tag(:full)
+
       test "#{how}: is on one node before the other", %{dir: dir} do
         how = unquote(how)
         r = two("#{how}", :asked, how, bounds: %{max_spawns: 2})
@@ -241,6 +244,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       end
     end
 
+    @tag :full
     test "one of two starts finds the name taken", %{dir: dir} do
       r = two("start_race", :races, :races, bounds: %{max_spawns: 2})
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -256,6 +260,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       end
     end
 
+    @tag :full
     test "init/1 that gives no server removes the name before the starter is told", %{dir: dir} do
       r = two("start_refused", :looks, :refuses, expect_exit: [spawned1: :no])
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -273,6 +278,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     end
 
     # as "both sides of a cut can have the name", with starts
+    @tag :full
     test "a start on each side of a cut", %{dir: dir} do
       r =
         two("start_apart", :starts_apart, :starts_too,
@@ -301,6 +307,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # The lockers of an exchange (and a registrar) delete their lock on
     # every node they had asked, with a request that connects again. The
     # model had two nodes without a link as the only end.
+    @tag :full
     test "a cut during the exchange of names is mended", %{dir: dir} do
       r = two("mended", :cuts_twice, :nothing, observe: {@mod, :links})
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -315,6 +322,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # The node drops a name it is given without the lock, and what it
     # had under the name before (global.erl, insert_global_name). The
     # model kept the old owner: connected again and no name was no end.
+    @tag :full
     test "a replacement that comes too late takes the old name away", %{dir: dir} do
       r = two("replaced", :replaces, :replaced, expect_exit: [bob: :killed])
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
@@ -344,6 +352,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # The model has this as a process that waits in sync/0 for ever
     # (test/step96_three_nodes_test.exs, "the rejoining node can
     # wait in sync forever").
+    @tag :full
     test "two nodes can stay connected without exchanging names", %{dir: dir} do
       seen = held(dir, [:held_rejoin, :holds_later, :holds_reports])
       assert {:sync_waits, [:b]} in seen
@@ -391,6 +400,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
 
+    @tag :full
     test "a disconnect while a resolver of the program runs" do
       r = two("resolver", :left, :right, bounds: %{max_spawns: 2})
       assert r.kind == :unsupported, Check.format(r)

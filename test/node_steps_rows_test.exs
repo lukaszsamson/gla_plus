@@ -51,6 +51,8 @@ defmodule GlaPlus.NodeStepsRowsTest do
         sleeps: "stack bound exceeded at alice",
         timers: nil
       ] do
+    if loop != :timers, do: @tag(:full)
+
     test "a process that goes round for ever does not hide a crash: #{loop}" do
       {apart, together, _} = Race.run_both(row(unquote(loop)))
 
@@ -100,12 +102,14 @@ defmodule GlaPlus.NodeStepsRowsTest do
   end
 
   describe "a cut with which the steps stay together" do
+    @tag :full
     test "the sender cuts behind its message" do
       {r, ends} = cut("behind", alice: :sends_cuts, bob: :takes)
       assert r.property == "one_outcome"
       assert for(e <- ends, do: e.bob) == [ok: 1, ok: :none]
     end
 
+    @tag :full
     test "a reply in flight" do
       {r, ends} = cut("reply", alice: :asks, bob: :answers_cuts)
       assert r.kind == :pass
@@ -118,6 +122,7 @@ defmodule GlaPlus.NodeStepsRowsTest do
                [got: :answered, lost: :answered, lost: :none]
     end
 
+    @tag :full
     test "three messages, two cuts and two links made again" do
       {r, ends} = cut("again", alice: :naps_takes, bob: :sends_cuts_sends)
       assert r.property == "one_outcome"

@@ -101,6 +101,7 @@ defmodule GlaPlus.Step167PgMonitorTest do
           # the scope starts late and is told of both groups at once
           watch_found: [{{:ok, :snapshot}, {:ok, :joined}}, {{:ok, :told}, {:ok, :joined}}]
         ] do
+      @tag :full
       test "#{watch}" do
         r = two(unquote(watch), :join_both)
         # (two ends are a counterexample to :one_outcome)
@@ -116,6 +117,7 @@ defmodule GlaPlus.Step167PgMonitorTest do
     end
   end
 
+  @tag :full
   test "two changes that are watched in one update from another node: refused" do
     for {left, right} <- [watch_two: :join_two, scope_cut: :join_both] do
       r = two(left, right)

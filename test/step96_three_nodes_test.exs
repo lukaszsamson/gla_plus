@@ -106,6 +106,9 @@ defmodule GlaPlus.Step96ThreeNodesTest do
         {"pg_line", [:pg_far_a, :pg_far_b, :pg_far_c], [links: @line, auto_connect: false],
          {true, :both, :both}}
       ] do
+    if name == "pg", do: @tag(:slow)
+    if name not in ["global_shared", "apart", "pg"], do: @tag(:full)
+
     test "#{name}: one outcome in the model, and three nodes show it", %{dir: dir} do
       opts = unquote(Macro.escape(opts))
       expected = unquote(Macro.escape(expected))
@@ -134,6 +137,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :counterexample and r.property == "SerialLocks", Check.format(r)
   end
 
+  @tag :full
   test "a refused lock rolls back the third node only if the refusal gets through", %{dir: dir} do
     funs = [:global_lost, :global_cut_holder, :idle]
     results = model("global_lost", funs, [])
@@ -146,6 +150,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs) in results)
   end
 
+  @tag :full
   test "only one of three simultaneous registrations can succeed", %{dir: dir} do
     funs = [:global_name, :global_name, :global_name]
     opts = [connect_all: true]
@@ -159,6 +164,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  @tag :full
   test "one or both remaining connections go after a shared mesh splits", %{dir: dir} do
     r =
       Check.run(
@@ -206,6 +212,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.property == "Fix.ThreeNodes.separate/1"
   end
 
+  @tag :full
   test "the third node hears of the extra disconnect", %{dir: dir} do
     funs = [:global_break, :idle, :global_watch]
     opts = [connect_all: true]
@@ -312,6 +319,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   end
 
   # (the same without the 146,360 states)
+  @tag :full
   test "a random search finds that wait as well" do
     r =
       Check.run(
@@ -330,6 +338,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # reachable. The exhaustive search that collected them no longer ends:
   # it was stopped after 1,500 s.)
   for {:ok, {known, linked}} = result <- @usual ++ @rare do
+    if {known, linked} != {false, true}, do: @tag(:full)
+
     test "the rejoining node can end with name #{known} and link #{linked}" do
       {:ok, pair} = unquote(Macro.escape(result))
 
@@ -350,6 +360,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  @tag :full
   test "a linked process that does not trap exits ends with the link", %{dir: dir} do
     funs = [:cut_plain_a, :cut_plain_b, :cut_plain_c]
 
@@ -398,6 +409,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :pass, Check.format(r)
   end
 
+  @tag :full
   test "a stop request to a remote process that never answers waits forever", %{dir: dir} do
     r = Check.run(scenario("stop_request", [:stops, :idle, :idle], []))
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
@@ -423,6 +435,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       assert r.kind == :unsupported and r.reason =~ "connect_all: false", Check.format(r)
     end
 
+    @tag :full
     test ":global on two nodes that do not connect by themselves, or start apart" do
       for {opts, text} <- [
             {[auto_connect: false], "auto_connect: false"},

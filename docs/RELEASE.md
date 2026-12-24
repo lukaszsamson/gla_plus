@@ -84,6 +84,21 @@ on what a generator covers. Give the printed seed as the last argument
 to investigate a failure. Races are compared with one TLC worker, so
 that the first violation reported is repeatable.
 
+Run just the sequential and one-node differential tests with
+`scripts/fuzz.sh --diff 7`. The seed fixes both the source and the list
+of delays. The full tier takes one fixed sample of each generator.
+The campaign defaults to 40 of each (`GLA_FUZZ_DIFF`) and 100 random
+delay pairs (`GLA_FUZZ_TRIALS`) plus three fixed pairs per protocol.
+Every seed also checks that an inverted guard and a lost cast are caught.
+
+The model must finish exhaustively. An expression batch must have exactly
+the BEAM result. For racing calls, monitors, links, timers and tasks using
+ETS, every sampled result must occur among the model's ends. Scheduling
+itself is still nondeterministic. A disagreement writes a standalone test
+under `_gla/failures` with the observed value, so rerunning the test does
+not require sampling a rare race again. Sequential batches are shrunk by
+rerunning both sides with fewer statements and simpler inputs.
+
 ## Upstream checks are not a gate
 
 `scripts/upstream.sh` and the upstream groups of `scripts/slow.sh` check

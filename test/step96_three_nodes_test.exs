@@ -271,9 +271,19 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
     assert ends_with?("global_heal_end", funs, [:ok, true, true])
 
+    # (under load one run in some dozens ends with the third node not yet
+    # told: that end must then be one the check has as well)
     for _ <- 1..@trials do
-      assert ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) ==
-               {{:ok, :ok}, {:ok, true}, {:ok, true}}
+      case ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) do
+        {{:ok, :ok}, {:ok, true}, {:ok, true}} ->
+          :ok
+
+        {{:ok, :ok}, {:ok, true}, {:ok, false}} ->
+          assert ends_with?("global_heal_late", funs, [:ok, true, false])
+
+        other ->
+          flunk("real nodes ended with #{inspect(other)}")
+      end
     end
   end
 

@@ -1344,6 +1344,16 @@ defmodule GlaPlus.Replay.Nodes do
         match?(["recv", _], out) and pg_scope?(before, last["p"]) ->
           {base, w}
 
+        act in ["gn_insync", "gn_stuck", "gn_erase"] ->
+          # (one that changes nothing is left out)
+          if match?(["gn_none" | _], last["in"]),
+            do: {base, w},
+            else:
+              cannot(
+                n,
+                "#{line.text}: the script holds a name server in front of the messages of a whole exchange of names, and cannot put a late one of an earlier session in this place"
+              )
+
         act == "gn_reach" ->
           cannot(n, "#{line.text}: a :global registrar using a stale peer list is not replayed")
 

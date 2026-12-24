@@ -30,8 +30,20 @@
   name that was unregistered in between comes back, and a process that
   has taken it since can be killed. The model now has both cases, and the
   replay script forces the late one. Checks with global names and cuts
-  have more states. The guide names two further things that real name
-  servers do on three nodes and a check does not find.
+  have more states.
+- `:global` on three nodes: a check could pass wrongly in three more cases,
+  and now finds them. After a cut while a node joins, the process that locks
+  for a name server can wait for ever with the lock, so
+  `:global.register_name/2` or `:global.sync/0` does not return on connected
+  nodes (`Deadlock`); no global name is needed for that. A node that joins two
+  others at once can forget the names, and the locks, of the processes of one
+  of them for good, with nothing cut. And a node that another one asks to
+  disconnect still applies the names that this one sends right after.
+  Neither of the first two gets a replay script; the replay task names the
+  step.
+- Three nodes with `connect_all: true` and no use of `:global`: after a cut
+  while a node joins, real nodes can connect again because of a message that
+  the check leaves out. The result now says so among its assumptions.
 - Comparing a proper list with an improper list that begins with it, as
   in `[] < [:a | :b]`, ended only at the time limit. It now gives the
   order of the BEAM.

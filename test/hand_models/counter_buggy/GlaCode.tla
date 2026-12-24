@@ -69,6 +69,7 @@ GlaSleepSegs == {}
 GlaNodeSteps == FALSE
 GlaFarSteps == FALSE
 GlaHalts == FALSE
+GlaGlobal == FALSE
 GlaCuts == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE

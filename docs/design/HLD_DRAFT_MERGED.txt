@@ -1769,8 +1769,15 @@ After beta.2, in this order
      cancel against dispatch, a read after an acknowledged write on a
      lagging replica, a stale owner after a transfer (fencing), a stop
      against a pending request (clean handoff). No new law before that.
-  2. Global names on three nodes. Model two exchanges under way at
-     once, after real-node probes that show which overlaps occur; then
+  2. Global names. The probes are done (step 183 in docs/STEP41.md):
+     without a lost connection two exchanges never overlap, so two
+     whole exchanges at once are not needed. Three things real nodes
+     do and the model does not, in this order: (B) a `resolved` that
+     is in the mailbox at a cut is still applied, on two nodes too, so
+     a name that was given up comes back: a check can pass wrongly;
+     (C) on three nodes a connected node can lose a name for good;
+     (A) on three nodes after a cut a locker can keep the lock for
+     ever, so register_name hangs on connected nodes. Then
      profile and cut the cost, so that the checks that became searches
      for single ends can be exhaustive again (rejoin: over four million
      states without an end today).

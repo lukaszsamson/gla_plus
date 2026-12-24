@@ -2079,6 +2079,13 @@ defmodule GlaPlus.Check do
     do:
       "the name server on #{short(n)} locks, and waits for #{short(m)}, which has ended its session"
 
+  defp describe_in("gn_erase", ["gn_erased", n, m]),
+    do:
+      "a late message from #{short(m)} makes the name server on #{short(n)} forget the names of its processes"
+
+  defp describe_in("gn_erase", [_, n, m]),
+    do: "a message of the ended session from #{short(m)} changes nothing on #{short(n)}"
+
   defp describe_in("gn_sync", ["unlock"]), do: "the name servers release their lock"
   defp describe_in("gn_sync", _), do: "the name servers exchange registrations"
   defp describe_in("erpc", site), do: "the erpc request reaches #{short(site)}"

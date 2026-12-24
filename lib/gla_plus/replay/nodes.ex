@@ -1344,7 +1344,7 @@ defmodule GlaPlus.Replay.Nodes do
         match?(["recv", _], out) and pg_scope?(before, last["p"]) ->
           {base, w}
 
-        act in ["gn_insync", "gn_stuck"] ->
+        act in ["gn_insync", "gn_stuck", "gn_erase"] ->
           # (one that changes nothing is left out)
           if match?(["gn_none" | _], last["in"]),
             do: {base, w},

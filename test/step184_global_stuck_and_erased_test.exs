@@ -1,13 +1,15 @@
 defmodule GlaPlus.Step184GlobalStuckAndErasedTest do
   @moduledoc """
-  What the name servers of `:global` do on three nodes when a connection is
-  cut while one node joins (test/fixtures/global_sessions.ex). A message
-  `in_sync` ends the session of its receiver, and the sender is not told. The
-  sender's locker can then wait for ever, with the lock. The model did not have
-  it, and passed programs that fail on real nodes.
+  Two things that the name servers of `:global` do on three nodes when a
+  session between two of them ends on one side only
+  (test/fixtures/global_sessions.ex). A message `in_sync` ends the session
+  of its receiver, and the sender is not told. After a cut the sender's
+  locker can then wait for ever, with the lock. Without a cut, the answer
+  of the ended session makes a name server forget the other node's names.
+  The model had neither, and passed programs that fail on real nodes.
 
   What real name servers do is in docs/STEP41.md, step 184, and in
-  test/support/probes/global/stuck_locker.exs.
+  test/support/probes/global/stuck_locker.exs and erased_name.exs.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Replay, Scenario}
@@ -81,6 +83,28 @@ defmodule GlaPlus.Step184GlobalStuckAndErasedTest do
       assert says.(r), inspect(r.assumptions)
       # (the model of a program that can use it leaves nothing out)
       refute says.(Check.run(scenario("control_global", :lets_it_join, :idle, [])))
+    end
+  end
+
+  describe "a node joins two others at once" do
+    test "it can miss a name for good" do
+      s = scenario("erased", :joins_both, :owns, finally: [{@fix, :knows}])
+      r = Check.run(s)
+
+      assert r.kind == :counterexample and r.property == "Fix.GlobalSessions.knows/1",
+             Check.format(r)
+
+      assert Enum.any?(texts(r), &(&1 =~ "forget the names of its processes")), Check.format(r)
+
+      # (nothing before that step is refused)
+      assert not_replayed(r, s) =~ "a late message from :b makes the name server on :a forget"
+    end
+
+    @tag :full
+    test "control: one after the other it learns the name" do
+      s = scenario("erased_control", :joins_in_turn, :owns, finally: [{@fix, :knows}])
+      r = Check.run(s)
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
   end
 end

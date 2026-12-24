@@ -46,10 +46,19 @@ The matrix checks out HEAD for each pair and shares the checkout's
 
 | Tier | Tests | Run by |
 |---|---|---|
-| fast | those without a tag below | `mix test`, `scripts/check.sh` (before a push) |
+| smoke | a small selection of fast tests | `TIER=smoke scripts/check.sh` (work in progress) |
+| fast | those without `:full`, `:slow` or `:upstream` | `mix test`, `scripts/check.sh` (before a push) |
 | full | the fast ones and `:full` | `scripts/matrix.sh`, `mix test --include full` |
 | slow | `:slow` | `scripts/slow.sh --gla` |
 | upstream | `:upstream`, with their slow ones | `scripts/upstream.sh` |
+
+The development smoke tier targets 20 to 40 seconds with a warm build
+and a cached TLC jar. It checks formatting and compiler warnings, then
+runs a single test VM on the pinned Elixir 1.20 and OTP 28 pair. The
+selection covers counterexamples, exhaustive passes and bounded runs,
+translation against the BEAM, OTP state machines, CLI replay, and a
+two-node model with the steps apart and together. The log is
+`_gla/smoke.log`. Run `scripts/check.sh` before a push.
 
 A test file keeps in the fast tier at least a check that passes, a
 control (a broken variant that has to be found) and, where it has one, a

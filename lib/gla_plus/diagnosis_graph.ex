@@ -1,0 +1,314 @@
+defmodule GlaPlus.Diagnosis.Graph do
+  @moduledoc """
+  Dependencies recorded in one TLC trace. Step numbers match the printed
+  trace. A slice follows incoming edges from a selected step, including
+  earlier turns of each participating process. This is a partial graph.
+  In particular the trace does not say which parts of the state an
+  arbitrary property read, or which missing message caused a timeout.
+  """
+
+  alias GlaPlus.TLC.{Output, Value}
+
+  @turns ~w(run recv receive resume started event reply timeout down fardown fartimeout gn_resume)
+  @resources [
+    {"timers", :timer},
+    {"mons", :monitor},
+    {"links", :link},
+    {"flk", :link},
+    {"conn", :connection},
+    {"down", :node}
+  ]
+
+  def read(%{dir: dir, trace: [_ | _] = lines}, scenario) when is_binary(dir) do
+    with {:ok, raw} <- File.read(Path.join(dir, "MC.out")) do
+      from_trace(Output.parse(raw).trace, lines, scenario)
+    else
+      _ -> :unavailable
+    end
+  end
+
+  def read(_, _), do: :unavailable
+
+  @doc false
+  def from_trace(trace, lines, scenario) do
+    if is_list(lines) and length(trace) > 1 and
+         Enum.map(tl(trace), & &1.n) == Enum.map(lines, & &1.n) and
+         Enum.zip(tl(trace), lines)
+         |> Enum.all?(fn {state, line} ->
+           match?({:rec, %{"p" => _}}, state.vars["last"]) and
+             Value.pid(Value.get(state.vars["last"], "p")) == line.proc
+         end) do
+      sites =
+        for {site, pids} <- scenario.nodes, pid <- pids, into: %{}, do: {to_string(pid), site}
+
+      {:ok, build(trace, lines, sites)}
+    else
+      :unavailable
+    end
+  end
+
+  @doc false
+  def build([initial | states], lines, sites) do
+    cursor = %{
+      prev: initial.vars,
+      turns: %{},
+      boxes:
+        Map.new(entries(initial.vars["mbox"]), fn {q, ms} -> {q, Enum.map(ms, &{&1, nil})} end),
+      resources: live_resources(initial.vars, nil),
+      signals: %{},
+      lives: %{},
+      tick: nil,
+      edges: [],
+      gaps: []
+    }
+
+    {events, end_state} =
+      Enum.zip(states, lines)
+      |> Enum.map_reduce(cursor, fn
+        {%{n: n, vars: vars}, line}, c ->
+          {:rec, last} = vars["last"]
+          act = last["act"]
+          p = last["p"]
+          i = n - 1
+          turn = act in @turns
+
+          event = %{
+            id: i,
+            proc: line.proc,
+            site: site(vars, p) || sites[line.proc],
+            act: act,
+            loc: line.loc,
+            text: line.text,
+            input: last["in"]
+          }
+
+          c =
+            if turn do
+              c = edge(c, c.turns[p], i, :order)
+              %{c | turns: Map.put(c.turns, p, i)}
+            else
+              c
+            end
+
+          c =
+            c
+            |> lifecycle(vars, p, i, act, turn)
+            |> mailboxes(vars, last, i)
+            |> resources(vars, i)
+            |> signals(vars, i, act)
+
+          c =
+            case act do
+              "tick" -> %{c | tick: i}
+              "fire" -> edge(c, c.tick, i, :clock)
+              _ -> c
+            end
+
+          {event, %{c | prev: vars}}
+      end)
+
+    edges = end_state.edges |> Enum.uniq() |> Enum.sort()
+
+    %{
+      events: events,
+      edges: edges,
+      gaps: Enum.uniq(Enum.reverse(end_state.gaps)),
+      parents: Enum.group_by(edges, &elem(&1, 1), fn {from, _, kind} -> {from, kind} end)
+    }
+  end
+
+  @doc "All recorded predecessors of the selected steps, including the steps themselves."
+  def slice(graph, steps) do
+    # Every edge goes forward, so a single reverse walk suffices.
+    Enum.reduce(Enum.reverse(graph.events), MapSet.new(List.wrap(steps)), fn e, ids ->
+      if MapSet.member?(ids, e.id) do
+        Enum.reduce(Map.get(graph.parents, e.id, []), ids, fn {from, _}, set ->
+          MapSet.put(set, from)
+        end)
+      else
+        ids
+      end
+    end)
+  end
+
+  def format(graph) do
+    last = List.last(graph.events).id
+    ids = slice(graph, last)
+
+    steps =
+      for e <- graph.events, MapSet.member?(ids, e.id) do
+        inputs =
+          Enum.map_join(Map.get(graph.parents, e.id, []), ", ", fn {from, kind} ->
+            "#{kind} ##{from}"
+          end)
+
+        site = if e.site, do: "#{e.site}/", else: ""
+        loc = if e.loc in ["", nil], do: "", else: " (#{e.loc})"
+
+        "  ##{e.id} [#{site}#{e.proc}] #{e.text}#{loc}" <>
+          if(inputs == "", do: "", else: " ← " <> inputs)
+      end
+
+    note =
+      if graph.gaps == [],
+        do: "",
+        else: "\nUnresolved origins at steps " <> Enum.join(graph.gaps, ", ")
+
+    "Recorded predecessors of the last step (partial graph, #{length(steps)} of #{length(graph.events)} steps)\n" <>
+      Enum.join(steps, "\n") <> note
+  end
+
+  defp edge(c, nil, _, _), do: c
+  defp edge(c, from, i, kind) when from < i, do: %{c | edges: [{from, i, kind} | c.edges]}
+  defp gap(c, i), do: %{c | gaps: [i | c.gaps]}
+
+  defp site(vars, p) do
+    vars["sys"] |> Value.get("place") |> Value.get(p) |> Value.get("a")
+  end
+
+  defp entries({:fun, entries}), do: entries
+  defp entries(_), do: []
+
+  defp lifecycle(c, vars, p, i, act, turn) do
+    c =
+      case {turn, act, c.lives[p]} do
+        {true, _, {:spawn, j}} -> edge(%{c | lives: Map.delete(c.lives, p)}, j, i, :spawn)
+        {_, "bury", {:exit, j}} -> edge(c, j, i, :exit)
+        _ -> c
+      end
+
+    Enum.reduce(entries(vars["status"]), c, fn {q, status}, acc ->
+      old = Value.get(acc.prev["status"], q)
+
+      case {Value.get(old, "alive"), Value.get(status, "alive")} do
+        {false, true} ->
+          %{acc | turns: Map.delete(acc.turns, q), lives: Map.put(acc.lives, q, {:spawn, i})}
+
+        {true, false} ->
+          acc = if turn and p == q, do: acc, else: edge(acc, acc.turns[q], i, :order)
+          %{acc | lives: Map.put(acc.lives, q, {:exit, i})}
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  # Track queue positions, including repeated identical payloads. A turn
+  # can consume and enqueue in the same step. A selective receive takes
+  # the first identical matching entry. Never search backwards by value.
+  defp mailboxes(c, vars, last, i) do
+    Enum.reduce(entries(vars["mbox"]), c, fn {q, now}, acc ->
+      queue = Map.get(acc.boxes, q, [])
+
+      {acc, rest} =
+        if last["p"] == q and last["act"] in ~w(receive recv resume event) do
+          case Enum.find_index(queue, fn {msg, _} -> msg == last["in"] end) do
+            nil ->
+              {gap(acc, i), queue}
+
+            idx ->
+              {{msg, from}, rest} = List.pop_at(queue, idx)
+              acc = if from, do: edge(acc, from, i, mail_kind(msg)), else: gap(acc, i)
+              {acc, rest}
+          end
+        else
+          {acc, queue}
+        end
+
+      {acc, next} =
+        cond do
+          now == [] ->
+            {acc, []}
+
+          List.starts_with?(now, Enum.map(rest, &elem(&1, 0))) ->
+            {acc, rest ++ Enum.map(Enum.drop(now, length(rest)), &{&1, i})}
+
+          true ->
+            # Alias rewriting, flushing and other opaque queue changes.
+            {gap(acc, i), Enum.map(now, &{&1, nil})}
+        end
+
+      %{acc | boxes: Map.put(acc.boxes, q, next)}
+    end)
+  end
+
+  defp mail_kind(msg) do
+    case Value.get(msg, "k") do
+      "call" -> :call
+      "reply" -> :reply
+      "cast" -> :cast
+      _ -> :message
+    end
+  end
+
+  defp members(vars, key) do
+    case Value.get(vars["sys"], key) do
+      {:set, items} -> items
+      _ -> []
+    end
+  end
+
+  # Each removed record depends on the transition that installed it.
+  # In particular timer_sent changes the timer, then delivery consumes it.
+  defp live_resources(vars, origin) do
+    for {field, kind} <- @resources,
+        item <- members(vars, field),
+        into: %{},
+        do: {{field, kind, item}, origin}
+  end
+
+  defp resources(c, vars, i) do
+    live = live_resources(vars, i)
+
+    c =
+      Enum.reduce(c.resources, c, fn {{_, kind, _} = key, from}, acc ->
+        if Map.has_key?(live, key), do: acc, else: edge(acc, from, i, kind)
+      end)
+
+    %{c | resources: Map.merge(live, Map.take(c.resources, Map.keys(live)))}
+  end
+
+  # Passed renumbers the remaining signals from one sender to one
+  # destination. Keep the FIFO order within a channel, independent of
+  # the absolute positions. Only attribute an unambiguous delivery.
+  defp signals(c, vars, i, act) do
+    channels =
+      members(vars, "doomed")
+      |> Enum.group_by(fn [to, _, from | _] -> {from, to} end)
+      |> Map.new(fn {key, ds} ->
+        {key, Enum.sort_by(ds, &Enum.at(&1, 4)) |> Enum.map(&Enum.take(&1, 4))}
+      end)
+
+    keys = Enum.uniq(Map.keys(channels) ++ Map.keys(c.signals))
+
+    {c, queues} =
+      Enum.reduce(keys, {c, %{}}, fn key, {acc, queues} ->
+        now = Map.get(channels, key, [])
+        old = Map.get(c.signals, key, [])
+
+        {acc, rest} =
+          if length(old) == length(now) + 1 and act in ~w(signal killed erpc) and
+               Enum.map(tl(old), &elem(&1, 0)) == now do
+            {_, from} = hd(old)
+            {if(from, do: edge(acc, from, i, :signal), else: gap(acc, i)), tl(old)}
+          else
+            {acc, old}
+          end
+
+        cond do
+          now == [] ->
+            {acc, queues}
+
+          List.starts_with?(now, Enum.map(rest, &elem(&1, 0))) ->
+            next = rest ++ Enum.map(Enum.drop(now, length(rest)), &{&1, i})
+            {acc, Map.put(queues, key, next)}
+
+          true ->
+            {gap(acc, i), Map.put(queues, key, Enum.map(now, &{&1, nil}))}
+        end
+      end)
+
+    %{c | signals: queues}
+  end
+end

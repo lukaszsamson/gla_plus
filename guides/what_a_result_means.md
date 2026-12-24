@@ -72,6 +72,25 @@ violation gives: with `replay: [alice: {:ok, :ok}]` the lost update of
 "Getting started" is `REPRODUCED` too, and the repaired program returns
 the same.
 
+### Following a step back to its source
+
+Use `--diagnose` for the recorded predecessors of the final trace step.
+With `--diagnose-html`, open `diagnosis.html` in the run directory.
+Each column follows a process. Select any step to highlight its predecessors,
+filter out the other steps, or follow a labelled link to the earlier event.
+Step numbers and locations refer to the original trace. On several nodes
+the headings include the process placement from the scenario.
+
+The graph follows process order, creation and exit, mailbox entries,
+in-flight signals, timers, links, monitors and changes to connection
+records. It tracks repeated identical messages by queue position.
+A send to another node can have two edges, one to delivery and one from
+delivery to the receive. If a queue change obscures the source, the
+report marks the gap. This is a partial history. A final law can read
+several processes, and the graph cannot tell which facts the law read.
+A missing message, a shared ETS read or a timeout can also matter even
+when no edge records it.
+
 ### Comparing two call orders
 
 Run `mix gla.check examples/counter/lost_update.exs --diagnose`. In the
@@ -92,7 +111,8 @@ This slice concerns completed executions with those calls. Other choices
 can still matter. The original counterexample and the command's exit
 status stand.
 
-Diagnosis covers one-node exhaustive searches with a failed TLA+
+Order comparisons require an exhaustive search with node steps apart.
+The call comparison covers local and remote calls with a failed TLA+
 invariant or a `finally:` law. It needs two to six direct synchronous
 calls from multiple clients to one GenServer, with no other receives.
 It recognizes reads (`:read`, `:get`) and replacements (`{:write, value}`,
@@ -101,6 +121,19 @@ It recognizes reads (`:read`, `:get`) and replacements (`{:write, value}`,
 messages, replies and state changes. It skips an explanation if the new
 search is incomplete, the failure does not recur, the original call order
 can also pass, or no passing execution is found.
+
+### Comparing message arrivals
+
+For an invariant or final law in an exhaustive search, including on two
+or three nodes, GLA+ can also compare arrivals. It tries one mailbox with
+two to twelve distinct messages or casts carrying atoms, integers or
+tuples of these. It asks TLC to enforce the original order and each
+adjacent reversal without a recorded dependency between those deliveries.
+It reports an alternative only if the original order fails again, no
+passing run with that order was found in the comparison and a swapped
+order reaches a successful end. Other steps can change. A passing example
+does not establish that swapping those deliveries always fixes the bug.
+The graph is available even when no comparison applies.
 
 ## A pass
 

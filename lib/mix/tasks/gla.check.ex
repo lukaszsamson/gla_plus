@@ -9,8 +9,8 @@ defmodule Mix.Tasks.Gla.Check do
 
   ## Options
 
-    * `--diagnose` - ask TLC to compare orders of synchronous reads and
-      writes after a counterexample. With `--diagnose-html` also write
+    * `--diagnose` - show recorded dependencies and ask TLC to compare
+      call or arrival orders. With `--diagnose-html` also write
       `diagnosis.html` beside the trace. See `GlaPlus.Diagnosis` for limits.
     * `--replay` - for a counterexample, also write `replay.exs` into the
       run directory: a script that runs the processes on the BEAM in the
@@ -110,28 +110,6 @@ defmodule Mix.Tasks.Gla.Check do
     end
   end
 
-  defp diagnose(result, scenario, html?) do
-    case GlaPlus.Diagnosis.run(result, scenario) do
-      {:ok, report} ->
-        Mix.shell().info(GlaPlus.Diagnosis.format(report))
-
-        if html? do
-          path = Path.join(result.dir, "diagnosis.html")
-
-          case File.write(path, GlaPlus.Diagnosis.HTML.render(report, result)) do
-            :ok ->
-              Mix.shell().info("Diagnosis written to #{Path.relative_to_cwd(path)}")
-
-            {:error, reason} ->
-              Mix.shell().error("Cannot write #{path} (#{:file.format_error(reason)})")
-          end
-        end
-
-      {:error, reason} ->
-        Mix.shell().info("No diagnosis (#{reason})")
-    end
-  end
-
   defp random(scenario, opts) do
     if opts[:random] do
       search =
@@ -146,6 +124,34 @@ defmodule Mix.Tasks.Gla.Check do
 
   defp workers("auto"), do: "auto"
   defp workers(n), do: String.to_integer(n)
+
+  defp diagnose(result, scenario, html?) do
+    {graph, comparison} = GlaPlus.Diagnosis.analyze(result, scenario)
+    if graph, do: Mix.shell().info(GlaPlus.Diagnosis.Graph.format(graph))
+
+    report =
+      case comparison do
+        {:ok, report} ->
+          Mix.shell().info(GlaPlus.Diagnosis.format(report))
+          report
+
+        {:error, reason} ->
+          Mix.shell().info("No order comparison (#{reason})")
+          nil
+      end
+
+    if html? && graph do
+      path = Path.join(result.dir, "diagnosis.html")
+
+      case File.write(path, GlaPlus.Diagnosis.HTML.render(report, result, graph)) do
+        :ok ->
+          Mix.shell().info("Diagnosis written to #{Path.relative_to_cwd(path)}")
+
+        {:error, reason} ->
+          Mix.shell().error("Cannot write #{path} (#{:file.format_error(reason)})")
+      end
+    end
+  end
 
   defp replay(%{kind: :counterexample, dir: dir} = result, scenario) do
     path = Path.join(dir, "replay.exs")

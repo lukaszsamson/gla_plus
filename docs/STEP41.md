@@ -7329,11 +7329,21 @@ script without changing its verdict.
 
 `mix test` and `scripts/check.sh` run a fast tier; `scripts/matrix.sh`
 runs the full tier on three pairs (Elixir 1.19 on OTP 27, 1.20 on OTP
-28, 1.21 on OTP 29), in eight VMs with a source copy each. Tests that
-depend on real time run serially afterwards. Checks of other
+28, 1.21 on OTP 29), in eight VMs with a source copy each. Tests with
+tight real-time limits run serially afterwards. Checks of other
 projects' code have their own script, `scripts/upstream.sh`; no push
 and no release waits for them: they are evidence for the guides, not
-tests of GLA+.
+tests of GLA+. `scripts/fuzz.sh` is an optional larger campaign of
+the generators.
+
+Measured after step 179, one pair at a time on a shared machine: the
+fast tier 158 to 184 s (432 tests), the full tier 1,119 to 1,132 s
+(1,711 tests on OTP 27, 1,712 on the others), no failure on any of the
+three pairs. Before the tiers and step 179 one pair took 68 to 71
+minutes in eight VMs and more than 88 serially. Step 75 is divided
+among three files. GLA+ has no `:slow` test of its own at present.
+The generated Registry programs do not notice a reversed `keys/2`
+order.
 
 ## Step 179. What TLC did before the first state
 

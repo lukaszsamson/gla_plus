@@ -94,10 +94,11 @@ printf '%s\n' $files | awk -F, -v tier="${TIER%%-*}" '
 # (a clone where the disk can)
 clone() { cp -cR "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -R "$1" "$2"; }; }
 
-# A copy of the sources (uncommitted changes and new files too).
+# A copy of the sources (uncommitted changes and new files too), without
+# .claude: agent worktrees there are whole checkouts with their builds.
 copy() {
   mkdir -p "$1/tmp" "$1/src/_gla" || return 1
-  git ls-files -co --exclude-standard | while IFS= read -r f; do
+  git ls-files -co --exclude-standard -- . ':!.claude' | while IFS= read -r f; do
     [ -e "$f" ] && printf '%s\n' "$f"
   done | tar -cf - -T - | tar -xf - -C "$1/src" || return 1
   ln -sfn "$(cd deps && pwd -P)" "$1/src/deps"

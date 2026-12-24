@@ -502,6 +502,7 @@ defmodule GlaPlus.Replay.NameServers do
     :ok
   end
 
+  @spec apart!([atom()], atom(), atom(), term()) :: no_return()
   defp apart!(link, a, b, n) do
     Nodes.cannot(
       n,

@@ -548,9 +548,16 @@ too. The model uses a `DOWN` for a connection failure before the spawn,
 where OTP can send a `spawn_reply`. Use `check_response` to interpret
 these messages. Exception stacks are empty.
 
-Use relative timeouts or `:infinity`. With a clock, all the workers of
+Use relative timeouts or `:infinity`. An absolute `:erpc` deadline uses
+the calling VM's monotonic clock. The model's shared clock cannot
+represent the different epochs of real nodes, so an absolute deadline
+stops the check as unsupported. With a clock, all the workers of
 an `:erpc.multicall` share one deadline. Without one, the wait can time
 out at any step.
+
+Distributed replay refuses traces that depend on the clock advancing
+to a start or stop timeout. Holding another process at a receive could
+itself make the real timeout expire.
 
 ## Links between nodes: `links:`, `auto_connect:`, `Node.connect/1`, `Node.disconnect/1`
 

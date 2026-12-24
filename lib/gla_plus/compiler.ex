@@ -3166,7 +3166,7 @@ defmodule GlaPlus.Compiler do
               registry_parallel: "Registry.dispatch with parallel: true",
               registry_partitions:
                 "Registry.lookup or dispatch of a key that several processes have, in a :duplicate registry with more than one partition (the order depends on the partition each pid is hashed to)",
-              erpc_timeout: ":erpc.call with an absolute timeout",
+              erpc_timeout: ":erpc with an absolute timeout (VM-specific monotonic clock)",
               spawn_opt: "spawn_opt with options other than link and monitor",
               task_stream_options:
                 "Task.async_stream with options other than max_concurrency, ordered and timeout",

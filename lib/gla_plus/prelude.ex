@@ -564,7 +564,7 @@ defmodule GlaPlus.Prelude do
 
   defp erpc_timeout(:infinity), do: :infinity
   defp erpc_timeout(n) when is_integer(n) and n >= 0, do: n
-  defp erpc_timeout({:abs, _}), do: __MODULE__.unsupported(:erpc_timeout)
+  defp erpc_timeout({:abs, d}) when is_integer(d), do: __MODULE__.unsupported(:erpc_timeout)
   defp erpc_timeout(_), do: :erlang.error({:erpc, :badarg})
 
   @doc false

@@ -103,7 +103,9 @@ the files of the package (a git dependency has them, as
 
 The examples under `examples/` are in the package: `examples/counter`
 (one node, the getting-started guide), `examples/single_holder`,
-`examples/retry` and `examples/accounting` (two nodes, the distributed guide).
+`examples/retry` and `examples/accounting` (two nodes, the distributed guide),
+and seven programs that break a law only when they race, with their repairs
+("Examples that race" in the guide "Scenarios and properties").
 
 The checkout protocol of db_connection (`DBConnection.Ownership.Proxy` and
 `DBConnection.Holder`, unmodified) is checked by

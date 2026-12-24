@@ -36,7 +36,8 @@ loopback. The harness works on OTP 27 again.
 - A replay script follows the `:global` name servers step by step. It
   could say REPRODUCED although they had taken another order. A timer
   under one second with steps before it fires is refused when the
-  script is written. A killed script ends with 143.
+  script is written. A script killed after its first line ends with
+  143; status 0 is a result only with a verdict in the last line.
 - `:gen_server.abcast`, `Node.spawn` and `:erpc.cast` follow OTP on
   arguments of the wrong kind.
 - A program's own lock on the resource `:global` is unsupported.

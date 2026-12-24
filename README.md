@@ -62,7 +62,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 174](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 179](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
@@ -134,7 +134,8 @@ for a scenario that uses your compiled modules.
 ## Requirements
 
 Elixir 1.19 on OTP 27, Elixir 1.20 on OTP 28 or Elixir 1.21 on OTP 29:
-these three pairs are supported and tested. A JDK 11 or newer: `GLA_JAVA`, or
+these three pairs are supported and tested (1.21 as 1.21.0-rc.0 until
+its release). A JDK 11 or newer: `GLA_JAVA`, or
 Homebrew's OpenJDK, or `java` on the path. Nothing else:
 `tla2tools.jar` (TLC 1.7.4) is fetched on first use into the user's
 cache directory and installed only when its SHA-256 is the pinned one;
@@ -147,10 +148,10 @@ covers the version matrix, generators, replay checks and package installation.
 
 In the repository:
 
-    mix test --exclude upstream  # GLA+ and OTP checks
-    mix test                     # also verify external libraries, excluding slow checks
-    scripts/slow.sh global       # slow three-node OTP check
-    scripts/slow.sh --list       # list all slow groups, including external libraries
+    mix test                     # the fast tier of GLA+'s own tests
+    scripts/check.sh             # format, compile and the fast tier in several VMs
+    scripts/matrix.sh            # the full tier on the three version pairs
+    scripts/upstream.sh          # checks of other projects' code: optional, not a gate
     mix dialyzer
 
     # generated programs against the BEAM, with a seed of your own

@@ -743,7 +743,11 @@ as a deadlock. Real nodes show it when name servers are slow.
 Limits. Whether a name server already lists a newly connected node as
 pending is not followed: where it matters both answers are explored,
 which can add runs that nodes do not have. Repeated notices about one
-connection and the name servers' protocol timers are abstracted. A
+connection and the name servers' protocol timers are abstracted.
+One exchange of names is resolved and applied at a time: on three
+nodes real name servers can have two under way at once, and the
+orders in which two exchanges overlap are not explored, so a pass with
+shared names on three nodes does not cover them. A
 disconnect asked for by a program (`Node.disconnect/1`) drops messages
 in flight in both directions. A lock of a program on the resource
 `:global`, which the name servers use themselves, stops the check as

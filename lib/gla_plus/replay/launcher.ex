@@ -5,28 +5,32 @@ defmodule GlaPlus.Replay.Launcher do
   # opened by the child can have groups of their own. At the deadline
   # remember only descendants of this replay outside its group. Check
   # their start times again before stopping survivors of the grace period.
+  @watcher ~S"""
+  if IFS= read -r _ || kill -0 "$1"; then
+    trap "" TERM
+    children=$(ps -ax -o pid=,ppid=,pgid=,lstart= | awk -v root="$1" -v watcher="$$" '
+      { parent[$1]=$2; group[$1]=$3; birth[$1]=$4 $5 $6 $7 $8 }
+      END {
+        if (group[root] != root || group[watcher] != root) exit
+        print root, birth[root]
+        for (p in parent) {
+          q=p
+          while (q > 1 && q != watcher && q != root) q=parent[q]
+          if (q == root && group[p] != root) print p, birth[p]
+        }
+      }')
+    [ -n "$children" ] && kill -s TERM "$1"
+    sleep 1
+    echo "$children" | while read -r pid birth; do
+      [ -n "$pid" ] && [ "$(ps -p "$pid" -o lstart= | tr -d " ")" = "$birth" ] && kill -s KILL "$pid"
+    done
+    kill -s KILL -- "-$1"
+  fi
+  """
   @watchdog ~S"""
   exec 3<&0
-  /bin/sh -c '
-    if IFS= read -r _ || kill -0 "$1"; then
-      trap "" TERM
-      children=$(ps -ax -o pid=,ppid=,pgid=,lstart= | awk -v root="$1" -v watcher="$$" "
-        { parent[\$1]=\$2; group[\$1]=\$3; birth[\$1]=\$4 \$5 \$6 \$7 \$8 }
-        END {
-          for (p in parent) {
-            q=p
-            while (q > 1 && q != watcher && q != root) q=parent[q]
-            if (q == root && group[p] != root) print p, birth[p]
-          }
-        }")
-      kill -s TERM "$1"
-      sleep 1
-      echo "$children" | while read -r pid birth; do
-        [ -n "$pid" ] && [ "$(ps -p "$pid" -o lstart= | tr -d " ")" = "$birth" ] && kill -s KILL "$pid"
-      done
-      kill -s KILL -- "-$1"
-    fi
-  ' watcher "$$" <&3 3<&- >/dev/null 2>&1 &
+  /bin/sh -c "$1" watcher "$$" <&3 3<&- >/dev/null 2>&1 &
+  shift
   exec "$@" </dev/null 3<&-
   """
   @cleanup_timeout 3_000
@@ -53,7 +57,7 @@ defmodule GlaPlus.Replay.Launcher do
       Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        args: ["-c", @watchdog, "gla.replay", elixir, Path.expand(path)]
+        args: ["-c", @watchdog, "gla.replay", @watcher, elixir, Path.expand(path)]
       ])
 
     try do

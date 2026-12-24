@@ -932,7 +932,7 @@ to know:
 with `nodes:` as a script that starts as many real nodes on this machine
 and makes the same run happen:
 
-    elixir _gla/runs/example_split_brain/replay.exs
+    mix gla.replay _gla/runs/example_split_brain/replay.exs
 
 Each process runs from one call that others can notice to the next, when
 the trace says so. The connections between the nodes go through the
@@ -1062,16 +1062,22 @@ references, two functions or two stack traces: a run in which the wrong
 reference is passed around looks the same to it. An Elixir function of
 the view is given the real terms.
 
-The exit status is 0 for `OUTCOME MATCHED` too: nothing that the script
-has looked at differs from the counterexample. Read the last line to
-know which one it was.
+On Unix, `mix gla.replay REPLAY.exs` runs a generated script in the
+current directory and prints its output. It accepts exit status 0 only
+when the script ends with a complete `REPRODUCED` or `OUTCOME MATCHED`
+line. A script that exits with status 0 without that line makes the
+launcher exit with 2. Other script statuses pass through. The launcher
+allows 60 seconds by default, including the child's startup. Set a
+different deadline with `--timeout SECONDS`. At the deadline the launcher
+sends `SIGTERM` and gives the script one second to stop before using
+`SIGKILL`. The deadline exits with status 124.
 
-A script that is killed ends with 143 (`SIGTERM`) or 131 (`SIGQUIT`), and
-its nodes with it. This holds from its first lines on. Before them, while
-the VM and Elixir start (some tenths of a second), OTP's own handler ends
-any `elixir FILE` in order at `SIGTERM`, with status 0. The script has
-printed nothing then. So take status 0 for a result only together with a
-last line that says `REPRODUCED` or `OUTCOME MATCHED`.
+You can also run the script directly with `elixir REPLAY.exs`. A script
+that receives `SIGTERM` or `SIGQUIT` exits with 143 or 131 respectively,
+and its nodes go with it. During VM and Elixir startup, OTP can still
+handle `SIGTERM` itself and exit with status 0 before the script prints
+anything. When running it directly, check the last line as well as the
+exit status.
 
 For a remote stop the caller runs the real OTP call. The script controls
 the delivery of its monitors, system request, answer and `DOWN` separately.

@@ -1,0 +1,107 @@
+defmodule GlaPlus.ReplayLauncherTest do
+  use ExUnit.Case, async: true
+
+  alias GlaPlus.Replay.Launcher
+
+  @moduletag :tmp_dir
+
+  test "status 0 requires an exact final success verdict", %{tmp_dir: dir} do
+    for verdict <- ["REPRODUCED", "OUTCOME MATCHED"] do
+      output = "TRACE MATCHED\n#{verdict}\n"
+      assert {^output, 0} = Launcher.run(script(dir, "IO.write(#{inspect(output)})"), 5_000)
+    end
+
+    for output <- [
+          "",
+          "TRACE MATCHED\n",
+          "NOT REPRODUCED\n",
+          "REPRODUCED by another run\n",
+          "REPRODUCED\nadditional output\n",
+          "REPRODUCED"
+        ] do
+      assert {^output, :no_verdict} =
+               Launcher.run(script(dir, "IO.write(#{inspect(output)})"), 5_000)
+    end
+  end
+
+  test "script failure, refusal and signal statuses pass through", %{tmp_dir: dir} do
+    for {line, status} <- [
+          {"NOT REPRODUCED", 1},
+          {"NO VERDICT (no expectation was given)", 2},
+          {"COULD NOT REPLAY: step 1: the result differed", 3},
+          {"REPRODUCED", 131},
+          {"REPRODUCED", 143}
+        ] do
+      path = script(dir, "IO.puts(#{inspect(line)})\nSystem.halt(#{status})")
+      assert {^line, ^status} = path |> Launcher.run(5_000) |> trim_line()
+    end
+  end
+
+  test "a deadline wins when the script prints a verdict and then exits 0 on TERM", %{
+    tmp_dir: dir
+  } do
+    stopped = Path.join(dir, "stopped")
+
+    path =
+      script(dir, """
+      {:ok, _} = System.trap_signal(:sigterm, fn ->
+        File.write!(#{inspect(stopped)}, "TERM")
+        System.halt(0)
+      end)
+
+      IO.puts("OUTCOME MATCHED")
+      Process.sleep(15_000)
+      """)
+
+    assert {"OUTCOME MATCHED\n", :timeout} = Launcher.run(path, 2_000)
+    assert File.read!(stopped) == "TERM"
+  end
+
+  test "the fallback stops an unresponsive replay and its standard IO peer", %{tmp_dir: dir} do
+    path =
+      script(dir, """
+      :os.set_signal(:sigterm, :ignore)
+      {:ok, peer, _} = :peer.start_link(%{connection: :standard_io, args: [~c"+S", ~c"2"]})
+      IO.puts(System.pid())
+      IO.puts(:peer.call(peer, :os, :getpid, []))
+      Process.sleep(15_000)
+      """)
+
+    assert {output, :timeout} = Launcher.run(path, 3_000)
+    assert [replay, peer] = String.split(output, "\n", trim: true)
+    assert_dead(replay)
+    assert_dead(peer)
+  end
+
+  test "the Mix command returns 2 for a clean exit without a verdict", %{tmp_dir: dir} do
+    path = script(dir, "IO.puts(\"TRACE MATCHED\")")
+
+    assert {output, 2} = System.cmd("mix", ["gla.replay", path], stderr_to_stdout: true)
+    assert output =~ "TRACE MATCHED"
+    assert output =~ "without a final verdict"
+  end
+
+  defp script(dir, source) do
+    path = Path.join(dir, "a replay.exs")
+    File.write!(path, source)
+    path
+  end
+
+  defp trim_line({output, status}), do: {String.trim_trailing(output, "\n"), status}
+
+  defp assert_dead(pid) do
+    assert {_, ""} = Integer.parse(pid)
+
+    assert Enum.any?(1..50, fn _ ->
+             case System.cmd("kill", ["-0", pid], stderr_to_stdout: true) do
+               {_, 0} ->
+                 Process.sleep(20)
+                 false
+
+               {_, _} ->
+                 true
+             end
+           end),
+           "process #{pid} survived the replay deadline"
+  end
+end

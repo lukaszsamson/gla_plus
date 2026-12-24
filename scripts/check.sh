@@ -41,6 +41,7 @@ fail() {
 
 mix format --check-formatted || fail format
 mix compile --warnings-as-errors || fail compile
-if [ -n "$DIALYZER" ]; then mix dialyzer || fail dialyzer; fi
+# (lib alone: the support files of the tests call projects that are not in the PLT)
+if [ -n "$DIALYZER" ]; then MIX_ENV=dev mix dialyzer || fail dialyzer; fi
 OUT=$(pwd -P)/_gla/check scripts/partitions.sh "$@" || fail "$TIER tier (logs in _gla/check)"
 echo "check.sh: ok in $(($(date +%s) - started)) s"

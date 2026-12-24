@@ -74,7 +74,11 @@ Less(a, b, gla_exact) ==
 \* Lists as cons cells: heads in order, then what is left of each.
 ConsLess(sa, ta, sb, tb, gla_exact) ==
   LET rest(s, t) == IF s = <<>> THEN t ELSE IF t = Nil THEN TList(s) ELSE TImp(s, t)
-  IN  IF sa = <<>> \/ sb = <<>>
+  IN  \* ([] against a cell: [] is less.  Less would come back here with
+      \* the same arguments when the cell belongs to an improper list.)
+      IF sa = <<>> /\ ta = Nil /\ sb # <<>> THEN TRUE
+      ELSE IF sb = <<>> /\ tb = Nil /\ sa # <<>> THEN FALSE
+      ELSE IF sa = <<>> \/ sb = <<>>
       THEN rest(sa, ta) # rest(sb, tb) /\ Less(rest(sa, ta), rest(sb, tb), gla_exact)
       ELSE IF Less(Head(sa), Head(sb), gla_exact) THEN TRUE
       ELSE IF Less(Head(sb), Head(sa), gla_exact) THEN FALSE

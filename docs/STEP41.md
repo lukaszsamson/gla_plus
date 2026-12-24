@@ -7684,3 +7684,18 @@ nodes apart for good was not decided.
 The scripts for the 676 runs and for the 80 slowed ones are not in the
 repository; the four named here are, with their commands and expected
 output. No gate runs them.
+
+## Step 185. The order of a proper list and an improper one
+
+Found by a review of the generated comparisons with the BEAM. `ConsLess`
+in `GlaLib.inc` compares two lists cell by cell when one of them is
+improper. When the proper list ran out first, what was left was `[]`
+against the rest of the improper list, and `Less` sent that pair back to
+`ConsLess` with the same arguments. `[] < [:a | :b]`, `[1] < [1, 2 | 3]`
+and `Enum.sort([[1 | 2], []])` ran until the time limit, so the result was
+inconclusive and never a wrong value. `[]` against a cell is now decided
+there: `[]` is less.
+
+`test/step185_improper_order_test.exs` runs twelve expressions on the BEAM
+and in the model (2 s, fast tier). With the old file the test does not
+end. `PARTS=4 scripts/check.sh`: 444 passed, 0 failed.

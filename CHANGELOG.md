@@ -32,6 +32,9 @@
   replay script forces the late one. Checks with global names and cuts
   have more states. The guide names two further things that real name
   servers do on three nodes and a check does not find.
+- Comparing a proper list with an improper list that begins with it, as
+  in `[] < [:a | :b]`, ended only at the time limit. It now gives the
+  order of the BEAM.
 
 ## 0.1.0-beta.2
 

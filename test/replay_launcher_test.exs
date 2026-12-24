@@ -1,9 +1,11 @@
 defmodule GlaPlus.ReplayLauncherTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias GlaPlus.Replay.Launcher
 
   @moduletag :tmp_dir
+  # The deadlines include starting a fresh VM, sometimes two.
+  @moduletag :timing
 
   test "status 0 requires an exact final success verdict", %{tmp_dir: dir} do
     for verdict <- ["REPRODUCED", "OUTCOME MATCHED"] do

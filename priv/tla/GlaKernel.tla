@@ -488,7 +488,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
             atag |-> {},    \* references of requests made with send_request
             mtag |-> {},    \* monitors with a tag of their own: <<reference, tag>>
-            rpcw |-> {},    \* the workers of :erpc requests that are monitored
+            rpcw |-> {},    \* the workers of :erpc calls, including abandoned calls
             cnt |-> {},     \* counters and atomics: [ref, v], v the values
             par |-> [p \in SpareSet |-> "noproc"],   \* who started a GenServer with start_link
             sm |-> [p \in Procs |-> [q |-> <<>>, post |-> <<>>]]]
@@ -1205,7 +1205,9 @@ RpcRequest(p, site, job, mode, mb) ==
       THEN [kind |-> "full"]
       ELSE IF base = {} THEN SysUnsup(":erpc to a node without a carrier")
       ELSE LET dest == TPid(CHOOSE q \in base : TRUE)
-               req == [r |-> ref, job |-> job, watch |-> gla_watch, leader |-> Leader(p)]
+               \* Giving up the monitor changes watch, but the worker still returns by exiting.
+               req == [r |-> ref, job |-> job, call |-> gla_watch,
+                       watch |-> gla_watch, leader |-> Leader(p)]
            IN ok([Dial(gla_sys, NodeAt(p), site) EXCEPT
                     !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "erpc")}])
 
@@ -3592,7 +3594,7 @@ ReapRpc(d) ==
         ELSE LET q == FirstSpare
              IN /\ sys' = [WithLeader(sys, q, req.leader) EXCEPT
                              !.place[q] = NodeAt(d[1]), !.doomed = Passed(@, d),
-                             !.rpcw = IF req.watch THEN @ \cup {q} ELSE @,
+                             !.rpcw = IF req.call THEN @ \cup {q} ELSE @,
                              !.mons = IF req.watch /\ Alive(p) THEN @ \cup {RpcMon(p, q, req.r)} ELSE @]
                 /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
                 /\ frame' = [frame EXCEPT ![q] = SpawnFrame(req.job)]

@@ -798,7 +798,36 @@ defmodule GlaReplay.Agent do
 
     names = for {name, pid, _, _} <- :ets.tab2list(:global_names), into: %{}, do: {name, pid}
     locked = :ets.lookup(:global_locks, :global) != []
-    {%{known: known, names: names, at: at, downs: downs -- quiet, locked: locked}, s}
+
+    # what the process that exchanges names does: :idle while it waits for
+    # the next connection, :holds while it has the lock and waits for its
+    # server, :asks while this server is to delete that lock, or :waiting
+    # for something else
+    own = {:monitors, [process: {:global_name_server, node()}]}
+
+    locker =
+      case Process.info(s.locker, [:monitors, :current_function, :status]) do
+        [_, {_, {:global, :loop_the_locker, _}}, _] -> :idle
+        [_, {_, {:global, f, _}}, _] when f in [:lock_is_set, :wait_cancel_lock] -> :holds
+        [^own, _, {_, :waiting}] -> :asks
+        [_, _, {_, status}] -> status
+      end
+
+    mine =
+      for {_, _, holders} <- :ets.lookup(:global_locks, :global),
+          {pid, _} <- holders,
+          pid == s.locker,
+          do: true
+
+    {%{
+       locker: locker,
+       mine: mine != [],
+       known: known,
+       names: names,
+       at: at,
+       downs: downs -- quiet,
+       locked: locked
+     }, s}
   end
 
   # The name server may handle one such message. How many it has handled
@@ -1408,6 +1437,7 @@ defmodule GlaReplay.Wire do
           me: me,
           shared: shared,
           registrars: [],
+          keep: [],
           ports: %{},
           creations: %{},
           listeners: %{},
@@ -1528,7 +1558,13 @@ defmodule GlaReplay.Wire do
       s = if is_reference(packet.ref), do: put_in(s.refs[packet.ref], packet.from), else: s
       to = if side == :a, do: c.b, else: c.a
       packet = %{packet | stale: stale?(packet, s.creations[to])}
+      from = if side == :a, do: c.a, else: c.b
       packet = if s.shared and packet.from in s.registrars, do: report(packet), else: packet
+
+      packet =
+        if packet.kind == :resolved and {from, to} not in s.keep,
+          do: %{packet | kind: :mail},
+          else: packet
 
       update(s, id, fn c ->
         queue = if side == :a, do: c.qa, else: c.qb
@@ -1538,7 +1574,8 @@ defmodule GlaReplay.Wire do
         system = not program?(from, s) and not program?(to, s)
         watcher = packet.kind == :monitor and packet.from in s.registrars
 
-        if s.shared and packet.kind != :partition and queue == [] and (system or watcher) and
+        if s.shared and packet.kind not in [:partition, :resolved] and queue == [] and
+             (system or watcher) and
              not membership?(packet, s) do
           send_packet(other(c, side), bytes)
           c
@@ -1624,6 +1661,10 @@ defmodule GlaReplay.Wire do
   end
 
   defp handle({:registrars, pids}, s), do: {:ok, %{s | registrars: pids}}
+
+  # the pairs {from, to} between which the last message of an exchange of
+  # names (and what is behind it) is kept here, and lost with the connection
+  defp handle({:keep, pairs}, s), do: {:ok, %{s | keep: pairs}}
   defp handle({:pids, pids, scopes}, s), do: {:ok, %{s | pids: pids, scopes: scopes}}
   defp handle({:lock_alias, tag, pid}, s), do: {:ok, put_in(s.refs[tag], {:lock, pid})}
 
@@ -1921,6 +1962,9 @@ defmodule GlaReplay.Wire do
       {:remove_connection, a} ->
         %{p | kind: :partition, to: {:remove_connection, a}}
 
+      {:"$gen_cast", cast} when elem(cast, 0) == :resolved ->
+        %{p | kind: :resolved}
+
       _ ->
         p
     end
@@ -2023,7 +2067,7 @@ defmodule GlaReplay.Wire do
   # model has no entry for, because nobody can tell whether it has arrived:
   # a monitor of a process that is there, the end of a monitor, an
   # acknowledgement, an exit signal or DOWN that nobody waits for any more.
-  defp silent?(%{kind: :partition}, _, _), do: false
+  defp silent?(%{kind: kind}, _, _) when kind in [:partition, :resolved], do: false
 
   defp silent?(p, flying, s) do
     {kind, from, to} = names(p, s)
@@ -2146,6 +2190,8 @@ defmodule GlaReplay.Main do
       gn_answers: %{},
       gn_exchange: nil,
       gn_told: [],
+      gn_unlocking: [],
+      gn_early: false,
       gn_resolver: nil,
       callback: %{},
       states: %{},
@@ -2433,13 +2479,25 @@ defmodule GlaReplay.Main do
 
     s = blind(step, s)
     s = take(step, s)
+    s = breaks(step, s)
     s = Enum.reduce(step.died, s, &died/2)
     s = timers(step, s)
     if step.links, do: links(s, step.links)
     :ok = Wire.ask({:flush, step.flying})
-    if Map.has_key?(step, :gn), do: name_servers(step, s, soon())
-    s
+    if Map.has_key?(step, :gn), do: name_servers(step, s, soon()), else: s
   end
+
+  # The connection of an exchange of names has ended in this step. From
+  # here on the two nodes' processes that hold the lock run: each gives it
+  # back when its server tells it to, and is stopped then (name_servers/3).
+  defp breaks(%{breaks: sites}, s) do
+    if s.gn_exchange != :ready, do: cannot(s, "no exchange of names has come so far")
+    :ok = Wire.ask({:keep, []})
+    for site <- sites, do: :ok = ask(s, site, {:locker, :go})
+    %{s | gn_exchange: nil, gn_told: [], gn_unlocking: sites}
+  end
+
+  defp breaks(_, s), do: s
 
   # A stop of a process on a node that is not connected, with no
   # automatic connection: OTP has taken the messages of its monitors
@@ -2495,7 +2553,10 @@ defmodule GlaReplay.Main do
     let(s, site, class)
   end
 
-  defp take(%{do: :gn_let, site: site, class: class}, s), do: let(s, site, class)
+  defp take(%{do: :gn_let, site: site, class: class} = step, s) do
+    s = if match?({:nodedown, _}, class), do: at_rest(step, s, 100), else: s
+    let(s, site, class)
+  end
 
   # The registrar has the answers of all nodes: so has the caller. (It is
   # suspended, and does not look.)
@@ -2587,6 +2648,13 @@ defmodule GlaReplay.Main do
     s = %{s | gn_told: s.gn_told ++ told}
 
     s = Enum.reduce(step.first, s, &let(&2, site, &1))
+    let(s, site, :apply)
+  end
+
+  # The server applies the names of an exchange whose connection has ended:
+  # it has been held in front of them since before that.
+  defp take(%{do: :gn_late, site: site}, s) do
+    held_at(s, site, :apply, soon())
     let(s, site, :apply)
   end
 
@@ -2899,10 +2967,11 @@ defmodule GlaReplay.Main do
 
   defp exchange(%{begins: false}, s), do: s
 
-  defp exchange(%{sites: sites}, s) do
+  defp exchange(%{sites: sites, keeps: keeps}, s) do
     if s.gn_exchange != nil, do: cannot(s, "names are exchanged already")
+    :ok = Wire.ask({:keep, keeps})
     for site <- sites, do: :ok = ask(s, site, {:locker, :go})
-    %{s | gn_exchange: :begun}
+    %{s | gn_exchange: :begun, gn_early: false}
   end
 
   defp decided(sites, s) do
@@ -2956,6 +3025,7 @@ defmodule GlaReplay.Main do
   # each other that has not arrived, is what the model has.
   defp name_servers(%{gn: want} = step, s, until) do
     servers = for {node, _} <- s.peers, do: {node, ask(s, node, :name_server)}
+    s = unlocking(Map.new(servers), want, s)
 
     seen =
       for {node, server} <- servers, into: %{} do
@@ -2971,8 +3041,8 @@ defmodule GlaReplay.Main do
 
     # (a lock that nobody has in the trace; while somebody has it the
     # nodes on which it is are not compared)
-    locked = for {node, %{locked: true}} <- servers, want.unlocked, do: node
-    over = want.unlocked and s.gn_exchange != nil
+    locked = for {node, %{locked: true}} <- servers, want.unlocked, not s.gn_early, do: node
+    over = want.unlocked and (s.gn_exchange != nil or s.gn_unlocking != [])
 
     real = %{
       servers: seen,
@@ -2987,7 +3057,42 @@ defmodule GlaReplay.Main do
       # (what they have sent since then may have to pass)
       :ok = Wire.ask({:flush, step.flying})
       name_servers(step, s, until)
+    else
+      s
     end
+  end
+
+  # A name server goes on to the next connection behind this nodedown. A
+  # process that then gets the answer to its last request, to delete the
+  # lock, could begin the next exchange at once.
+  defp at_rest(_step, %{gn_unlocking: []} = s, _tries), do: s
+  defp at_rest(_step, s, 0), do: s
+
+  defp at_rest(step, s, tries) do
+    :ok = Wire.ask({:flush, step.flying})
+
+    done =
+      for a <- s.gn_unlocking,
+          %{mine: mine, locker: at} <- [ask(s, a, :name_server)],
+          at == :asks or (not mine and at in [:idle, :waiting]),
+          do: a
+
+    for a <- done, do: :ok = ask(s, a, {:locker, :stop})
+    if done == [], do: Process.sleep(2)
+    at_rest(step, %{s | gn_unlocking: s.gn_unlocking -- done}, tries - 1)
+  end
+
+  # After an exchange of names that has lost its connection: a process
+  # that has given its lock back is stopped, before it begins the next one
+  # (OTP waits 200 ms before that, if the process has seen its lock given
+  # back before it is told of the next connection). If it has begun, that is
+  # the next exchange: each server is held in front of what it does there,
+  # until the trace has a step for it, and its lock is let pass until then.
+  defp unlocking(servers, want, s) do
+    done = for a <- s.gn_unlocking, servers[a].locker == :idle, not servers[a].mine, do: a
+    begun = for a <- s.gn_unlocking, want.unlocked, servers[a].locker == :holds, do: a
+    for a <- done ++ begun, do: :ok = ask(s, a, {:locker, :stop})
+    %{s | gn_unlocking: s.gn_unlocking -- (done ++ begun), gn_early: s.gn_early or begun != []}
   end
 
   defp differs(real, want) do

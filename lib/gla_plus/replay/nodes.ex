@@ -445,7 +445,7 @@ defmodule GlaPlus.Replay.Nodes do
       shared: shared?,
       end_names: if(names?, do: global_names(last)),
       late: steps |> Enum.flat_map(&Map.get(&1, :overtakes, [])) |> Enum.uniq(),
-      end_servers: if(shared?, do: NameServers.view(last, Keyword.keys(scenario.nodes))),
+      end_servers: if(shared?, do: end_servers(steps, last, scenario)),
       connect_all: scenario.connect_all,
       files: Enum.map(scenario.files, &Path.relative_to_cwd(Path.expand(&1))),
       modules: scenario.modules,
@@ -715,9 +715,27 @@ defmodule GlaPlus.Replay.Nodes do
     end
   end
 
+  defp end_servers([], last, scenario),
+    do: NameServers.view(last, Keyword.keys(scenario.nodes))
+
+  defp end_servers(steps, _last, _scenario), do: List.last(steps).gn
+
   defp steps(states, first, scenario, shared?) do
     files = sources(scenario)
-    gn = NameServers.new(Keyword.keys(scenario.nodes), scenario.connect_all, shared?)
+
+    exchanges =
+      if shared? do
+        befores = [first.vars | for({state, _} <- states, do: state.vars)]
+
+        states
+        |> Enum.zip(befores)
+        |> Enum.map(fn {{state, _}, before} -> {state.n - 1, before, state.vars} end)
+        |> NameServers.exchanges()
+      else
+        %{}
+      end
+
+    gn = NameServers.new(Keyword.keys(scenario.nodes), scenario.connect_all, shared?, exchanges)
 
     {steps, {_, w}} =
       Enum.map_reduce(
@@ -1367,10 +1385,15 @@ defmodule GlaPlus.Replay.Nodes do
 
     {step, w} = scopes(step, w, act, last["p"], before, vars, n)
     w = local_early(w, added, before, vars, n)
+    breaks = NameServers.breaks(w.gn, before, n)
     step = if quiet == [], do: step, else: Map.put(step, :quiet, quiet)
+    step = if breaks == nil, do: step, else: Map.put(step, :breaks, breaks)
+    w = %{w | gn: NameServers.track(w.gn, before, vars, n)}
 
     step =
-      if w.gn.on, do: Map.put(step, :gn, NameServers.view(vars, w.gn.nodes)), else: step
+      if w.gn.on,
+        do: Map.put(step, :gn, NameServers.view(vars, w.gn.nodes, w.gn.broken)),
+        else: step
 
     # (a process with a timer waits: what the timer has sent it by then)
     step =
@@ -1378,7 +1401,7 @@ defmodule GlaPlus.Replay.Nodes do
         do: Map.put(step, :timeouts, timeouts(mailbox(vars, p))),
         else: step
 
-    w = %{w | gn: w.gn |> NameServers.track(before, vars, n) |> late(step)}
+    w = %{w | gn: late(w.gn, step)}
     {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
   end
 

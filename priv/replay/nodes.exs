@@ -3768,8 +3768,8 @@ defmodule GlaReplay.Main do
 
         case {e, real} do
           {:waiting, {:alive, _}} -> true
-          {{:state, state}, {:alive, {:state, real}}} -> norm(state, s) == real
-          {e, real} -> norm(e, s) == real
+          {{:state, state}, {:alive, {:state, real}}} -> norm(args(state, s), s) == real
+          {e, real} -> norm(args(e, s), s) == real
         end
       end)
 

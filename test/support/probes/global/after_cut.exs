@@ -32,7 +32,10 @@
 # the other node has unregistered in between is back on both after
 # `resolved`. The unregistering waits for the held server where the other
 # node has the larger of the two names and had not applied the exchange
-# itself; else it is done at once.
+# itself, in most runs; else it is done at once. (Both can happen: the lock
+# is deleted on the held node too, over a connection that may not be made.)
+# Part 4: b, which connects to a while c is held, lists a 1.5 s later in
+# 6, 6 and 8 of 10 runs, or 1, 1 and 4 where a had not applied.
 
 {:module, _, probe_epmd, _} =
   defmodule Probe.Epmd do

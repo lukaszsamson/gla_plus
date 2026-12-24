@@ -7552,3 +7552,135 @@ between nodes have had. Steps, states and verdicts are as before.
 Not changed: a call to a process that is gone already ends in the step
 that makes it. When the exit is caught, that line says only "calls srv
 with :ok", and the `:noproc` is seen in what the caller does next.
+
+## Step 183. What real name servers do around a cut
+
+The guide said that on three nodes two exchanges of names can overlap in
+an order the model does not have. Nine probes on real nodes (OTP
+27.3.4.21, 28.5.0.11 and 29.2.1) looked for what that means. OTP's code
+ran unchanged; a debug function of `:sys` wrote down each message of the
+name servers, delayed it by a random time, or held the server in front
+of it.
+
+**What was found.** Without a lost connection two exchanges never
+overlapped: 0 of 676 runs on each release, with delays and without, and
+0 of another 280. Any two pairs of three nodes share a node, and each
+node has one process that locks for it. After a cut the rest of the
+exchange that was cut can run beside a whole one with the third node.
+That was seen only with a server that was held. The probes found three
+other things, which the letters B, C and A stand for below.
+
+**B, closed in this step: names are applied after the cut.** Two nodes: a
+has the name `:n`, they connect, and the connection is cut while the name
+servers exchange names. If the last message of the exchange (`resolved`)
+is in c's mailbox by then, c still inserts a's name, and its monitor of
+the process connects the nodes again. When a has unregistered `:n` in
+between (`:ok`, and `whereis_name` gives `:undefined`), the next exchange
+brings the name back to both nodes: 30 of 30 runs on each release. When b
+has connected to a and registered the name itself (`:yes`), the resolver
+kills b's process: 30, 29 and 29 of 30 runs on 27, 28 and 29. In the
+other two b's request had to wait for c. The model dropped the message at
+the cut and passed both programs.
+
+`test/support/probes/global/after_cut.exs` holds each end in front of
+each message of an exchange, cuts, and lets it go on (five runs of each
+of 32 cases on each release; `name_comes_back.exs` has the program
+above). In every case the server handled the messages it had, and the
+nodedown of the connection last. The nodedown is what makes a session
+out of date (`handle_nodedown/2`, `reset_node_state/1`), so a `resolved`
+before it has a valid tag. The three releases do the same but for one
+row:
+
+| held in front of | then, before the nodedown |
+|---|---|
+| `init_connect` | the other node is pending |
+| `set_lock` | the lock is given |
+| `lock_set`, `lock_is_set` | nothing that a program can see |
+| `exchange` | the resolvers run, and a kill is sent; no names, the answer to this never comes |
+| `exchange_ops` with `resolved` behind it, or `resolved` | the names are inserted, the node is listed, the resolver's work is done. The nodedown takes the node out; the names stay |
+| `del_lock` | the lock is given back |
+| `new_nodes` on a third node | the names are inserted and the nodes listed. On OTP 29 not the names: its monitors have `[priority]`, so the `:DOWN` of the process with the lock overtakes the message, and without the lock names are dropped |
+| `in_sync` | no names |
+
+An end that has `resolved` before the nodedown always applies it, on all
+three releases; behind the nodedown it is dropped (`resolved` in
+`global.erl` compares the tag; `new_nodes` compares nothing). The
+nodedown itself has no priority. While the held server had not gone on,
+the other node could mostly unregister the name at once if it had applied
+the exchange itself or has the smaller name. With the larger name its
+lock is the last one deleted, after an answer from the held server, and
+the call mostly waited; but not always, since the answer is not waited
+for when the connection for it is not made. The same goes for an
+exchange of that node with a third one: with the server held it had been
+made after 1.5 s in 6, 6 and 8 of 10 runs where the node had applied, and
+in 1, 1 and 4 of 10 where it had not. So the model does not have the
+other node wait.
+
+**In the model.** `sys.gnLate` had the `new_nodes` that comes over a new
+connection. It now also has what was in a mailbox at a cut: `"gn_own"`, the
+`resolved` of an end that had not applied the operations; `"gn_told"` and
+`"gn_cut"`, the `new_nodes` that such an end sends on, or that a third node
+has from a node it has lost. A message of the kind `"gn_own"` or `"gn_cut"` is
+handled before the nodedown of its connection or not at all (then it was
+lost on the way). It carries the nodes that stay locked until then.
+Without a global name on any node nothing of this is kept: what the late
+message says about nodes could connect them again, but a partition of
+three nodes without names took more than 300 s with it, where it had
+49,768 states. The guide says so. Three more differences: the node that
+closes the connection itself drops the message (it has ended the session
+before; not looked at on real nodes with a held server); the model can
+connect the two nodes again before either end has handled what it had,
+which was not seen on real nodes, and gets no replay script; and a
+registration whose request is in a server's mailbox at the cut is as it
+was before this step.
+
+The checks that were there keep their verdicts. The full tier of the test
+files with `:global` names has 407 checks, of which 8 have more states
+(`three_nodes_global_pair_wait` and `shared_waits`, which are the same
+program, 146,360 before and 241,764 now; `three_nodes_global_heal` 68,673
+and 82,531; the other five less than 0.2 % more), and two random searches
+find another trace. The program on two nodes had 600 states and passed;
+it now has a counterexample at 785.
+
+Programs without `:global` were to stay as they are, and one trace did
+not: a map was printed with its keys in another order. TLC orders strings
+by where it has read them first, and the new definitions had a name that
+was also a key of that program's map. The new names, fields and texts of
+the kernel begin with `gla_` or `gn_` for that reason.
+
+**The replay.** The script holds the server that applies late in front of
+that message, cuts, and lets it go on at its step. Where the trace has an
+end not apply, the script's connection keeps the message back and loses
+it with the cut. The names are compared after each step as before, so
+`REPRODUCED` has seen the name come back. A cut before the names are
+decided, or with a third node in the exchange, still gets no script. Of
+60 random counterexamples of the program on three nodes 12 to 13 got a
+script. The others have, most often, a registration during an exchange
+or a report that arrives after its connection has ended.
+
+**C, not modelled: a name lost on a connected node.** Nothing is cut while
+three nodes connect. The session of x with y is cancelled by a message of
+z that lists y (`in_sync`). The answer of y to x's first message then
+looks out of date to x, which begins anew (`restart_connect`) and for
+that removes the names of y's node (`delete_node_resources`). Both list
+each other by then, so nobody sends the names again. `whereis_name` is
+`:undefined` on x for good. With each server slowed by up to 20 ms, 35, 40
+and 38 of 80 runs on 27, 28 and 29 had this, with the two resolvers that
+choose one process; none of the runs without a delay had it.
+`name_lost.exs` forces the order: 38, 39 and 34 of 40 runs, and 2, 2 and 6
+of 80 with a delay of up to 3 ms and nothing forced.
+
+**A, not modelled: `register_name` hangs.** Three nodes, one cut during an
+exchange. A leftover `in_sync` cancels the fresh session of one side. The
+process that locks for the other side has the lock of `:global` and waits
+in `lock_is_set/5`, which has no time limit, for an answer that nobody
+sends any more. `:global.register_name/2` on connected nodes then does not
+return: 6, 11 and 15 of 40 runs (`register_hangs.exs`).
+
+Open: in some of these runs a `new_nodes` was lost with a connection that
+the prevention of overlapping partitions had closed. Whether that leaves
+nodes apart for good was not decided.
+
+The scripts for the 676 runs and for the 80 slowed ones are not in the
+repository; the four named here are, with their commands and expected
+output. No gate runs them.

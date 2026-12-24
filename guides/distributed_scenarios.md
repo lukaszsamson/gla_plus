@@ -734,6 +734,15 @@ node keeps its own names. `:global.sync/0` waits for the caller's
 unsynchronized peers. It does not guarantee that other nodes have
 finished processing loss notices.
 
+A connection can end while names are exchanged over it. A name server
+that has the last message of the exchange in its mailbox by then still
+applies it, before it handles its nodedown, and the monitors of the new
+names connect the nodes again. So a name that its owner's node gives up
+right after the cut can come back on both nodes, and a process that has
+registered the name in between can be killed by the resolver, although
+its registration was answered with `:yes`. A check explores both: the
+message was there, or it was lost with the connection.
+
 Two nodes that are connected again while reports of their cut are
 still to be handled can each remove the other and ignore the other's
 request to disconnect. They stay connected without exchanging names,
@@ -744,11 +753,26 @@ Limits. Whether a name server already lists a newly connected node as
 pending is not followed: where it matters both answers are explored,
 which can add runs that nodes do not have. Repeated notices about one
 connection and the name servers' protocol timers are abstracted.
-One exchange of names is resolved and applied at a time: on three
-nodes real name servers can have two under way at once, and the
-orders in which two exchanges overlap are not explored, so a pass with
-shared names on three nodes does not cover them. A
-disconnect asked for by a program (`Node.disconnect/1`) drops messages
+One exchange of names is resolved and applied at a time. Real name
+servers were seen with two under way only after a cut, when the end of
+the exchange that was cut ran beside a whole one with the third node:
+that is explored, for the names. As long as no node has a global name,
+what a late message says about the nodes is left out (it can connect
+them again).
+
+Two things that real name servers do on three nodes are not in the
+model, so a check does not find them:
+
+- A connected node can miss a name for good, with no connection lost
+  while the nodes joined. A name server begins its exchange with another
+  one anew, and removes that node's names first; both list each other by
+  then, so nobody sends them again. It needs name servers that are some
+  milliseconds slow: it was not seen in runs without added delays.
+- After a cut during an exchange, the process that holds the lock of
+  `:global` can wait for an answer that does not come any more.
+  `:global.register_name/2` then hangs, on nodes that are connected.
+
+A disconnect asked for by a program (`Node.disconnect/1`) drops messages
 in flight in both directions. A lock of a program on the resource
 `:global`, which the name servers use themselves, stops the check as
 unsupported. These checks cost more
@@ -1105,6 +1129,14 @@ is released at the trace's step for that ("the name servers release their
 lock"), except on three nodes: a locker that tells the third node of the
 new names deletes its lock directly after.
 
+When a connection ends while the exchanged names are being applied, the
+script holds the name server that applies them later in front of the
+message that has them, ends the connection, and lets the server go on at
+the trace's step for that. The names must then be there. Where the trace
+has a server lose the message, the script loses it with the connection.
+The next exchange can begin on the nodes before the trace's step for it;
+its results are held back until then.
+
 A server started under `{:global, name}` registers itself before its
 `init/1`. The script stops the new process in front of that registration
 (and of the removal after an `init/1` that gives no server) and lets each
@@ -1227,7 +1259,9 @@ Some traces get no script, and the task prints why (`replay: not written
   nodes that the trace has overtake a report of a lost connection gets
   none either, which includes most registrations made directly after a
   cut. Nor do a node that stops while the name servers are connected, a
-  cut while a registration or an exchange is under way, names that come
+  cut while a registration is under way, a cut during an exchange that
+  has not got as far as the names being applied, or in which a third node
+  takes part, names that come
   to a node without the lock of an exchange, two
   names in conflict in one exchange, and a conflict that
   `:global.random_notify_name/3` or `:global.notify_all_name/3` decides.
@@ -1374,6 +1408,12 @@ programs have one outcome in the model, which makes this an equality.
 - Nodes that stop and start (step 99), and unique integers across a
   restart (step 103): what real nodes do was looked at first, then
   compared program by program.
+- A connection cut at each point of an exchange of names (step 183): the
+  name servers of the three OTP releases were held in front of one
+  message after the other, and what they did with it after the cut was
+  written down. The programs in which a name comes back are replayed
+  on real nodes by the tests. The scripts are in
+  `test/support/probes/global`.
 
 Not compared with real nodes, among others: the order of `Node.list/0`
 and of `:pg` members on different nodes (the tests sort them), a `:pg`

@@ -24,6 +24,14 @@
 - A trace says "the call times out" or "the start times out" where it
   said "callee is dead" for a server that was alive, and "the call exits
   with" where the caller catches the exit.
+- `:global`: a check could pass wrongly when a connection is cut while
+  the name servers exchange names over it. A name server that has the
+  exchanged names in its mailbox still applies them after the cut, so a
+  name that was unregistered in between comes back, and a process that
+  has taken it since can be killed. The model now has both cases, and the
+  replay script forces the late one. Checks with global names and cuts
+  have more states. The guide names two further things that real name
+  servers do on three nodes and a check does not find.
 
 ## 0.1.0-beta.2
 

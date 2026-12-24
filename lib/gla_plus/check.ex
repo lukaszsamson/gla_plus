@@ -1957,6 +1957,9 @@ defmodule GlaPlus.Check do
             {"gn_resume", ["sys", "node_" <> op, [node]]} ->
               ["GlaPlus.Node.#{op}(#{short(node)}) returns"]
 
+            {"down", out} ->
+              [describe_wait_over(out, last["p"], vars, prev)]
+
             _ ->
               [describe_in(act, last["in"]), describe_out(last["out"]), died(last, vars, prev)]
           end
@@ -1991,6 +1994,27 @@ defmodule GlaPlus.Check do
 
   defp died(_, _, _), do: ""
 
+  # A call or a start inside one node that ends without an answer. The
+  # model has one name ("down") for the ways this can happen. An exit
+  # reason does not tell them apart, a server can exit with :timeout too:
+  # a call that times out is counted (sys.ctmo), one whose server died is
+  # not.
+  defp describe_wait_over(["start_timeout", started], _p, _vars, _prev),
+    do: "the start times out, #{Value.pid(started)} is killed"
+
+  defp describe_wait_over(["exit", reason], p, vars, prev) do
+    why =
+      if timeouts(vars) > timeouts(prev.vars), do: "the call times out", else: "callee is dead"
+
+    # (a caller that catches the exit goes on)
+    case Value.get(vars["status"], p) do
+      {:rec, %{"alive" => false}} -> "#{why}, EXITS with #{short(reason)}"
+      _ -> "#{why}, the call exits with #{short(reason, 120)}"
+    end
+  end
+
+  defp timeouts(vars), do: Value.get(vars["sys"], "ctmo")
+
   # Terms in a trace line are cut to a readable length; the full values
   # are in the TLC output next to the model.
   defp short(value, max \\ 90) do
@@ -2011,7 +2035,6 @@ defmodule GlaPlus.Check do
     do: "handle_info(stray reply #{short(m["val"])})"
 
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
-  defp describe_in("down", _), do: "callee is dead"
 
   defp describe_in("fardown", _),
     do: "the monitor of its call says that the server or the link is gone:"

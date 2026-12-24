@@ -16,6 +16,14 @@
 - The guides say what a replay verdict shows and what the script does not
   observe. On one node `REPRODUCED` is about the scenario's `replay:` entry
   only.
+- The replay script for one node compiles when the argument of a server
+  names one that is listed later, or two name each other. All processes
+  exist before the first turn and `init/1` runs in its process's first
+  turn, as in the model. `{:pid, name}` in the values of `replay:` is
+  the pid of that process, on one node and on several.
+- A trace says "the call times out" or "the start times out" where it
+  said "callee is dead" for a server that was alive, and "the call exits
+  with" where the caller catches the exit.
 
 ## 0.1.0-beta.2
 

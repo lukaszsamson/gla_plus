@@ -7502,3 +7502,53 @@ run is over is the model's word. On one node the verdict is about the
 `replay:` entry alone: with `replay: [alice: {:ok, :ok}]` the lost update
 example says REPRODUCED, and nothing of the violation was looked at. The
 guides say so; the script is as it was.
+
+## Step 182. Replay of servers that name later servers; what a failed call is called
+
+**Replay on one node.** The script started the servers in the order of
+the list, each with `GenServer.start` and its `init/1`, and bound the
+pid afterwards. A server whose argument named a later one was an
+undefined variable (step 180), and so was a server that named a state
+machine, itself, or one that named it back.
+
+In the model all processes of the scenario, with their pids, are there
+in the first state, and the segment of an `init/1` is a step like any
+other: it can come after a client has sent its first call, and it can
+wait for the answer of a server whose own `init/1` has not run. The
+script now does that. Each server is a process of `proc_lib` that waits
+for its argument; when all pids are bound it is given the module and the
+argument, and goes on in its first turn through `:gen.init_it/6`, the
+function that `GenServer.start` spawns. What `init/1` may return or
+raise is therefore still OTP's to handle. No order of the list and no
+mutual reference needs a refusal.
+
+Two results of the old order are gone with it. An `init/1` that calls
+another server of the scenario could not be replayed even in the right
+order, because that server was suspended; and an `init/1` that gives no
+server ended the script with an error, where the trace has the exit.
+
+The replay on nodes had the mechanism already (a server stops before its
+`init/1` and is given the pids there) and replays the same scenarios.
+Client arguments and registered names use pids that are bound by then.
+The one other place was the expectation, `replay:`: `{:pid, name}` in a
+value was compared as that tuple, so a state with a pid in it was NOT
+REPRODUCED, on one node and on several. It is the process now.
+
+`test/step182_replay_forward_test.exs`: one program with two
+counterexamples that need the `init/1` at different moments, a server
+and a state machine that name each other, an `init/1` that stops, and
+the first two on two nodes.
+
+**The text of a trace.** The kernel names three endings inside one node
+alike (`act |-> "down"`): the server died, the call timed out, the start
+timed out. All were printed as "callee is dead". The exit reason does
+not decide it, since a server can exit with `:timeout`; the count of
+timeouts (`sys.ctmo`) does, which only the last two raise. The texts are
+now "callee is dead", "the call times out" and "the start times out,
+spawned1 is killed". A caller that catches the exit was said to EXIT,
+and went on in the next line; it now has "the call exits with", as calls
+between nodes have had. Steps, states and verdicts are as before.
+
+Not changed: a call to a process that is gone already ends in the step
+that makes it. When the exit is caught, that line says only "calls srv
+with :ok", and the `:noproc` is seen in what the caller does next.

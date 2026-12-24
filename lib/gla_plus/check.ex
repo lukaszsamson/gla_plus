@@ -2061,6 +2061,10 @@ defmodule GlaPlus.Check do
   defp describe_in("gn_reach", _),
     do: "a registration connects to a node its name server still lists"
 
+  defp describe_in("gn_apply", [site, _late]),
+    do:
+      "the name server on #{short(site)} applies the exchanged names, which it had before the connection ended"
+
   defp describe_in("gn_apply", [site | _]),
     do: "the name server on #{short(site)} applies the exchanged names"
 

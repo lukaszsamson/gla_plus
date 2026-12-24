@@ -72,6 +72,36 @@ violation gives: with `replay: [alice: {:ok, :ok}]` the lost update of
 "Getting started" is `REPRODUCED` too, and the repaired program returns
 the same.
 
+### Comparing two call orders
+
+Run `mix gla.check examples/counter/lost_update.exs --diagnose`. In the
+failing trace Alice and Bob each read 0, then each writes 1. In a separate
+search TLC finds a completed execution with just one pair of calls reversed.
+Alice writes 1 before Bob reads. Bob now reads 1 and writes 2. The report
+shows the callback source lines and uses the original step numbers in both
+orders. Use `--diagnose-html` for the same comparison side by side in
+`diagnosis.html` in the run directory.
+
+TLC tries orders that preserve each caller's own sequence. A passing
+execution reaches a successful end and satisfies the failed property
+throughout. Distance counts reversed pairs of server calls. The last line
+keeps only enough ordering constraints from the failure to exclude every
+passing execution found. In the counter example both reads precede the
+other client's write. Dropping either constraint admits a passing order.
+This slice concerns completed executions with those calls. Other choices
+can still matter. The original counterexample and the command's exit
+status stand.
+
+Diagnosis covers one-node exhaustive searches with a failed TLA+
+invariant or a `finally:` law. It needs two to six direct synchronous
+calls from multiple clients to one GenServer, with no other receives.
+It recognizes reads (`:read`, `:get`) and replacements (`{:write, value}`,
+`{:put, value}`, `{:set, value}`) of the whole state, or `{:get, key}` and
+`{:put, key, value}` on one existing atom or integer key. It checks the
+messages, replies and state changes. It skips an explanation if the new
+search is incomplete, the failure does not recur, the original call order
+can also pass, or no passing execution is found.
+
 ## A pass
 
 A pass is a bounded check, not a proof. It covers:

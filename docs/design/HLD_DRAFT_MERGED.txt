@@ -1795,6 +1795,27 @@ After beta.2, in this order
      reversed keys/2 order.
   8. Fairness and liveness: a design note first.
 
+Who does what after beta.2
+  Two contributors work at once. Work that a script can show to be
+  unchanged goes to one, work that changes what the model means to the
+  other.
+  - GPT: item 3 (cheaper checks, smoke tier), item 4 (minimization),
+    from item 5 the launcher and the start and shutdown deadlines,
+    from item 6 :erpc's deadlines.
+  - Claude: items 1, 2, 7 and 8, from item 5 what a verdict shows, the
+    dropped arrival and :pg monitors, from item 6 :pg monitor updates
+    and Node.spawn with a cut.
+  priv/tla/GlaKernel.tla has one owner at a time: first item 3, then
+  items 2 and 6.
+  Rules for both. A branch each, rebased before it merges; one merge
+  to main at a time. Before a merge: scripts/check.sh, and
+  scripts/compare_checks.sh for anything said to keep behaviour. The
+  matrix once for a merged batch. No expectation or tag of an existing
+  test changes without the commit message saying so. A change to
+  modelled behaviour comes with a run on real nodes that confirms it.
+  No test of another project's code in any gate. Each reviews the
+  other's branch before it merges.
+
 Remaining limits
   - Three nodes with shared names: one exchange at a time; several
     former exhaustive passes are searches for each end.

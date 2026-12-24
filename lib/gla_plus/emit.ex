@@ -10,6 +10,10 @@ defmodule GlaPlus.Emit do
   # where the text says GlaCuts until the text is there
   @cuts "@GLA_CUTS@"
   @halts "@GLA_HALTS@"
+  @global "@GLA_GLOBAL@"
+
+  # GnLateCut in the kernel: what is not followed where GlaGlobal is FALSE
+  @late_nodes "connect_all: true and no use of :global -- a list of nodes that one name server has sent another before a cut, and that is handled after it, connects nothing. Real nodes can connect again because of it (a cut while a node joins), and the order of what they then do may be one that this check does not have"
 
   # the segments a process that is started during the run begins with
   @started_segments ~w(gla_spawned gla_started gla_naming gla_naming_done gla_taken gla_unname
@@ -171,6 +175,8 @@ defmodule GlaPlus.Emit do
     \\* whether the code can cut a link at all
     GlaCuts == #{@cuts}
     GlaHalts == #{@halts}
+    \\* whether the code can use :global
+    GlaGlobal == #{@global}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
@@ -288,7 +294,31 @@ defmodule GlaPlus.Emit do
     # then GlaFarOk fails for any link that goes, GlaFarNext)
     cuts = if String.contains?(text, ~s[OSys("disconnect"]), do: "TRUE", else: "FALSE"
     halts = if String.contains?(text, ~s[OSys("node_stop"]), do: "TRUE", else: "FALSE"
-    {text |> String.replace(@cuts, cuts) |> String.replace(@halts, halts), compiled}
+    global = if global?(text), do: "TRUE", else: "FALSE"
+
+    text =
+      text
+      |> String.replace(@cuts, cuts)
+      |> String.replace(@halts, halts)
+      |> String.replace(@global, global)
+
+    late =
+      if scenario.connect_all and cuts == "TRUE" and global == "FALSE",
+        do: [@late_nodes],
+        else: []
+
+    {text, %{compiled | assumptions: compiled.assumptions ++ late}}
+  end
+
+  # Whether the code can use :global: it has one of its operations, or the
+  # atom, which a name {:global, name} of a server needs (gla_naming and
+  # WhereisG are in every module).
+  defp global?(text) do
+    [before, rest] = String.split(text, "gla_naming(self, e, r, h) ==\n", parts: 2)
+    [_, later] = String.split(rest, "Step(self, pc, e, r, h) ==\n", parts: 2)
+    own = String.replace(before, ~s[Elem(x, 1) = TAtom("global")], "")
+    own = String.replace(own, ~s[Elem(x, 1) # TAtom("global")], "")
+    [own, later] |> Enum.any?(&(&1 =~ ~r/OSys\("g[nl]_|TAtom\("global"\)/))
   end
 
   # the processes that have the steps of ets_steps: and yield_after:

@@ -310,16 +310,19 @@ GnExCut(ex, lk) ==
 \* applied the operations can have the message with them, if the kill of
 \* the resolver, which is ahead of it, has arrived. So can a third node
 \* that an end which has applied them tells. The node that closes the
-\* connection itself has ended the session before. (Nothing to apply
-\* where no operation and no node is new to an end. As long as no node has a
-\* name the message only lists nodes, which would connect them: that is
-\* left out, so that programs without :global pay nothing for it.)
+\* connection itself has ended the session before, and resolved belongs
+\* to it; new_nodes does not, and comes from the other node's locker, not
+\* from the server that asked for the disconnect: it is applied. (Nothing
+\* to apply where no operation and no node is new to an end. Without a
+\* name the message only lists nodes, which connects them. Where the
+\* code cannot use :global, GlaGlobal, that is left out: the number of
+\* states grows too much. The result says so among its assumptions.)
 GnLateCut(ex, lk, gla_closer) ==
   LET gla_other(n) == CHOOSE m \in lk : m # n
       gla_side(e) == IF e = GnLo(ex.edge) THEN ex.ga ELSE ex.gb
       gla_add(e) == (IF e = GnLo(ex.edge) THEN ex.adda ELSE ex.addb) \ {e}
       gla_killed(n) == \E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = n /\ Across(lk, d[3], d[1])
-      gla_named == ex.ops # {} \/ (sys.gn # {} /\ (ex.ga \cup ex.gb \cup ex.adda \cup ex.addb) # ex.edge)
+      gla_named == ex.ops # {} \/ (GlaGlobal /\ (ex.ga \cup ex.gb \cup ex.adda \cup ex.addb) # ex.edge)
       gla_own == {[kind |-> "gn_own", gn_at |-> n, from |-> gla_other(n), ops |-> ex.ops, gn_add |-> gla_add(n),
                    gn_locks |-> gla_side(n) \cup {n}] :
                     n \in {n \in lk \cap ex.todo : ~gla_killed(n) /\ gla_named}}
@@ -330,7 +333,7 @@ GnLateCut(ex, lk, gla_closer) ==
       gla_there == {IF {gla_l.gn_at, gla_l.from} # lk \/ gla_l.kind = "gn_own" THEN gla_l
                     ELSE [gla_l EXCEPT !.kind = "gn_cut"] : gla_l \in sys.gnLate}
   IN {gla_l \in gla_there \cup (IF ~ex.on \/ ex.phase # "apply" THEN {} ELSE IF lk = ex.edge THEN gla_own ELSE gla_news) :
-        {gla_l.gn_at, gla_l.from} # lk \/ gla_l.gn_at # gla_closer}
+        {gla_l.gn_at, gla_l.from} # lk \/ gla_l.gn_at # gla_closer \/ gla_l.kind = "gn_cut"}
 \* The locker of such an end deletes its lock on these nodes later, which
 \* connects to them (as GnExLocks).
 GnLateDials(lk) ==
@@ -4146,8 +4149,11 @@ GnCut ==
                ELSE IF sys.gnResolver.worker # NoProc
                THEN Halt(<<"unsupported", "a disconnect while a resolver of a global name conflict runs is not modelled">>, lst) /\ UNCHANGED sys
                \* (r's own nodedown of x, which it removed: nothing to do)
-               ELSE /\ sys' = [CutLink({x, r}, r) EXCEPT !.gnKnown = @ \ {<<r, x>>}, !.gnDowns = @ \ {<<r, x>>},
-                                                        !.gnRemoving = @ \ {<<r, x>>}]
+               \* (unless a message of x is ahead of it, GnLateCut)
+               ELSE /\ sys' = LET gla_s == CutLink({x, r}, r)
+                                  gla_more == {<<r, x>> : gla_l \in {gla_l \in gla_s.gnLate : gla_l.gn_at = r /\ gla_l.from = x}}
+                              IN [gla_s EXCEPT !.gnKnown = @ \ {<<r, x>>}, !.gnDowns = (@ \ {<<r, x>>}) \cup gla_more,
+                                               !.gnRemoving = (@ \ {<<r, x>>}) \cup gla_more]
                     /\ last' = lst /\ UNCHANGED halt
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap>>
 

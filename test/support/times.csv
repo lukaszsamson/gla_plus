@@ -56,6 +56,7 @@ fast,test/step171_global_resolver_test.exs,40229
 fast,test/step174_replay_calls_test.exs,8885
 fast,test/step176_replay_timers_test.exs,13375
 fast,test/step17_statem_test.exs,4665
+fast,test/step183_global_late_apply_test.exs,7500
 fast,test/step18_census_test.exs,43823
 fast,test/step19_review3_test.exs,6985
 fast,test/step1_counter_test.exs,7125
@@ -193,8 +194,9 @@ full,test/step171_global_resolver_test.exs,72356
 full,test/step174_replay_calls_test.exs,349505
 full,test/step176_replay_timers_test.exs,79758
 full,test/step17_statem_test.exs,9392
-full,test/step18_census_test.exs,15880
 full,test/step180_racing_laws_test.exs,38900
+full,test/step183_global_late_apply_test.exs,41000
+full,test/step18_census_test.exs,15880
 full,test/step19_review3_test.exs,20651
 full,test/step1_counter_test.exs,34414
 full,test/step1_differential_test.exs,9160

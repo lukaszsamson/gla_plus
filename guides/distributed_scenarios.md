@@ -756,21 +756,49 @@ connection and the name servers' protocol timers are abstracted.
 One exchange of names is resolved and applied at a time. Real name
 servers were seen with two under way only after a cut, when the end of
 the exchange that was cut ran beside a whole one with the third node:
-that is explored, for the names. As long as no node has a global name,
-what a late message says about the nodes is left out (it can connect
-them again).
+that is explored where the code can use `:global`, whether or not a name is
+registered. Where it cannot, what a late message says about the nodes is left
+out. After a cut while a node joins, real nodes can connect again because of
+it. Every set of connections that real nodes ended with was found in the
+model without it too, but not every order of events was compared. The result
+lists it among its assumptions. A node that
+closes a connection because another one asked for it still applies the names
+and nodes which that one had sent it. The model lets two nodes connect again
+earlier than real ones do, before either has handled the messages of the cut
+exchange. A check that looks at connections, or at the order of `:nodeup`
+and `:nodedown` messages, in between can report a run that real nodes do not
+have.
 
-Two things that real name servers do on three nodes are not in the
-model, so a check does not find them:
+On three nodes a session between two name servers can end on one side
+only. A name server that has learned of a node from an exchange tells it
+`in_sync`, and the receiver ends the session that it has with the sender.
+Two things follow, on real nodes and in a check:
 
-- A connected node can miss a name for good, with no connection lost
-  while the nodes joined. A name server begins its exchange with another
-  one anew, and removes that node's names first; both list each other by
-  then, so nobody sends them again. It needs name servers that are some
-  milliseconds slow: it was not seen in runs without added delays.
-- After a cut during an exchange, the process that holds the lock of
-  `:global` can wait for an answer that does not come any more.
-  `:global.register_name/2` then hangs, on nodes that are connected.
+- **A locker that never lets go.** A connection is cut while a node joins,
+  and the message arrives over the next connection. The process that locks
+  for the sender takes the lock of `:global` on all nodes it lists and waits
+  for an answer without a time limit; the other name server does not answer
+  a session it has ended. `:global.register_name/2` and
+  `re_register_name/2` then do not return on nodes that are connected and
+  alive, and `:global.sync/0` does not on one of them. A check reports
+  `Deadlock`. It takes no global name for this to happen. The two nodes can
+  also both drop the session: then nobody holds the lock, `:global.sync/0`
+  waits on one of them, and each side can register the same name.
+- **A name that is erased.** A node joins two others at once, and nothing is
+  cut. If the answer of one of them comes late, the joining node begins
+  anew with it and forgets the names of its processes and the locks that
+  they have set on it. All three nodes list each other by then, so the names
+  are not sent again. `:global.whereis_name/1` stays `:undefined` on one
+  node, where another process can register the name and gets `:yes`; so can a
+  lock be given to a second process. `:global.sync/0` does not repair it. A
+  registration of the name again by its owner (`re_register_name/2`) does,
+  and so does a new connection between the two nodes. It takes name servers
+  that are some milliseconds slow: it was not seen in runs without added
+  delays.
+
+Neither gets a replay script: the script holds each name server in front
+of the messages of a whole exchange, and cannot put a message of a session
+that is over in its place. The replay task says so and names the step.
 
 A disconnect asked for by a program (`Node.disconnect/1`) drops messages
 in flight in both directions. A lock of a program on the resource
@@ -1265,6 +1293,8 @@ Some traces get no script, and the task prints why (`replay: not written
   to a node without the lock of an exchange, two
   names in conflict in one exchange, and a conflict that
   `:global.random_notify_name/3` or `:global.notify_all_name/3` decides.
+- A session of two `:global` name servers that has ended on one side only:
+  a locker that waits for ever, and names that are erased by a late answer.
 - A timer with less than 1000 ms left at a step before it fires.
 - Time outside the supported timer cases, including `send_after`,
   expired stop and start deadlines, and receives over two seconds. So there is no
@@ -1414,6 +1444,13 @@ programs have one outcome in the model, which makes this an equality.
   written down. The programs in which a name comes back are replayed
   on real nodes by the tests. The scripts are in
   `test/support/probes/global`.
+- Sessions that end on one side (step 184): the schedules of the locker
+  that never lets go and of the erased name were forced on the three
+  releases, and what ends them was tried. The hang was watched for 125
+  seconds. The connections that three real nodes without any global name
+  ended with after a cut (720 runs on each release), and the calls that did
+  not return, were looked for in the model with random searches, and all
+  of them were found.
 
 Not compared with real nodes, among others: the order of `Node.list/0`
 and of `:pg` members on different nodes (the tests sort them), a `:pg`

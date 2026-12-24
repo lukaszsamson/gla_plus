@@ -7684,3 +7684,148 @@ nodes apart for good was not decided.
 The scripts for the 676 runs and for the 80 slowed ones are not in the
 repository; the four named here are, with their commands and expected
 output. No gate runs them.
+
+## Step 184. A locker that never lets go, and a name that is erased
+
+Step 183 left two things that real name servers do on three nodes out of the
+model (A and C there), and had two points that nobody had looked at on real
+nodes. All of it was first run on OTP 27.3.4.21, 28.5.0.11 and 29.2.1, with
+the servers held in front of single messages as before. Four new scripts are
+in `test/support/probes/global`.
+
+**No global name is needed.** `no_names.exs` cuts a connection while a third
+node joins, with no name registered anywhere, and then calls `sync/0` and
+`register_name/2` on each node: two ways to join, three connections to cut,
+four places to hold a server or none, 30 runs of each case on each release.
+
+| of 720 runs | 27 | 28 | 29 |
+|---|---|---|---|
+| `register_name` does not return on two or three nodes | 46 | 78 | 81 |
+| `sync/0` does not return on one or two nodes | 201 | 199 | 157 |
+| of these with nobody held (180 runs) | 2 | 0 | 0 |
+
+The two runs with nobody held are normal nodes at normal speed. So what step
+183 left out for programs without names could hide a hang. The late message
+is now kept without a name as well, where the code can use `:global`. The
+generated module says whether it can (`GlaGlobal`, as `GlaCuts` says whether
+a link can be cut).
+
+A program that does not use `:global` cannot hang so. It can see the
+connections. Real nodes had 30 sets of connections at the end (over the six
+combinations of who joins and what is cut), and a random search found each
+of them in the model, with the late message and also without it. The orders
+of `nodeup` and `nodedown` were not all found with either in the time given
+to them (40 s each), so whether one is missing without the message is open.
+Keeping it for these programs costs too much. A check of step 155 in which a
+cut goes through three nodes in sync (one message, no `:global`) had 49,788
+states and took 16 s; with the message it was not finished after 1500 s. So
+it stays out for them, and the result has it among its assumptions
+(`connect_all: true`, code that can cut a link, no `:global`).
+
+**The closing node.** `late_new_nodes.exs`: a asks b to disconnect, b does,
+and a's `new_nodes` is behind that request in b's mailbox. b applied it in
+60 of 60 runs on each release: `resolved` is checked against the session,
+which is over, and `new_nodes` is not. The model dropped it, and does not
+any more. The last case of the script holds both ends in front of `resolved`
+and cuts: in the 28, 29 and 19 runs in which both were held the nodes had
+not connected again after two seconds, and had once one of them went on. The
+model lets them connect earlier. That allows more than real nodes do and
+hides nothing: a check that looks at connections or `nodedown` messages
+between the cut and the moment the servers go on can have a false alarm.
+Whether the other node's locker waits for a held server was seen both ways
+in step 183, and the model has the way without waiting; to wait is only to
+be later, which every step of the model can be.
+
+**A.** The smallest schedule (`stuck_locker.exs`): a and b are in sync, c
+joins a, c's server is held in front of `resolved`, b - c is cut. c goes on,
+lists b, and has a process connect to b and send `in_sync`. If b has
+answered c's first message on the new connection by then, b ends its session
+and c does not. c's locker sets the lock on b, c and the nodes c lists,
+tells b's locker (`lock_set`) and waits in `lock_is_set/5`, which has no
+`after`. b drops the message for its old tag. In 30 of 30 runs on each
+release every `register_name` on b and c waited, and in 27 of the 30 on a as
+well (in the other three a had been split off by the cut, and was free).
+`sync/0` waited on c.
+
+What ends it, 10 runs of each on each release:
+
+| later event | register_name |
+|---|---|
+| nothing, 125 s (3 runs) | waits on all nodes that c listed |
+| `sync/0` on each node | the same (a returns if it was split off); `sync/0` on c waits as well |
+| a third connection to the other two | the same |
+| the connection a - c is cut and made again | returns on a (28 of 30), waits on b and c |
+| the connection b - c is cut, by either | returns on all, or the cut starts the same thing between two others |
+| b stops | returns on the others |
+| a stops | waits on b and c |
+
+`global.erl` has no timer that would end it: the only ways out of
+`lock_is_set/5` are the message and a request of its own server to cancel,
+which comes with a nodedown of b, a removal of b, or `in_sync` from b.
+
+There is a milder form. When `in_sync` is there before the answer, both ends
+drop the session. Nobody holds a lock; `sync/0` waits on c and returns on b,
+and both sides can register one name.
+
+**C.** `erased_name.exs`: b and c are in sync, a joins c and then b, and the
+answer of b (`init_connect_ack`) reaches a behind the `resolved` of a and c,
+which lists b. a begins anew and removes the names of b's processes. It
+tells b to cancel, and b removes the names of a's processes if that is there
+before the `in_sync` of a. In every run a had lost the name, in 26 to 30 of
+30 b the other one too. Nothing repairs it by itself: not 125 seconds,
+`sync/0`, or another registration. The owner can register again
+(`re_register_name/2`), or the connection can be cut and made. A process on
+a that registers the name gets `:yes`, and the first owner is not told. A
+lock that a process of b had set on a goes the same way: a's own process
+gets it then, with both alive.
+
+**In the model.** All in the definitions `Gn...` and in the cut of a link:
+
+- `GnLateCut`: the late message is kept without a name (`GlaGlobal`); the
+  closing node keeps a `new_nodes` (`GnCut` then leaves its nodedown to be
+  handled).
+- `sys.gn_in`, `GnInSync`: an `in_sync` on its way, only where its receiver
+  does not list the sender, or loses it in the cut. In an exchange that
+  nothing disturbs it changes nothing, and there is no step for it. The
+  receiver drops its session (`sys.gn_quit`), or both do.
+- `sys.gn_held`, `GnStuck`: the locker that waits, with its lock on the
+  nodes it has. `GnLateLocks` includes it, so registrations, exchanges and
+  stale registrars wait for it as for any other lock. A cut takes a node out
+  of it, or ends it.
+- `sys.gn_ack`, `sys.gn_cancel`, `GnErase`: an answer of a session that is
+  over. Only where one of the two nodes has, or gets, a name or a lock of
+  the other's processes.
+- `GnQuiet`: time passes also while somebody waits for that lock.
+
+**Compared with real nodes.** The 720 runs on each release had 22
+combinations of who joins, what is cut and which calls hang. Random searches
+found each of them in the model, the rarest one (a single run) after 1.2
+million states. In step 96 one real run on a loaded machine had an end that
+the test does not expect (`{:ok, true, false}` for the winner of a conflict).
+The model had it before this step too; the test passed when it was run again.
+
+**What it costs.** The recorder of `scripts/compare_checks.sh` on 28, full
+tier, before and after. All 627 checks of the files with nodes and no names
+that were there before are the same, and those of the files with `:global`
+except for these. No verdict and no set of ends is different.
+
+| check | before | after |
+|---|---|---|
+| `three_nodes_global_heal` | 82,531 states, 20 s | 102,773, 24 s |
+| `three_nodes_global_pair_wait` | 241,764, 62 s | 430,320, 101 s |
+| `shared_waits` (step 156) | 241,764, 64 s | 430,320, 107 s |
+| `shared_read` (step 156) | 77,200, 19 s | 129,698, 28 s |
+| seven random searches | | the same verdict, another trace |
+
+The exhaustive check of the first new program (a cut while a node joins) was
+not finished after 600 s before the change; now it finds the hang after
+78,879 states.
+
+**The replay** refuses both, and says at which step. The script holds a name
+server in front of the messages of a whole exchange. For A the cut is one in
+which a third node takes part, which was refused before; for C the script
+would have to keep one answer of a session back over the exchange of another
+one. `REPRODUCED` is therefore never said of a hang that was not seen.
+
+`test/step184_global_stuck_and_erased_test.exs` has a program for each, with
+a control that passes exhaustively.

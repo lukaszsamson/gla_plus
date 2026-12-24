@@ -367,6 +367,26 @@ is a caller observation and supplies no completion position for the
 server. If you know the operation was rejected, record its actual
 failure and teach the sequential reference that transition.
 
+### Examples that race
+
+Each of these directories has a program that breaks a law only in some
+interleavings, and its repair. The two scenario files differ in the
+program and in nothing else: the first has a counterexample, the second
+passes.
+
+| Files in `examples/` | Law | The race |
+|---|---|---|
+| `late_reply/charged_twice.exs`, `charged_once.exs` | `at_most_once_per_request` | a retry beside a reply that is only late |
+| `stale_answer/left_in_mailbox.exs`, `nothing_left.exs` | `quiescent_mailboxes` | the late reply and the reply to the retry |
+| `shared_demand/over_demand.exs`, `within_demand.exs` | `demand_respected` | two publishers that both look before either sends |
+| `cancel/event_after_cancel.exs`, `cancel_is_last.exs` | `no_events_after_cancel` | a cancellation against an event being dispatched |
+| `replica/stale_read.exs`, `own_read.exs` | `read_your_writes` | a read against the replication of the write |
+| `transfer/stale_owner.exs`, `fenced_owner.exs` | `fenced_writes` | a transfer between an owner's check and its write |
+| `shutdown/lost_job.exs`, `handed_on.exs` | `clean_handoff` | a stop against a job accepted and not done |
+
+`test/step180_racing_laws_test.exs` runs them, and each first program
+once more without the race, where it passes.
+
 ### Recording stream histories
 
 Record asks, deliveries and cancellation at one boundary. For example,

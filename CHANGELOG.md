@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Seven examples of laws on programs that go wrong only in some
+  interleavings, each with its repair: `examples/late_reply`,
+  `stale_answer`, `shared_demand`, `cancel`, `replica`, `transfer` and
+  `shutdown`. See "Examples that race" in the guide "Scenarios and
+  properties".
+
 ## 0.1.0-beta.2
 
 ### Security

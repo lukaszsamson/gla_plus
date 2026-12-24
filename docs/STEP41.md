@@ -7389,3 +7389,58 @@ tag, and `scripts/fuzz.sh` at full size, which is not a gate.
 `mix format` of Elixir 1.21 indents a `do:` after a wrapped condition
 one column further than 1.20 does. The one place it showed, in
 `models/regex.ex`, is now a block, which both format alike.
+
+## Step 180. Laws on programs that race
+
+Most laws had been shown on programs that go wrong in nearly any order.
+Seven examples now go wrong only in some interleavings. Each has two
+scenario files that differ in the program and in nothing else, which
+the test compares: the original has a counterexample of the law, the
+repair passes exhaustively. `cover:` or `cover_finally:` says that the
+repair met the situation the original fails in. A third check runs the
+original without the race (the other party left out, or its steps put in
+order) and passes exhaustively. No law was added or changed.
+
+| Example | Law | Trace | Repair, distinct states | Without the race |
+|---|---|---|---|---|
+| `late_reply` | `at_most_once_per_request` | 20 | 42 | one buyer: 9 |
+| `stale_answer` | `quiescent_mailboxes` | 26 | 120 | one caller: 14 |
+| `shared_demand` | `demand_respected` | 9 | 161 | either publisher alone: 11 |
+| `cancel` | `no_events_after_cancel` | 11 | 528 | cancelled after the dispatch: 102 |
+| `replica` | `read_your_writes` | 10 | 39 | read after the replication: 32 |
+| `transfer` | `fenced_writes` | 9 | 94 | no transfer: 14; transfer first: 17 |
+| `shutdown` | `clean_handoff` | 17 | 2,010 | stopped when idle: 222 |
+
+A check takes 1.2 to 2.8 s, translation included; the 23 of
+`test/step180_racing_laws_test.exs` take 39 s, so the file is in the full
+tier. The first two use `clock: :quiet`: a server needs 30 ms for a
+request and its caller waits 50, so a timeout comes only when another
+caller was served first.
+
+`replica` uses `read_your_writes` and not `monotonic_reads`: its session
+writes and then reads once, so there is no earlier read to go back from.
+
+What a law is told decides what it sees. `demand_respected` keeps an
+account for each tag: the publishers share one demand, so their batches
+have one tag. With a tag for each publisher the fault would not be in
+the history. `no_events_after_cancel` sees the order in which the
+subscriber handled its messages. A subscriber that takes the
+confirmation out of its mailbox before an older event would record a
+violation that the feed did not cause.
+
+Found on the way and not changed:
+
+- `Process.monitor(pid, alias: :reply_demonitor)` stops a check as
+  unsupported (step 29). `stale_answer` uses `alias: :demonitor` and
+  gives the monitor up itself.
+- A replay script for one node does not compile when a server is listed
+  before one that its argument names (`servers: [aa: {A, {:pid, :bb}},
+  bb: {B, nil}]`: `undefined variable "p_bb"`). The check itself is not
+  affected. The examples list the named server first.
+- A replay script for one node does not show the faults of
+  `stale_answer` and `replica`: its timers are real, and its turns are
+  coarser than the model's steps, as `GlaPlus.Replay` says. Without the
+  script the BEAM shows both: the stale answer with two callers, the
+  stale read once in 100,000 runs, and never in 100,000 of the repair.
+- A trace says "callee is dead" where a local call times out
+  (`late_reply`, step 11). The exit reason on the same line is right.

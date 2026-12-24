@@ -1,28 +1,50 @@
 defmodule GlaPlus.Replay.Launcher do
   @moduledoc false
 
-  # On Unix OTP puts the port child in its own process group. The watcher
-  # is still in that group when it signals it, even if Elixir has just
-  # exited. It never has to look up or signal a saved process ID.
-  # The replay itself gets no launcher input. The watcher waits on a copy
-  # of the port input and also cleans up if the launcher loses the port.
+  # OTP puts the port child in its own process group. Further ports
+  # opened by the child can have groups of their own. At the deadline
+  # remember only descendants of this replay outside its group. Check
+  # their start times again before stopping survivors of the grace period.
   @watchdog ~S"""
   exec 3<&0
-  (
-    if IFS= read -r _ || kill -0 "$$"; then
-      trap '' TERM
-      kill -s TERM -- "-$$"
+  /bin/sh -c '
+    if IFS= read -r _ || kill -0 "$1"; then
+      trap "" TERM
+      children=$(ps -ax -o pid=,ppid=,pgid=,lstart= | awk -v root="$1" -v watcher="$$" "
+        { parent[\$1]=\$2; group[\$1]=\$3; birth[\$1]=\$4 \$5 \$6 \$7 \$8 }
+        END {
+          for (p in parent) {
+            q=p
+            while (q > 1 && q != watcher && q != root) q=parent[q]
+            if (q == root && group[p] != root) print p, birth[p]
+          }
+        }")
+      kill -s TERM "$1"
       sleep 1
-      kill -s KILL -- "-$$"
+      echo "$children" | while read -r pid birth; do
+        [ -n "$pid" ] && [ "$(ps -p "$pid" -o lstart= | tr -d " ")" = "$birth" ] && kill -s KILL "$pid"
+      done
+      kill -s KILL -- "-$1"
     fi
-  ) <&3 3<&- >/dev/null 2>&1 &
+  ' watcher "$$" <&3 3<&- >/dev/null 2>&1 &
   exec "$@" </dev/null 3<&-
   """
   @cleanup_timeout 3_000
   @max_receive_timeout 4_294_967_295
   @success_line ~r/(?:\A|\n)(?:REPRODUCED|OUTCOME MATCHED)\r?\n\z/
 
-  @doc "Runs a replay script in the current directory and returns its combined output and status."
+  # Allow startup and cleanup outside the distributed script's own limit.
+  def timeout(path) do
+    with {:ok, header} <- File.open(path, [:read, :binary], &IO.binread(&1, 512)),
+         true <- is_binary(header),
+         [_, ms] <- Regex.run(~r/^# GLA replay limit (\d{1,10}) ms$/m, header) do
+      String.to_integer(ms) + 10_000
+    else
+      _ -> 60_000
+    end
+  end
+
+  @doc "Returns stdout and status. Standard error goes directly to the terminal."
   def run(path, timeout_ms) do
     elixir = System.find_executable("elixir") || raise "elixir is missing from PATH"
     deadline = now() + timeout_ms
@@ -31,7 +53,6 @@ defmodule GlaPlus.Replay.Launcher do
       Port.open({:spawn_executable, "/bin/sh"}, [
         :binary,
         :exit_status,
-        :stderr_to_stdout,
         args: ["-c", @watchdog, "gla.replay", elixir, Path.expand(path)]
       ])
 
@@ -59,6 +80,9 @@ defmodule GlaPlus.Replay.Launcher do
 
   defp checked_status(0, output),
     do: if(Regex.match?(@success_line, output), do: 0, else: :no_verdict)
+
+  defp checked_status(1, output),
+    do: if(Regex.match?(~r/(?:\A|\n)NOT REPRODUCED\r?\n\z/, output), do: 1, else: :launch_failed)
 
   defp checked_status(status, _output), do: status
 

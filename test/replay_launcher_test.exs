@@ -81,6 +81,35 @@ defmodule GlaPlus.ReplayLauncherTest do
     assert output =~ "without a final verdict"
   end
 
+  test "stderr cannot supply a success verdict", %{tmp_dir: dir} do
+    path = script(dir, ~s|IO.puts(:stderr, "REPRODUCED")|)
+    assert {output, 2} = System.cmd("mix", ["gla.replay", path], stderr_to_stdout: true)
+    assert output =~ "without a final verdict"
+  end
+
+  test "a missing or invalid file is a launch failure", %{tmp_dir: dir} do
+    for path <- [Path.join(dir, "missing.exs"), script(dir, "defmodule")] do
+      assert {_, 4} = System.cmd("mix", ["gla.replay", path], stderr_to_stdout: true)
+    end
+  end
+
+  test "the distributed script supplies its limit", %{tmp_dir: dir} do
+    assert Launcher.timeout(script(dir, "# GLA replay limit 142000 ms\n")) == 152_000
+    assert Launcher.timeout(script(dir, "")) == 60_000
+  end
+
+  test "the deadline also ends a script's own OS port", %{tmp_dir: dir} do
+    path =
+      script(dir, """
+      port = Port.open({:spawn_executable, "/bin/sleep"}, [args: ["30"]])
+      IO.puts(Port.info(port, :os_pid) |> elem(1))
+      Process.sleep(15_000)
+      """)
+
+    assert {pid, :timeout} = Launcher.run(path, 2_000)
+    assert_dead(pid |> String.split("\n") |> hd())
+  end
+
   defp script(dir, source) do
     path = Path.join(dir, "a replay.exs")
     File.write!(path, source)

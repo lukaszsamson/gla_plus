@@ -5,9 +5,12 @@ defmodule Mix.Tasks.Gla.Replay do
 
   Runs a script written by `mix gla.check --replay` in the current directory
   and prints the script's output. On Unix, `--timeout` sets the execution
-  deadline in whole seconds (default: 60), including the child's startup.
+  deadline in whole seconds, including startup. By default it allows the
+  distributed script's own limit plus 10 seconds, or 60 seconds for scripts
+  without a declared limit.
 
-  The script's exit status is passed through. Status 0 requires a final
+  Status 1 requires a final `NOT REPRODUCED` line. A launch or script
+  error with status 1 exits with 4. Status 0 requires a final
   `REPRODUCED` or `OUTCOME MATCHED` line. The launcher exits with 2 if the
   script returns 0 without that line, or with 124 if the deadline expires.
   """
@@ -16,14 +19,15 @@ defmodule Mix.Tasks.Gla.Replay do
   @impl true
   def run(args) do
     {opts, paths, invalid} = OptionParser.parse(args, strict: [timeout: :integer])
-    timeout = Keyword.get(opts, :timeout, 60)
+    timeout = opts[:timeout]
 
-    if invalid != [] or length(paths) != 1 or timeout <= 0 do
+    if invalid != [] or length(paths) != 1 or (timeout != nil and timeout <= 0) do
       Mix.raise("usage: mix gla.replay REPLAY.exs [--timeout SECONDS]")
     end
 
     [path] = paths
-    {output, status} = GlaPlus.Replay.Launcher.run(path, timeout * 1_000)
+    limit = if timeout, do: timeout * 1_000, else: GlaPlus.Replay.Launcher.timeout(path)
+    {output, status} = GlaPlus.Replay.Launcher.run(path, limit)
     IO.binwrite(output)
 
     case status do
@@ -34,8 +38,12 @@ defmodule Mix.Tasks.Gla.Replay do
         Mix.shell().error("Replay exited successfully without a final verdict.")
         exit({:shutdown, 2})
 
+      :launch_failed ->
+        Mix.shell().error("Replay failed before reporting a verdict.")
+        exit({:shutdown, 4})
+
       :timeout ->
-        Mix.shell().error("Replay exceeded its #{timeout} s deadline.")
+        Mix.shell().error("Replay exceeded its #{div(limit, 1000)} s deadline.")
         exit({:shutdown, 124})
 
       status ->

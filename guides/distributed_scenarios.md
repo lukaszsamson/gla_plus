@@ -1066,8 +1066,12 @@ On Unix, `mix gla.replay REPLAY.exs` runs a generated script in the
 current directory and prints its output. It accepts exit status 0 only
 when the script ends with a complete `REPRODUCED` or `OUTCOME MATCHED`
 line. A script that exits with status 0 without that line makes the
-launcher exit with 2. Other script statuses pass through. The launcher
-allows 60 seconds by default, including the child's startup. Set a
+launcher exit with 2. Only standard output counts. Status 1 requires a
+final `NOT REPRODUCED` line. A missing file, syntax error or other exit 1
+without that verdict gives status 4. Other statuses pass through.
+The default deadline is the generated distributed script's own limit
+plus 10 seconds for startup and cleanup. Scripts without a declared
+limit get 60 seconds including startup. Set a
 different deadline with `--timeout SECONDS`. At the deadline the launcher
 sends `SIGTERM` and gives the script one second to stop before using
 `SIGKILL`. The deadline exits with status 124.

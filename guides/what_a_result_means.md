@@ -27,7 +27,8 @@ How many random runs to ask for. Measured on three known violations of
 traces of 300 to 900 steps (docs/STEP41.md, steps 112 and 114): ask
 for a depth of at least the length of the trace you are looking for
 (1.5 times was enough). With one TLC on the machine each was found in
-the first or second run, in 10 to 25 s of TLC, most of it TLC's start,
+the first or second run, in 10 to 25 s of TLC, most of it TLC's start (which has since
+become 4 to 6 s shorter),
 and a run of a thousand steps took a second or two; with many TLC
 processes at once on the same machine the same searches took minutes
 (step 112), so give a random search the machine. A run ends where

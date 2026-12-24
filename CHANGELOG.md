@@ -4,8 +4,8 @@
 
 ### Security
 
-Upgrade before starting test peers on a shared network. Earlier versions
-of the peer harness used a fixed cookie and listened on all interfaces.
+Update your checkout before starting test peers on a shared network. The
+peer harness in the repository before this tag used a fixed cookie and listened on all interfaces.
 Anyone able to reach a running peer and use that cookie could execute
 code on it.
 
@@ -16,6 +16,36 @@ a peer uses the user's default cookie. A newly started epmd binds to
 loopback too. An existing epmd keeps its own settings. The standalone
 Group, Highlander and Oban reproductions also use private cookies and
 loopback. The harness works on OTP 27 again.
+
+### Corrections after review
+
+- A server started under `{:global, name}` registers on one node after
+  the other, as `:global.register_name/2` does. It was one step, and a
+  check could pass that real nodes fail.
+- Everything sent before a disconnect that a name server asks for
+  arrives, of every kind and in order. An exit signal was dropped.
+- A cut during a registration or an exchange of names is mended when
+  the lock is deleted. A registration without its lock takes the old
+  name away.
+- A result says when the ends of the runs are not known:
+  `terminals: nil` with `terminals_reason`. It was an empty list.
+- With the experimental `node_steps: :together`, a process that made
+  references, unique integers or timers for ever could hide a crash
+  behind an inconclusive end. A reduced search that stops at any limit
+  is done again with the steps apart.
+- A replay script follows the `:global` name servers step by step. It
+  could say REPRODUCED although they had taken another order. A timer
+  under one second with steps before it fires is refused when the
+  script is written. A killed script ends with 143.
+- `:gen_server.abcast`, `Node.spawn` and `:erpc.cast` follow OTP on
+  arguments of the wrong kind.
+- A program's own lock on the resource `:global` is unsupported.
+
+### Speed and tests
+
+- A small check takes 2 to 4 s instead of 6 to 16 s.
+- `mix test` runs a fast tier. `scripts/matrix.sh` runs the full tier
+  on Elixir 1.19 with OTP 27, 1.20 with OTP 28 and 1.21 with OTP 29.
 
 ### Distributed checks and replay
 
@@ -54,7 +84,7 @@ loopback. The harness works on OTP 27 again.
   This prevents older VMs from loading incompatible BEAM files.
 
 **Rerun earlier passing distributed scenarios.** The checker now explores
-several schedules that earlier versions missed.
+several schedules that the code before this tag missed.
 
 - Fixed false exhaustive passes with experimental `node_steps: :together`
   when a loop sends to a dead remote pid or sleeps for zero time under

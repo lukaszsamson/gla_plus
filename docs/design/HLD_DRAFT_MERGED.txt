@@ -1791,8 +1791,8 @@ After beta.2, in this order
      monitors; start and shutdown deadlines.
   6. Model: :pg monitor updates with several changes; Node.spawn with a
      cut or a lost node; more of :erpc's deadlines.
-  7. A control for the generated Registry programs that finds a
-     reversed keys/2 order.
+  7. DONE (step 181): a control for the generated Registry programs that
+     finds a reversed keys/2 order.
   8. Fairness and liveness: a design note first.
 
 Remaining limits

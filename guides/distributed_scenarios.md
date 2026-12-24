@@ -953,6 +953,58 @@ the counterexample is of:
 | other entries of `checks:` (`:no_stray_messages`, `:no_leftover_monitors`, ...) | `OUTCOME MATCHED`: what they are about (mailboxes, monitors, timers, locks, tables, supervisors at the end) is not compared with the model's. |
 | an invariant or property of TLA+ (`invariants: ["Name"]`, `properties:`, `refines:`), `NoWaitCycle` | `OUTCOME MATCHED`: it is about the model's state, which the script does not rebuild. |
 
+### What a verdict does not show
+
+`REPRODUCED` means that the violation was seen on real nodes, at the end
+of a run in which everything the script looks at was as in the trace. It
+does not mean that every transition of the trace was confirmed.
+
+| Verdict | Forced | Observed and compared | Not shown |
+|---|---|---|---|
+| `REPRODUCED` | the order of the steps, what `GlaPlus.Model.choose/1` gives, when packets arrive and when nodes connect, stop and start | the steps and the end as below, and the property, violated on the nodes | the list below |
+| `OUTCOME MATCHED` | the same | the steps and the end | the same list, and the property |
+| `NOT REPRODUCED` | the same | the steps matched; the end, or the property, did not | that the violation cannot happen in another run |
+| `COULD NOT REPLAY` | the steps before the one it names | those steps | anything about the violation |
+
+At a step of a process the script compares which operation comes next and
+on which line, the message of a send, call, cast or reply, the value a
+function or callback returns (with the new state of the server), the
+message that is taken from the mailbox, and how many processes were
+started. After every step it compares who has ended and why, the
+connections if the step changed them, and the timers still running. At
+the end it compares results, reasons of exits and states of servers.
+
+Not observed:
+
+- To whom a message goes, at the step that sends it. The script compares
+  sender and receiver when a packet arrives at another node, and the
+  mailbox when the receiver takes the message.
+- The arguments and results of other calls: `Process.monitor/1`,
+  `Process.link/1`, `Process.whereis/1`, `Process.alive?/1`,
+  `Process.exit/2`, a use of a shared ETS table, the start of a process.
+  A wrong result shows only in what the process does next. (The answers
+  of `:global`, of `:pg` and of `cancel_timer` are compared.)
+- Steps at which the script does nothing: a signal inside one node, time
+  that passes, a lock server that gives up the lock of a disconnected
+  holder, a process that is forgotten, a request or update that arrived
+  with an earlier packet, and the steps of the name servers in a trace
+  without global names (the script prints how many it left out).
+- A signal that nobody looks at afterwards. Its arrival could be missing
+  from the script and the verdict would be the same.
+- What is left at the end: messages, monitors, timers, tables and packets
+  still on a connection. Only a function of the view that reads
+  `messages` sees the mailboxes.
+- That the run is over. `finished` in the view is the model's, and for a
+  `finally:` nobody is let go on to see whether more would happen. Only
+  `Deadlock` does that, for the time of `wait:`.
+- Which reference, function or stack trace a term holds (below).
+
+Limits of what can be replayed at all: no `:pg` monitors, no timer with
+less than a second left at a step before it fires, no remote `Node.spawn`,
+no registration of a global name that arrives late, and a script that is
+killed before the VM has read it ends with status 0 and no verdict. The
+last part of this section has the full list.
+
 The comparison of steps and of the end makes no difference between two
 references, two functions or two stack traces: a run in which the wrong
 reference is passed around looks the same to it. An Elixir function of

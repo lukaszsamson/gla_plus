@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The generated Registry programs compare the order of `Registry.keys/2`,
+  with a control that finds it reversed.
+- The guides say what a replay verdict shows and what the script does not
+  observe. On one node `REPRODUCED` is about the scenario's `replay:` entry
+  only.
+
 ## 0.1.0-beta.2
 
 ### Security

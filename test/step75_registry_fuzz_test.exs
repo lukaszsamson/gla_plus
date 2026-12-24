@@ -5,9 +5,10 @@ defmodule GlaPlus.Step75RegistryFuzzTest do
 
     * used by three processes: register, unregister, lookup, keys,
       count, update_value, whereis_name;
-    * whose processes end, by themselves or killed, with keys held.
+    * whose processes end, by themselves or killed, with keys held;
+    * whose processes hold several keys, for the order of `keys/2`.
 
-  Both with the model of the Registry and with Elixir's own source.
+  All with the model of the Registry and with Elixir's own source.
 
   Every program has one outcome on the BEAM, and the model must have
   that one and no other. Where time is in the program, the model's
@@ -18,6 +19,7 @@ defmodule GlaPlus.Step75RegistryFuzzTest do
   """
   use ExUnit.Case, async: false
   alias GlaPlus.Fuzz
+  alias GlaPlus.Fuzz.Race
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -261,4 +263,134 @@ defmodule GlaPlus.Step75RegistryFuzzTest do
     seed!()
     check(for(_ <- 1..(2 * count()), do: registry_ending_program()), spawns: 7, registry: :source)
   end
+
+  # ---- the order of keys/2 --------------------------------------------
+  #
+  # Elixir's documentation promises no order. The real one is the newest
+  # registration first, for the registries that the model has (step 181 in
+  # docs/STEP41.md), and the model gives that. The programs above seldom
+  # ask a process with two keys. In these each process first registers two
+  # or three, then come changes, and at the end the keys of all are read.
+  # (A generator of its own: the programs above stay those of their seed.)
+  defp registry_keys_program(partitions \\ [1, 2, 4]) do
+    kind = Enum.random([:unique, :duplicate])
+    actors = [:me, :h1]
+
+    # (in a :unique registry no two processes want the same key at first)
+    pools =
+      if kind == :unique,
+        do: %{me: [:a, :b, :c], h1: [:d, :e]},
+        else: %{me: [:a, :b, :c], h1: [:a, :b, :c]}
+
+    first =
+      for actor <- actors, k <- Enum.take_random(pools[actor], Enum.random(2..3)), do: {actor, k}
+
+    held = Enum.group_by(first, &elem(&1, 0), &elem(&1, 1))
+
+    {changes, _held} =
+      Enum.map_reduce(1..(1 + :rand.uniform(3)), held, fn i, held ->
+        actor = Enum.random(actors)
+        mine = held[actor]
+        free = pools[actor] -- mine
+
+        # (a key of its own again: refused in a :unique registry, not
+        # modelled in a :duplicate one)
+        again = if kind == :unique, do: mine, else: []
+
+        cmd =
+          Enum.random(
+            for(k <- free, _ <- 1..2, do: {:reg, k, i}) ++
+              for(k <- again, do: {:reg, k, i}) ++
+              for(k <- mine, do: {:unreg, k}) ++
+              [:keys]
+          )
+
+        mine =
+          case cmd do
+            {:reg, k, _} -> Enum.uniq([k | mine])
+            {:unreg, k} -> mine -- [k]
+            :keys -> mine
+          end
+
+        {{actor, cmd}, Map.put(held, actor, mine)}
+      end)
+
+    # (every process is asked before the changes too: one of them can
+    # leave a process with one key)
+    commands =
+      for({actor, k} <- Enum.shuffle(first), do: {actor, {:reg, k, 0}}) ++
+        for(actor <- actors, do: {actor, :keys}) ++ changes
+
+    calls =
+      Enum.map(commands, fn
+        {:me, cmd} -> "rop(#{inspect(cmd)})"
+        {actor, cmd} -> "rask(#{actor}, #{inspect(cmd)})"
+      end)
+
+    lines = for {call, i} <- Enum.with_index(calls, 1), do: "  r#{i} = #{call}"
+
+    """
+    isolated(fn ->
+      {:ok, _} = Registry.start_link(keys: #{inspect(kind)}, name: :fz_r, partitions: #{Enum.random(partitions)})
+      me = self()
+      h1 = spawn_link(fn -> rhelper(me) end)
+    #{Enum.join(lines, "\n")}
+      {#{Enum.map_join(1..length(lines), ", ", &"r#{&1}")}, Registry.keys(:fz_r, me), Registry.keys(:fz_r, h1)}
+    end)
+    """
+  end
+
+  @tag :full
+  test "Registry: the keys of a process, in their order" do
+    seed!()
+    check(for(_ <- 1..max(1, div(count(), 2)), do: registry_keys_program()), spawns: 5)
+  end
+
+  @tag :full
+  test "Registry from Elixir's source: the keys of a process, in their order" do
+    seed!()
+    # (one partition: the source makes the names of several at run time)
+    programs = for _ <- 1..max(1, div(count(), 4)), do: registry_keys_program([1])
+    check(programs, spawns: 5, registry: :source)
+  end
+
+  # The control: a copy of the kernel in which keys/2 gives the oldest key
+  # first. A program of each seed has to differ from the BEAM, and in
+  # nothing but the order. (Fixed seeds, not the one of the day.)
+  @reversed_keys {"RgKeys(S \\ {e}) \\o <<e.key>>", "<<e.key>> \\o RgKeys(S \\ {e})"}
+
+  @tag :full
+  test "generated programs find keys/2 in the wrong order, on every seed" do
+    found =
+      Race.with_kernel(@reversed_keys, fn ->
+        for seed <- 1..5 do
+          :rand.seed(:exsss, {seed, seed, seed})
+          {seed, Enum.find(1..8, fn _ -> only_order_differs?(registry_keys_program()) end)}
+        end
+      end)
+
+    IO.puts(
+      "\nkeys/2 reversed: " <>
+        Enum.map_join(found, ", ", fn {seed, k} -> "seed #{seed}: program #{k || "none"}" end)
+    )
+
+    for {seed, k} <- found, do: assert(k, "no program of seed #{seed} finds keys/2 reversed")
+  end
+
+  defp only_order_differs?(program) do
+    case Fuzz.Proc.compare([program], helpers: @helpers, spawns: 5) do
+      [:same] ->
+        false
+
+      [{:different, {:ok, {:ok, real}}, {:ok, {:ok, model}}}] ->
+        assert sorted(real) == sorted(model), program
+        true
+
+      other ->
+        flunk("#{program}   #{inspect(other, limit: 400, printable_limit: 4000)}")
+    end
+  end
+
+  defp sorted(results),
+    do: for(r <- Tuple.to_list(results), do: if(is_list(r), do: Enum.sort(r), else: r))
 end

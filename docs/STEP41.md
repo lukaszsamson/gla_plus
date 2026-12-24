@@ -7444,3 +7444,61 @@ Found on the way and not changed:
   stale read once in 100,000 runs, and never in 100,000 of the repair.
 - A trace says "callee is dead" where a local call times out
   (`late_reply`, step 11). The exit reason on the same line is right.
+
+## Step 181. Registry keys order and what a replay verdict shows
+
+Elixir documents `Registry.keys/2` as "in no particular order". The
+real order is the newest registration first: the keys of a process are
+in one ETS table of type `duplicate_bag` under its pid, `:ets.select/2`
+gives them oldest first and `gather_keys/3` turns the list round.
+Measured on 1.19.7 with OTP 27.3.4.21, 1.20.5 with 28.5.0.11 and
+1.21.0-rc.0 with 29.2.1, with random registrations, removals and refused
+registrations, up to 5,000 keys of a process and 1,000 to 3,000
+processes: `:unique` and `:duplicate` with 1, 2 and 8 partitions never
+gave another order. `{:duplicate, :key}` gives the same with one
+partition and another order with more (the keys of one partition after
+those of the other); the model refuses that kind. So the model, newest
+first, is right and stays, but an order that Elixir does not promise can
+change with a release: the generated programs would then differ.
+
+Of 192 generated programs (16 of each of the two old generators, on six
+seeds) one could notice a reversed `keys/2`: the others never ask a
+process that has two keys. A generator of its own now has each process register
+two or three keys first, and reads the keys of all in order, with 1, 2 or
+4 partitions. The programs of the older tests are the same for a seed as
+before. With `keys/2` reversed in a copy of the kernel, the first program
+of each of the seeds 1 to 5 differs, and only in the order.
+
+A false pass found on the way: the model has one partition whatever
+`partitions:` says, and gave `lookup/2` and `dispatch/3` in the order of
+registration. In a `:duplicate` registry with more partitions the real
+order goes by the partition of each process (`partitions: 4`, values 1 to
+4 by four processes: `[2, 3, 4, 1]` on 1.20.5, `[1, 2, 3, 4]` in the
+model), and `dispatch/3` calls its function once for each partition with
+entries (`[[1], [3], [2, 4]]`). Both now stop the check as unsupported
+when the entries of the key belong to two or more processes. On the three
+version pairs the same random operations of four processes ran on
+registries with 1, 2, 4 and 8 partitions (300 rounds of 25): only these
+two gave anything else than with one partition, and only for two or more
+processes. The entries of one process came in the order of registration
+and in one call. `:unique` registries, `values/3`, `keys/2`, `count/1`
+and the rest never differed. The model remembers the partitions beside
+the registry's metadata, under a key that `meta/2` does not take, and
+reads it only when a key has several processes: one step more for such a
+lookup (at most 1.3% more states in 14 checks), none for others. No
+existing scenario or test stops.
+
+OTP 27 (27.3 to 27.3.4.21) can abort with `shrink() Assertion failed`
+in `erl_db_hash.c` when 64 processes register and unregister in a tight
+loop; OTP 28 and 29 did not in the same run.
+
+The guide "Distributed scenarios" now says for each replay verdict what
+was forced, what was compared and what was not. `REPRODUCED` is the
+violation seen on real nodes together with what the script compares, not
+every transition of the trace: to whom a message goes is not compared at
+the step that sends it, nor are the arguments and results of calls such
+as `Process.monitor/1`, `Process.whereis/1` or a use of ETS, and that the
+run is over is the model's word. On one node the verdict is about the
+`replay:` entry alone: with `replay: [alice: {:ok, :ok}]` the lost update
+example says REPRODUCED, and nothing of the violation was looked at. The
+guides say so; the script is as it was.

@@ -59,8 +59,18 @@ end were compared (the guide "Distributed scenarios" has the table).
 
 On one node, replay is coarser than the model: a turn lasts until the process waits,
 and timers fire by the real clock. When the script cannot follow the
-trace it says `COULD NOT REPLAY`; it never reports a reproduction it
-did not see.
+trace it says `COULD NOT REPLAY`.
+
+`REPRODUCED` does not say that every transition of the trace was
+confirmed. With `nodes:` it says that the violation was seen on real
+nodes, together with the steps and the end as far as the script looks at
+them; the guide "Distributed scenarios" lists what it does not look at.
+On one node it says that the processes ended as the scenario's `replay:`
+entry expects. The script does not ask for the property and does not
+compare the steps, so the entry has to name something that only the
+violation gives: with `replay: [alice: {:ok, :ok}]` the lost update of
+"Getting started" is `REPRODUCED` too, and the repaired program returns
+the same.
 
 ## A pass
 
@@ -98,7 +108,13 @@ model instead, because their own code is built on machinery the model
 has no use for: `Registry`, `:pg` and the locks and names of `:global`
 (`lib/gla_plus/models`). They are compared with the BEAM case by case
 in the tests, and the ones that work across nodes with real `:peer`
-nodes; what they leave out stops a check as unsupported.
+nodes; what they leave out stops a check as unsupported. For `Registry`
+that is listeners, `select` and `match`, `dispatch` with
+`parallel: true`, `keys: {:duplicate, :key}` and `{:duplicate, :pid}`,
+one process with the same `:duplicate` key twice, and, in a `:duplicate`
+registry with `partitions:` above 1, `lookup/2` and `dispatch/3` of a key
+that several processes have: their order depends on the partition each
+pid is hashed to.
 `persistent_term`, `counters` and `atomics` are kernel state.
 
 ## Floats

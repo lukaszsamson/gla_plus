@@ -131,7 +131,8 @@ Both clients return `:ok`, as they do in the repaired program too. What
 shows the bug is the counter: 1 after two increments. The verdict
 compares what the script saw with the scenario's `replay:` entry
 (`replay: [counter: {:state, 1}]` in `lost_update.exs`); a scenario
-without one gets the report and `NO VERDICT`. The exit status is 0 for
+without one gets the report and `NO VERDICT`. The property itself is not
+asked, so write there what only the bug gives. The exit status is 0 for
 `REPRODUCED`, 1 for `NOT REPRODUCED`.
 
 ## The repair

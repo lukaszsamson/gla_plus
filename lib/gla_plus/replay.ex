@@ -32,7 +32,10 @@ defmodule GlaPlus.Replay do
 
   The verdict (`REPRODUCED` or `NOT REPRODUCED`) is about the
   expectation the caller gives, and needs a counterexample: a result
-  without a trace has no schedule to reproduce. Without an expectation
+  without a trace has no schedule to reproduce. The script does not ask for
+  the property and does not compare the steps: an expectation that a run
+  without the violation meets too gives `REPRODUCED` and shows nothing.
+  Without an expectation
   the script prints what it observed and `NO VERDICT`. "Still waiting" means: not finished when the
   script looked, `wait` milliseconds (300 by default) after the last
   turn. That is an observation, not a proof that the client waits for
@@ -66,6 +69,17 @@ defmodule GlaPlus.Replay do
   of TLA+) a run that matches ends with `OUTCOME MATCHED`: the steps and
   the end were the model's, and the property was not asked. See
   `GlaPlus.Replay.Nodes`.
+
+  `REPRODUCED` does not mean that every transition of the trace was
+  confirmed. At a step the script compares the operation and its line, the
+  message or returned value, what is taken from the mailbox, who has ended
+  and which nodes are connected. It does not compare to whom a message is
+  sent (only where it arrives on another node or is taken), the arguments
+  and results of calls such as `Process.monitor/1`, `Process.whereis/1` or
+  a use of ETS, signals inside one node, a signal that nobody looks at
+  afterwards, or what is left in mailboxes, tables and connections at the
+  end. That the run is over (`finished`) is the model's word. The guide
+  "Distributed scenarios" has the list for each verdict.
 
   A trace that is known not to be possible like that gets no script:
   `script/3` raises "cannot replay this trace: step N: ..." or "cannot

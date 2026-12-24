@@ -7366,3 +7366,26 @@ gave the same verdicts, counts, ends and traces
 (`scripts/compare_checks.sh`); 11 vacuous ones differ only in the
 probe run. The fast tier on 1.20 went from 1,366 s to 457 s, run back
 to back under different load.
+
+## Validation before beta.2
+
+On the tree after step 179, with the three pairs 1.19.7 on OTP
+27.3.4.21, 1.20.5 on OTP 28.5.0.11 and 1.21.0-rc.0 on OTP 29.2.1.
+
+- `scripts/matrix.sh`: 1,711, 1,712 and 1,712 passed, none failed, in
+  1,150, 1,163 and 1,160 s.
+- `scripts/check.sh` with dialyzer: 432 passed, none failed.
+- Replay with `GLA_REPLAY_RUNS=20`: the ten replay files on OTP 28,
+  179 tests and 5,477 runs on real nodes; the name-server and timer
+  files (steps 156, 171 and 176) on OTP 27 and 29, 32 tests and 1,520
+  runs each. No test failed.
+- `mix docs --warnings-as-errors` and `mix hex.build`; the unpacked
+  package as a path dependency of a new project ran three examples
+  with the verdicts their files state.
+
+Not checked here: the install as a git dependency, which needs the
+tag, and `scripts/fuzz.sh` at full size, which is not a gate.
+
+`mix format` of Elixir 1.21 indents a `do:` after a wrapped condition
+one column further than 1.20 does. The one place it showed, in
+`models/regex.ex`, is now a block, which both format alike.

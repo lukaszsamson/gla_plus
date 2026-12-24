@@ -485,8 +485,9 @@ defmodule GlaPlus.Models.Regex do
   # by shape, wider than where it shows, never narrower.
   if List.to_integer(:erlang.system_info(:otp_release)) < 28 do
     defp supported(ast, fl) do
-      if start_look?(ast) and (not literal_first?(ast) or (elem(fl, 1) and look_before_bol?(ast))),
-        do: Prelude.unsupported(:regex_lookahead)
+      if start_look?(ast) and (not literal_first?(ast) or (elem(fl, 1) and look_before_bol?(ast))) do
+        Prelude.unsupported(:regex_lookahead)
+      end
 
       look_captures(ast, false, false)
     end

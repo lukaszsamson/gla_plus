@@ -97,7 +97,12 @@ ETS, every sampled result must occur among the model's ends. Scheduling
 itself is still nondeterministic. A disagreement writes a standalone test
 under `_gla/failures` with the observed value, so rerunning the test does
 not require sampling a rare race again. Sequential batches are shrunk by
-rerunning both sides with fewer statements and simpler inputs.
+rerunning both sides with fewer statements, simpler inputs and subtrees
+of nested expressions. Seven batches cover both orders of every pair
+of integers, atoms, tuples, maps, empty lists, nonempty lists and binaries.
+The Task race varies the sequence of ETS inserts, conditional inserts and
+deletes on both sides. A smaller race replaces its parent only when the
+same delays produce the same missing BEAM result again.
 
 ## Upstream checks are not a gate
 

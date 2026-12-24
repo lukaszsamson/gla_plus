@@ -42,6 +42,22 @@ defmodule GlaPlus.DifferentialTest do
     assert {[{0, 0, 0, 0}], _} = D.shrink(seq, mismatch, compare)
 
     {_, x, y, flag} = D.race(p)
-    assert {:different, _, _} = D.compare({:race, {1, x, y, flag}}, D.delays(p, 3), true)
+    race = {1, x, y, flag}
+    assert {:different, {_, obs}, _} = lost = D.compare({:race, race}, D.delays(p, 3), true)
+
+    assert {_, {:different, {_, ^obs}, _}} =
+             D.shrink_race(race, lost, &D.compare({:race, &1}, [&2], true))
+  end
+
+  test "shrinking a race keeps the exact sampled result, even if a different bug appears" do
+    original = {{:ets, [:delete, :insert], [:insert_new]}, 0, 0, false}
+    lost = {:different, {[0, 4], {:ok, :missing}}, [:other]}
+
+    compare = fn {{:ets, worker, _}, _, _, _}, [0, 4] ->
+      if :delete in worker, do: lost, else: {:different, {[0, 4], {:ok, :other}}, []}
+    end
+
+    assert {{{:ets, [:delete], []}, 0, 0, false}, ^lost} = D.shrink_race(original, lost, compare)
+    assert {^original, ^lost} = D.shrink_race(original, lost, fn _, _ -> :same end)
   end
 end

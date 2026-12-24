@@ -30,16 +30,67 @@ defmodule GlaPlus.Fuzz.Differential do
 
   # Compose the inner expressions with an outer operation, so the reduction
   # can try removing the outer operation independently of the operands.
-  def sequential(%{numbers: ns}) do
-    ns
-    |> Enum.chunk_every(2)
-    |> Enum.with_index()
-    |> Enum.map(fn {[x, y], i} -> {i, x, y, rem(x + y + i, 3)} end)
+  def sequential(%{numbers: [x, y | _] = ns, delays: seed, index: i}) do
+    basic =
+      ns
+      |> Enum.chunk_every(2)
+      |> Enum.with_index()
+      |> Enum.map(fn {[x, y], i} -> {i, x, y, rem(x + y + i, 3)} end)
+
+    # Cycle the right operand through the term classes independently of
+    # the seed. Seven batches cover both orders of each pair.
+    comparisons = for j <- 0..6, do: {{:compare, j, rem(j + i, 7)}, x, y, 0}
+    {tree, _} = tree(:rand.seed_s(:exsss, {seed, 5, 6}), 4)
+    basic ++ comparisons ++ [{{:tree, tree}, x, y, 0}]
   end
+
+  defp tree(state, 0) do
+    {i, state} = :rand.uniform_s(7, state)
+    {i - 1, state}
+  end
+
+  defp tree(state, depth) do
+    {choice, state} = :rand.uniform_s(7, state)
+    op = elem({:closure, :guard, :catch, :dict, :map, :pair, :less}, choice - 1)
+    {left, state} = tree(state, depth - 1)
+
+    if op in [:pair, :less] do
+      {right, state} = tree(state, depth - 1)
+      {{op, left, right}, state}
+    else
+      {{op, left}, state}
+    end
+  end
+
+  defp term(i) when is_integer(i),
+    do: elem({"x", ":blue", "{x, y}", "%{x => y}", "[]", "[y, x]", "<<y, x>>"}, i)
+
+  defp term({:pair, l, r}), do: "{#{term(l)}, #{term(r)}}"
+  defp term({:less, l, r}), do: "(input(#{term(l)}) < input(#{term(r)}))"
+  defp term({:map, t}), do: "Map.fetch!(%{x => #{term(t)}}, x)"
+  defp term({:closure, t}), do: "(fn item -> {item, x} end).(#{term(t)})"
+
+  defp term({:guard, t}),
+    do: "(case #{term(t)} do z when is_integer(z) -> z + y; z -> {z, :other} end)"
+
+  defp term({:catch, t}), do: "(try do throw({y, #{term(t)}}) catch {^y, caught} -> caught end)"
+  defp term({:dict, t}), do: "(Process.put(:item, #{term(t)}); Process.delete(:item))"
+
+  defp subtrees(t) when is_integer(t), do: []
+  defp subtrees({op, t}), do: [t | for(v <- subtrees(t), do: {op, v})]
+
+  defp subtrees({op, l, r}),
+    do: [l, r] ++ for(v <- subtrees(l), do: {op, v, r}) ++ for(v <- subtrees(r), do: {op, l, v})
 
   defp expression({which, a, b, outer}) do
     body =
       case which do
+        {:tree, tree} ->
+          term(tree)
+
+        {:compare, l, r} ->
+          "left = input(#{term(l)}); right = input(#{term(r)}); {left < right, left == right, left > right}"
+
         0 ->
           "case {x, y} do {^x, z} when z <= x and is_integer(z) -> {:le, z}; _ -> :gt end"
 
@@ -105,7 +156,7 @@ defmodule GlaPlus.Fuzz.Differential do
         2 -> "try do throw({y, v}) catch {^y, value} -> {value, x} end"
       end
 
-    "x = input(#{a}); y = input(#{b}); v = (#{body}); #{result}"
+    "x = input(#{a}); y = input(#{b}); _ = {x, y}; v = (#{body}); #{result}"
   end
 
   defp source(name, {:seq, expressions}) do
@@ -184,17 +235,18 @@ defmodule GlaPlus.Fuzz.Differential do
           end
           """
 
-        5 ->
+        {:ets, worker, caller} ->
           """
           def run(a, b) do
             table = :ets.new(:values, [:public, :set])
             true = :ets.insert(table, {:key, #{x}})
             task = Task.async(fn ->
               delay(a)
-              :ets.#{if flag, do: "insert", else: "insert_new"}(table, {:key, #{x + y + 1}})
+              #{ets(worker, x + y + 1)}
               :ets.lookup(table, :key)
             end)
             delay(b)
+            #{ets(caller, x + 1)}
             first = :ets.lookup(table, :key)
             {first, Task.await(task, :infinity)}
           end
@@ -209,6 +261,18 @@ defmodule GlaPlus.Fuzz.Differential do
       #{body}
     end
     """
+  end
+
+  defp ets(actions, n) do
+    Enum.map_join(actions, "\n", fn
+      :delete -> ":ets.delete(table, :key)"
+      op -> ":ets.#{op}(table, {:key, #{n}})"
+    end)
+  end
+
+  def race(%{numbers: [x, y, a, b, c, d | _], kind: 5}) do
+    ops = fn ns -> Enum.map(ns, &elem({:insert, :insert_new, :delete}, rem(&1, 3))) end
+    {{:ets, ops.([a, b]), ops.([c, d])}, x, y, false}
   end
 
   def race(%{numbers: [x, y, z | _], kind: k}), do: {k, x, y, rem(z, 2) == 0}
@@ -251,13 +315,46 @@ defmodule GlaPlus.Fuzz.Differential do
       reraise "seed #{p.seed}, program #{p.index}: #{Exception.message(error)}", __STACKTRACE__
   end
 
-  # Keep a concrete observation, even when a race is no longer sampled.
-  # Only deterministic batches can be reduced by comparing a fresh run.
-  defp shrink({:race, _} = program, different), do: {program, different}
+  # Losing a rare schedule during reduction must never lose its witness.
+  defp shrink({:race, race}, different) do
+    {small, mismatch} = shrink_race(race, different, &compare({:race, &1}, [&2]))
+    {{:race, small}, mismatch}
+  end
 
   defp shrink({:seq, expressions}, different) do
     {small, mismatch} = shrink(expressions, different, &compare({:seq, &1}, [[]]))
     {{:seq, small}, mismatch}
+  end
+
+  def shrink_race(
+        {kind, x, y, flag} = program,
+        {:different, {delay, beam}, _} = different,
+        compare
+      ) do
+    shorter =
+      case kind do
+        {:ets, left, right} ->
+          for(
+            {_, i} <- Enum.with_index(left),
+            do: {{:ets, List.delete_at(left, i), right}, x, y, flag}
+          ) ++
+            for {_, i} <- Enum.with_index(right),
+                do: {{:ets, left, List.delete_at(right, i)}, x, y, flag}
+
+        _ ->
+          []
+      end
+
+    candidates = shorter ++ [{kind, x, y, false}, {kind, 0, y, flag}, {kind, x, 0, flag}]
+
+    Enum.find_value(candidates, {program, different}, fn candidate ->
+      if candidate != program do
+        case compare.(candidate, delay) do
+          {:different, {^delay, ^beam}, _} = smaller -> shrink_race(candidate, smaller, compare)
+          _ -> nil
+        end
+      end
+    end)
   end
 
   def shrink(expressions, different, compare) do
@@ -272,12 +369,21 @@ defmodule GlaPlus.Fuzz.Differential do
 
     single = if length(expressions) > 1, do: Enum.map(expressions, &[&1]), else: []
 
-    Enum.find_value(single ++ drops ++ simpler, {expressions, different}, fn candidate ->
-      case compare.(candidate) do
-        :same -> nil
-        mismatch -> shrink(candidate, mismatch, compare)
+    branches =
+      for {{{:tree, t}, x, y, o}, i} <- indices,
+          v <- subtrees(t),
+          do: List.replace_at(expressions, i, {{:tree, v}, x, y, o})
+
+    Enum.find_value(
+      single ++ drops ++ branches ++ simpler,
+      {expressions, different},
+      fn candidate ->
+        case compare.(candidate) do
+          :same -> nil
+          mismatch -> shrink(candidate, mismatch, compare)
+        end
       end
-    end)
+    )
   end
 
   def regression(p, {kind, _} = program, delay, beam) do
@@ -327,7 +433,7 @@ defmodule GlaPlus.Fuzz.Differential do
 
     if fault do
       File.write!(path, source)
-      Loader.compile_file(path)
+      Code.with_diagnostics(fn -> Loader.compile_file(path) end)
     end
 
     observed = Enum.map(schedules, fn delay -> {delay, beam(name, delay)} end)

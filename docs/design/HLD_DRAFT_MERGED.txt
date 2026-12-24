@@ -1784,10 +1784,10 @@ After beta.2, in this order
   4. Counterexample minimization: drop clients, initial processes,
      faults, operations and bounds while the same property stays
      violated, and keep the result replayable.
-  5. Replay: say in the guide which of two things a script shows (the
-     violation with what was observed of it, not every transition), and
-     detect a dropped arrival that nobody looks at where it can matter;
-     a launcher that takes status 0 only with a verdict line; :pg
+  5. Replay: DONE (step 181): the guide says which of two things a script
+     shows (the violation with what was observed of it, not every
+     transition). Open: detect a dropped arrival that nobody looks at
+     where it can matter; a launcher that takes status 0 only with a verdict line; :pg
      monitors; start and shutdown deadlines.
   6. Model: :pg monitor updates with several changes; Node.spawn with a
      cut or a lost node; more of :erpc's deadlines.

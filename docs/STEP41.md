@@ -7414,14 +7414,27 @@ two or three keys first, and reads the keys of all in order, with 1, 2 or
 before. With `keys/2` reversed in a copy of the kernel, the first program
 of each of the seeds 1 to 5 differs, and only in the order.
 
-Found on the way and not changed: the model has one partition whatever
-`partitions:` says, and gives `lookup/2` and `dispatch/3` in the order of
+A false pass found on the way: the model has one partition whatever
+`partitions:` says, and gave `lookup/2` and `dispatch/3` in the order of
 registration. In a `:duplicate` registry with more partitions the real
 order goes by the partition of each process (`partitions: 4`, values 1 to
 4 by four processes: `[2, 3, 4, 1]` on 1.20.5, `[1, 2, 3, 4]` in the
-model). A check that depends on that order can pass wrongly. OTP 27
-(27.3 to 27.3.4.21) can abort with `shrink() Assertion failed` in
-`erl_db_hash.c` when 64 processes register and unregister in a tight
+model), and `dispatch/3` calls its function once for each partition with
+entries (`[[1], [3], [2, 4]]`). Both now stop the check as unsupported
+when the entries of the key belong to two or more processes. On the three
+version pairs the same random operations of four processes ran on
+registries with 1, 2, 4 and 8 partitions (300 rounds of 25): only these
+two gave anything else than with one partition, and only for two or more
+processes. The entries of one process came in the order of registration
+and in one call. `:unique` registries, `values/3`, `keys/2`, `count/1`
+and the rest never differed. The model remembers the partitions beside
+the registry's metadata, under a key that `meta/2` does not take, and
+reads it only when a key has several processes: one step more for such a
+lookup (at most 1.3% more states in 14 checks), none for others. No
+existing scenario or test stops.
+
+OTP 27 (27.3 to 27.3.4.21) can abort with `shrink() Assertion failed`
+in `erl_db_hash.c` when 64 processes register and unregister in a tight
 loop; OTP 28 and 29 did not in the same run.
 
 The guide "Distributed scenarios" now says for each replay verdict what

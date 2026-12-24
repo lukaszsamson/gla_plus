@@ -23,12 +23,28 @@ defmodule GlaPlus.Models.Registry do
   `:duplicate` and a name, `register/3`, `unregister/2`, `lookup/2`,
   `keys/2`, `count/1`, `update_value/3`, `dispatch/3,4`, `meta/2`,
   `put_meta/3`, and `{:via, Registry, {registry, key}}` names. Not
-  modelled: partitions (there is one, whatever `partitions:` says),
-  listeners, `select` and `match`.
+  modelled: listeners, `select` and `match`.
+
+  There is one partition, whatever `partitions:` says. With more, a
+  `:duplicate` registry keeps the entries of a process in the partition
+  its pid is hashed to: `lookup/2` lists one partition after the other and
+  `dispatch/3` calls the function once for each that has entries. So with
+  `partitions:` above 1 these two stop the check as unsupported when the
+  entries of the key belong to two or more processes. With those of one
+  process they answer, and so does everything else, also in a `:unique`
+  registry: the partitions make no difference there. (But for the pid that
+  `register/3` returns, the partition's: here it is the same for all.)
 
   Not meant to be called on the BEAM.
   """
   alias GlaPlus.Prelude, as: K
+
+  # Where a :duplicate registry with several partitions says so: beside
+  # what put_meta/3 writes, under a key that is no atom and no tuple, which
+  # meta/2 and put_meta/3 do not take. (It is written a step after the
+  # registry is there. A lookup in between is not refused, but the run in
+  # which it comes after that step is explored too, and stops the check.)
+  @partitions 0
 
   def child_spec(opts) do
     %{
@@ -108,6 +124,10 @@ defmodule GlaPlus.Models.Registry do
               end
 
             K.rg_new(name, keys, partition)
+
+            if keys == :duplicate and partitions > 1,
+              do: K.rg_put_meta(name, @partitions, partitions)
+
             for {key, value} <- meta, do: K.rg_put_meta(name, key, value)
             {:ok, pid}
         end
@@ -150,13 +170,33 @@ defmodule GlaPlus.Models.Registry do
     do: known(registry, do: K.rg_unregister(registry, key))
 
   def lookup(registry, key) when is_atom(registry),
-    do: known(registry, do: K.rg_lookup(registry, key))
+    do: one_partition(registry, known(registry, do: K.rg_lookup(registry, key)))
+
+  # The entries of a key, if their order does not depend on partitions.
+  defp one_partition(registry, entries) do
+    if several?(entries) and partitions?(registry), do: K.unsupported(:registry_partitions)
+    entries
+  end
+
+  defp several?([]), do: false
+  defp several?([{pid, _} | rest]), do: others?(rest, pid)
+
+  defp others?([], _pid), do: false
+  defp others?([{pid, _} | rest], pid), do: others?(rest, pid)
+  defp others?(_, _pid), do: true
+
+  defp partitions?(registry) do
+    K.rg_meta(registry, @partitions) != :error
+  catch
+    # (it has ended since the lookup)
+    :error, :gla_unknown_registry -> false
+  end
 
   def keys(registry, pid) when is_atom(registry) and is_pid(pid),
     do: known(registry, do: K.rg_keys(registry, pid))
 
   def values(registry, key, pid) when is_atom(registry),
-    do: only(lookup(registry, key), pid)
+    do: only(known(registry, do: K.rg_lookup(registry, key)), pid)
 
   defp only([], _pid), do: []
   defp only([{pid, value} | rest], pid), do: [value | only(rest, pid)]
@@ -192,7 +232,7 @@ defmodule GlaPlus.Models.Registry do
     # (with parallel: true the callbacks run in other processes)
     if Keyword.get(opts, :parallel, false), do: K.unsupported(:registry_parallel)
 
-    case known(registry, do: K.rg_lookup(registry, key)) do
+    case lookup(registry, key) do
       [] ->
         :ok
 

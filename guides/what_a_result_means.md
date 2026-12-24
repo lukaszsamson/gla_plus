@@ -108,7 +108,13 @@ model instead, because their own code is built on machinery the model
 has no use for: `Registry`, `:pg` and the locks and names of `:global`
 (`lib/gla_plus/models`). They are compared with the BEAM case by case
 in the tests, and the ones that work across nodes with real `:peer`
-nodes; what they leave out stops a check as unsupported.
+nodes; what they leave out stops a check as unsupported. For `Registry`
+that is listeners, `select` and `match`, `dispatch` with
+`parallel: true`, `keys: {:duplicate, :key}` and `{:duplicate, :pid}`,
+one process with the same `:duplicate` key twice, and, in a `:duplicate`
+registry with `partitions:` above 1, `lookup/2` and `dispatch/3` of a key
+that several processes have: their order depends on the partition each
+pid is hashed to.
 `persistent_term`, `counters` and `atomics` are kernel state.
 
 ## Floats

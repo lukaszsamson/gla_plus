@@ -62,7 +62,7 @@ The repository also includes the
 [design and current plan](https://github.com/lukaszsamson/gla_plus/blob/main/docs/design/HLD_DRAFT_MERGED.txt)
 (the plan is at the end), development notes and measurements from
 [step 0](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP0.md)
-through [steps 41 to 179](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
+through [steps 41 to 181](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 the census of process code in 144
 open-source applications
 ([docs/SURVEY_OSS.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/SURVEY_OSS.md)),
@@ -251,6 +251,8 @@ on two or three nodes, links between nodes that are there or not at the start
 - The clock without `clock:` in the scenario (`System.monotonic_time`
   stops the check), and the wall clock in any case
   (`System.system_time`, `DateTime.utc_now`): a stub is needed.
+- `Registry.lookup/2` and `dispatch/3` of a key that several processes
+  have, in a `:duplicate` registry with more than one partition.
 - Collections of requests (`:gen_server.reqids_new/0` and the other
   `reqids_*` functions).
 - Atoms a library makes at run time have to be written somewhere in the

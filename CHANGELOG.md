@@ -4,6 +4,10 @@
 
 - The generated Registry programs compare the order of `Registry.keys/2`,
   with a control that finds it reversed.
+- `Registry.lookup/2` and `dispatch/3` of a key that several processes
+  have stop the check in a `:duplicate` registry with `partitions:` above
+  1. The model gave the order of registration; the real order depends on
+  the partition of each pid, so a check could pass wrongly.
 - The guides say what a replay verdict shows and what the script does not
   observe. On one node `REPRODUCED` is about the scenario's `replay:` entry
   only.

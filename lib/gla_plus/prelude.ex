@@ -260,7 +260,7 @@ defmodule GlaPlus.Prelude do
 
       # (Elixir's supervisor would start a new partition, with no entries)
       {:EXIT, ^part, _reason} ->
-        unsupported(:registry_partition_ended)
+        __MODULE__.unsupported(:registry_partition_ended)
 
       {:EXIT, _other, _reason} ->
         __MODULE__.registry_sup_loop(parent, part)
@@ -341,7 +341,7 @@ defmodule GlaPlus.Prelude do
   @doc false
   def set_from_list(items, opts) do
     case :proplists.get_value(:version, opts, 2) do
-      1 -> unsupported(:sets_version_one)
+      1 -> __MODULE__.unsupported(:sets_version_one)
       2 -> :sets.from_list(items)
     end
   end
@@ -432,7 +432,7 @@ defmodule GlaPlus.Prelude do
   def spawn_opt(fun, [:monitor]), do: spawn_monitor(fun)
   def spawn_opt(fun, [:link, :monitor]), do: __MODULE__.spawn_link_monitor(fun)
   def spawn_opt(fun, [:monitor, :link]), do: __MODULE__.spawn_link_monitor(fun)
-  def spawn_opt(_fun, _opts), do: unsupported(:spawn_opt)
+  def spawn_opt(_fun, _opts), do: __MODULE__.unsupported(:spawn_opt)
 
   @doc false
   def spawn_link_monitor(_fun), do: :erlang.nif_error(:model_only)
@@ -1116,7 +1116,7 @@ defmodule GlaPlus.Prelude do
     end
   end
 
-  def gs_send_request(_server, _request), do: unsupported(:send_request_server)
+  def gs_send_request(_server, _request), do: __MODULE__.unsupported(:send_request_server)
 
   defp gs_request(pid, request) do
     ref = :erlang.monitor(:process, pid)
@@ -1139,7 +1139,7 @@ defmodule GlaPlus.Prelude do
     end
   end
 
-  def gs_wait_response(_, _), do: unsupported(:request_id_collection)
+  def gs_wait_response(_, _), do: __MODULE__.unsupported(:request_id_collection)
 
   @doc """
   `gen_server:receive_response/2`. After a timeout the request is given
@@ -1167,7 +1167,7 @@ defmodule GlaPlus.Prelude do
     end
   end
 
-  def gs_receive_response(_, _), do: unsupported(:request_id_collection)
+  def gs_receive_response(_, _), do: __MODULE__.unsupported(:request_id_collection)
 
   @doc "`gen_server:check_response/2`: is this message the answer to that request?"
   def gs_check_response(message, ref) when is_reference(ref) do
@@ -1184,11 +1184,11 @@ defmodule GlaPlus.Prelude do
     end
   end
 
-  def gs_check_response(_, _), do: unsupported(:request_id_collection)
+  def gs_check_response(_, _), do: __MODULE__.unsupported(:request_id_collection)
 
   defp gs_timeout(:infinity), do: :infinity
   defp gs_timeout(ms) when is_integer(ms) and ms >= 0, do: ms
-  defp gs_timeout(_), do: unsupported(:absolute_timeout)
+  defp gs_timeout(_), do: __MODULE__.unsupported(:absolute_timeout)
 
   @doc """
   `Agent.Server.get_initial_call/1`: what a crash report names as the
@@ -1210,7 +1210,7 @@ defmodule GlaPlus.Prelude do
 
     cond do
       bin == "" -> []
-      byte_size(bin) > 512 -> unsupported(:iovec_of_large_binaries)
+      byte_size(bin) > 512 -> __MODULE__.unsupported(:iovec_of_large_binaries)
       true -> [bin]
     end
   end
@@ -1238,7 +1238,7 @@ defmodule GlaPlus.Prelude do
   def string_replace(string, pattern, replacement, options) do
     if options == [] or options == [global: true],
       do: String.replace(string, pattern, replacement),
-      else: unsupported(:string_replace_options)
+      else: __MODULE__.unsupported(:string_replace_options)
   end
 
   def string_split(string, %Regex{} = regex), do: Regex.split(regex, string)

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A feature that the model's own library code does not have is named in the
+  result (`spawn_opt with options other than link and monitor`); some were
+  reported as a call to `:erlang.nif_error/1`. `expect_exit` with a name
+  that no process of the scenario has is an `ArgumentError`; TLC used to
+  stop with an unknown operator.
 - `mix gla.check --diagnose` explains a counterexample: the recorded
   predecessors of the last step, a mark on each step whose origin the
   graph cannot account for, and, for a lost update on one server, a

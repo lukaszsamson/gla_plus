@@ -3178,10 +3178,26 @@ defmodule GlaPlus.Compiler do
               enumerable_struct:
                 "enumeration of a struct other than a Range, a MapSet or a Stream (its own Enumerable implementation is not looked up)",
               enumerable_other:
-                "enumeration of a value that is not a list, a map, a MapSet, a range, a function or a stream"
+                "enumeration of a value that is not a list, a map, a MapSet, a range, a function or a stream",
+              registry_partition_ended:
+                "a partition of a Registry that ends while the registry lives (its supervisor would start an empty one)",
+              phash2: ":erlang.phash2 into more than one bucket",
+              send_request_server:
+                ":gen_server.send_request to a server that is not given as a pid or a registered name",
+              request_id_collection:
+                ":gen_server.wait_response, receive_response or check_response with a collection of request ids",
+              absolute_timeout:
+                "a :gen_server response timeout that is not a number of milliseconds or :infinity ({:abs, time})",
+              iovec_of_large_binaries: ":erlang.iolist_to_iovec of more than 512 bytes",
+              string_replace_options: "String.replace with options other than global: true",
+              regex_offset: "a regular expression run with an offset outside the subject",
+              regex_unicode:
+                "a regular expression with the option unicode or ucp and a pattern or a subject that is not ASCII",
+              registry_partition_strategy:
+                "a :duplicate Registry with a partition strategy ({:duplicate, :key} or {:duplicate, :pid})"
             },
             what,
-            "a library feature the model does not have"
+            "a library feature the model does not have" <> if(what, do: " (#{what})", else: "")
           ),
           ctx
         )

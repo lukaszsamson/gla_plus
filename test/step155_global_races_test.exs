@@ -105,8 +105,10 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert together.property == r.property
       assert ends(together) == ends(r)
 
+      # (mostly both; under load real nodes showed `{:yes, :no}` as well)
       for _ <- 1..5 do
-        assert TwoNodes.run(dir, @mod, :first2, :second2) == {{:ok, :yes}, {:ok, :yes}}
+        {a, b} = TwoNodes.run(dir, @mod, :first2, :second2)
+        assert %{alice: a, bob: b} in ends(r)
       end
     end
 

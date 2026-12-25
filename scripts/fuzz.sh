@@ -8,10 +8,19 @@
 #
 #   scripts/fuzz.sh            seed: today's date
 #   scripts/fuzz.sh 20261202   a seed
+#   scripts/fuzz.sh --diff 7    expressions and racing OTP programs only
 #   scripts/fuzz.sh --race 7    compare node_steps apart and together
 #                               (GLA_FUZZ_RACE straight-line programs,
 #                               GLA_FUZZ_GROWN programs with recursion)
 cd "$(dirname "$0")/.." || exit 1
+export GLA_FUZZ_FAILURES="$(pwd -P)/_gla/failures"
+export GLA_FUZZ_DIFF="${GLA_FUZZ_DIFF:-40}" GLA_FUZZ_TRIALS="${GLA_FUZZ_TRIALS:-100}"
+if [ "$1" = --diff ]; then
+  shift
+  seed=${1:-$(date +%Y%m%d)}
+  echo "differential seed $seed"
+  GLA_FUZZ_SEED=$seed exec mix test --include full test/differential_test.exs
+fi
 if [ "$1" = --race ]; then
   shift
   # The comparison forces each side itself (GlaPlus.Fuzz.Race.run_both/1);
@@ -35,7 +44,7 @@ cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 export MIX_ENV=test PARTS LIMIT="${LIMIT:-10800}" TIER=full
 mix compile || exit 1
 OUT=$(pwd -P)/_gla/fuzz exec scripts/partitions.sh \
-  test/step60_fuzz_test.exs test/step63_regex_test.exs test/step71_statem_fuzz_test.exs \
+  test/differential_test.exs test/step60_fuzz_test.exs test/step63_regex_test.exs test/step71_statem_fuzz_test.exs \
   test/step73_models2_test.exs test/step75_hand_models_fuzz_test.exs \
   test/step75_registry_fuzz_test.exs test/step75_statem_fuzz_test.exs \
   test/step88_two_node_fuzz_test.exs

@@ -93,6 +93,35 @@ on what a generator covers. Give the printed seed as the last argument
 to investigate a failure. Races are compared with one TLC worker, so
 that the first violation reported is repeatable.
 
+Run just the sequential and one-node differential tests with
+`scripts/fuzz.sh --diff 7`. The seed fixes both the source and the list
+of delays. The full tier runs seven batches and seven races
+with seed 184 by default. This covers all 49 ordered pairs of integers,
+atoms, tuples, maps, empty lists, nonempty lists and binaries, plus
+proper and improper list comparisons. Same-class pairs have different
+operands except for the empty list, which has only one value.
+
+The campaign defaults to 40 batches and 40 races (`GLA_FUZZ_DIFF`) and
+100 seeded trials per race (`GLA_FUZZ_TRIALS`). It covers GenServer calls
+and casts, monitors, links, timers and tasks sharing ETS. Later batches
+also exercise kill, unlink, selective receive and timer cancellation.
+The tests compare every sampled BEAM end with an exhaustive model run.
+They fail on unseen model ends too, except for a correct worker result
+paired with a 1 ms call timeout. If random delays miss an ETS end, the
+test schedules the actual table operations in each possible order until
+it finds the missing results or tries every order. Other races retry with
+wider delays. A missed end on a busy machine still needs investigation.
+
+A missing BEAM end or an incomplete check such as a crash or deadlock
+triggers reduction and writes a standalone test under `_gla/failures`.
+The reducer tries simpler inputs and expression trees or shorter ETS
+sequences. For a race it keeps the observed BEAM result and the delays.
+An unsupported program or an unseen model end fails with the seed and
+program details. The inverted guard and lost cast controls change the
+generated source for the model only. They exercise the comparator and
+reducer. A separate control uses `GLA_PRIV` to change the kernel's late
+DOWN reason and checks that the extra model end is detected.
+
 ## Upstream checks are not a gate
 
 `scripts/upstream.sh` and the upstream groups of `scripts/slow.sh` check

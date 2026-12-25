@@ -34,7 +34,12 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   @line [{:a, :b}, {:b, :c}]
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_three_nodes_#{System.unique_integer([:positive])}")
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "gla_three_nodes_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
     :ok = ThreeNodes.compile(dir, [])
     :ok = ModelCase.write_fixture(dir, "test/fixtures/three_nodes.ex")
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -398,7 +403,10 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     """
 
     file =
-      Path.join(System.tmp_dir!(), "gla_three_view_#{System.unique_integer([:positive])}.ex")
+      Path.join(
+        System.tmp_dir!(),
+        "gla_three_view_#{System.pid()}_#{System.unique_integer([:positive])}.ex"
+      )
 
     File.write!(file, src)
 

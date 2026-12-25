@@ -18,7 +18,12 @@ defmodule GlaPlus.Step148LinkSignalsTest do
   # the ERTS source why it is one (OTP 28.5.0.8).
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_link_signals_#{System.unique_integer([:positive])}")
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "gla_link_signals_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
     :ok = ThreeNodes.compile(dir, [])
     :ok = ModelCase.write_fixture(dir, @file_)
     Code.prepend_path(dir)

@@ -26,7 +26,13 @@ defmodule GlaPlus.Step88TwoNodeFuzzTest do
     n = String.to_integer(System.get_env("GLA_FUZZ_NODES") || "6")
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
     :rand.seed(:exsss, {seed, 88, 1})
-    dir = Path.join(System.tmp_dir!(), "gla_fuzz_nodes_#{System.unique_integer([:positive])}")
+
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "gla_fuzz_nodes_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
     on_exit(fn -> File.rm_rf!(dir) end)
 
     :ok = TwoNodes.compile(dir, [])

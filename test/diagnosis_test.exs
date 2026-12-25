@@ -363,9 +363,20 @@ defmodule GlaPlus.DiagnosisTest do
     r = Check.run(s)
     assert r.kind == :counterexample, Check.format(r)
     assert {:ok, g} = Graph.read(r, s)
+    assert {1, 2, :registration} in g.edges, Graph.format(g)
+    assert {3, 4, :persistent_term} in g.edges, Graph.format(g)
     assert g.gaps == [1, 2, 3, 4], Graph.format(g)
     assert Graph.format(g) =~ "Unresolved origins at steps 1, 2, 3, 4"
     assert Diagnosis.HTML.render(nil, r, g) =~ "Unresolved origin"
+  end
+
+  @tag :full
+  test "demonitor with info sees the removal of its own monitor" do
+    g = graph(%{clients: [alice: {Counter, :unwatch, []}], finally: [{Counter, :seen}]})
+    demonitor = Enum.find(g.events, &(&1.text =~ "demonitor"))
+    assert {from, :monitor} = List.keyfind(g.parents[demonitor.id], :monitor, 1)
+    assert Enum.find(g.events, &(&1.id == from)).act == "bury"
+    assert demonitor.id in g.gaps
   end
 
   test "untracked operations and actions keep a gap even with a process predecessor" do

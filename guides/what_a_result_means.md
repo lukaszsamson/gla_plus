@@ -129,6 +129,11 @@ records. It tracks repeated identical messages by queue position.
 A send to another node can have two edges, one to delivery and one from
 delivery to the receive. If a queue change obscures the source, the
 report marks the gap. A call to a dead local pid follows its exit.
+A lookup of a local atom name follows changes to its live registration on
+that node. A persistent term read follows the most recent recorded change
+of that key on the same node. A `demonitor` with `:info` follows changes to
+the caller's monitor with that reference. A remote call or monitor of a
+pid follows the last recorded connection change between the two nodes.
 A negative `Process.alive?/1` check follows the peer's exit. A timer read
 or cancellation follows the last change to that timer, including its
 firing. A call to `nodes()` follows the most recent changes to the node's

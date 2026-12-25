@@ -58,6 +58,9 @@ defmodule GlaPlus.Diagnosis.Graph do
       signals: %{},
       connections: %{},
       timers: %{},
+      names: %{},
+      terms: %{},
+      monitors: %{},
       lives: %{},
       tick: nil,
       edges: [],
@@ -235,13 +238,35 @@ defmodule GlaPlus.Diagnosis.Graph do
         c
 
       ["sys", "alive", [{:rec, %{"p" => target}}]] ->
-        local_target(c, p, target, i)
+        if site(c.prev, p) == site(c.prev, target),
+          do: local_target(c, p, target, i),
+          else: gap(c, i)
 
       ["sys", op, [{:rec, %{"r" => ref}} | _]] when op in ["read_timer", "cancel_timer"] ->
         case c.timers[ref] do
           nil -> gap(c, i)
           from -> edge(c, from, i, :timer)
         end
+
+      ["sys", op, [{:rec, %{"a" => name}} | _]]
+      when op in ~w(whereis_a whereis_g register unregister) ->
+        name_edge(c, p, name, i)
+
+      [op, {:rec, %{"a" => name}}, _] when op in ~w(call cast send) ->
+        name_edge(c, p, name, i)
+
+      ["sys", "demonitor", [{:rec, %{"r" => ref}}, {:rec, %{"l" => opts}}]] ->
+        # A DOWN can still be on its way after the monitor disappeared.
+        if {:rec, %{"a" => "info"}} in opts,
+          do: edge(gap(c, i), c.monitors[{p, ref}], i, :monitor),
+          else: gap(c, i)
+
+      ["sys", op, [key | _]] when op in ["pt_get", "pt_erase"] ->
+        node = site(c.prev, p) || "nonode@nohost"
+        edge(gap(c, i), c.terms[{node, key}], i, :persistent_term)
+
+      ["sys", "monitor", [_, {:rec, %{"p" => target}} | _]] ->
+        local_target(gap(c, i), p, target, i)
 
       ["sys", "nodes", _] ->
         here = site(c.prev, p)
@@ -270,6 +295,12 @@ defmodule GlaPlus.Diagnosis.Graph do
     end
   end
 
+  # Keep the gap: static names and unsuccessful registration attempts
+  # can depend on facts outside the dynamic table.
+  defp name_edge(c, p, name, i) do
+    edge(gap(c, i), c.names[{site(c.prev, p), name}], i, :registration)
+  end
+
   defp connected?(vars, here, there) do
     Enum.any?(members(vars, "conn"), fn {:set, sites} ->
       Enum.map(sites, &Value.get(&1, "a")) in [[here, there], [there, here]]
@@ -279,8 +310,11 @@ defmodule GlaPlus.Diagnosis.Graph do
   defp local_target(c, p, target, i) do
     alive = Value.get(Value.get(c.prev["status"], target), "alive")
 
+    here = site(c.prev, p)
+    there = site(c.prev, target)
+
     cond do
-      site(c.prev, p) != site(c.prev, target) -> gap(c, i)
+      here != there -> edge(gap(c, i), c.connections[Enum.sort([here, there])], i, :connection)
       alive == false -> exit_edge(c, target, i)
       alive == true -> c
       true -> gap(c, i)
@@ -401,6 +435,16 @@ defmodule GlaPlus.Diagnosis.Graph do
         do: {{field, kind, item}, origin}
   end
 
+  # A dead owner's name stops resolving before the burial step removes
+  # its row. Attribute that change to the death, not to table cleanup.
+  defp registrations(vars) do
+    for [{:rec, %{"a" => name}}, pid] <- members(vars, "reg"),
+        Value.get(Value.get(vars["status"], pid), "alive") == true,
+        do: {{site(vars, pid), name}, pid}
+  end
+
+  defp changes(old, new), do: (old -- new) ++ (new -- old)
+
   defp resources(c, vars, i) do
     live = live_resources(vars, i)
     before = members(c.prev, "conn")
@@ -415,11 +459,28 @@ defmodule GlaPlus.Diagnosis.Graph do
         changes -> Map.put(changes, Enum.sort(Enum.map(sites, &Value.get(&1, "a"))), i)
       end
 
+    names =
+      for {key, _} <- changes(registrations(c.prev), registrations(vars)), reduce: c.names do
+        acc -> Map.put(acc, key, i)
+      end
+
+    terms =
+      for [[{:rec, %{"a" => node}}, key], _] <-
+            changes(members(c.prev, "pt"), members(vars, "pt")),
+          reduce: c.terms do
+        acc -> Map.put(acc, {node, key}, i)
+      end
+
+    monitors =
+      for m <- changes(members(c.prev, "mons"), members(vars, "mons")), reduce: c.monitors do
+        acc -> Map.put(acc, {Value.get(m, "by"), Value.get(m, "ref")}, i)
+      end
+
     old = members(c.prev, "timers")
     new = members(vars, "timers")
 
     timers =
-      Enum.reduce((old -- new) ++ (new -- old), c.timers, &Map.put(&2, Value.get(&1, "ref"), i))
+      Enum.reduce(changes(old, new), c.timers, &Map.put(&2, Value.get(&1, "ref"), i))
 
     c =
       Enum.reduce(c.resources, c, fn {{_, kind, _} = key, from}, acc ->
@@ -431,6 +492,9 @@ defmodule GlaPlus.Diagnosis.Graph do
     %{
       c
       | connections: connections,
+        names: names,
+        terms: terms,
+        monitors: monitors,
         timers: timers,
         resources: Map.merge(live, Map.take(c.resources, Map.keys(live)))
     }

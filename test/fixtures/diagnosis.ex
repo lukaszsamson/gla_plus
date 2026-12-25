@@ -92,6 +92,24 @@ defmodule Fix.Diagnosis do
     :persistent_term.get(:owner)
   end
 
+  def unwatch do
+    pid =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    ref = Process.monitor(pid)
+    send(pid, :stop)
+
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    end
+
+    Process.demonitor(ref, [:info])
+  end
+
   def alive(peer), do: Process.alive?(peer)
   def done, do: :done
   def seen(v), do: v.result.alice != {:ok, false}

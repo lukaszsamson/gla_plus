@@ -67,7 +67,7 @@ defmodule GlaPlus.Shorter do
 
     """
     Alternative counterexample for #{original.property} (#{length(alternative.trace)} steps, original #{length(original.trace)})
-    TLC found this execution with seed #{opts[:seed]}, depth #{opts[:depth]}, #{opts[:runs]} runs and one worker.
+    TLC found this execution with seed #{opts[:seed]}, depth #{opts[:depth]}, up to #{opts[:runs]} runs and one worker.
     It may have a different cause.
     #{trace}
     Model and output in #{Path.relative_to_cwd(alternative.dir)}

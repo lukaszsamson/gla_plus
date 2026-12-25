@@ -21,6 +21,10 @@ defmodule GlaPlus.Replay.NameServers do
   # that message, ends the connection and lets it go on at the step that
   # applies them. Where the trace has a server not apply them the message
   # is lost with the connection (`keeps`): the script does not pass it on.
+  # After that the nodes are connected again by the process of :global that
+  # had asked the other node for its lock ("locker"), once its own server has
+  # told it that the exchange is over. Which of the two asks is a matter of
+  # time on real nodes: the script lets one begin (`asks`).
 
   alias GlaPlus.Replay.Nodes
   alias GlaPlus.TLC.Value
@@ -71,7 +75,15 @@ defmodule GlaPlus.Replay.NameServers do
       lost =
         for e <- edge(old), e in sites(old["todo"]), e not in late, do: {hd(edge(old) -- [e]), e}
 
-      acc = acc |> Map.put({:cut, n}, late) |> Map.put({:begin, begun}, lost)
+      {asks, early} = reconnects(edge(old), sites(old["todo"]), vars, rest)
+
+      acc =
+        acc
+        |> Map.put({:cut, n}, late)
+        |> Map.put({:begin, begun}, lost)
+        |> Map.put({:asks, begun}, asks)
+
+      acc = if early, do: Map.put(acc, {:early, early}, edge(old)), else: acc
       exchanges(rest, begun, acc)
     else
       exchanges(rest, begun, acc)
@@ -92,6 +104,180 @@ defmodule GlaPlus.Replay.NameServers do
   end
 
   defp late?(last), do: match?([_, "late"], last["in"])
+
+  # How the two ends of an exchange that was cut are connected again. Whose
+  # locker has to ask the other node for its lock: that of the end whose
+  # server is done first, if it is the one that connects. The other one, if
+  # `lo` exchanges its names with a third node before `hi` answers (a
+  # locker that has asked waits for the answer, to delete its lock).
+  # Otherwise `lo`: its own lock is the first one it deletes. And the step
+  # in which they are connected before either server is done, if there is
+  # one: that is a locker that was still asking.
+  defp reconnects([lo, hi] = ends, todo, vars, states) do
+    told =
+      for e <- ends, e not in todo or {e, hd(ends -- [e])} not in pairs(vars, "gnDowns"), do: e
+
+    at_once = Enum.any?(set(vars["sys"], "connecting"), &(sites(&1) == ends))
+    walk = %{told: told, linked: false, asks: nil, early: nil}
+
+    walk =
+      Enum.reduce_while(states, walk, fn {n, before, vars}, walk ->
+        {:rec, last} = vars["last"]
+        told = Enum.uniq(walk.told ++ told(last, ends, before, vars))
+        now = not walk.linked and ends in Nodes.links(vars)
+        ex = exchange(vars)
+
+        walk =
+          cond do
+            now and (last["in"] == ["gn_early"] or (at_once and walk.told == [])) ->
+              %{walk | early: walk.early || n}
+
+            now and (match?(["gn_locker", _], last["in"]) or (at_once and length(walk.told) == 1)) ->
+              %{walk | asks: hd(walk.told)}
+
+            walk.asks == nil and ex["on"] and lo in edge(ex) and edge(ex) != ends ->
+              %{walk | asks: hi}
+
+            true ->
+              walk
+          end
+
+        walk = %{walk | told: told, linked: walk.linked or now}
+        {if(walk.linked and hi in told, do: :halt, else: :cont), walk}
+      end)
+
+    {walk.asks || lo, walk.early}
+  end
+
+  defp told(last, ends, before, vars) do
+    applied =
+      if last["act"] == "gn_apply" and late?(last), do: [Nodes.term(hd(last["in"]))], else: []
+
+    for e <- ends,
+        e in applied or
+          {e, hd(ends -- [e])} in (pairs(before, "gnDowns") -- pairs(vars, "gnDowns")),
+        do: e
+  end
+
+  @doc """
+  A resolver that kills a process of its own node: the trace has the kill
+  arrive at a later step, and on the node nothing can hold it. The script
+  has the process end in the step of the resolver, if nobody in between
+  can tell. What the name servers are told of its end is kept from them
+  until the step in which the trace has it end.
+  """
+  def at_once(steps) do
+    case Enum.split_while(steps, &(not match?(%{at_once: true}, &1))) do
+      {_, []} ->
+        steps
+
+      {done, [%{kill: {_, loser} = kill} = step | rest]} ->
+        {between, rest} =
+          Enum.split_while(rest, &(not match?(%{want: {:gnexit, _, ^loser}, do: :arrive}, &1)))
+
+        what =
+          "the resolver of a global name runs on the node of #{loser} and kills it there at once"
+
+        if rest == [],
+          do: Nodes.cannot(step.n, "#{what}, and the trace has it still alive at the end")
+
+        for other <- between, not unaware?(other, loser) do
+          Nodes.cannot(
+            step.n,
+            "#{what}. In the trace it ends at step #{hd(rest).n}, after \"#{other.text}\" at step #{other.n}, and that step may depend on it"
+          )
+        end
+
+        # The servers that handle the end before the names of this
+        # exchange have it in front of them.
+        {first, later} = told_first(loser, between ++ rest)
+
+        if first != [] and later != [] do
+          Nodes.cannot(
+            step.n,
+            "#{what}. The name server of #{elem(hd(first), 0)} handles its end before the exchanged names in the trace, and that of #{elem(hd(later), 0)} after them"
+          )
+        end
+
+        early =
+          for %{gn: gn, flying: flying} = s <- [step | between] do
+            flying = Enum.reject(flying, &match?({:gnexit, _, ^loser}, &1))
+            flying = if first == [], do: [{:down, loser, :any} | flying], else: flying
+
+            in_front(%{s | gn: %{gn | kills: gn.kills -- [kill]}, flying: flying}, first)
+          end
+
+        [step | between] = early
+        [arrives | rest] = rest
+        step = Map.merge(step, %{at_once: loser, tell: Keyword.keys(first)})
+        done ++ [step | between] ++ at_once([%{arrives | do: :nothing} | rest])
+    end
+  end
+
+  # Of the name servers that handle the end of the process: those that do
+  # so before they take the names of this exchange, and those that do not.
+  # {site, the message}
+  defp told_first(loser, steps) do
+    told = Enum.flat_map(steps, &tells(&1, loser))
+
+    told
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.split_with(fn {site, _} = down ->
+      Enum.find_value(steps, fn step ->
+        cond do
+          down in tells(step, loser) -> :before
+          match?(%{do: :gn_apply, site: ^site}, step) -> :after
+          true -> nil
+        end
+      end) == :before
+    end)
+  end
+
+  defp tells(%{do: :gn_let, proc: loser, site: site, class: {:down, _} = down}, loser),
+    do: [{site, down}]
+
+  defp tells(%{do: :gn_apply, site: site, first: first, gn: gn}, loser) do
+    for {:down, name} = down <- first,
+        # (the name is gone in this step)
+        gn.servers[site].names[name] != {:"$pid", loser},
+        do: {site, down}
+  end
+
+  defp tells(_, _), do: []
+
+  defp in_front(%{do: :gn_ready} = step, first) do
+    ready =
+      for {site, class} <- step.ready do
+        case List.keyfind(first, site, 0) do
+          {_, down} when class == :apply -> {site, down}
+          _ -> {site, class}
+        end
+      end
+
+    %{step | ready: ready}
+  end
+
+  defp in_front(step, _), do: step
+
+  # the name servers' own steps, but for those that the end of a process
+  # can come before; and the answer of a call that is done
+  defp unaware?(%{do: act}, _) when act in [:gn_ready, :gn_apply, :gn_done, :nothing], do: true
+  defp unaware?(%{do: :turn, op: "ret", proc: p}, loser), do: p != loser
+  defp unaware?(_, _), do: false
+
+  @doc "Two nodes are connected in step n, and no process has asked for it."
+  def connects!(gn, n) do
+    case gn.exchanges do
+      %{{:early, ^n} => [a, b]} ->
+        Nodes.cannot(
+          n,
+          "#{a} and #{b} are connected again before either name server has handled the end of their connection. Real name servers do that when the connection ends while a process of :global still asks for its locks; the script ends it when they have the locks"
+        )
+
+      _ ->
+        :ok
+    end
+  end
 
   @doc "What the name servers of a state have (`broken`: see `new/4`)."
   def view(vars, nodes, broken \\ []) do
@@ -289,7 +475,14 @@ defmodule GlaPlus.Replay.NameServers do
     ex = exchange(vars)
     begins = not exchange(before)["on"]
     if begins, do: begin!(w, before, ex, n)
-    Map.merge(base, %{do: :gn_resolve, begins: begins, sites: edge(ex), keeps: keeps(w.gn, n)})
+
+    Map.merge(base, %{
+      do: :gn_resolve,
+      begins: begins,
+      sites: edge(ex),
+      keeps: keeps(w.gn, n),
+      asks: asks(w.gn, n)
+    })
   end
 
   def step("gn_resolved", base, _last, before, _vars, w, n) do
@@ -416,17 +609,33 @@ defmodule GlaPlus.Replay.NameServers do
         begins: begins,
         sites: [lo, hi],
         ready: ready,
-        keeps: keeps
+        keeps: keeps,
+        asks: asks(w.gn, n)
       })
     else
       case kills(vars) -- kills(before) do
         [{from, _, _, loser}] ->
+          # The resolver runs on the node of the process that `lo` has the
+          # name for. If that is the one to be killed, no connection is
+          # between them.
+          [name] = names(ex["dec"]) -- names(old["dec"])
+
+          at_once =
+            Enum.any?(
+              rows(before),
+              &(Nodes.term(&1["site"]) == lo and plain(&1["name"]) == name and
+                  match?({:mv, _}, &1["pid"]) and Nodes.name(&1["pid"]) == loser)
+            )
+
           Map.merge(base, %{
             do: :gn_decide,
             begins: begins,
             sites: [lo, hi],
             kill: {from, loser},
-            keeps: keeps
+            at_once: at_once,
+            tell: [],
+            keeps: keeps,
+            asks: asks(w.gn, n)
           })
 
         _ ->
@@ -441,6 +650,9 @@ defmodule GlaPlus.Replay.NameServers do
   # The last messages that are lost with the connection, {from, to}: of the
   # exchange that begins in step n, or of the one that is under way
   defp keeps(gn, n), do: Map.get(gn.exchanges, {:begin, n}, [])
+
+  # Whose locker is to ask first, in such an exchange
+  defp asks(gn, n), do: Map.get(gn.exchanges, {:asks, n})
 
   defp lost(gn, before, n) do
     if exchange(before)["on"] do

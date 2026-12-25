@@ -31,6 +31,13 @@
   has taken it since can be killed. The model now has both cases, and the
   replay script forces the late one. Checks with global names and cuts
   have more states.
+- `:global`: after a cut while the name servers exchange names, the model
+  connected the two nodes again too early, before either name server had
+  handled the end of the connection, and let one of them exchange names with
+  a third node that it still waits for. Real nodes do neither, so a
+  counterexample could have such a step. The replay script for such a cut
+  now decides which node connects again, and no longer ends with
+  `COULD NOT REPLAY` by chance.
 - `:global` on three nodes: a check could pass wrongly in three more cases,
   and now finds them. After a cut while a node joins, the process that locks
   for a name server can wait for ever with the lock, so

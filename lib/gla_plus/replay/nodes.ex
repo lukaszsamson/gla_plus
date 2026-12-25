@@ -410,7 +410,7 @@ defmodule GlaPlus.Replay.Nodes do
         [name] = Regex.run(~r/^[\w.]+/, text)
         bin = "bin_" <> (name |> String.split(".") |> List.last() |> String.downcase())
 
-        if name in ["GlaReplay.Epmd", "GlaReplay.Gate", "GlaReplay.Agent"],
+        if name in ["GlaReplay.Epmd", "GlaReplay.Gate", "GlaReplay.Agent", "GlaReplay.Locker"],
           do: {"{:module, _, #{bin}, _} =\ndefmodule " <> text, [{name, bin} | names]},
           else: {"defmodule " <> text, names}
       end)
@@ -750,7 +750,13 @@ defmodule GlaPlus.Replay.Nodes do
       )
 
     NameServers.together!(w.gn.late, steps, links(first.vars))
-    steps |> timers() |> flying(w.all) |> lock_requests(links(first.vars)) |> lock_replies()
+
+    steps
+    |> timers()
+    |> flying(w.all)
+    |> lock_requests(links(first.vars))
+    |> lock_replies()
+    |> NameServers.at_once()
   end
 
   # ---- lock requests on a connection
@@ -1315,6 +1321,7 @@ defmodule GlaPlus.Replay.Nodes do
           {base, w}
 
         act == "connect" ->
+          NameServers.connects!(w.gn, n)
           {%{base | do: :connect} |> Map.put(:links, links(vars)), w}
 
         act == "pg_sync" ->

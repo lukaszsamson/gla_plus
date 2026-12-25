@@ -1729,99 +1729,106 @@ Earlier plan
   9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
      source-backed task stream follow-up.
 
-Current plan after step 179
+Current plan after step 187
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
 What the tests are. GLA+'s tests check GLA+'s own machinery on small
-examples, in two tiers: fast (mix test, scripts/check.sh; about three
-minutes) and full (scripts/matrix.sh; about 19 minutes a pair) on three
-pairs: Elixir 1.19 on OTP 27, 1.20 on OTP 28, 1.21 on OTP 29. Checks of
-other projects' code (scripts/upstream.sh) and the large generated
-campaigns (scripts/fuzz.sh) are evidence gathered by choice. No push
-and no release waits for them.
+examples, in two tiers: fast (mix test, scripts/check.sh; about four
+minutes; TIER=smoke in half a minute) and full (scripts/matrix.sh; about
+20 minutes a pair) on three pairs: Elixir 1.19 on OTP 27, 1.20 on OTP
+28, 1.21 on OTP 29. Checks of other projects' code (scripts/upstream.sh),
+the generated campaigns (scripts/fuzz.sh) and the verification campaigns
+below are evidence gathered by choice. No push and no release waits for
+them, and none of them is a test.
 
-Before beta.2 (docs/RELEASE.md, on the frozen candidate)
-  1. Format, compile, Dialyzer, docs with warnings as errors.
-  2. scripts/matrix.sh: the full tier on the three pairs.
-  3. Replay repetition, 20 runs: all replay files on the 1.20 pair,
-     steps 156, 171 and 176 on the other two.
-  4. hex.build and a consumer project from the package and from git.
-  5. Push, tag v0.1.0-beta.2 (the install text names the tag).
+Done since beta.2 (docs/STEP41.md, steps 180 to 187)
+  - Laws on programs that race: seven examples with their repairs.
+  - Global names: what real name servers do around a cut was probed and
+    modelled (late resolved, the locker that never lets go, the erased
+    name, who connects again); every replay script of step 183 ends
+    REPRODUCED or is refused with a reason.
+  - A smoke tier; a replay launcher whose status 0 needs a verdict;
+    :erpc requests that were abandoned; absolute :erpc deadlines are
+    refused.
+  - Differential tests: model ends against BEAM ends in both directions.
+  - Diagnosis: --diagnose shows recorded dependencies, marks what it
+    cannot account for, and compares call and arrival orders.
+  Dropped: counterexample minimization that changes the scenario (it
+  gave another bug three times in review), and leaving subsystems out of
+  the emitted kernel.
 
-Done in steps 175 to 179 (docs/STEP41.md)
-  - A start under {:global, name} registers node by node; everything
-    sent before a name-server disconnect arrives; the lock's deletion
-    mends a cut; ends that were not collected say so.
-  - Replay follows the name servers and real timers, refuses what it
-    cannot force, and a killed script ends with 143.
-  - A reduced search that stops at any limit is done again apart; rows
-    of preferred steps end; the generator finds the old faults on every
-    seed tried.
-  - Tiers, three pairs, and a TLC start that is 4 to 6 s shorter.
+Direction. The model is wide enough. What is built next is decided by
+what checks of real programs need, first of all Elixir's and OTP's own
+code. The depth of the :global model is frozen once the two points of
+item 1 are closed.
 
-After beta.2, in this order
-  1. Laws on programs that race. For each existing law one small
-     concurrent program whose original is refuted by an interleaving
-     and whose repair passes exhaustively with the same scenario and
-     bounds: a retry beside a delayed reply (at most once), a late
-     duplicate reply (quiescent mailboxes), two publishers (demand),
-     cancel against dispatch, a read after an acknowledged write on a
-     lagging replica, a stale owner after a transfer (fencing), a stop
-     against a pending request (clean handoff). No new law before that.
-  2. Global names. Done: what real name servers do was probed (step 183
-     in docs/STEP41.md); (B) a `resolved` that is in the mailbox at a cut
-     is still applied (step 183); (A) on three nodes after a cut a locker
-     can keep the lock for ever, and (C) a connected node can lose a name
-     for good (step 184). Without a lost connection two exchanges never
-     overlap, so two whole exchanges at once are not needed. Left:
-     - the replay of A and C, which is refused: the script would have to
-       hold single messages of a session, not whole exchanges;
-     - the cost: profile and cut it, so that the checks that became
-       searches for single ends can be exhaustive again (rejoin: over
-       four million states without an end; a cut while a third node joins
-       is not finished in ten minutes either).
-  3. Cheaper checks. SANY's 0.6 to 0.8 s is now the largest part of a
-     small check: leave unused subsystems out of the emitted kernel,
-     gated by scripts/compare_checks.sh (same verdicts, counts, ends,
-     traces). A JVM kept between checks comes after that and only if a
-     prototype gives the same results in any order of checks: JVM start
-     itself is 0.1 s, and TLC keeps static state. A smoke tier of 20 to
-     40 s for work in progress.
-  4. Counterexample minimization: drop clients, initial processes,
-     faults, operations and bounds while the same property stays
-     violated, and keep the result replayable.
-  5. Replay: DONE (step 181): the guide says which of two things a script
-     shows (the violation with what was observed of it, not every
-     transition). Open: detect a dropped arrival that nobody looks at
-     where it can matter; a launcher that takes status 0 only with a verdict line; :pg
-     monitors; start and shutdown deadlines.
-  6. Model: :pg monitor updates with several changes; Node.spawn with a
-     cut or a lost node; more of :erpc's deadlines.
-  7. DONE (step 181): a control for the generated Registry programs that
-     finds a reversed keys/2 order.
-  8. Fairness and liveness: a design note first.
+Before beta.3
+  1. Global names, last corrections: the kill of the default resolver
+     is sent from the node the resolver runs on (the model sends it from
+     the winner's node, and a cut can lose it there); the three cases in
+     which the model may still connect two nodes too early (step 187)
+     are compared with real nodes, and each is made right or stops the
+     check with a reason.
+  2. CHANGELOG for what is listed above; version and install text;
+     this plan; docs/RELEASE.md on the frozen candidate.
 
-Who does what after beta.2
-  Two contributors work at once. Work that a script can show to be
-  unchanged goes to one, work that changes what the model means to the
-  other.
-  - GPT: item 3 (cheaper checks, smoke tier), item 4 (minimization),
-    from item 5 the launcher and the start and shutdown deadlines,
-    from item 6 :erpc's deadlines.
-  - Claude: items 1, 2, 7 and 8, from item 5 what a verdict shows, the
-    dropped arrival and :pg monitors, from item 6 :pg monitor updates
-    and Node.spawn with a cut.
-  priv/tla/GlaKernel.tla has one owner at a time: first item 3, then
-  items 2 and 6.
+After beta.3
+  3. Verification campaigns on the real source, each in a directory of
+     its own outside the tests, each finding reproduced on BEAM with a
+     standalone script:
+     - Task.async_stream and Task.Supervised: the source, the written
+       model (lib/gla_plus/models/task_stream.ex) and BEAM compared;
+       the helper that kills a timed-out worker when the monitor dies,
+       a timeout against completion, an early end of the enumeration,
+       max_children, the owner's death (linked and unlinked apart);
+     - Kernel.ParallelCompiler: the waiting and deadlock protocol with
+       the real coordinator and stand-ins for the compilation of a file.
+       If the coordinator itself has to be rewritten, stop and say so;
+     - PartitionSupervisor.resize!/2 against lookups; ExUnit.Server and
+       the runner; DynamicSupervisor shutdown and restart.
+  4. A cache of finished checks, off in the gates: exhaustive passes
+     first; the key has the generated modules, the kernel and library
+     files, the scenario's inputs, properties and bounds, the TLC jar
+     and the search settings; a hit says that it is one.
+  5. Suite time: a counterexample that several replay tests mutate is
+     searched once (step 156 is the largest file, 634 s of test time);
+     fixtures compiled once.
+  6. mix gla.bench and mix gla.compare on the existing scripts.
+  7. A shorter trace for a counterexample of a random search: same
+     scenario, processes, faults, bounds and property; confirmed by TLC;
+     shown beside the first one, never in its place.
+  8. Diagnosis: registered names, ETS with table and key, monitors,
+     task lifecycle, operations that depend on a connection.
+  9. Fairness and liveness: a design note first, then the first law
+     over runs that do not end.
+ 10. Laws come from the campaigns (bounded concurrency, results in
+     order, jobs accounted for, exclusive execution, no stale routing):
+     first a property of one scenario, a law when a second target needs
+     it.
+ 11. Later: replay of the stuck locker and the erased name (single
+     messages held); :pg monitor updates with several changes;
+     Node.spawn with a cut; a dropped arrival that nobody looks at; start
+     and shutdown deadlines in replay; a TLC kept between checks, only
+     if a prototype is 25% faster on small checks with the same results
+     in any order.
+
+Who does what
+  - Claude: items 1, 2 and 9, from item 3 Task streams and
+    DynamicSupervisor, from item 11 the distributed model and its
+    replay. priv/tla/GlaKernel.tla stays with Claude.
+  - GPT: items 4 to 8, from item 3 the parallel compiler,
+    PartitionSupervisor and ExUnit.
+  - Item 10 is shared. A campaign that needs something of the kernel
+    says what, with a small reproduction.
   Rules for both. A branch each, rebased before it merges; one merge
-  to main at a time. Before a merge: scripts/check.sh, and
-  scripts/compare_checks.sh for anything said to keep behaviour. The
-  matrix once for a merged batch. No expectation or tag of an existing
-  test changes without the commit message saying so. A change to
-  modelled behaviour comes with a run on real nodes that confirms it.
-  No test of another project's code in any gate. Each reviews the
-  other's branch before it merges.
+  to main at a time, and nobody moves main for the other. Before a
+  merge: scripts/check.sh, and scripts/compare_checks.sh for anything
+  said to keep behaviour. The matrix once for a merged batch. No
+  expectation or tag of an existing test changes without the commit
+  message saying so. A change to modelled behaviour comes with a run on
+  real nodes that confirms it. No test of another project's code in any
+  gate. Each reviews the other's branch before it merges.
 
 Remaining limits
   - Three nodes with shared names: one exchange at a time; several

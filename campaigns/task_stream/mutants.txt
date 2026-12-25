@@ -1,0 +1,32 @@
+# scenario, mutant: every one but fixed_max_children must be a counterexample.
+# late_reply is not a mutant (see mutants.exs): what the stream does with a
+# reply that arrives after the :down
+ordered3 unordered
+four one_more
+four_unordered one_more_unordered
+ordered3 one_too_many
+nolink3 one_too_many
+kill_replace gone_early
+race1_kill answer_lost
+hang_kill no_timed_out
+race1_exit no_timed_out
+take1 no_kill_on_stop
+suspended_halted no_kill_on_stop
+input_raises no_kill_on_stop
+take1_racing no_cleanup
+consumer_raises no_close_on_raise
+owner_killed no_link
+helper_killed no_link
+helper_killed helper_death_lost
+helper_killed_timeout no_enforcer
+hang_kill_zip no_zip
+zip_crash no_zip
+max_children_hanging max_not_told
+sup_dies spawn_death_lost
+foreign any_down
+foreign_down any_down
+foreign_exit any_exit
+max_children fixed_max_children
+foreign_down late_reply
+take1_racing late_reply
+race1_kill late_reply

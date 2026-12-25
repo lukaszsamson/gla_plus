@@ -40,6 +40,48 @@ as inconclusive; one that ends with `NO VIOLATION FOUND` is no
 evidence of absence, and for a violation that needs one schedule in
 many it has not been shown to find it.
 
+## Timing and comparing checks
+
+Run `mix gla.bench examples/counter/repaired.exs --repeat 3` for wall,
+translation and TLC times in milliseconds. Each row gives the verdict
+and the number of distinct states. Only wall time covers the whole check,
+including any retry with node steps apart.
+
+`mix gla.compare examples/counter/lost_update.exs examples/counter/repaired.exs`
+checks both scenarios and shows fields that differ, including observations,
+coverage, trace and state counts. It exits with 1 for differences, 2 for
+unsupported or inconclusive results and 0 for agreement. Two counterexamples
+can agree. Neither command uses the result cache.
+
+## Reusing an exhaustive pass
+
+`mix gla.check scenario.exs --cache` still loads and translates the scenario.
+For an identical check it can skip TLC and read the earlier output into
+the new run directory. The report says `cache hit`. The library option is
+`GlaPlus.Check.run(scenario, cache: true)`. Omit the option for a fresh run,
+as the test and release commands do.
+
+Only exhaustive passes requiring a single TLC run are stored. The key
+includes the scenario, bounds, inputs, translated modules, generated files,
+kernel, TLC jar and runtime versions. Use this only in a trusted working
+directory with deterministic properties. A custom TLA+ module reading
+external state can change its answer without a change of file.
+The cache uses up to 64 slots of 4 MiB each under `_gla/passes`.
+A larger output is skipped. Removing that directory clears the cache.
+
+## Looking for a shorter random counterexample
+
+With `--shorter`, a random counterexample of two or more steps gets up
+to three further TLC simulations with one worker and new seeds. They
+share at most 15 seconds of TLC time, or the scenario timeout if lower.
+They use a copy of the same generated model, properties and bounds. Only
+the simulation depth and seed change when the original used one worker.
+
+The first strictly shorter violation of the same TLC invariant or
+deadlock is printed separately. It may show a different bug. The original
+remains the input to diagnosis and replay, and the original exit status
+stands. Finding no alternative tells us nothing about minimality.
+
 ## A counterexample
 
 The trace is a sequence of steps of the model. Each step is one process
@@ -87,6 +129,11 @@ records. It tracks repeated identical messages by queue position.
 A send to another node can have two edges, one to delivery and one from
 delivery to the receive. If a queue change obscures the source, the
 report marks the gap. A call to a dead local pid follows its exit.
+A lookup of a local atom name follows changes to its live registration on
+that node. A persistent term read follows the most recent recorded change
+of that key on the same node. A `demonitor` with `:info` follows changes to
+the caller's monitor with that reference. A remote call or monitor of a
+pid follows the last recorded connection change between the two nodes.
 A negative `Process.alive?/1` check follows the peer's exit. A timer read
 or cancellation follows the last change to that timer, including its
 firing. A call to `nodes()` follows the most recent changes to the node's

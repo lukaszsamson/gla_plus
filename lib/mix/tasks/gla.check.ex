@@ -9,6 +9,8 @@ defmodule Mix.Tasks.Gla.Check do
 
   ## Options
 
+    * `--cache` - reuse TLC output for an identical exhaustive pass. Off by default.
+      Translation still runs. See the guide "What a result means" for limits.
     * `--diagnose` - show recorded dependencies and ask TLC to compare
       call or arrival orders. With `--diagnose-html` also write
       `diagnosis.html` beside the trace. See `GlaPlus.Diagnosis` for limits.
@@ -25,6 +27,9 @@ defmodule Mix.Tasks.Gla.Check do
       timeout outside its budget) is reported and exits with 2.
     * `--timeout SECONDS` - the time TLC may take, per run
     * `--workers N` - TLC worker threads (`auto` for one per core)
+    * `--shorter` - for a random counterexample, spend up to 15 more seconds
+      looking for a shorter execution violating the same property. The cause
+      can differ. The original trace is kept for replay and diagnosis.
     * `--random RUNS` - search at random instead of exhaustively: RUNS
       runs of TLC's simulation mode (the scenario's `search:` becomes
       `{:random, runs: RUNS, ...}`); with `--depth D` (steps per run,
@@ -56,12 +61,14 @@ defmodule Mix.Tasks.Gla.Check do
     {opts, paths, invalid} =
       OptionParser.parse(args,
         strict: [
+          cache: :boolean,
           diagnose: :boolean,
           diagnose_html: :boolean,
           replay: :boolean,
           timeout: :integer,
           workers: :string,
           exhaustive: :boolean,
+          shorter: :boolean,
           random: :integer,
           depth: :integer,
           seed: :integer
@@ -71,7 +78,7 @@ defmodule Mix.Tasks.Gla.Check do
     if invalid != [] or paths == [] or
          ((opts[:depth] || opts[:seed]) && !opts[:random]) do
       Mix.raise(
-        "usage: mix gla.check SCENARIO.exs [...] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--random RUNS [--depth D] [--seed S]]"
+        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]"
       )
     end
 
@@ -87,11 +94,24 @@ defmodule Mix.Tasks.Gla.Check do
           |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
           |> random(opts)
 
-        result = GlaPlus.Check.run(scenario)
+        result =
+          if opts[:cache],
+            do: GlaPlus.Check.run(scenario, cache: true),
+            else: GlaPlus.Check.run(scenario)
+
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
 
         if (opts[:diagnose] || opts[:diagnose_html]) && result.kind == :counterexample,
           do: diagnose(result, scenario, opts[:diagnose_html])
+
+        if opts[:shorter] && result.kind == :counterexample do
+          Mix.shell().info("Looking for a shorter trace (up to #{min(15, scenario.timeout)} s)")
+
+          case GlaPlus.Shorter.run(result, scenario.timeout) do
+            {:ok, alt} -> Mix.shell().info(GlaPlus.Shorter.format(result, alt))
+            {:error, reason} -> Mix.shell().info("No alternative trace (#{reason})")
+          end
+        end
 
         if opts[:replay], do: replay(result, scenario)
 

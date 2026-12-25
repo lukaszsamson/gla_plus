@@ -10,6 +10,9 @@ defmodule GlaPlus.CheckRecorder do
   result}`, the n-th check of that name.
   """
   use GenServer
+  # The script copies this formatter into the older checkout to record
+  # the checks. Only the current checkout compares them.
+  @compile {:no_warn_undefined, GlaPlus.Comparison}
 
   @impl true
   def init(_opts) do
@@ -78,9 +81,13 @@ defmodule GlaPlus.CheckRecorder do
     for k <- new, do: IO.puts("only after: #{inspect(k)}")
 
     different =
-      for {k, ra} <- a, rb = mb[k], fa = facts(ra), fb = facts(rb), fa != fb do
+      for {k, ra} <- a,
+          rb = mb[k],
+          fa = GlaPlus.Comparison.facts(ra),
+          fb = GlaPlus.Comparison.facts(rb),
+          fa !== fb do
         IO.puts("different: #{inspect(k)}")
-        for {f, v} <- fa, v != fb[f], do: IO.puts("  #{f}: #{short(v)}\n    now #{short(fb[f])}")
+        for {f, v} <- fa, v !== fb[f], do: IO.puts("  #{f}: #{short(v)}\n    now #{short(fb[f])}")
         k
       end
 
@@ -92,37 +99,6 @@ defmodule GlaPlus.CheckRecorder do
     )
 
     only == [] and new == [] and different == []
-  end
-
-  # what a result says, without its times and paths
-  defp facts(r) do
-    # (a random search goes on while the trace of what it found is printed)
-    stopped = r.search != :exhaustive and r.kind != :no_violation_found
-
-    %{
-      kind: r.kind,
-      property: r.property,
-      violated: r.violated,
-      reason: r.reason,
-      exhaustive: r.exhaustive,
-      limits: r.limits,
-      terminals: r.terminals && Enum.sort(r.terminals),
-      terminals_reason: r.terminals_reason,
-      cover: r.cover,
-      trace_length: length(r.trace || []),
-      trace: r.trace,
-      states: r.states && :erlang.binary_to_term(r.states),
-      runs: for({config, _ms} <- r.stats[:tlc_runs] || [], do: config),
-      stats: r.stats |> untimed() |> Map.drop(if stopped, do: [:checked], else: [])
-    }
-  end
-
-  # (node_steps_first and node_steps_far are the stats of a run before)
-  defp untimed(stats) do
-    for {k, v} <- stats,
-        k not in [:translate_ms, :tlc_ms, :tlc_runs, :code_bytes],
-        into: %{},
-        do: {k, if(is_map(v), do: untimed(v), else: v)}
   end
 
   defp short(v), do: inspect(v, limit: 30, printable_limit: 300)

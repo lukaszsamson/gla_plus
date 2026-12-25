@@ -76,7 +76,12 @@ defmodule GlaPlus.Step174ReplayCallsTest do
       [_, b] = Regex.run(~r/# (\d+)/, Enum.at(last, i + 1))
 
       controls([
-        fn -> could_not(drop(path, "last.exs", {arrives, count}), ~r/step \d+: /) end,
+        fn ->
+          could_not(
+            drop(path, "last.exs", {arrives, count}),
+            ~r/step \d+: .*The delivery at step \d+ has not run/
+          )
+        end,
         fn -> could_not(drop(path, "first.exs", arrives), ~r/step \d+: /) end,
         fn ->
           could_not(

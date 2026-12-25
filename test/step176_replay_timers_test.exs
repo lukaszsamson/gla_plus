@@ -127,7 +127,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
         "{:timeout, :\"$ref\", :two}",
         "{:timeout, :\"$ref\", :one}"
       ),
-      ~r/the mailbox of alice/
+      ~r/the mailbox of alice .*The timer fired with another message at step \d+/
     )
   end
 

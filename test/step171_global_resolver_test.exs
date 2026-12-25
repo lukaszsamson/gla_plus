@@ -57,12 +57,12 @@ defmodule GlaPlus.Step171GlobalResolverTest do
 
     could_not(
       change_step(path, "owners.exs", start, owners, "{:pid, :alice}, {:pid, :bob}"),
-      ~r/no matching :global name resolver/
+      ~r/no matching :global name resolver .*the local owner is on another node/
     )
 
     could_not(
       change_step(path, "site.exs", start, "site: :left", "site: :right"),
-      ~r/no matching :global name resolver/
+      ~r/no matching :global name resolver .*the local owner is on another node/
     )
 
     could_not(

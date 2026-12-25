@@ -2281,6 +2281,7 @@ defmodule GlaReplay.Main do
       results: %{},
       scopes: [],
       early_locks: %{},
+      completed: %{},
       barrier: 0,
       step: 0,
       begun: Map.new(c.started, &{&1, true})
@@ -2561,7 +2562,17 @@ defmodule GlaReplay.Main do
         do: ask(s, node, {:gn_pass, args(class, s)})
 
     s = blind(step, s)
-    s = take(step, s)
+    taken = take(step, s)
+
+    # A timer step has just checked the message on the node, including
+    # its actual reference. Keep the payload for the later mailbox read.
+    done =
+      case step do
+        %{do: :timer, timer: id, proc: p} -> {:timer, p, s.timers[id].message}
+        _ -> step.do
+      end
+
+    s = put_in(taken.completed[step.n], done)
     s = breaks(step, s)
     s = Enum.reduce(step.died, s, &died/2)
     s = timers(step, s)
@@ -2690,6 +2701,10 @@ defmodule GlaReplay.Main do
   defp take(%{do: :gn_resolve, proc: p, site: site, args: expected} = step, s) do
     s = exchange(step, s)
     [name, remote, local] = args(expected, s)
+
+    # global:exchange_names/4 calls resolve_it on node(LocalPid).
+    if is_pid(local) and node(local) != long(s, site),
+      do: cannot(s, "no matching :global name resolver on #{site}: the local owner is on another node")
 
     case ask(s, site, {:worker, {:resolver, name, remote, local}, @time}) do
       pid when is_pid(pid) -> known(%{s | gn_resolver: p}, p, site, pid)
@@ -2862,6 +2877,20 @@ defmodule GlaReplay.Main do
   # a signal between two nodes arrives
   defp take(%{do: :arrive} = step, s) do
     {from, to} = step.over
+
+    if step[:sent] && not Map.has_key?(s.completed, step.sent),
+      do: cannot(s, "the signal #{inspect(step.want)} cannot arrive: step #{step.sent} has not run")
+
+    # Wire.same?/3 requires a resolver kill from the node of the
+    # designated process. Waiting cannot change which node it runs on.
+    case step.want do
+      {:gnexit, owner, _} ->
+        unless Enum.any?(s.names, fn {pid, p} -> p == owner and node(pid) == long(s, from) end),
+          do: cannot(s, "the signal #{inspect(step.want)} cannot arrive: #{owner} is not on #{from}")
+
+      _ ->
+        :ok
+    end
 
     # Requests that the lock server of `to` handles before one that
     # arrives in this step, ahead of the trace: its own node's, kept back
@@ -3695,6 +3724,7 @@ defmodule GlaReplay.Main do
 
       {:alive, info} ->
         real = norm(info.messages, s)
+        delivery(step, s, real)
 
         again = fn ->
           if :erlang.monotonic_time(:millisecond) > until, do: cannot(s, box_text(box, p, real))
@@ -3711,6 +3741,32 @@ defmodule GlaReplay.Main do
         end
     end
   end
+
+  # The controller cannot release a packet while it waits for this
+  # mailbox. A real timer, however, can still fire on its own. Only rule
+  # out a timer message when the fire step already observed another one.
+  # These checks can only refuse a trace. Still test the real mailbox.
+  defp delivery(%{delivery: {kind, n}, proc: p, box: box}, s, real) do
+    case {kind, s.completed[n]} do
+      {needed, done} when needed in [:arrive, :connect] and done != needed ->
+        cannot(s, box_text(box, p, real) <> ". The delivery at step #{n} has not run")
+
+      {:timer, {:timer, ^p, message}} ->
+        expected = elem(box, tuple_size(box) - 1)
+
+        if expected != {:timeout, :"$ref", norm(message, s)},
+          do:
+            cannot(
+              s,
+              box_text(box, p, real) <> ". The timer fired with another message at step #{n}"
+            )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp delivery(_, _, _), do: :ok
 
   defp fits?({:first, message}, real), do: match?([m | _] when m == message, real)
   defp fits?({:among, message}, real), do: message in real

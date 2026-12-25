@@ -231,7 +231,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         ":gnexit, :alice",
         ":gnexit, :bob"
       ),
-      ~r/cannot arrive/
+      ~r/cannot arrive: bob is not on left/
     )
   end
 

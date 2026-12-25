@@ -135,7 +135,7 @@ defmodule GlaPlus.Step169ReplayTest do
         fn ->
           could_not(
             drop(path, "no_cast.exs", ~r/\[door\] receives a mail/),
-            ~r/step \d+: /
+            ~r/step \d+: .*The delivery at step \d+ has not run/
           )
         end,
         fn ->

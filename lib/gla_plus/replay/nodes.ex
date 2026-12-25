@@ -760,6 +760,7 @@ defmodule GlaPlus.Replay.Nodes do
     |> lock_requests(links(first.vars))
     |> lock_replies()
     |> NameServers.at_once()
+    |> deliveries()
   end
 
   # ---- lock requests on a connection
@@ -1182,6 +1183,26 @@ defmodule GlaPlus.Replay.Nodes do
             do: want(e)
 
       %{step | flying: now}
+    end
+  end
+
+  # boxes/5 dates a message by the step that delivers it on real nodes.
+  # For an early packet this can be an earlier barrier, and for nodeup
+  # it is the connection itself. Only require explicit delivery steps.
+  defp deliveries(steps) do
+    deliveries =
+      for step <- steps,
+          step.do in [:timer, :connect] or (step.do == :arrive and Map.has_key?(step, :sent)),
+          into: %{},
+          do: {step.n, step.do}
+
+    for step <- steps do
+      {since, step} = Map.pop(step, :since)
+
+      case deliveries[since] do
+        nil -> step
+        kind -> Map.put(step, :delivery, {kind, since})
+      end
     end
   end
 
@@ -1749,7 +1770,7 @@ defmodule GlaPlus.Replay.Nodes do
         _ -> last["in"]
       end
 
-    others = look(delivery, p, input, before, w, n)
+    {others, since} = look(delivery, p, input, before, w, n)
 
     # (Process.exit/2 is one or the other, with the release of Elixir)
     args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
@@ -1912,6 +1933,7 @@ defmodule GlaPlus.Replay.Nodes do
         enter: enter(act, last["in"]),
         box: if(taken?, do: nil, else: box(delivery, p, input, before, vars)),
         others: if(taken?, do: [], else: others),
+        since: if(not taken?, do: since),
         born: started(vars) -- started(before),
         ends_now: Map.new(base.died, fn {p, _} -> {p, true} end),
         allow: elem(links, 1) -- elem(links, 0),
@@ -2458,10 +2480,17 @@ defmodule GlaPlus.Replay.Nodes do
         if act == "recv" and others != [],
           do: cannot(n, "#{p} takes a message, and on real nodes " <> hd(others))
 
-        others ++ late
+        {others ++ late, since}
+
+      "resume" ->
+        since =
+          Enum.zip(mailbox(before, p), Map.get(w.boxes, p, []))
+          |> Enum.find_value(fn {m, at} -> if m == message, do: at end)
+
+        {[], since}
 
       _ ->
-        []
+        {[], nil}
     end
   end
 

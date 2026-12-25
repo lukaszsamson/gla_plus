@@ -51,7 +51,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
           ~r/\[alice\] receives a down signal/
         )
 
-      could_not(bad, ~r/cannot arrive|has not been started/)
+      could_not(bad, ~r/cannot arrive: step \d+ has not run/)
     end
 
     @tag :full
@@ -133,7 +133,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
       not_reproduced(change(path, "ends.exs", "alice: {:ok, :up}", "alice: {:ok, :down}"))
       # a trace without the step in which the nodes connect
       bad = drop(path, "no_dial.exs", ~r/the nodes reconnect/)
-      could_not(bad, ~r//)
+      could_not(bad, ~r/The delivery at step \d+ has not run/)
     end
 
     test "after the multi_call timeout, :sys.get_state still prevents replay" do

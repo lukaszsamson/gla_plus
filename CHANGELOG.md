@@ -44,6 +44,8 @@
 - Three nodes with `connect_all: true` and no use of `:global`: after a cut
   while a node joins, real nodes can connect again because of a message that
   the check leaves out. The result now says so among its assumptions.
+- `:global` with cuts: up to a third fewer states in an exhaustive check,
+  with the same verdicts and ends.
 - Comparing a proper list with an improper list that begins with it, as
   in `[] < [:a | :b]`, ended only at the time limit. It now gives the
   order of the BEAM.

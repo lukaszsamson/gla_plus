@@ -9,6 +9,8 @@ defmodule Mix.Tasks.Gla.Check do
 
   ## Options
 
+    * `--cache` - reuse TLC output for an identical exhaustive pass. Off by default.
+      Translation still runs. See the guide "What a result means" for limits.
     * `--diagnose` - show recorded dependencies and ask TLC to compare
       call or arrival orders. With `--diagnose-html` also write
       `diagnosis.html` beside the trace. See `GlaPlus.Diagnosis` for limits.
@@ -56,6 +58,7 @@ defmodule Mix.Tasks.Gla.Check do
     {opts, paths, invalid} =
       OptionParser.parse(args,
         strict: [
+          cache: :boolean,
           diagnose: :boolean,
           diagnose_html: :boolean,
           replay: :boolean,
@@ -71,7 +74,7 @@ defmodule Mix.Tasks.Gla.Check do
     if invalid != [] or paths == [] or
          ((opts[:depth] || opts[:seed]) && !opts[:random]) do
       Mix.raise(
-        "usage: mix gla.check SCENARIO.exs [...] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--random RUNS [--depth D] [--seed S]]"
+        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--random RUNS [--depth D] [--seed S]]"
       )
     end
 
@@ -87,7 +90,11 @@ defmodule Mix.Tasks.Gla.Check do
           |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
           |> random(opts)
 
-        result = GlaPlus.Check.run(scenario)
+        result =
+          if opts[:cache],
+            do: GlaPlus.Check.run(scenario, cache: true),
+            else: GlaPlus.Check.run(scenario)
+
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
 
         if (opts[:diagnose] || opts[:diagnose_html]) && result.kind == :counterexample,

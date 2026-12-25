@@ -40,6 +40,22 @@ as inconclusive; one that ends with `NO VIOLATION FOUND` is no
 evidence of absence, and for a violation that needs one schedule in
 many it has not been shown to find it.
 
+## Reusing an exhaustive pass
+
+`mix gla.check scenario.exs --cache` still loads and translates the scenario.
+For an identical check it can skip TLC and read the earlier output into
+the new run directory. The report says `cache hit`. The library option is
+`GlaPlus.Check.run(scenario, cache: true)`. Omit the option for a fresh run,
+as the test and release commands do.
+
+Only exhaustive passes requiring a single TLC run are stored. The key
+includes the scenario, bounds, inputs, translated modules, generated files,
+kernel, TLC jar and runtime versions. Use this only in a trusted working
+directory with deterministic properties. A custom TLA+ module reading
+external state can change its answer without a change of file.
+The cache uses up to 64 slots of 4 MiB each under `_gla/passes`.
+A larger output is skipped. Removing that directory clears the cache.
+
 ## A counterexample
 
 The trace is a sequence of steps of the model. Each step is one process

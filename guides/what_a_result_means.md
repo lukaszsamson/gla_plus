@@ -40,6 +40,19 @@ as inconclusive; one that ends with `NO VIOLATION FOUND` is no
 evidence of absence, and for a violation that needs one schedule in
 many it has not been shown to find it.
 
+## Timing and comparing checks
+
+Run `mix gla.bench examples/counter/repaired.exs --repeat 3` for wall,
+translation and TLC times in milliseconds. Each row gives the verdict
+and the number of distinct states. Only wall time covers the whole check,
+including any retry with node steps apart.
+
+`mix gla.compare examples/counter/lost_update.exs examples/counter/repaired.exs`
+checks both scenarios and shows fields that differ, including observations,
+coverage, trace and state counts. It exits with 1 for differences, 2 for
+unsupported or inconclusive results and 0 for agreement. Two counterexamples
+can agree. Neither command uses the result cache.
+
 ## Reusing an exhaustive pass
 
 `mix gla.check scenario.exs --cache` still loads and translates the scenario.

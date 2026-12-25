@@ -52,6 +52,8 @@ defmodule GlaPlus.MixProject do
           ],
           "Mix tasks": [
             Mix.Tasks.Gla.Check,
+            Mix.Tasks.Gla.Bench,
+            Mix.Tasks.Gla.Compare,
             Mix.Tasks.Gla.Core,
             Mix.Tasks.Gla.Census,
             Mix.Tasks.Gla.Survey

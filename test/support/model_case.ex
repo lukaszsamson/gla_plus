@@ -21,6 +21,19 @@ defmodule GlaPlus.ModelCase do
     out
   end
 
+  @doc """
+  Writes the BEAMs checked by the model to the peers' directory.
+  Prepare the directory and runner with `TwoNodes.compile(dir, [])`
+  or `ThreeNodes.compile(dir, [])` first.
+  """
+  def write_fixture(dir, file) do
+    for {mod, bin} <- GlaPlus.Loader.compile_file(file) do
+      File.write!(Path.join(dir, "#{mod}.beam"), bin)
+    end
+
+    :ok
+  end
+
   @doc "Terminal observations as Elixir-syntax strings, sorted."
   def terminals(result), do: result.terminals |> Enum.map(&Value.plain/1) |> Enum.sort()
 

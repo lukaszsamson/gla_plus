@@ -125,28 +125,45 @@ defmodule GlaPlus.Step183GlobalLateApplyTest do
     )
   end
 
-  # Some of the traces have an order that the script does not force: it
-  # says which. Of those it can take, each shows the kill.
+  # Every trace of these seeds that becomes a script has to show the kill:
+  # COULD NOT REPLAY is a failure here. (Until step 187 the test took the
+  # first seed with a script. Scripts of others did not get to the end:
+  # the model had steps that name servers never take, and the script left
+  # the order of others to chance.)
+  @scripts [9, 13, 15, 17, 19, 29, 35, 37, 38, 44, 47, 56]
+  # What the script does not force, it says. {seed, reason}
+  @refused [
+    {25, ~r/a global name is registered or removed while a registration or an exchange of names/},
+    {50, ~r/b and c exchange names, and both list a third node/}
+  ]
+
   @tag :full
-  test "the kill on real nodes" do
-    path =
-      Enum.find_value(1..40, fn seed ->
-        scenario = three(seed)
-        r = Check.run(scenario)
-        assert r.kind == :counterexample, Check.format(r)
+  test "the kill on real nodes, for every trace that becomes a script" do
+    run = fn seed ->
+      scenario = Map.update!(three(seed), :name, &"#{&1}_#{seed}")
+      r = Check.run(scenario)
+      assert r.kind == :counterexample, Check.format(r)
+      {r, scenario}
+    end
 
-        try do
-          script(r, scenario)
-        rescue
-          e in ArgumentError ->
-            assert Exception.message(e) =~ "cannot replay this trace: step"
-            nil
-        end
-      end)
+    for {seed, reason} <- @refused do
+      {r, scenario} = run.(seed)
+      e = assert_raise ArgumentError, fn -> script(r, scenario) end
+      assert Exception.message(e) =~ ~r/^cannot replay this trace: step \d+: /, "seed #{seed}"
+      assert Exception.message(e) =~ reason, "seed #{seed}"
+    end
 
-    assert path != nil
-    out = reproduced(path)
-    assert out =~ "bob: {:ok, :yes}"
-    assert out =~ "owner: {:exit, :killed}" or out =~ "[owner] killed"
+    @scripts
+    |> Task.async_stream(
+      fn seed ->
+        {r, scenario} = run.(seed)
+        out = reproduced(script(r, scenario))
+        assert out =~ "bob: {:ok, :yes}", "seed #{seed}"
+        assert out =~ "owner: {:exit, :killed}" or out =~ "[owner] killed", "seed #{seed}"
+      end,
+      max_concurrency: 3,
+      timeout: :infinity
+    )
+    |> Enum.each(&assert(match?({:ok, _}, &1)))
   end
 end

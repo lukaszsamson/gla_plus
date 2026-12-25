@@ -472,3 +472,30 @@ defmodule Fix.GlobalRaces.Sm do
   def init(:ok), do: {:ok, :on, nil}
   def handle_event(_, _, _, _), do: :keep_state_and_data
 end
+
+defmodule Fix.GlobalRaces.Held do
+  import Fix.GlobalRaces, only: [first2: 1, second2: 1]
+
+  # first2 and second2, and the names are exchanged only when both have
+  # registered: until then the process of :global that does it (its locker)
+  # is suspended on both nodes. (Only on real nodes.)
+  def first2_held(b) do
+    receive do: (:held -> :ok)
+    locker = :global.get_locker()
+    true = :erlang.suspend_process(locker)
+    r = first2(b)
+    receive do: (:registered -> :ok)
+    true = :erlang.resume_process(locker)
+    r
+  end
+
+  def second2_held(a) do
+    locker = :global.get_locker()
+    true = :erlang.suspend_process(locker)
+    send(a, :held)
+    r = second2(a)
+    send(a, :registered)
+    true = :erlang.resume_process(locker)
+    r
+  end
+end

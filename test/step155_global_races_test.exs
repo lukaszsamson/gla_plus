@@ -110,6 +110,12 @@ defmodule GlaPlus.Step155GlobalRacesTest do
         {a, b} = TwoNodes.run(dir, @mod, :first2, :second2)
         assert %{alice: a, bob: b} in ends(r)
       end
+
+      # (and for certain when the exchange comes after both)
+      for _ <- 1..3 do
+        assert TwoNodes.run(dir, Fix.GlobalRaces.Held, :first2_held, :second2_held) ==
+                 {{:ok, :yes}, {:ok, :yes}}
+      end
     end
 
     # The second node registers its own process. The resolver of the

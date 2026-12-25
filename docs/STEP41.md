@@ -7994,6 +7994,7 @@ nodes reconnect" after a cut during an exchange, seeds 37 and 56 because
 "the name server of a has not handled the removal of the name". The test
 takes the first seed with a script and does not see them. The script should
 refuse these traces or force that connection.
+(Step 187: both the model and the script were wrong.)
 
 **After review (GPT).** The second reduction can be seen by a property
 written in TLA+ that reads the name servers' own fields: `sys.gnEx.phase =
@@ -8002,3 +8003,128 @@ passes after it. The comparison in the new test leaves these fields out on
 purpose. No verdict about what an Elixir program does changed. The guide
 "Scenarios and properties" now says under `props` that the fields of `sys`
 that begin with `gn` are not something a property can rely on.
+
+## Step 187. Who connects the nodes again after a cut in an exchange
+
+Step 186 left open why five of the eleven replay scripts of "the kill on
+real nodes" (step 183) ended with `COULD NOT REPLAY`. Two faults were in the
+model and three in the script.
+
+**What was seen.** Each of the eleven scripts was run 20 times on 28 (seeds
+9, 13 and the five below; the other four once). Seeds 44, 47 and 50 failed
+every time, 37 in 17 runs and 56 in 14.
+
+**What real nodes do.** `test/support/probes/global/reconnect_held.exs` cuts
+the connection of a and c when both name servers have the last message of
+the other (`resolved`) in front of them, and holds the servers there. b is
+connected to a. 30 runs of each case on 27.3.4.21, 28.5.0.11 and 29.2.1:
+
+| held | then | a and c connected | OTP 27 / 28 / 29 |
+|---|---|---|---|
+| both | nothing, 2 s | no | 30 / 30 / 30 |
+| both | a send, or `Node.connect/1` | yes | 30 / 30 / 30 each |
+| both | `whereis_name`, or `register_name` | no (the call waits) | 30 / 30 / 30 each |
+| c | a goes on, a's locker had asked c | yes; a and b exchange no names while c is held | 30 / 30 / 30 |
+| c | a goes on, only c's locker had asked | no; a and b exchange names | 30 / 30 / 30 |
+| c | a goes on, as it comes | yes | 28 / 28 / 28 |
+| a | c goes on, whoever had asked | yes | 30 / 30 / 30 each |
+
+The reason is in `global.erl`. The process that exchanges names (the
+"locker") has its locks by then and waits until its own server tells it
+that the exchange is over: when it applies `resolved`, or handles the
+`nodedown`. Only then it asks the nodes to delete the lock, the greatest
+name last, and that request connects. It asks the other node only if it had
+asked it for the lock. Mostly both lockers had, since both have the same
+timer of 200 ms; at least one had. Until that request is answered the locker
+does nothing else.
+
+**The model, 1: connected too early (seeds 47 and 50).** `CutLink` put the
+connection into `sys.connecting` in the step of the cut, so the nodes could
+connect while neither server had been told. Now `sys.gn_dial` has the ends
+that have not been told, and `GnLockerConnects` is possible when one has.
+When both have, the connection is certain, as before.
+
+**The model, 2: a locker in two exchanges (seed 44).** The trace has a
+connected by its locker, and a and b exchange names while c has still its
+`nodedown` in front of that locker's request. On real nodes a and b wait (0
+of 90 runs did it). `sys.gn_busy` has such lockers: they begin no exchange,
+and the lock on the greatest node stays. The other way round, a locker that
+has exchanged names with a third node had not asked, so it is not the one
+that connects (`GnNotIts`).
+
+One case remains in which the nodes connect before either server is done: a
+locker that was still asking for its locks when the connection went. The
+step that begins an exchange has both locks in the model, so that is a run
+in which the exchange had not come so far, and nobody has the last message
+(`"gn_early"`). The replay refuses it, with that reason.
+
+**The script, 1: who asks (seed 44).** The script let both lockers run at once.
+Now one begins, and the other goes on when it has been told of the lock, and
+does not ask. Which one is read off the trace (`asks` in
+`GlaPlus.Replay.NameServers`): the one that connects, or the one that has no
+other exchange before.
+
+**The script, 2: a locker that goes on (seeds 37 and 56).** The traces are
+possible. After its last request the locker of c began the next exchange at
+once and had a's lock before the script's `unregister_name`, which then
+waited for ever. The script looked every few milliseconds whether a locker
+was done, and stopped it then: mostly too late. Now a trace of the locker's
+own calls stops it at its last request (`GlaReplay.Locker`), and the script
+waits for that, with a bound. That removed the special cases for a locker
+that had already begun.
+
+**The script, 3: a kill inside one node.** The new model gives other traces
+for the same seeds, and four of them (19, 35, 44, 47) have a resolver that
+runs on the node of the process it kills. The trace has the kill arrive some
+steps later, and nothing can hold it on the node. The script now has the
+process end in the step of the resolver, if every step in between is one
+that cannot tell, and keeps the news of it from the name servers of other
+nodes, or has it in front of the names, as the trace has it. Otherwise the
+trace is refused with that reason.
+
+**Seeds 1 to 60**, all counterexamples before and after:
+
+| seed | before | after, runs with `REPRODUCED` on 28 |
+|---|---|---|
+| 9, 13, 17, 29, 38 | script, `REPRODUCED` | script, 30 of 30 each |
+| 25 | script, `REPRODUCED` | refused: a name changes during an exchange |
+| 37 | script, 3 of 20 | script, 30 of 30 |
+| 44, 47 | script, 0 of 20 each | script, 30 of 30 each |
+| 50 | script, 0 of 20 | refused: both ends list a third node |
+| 56 | script, 6 of 20 | script, 30 of 30 |
+| 15, 19, 35 | refused | script, 30 of 30 each |
+| the other 48 | refused | refused |
+
+On 27.3.4.21 and 29.2.1 the same twelve seeds give a script, and each was
+reproduced in 10 of 10 runs. The test now runs all twelve and wants
+`REPRODUCED` of each, and the two refusals with their reasons (about 30 s).
+
+**Controls.** A program does not see the order as such, so
+`test/step187_global_reconnect_test.exs` checks an invariant of the kernel's
+state: exhaustively for two nodes, in random runs for three. It holds, and
+with a kernel without the rule TLC finds the state that must not be, for each
+of the two. The counterexamples of step 183 are still found.
+
+**The comparison.** `scripts/compare_checks.sh` ran on 28 over the full tier
+of 14 test files with nodes (83, 88, 89, 91, 96, 99, 117, 130, 147, 155, 156,
+171, 184, 186), 241 checks. Without the two new fields where they are empty,
+and without the names of temporary files, 239 are the same in verdict, ends,
+coverage, counts of states and trace. `fewer_steps_cut` has 788 states for
+744: it has the cut during an exchange, and the order in which the servers
+are told is now in the state. `global_sessions_stuck`, a random search,
+finds the same deadlock in another run (53 states for 46). The two kept
+reductions of step 186 still give equal sets of states.
+
+**What the model still has too much of.** Where a cut finds no last message
+of the exchange on its way, or takes the connection to a third node, or
+comes a second time while such a message is kept, the nodes can connect in
+the next step as before. That was not compared with real nodes. A kill by a
+resolver is a signal from the winner's node in the model, also if the
+resolver runs on the loser's node: a cut between the two can lose it there,
+and not on real nodes. No trace of the 60 seeds has that.
+
+**A control for step 155.** "both sides of a cut can have the name" takes any
+end of the model from its five runs on real nodes, so all five could miss
+the one with `:yes` on both. Three more runs now keep the lockers of both
+nodes suspended until both have registered, and want exactly that end: 60 of
+60 over the three OTP versions, half a second each.

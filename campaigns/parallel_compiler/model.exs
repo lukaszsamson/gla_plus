@@ -1,10 +1,14 @@
-# mix run campaigns/parallel_compiler/model.exs [later hard soft chain]
+# mix run campaigns/parallel_compiler/model.exs [later hard soft chain missing]
 alias Campaign.CompilerFiles
 path = Path.join(__DIR__, "files.ex")
 Code.require_file(path)
 base = GlaPlus.Scenario.load("campaigns/stdlib_spike/parallel_compiler/chain.exs")
 
-labels = if System.argv() == [], do: ~w(later hard soft chain), else: System.argv()
+stubs =
+  CompilerFiles.diagnostics(base.stubs)
+  |> Map.put({Spike.PC, :program, 1}, {CompilerFiles, :program})
+
+labels = if System.argv() == [], do: ~w(later hard soft chain missing), else: System.argv()
 
 results =
   for label <- labels do
@@ -14,7 +18,7 @@ results =
       base
       | name: "compiler_#{label}",
         files: base.files ++ [path],
-        stubs: Map.put(base.stubs, {Spike.PC, :program, 1}, {CompilerFiles, :program}),
+        stubs: stubs,
         clients: [c1: {Spike.PC, :compile, [files, slots]}],
         finally: [{CompilerFiles, law, []}],
         checks: [:no_leftover_processes, :no_leftover_timers],

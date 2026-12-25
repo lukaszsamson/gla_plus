@@ -30,10 +30,10 @@ try do
   result =
     case Kernel.ParallelCompiler.compile(paths, max_concurrency: slots, return_diagnostics: true) do
       {:ok, modules, _} -> {:ok, Enum.sort(modules)}
-      {:error, errors, _} -> {:error, Enum.map(errors, & &1.message)}
+      {:error, errors, _} -> {:error, errors}
     end
 
-  IO.inspect(result, label: label)
+  IO.inspect(result, label: label, limit: 6)
   true = apply(CompilerFiles, law, [%{result: %{c1: {:ok, result}}}])
 after
   File.rm_rf!(dir)

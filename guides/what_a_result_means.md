@@ -98,6 +98,12 @@ A final law can read several processes, and the graph cannot tell which
 facts the law read.
 The trace omits the keys of shared ETS operations and some internal
 name-server dependencies. The graph marks these steps as unresolved.
+Other steps that read what another process changed get neither an edge
+nor a mark: a lookup or a registration of a name, a link to a process that
+has ended, `demonitor` with `:info`, `:global`, `:pg` and
+`:persistent_term`, and a monitor or a call over a connection that is
+already down. The step that decided such a read can be missing from the
+slice.
 If the final step has an unresolved origin and no recorded predecessors,
 the text report shows the full trace for context.
 
@@ -139,7 +145,9 @@ If a caller changes a request or makes fewer or more calls, TLC records
 whether the property held on those completed runs. It records that result
 for unsuccessful ends too, including a crash under `allow_crash: true`.
 When any of these ends were excluded, the report omits the nearest-order
-claim and the list of constraints. An invariant can fail before a client
+claim and the list of constraints. A run in which a client never ends,
+because it waits for a message that does not come or loops, is not
+recorded: the comparison is among runs that end. An invariant can fail before a client
 has made all its calls. If no successful completion matches the failing
 calls and values, the report says so. It also skips the explanation if the
 search is incomplete, the original call order can also pass, or no passing

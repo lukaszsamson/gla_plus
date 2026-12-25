@@ -13,9 +13,9 @@ defmodule GlaPlus.DifferentialTest do
     n
   end
 
-  defp programs do
+  defp programs(count \\ 7) do
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED", "184"))
-    D.programs(seed, size("GLA_FUZZ_DIFF", 7))
+    D.programs(seed, size("GLA_FUZZ_DIFF", count))
   end
 
   test "patterns, closures, binaries, selective receive and cleanup have exactly one end" do
@@ -27,7 +27,7 @@ defmodule GlaPlus.DifferentialTest do
   test "racing ends agree in both directions except for an optional call timeout" do
     trials = size("GLA_FUZZ_TRIALS", 12)
 
-    for p <- programs() do
+    for p <- programs(10) do
       D.check(p, {:race, D.race(p)}, D.delays(p, trials))
     end
   end
@@ -61,6 +61,26 @@ defmodule GlaPlus.DifferentialTest do
     GlaPlus.Fuzz.Race.with_kernel(change, fn ->
       assert {:extra, _, [{:ok, :normal}]} = D.compare({:race, D.race(p)}, D.delays(p, 3))
     end)
+  end
+
+  test "unlink prevents an EXIT even when the child is ready to exit" do
+    unlink = ~s|[] op = "unlink" ->|
+    change = {unlink <> " SysOk(True, sys, mb) [] FALSE ->", unlink}
+    program = {:race, {:unlink, 1, 2, false}}
+
+    GlaPlus.Fuzz.Race.with_kernel(change, fn ->
+      assert {:different, {_, {:ok, :none}}, _} = D.compare(program, [[0, 0]])
+    end)
+  end
+
+  test "forced shuffles find a missing BEAM end after covering all model ends" do
+    program = {:race, {{:ets, [:insert], [:insert]}, 1, 2, false}}
+    schedules = [order: [:a, :a, :b, :b], order: [:a, :b, :a, :b]]
+
+    assert {:different, {{:order, _}, {:ok, {[key: 4], [key: 4]}}}, ends} =
+             D.compare(program, schedules, true)
+
+    assert Enum.sort(ends) == [{:ok, {[key: 2], [key: 2]}}, {:ok, {[key: 2], [key: 4]}}]
   end
 
   test "one sampled ETS order needs other interleavings to recover other ends" do

@@ -86,7 +86,11 @@ in-flight signals, timers, links, monitors and changes to connection
 records. It tracks repeated identical messages by queue position.
 A send to another node can have two edges, one to delivery and one from
 delivery to the receive. If a queue change obscures the source, the
-report marks the gap. This is a partial history. A final law can read
+report marks the gap. A call to a dead local pid follows its exit.
+Clock-driven timeouts follow the clock, and a remote call interrupted by
+a disconnect follows its DOWN message. A disconnect can discard monitors
+without depending on their creation. This is a partial history.
+A final law can read
 several processes, and the graph cannot tell which facts the law read.
 A missing message, a shared ETS read or a timeout can also matter even
 when no edge records it.
@@ -113,25 +117,39 @@ status stand.
 
 Order comparisons require an exhaustive search with node steps apart.
 The call comparison covers local and remote calls with a failed TLA+
-invariant or a `finally:` law. It needs two to six direct synchronous
+invariant, an Elixir `invariants:` entry or a `finally:` law. Scenarios
+with `cover:` and `cover_finally:` are supported. The comparison checks the
+violated property. It does not rerun the separate coverage searches.
+It needs two to six direct synchronous
 calls from multiple clients to one GenServer, with no other receives.
 It recognizes reads (`:read`, `:get`) and replacements (`{:write, value}`,
 `{:put, value}`, `{:set, value}`) of the whole state, or `{:get, key}` and
 `{:put, key, value}` on one existing atom or integer key. It checks the
-messages, replies and state changes. It skips an explanation if the new
+messages, replies and state changes. Two clauses can implement the
+same call on different lines. Each execution shows its own source lines.
+If a caller changes a request or makes fewer or more calls, TLC records
+whether the property held on those completed runs. The report names the
+uncompared outcomes and omits the nearest-order and exclusion claims.
+It skips an explanation if the new
 search is incomplete, the failure does not recur, the original call order
 can also pass, or no passing execution is found.
+
+The additional TLC searches share a budget of 15 seconds, or the
+scenario timeout if shorter. When time runs out the report gives the
+reason and retains the original trace and verdict.
 
 ### Comparing message arrivals
 
 For an invariant or final law in an exhaustive search, including on two
-or three nodes, GLA+ can also compare arrivals. It tries one mailbox with
+or three nodes, GLA+ can also compare arrivals. It tries each eligible
+mailbox until it finds a passing swap or runs out of time. A mailbox needs
 two to twelve distinct messages or casts carrying atoms, integers or
 tuples of these. It asks TLC to enforce the original order and each
 adjacent reversal without a recorded dependency between those deliveries.
 It reports an alternative only if the original order fails again, no
 passing run with that order was found in the comparison and a swapped
-order reaches a successful end. Other steps can change. A passing example
+order reaches a successful end. Only executions with those
+exact arrivals are compared. Other steps can change. A passing example
 does not establish that swapping those deliveries always fixes the bug.
 The graph is available even when no comparison applies.
 

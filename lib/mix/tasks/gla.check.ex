@@ -126,6 +126,10 @@ defmodule Mix.Tasks.Gla.Check do
   defp workers(n), do: String.to_integer(n)
 
   defp diagnose(result, scenario, html?) do
+    Mix.shell().info(
+      "Diagnosing the trace (up to #{GlaPlus.Diagnosis.budget(scenario)} s of additional TLC search)"
+    )
+
     {graph, comparison} = GlaPlus.Diagnosis.analyze(result, scenario)
     if graph, do: Mix.shell().info(GlaPlus.Diagnosis.Graph.format(graph))
 

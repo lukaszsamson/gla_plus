@@ -78,12 +78,12 @@ defmodule GlaPlus.Diagnosis.HTML do
     <p>Server <strong>#{escape(server)}</strong>. Focus or hover over a call to follow it across both orders.
     Numbers refer to the original trace.</p>
     <div class="orders">
-    <section class="failed"><h2>Failing order</h2>#{order(original, values, calls)}</section>
-    <section class="passed"><h2>Nearest passing execution in TLC</h2>#{order(report.passing, report.values, calls)}</section>
+    <section class="failed"><h2>Failing order</h2>#{order(original, values, calls, Enum.map(report.operations, & &1.loc))}</section>
+    <section class="passed"><h2>#{GlaPlus.Diagnosis.title(report)} in TLC</h2>#{order(report.passing, report.values, calls, report.locations)}</section>
     </div>
-    <h2>Which order mattered?</h2>
+    <h2>What changed?</h2>
     <p>The passing execution reversed #{edges(report.changed, calls)}.</p>
-    <p>Among completed orders checked, none passed with #{edges(report.slice, calls)}.
+    <p>#{escape(GlaPlus.Diagnosis.conclusion(report, &edges(&1, calls)))}
     Each caller kept its own operation order. Other process steps do not count toward distance.</p>
     """
   end
@@ -172,15 +172,15 @@ defmodule GlaPlus.Diagnosis.HTML do
   defp lane(%{site: nil, proc: p}), do: p
   defp lane(e), do: "#{e.site}/#{e.proc}"
 
-  defp order(ids, values, calls) do
+  defp order(ids, values, calls, locations) do
     items =
-      Enum.map_join(Enum.zip(ids, values), "\n", fn {i, v} ->
+      Enum.map_join(Enum.zip([ids, values, locations]), "\n", fn {i, v, loc} ->
         op = calls[i]
         action = if op.kind == :read, do: "reads", else: "writes"
 
         """
         <li class="op#{i}" tabindex="0"><b>##{op.step}</b>#{escape(op.from)} #{action} <code>#{escape(v)}</code>
-        <small>#{escape(op.loc)}</small></li>
+        <small>#{escape(loc)}</small></li>
         """
       end)
 

@@ -14,6 +14,9 @@ defmodule GlaPlus.Diagnosis do
   alias GlaPlus.TLC.{Output, Value}
 
   @max_calls 6
+  @budget 15
+
+  def budget(scenario), do: min(@budget, scenario.timeout)
 
   def run(result, scenario), do: elem(analyze(result, scenario), 1)
 
@@ -29,20 +32,27 @@ defmodule GlaPlus.Diagnosis do
                result.search == :exhaustive and scenario.properties == [] and
                  scenario.refines == [] and not Scenario.node_steps?(scenario),
              {:invariant, inv} <- outcome,
-             true <- target?(result.violated, inv, scenario) do
+             :ok <- if(target?(result.violated, inv, scenario), do: :ok, else: :unsupported) do
+          deadline = System.monotonic_time(:second) + budget(scenario)
+
           case operations(trace, scenario) do
             {:ok, ops} ->
               orders = interleave(Enum.group_by(ops, & &1.from, & &1.id))
               code = instrument(inv, orders, ops)
 
-              with {:ok, ends} <- explore(dir, inv, code, scenario.timeout),
+              with {:ok, ends} <- explore(dir, inv, code, deadline),
                    do: explain(ops, ends, result.property)
 
-            _ ->
-              arrivals(graph, result, scenario, inv)
+            {:error, reason} ->
+              arrivals(graph, result, inv, deadline, reason)
           end
         else
-          _ -> {:error, "needs an exhaustive invariant or final-law search with node steps apart"}
+          false ->
+            {:error,
+             "requires exhaustive search with node steps apart and no temporal or refinement checks"}
+
+          _ ->
+            {:error, "requires a failed user-defined TLA+ or Elixir invariant or final law"}
         end
 
       {graph, comparison}
@@ -54,7 +64,10 @@ defmodule GlaPlus.Diagnosis do
   def analyze(_, _), do: {nil, {:error, "needs a counterexample"}}
 
   defp target?(%{kind: :invariant, name: inv}, inv, scenario), do: inv in scenario.invariants
-  defp target?(%{kind: :finally, index: i}, inv, _), do: inv == "GlaElixir#{i}"
+
+  defp target?(%{kind: kind, index: i}, inv, _) when kind in [:always, :finally],
+    do: inv == "GlaElixir#{i}"
+
   defp target?(_, _, _), do: false
 
   @doc "Prints only orders and values observed in the two searches."
@@ -67,7 +80,7 @@ defmodule GlaPlus.Diagnosis do
 
     Passing execution found by TLC with one adjacent reversal at #{q}
       #{order.(report.passing)}
-    Other process steps may also differ.
+    Only these arrivals were compared. Other process steps may also differ.
     """
   end
 
@@ -76,12 +89,12 @@ defmodule GlaPlus.Diagnosis do
     first = hd(report.operations)
     srv = first.server <> if(first.key, do: "[#{Value.term(first.key)}]", else: "")
 
-    order = fn ids, values ->
-      Enum.zip(ids, values)
-      |> Enum.map_join("\n", fn {i, v} ->
+    order = fn ids, values, locs ->
+      Enum.zip([ids, values, locs])
+      |> Enum.map_join("\n", fn {i, v, loc} ->
         op = calls[i]
         action = if op.kind == :read, do: "reads", else: "writes"
-        "  ##{op.step}  #{op.from} #{action} #{v}    (#{op.loc})"
+        "  ##{op.step}  #{op.from} #{action} #{v}    (#{loc})"
       end)
     end
 
@@ -96,14 +109,34 @@ defmodule GlaPlus.Diagnosis do
 
     """
     #{report.property} failed with these operations on #{srv} (original trace steps)
-    #{order.(Enum.map(report.operations, & &1.id), Enum.map(report.operations, & &1.value))}
+    #{order.(Enum.map(report.operations, & &1.id), Enum.map(report.operations, & &1.value), Enum.map(report.operations, & &1.loc))}
 
-    Nearest passing execution found by TLC (#{distance})
-    #{order.(report.passing, report.values)}
+    #{title(report)} found by TLC (#{distance})
+    #{order.(report.passing, report.values, report.locations)}
 
     The passing execution has #{pairs.(changes)}.
-    Among completed orders checked, none passed with #{pairs.(report.slice)}.
+    #{conclusion(report, pairs)}
     """
+  end
+
+  @doc false
+  def title(%{excluded: []}), do: "Nearest passing execution"
+  def title(_), do: "Passing execution with matching calls"
+
+  @doc false
+  def conclusion(%{excluded: []} = report, pairs),
+    do: "Among completed orders checked, none passed with #{pairs.(report.slice)}."
+
+  def conclusion(report, _), do: excluded(report.excluded)
+
+  defp excluded(ends) do
+    outcomes =
+      ends
+      |> Enum.map(fn {_, failed} -> if failed, do: "failed", else: "passed" end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    "Not compared: executions with different calls or call counts (#{Enum.join(outcomes, " and ")})."
   end
 
   # Match the actual request, callback reply and change of state. Never
@@ -125,7 +158,13 @@ defmodule GlaPlus.Diagnosis do
          Enum.any?(calls, &(&1.kind == :read)) and Enum.any?(calls, &(&1.kind == :write)) do
       {:ok, Enum.with_index(calls, 1) |> Enum.map(fn {op, id} -> Map.put(op, :id, id) end)}
     else
-      :unsupported
+      reason =
+        if length(calls) > @max_calls and Enum.all?(calls),
+          do: "#{length(calls)} calls exceed the limit of #{@max_calls}",
+          else:
+            "requires two to six direct reads and writes by distinct clients on one server and key"
+
+      {:error, reason}
     end
   end
 
@@ -205,7 +244,15 @@ defmodule GlaPlus.Diagnosis do
 
   # The diagnostic variables belong to the VIEW: two otherwise equal
   # states that have followed different orders must stay distinct.
-  defp explore(dir, inv, code, timeout) do
+  defp explore(dir, inv, code, deadline) do
+    remaining = deadline - System.monotonic_time(:second)
+
+    if remaining <= 0,
+      do: {:error, "comparison time budget exhausted"},
+      else: search(dir, inv, code, remaining)
+  end
+
+  defp search(dir, inv, code, timeout) do
     dst = Path.join(dir, "diagnose-#{System.unique_integer([:positive])}")
     File.mkdir!(dst)
 
@@ -218,7 +265,10 @@ defmodule GlaPlus.Diagnosis do
     cfg = File.read!(Path.join(dir, "MC.cfg"))
     lines = String.split(cfg, "\n")
 
-    if "INIT Init" in lines and "NEXT Next" in lines and "VIEW view" in lines and
+    init = if "INIT GlaCoverInit" in lines, do: "GlaCoverInit", else: "Init"
+    code = "GlaDiagStart == #{init}\n" <> code
+
+    if "INIT #{init}" in lines and "NEXT Next" in lines and "VIEW view" in lines and
          "  #{inv}" in lines and "  GlaTerminalProbe" in lines do
       File.write!(file, Regex.replace(~r/^=+\s*\z/m, text, fn _ -> code <> "\n====\n" end))
 
@@ -226,7 +276,7 @@ defmodule GlaPlus.Diagnosis do
         lines
         |> List.delete("  #{inv}")
         |> Enum.join("\n")
-        |> String.replace("INIT Init\n", "INIT GlaDiagInit\n")
+        |> String.replace("INIT #{init}\n", "INIT GlaDiagInit\n")
         |> String.replace("NEXT Next\n", "NEXT GlaDiagNext\n")
         |> String.replace("VIEW view\n", "VIEW GlaDiagView\n")
         |> String.replace("CHECK_DEADLOCK TRUE", "CHECK_DEADLOCK FALSE")
@@ -239,6 +289,7 @@ defmodule GlaPlus.Diagnosis do
            false <- String.contains?(raw, ~w(GLA_CALL_CUT GLA_TIMER_CUT GLA_ETS_BATCH)) do
         {:ok, ends}
       else
+        {:timeout, _} -> {:error, "order comparison timed out after #{timeout} s"}
         _ -> {:error, "the order check did not establish complete results"}
       end
     else
@@ -251,7 +302,7 @@ defmodule GlaPlus.Diagnosis do
   # Limit the second search to the original mailbox order and single
   # adjacent swaps with no recorded dependency between deliveries.
   # TLC must find an execution even if the graph missed a dependency.
-  defp arrivals(graph, result, scenario, inv) do
+  defp arrivals(graph, result, inv, deadline, reason) do
     events = Map.new(graph.events, &{&1.id, &1})
 
     by_mailbox =
@@ -260,11 +311,11 @@ defmodule GlaPlus.Diagnosis do
           e = events[j],
           do: {e.proc, i, e.input}
 
-    candidate =
+    candidates =
       by_mailbox
       |> Enum.group_by(&elem(&1, 0))
       |> Enum.sort()
-      |> Enum.find_value(fn {q, entries} ->
+      |> Enum.map(fn {q, entries} ->
         original = Enum.map(entries, &elem(&1, 1))
         messages = Map.new(entries, fn {_, i, m} -> {i, mail(m)} end)
 
@@ -279,10 +330,24 @@ defmodule GlaPlus.Diagnosis do
           if swaps != [], do: {q, original, swaps, messages}
         end
       end)
+      |> Enum.reject(&is_nil/1)
 
-    with {q, original, swaps, messages} <- candidate,
-         code = mail_instrument(inv, [original | swaps], q, messages),
-         {:ok, ends} <- explore(result.dir, inv, code, scenario.timeout) do
+    Enum.reduce_while(
+      candidates,
+      {:error, if(candidates == [], do: reason <> ". No matching mailbox", else: reason)},
+      fn {q, original, swaps, messages}, {:error, why} ->
+        code = mail_instrument(inv, [original | swaps], q, messages)
+
+        case mailbox(result, inv, code, deadline, q, original, messages) do
+          {:ok, _} = ok -> {:halt, ok}
+          {:error, message} -> {:cont, {:error, why <> ". Mailbox #{q}: #{message}"}}
+        end
+      end
+    )
+  end
+
+  defp mailbox(result, inv, code, deadline, q, original, messages) do
+    with {:ok, ends} <- explore(result.dir, inv, code, deadline) do
       passes = for [order, false, _] <- ends, do: order
 
       cond do
@@ -293,7 +358,7 @@ defmodule GlaPlus.Diagnosis do
           {:error, "the same arrival order also passes"}
 
         passes == [] ->
-          {:error, "no passing adjacent reversal was found"}
+          {:error, "no passing adjacent reversal of these messages was found"}
 
         true ->
           {:ok,
@@ -305,9 +370,6 @@ defmodule GlaPlus.Diagnosis do
              messages: Map.new(messages, fn {id, {label, _}} -> {id, label} end)
            }}
       end
-    else
-      nil -> {:error, "no comparable reads and writes or independent message arrivals"}
-      other -> other
     end
   end
 
@@ -364,7 +426,7 @@ defmodule GlaPlus.Diagnosis do
     """
     VARIABLES gla_diag_order, gla_diag_values, gla_diag_failed
     GlaDiagView == <<view, gla_diag_order, gla_diag_values, gla_diag_failed>>
-    GlaDiagInit == /\\ Init
+    GlaDiagInit == /\\ GlaDiagStart
                    /\\ gla_diag_order \\in {#{plans}}
                    /\\ gla_diag_values = <<>>
                    /\\ gla_diag_failed = ~#{inv}
@@ -405,44 +467,72 @@ defmodule GlaPlus.Diagnosis do
           end
 
         """
-        idx = #{op.id} -> /\\ msg.from = #{op.from}
-                           /\\ event.loc = #{Compiler.str(op.loc)}
-                           /\\ #{req}
+        idx = #{op.id} -> #{req}
         """
         |> String.trim_trailing()
       end)
 
     srv = hd(ops).server
+    callers = Enum.map_join(ops, ", ", & &1.from)
 
+    # Constrain only the order of caller slots. A different callback
+    # clause may implement the same operation. Keep other requests in
+    # the search too. Once a caller has exhausted its slots (or there
+    # is another receive), the rest is incomparable, marked by overflow.
     """
     #{initial(inv, orders)}
-    GlaDiagMatch(idx, event, msg, old, val, ans) ==
+    GlaDiagCaller == <<#{callers}>>
+    GlaDiagMatch(idx, msg, old, val, ans) ==
       CASE #{matches}
            [] OTHER -> FALSE
     GlaDiagNext ==
       /\\ Next
       /\\ gla_diag_failed' = (gla_diag_failed \\/ ~#{inv}')
-      /\\ IF last'.act = "recv"
-          THEN /\\ Len(gla_diag_values) < Len(gla_diag_order)
-               /\\ last'.p = #{srv} /\\ last'.in.k = "call"
-               /\\ last'.out[1] = "ret" /\\ IsTup(last'.out[2], 3)
-               /\\ Elem(last'.out[2], 1) = TAtom("reply")
-               /\\ GlaDiagMatch(gla_diag_order[Len(gla_diag_values)+1], last', last'.in,
-                                st[#{srv}], st'[#{srv}], Elem(last'.out[2], 2))
-               /\\ gla_diag_values' = Append(gla_diag_values, st'[#{srv}])
-          ELSE UNCHANGED gla_diag_values
       /\\ UNCHANGED gla_diag_order
-    #{probe()}
+      /\\ LET n == Len(gla_diag_values)
+             size == Len(gla_diag_order)
+             remaining == {GlaDiagCaller[gla_diag_order[j]] : j \\in (n+1)..size}
+             extra == [j \\in 1..(size+1) |-> <<FALSE, Nil, "">>]
+         IN IF last'.act # "recv" \\/ n > size
+            THEN UNCHANGED gla_diag_values
+            ELSE IF last'.p # #{srv} \\/ last'.in.k # "call"
+                 THEN gla_diag_values' = extra
+                 ELSE IF last'.in.from \\notin remaining
+                      THEN gla_diag_values' = extra
+                      ELSE LET idx == gla_diag_order[n+1]
+                               out == last'.out
+                               same == IF out[1] = "ret" /\\ IsTup(out[2], 3)
+                                       THEN Elem(out[2],1) = TAtom("reply") /\\
+                                            GlaDiagMatch(idx, last'.in, st[#{srv}], st'[#{srv}], Elem(out[2],2))
+                                       ELSE FALSE
+                           IN /\\ last'.in.from = GlaDiagCaller[idx]
+                              /\\ gla_diag_values' = Append(gla_diag_values, <<same, st'[#{srv}], last'.loc>>)
+    GlaDiagProbe ==
+      SuccessTerminal => PrintT(<<"GLA_TERMINAL", <<gla_diag_order, gla_diag_failed, gla_diag_values>>>>)
     """
   end
 
   defp explain(ops, ends, property) do
     original = Enum.map(ops, & &1.id)
-    passes = for [order, false, value] <- ends, do: {order, value}
-    key = hd(ops).key
 
-    failures =
-      for [^original, true, values] <- ends, do: Enum.map(values, &cell(&1, key))
+    {compared, other} =
+      Enum.split_with(ends, fn [order, _, values] ->
+        length(order) == length(values) and Enum.all?(values, &hd/1)
+      end)
+
+    excluded =
+      for [order, failed, values] <- other,
+          uniq: true,
+          do:
+            {if(length(values) > length(order),
+               do: :other,
+               else: Enum.take(order, length(values))
+             ), failed}
+
+    passes = for [order, false, value] <- compared, do: {order, value}
+    key = hd(ops).key
+    cells = fn values -> for [_, state, _] <- values, do: cell(state, key) end
+    failures = for [^original, true, values] <- compared, do: cells.(values)
 
     cond do
       Enum.map(ops, & &1.value) not in failures ->
@@ -450,6 +540,14 @@ defmodule GlaPlus.Diagnosis do
 
       Enum.any?(passes, fn {o, _} -> o == original end) ->
         {:error, "the same call order also passes"}
+
+      Enum.any?(other, fn [order, failed, values] ->
+        order == original and not failed and length(values) == length(order)
+      end) ->
+        {:error, "the same caller order also passes with different calls. " <> excluded(excluded)}
+
+      passes == [] and excluded != [] ->
+        {:error, "No passing execution with matching calls. " <> excluded(excluded)}
 
       passes == [] ->
         {:error, "no passing order of these operations was found"}
@@ -462,9 +560,11 @@ defmodule GlaPlus.Diagnosis do
            property: property,
            operations: Enum.map(ops, &Map.update!(&1, :value, fn v -> Value.term(v) end)),
            passing: passing,
-           values: Enum.map(value, &Value.term(cell(&1, key))),
+           values: Enum.map(cells.(value), &Value.term/1),
+           locations: Enum.map(value, &List.last/1),
            changed: inversions(passing),
-           slice: slice(passes, ops)
+           excluded: excluded,
+           slice: if(excluded == [], do: slice(passes, ops), else: [])
          }}
     end
   end

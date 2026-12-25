@@ -46,6 +46,7 @@ defmodule GlaPlus.DiagnosisTest do
     })
   end
 
+  @tag :full
   test "two differently sized updates to one key, with a final law" do
     s = example(3)
     r = Check.run(s)
@@ -221,5 +222,167 @@ defmodule GlaPlus.DiagnosisTest do
       assert length(deliveries) == 4
       for i <- deliveries, do: assert(List.keymember?(graph.parents[i], :signal, 1))
     end
+  end
+
+  defp branch(mode, law) do
+    module = Counter.Counter
+
+    s =
+      Scenario.new(%{
+        name: "diagnosis_#{mode}",
+        files: ["test/fixtures/diagnosis.ex"],
+        servers: [srv: {module, 0}],
+        clients: [
+          alice: {module, :add, [{:pid, :srv}, :inc]},
+          bob: {module, :add, [{:pid, :srv}, mode]}
+        ],
+        finally: [{module, law}]
+      })
+
+    r = Check.run(s)
+    assert r.kind == :counterexample, Check.format(r)
+    {r, Diagnosis.run(r, s)}
+  end
+
+  for mode <- [:nop, :skip] do
+    @tag :full
+    test "near_#{mode} records passing branches outside the compared calls" do
+      {r, {:ok, report}} = branch(unquote(mode), :wrote)
+      assert report.excluded != []
+      assert report.slice == []
+
+      for text <- [Diagnosis.format(report), Diagnosis.HTML.render(report, r)] do
+        assert text =~ "different calls or call counts (passed)"
+        refute text =~ "Nearest"
+        refute text =~ "none passed"
+      end
+    end
+  end
+
+  @tag :full
+  test "coin can pass with the same callers and different requests" do
+    assert {_, {:error, "the same caller order also passes" <> _}} = branch(:coin, :good)
+  end
+
+  @tag :full
+  test "multi-clause reads can use another source location" do
+    {_, {:ok, report}} = branch(:inc, :counted)
+    assert length(report.changed) == 1
+    assert report.excluded == []
+    assert Enum.at(report.locations, 2) != hd(report.operations).loc
+  end
+
+  @tag :full
+  test "an Elixir invariant with coverage tries another mailbox after the first also passes" do
+    s = messages(:take, false)
+
+    s = %{
+      s
+      | clients: [
+          alice: {Counter, :post_both, [{:pid, :logger}, {:pid, :reader}, :first]},
+          bob: {Counter, :post_both, [{:pid, :logger}, {:pid, :reader}, :second]},
+          logger: {Counter, :take, []},
+          reader: {Counter, :take, []}
+        ],
+        finally: [],
+        invariants: [{Counter, :ordered}],
+        cover: [{Counter, :covered}]
+    }
+
+    r = Check.run(s)
+    assert r.kind == :counterexample, Check.format(r)
+    assert {:ok, %{mailbox: "reader"}} = Diagnosis.run(r, s)
+  end
+
+  defp graph(opts) do
+    s =
+      Scenario.new(
+        Map.merge(%{name: "diagnosis_dependencies", files: ["test/fixtures/diagnosis.ex"]}, opts)
+      )
+
+    r = Check.run(s)
+    assert r.kind == :counterexample, Check.format(r)
+    assert {:ok, g} = Graph.read(r, s)
+    g
+  end
+
+  @tag :full
+  test "a call to an already killed process includes the kill and the exit" do
+    g =
+      graph(%{
+        servers: [srv: {Counter.Counter, 0}],
+        expect_exit: [srv: :killed],
+        clients: [
+          killer: {Counter, :die, [{:pid, :srv}]},
+          caller: {Counter, :ask, [{:pid, :srv}]}
+        ]
+      })
+
+    assert {1, 2, :signal} in g.edges
+    assert {2, 3, :exit} in g.edges
+    assert Graph.slice(g, 3) == MapSet.new(1..3)
+  end
+
+  @tag :full
+  test "the cut causes the DOWN but the monitor does not cause the cut" do
+    g =
+      graph(%{
+        nodes: [a: [:alice], b: [:bob]],
+        clients: [
+          alice: {Counter, :wait_for_cut, [{:pid, :bob}]},
+          bob: {Counter, :cut_when_ready, [{:pid, :alice}]}
+        ],
+        keep_alive: [:bob]
+      })
+
+    last = List.last(g.events).id
+    assert {down, ^last, :message} = Enum.find(g.edges, &match?({_, ^last, :message}, &1))
+    assert {cut, ^down, :signal} = Enum.find(g.edges, &match?({_, ^down, :signal}, &1))
+    assert Enum.find(g.events, &(&1.id == cut)).text =~ "disconnect"
+    refute Enum.any?(g.edges, &match?({_, ^cut, :monitor}, &1))
+  end
+
+  @tag :full
+  test "a clock-driven call timeout includes the tick" do
+    g =
+      graph(%{
+        files: ["test/fixtures/failed_calls.ex"],
+        servers: [srv: {Fix.FailedCalls.Server, 0}],
+        clients: [client: {Fix.FailedCalls, :call, [{:pid, :srv}, :no_answer]}],
+        bounds: %{max_int: 200, max_call_timeouts: 1},
+        clock: :quiet
+      })
+
+    assert {4, 5, :clock} in g.edges
+  end
+
+  @tag :full
+  test "a late DOWN follows the exit of the dead monitor target" do
+    g =
+      graph(%{
+        servers: [srv: {Counter.Counter, 0}],
+        expect_exit: [srv: :killed],
+        clients: [alice: {Counter, :late, [{:pid, :srv}]}]
+      })
+
+    killed = Enum.find(g.events, &(&1.act == "killed")).id
+    late = Enum.find(g.events, &(&1.act == "late")).id
+    assert {killed, late, :exit} in g.edges, Graph.format(g)
+  end
+
+  @tag :full
+  test "a remote call that exits with nodedown follows the DOWN back to the disconnect" do
+    g =
+      graph(%{
+        servers: [srv: {Counter.Counter, 0}],
+        nodes: [a: [:alice], b: [:srv]],
+        clients: [alice: {Counter, :ask_cut, [{:pid, :srv}]}]
+      })
+
+    last = List.last(g.events)
+    assert last.act == "fardown"
+    cut = Enum.find(g.events, &(&1.text =~ "disconnect")).id
+    assert cut in Graph.slice(g, last.id), Graph.format(g)
+    refute last.id in g.gaps
   end
 end

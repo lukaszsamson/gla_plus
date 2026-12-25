@@ -92,6 +92,7 @@ defmodule GlaPlus.Diagnosis.Graph do
 
           c =
             c
+            |> origins(vars, last, i)
             |> lifecycle(vars, p, i, act, turn)
             |> mailboxes(vars, last, i)
             |> resources(vars, i)
@@ -99,7 +100,7 @@ defmodule GlaPlus.Diagnosis.Graph do
 
           c =
             case act do
-              "tick" -> %{c | tick: i}
+              "tick" -> %{edge(c, c.tick, i, :clock) | tick: i}
               "fire" -> edge(c, c.tick, i, :clock)
               _ -> c
             end
@@ -169,6 +170,50 @@ defmodule GlaPlus.Diagnosis.Graph do
   defp entries({:fun, entries}), do: entries
   defp entries(_), do: []
 
+  defp wait(c, p), do: c.prev["frame"] |> Value.get(p) |> Value.get("wait")
+
+  defp origins(c, vars, last, i) do
+    p = last["p"]
+
+    case {last["act"], last["out"]} do
+      {"down", _} ->
+        if Value.get(vars["sys"], "ctmo") > Value.get(c.prev["sys"], "ctmo"),
+          do: clock(c, i),
+          else: exit_edge(c, Value.get(wait(c, p), "to"), i)
+
+      {"fartimeout", _} ->
+        clock(c, i)
+
+      {"timeout", _} ->
+        if Value.get(Value.get(wait(c, p), "after"), "i") == 0, do: c, else: clock(c, i)
+
+      {"late", _} ->
+        case members(c.prev, "mons") -- members(vars, "mons") do
+          [monitor] -> exit_edge(c, monitor |> Value.get("obj") |> Value.get("p"), i)
+          _ -> gap(c, i)
+        end
+
+      {_, ["call", {:rec, %{"p" => target}}, _]} ->
+        if Value.get(Value.get(c.prev["status"], target), "alive") == false and
+             site(c.prev, p) == site(c.prev, target),
+           do: exit_edge(c, target, i),
+           else: c
+
+      _ ->
+        c
+    end
+  end
+
+  defp exit_edge(c, target, i) do
+    case c.lives[target] do
+      {:exit, from} -> edge(c, from, i, :exit)
+      _ -> gap(c, i)
+    end
+  end
+
+  defp clock(%{tick: nil} = c, i), do: gap(c, i)
+  defp clock(c, i), do: edge(c, c.tick, i, :clock)
+
   defp lifecycle(c, vars, p, i, act, turn) do
     c =
       case {turn, act, c.lives[p]} do
@@ -202,8 +247,8 @@ defmodule GlaPlus.Diagnosis.Graph do
       queue = Map.get(acc.boxes, q, [])
 
       {acc, rest} =
-        if last["p"] == q and last["act"] in ~w(receive recv resume event) do
-          case Enum.find_index(queue, fn {msg, _} -> msg == last["in"] end) do
+        if last["p"] == q and last["act"] in ~w(receive recv resume event fardown) do
+          case consumed(queue, last, acc) do
             nil ->
               {gap(acc, i), queue}
 
@@ -233,6 +278,21 @@ defmodule GlaPlus.Diagnosis.Graph do
     end)
   end
 
+  # CallerDown takes a DOWN by the reference in the calling frame.
+  # Its trace entry contains the exit reason but no input message.
+  defp consumed(queue, %{"act" => "fardown", "p" => p}, c) do
+    ref = Value.get(wait(c, p), "ref")
+
+    Enum.find_index(queue, fn {msg, _} ->
+      case msg |> Value.get("msg") |> Value.get("t") do
+        [_, {:rec, %{"r" => ^ref}}, _, _, _] when ref != nil -> true
+        _ -> false
+      end
+    end)
+  end
+
+  defp consumed(queue, last, _), do: Enum.find_index(queue, fn {msg, _} -> msg == last["in"] end)
+
   defp mail_kind(msg) do
     case Value.get(msg, "k") do
       "call" -> :call
@@ -249,7 +309,7 @@ defmodule GlaPlus.Diagnosis.Graph do
     end
   end
 
-  # Each removed record depends on the transition that installed it.
+  # A cut removes monitors and links as a side effect. They did not cause it.
   # In particular timer_sent changes the timer, then delivery consumes it.
   defp live_resources(vars, origin) do
     for {field, kind} <- @resources,
@@ -260,10 +320,13 @@ defmodule GlaPlus.Diagnosis.Graph do
 
   defp resources(c, vars, i) do
     live = live_resources(vars, i)
+    cut = members(c.prev, "conn") -- members(vars, "conn") != []
 
     c =
       Enum.reduce(c.resources, c, fn {{_, kind, _} = key, from}, acc ->
-        if Map.has_key?(live, key), do: acc, else: edge(acc, from, i, kind)
+        if Map.has_key?(live, key) or (cut and kind in [:monitor, :link]),
+          do: acc,
+          else: edge(acc, from, i, kind)
       end)
 
     %{c | resources: Map.merge(live, Map.take(c.resources, Map.keys(live)))}
@@ -308,6 +371,11 @@ defmodule GlaPlus.Diagnosis.Graph do
             {gap(acc, i), Map.put(queues, key, Enum.map(now, &{&1, nil}))}
         end
       end)
+
+    c =
+      if act in ~w(signal killed erpc) and not Enum.any?(c.edges, &match?({_, ^i, :signal}, &1)),
+        do: gap(c, i),
+        else: c
 
     %{c | signals: queues}
   end

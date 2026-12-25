@@ -59,4 +59,90 @@ defmodule Fix.Diagnosis do
       {:DOWN, ^ref, :process, ^pid, _} -> :ok
     end
   end
+
+  def post_both(box, reader, value) do
+    send(box, value)
+    send(reader, value)
+  end
+
+  def ordered(view), do: view.result.reader != {:ok, {:second, :first}}
+  def covered(_), do: true
+  def die(srv), do: Process.exit(srv, :kill)
+  def ask(srv), do: GenServer.call(srv, :read)
+  def ask_cut(srv), do: GenServer.call(srv, :cut, :infinity)
+
+  def late(peer) do
+    first = Process.monitor(peer)
+    Process.exit(peer, :kill)
+
+    receive do
+      {:DOWN, ^first, _, _, _} -> :ok
+    end
+
+    ref = Process.monitor(peer)
+
+    receive do
+      {:DOWN, ^ref, _, _, reason} -> exit({:late, reason})
+    end
+  end
+
+  def cut(peer), do: Node.disconnect(node(peer))
+
+  def wait_for_cut(peer) do
+    ref = Process.monitor(peer)
+    send(peer, :ready)
+
+    receive do
+      {:DOWN, ^ref, _, _, reason} -> exit({:lost, reason})
+    end
+  end
+
+  def cut_when_ready(peer), do: receive(do: (:ready -> cut(peer)))
+end
+
+defmodule Fix.Diagnosis.Counter do
+  use GenServer
+  def init(n), do: {:ok, n}
+  def handle_call(:read, _, 0), do: {:reply, 0, 0}
+  def handle_call(:read, _, n), do: {:reply, n, n}
+  def handle_call({:write, n}, _, _), do: {:reply, :ok, n}
+  def handle_call({:set, n}, _, _), do: {:reply, :ok, n}
+  def handle_call(:nop, _, n), do: {:reply, :ok, n}
+
+  def handle_call(:cut, {caller, _}, n) do
+    Node.disconnect(node(caller))
+    {:noreply, n}
+  end
+
+  def add(pid, mode) do
+    n = GenServer.call(pid, :read)
+
+    case {mode, n} do
+      {:skip, 1} ->
+        :skipped
+
+      {:nop, 1} ->
+        GenServer.call(pid, :nop)
+        :skipped
+
+      {:coin, _} ->
+        case GlaPlus.Model.choose([:write, :set]) do
+          :write ->
+            GenServer.call(pid, {:write, n + 1})
+            :bad
+
+          :set ->
+            GenServer.call(pid, {:set, n + 1})
+            :good
+        end
+
+      _ ->
+        GenServer.call(pid, {:write, n + 1})
+        :wrote
+    end
+  end
+
+  def counted(v), do: v.state.srv == 2
+  def wrote(v), do: v.state.srv != 1 or v.result.bob != {:ok, :wrote}
+  def good(v), do: v.result.bob == {:ok, :good} or v.state.srv == 2
 end

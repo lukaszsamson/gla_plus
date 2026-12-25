@@ -712,6 +712,7 @@ defmodule GlaPlus.Compiler do
     # kernel's, TabUsed)
     owner_steps = Keyword.get(opts, :ets_steps) == :owner
     Process.put(:gla_owner_ets_steps, owner_steps)
+    Process.put(:gla_trace_ets, opts[:trace_ets])
     Process.put(:gla_shared_ets, Keyword.get(opts, :shared_ets, false) or owner_steps)
     # yield_after: the return of these functions ends a step. A function
     # is named as the code calls it; where a stub is in its place the
@@ -852,6 +853,7 @@ defmodule GlaPlus.Compiler do
             :gla_state,
             :gla_mods,
             :gla_loc,
+            :gla_trace_ets,
             :gla_cores,
             :gla_entries,
             :gla_deferred_reply,
@@ -5215,7 +5217,7 @@ defmodule GlaPlus.Compiler do
     {_, kf} =
       cond do
         op == "EtsGiveAway" -> step_end(ctx, k, true)
-        uses_tables -> step_end(ctx, k)
+        uses_tables -> step_end(ets_trace(ctx, op, vs), k)
         true -> k
       end
 
@@ -5228,6 +5230,19 @@ defmodule GlaPlus.Compiler do
     {bind_result(r, call, kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
   end
+
+  # Only an actual yield survives Settle. Record its evaluated operands
+  # in last.loc (outside the state view), never in a continuation.
+  defp ets_trace(%{mode: :code} = ctx, op, [_, {table, _}, {key, _} | _])
+       when op in ~w(EtsLookup EtsMember EtsLookupElement) do
+    if Process.get(:gla_trace_ets) do
+      Map.put(ctx, :ets_loc, ~s(<<"gla_ets", #{loc()}, "#{op}", #{table}, #{key}>>))
+    else
+      ctx
+    end
+  end
+
+  defp ets_trace(ctx, _, _), do: ctx
 
   # With tables shared between processes, an operation on a table is
   # atomic and two of them are not: the step ends after everything that may
@@ -5698,7 +5713,7 @@ defmodule GlaPlus.Compiler do
     do: unsup("#{op} effect inside a closure or a recursive function", ctx)
 
   defp effect(op, vs, ctx, k, value) do
-    here = loc()
+    {here, ctx} = Map.pop(ctx, :ets_loc, loc())
     # the heap as it is when the effect happens; the continuation gets it
     # back from the kernel as its parameter
     heap_now = heap()

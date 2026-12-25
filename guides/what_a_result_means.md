@@ -147,6 +147,17 @@ without depending on their creation. This is a partial history.
 A final law can read several processes, and the graph cannot tell which
 facts the law read.
 
+With `shared_ets: true`, diagnosis can show the table and key used by
+`:ets.lookup/2`, `:ets.lookup_element/3` and `:ets.member/2`. For a `:set`,
+an `ets` arrow points to the last recorded change of that row, including a
+deletion. When different processes read after the same recorded change,
+the text also lists those reads across the whole trace. This can help
+spot a lost update. Writing an identical row leaves no visible change. The graph
+keeps the gap mark because other accesses can share a step. Only a read
+that ends a step carries a label. Checks with custom TLA+ properties,
+refinement or `:no_unexpected_messages` keep the original trace format
+without these labels.
+
 An unresolved origin means another step may have contributed to the
 result even if the graph shows an arrow for process order or delivery.
 The graph marks operations it cannot account for, including name lookups

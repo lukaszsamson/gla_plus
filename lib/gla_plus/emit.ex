@@ -20,7 +20,7 @@ defmodule GlaPlus.Emit do
                        gla_unnamed gla_resolver)
 
   @doc "Returns `{tla_text, %Compiler{}}`."
-  def code(scenario) do
+  def code(scenario, opts \\ []) do
     servers = scenario.servers
     clients = scenario.clients
     modules = scenario.modules
@@ -89,6 +89,7 @@ defmodule GlaPlus.Emit do
         scenario.ebin,
         scenario.stubs,
         shared_ets: scenario.shared_ets,
+        trace_ets: opts[:trace_ets],
         ets_steps: scenario.ets_steps,
         yield_after: scenario.yield_after,
         floats: scenario.floats,

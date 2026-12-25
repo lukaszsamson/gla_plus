@@ -60,6 +60,8 @@ defmodule GlaPlus.Diagnosis.Graph do
       timers: %{},
       names: %{},
       terms: %{},
+      tables: if(Enum.any?(states, & &1[:ets]), do: tables(initial.vars)),
+      rows: %{},
       monitors: %{},
       tasks: %{},
       task_sources: %{},
@@ -72,7 +74,7 @@ defmodule GlaPlus.Diagnosis.Graph do
     {events, end_state} =
       Enum.zip(states, lines)
       |> Enum.map_reduce(cursor, fn
-        {%{n: n, vars: vars}, line}, c ->
+        {%{n: n, vars: vars} = state, line}, c ->
           {:rec, last} = vars["last"]
           act = last["act"]
           p = last["p"]
@@ -113,6 +115,7 @@ defmodule GlaPlus.Diagnosis.Graph do
               _ -> c
             end
 
+          {event, c} = ets(event, c, state, last)
           {event, %{c | prev: vars}}
       end)
 
@@ -170,7 +173,25 @@ defmodule GlaPlus.Diagnosis.Graph do
         else:
           "Recorded predecessors of the last step (partial graph, #{length(steps)} of #{length(graph.events)} steps)"
 
-    heading <> "\n" <> Enum.join(steps, "\n") <> note
+    heading <> "\n" <> Enum.join(steps, "\n") <> note <> shared_reads(graph.events)
+  end
+
+  # Readers of a common row need not be predecessors of one another.
+  # Show them as context without adding edges or changing the slice.
+  defp shared_reads(events) do
+    events
+    |> Enum.filter(& &1[:ets_read])
+    |> Enum.group_by(& &1.ets_read)
+    |> Enum.sort_by(fn {_, [e | _]} -> e.id end)
+    |> Enum.map_join(fn {{from, _, table, key}, reads} ->
+      if length(Enum.uniq_by(reads, & &1.proc)) > 1 do
+        steps = Enum.map_join(reads, ", ", fn e -> "##{e.id} #{e.proc} (#{e.loc})" end)
+
+        "\nETS #{Value.term(table)}, key #{Value.term(key)} last changed at ##{from} before reads by #{steps}"
+      else
+        ""
+      end
+    end)
   end
 
   defp edge(c, nil, _, _), do: c
@@ -183,6 +204,69 @@ defmodule GlaPlus.Diagnosis.Graph do
 
   defp entries({:fun, entries}), do: entries
   defp entries(_), do: []
+
+  # The heap files tables under their current owners. A transfer is
+  # not a write, and a new table of the same name has a different id.
+  defp tables(vars) do
+    for {owner, heap} <- entries(vars["heap"]),
+        {t, {:rec, %{"type" => "set", "id" => id, "keypos" => pos, "objs" => objects}}} <-
+          entries(Value.get(heap, "tabs")),
+        into: %{} do
+      rows = Map.new(objects, fn obj -> {Enum.at(Value.get(obj, "t"), pos - 1), obj} end)
+      {{site(vars, owner), t}, {id, rows}}
+    end
+  end
+
+  defp ets(event, %{tables: nil} = c, _, _), do: {event, c}
+
+  defp ets(event, c, state, last) do
+    now = tables(state.vars)
+
+    rows =
+      for {name, {id, rows}} <- now, reduce: c.rows do
+        changes ->
+          old =
+            case c.tables[name] do
+              {^id, old} -> old
+              _ -> %{}
+            end
+
+          for key <- Map.keys(old) ++ Map.keys(rows), old[key] != rows[key], reduce: changes do
+            acc -> Map.put(acc, {name, id, key}, event.id)
+          end
+      end
+
+    c = %{c | tables: now, rows: rows}
+
+    case {state[:ets], last["out"]} do
+      {{op, t, key}, ["yield"]} ->
+        name = {site(state.vars, last["p"]), t}
+
+        label = %{
+          "EtsLookup" => "lookup",
+          "EtsMember" => "member",
+          "EtsLookupElement" => "lookup_element"
+        }
+
+        event = %{
+          event
+          | text: event.text <> " (:ets.#{label[op]} on #{Value.term(t)}, key #{Value.term(key)})"
+        }
+
+        # Keep the gap for a read folded into the same step as a change,
+        # or for a table whose key comparison we cannot reconstruct.
+        with {id, _} <- now[name],
+             from when is_integer(from) and from < event.id <- rows[{name, id, key}] do
+          event = Map.put(event, :ets_read, {from, id, t, key})
+          {event, edge(c, from, event.id, :ets)}
+        else
+          _ -> {event, c}
+        end
+
+      _ ->
+        {event, c}
+    end
+  end
 
   defp wait(c, p), do: c.prev["frame"] |> Value.get(p) |> Value.get("wait")
 

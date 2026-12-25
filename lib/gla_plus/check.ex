@@ -200,7 +200,10 @@ defmodule GlaPlus.Check do
   @spec run(Scenario.t() | map()) :: t()
   def run(scenario), do: run(scenario, [])
 
-  @doc "With `cache: true`, reuse the TLC output of a previous exhaustive pass."
+  @doc """
+  With `cache: true`, reuse the TLC output of a previous exhaustive pass.
+  With `diagnose: true`, include shared ETS lookup keys in the raw TLC trace.
+  """
   @spec run(Scenario.t() | map(), keyword()) :: t()
   def run(scenario, opts) do
     started = System.monotonic_time(:millisecond)
@@ -211,7 +214,15 @@ defmodule GlaPlus.Check do
     # invariants GlaNodeStepsOk and GlaNodeLinksOk say so), and so is one
     # in which a sleep begun before all others would have begun otherwise
     # later (GlaDozeOk): the check is done with them apart.
-    result = run_steps(scenario, opts[:cache] == true and scenario.search == :exhaustive)
+    result =
+      run_steps(scenario, %{
+        cache: opts[:cache] == true and scenario.search == :exhaustive,
+        # Custom TLA+ can inspect last.loc directly. Leave it alone there.
+        trace_ets:
+          opts[:diagnose] == true and scenario.shared_ets and is_nil(scenario.props) and
+            scenario.properties == [] and scenario.refines == [] and
+            :no_unexpected_messages not in scenario.checks
+      })
 
     # (a result made before TLC ran says nothing of what was reached)
     result =
@@ -293,15 +304,15 @@ defmodule GlaPlus.Check do
   # (GlaFarOk: only a step that told another node something before all
   # others was too early, for a link that goes or a timer that is due at
   # the same moment; the rest of node_steps: :together stays)
-  defp run_steps(scenario, cache) do
-    case run_scenario(scenario, cache) do
+  defp run_steps(scenario, options) do
+    case run_scenario(scenario, options) do
       %__MODULE__{kind: :node_steps_apart, property: "GlaFarOk"} = first
       when scenario.node_steps != :forced_near ->
-        again = run_steps(%{scenario | node_steps: :forced_near}, cache)
+        again = run_steps(%{scenario | node_steps: :forced_near}, options)
         %{again | stats: Map.put(again.stats, :node_steps_far, tried(first))}
 
       %__MODULE__{kind: :node_steps_apart} = first ->
-        again = run_scenario(%{scenario | node_steps: :forced_apart}, cache)
+        again = run_scenario(%{scenario | node_steps: :forced_apart}, options)
         %{again | stats: Map.put(again.stats, :node_steps_first, tried(first))}
 
       # A process whose steps go first can reach a bound (a mailbox, an
@@ -312,7 +323,7 @@ defmodule GlaPlus.Check do
       # search passes.
       %__MODULE__{kind: :inconclusive} = first ->
         if Scenario.node_steps?(scenario) and stopped?(first) do
-          again = run_scenario(%{scenario | node_steps: :forced_apart}, cache)
+          again = run_scenario(%{scenario | node_steps: :forced_apart}, options)
           attempt = Map.put(tried(first), :why, first.reason)
           result = if again.kind == :pass, do: first, else: again
           %{result | stats: Map.put(result.stats, :node_steps_first, attempt)}
@@ -340,7 +351,7 @@ defmodule GlaPlus.Check do
     |> Map.put(:why, first.property)
   end
 
-  defp run_scenario(scenario, cache) do
+  defp run_scenario(scenario, options) do
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 
@@ -362,7 +373,7 @@ defmodule GlaPlus.Check do
     covers_defined!(scenario)
 
     case unreadable(scenario) do
-      nil -> translated(scenario, t0, cache)
+      nil -> translated(scenario, t0, options)
       reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
     end
   end
@@ -452,10 +463,10 @@ defmodule GlaPlus.Check do
     end)
   end
 
-  defp translated(scenario, t0, cache) do
-    case translate(scenario) do
+  defp translated(scenario, t0, options) do
+    case translate(scenario, options.trace_ets) do
       {:ok, {code, compiled}} ->
-        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0, cache)
+        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0, options.cache)
 
       :timeout ->
         %__MODULE__{
@@ -469,7 +480,7 @@ defmodule GlaPlus.Check do
   end
 
   # The translation in a process of its own, so that it can be given up.
-  defp translate(scenario) do
+  defp translate(scenario, trace_ets) do
     parent = self()
     ref = make_ref()
 
@@ -477,7 +488,7 @@ defmodule GlaPlus.Check do
       spawn_monitor(fn ->
         answer =
           try do
-            {:ok, Emit.code(scenario)}
+            {:ok, Emit.code(scenario, trace_ets: trace_ets)}
           catch
             kind, e -> {:raise, kind, e, __STACKTRACE__}
           end

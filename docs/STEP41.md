@@ -7936,10 +7936,11 @@ states, none has more. Random searches are the same runs.
 (The times are those of TLC alone, one check at a time.)
 
 The files with `:global` in the full tier: on 28 all pass. On
-`1.21.0-rc.0-otp-29` 132 passed. On `1.19.7-otp-27` 131 passed and one
+`1.21.0-rc.0-otp-29` all 296 tests pass. On `1.19.7-otp-27` 295 pass and one
 failed: "both sides of a cut can have the name" (step 155), in its part on
-real nodes, where one of five runs had the other of the model's two ends.
-Alone it passed five times of five.
+real nodes, which does not use the kernel. The nodes gave `:yes` and `:no`,
+the other of the two ends of the model, where the test wants `:yes` twice
+in each of five runs. Alone the test passed five times of five.
 
 **Controls.** An `in_sync` that never has an effect is what "none at any
 moment" would come to if it were taken too far. With that kernel the first

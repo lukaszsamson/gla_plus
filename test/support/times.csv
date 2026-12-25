@@ -57,7 +57,7 @@ fast,test/step174_replay_calls_test.exs,8885
 fast,test/step176_replay_timers_test.exs,13375
 fast,test/step17_statem_test.exs,4665
 fast,test/step183_global_late_apply_test.exs,7500
-fast,test/step184_global_stuck_and_erased_test.exs,19000
+fast,test/step184_global_stuck_and_erased_test.exs,16400
 fast,test/step186_fewer_name_server_steps_test.exs,4300
 fast,test/step18_census_test.exs,43823
 fast,test/step19_review3_test.exs,6985
@@ -198,7 +198,7 @@ full,test/step176_replay_timers_test.exs,79758
 full,test/step17_statem_test.exs,9392
 full,test/step180_racing_laws_test.exs,38900
 full,test/step183_global_late_apply_test.exs,41000
-full,test/step184_global_stuck_and_erased_test.exs,28200
+full,test/step184_global_stuck_and_erased_test.exs,21400
 full,test/step186_fewer_name_server_steps_test.exs,22900
 full,test/step18_census_test.exs,15880
 full,test/step19_review3_test.exs,20651

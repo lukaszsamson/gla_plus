@@ -86,6 +86,12 @@ defmodule Fix.Diagnosis do
     end
   end
 
+  def shared do
+    Process.register(self(), :worker)
+    :persistent_term.put(:owner, Process.whereis(:worker))
+    :persistent_term.get(:owner)
+  end
+
   def alive(peer), do: Process.alive?(peer)
   def done, do: :done
   def seen(v), do: v.result.alice != {:ok, false}

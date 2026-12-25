@@ -25,9 +25,11 @@ defmodule GlaPlus.DiagnosisTest do
     assert text =~ "reads 0    (examples/counter/counter.ex:7)"
     assert text =~ "writes 2    (examples/counter/counter.ex:8)"
     assert text =~ "1 reversed pair)"
+    assert text =~ "excludes runs that block or loop forever"
     html = Diagnosis.HTML.render(%{report | property: "<unsafe>&"}, r)
     assert html =~ "&lt;unsafe&gt;&amp;"
     refute html =~ "<unsafe>"
+    assert html =~ "excludes runs that block or loop forever"
     assert File.read!(Path.join(r.dir, "MC.out")) == output
     assert {:error, _} = Diagnosis.run(%{r | search: {:random, [runs: 1]}}, s)
   end
@@ -348,6 +350,47 @@ defmodule GlaPlus.DiagnosisTest do
   end
 
   @tag :full
+  test "name and persistent term operations show gaps in the trace and viewer" do
+    s =
+      Scenario.new(%{
+        name: "diagnosis_shared",
+        files: ["test/fixtures/diagnosis.ex"],
+        clients: [alice: {Counter, :shared, []}],
+        keep_alive: [:alice],
+        finally: [{Counter, :never}]
+      })
+
+    r = Check.run(s)
+    assert r.kind == :counterexample, Check.format(r)
+    assert {:ok, g} = Graph.read(r, s)
+    assert g.gaps == [1, 2, 3, 4], Graph.format(g)
+    assert Graph.format(g) =~ "Unresolved origins at steps 1, 2, 3, 4"
+    assert Diagnosis.HTML.render(nil, r, g) =~ "Unresolved origin"
+  end
+
+  test "untracked operations and actions keep a gap even with a process predecessor" do
+    ops = ~w(link demonitor monitor start gn_lookup pg_members rg_register future_op)
+    pid = {:mv, "alice"}
+    ret = ["ret", {:rec, %{"a" => "ok"}}]
+
+    turns =
+      [{"run", ret}] ++
+        Enum.map(ops, &{"run", ["sys", &1, []]}) ++
+        [{"run", ["yield"]}, {"run", ["future"]}, {"started", ret}, {"future", ret}]
+
+    states =
+      for {{act, out}, n} <- Enum.with_index(turns, 2) do
+        last = {:rec, %{"act" => act, "p" => pid, "out" => out}}
+        %{n: n, vars: %{"last" => last}}
+      end
+
+    lines = for _ <- turns, do: %{proc: "alice", loc: "", text: ""}
+    g = Graph.build([%{vars: %{}} | states], lines, %{})
+    assert {1, 2, :order} in g.edges
+    assert g.gaps == Enum.to_list(2..length(turns))
+  end
+
+  @tag :full
   test "alive? observes the exit of a local peer" do
     g =
       graph(%{
@@ -458,6 +501,8 @@ defmodule GlaPlus.DiagnosisTest do
     assert last.act == "fardown"
     cut = Enum.find(g.events, &(&1.text =~ "disconnect")).id
     assert cut in Graph.slice(g, last.id), Graph.format(g)
+    call = Enum.find(g.events, &(&1.text =~ ":cut" and &1.proc == "alice"))
+    assert call.id in g.gaps, Graph.format(g)
     refute last.id in g.gaps
   end
 end

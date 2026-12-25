@@ -124,10 +124,14 @@ defmodule GlaPlus.Diagnosis do
   def title(_), do: "Passing execution with matching calls"
 
   @doc false
-  def conclusion(%{excluded: []} = report, pairs),
-    do: "Among completed orders checked, none passed with #{pairs.(report.slice)}."
+  def conclusion(report, pairs) do
+    detail =
+      if report.excluded == [],
+        do: "Among completed orders checked, none passed with #{pairs.(report.slice)}.",
+        else: excluded(report.excluded)
 
-  def conclusion(report, _), do: excluded(report.excluded)
+    detail <> " The comparison excludes runs that block or loop forever."
+  end
 
   defp excluded(ends) do
     ends
@@ -567,7 +571,7 @@ defmodule GlaPlus.Diagnosis do
         {:error, "No passing execution with matching calls. " <> excluded(excluded)}
 
       passes == [] ->
-        {:error, "no passing order of these operations was found"}
+        {:error, "no passing order of these operations was found among completed runs"}
 
       true ->
         {passing, value} = Enum.min_by(passes, fn {o, v} -> {length(inversions(o)), o, v} end)

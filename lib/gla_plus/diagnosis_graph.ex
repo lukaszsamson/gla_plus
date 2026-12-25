@@ -183,58 +183,107 @@ defmodule GlaPlus.Diagnosis.Graph do
   defp origins(c, vars, last, i) do
     p = last["p"]
 
+    # Match the action as well as Brief(o). For example a return from
+    # "started" depends on the child's init, even when the caller's next
+    # operation is local. Unknown actions and operations default to a gap.
     case {last["act"], last["out"]} do
-      {_, ["sys", "alive", [{:rec, %{"p" => target}}]]} ->
-        if Value.get(Value.get(c.prev["status"], target), "alive") == false,
-          do: exit_edge(c, target, i),
-          else: c
+      {act, out} when act in ~w(run recv receive resume) ->
+        operation(c, p, out, i)
 
-      {_, ["sys", op, [{:rec, %{"r" => ref}} | _]]} when op in ["read_timer", "cancel_timer"] ->
+      {act, out} when act in ~w(started event gn_resume) ->
+        operation(gap(c, i), p, out, i)
+
+      {"down", ["exit", _]} ->
+        if Value.get(vars["sys"], "ctmo") > Value.get(c.prev["sys"], "ctmo"),
+          do: clock(c, i),
+          else: exit_edge(c, Value.get(wait(c, p), "to"), i)
+
+      {"fartimeout", ["callexit", _]} ->
+        clock(c, i)
+
+      {"timeout", ["timed_out"]} ->
+        if Value.get(Value.get(wait(c, p), "after"), "i") == 0, do: c, else: clock(c, i)
+
+      {"late", ["down", _]} ->
+        case members(c.prev, "mons") -- members(vars, "mons") do
+          [monitor] -> exit_edge(c, monitor |> Value.get("obj") |> Value.get("p"), i)
+          _ -> gap(c, i)
+        end
+
+      {"fardown", ["callexit", _]} ->
+        # mailboxes/3 follows the DOWN by its reference.
+        c
+
+      {"signal", ["signal", "mail"]} ->
+        # signals/4 follows the message and connection.
+        c
+
+      {"tick", ["time", _]} ->
+        c
+
+      _ ->
+        gap(c, i)
+    end
+  end
+
+  defp operation(c, p, out, i) do
+    case out do
+      [op, _] when op in ~w(ret exit choose recv) ->
+        c
+
+      ["sys", op, _] when op in ~w(make_ref flag) ->
+        c
+
+      ["sys", "alive", [{:rec, %{"p" => target}}]] ->
+        local_target(c, p, target, i)
+
+      ["sys", op, [{:rec, %{"r" => ref}} | _]] when op in ["read_timer", "cancel_timer"] ->
         case c.timers[ref] do
           nil -> gap(c, i)
           from -> edge(c, from, i, :timer)
         end
 
-      {_, ["sys", "nodes", _]} ->
+      ["sys", "nodes", _] ->
         here = site(c.prev, p)
 
         Enum.reduce(c.connections, c, fn {pair, from}, acc ->
           if here in pair, do: edge(acc, from, i, :connection), else: acc
         end)
 
-      # A shared ETS step records no key. The name server's internal
-      # transitions similarly omit which earlier exchange they rely on.
-      {_, ["yield"]} ->
-        gap(c, i)
+      ["call", {:rec, %{"p" => target}}, _] ->
+        # A remote call may fail before any delivery or DOWN is recorded.
+        local_target(c, p, target, i)
 
-      {"gn_" <> _, _} ->
-        gap(c, i)
+      [op, {:rec, %{"p" => target}}, _] when op in ~w(cast send) ->
+        # For a direct send the graph follows the queue or signal. A
+        # dropped send can leave neither, for example after a disconnect.
+        here = site(c.prev, p)
+        there = site(c.prev, target)
+        alive = Value.get(Value.get(c.prev["status"], target), "alive")
 
-      {"down", _} ->
-        if Value.get(vars["sys"], "ctmo") > Value.get(c.prev["sys"], "ctmo"),
-          do: clock(c, i),
-          else: exit_edge(c, Value.get(wait(c, p), "to"), i)
-
-      {"fartimeout", _} ->
-        clock(c, i)
-
-      {"timeout", _} ->
-        if Value.get(Value.get(wait(c, p), "after"), "i") == 0, do: c, else: clock(c, i)
-
-      {"late", _} ->
-        case members(c.prev, "mons") -- members(vars, "mons") do
-          [monitor] -> exit_edge(c, monitor |> Value.get("obj") |> Value.get("p"), i)
-          _ -> gap(c, i)
-        end
-
-      {_, ["call", {:rec, %{"p" => target}}, _]} ->
-        if Value.get(Value.get(c.prev["status"], target), "alive") == false and
-             site(c.prev, p) == site(c.prev, target),
-           do: exit_edge(c, target, i),
-           else: c
+        if alive == true and (here == there or connected?(c.prev, here, there)),
+          do: c,
+          else: gap(c, i)
 
       _ ->
-        c
+        gap(c, i)
+    end
+  end
+
+  defp connected?(vars, here, there) do
+    Enum.any?(members(vars, "conn"), fn {:set, sites} ->
+      Enum.map(sites, &Value.get(&1, "a")) in [[here, there], [there, here]]
+    end)
+  end
+
+  defp local_target(c, p, target, i) do
+    alive = Value.get(Value.get(c.prev["status"], target), "alive")
+
+    cond do
+      site(c.prev, p) != site(c.prev, target) -> gap(c, i)
+      alive == false -> exit_edge(c, target, i)
+      alive == true -> c
+      true -> gap(c, i)
     end
   end
 

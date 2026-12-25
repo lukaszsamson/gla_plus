@@ -96,14 +96,14 @@ a disconnect follows its DOWN message. A disconnect can discard monitors
 without depending on their creation. This is a partial history.
 A final law can read several processes, and the graph cannot tell which
 facts the law read.
-The trace omits the keys of shared ETS operations and some internal
-name-server dependencies. The graph marks these steps as unresolved.
-Other steps that read what another process changed get neither an edge
-nor a mark: a lookup or a registration of a name, a link to a process that
-has ended, `demonitor` with `:info`, `:global`, `:pg` and
-`:persistent_term`, and a monitor or a call over a connection that is
-already down. The step that decided such a read can be missing from the
-slice.
+
+An unresolved origin means another step may have contributed to the
+result even if the graph shows an arrow for process order or delivery.
+The graph marks operations it cannot account for, including name lookups
+and registration, links, monitor operations, remote calls, shared ETS
+accesses, `:global`, `:pg` and `:persistent_term`. It also marks unfamiliar
+trace operations by default. These marks can appear even when there was
+no race. For instance, a lookup may have read the initial registration.
 If the final step has an unresolved origin and no recorded predecessors,
 the text report shows the full trace for context.
 

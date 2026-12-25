@@ -130,13 +130,19 @@ defmodule GlaPlus.Diagnosis do
   def conclusion(report, _), do: excluded(report.excluded)
 
   defp excluded(ends) do
-    outcomes =
-      ends
-      |> Enum.map(fn {_, failed} -> if failed, do: "failed", else: "passed" end)
-      |> Enum.uniq()
-      |> Enum.sort()
+    ends
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.sort()
+    |> Enum.map_join(" ", fn {reason, failures} ->
+      outcomes =
+        failures
+        |> Enum.map(fn failed -> if failed, do: "failed", else: "passed" end)
+        |> Enum.uniq()
+        |> Enum.sort()
+        |> Enum.join(" and ")
 
-    "Not compared: executions with different calls or call counts (#{Enum.join(outcomes, " and ")})."
+      "Not compared: #{reason} (#{outcomes})."
+    end)
   end
 
   # Match the actual request, callback reply and change of state. Never
@@ -186,13 +192,15 @@ defmodule GlaPlus.Diagnosis do
         {:rec, %{"a" => tag}} when tag in ["read", "get"] and old == reply and old == new ->
           {:read, tag, nil}
 
-        {:rec, %{"t" => [{:rec, %{"a" => tag}}, ^new]}} when tag in ["write", "put", "set"] ->
+        {:rec, %{"t" => [{:rec, %{"a" => tag}}, ^new]}}
+        when tag in ["write", "put", "set"] and reply == {:rec, %{"a" => "ok"}} ->
           {:write, tag, nil}
 
         {:rec, %{"t" => [{:rec, %{"a" => "get"}}, key]}} when new == old ->
           if key_code(key) && cell(old, key) == reply, do: {:read, "get", key}
 
-        {:rec, %{"t" => [{:rec, %{"a" => "put"}}, key, v]}} ->
+        {:rec, %{"t" => [{:rec, %{"a" => "put"}}, key, v]}}
+        when reply == {:rec, %{"a" => "ok"}} ->
           if key_code(key) && put?(old, new, key, v),
             do: {:write, "put", key}
 
@@ -285,7 +293,7 @@ defmodule GlaPlus.Diagnosis do
       File.write!(Path.join(dst, "MC.cfg"), cfg)
 
       with {:finished, raw} <- TLC.run(dst, workers: 1, timeout: timeout),
-           %{outcome: :no_error, terminals: [_ | _] = ends} <- Output.parse(raw),
+           %{outcome: :no_error, terminals: ends} <- Output.parse(raw),
            false <- String.contains?(raw, ~w(GLA_CALL_CUT GLA_TIMER_CUT GLA_ETS_BATCH)) do
         {:ok, ends}
       else
@@ -348,17 +356,17 @@ defmodule GlaPlus.Diagnosis do
 
   defp mailbox(result, inv, code, deadline, q, original, messages) do
     with {:ok, ends} <- explore(result.dir, inv, code, deadline) do
-      passes = for [order, false, _] <- ends, do: order
+      passes = for [order, false, order, "success"] <- ends, do: order
 
       cond do
-        not Enum.any?(ends, &match?([^original, true, _], &1)) ->
-          {:error, "original failure did not recur"}
+        not Enum.any?(ends, &match?([^original, true, ^original, "success"], &1)) ->
+          {:error, "no completed successful run matched the failing arrival order"}
 
         original in passes ->
           {:error, "the same arrival order also passes"}
 
         passes == [] ->
-          {:error, "no passing adjacent reversal of these messages was found"}
+          {:error, "no successful completion passed with an adjacent reversal of these messages"}
 
         true ->
           {:ok,
@@ -435,9 +443,10 @@ defmodule GlaPlus.Diagnosis do
 
   defp probe do
     """
+    GlaDiagEnd == IF SuccessTerminal THEN "success" ELSE IF NoCrash THEN "unfinished" ELSE "crash"
     GlaDiagProbe ==
-      (SuccessTerminal /\\ Len(gla_diag_values) = Len(gla_diag_order)) =>
-        PrintT(<<"GLA_TERMINAL", <<gla_diag_order, gla_diag_failed, gla_diag_values>>>>)
+      (halt = <<>> /\\ Ended) =>
+        PrintT(<<"GLA_TERMINAL", <<gla_diag_order, gla_diag_failed, gla_diag_values, GlaDiagEnd>>>>)
     """
   end
 
@@ -452,13 +461,14 @@ defmodule GlaPlus.Diagnosis do
               ~s|msg.req = TAtom("#{op.tag}") /\\ ans = old /\\ old = val|
 
             {:write, nil} ->
-              ~s|msg.req = TTup(<<TAtom("#{op.tag}"), val>>)|
+              ~s|msg.req = TTup(<<TAtom("#{op.tag}"), val>>) /\\ ans = TAtom("ok")|
 
             {:read, k} ->
               ~s|msg.req = TTup(<<TAtom("get"), #{k}>>) /\\ ans = old.m[#{k}] /\\ old = val|
 
             {:write, k} ->
               [
+                ~s|ans = TAtom("ok")|,
                 "#{k} \\in DOMAIN old.m",
                 ~s|msg.req = TTup(<<TAtom("put"), #{k}, val.m[#{k}]>>)|,
                 "val = TMap([old.m EXCEPT ![#{k}] = val.m[#{k}]])"
@@ -507,8 +517,7 @@ defmodule GlaPlus.Diagnosis do
                                        ELSE FALSE
                            IN /\\ last'.in.from = GlaDiagCaller[idx]
                               /\\ gla_diag_values' = Append(gla_diag_values, <<same, st'[#{srv}], last'.loc>>)
-    GlaDiagProbe ==
-      SuccessTerminal => PrintT(<<"GLA_TERMINAL", <<gla_diag_order, gla_diag_failed, gla_diag_values>>>>)
+    #{probe()}
     """
   end
 
@@ -516,33 +525,41 @@ defmodule GlaPlus.Diagnosis do
     original = Enum.map(ops, & &1.id)
 
     {compared, other} =
-      Enum.split_with(ends, fn [order, _, values] ->
-        length(order) == length(values) and Enum.all?(values, &hd/1)
+      Enum.split_with(ends, fn [order, _, values, status] ->
+        status == "success" and length(order) == length(values) and Enum.all?(values, &hd/1)
       end)
 
     excluded =
-      for [order, failed, values] <- other,
-          uniq: true,
-          do:
-            {if(length(values) > length(order),
-               do: :other,
-               else: Enum.take(order, length(values))
-             ), failed}
+      for [_, failed, _, status] <- other, uniq: true do
+        reason =
+          case status do
+            "success" -> "executions with different calls or call counts"
+            "crash" -> "executions ending in an allowed crash"
+            "unfinished" -> "executions with unfinished clients"
+          end
 
-    passes = for [order, false, value] <- compared, do: {order, value}
+        {reason, failed}
+      end
+
+    passes = for [order, false, value, "success"] <- compared, do: {order, value}
     key = hd(ops).key
     cells = fn values -> for [_, state, _] <- values, do: cell(state, key) end
-    failures = for [^original, true, values] <- compared, do: cells.(values)
+    failures = for [^original, true, values, "success"] <- compared, do: cells.(values)
 
     cond do
       Enum.map(ops, & &1.value) not in failures ->
-        {:error, "the original failure did not recur"}
+        {:error,
+         String.trim(
+           "no completed successful run matched the failing calls and values. " <>
+             excluded(excluded)
+         )}
 
       Enum.any?(passes, fn {o, _} -> o == original end) ->
         {:error, "the same call order also passes"}
 
-      Enum.any?(other, fn [order, failed, values] ->
-        order == original and not failed and length(values) == length(order)
+      Enum.any?(other, fn [order, failed, values, status] ->
+        status == "success" and order == original and not failed and
+            length(values) == length(order)
       end) ->
         {:error, "the same caller order also passes with different calls. " <> excluded(excluded)}
 

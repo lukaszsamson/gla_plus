@@ -230,13 +230,15 @@ defmodule GlaPlus.DiagnosisTest do
     s =
       Scenario.new(%{
         name: "diagnosis_#{mode}",
+        allow_crash: mode == :crash,
         files: ["test/fixtures/diagnosis.ex"],
         servers: [srv: {module, 0}],
         clients: [
           alice: {module, :add, [{:pid, :srv}, :inc]},
           bob: {module, :add, [{:pid, :srv}, mode]}
         ],
-        finally: [{module, law}]
+        invariants: if(mode == :early, do: [{module, law}], else: []),
+        finally: if(mode == :early, do: [], else: [{module, law}])
       })
 
     r = Check.run(s)
@@ -294,6 +296,45 @@ defmodule GlaPlus.DiagnosisTest do
     assert {:ok, %{mailbox: "reader"}} = Diagnosis.run(r, s)
   end
 
+  @tag :full
+  test "an allowed crash can pass the law without changing the order" do
+    assert {r, {:ok, report}} = branch(:crash, :wrote)
+    assert report.slice == []
+
+    for text <- [Diagnosis.format(report), Diagnosis.HTML.render(report, r)] do
+      assert text =~ "executions ending in an allowed crash (passed)"
+      refute text =~ "Nearest"
+      refute text =~ "none passed"
+    end
+  end
+
+  @tag :full
+  test "a failure on an allowed crash has no matching successful completion" do
+    assert {_, {:error, message}} = branch(:crash, :no_crash)
+    assert message =~ "no completed successful run matched"
+    assert message =~ "allowed crash (failed)"
+    refute message =~ "did not recur"
+  end
+
+  @tag :full
+  test "an invariant can fail before the final call of a client" do
+    assert {_, {:error, message}} = branch(:early, :below_seven)
+    assert message =~ "no completed successful run matched"
+    assert message =~ "different calls or call counts"
+    refute message =~ "did not recur"
+  end
+
+  @tag :full
+  test "a refused write does not count even if the state equals the requested value" do
+    assert {r, {:error, _}} = branch(:guarded, :counted)
+    assert Enum.any?(r.trace, &(&1.text =~ ":stale"))
+  end
+
+  test "the comparison shares at most fifteen seconds across alternatives" do
+    assert Diagnosis.budget(%{timeout: 300}) == 15
+    assert Diagnosis.budget(%{timeout: 4}) == 4
+  end
+
   defp graph(opts) do
     s =
       Scenario.new(
@@ -304,6 +345,40 @@ defmodule GlaPlus.DiagnosisTest do
     assert r.kind == :counterexample, Check.format(r)
     assert {:ok, g} = Graph.read(r, s)
     g
+  end
+
+  @tag :full
+  test "alive? observes the exit of a local peer" do
+    g =
+      graph(%{
+        clients: [alice: {Counter, :alive, [{:pid, :bob}]}, bob: {Counter, :done, []}],
+        finally: [{Counter, :seen}]
+      })
+
+    assert {1, 2, :exit} in g.edges, Graph.format(g)
+  end
+
+  @tag :full
+  test "cancel_timer observes the firing of a timer that is no longer live" do
+    g =
+      graph(%{clients: [alice: {Counter, :cancel, []}], clock: true, finally: [{Counter, :seen}]})
+
+    fire = Enum.find(g.events, &(&1.act == "fire")).id
+    cancel = Enum.find(g.events, &(&1.text =~ "cancel_timer")).id
+    assert {fire, cancel, :timer} in g.edges, Graph.format(g)
+  end
+
+  @tag :full
+  test "nodes observes a cut and the retry delivery depends on the reconnect" do
+    for {path, edge} <- [
+          {"examples/single_holder/split_brain.exs", {5, 6, :connection}},
+          {"examples/retry/retry.exs", {10, 12, :connection}}
+        ] do
+      s = Scenario.load(path)
+      assert {:ok, g} = Graph.read(Check.run(s), s)
+      assert edge in g.edges, Graph.format(g)
+      assert elem(edge, 0) in Graph.slice(g, List.last(g.events).id)
+    end
   end
 
   @tag :full

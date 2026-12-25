@@ -87,13 +87,19 @@ records. It tracks repeated identical messages by queue position.
 A send to another node can have two edges, one to delivery and one from
 delivery to the receive. If a queue change obscures the source, the
 report marks the gap. A call to a dead local pid follows its exit.
+A negative `Process.alive?/1` check follows the peer's exit. A timer read
+or cancellation follows the last change to that timer, including its
+firing. A call to `nodes()` follows the most recent changes to the node's
+links, and a remote mail delivery follows the reconnect it used.
 Clock-driven timeouts follow the clock, and a remote call interrupted by
 a disconnect follows its DOWN message. A disconnect can discard monitors
 without depending on their creation. This is a partial history.
-A final law can read
-several processes, and the graph cannot tell which facts the law read.
-A missing message, a shared ETS read or a timeout can also matter even
-when no edge records it.
+A final law can read several processes, and the graph cannot tell which
+facts the law read.
+The trace omits the keys of shared ETS operations and some internal
+name-server dependencies. The graph marks these steps as unresolved.
+If the final step has an unresolved origin and no recorded predecessors,
+the text report shows the full trace for context.
 
 ### Comparing two call orders
 
@@ -125,14 +131,19 @@ calls from multiple clients to one GenServer, with no other receives.
 It recognizes reads (`:read`, `:get`) and replacements (`{:write, value}`,
 `{:put, value}`, `{:set, value}`) of the whole state, or `{:get, key}` and
 `{:put, key, value}` on one existing atom or integer key. It checks the
-messages, replies and state changes. Two clauses can implement the
-same call on different lines. Each execution shows its own source lines.
+messages, replies and state changes. It requires an `:ok` reply to a write,
+since a refused write can leave the requested value in place. Two clauses
+can implement the same call on different lines. Each execution shows its
+own source lines.
 If a caller changes a request or makes fewer or more calls, TLC records
-whether the property held on those completed runs. The report names the
-uncompared outcomes and omits the nearest-order and exclusion claims.
-It skips an explanation if the new
-search is incomplete, the failure does not recur, the original call order
-can also pass, or no passing execution is found.
+whether the property held on those completed runs. It records that result
+for unsuccessful ends too, including a crash under `allow_crash: true`.
+When any of these ends were excluded, the report omits the nearest-order
+claim and the list of constraints. An invariant can fail before a client
+has made all its calls. If no successful completion matches the failing
+calls and values, the report says so. It also skips the explanation if the
+search is incomplete, the original call order can also pass, or no passing
+execution is found.
 
 The additional TLC searches share a budget of 15 seconds, or the
 scenario timeout if shorter. When time runs out the report gives the

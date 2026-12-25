@@ -56,6 +56,8 @@ defmodule GlaPlus.Diagnosis.Graph do
         Map.new(entries(initial.vars["mbox"]), fn {q, ms} -> {q, Enum.map(ms, &{&1, nil})} end),
       resources: live_resources(initial.vars, nil),
       signals: %{},
+      connections: %{},
+      timers: %{},
       lives: %{},
       tick: nil,
       edges: [],
@@ -135,9 +137,10 @@ defmodule GlaPlus.Diagnosis.Graph do
   def format(graph) do
     last = List.last(graph.events).id
     ids = slice(graph, last)
+    unresolved = last in graph.gaps and MapSet.size(ids) == 1
 
     steps =
-      for e <- graph.events, MapSet.member?(ids, e.id) do
+      for e <- graph.events, unresolved or MapSet.member?(ids, e.id) do
         inputs =
           Enum.map_join(Map.get(graph.parents, e.id, []), ", ", fn {from, kind} ->
             "#{kind} ##{from}"
@@ -155,8 +158,13 @@ defmodule GlaPlus.Diagnosis.Graph do
         do: "",
         else: "\nUnresolved origins at steps " <> Enum.join(graph.gaps, ", ")
 
-    "Recorded predecessors of the last step (partial graph, #{length(steps)} of #{length(graph.events)} steps)\n" <>
-      Enum.join(steps, "\n") <> note
+    heading =
+      if unresolved,
+        do: "No recorded origin for the final step. Showing the full trace for context.",
+        else:
+          "Recorded predecessors of the last step (partial graph, #{length(steps)} of #{length(graph.events)} steps)"
+
+    heading <> "\n" <> Enum.join(steps, "\n") <> note
   end
 
   defp edge(c, nil, _, _), do: c
@@ -176,6 +184,32 @@ defmodule GlaPlus.Diagnosis.Graph do
     p = last["p"]
 
     case {last["act"], last["out"]} do
+      {_, ["sys", "alive", [{:rec, %{"p" => target}}]]} ->
+        if Value.get(Value.get(c.prev["status"], target), "alive") == false,
+          do: exit_edge(c, target, i),
+          else: c
+
+      {_, ["sys", op, [{:rec, %{"r" => ref}} | _]]} when op in ["read_timer", "cancel_timer"] ->
+        case c.timers[ref] do
+          nil -> gap(c, i)
+          from -> edge(c, from, i, :timer)
+        end
+
+      {_, ["sys", "nodes", _]} ->
+        here = site(c.prev, p)
+
+        Enum.reduce(c.connections, c, fn {pair, from}, acc ->
+          if here in pair, do: edge(acc, from, i, :connection), else: acc
+        end)
+
+      # A shared ETS step records no key. The name server's internal
+      # transitions similarly omit which earlier exchange they rely on.
+      {_, ["yield"]} ->
+        gap(c, i)
+
+      {"gn_" <> _, _} ->
+        gap(c, i)
+
       {"down", _} ->
         if Value.get(vars["sys"], "ctmo") > Value.get(c.prev["sys"], "ctmo"),
           do: clock(c, i),
@@ -320,7 +354,23 @@ defmodule GlaPlus.Diagnosis.Graph do
 
   defp resources(c, vars, i) do
     live = live_resources(vars, i)
-    cut = members(c.prev, "conn") -- members(vars, "conn") != []
+    before = members(c.prev, "conn")
+    after_step = members(vars, "conn")
+    cut = before -- after_step != []
+
+    # Keep the last change even after a cut or firing removed the
+    # record. A subsequent nodes() or cancel_timer can observe its absence.
+    connections =
+      for {:set, sites} <- (before -- after_step) ++ (after_step -- before),
+          reduce: c.connections do
+        changes -> Map.put(changes, Enum.sort(Enum.map(sites, &Value.get(&1, "a"))), i)
+      end
+
+    old = members(c.prev, "timers")
+    new = members(vars, "timers")
+
+    timers =
+      Enum.reduce((old -- new) ++ (new -- old), c.timers, &Map.put(&2, Value.get(&1, "ref"), i))
 
     c =
       Enum.reduce(c.resources, c, fn {{_, kind, _} = key, from}, acc ->
@@ -329,7 +379,12 @@ defmodule GlaPlus.Diagnosis.Graph do
           else: edge(acc, from, i, kind)
       end)
 
-    %{c | resources: Map.merge(live, Map.take(c.resources, Map.keys(live)))}
+    %{
+      c
+      | connections: connections,
+        timers: timers,
+        resources: Map.merge(live, Map.take(c.resources, Map.keys(live)))
+    }
   end
 
   # Passed renumbers the remaining signals from one sender to one
@@ -353,8 +408,18 @@ defmodule GlaPlus.Diagnosis.Graph do
         {acc, rest} =
           if length(old) == length(now) + 1 and act in ~w(signal killed erpc) and
                Enum.map(tl(old), &elem(&1, 0)) == now do
-            {_, from} = hd(old)
-            {if(from, do: edge(acc, from, i, :signal), else: gap(acc, i)), tl(old)}
+            {[to, _, sender, kind], from} = hd(old)
+            acc = if from, do: edge(acc, from, i, :signal), else: gap(acc, i)
+
+            acc =
+              if kind == "mail" do
+                pair = Enum.sort([site(c.prev, sender), site(c.prev, to)])
+                edge(acc, c.connections[pair], i, :connection)
+              else
+                acc
+              end
+
+            {acc, tl(old)}
           else
             {acc, old}
           end

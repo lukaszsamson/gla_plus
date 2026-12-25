@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step156GlobalReplayTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
+  alias GlaPlus.Replay
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
@@ -9,40 +9,11 @@ defmodule GlaPlus.Step156GlobalReplayTest do
   @fix Fix.GlobalReplay
   @file_ "test/fixtures/global_replay.ex"
 
-  # The suite process owns the table. Search on first use, so running
-  # one test never runs a search for a different test. Share the immutable
-  # counterexample only. Each mutation gets its own directory.
-  setup_all do
-    :ets.new(__MODULE__, [:named_table, :public])
-    :ok
-  end
+  setup_all :start_searches
 
-  defp counterexample(opts) do
-    scenario = Scenario.new(opts)
+  defp counterexample(opts), do: replay_case(__MODULE__, opts)
 
-    r =
-      case :ets.lookup(__MODULE__, scenario) do
-        [{_, result}] ->
-          result
-
-        [] ->
-          result = Check.run(scenario)
-          assert result.kind == :counterexample, Check.format(result)
-          :ets.insert(__MODULE__, {scenario, result})
-          result
-      end
-
-    dir = Path.join(r.dir, "case_#{System.unique_integer([:positive])}")
-    File.mkdir!(dir)
-    {%{r | dir: dir}, scenario}
-  end
-
-  defp script(opts) do
-    {r, scenario} = counterexample(opts)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  defp script(opts), do: replay_script(__MODULE__, opts)
 
   defp names(all) do
     script(%{

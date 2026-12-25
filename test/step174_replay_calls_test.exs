@@ -1,12 +1,14 @@
 defmodule GlaPlus.Step174ReplayCallsTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
+  alias GlaPlus.Scenario
   alias Fix.OtpCalls
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
   @moduletag timeout: timeout(240_000)
   @file_ "test/fixtures/otp_calls.ex"
+
+  setup_all :start_searches
 
   defp script(left, value) do
     right = if left in [:abcast, :erl_abcast], do: :receive_cast, else: :idle
@@ -25,11 +27,7 @@ defmodule GlaPlus.Step174ReplayCallsTest do
         finally: [{OtpCalls, :wrong, [value]}]
       })
 
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    path = Path.expand(Path.join(r.dir, "replay.exs"))
-    File.write!(path, Replay.script(r, scenario))
-    path
+    replay_script(__MODULE__, scenario)
   end
 
   @elsewhere {"def report, do: node()", "def report, do: :elsewhere"}

@@ -27,14 +27,9 @@ defmodule GlaPlus.Step139ReplayStopTest do
     }
   end
 
-  defp script(scenario) do
-    scenario = Scenario.new(scenario)
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  setup_all :start_searches
+
+  defp script(opts), do: replay_script(__MODULE__, opts)
 
   for {left, right, value} <- [
         {:by_pid, :serve, :ok},

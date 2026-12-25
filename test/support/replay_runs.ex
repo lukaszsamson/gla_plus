@@ -13,6 +13,46 @@ defmodule GlaPlus.ReplayRuns do
       cut -f1 "$GLA_REPLAY_LOG" | sort | uniq -c
   """
   import ExUnit.Assertions
+  alias GlaPlus.{Check, Replay, Scenario}
+
+  # For suites that replay a counterexample and also tamper with it.
+  # The suite process owns the table. Search on first use so running an
+  # individual test never pays for a different scenario.
+  def start_searches(%{module: module}) do
+    :ets.new(module, [:named_table, :public])
+    :ok
+  end
+
+  def replay_case(module, opts) do
+    scenario = Scenario.new(opts)
+
+    result =
+      case :ets.lookup(module, scenario) do
+        [{_, result}] ->
+          result
+
+        [] ->
+          result = Check.run(scenario)
+          assert result.kind == :counterexample, Check.format(result)
+          :ets.insert(module, {scenario, result})
+          result
+      end
+
+    # Only the search is shared. Each test still writes and runs its
+    # own scripts, including any modified sources or traces.
+    dir = Path.join(result.dir, "case_#{System.unique_integer([:positive])}")
+    # A different scenario with the same name can prune the old run
+    # directory. The script needs only the captured result and scenario.
+    File.mkdir_p!(dir)
+    {%{result | dir: dir}, scenario}
+  end
+
+  def replay_script(module, opts) do
+    {result, scenario} = replay_case(module, opts)
+    path = Path.join(result.dir, "replay.exs")
+    File.write!(path, Replay.script(result, scenario))
+    Path.expand(path)
+  end
 
   @verdicts ["REPRODUCED", "OUTCOME MATCHED", "NOT REPRODUCED", "COULD NOT REPLAY"]
 

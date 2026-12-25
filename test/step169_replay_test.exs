@@ -1,20 +1,14 @@
 defmodule GlaPlus.Step169ReplayTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
   alias Fix.Replay169
   import GlaPlus.ReplayRuns
   @moduletag :tlc
   @moduletag timeout: timeout(300_000)
   @file_ "test/fixtures/replay169.ex"
 
-  defp script(opts) do
-    scenario = Scenario.new(Map.put_new(opts, :files, [@file_]))
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  setup_all :start_searches
+
+  defp script(opts), do: replay_script(__MODULE__, Map.put_new(opts, :files, [@file_]))
 
   defp single(fun) do
     script(%{

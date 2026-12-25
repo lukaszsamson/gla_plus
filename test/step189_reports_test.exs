@@ -8,7 +8,8 @@ defmodule GlaPlus.Step189ReportsTest do
       where that code names it with a local call. It is now named, as
       for the others;
     * `expect_exit` with a name that no process of the scenario has gave
-      TLC an unknown operator. It is now an `ArgumentError` that says so.
+      TLC an unknown operator. It is now an `ArgumentError` that says so,
+      and a spare process that the code never starts is left out.
   """
   use ExUnit.Case, async: false
   alias GlaPlus.Check
@@ -37,13 +38,13 @@ defmodule GlaPlus.Step189ReportsTest do
     end
   end
 
-  test "expect_exit of a process that the scenario does not have" do
-    assert_raise ArgumentError, ~r/expect_exit: :spawned1 is no process.*starts no process/, fn ->
-      Check.run(scenario(:idle, expect_exit: [spawned1: :killed]))
-    end
-
-    assert_raise ArgumentError, ~r/expect_exit: :bob is no process.*its processes: :alice/, fn ->
+  test "expect_exit of a name that no process of the scenario can have" do
+    assert_raise ArgumentError, ~r/expect_exit: :bob is not a process of the scenario/, fn ->
       Check.run(scenario(:idle, expect_exit: [bob: :killed]))
     end
+
+    # (a spare process that the code does not get to start is left out)
+    r = Check.run(scenario(:idle, expect_exit: [spawned1: :killed]))
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
   end
 end

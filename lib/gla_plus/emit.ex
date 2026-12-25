@@ -175,7 +175,7 @@ defmodule GlaPlus.Emit do
     GlaOtp == #{:erlang.system_info(:otp_release)}
     GlaAsyncSignals == #{if scenario.async_signals, do: "TRUE", else: "FALSE"}
     GlaRegistrySource == #{if scenario.registry == :source, do: "TRUE", else: "FALSE"}
-    ExpectExit == {#{Enum.map_join(scenario.expect_exit, ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
+    ExpectExit == {#{Enum.map_join(expected_exits(scenario, names), ", ", fn {n, reason} -> "<<#{n}, #{term(reason)}>>" end)}}
     CatchSegs == {#{Enum.map_join(compiled.catch_segs, ", ", &Compiler.str/1)}}
     \\* the receives that take no message, and whether the steps of one node
     \\* are taken together (node_steps:; see GlaAlone in the kernel)
@@ -351,9 +351,28 @@ defmodule GlaPlus.Emit do
   during the run become. There are none when the program starts none.
   """
   def spares(scenario, compiled) do
-    if compiled.spawns,
-      do: for(i <- 1..Map.get(scenario.bounds, :max_spawns, 3)//1, do: :"spawned#{i}"),
-      else: []
+    if compiled.spawns, do: spare_names(scenario), else: []
+  end
+
+  defp spare_names(scenario) do
+    for i <- 1..Map.get(scenario.bounds, :max_spawns, 3)//1, do: :"spawned#{i}"
+  end
+
+  # Translation may stop at an unsupported operation before any spawn.
+  # Such a child cannot exit and has no constant in the generated module.
+  defp expected_exits(scenario, names) do
+    Enum.filter(scenario.expect_exit, fn {name, _reason} ->
+      cond do
+        name in names ->
+          true
+
+        name in spare_names(scenario) ->
+          false
+
+        true ->
+          raise ArgumentError, "expect_exit: #{inspect(name)} is not a process of the scenario"
+      end
+    end)
   end
 
   # Erlang's atom order for every atom the program can contain, and an

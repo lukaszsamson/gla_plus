@@ -72,6 +72,98 @@ violation gives: with `replay: [alice: {:ok, :ok}]` the lost update of
 "Getting started" is `REPRODUCED` too, and the repaired program returns
 the same.
 
+### Following a step back to its source
+
+Use `--diagnose` for the recorded predecessors of the final trace step.
+With `--diagnose-html`, open `diagnosis.html` in the run directory.
+Each column follows a process. Select any step to highlight its predecessors,
+filter out the other steps, or follow a labelled link to the earlier event.
+Step numbers and locations refer to the original trace. On several nodes
+the headings include the process placement from the scenario.
+
+The graph follows process order, creation and exit, mailbox entries,
+in-flight signals, timers, links, monitors and changes to connection
+records. It tracks repeated identical messages by queue position.
+A send to another node can have two edges, one to delivery and one from
+delivery to the receive. If a queue change obscures the source, the
+report marks the gap. A call to a dead local pid follows its exit.
+A negative `Process.alive?/1` check follows the peer's exit. A timer read
+or cancellation follows the last change to that timer, including its
+firing. A call to `nodes()` follows the most recent changes to the node's
+links, and a remote mail delivery follows the reconnect it used.
+Clock-driven timeouts follow the clock, and a remote call interrupted by
+a disconnect follows its DOWN message. A disconnect can discard monitors
+without depending on their creation. This is a partial history.
+A final law can read several processes, and the graph cannot tell which
+facts the law read.
+The trace omits the keys of shared ETS operations and some internal
+name-server dependencies. The graph marks these steps as unresolved.
+If the final step has an unresolved origin and no recorded predecessors,
+the text report shows the full trace for context.
+
+### Comparing two call orders
+
+Run `mix gla.check examples/counter/lost_update.exs --diagnose`. In the
+failing trace Alice and Bob each read 0, then each writes 1. In a separate
+search TLC finds a completed execution with just one pair of calls reversed.
+Alice writes 1 before Bob reads. Bob now reads 1 and writes 2. The report
+shows the callback source lines and uses the original step numbers in both
+orders. Use `--diagnose-html` for the same comparison side by side in
+`diagnosis.html` in the run directory.
+
+TLC tries orders that preserve each caller's own sequence. A passing
+execution reaches a successful end and satisfies the failed property
+throughout. Distance counts reversed pairs of server calls. The last line
+keeps only enough ordering constraints from the failure to exclude every
+passing execution found. In the counter example both reads precede the
+other client's write. Dropping either constraint admits a passing order.
+This slice concerns completed executions with those calls. Other choices
+can still matter. The original counterexample and the command's exit
+status stand.
+
+Order comparisons require an exhaustive search with node steps apart.
+The call comparison covers local and remote calls with a failed TLA+
+invariant, an Elixir `invariants:` entry or a `finally:` law. Scenarios
+with `cover:` and `cover_finally:` are supported. The comparison checks the
+violated property. It does not rerun the separate coverage searches.
+It needs two to six direct synchronous
+calls from multiple clients to one GenServer, with no other receives.
+It recognizes reads (`:read`, `:get`) and replacements (`{:write, value}`,
+`{:put, value}`, `{:set, value}`) of the whole state, or `{:get, key}` and
+`{:put, key, value}` on one existing atom or integer key. It checks the
+messages, replies and state changes. It requires an `:ok` reply to a write,
+since a refused write can leave the requested value in place. Two clauses
+can implement the same call on different lines. Each execution shows its
+own source lines.
+If a caller changes a request or makes fewer or more calls, TLC records
+whether the property held on those completed runs. It records that result
+for unsuccessful ends too, including a crash under `allow_crash: true`.
+When any of these ends were excluded, the report omits the nearest-order
+claim and the list of constraints. An invariant can fail before a client
+has made all its calls. If no successful completion matches the failing
+calls and values, the report says so. It also skips the explanation if the
+search is incomplete, the original call order can also pass, or no passing
+execution is found.
+
+The additional TLC searches share a budget of 15 seconds, or the
+scenario timeout if shorter. When time runs out the report gives the
+reason and retains the original trace and verdict.
+
+### Comparing message arrivals
+
+For an invariant or final law in an exhaustive search, including on two
+or three nodes, GLA+ can also compare arrivals. It tries each eligible
+mailbox until it finds a passing swap or runs out of time. A mailbox needs
+two to twelve distinct messages or casts carrying atoms, integers or
+tuples of these. It asks TLC to enforce the original order and each
+adjacent reversal without a recorded dependency between those deliveries.
+It reports an alternative only if the original order fails again, no
+passing run with that order was found in the comparison and a swapped
+order reaches a successful end. Only executions with those
+exact arrivals are compared. Other steps can change. A passing example
+does not establish that swapping those deliveries always fixes the bug.
+The graph is available even when no comparison applies.
+
 ## A pass
 
 A pass is a bounded check, not a proof. It covers:

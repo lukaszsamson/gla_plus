@@ -9,6 +9,9 @@ defmodule Mix.Tasks.Gla.Check do
 
   ## Options
 
+    * `--diagnose` - show recorded dependencies and ask TLC to compare
+      call or arrival orders. With `--diagnose-html` also write
+      `diagnosis.html` beside the trace. See `GlaPlus.Diagnosis` for limits.
     * `--replay` - for a counterexample, also write `replay.exs` into the
       run directory: a script that runs the processes on the BEAM in the
       order of the trace and prints what each ended with. (On one node
@@ -53,6 +56,8 @@ defmodule Mix.Tasks.Gla.Check do
     {opts, paths, invalid} =
       OptionParser.parse(args,
         strict: [
+          diagnose: :boolean,
+          diagnose_html: :boolean,
           replay: :boolean,
           timeout: :integer,
           workers: :string,
@@ -66,7 +71,7 @@ defmodule Mix.Tasks.Gla.Check do
     if invalid != [] or paths == [] or
          ((opts[:depth] || opts[:seed]) && !opts[:random]) do
       Mix.raise(
-        "usage: mix gla.check SCENARIO.exs [...] [--replay] [--exhaustive] [--timeout S] [--workers N] [--random RUNS [--depth D] [--seed S]]"
+        "usage: mix gla.check SCENARIO.exs [...] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--random RUNS [--depth D] [--seed S]]"
       )
     end
 
@@ -84,6 +89,10 @@ defmodule Mix.Tasks.Gla.Check do
 
         result = GlaPlus.Check.run(scenario)
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
+
+        if (opts[:diagnose] || opts[:diagnose_html]) && result.kind == :counterexample,
+          do: diagnose(result, scenario, opts[:diagnose_html])
+
         if opts[:replay], do: replay(result, scenario)
 
         if result.kind == :pass and opts[:exhaustive] == true and result.exhaustive != true do
@@ -115,6 +124,38 @@ defmodule Mix.Tasks.Gla.Check do
 
   defp workers("auto"), do: "auto"
   defp workers(n), do: String.to_integer(n)
+
+  defp diagnose(result, scenario, html?) do
+    Mix.shell().info(
+      "Diagnosing the trace (up to #{GlaPlus.Diagnosis.budget(scenario)} s of additional TLC search)"
+    )
+
+    {graph, comparison} = GlaPlus.Diagnosis.analyze(result, scenario)
+    if graph, do: Mix.shell().info(GlaPlus.Diagnosis.Graph.format(graph))
+
+    report =
+      case comparison do
+        {:ok, report} ->
+          Mix.shell().info(GlaPlus.Diagnosis.format(report))
+          report
+
+        {:error, reason} ->
+          Mix.shell().info("No order comparison (#{reason})")
+          nil
+      end
+
+    if html? && graph do
+      path = Path.join(result.dir, "diagnosis.html")
+
+      case File.write(path, GlaPlus.Diagnosis.HTML.render(report, result, graph)) do
+        :ok ->
+          Mix.shell().info("Diagnosis written to #{Path.relative_to_cwd(path)}")
+
+        {:error, reason} ->
+          Mix.shell().error("Cannot write #{path} (#{:file.format_error(reason)})")
+      end
+    end
+  end
 
   defp replay(%{kind: :counterexample, dir: dir} = result, scenario) do
     path = Path.join(dir, "replay.exs")

@@ -129,6 +129,9 @@ records. It tracks repeated identical messages by queue position.
 A send to another node can have two edges, one to delivery and one from
 delivery to the receive. If a queue change obscures the source, the
 report marks the gap. A call to a dead local pid follows its exit.
+For local `Task.async`, the graph follows the monitor alias to the worker.
+A `task_reply` or `task_down` edge identifies the queued reply or DOWN
+that the owner consumed, even when it awaited two tasks in reverse order.
 A lookup of a local atom name follows changes to its live registration on
 that node. A persistent term read follows the most recent recorded change
 of that key on the same node. A `demonitor` with `:info` follows changes to

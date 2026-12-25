@@ -337,6 +337,36 @@ defmodule GlaPlus.DiagnosisTest do
     assert Diagnosis.budget(%{timeout: 4}) == 4
   end
 
+  defp task_graph(fun) do
+    graph(%{
+      files: ["test/fixtures/task.ex", "test/fixtures/diagnosis.ex"],
+      clients: [alice: {Fix.Task, fun, []}],
+      allow_crash: true,
+      finally: [{Counter, :never}]
+    })
+  end
+
+  @tag :full
+  test "await follows each worker's reply even when awaited in reverse order" do
+    g = task_graph(:two)
+    events = Map.new(g.events, &{&1.id, &1})
+    replies = for {from, to, :task_reply} <- g.edges, do: {to, events[from].proc}
+    assert [b, a] = Enum.sort(replies)
+    assert {_, "spawned2"} = b
+    assert {_, "spawned1"} = a
+    assert Enum.all?(replies, fn {to, _} -> events[to].proc == "alice" end)
+    assert Enum.count(g.edges, &match?({_, _, :monitor}, &1)) >= 2
+  end
+
+  @tag :full
+  test "a trapped Task failure is a DOWN from the worker, not a reply" do
+    g = task_graph(:crash_trapped)
+    assert [{from, to}] = for({from, to, :task_down} <- g.edges, do: {from, to})
+    assert Enum.at(g.events, from - 1).act == "bury"
+    assert Enum.at(g.events, to - 1).text =~ ":boom"
+    refute Enum.any?(g.edges, &match?({_, _, :task_reply}, &1))
+  end
+
   defp graph(opts) do
     s =
       Scenario.new(

@@ -61,6 +61,8 @@ defmodule GlaPlus.Diagnosis.Graph do
       names: %{},
       terms: %{},
       monitors: %{},
+      tasks: %{},
+      task_sources: %{},
       lives: %{},
       tick: nil,
       edges: [],
@@ -99,6 +101,7 @@ defmodule GlaPlus.Diagnosis.Graph do
             c
             |> origins(vars, last, i)
             |> lifecycle(vars, p, i, act, turn)
+            |> task(last, line.loc, i)
             |> mailboxes(vars, last, i)
             |> resources(vars, i)
             |> signals(vars, i, act)
@@ -371,11 +374,28 @@ defmodule GlaPlus.Diagnosis.Graph do
 
             idx ->
               {{msg, from}, rest} = List.pop_at(queue, idx)
-              acc = if from, do: edge(acc, from, i, mail_kind(msg)), else: gap(acc, i)
+
+              acc =
+                if from, do: edge(acc, from, i, mail_kind(acc, q, msg, from)), else: gap(acc, i)
+
               {acc, rest}
           end
         else
           {acc, queue}
+        end
+
+      # A DOWN from a task can retire its alias while an earlier reply
+      # stays in the queue. Preserve positions only for this exact rewrite.
+      rest =
+        case acc.task_sources[i] do
+          {:task_down, ^q, ref, _} ->
+            Enum.map(rest, fn
+              {{:rec, %{"al" => ^ref} = msg}, from} -> {{:rec, Map.delete(msg, "al")}, from}
+              entry -> entry
+            end)
+
+          _ ->
+            rest
         end
 
       {acc, next} =
@@ -409,6 +429,59 @@ defmodule GlaPlus.Diagnosis.Graph do
   end
 
   defp consumed(queue, last, _), do: Enum.find_index(queue, fn {msg, _} -> msg == last["in"] end)
+
+  # Task.async sends the worker its owner's monitor alias. Only label
+  # queue entries from this worker, never a lookalike {ref, result}.
+  defp task(
+         c,
+         %{"p" => owner, "out" => ["send", {:rec, %{"p" => worker}}, msg]},
+         "lib/task.ex:" <> _,
+         i
+       ) do
+    with [{:rec, %{"p" => ^owner}}, {:rec, %{"r" => ref}}, {:rec, %{"r" => ref}}, _, _] <-
+           Value.get(msg, "t"),
+         true <-
+           Enum.any?(members(c.prev, "mons"), fn m ->
+             {Value.get(m, "by"), Value.get(m, "of"), Value.get(m, "ref")} == {owner, worker, ref}
+           end) do
+      c = edge(c, c.monitors[{owner, ref}], i, :monitor)
+      %{c | tasks: Map.put(c.tasks, worker, {owner, ref})}
+    else
+      _ -> c
+    end
+  end
+
+  defp task(c, %{"p" => worker} = last, _, i) do
+    case {c.tasks[worker], last["act"], last["out"]} do
+      {{owner, ref}, _,
+       ["send", {:rec, %{"r" => ref}}, {:rec, %{"t" => [{:rec, %{"r" => ref}}, _]}}]} ->
+        %{c | task_sources: Map.put(c.task_sources, i, {:task_reply, owner, ref})}
+
+      {{owner, ref}, "bury", _} ->
+        %{
+          c
+          | tasks: Map.delete(c.tasks, worker),
+            task_sources: Map.put(c.task_sources, i, {:task_down, owner, ref, worker})
+        }
+
+      _ ->
+        c
+    end
+  end
+
+  defp mail_kind(c, q, msg, from) do
+    case {c.task_sources[from], Value.get(Value.get(msg, "msg"), "t")} do
+      {{:task_reply, ^q, ref}, [{:rec, %{"r" => ref}}, _]} ->
+        :task_reply
+
+      {{:task_down, ^q, ref, worker},
+       [{:rec, %{"a" => "DOWN"}}, {:rec, %{"r" => ref}}, _, {:rec, %{"p" => worker}}, _]} ->
+        :task_down
+
+      _ ->
+        mail_kind(msg)
+    end
+  end
 
   defp mail_kind(msg) do
     case Value.get(msg, "k") do

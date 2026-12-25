@@ -190,7 +190,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     # the exchange before the second registration
     could_not(
       move_before(path, "early.exs", ~r/exchange registrations/, ~r/\[bob\] gn_register/),
-      ~r/the trace has no such|cannot arrive|name server|resolvers/
+      ~r/the name server .*missing a change of names/
     )
 
     # no step of a name server at all
@@ -199,7 +199,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         drop(path, "none_#{i}.exs", ~r/a name server handles|the name servers? (on|exchange)/)
       end)
 
-    could_not(none, ~r/the name server of left/)
+    could_not(none, ~r/the name server of left is held before the end of the connection/)
   end
 
   @tag :full
@@ -242,7 +242,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       drop(path, "unsent.exs", {~r/report of a lost connection/, 4}),
-      ~r/of the name server of c is on its way to [ab], and the trace has no such report/
+      ~r/of the name server of c is on its way to [ab], and the trace has no such report on this unchanged connection/
     )
 
     # a request that the model has ignored must leave the connection
@@ -250,6 +250,22 @@ defmodule GlaPlus.Step156GlobalReplayTest do
       change_step(path, "ignored.exs", ~r/request to disconnect/, "stays: false", "stays: true"),
       ~r/the ignored request to disconnect has ended the connection/
     )
+  end
+
+  @tag :full
+  test "a nodedown with permission can still change the name server's tables" do
+    path = script(partition(:not_separate))
+    assert File.read!(path) =~ "quiet: ["
+
+    # Slow the real server between taking a pass and clearing gn_at.
+    # The controller must still wait for the update on both ends.
+    clear = ":ets.delete(:gla_gates, :gn_at)"
+    delay = "if match?({:nodedown, _}, class), do: Process.sleep(100)"
+    delayed = change(path, "slow_down.exs", clear, delay <> "\n      " <> clear)
+    wait = "let(s, site, class, done, soon())"
+    check = ~S[if ask(s, site, :held) == class, do: cannot(s, "the pass was overlooked")]
+    checked = change(delayed, "checked.exs", wait, check <> "\n    " <> wait)
+    assert reproduced(checked) =~ "alice: {:ok, true}"
   end
 
   @tag :full
@@ -300,7 +316,11 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     # (the third node learns of the new one from the second)
     applies = ~r/applies the exchanged names/
-    could_not(drop(path, "second.exs", {applies, 4}), ~r/the nodes are connected as/)
+
+    could_not(
+      drop(path, "second.exs", {applies, 4}),
+      ~r/the name server of b lists the nodes .*This step cannot change that list/
+    )
 
     could_not(
       drop(path, "third.exs", {applies, 5}),
@@ -329,7 +349,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         {~r/handles a nodedown/, 2},
         {~r/report of a lost connection/, 1}
       ),
-      ~r/name server of/
+      ~r/name server of c lists the nodes .*This step cannot change that list/
     )
 
     # (not kept back, it is ahead of the report)
@@ -424,7 +444,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       drop(path, "unasked.exs", ~r/\[spawned2\] gn_register/),
-      ~r/the name server|has not asked/
+      ~r/has not asked for a change of names/
     )
 
     dir =
@@ -495,7 +515,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       change(path, "other.exs", want, String.replace(want, ":spawned1", ":alice")),
-      ~r/request to disconnect|it is not on its way/
+      ~r/it is not on its way in the trace/
     )
   end
 

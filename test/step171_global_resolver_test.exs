@@ -67,7 +67,7 @@ defmodule GlaPlus.Step171GlobalResolverTest do
 
     could_not(
       swap(path, "early.exs", start, ~r/\[bob\] receive takes :go/),
-      ~r/step \d+/
+      ~r/step \d+: .*missing a change of names/
     )
   end
 

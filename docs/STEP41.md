@@ -7844,3 +7844,150 @@ there: `[]` is less.
 `test/step185_improper_order_test.exs` runs twelve expressions on the BEAM
 and in the model (2 s, fast tier). With the old file the test does not
 end. `PARTS=4 scripts/check.sh`: 444 passed, 0 failed.
+
+## Step 186. Fewer states for a cut with `:global`
+
+Steps 183 and 184 made checks with `:global` and cuts larger. This step
+looked for what of that nothing in a run can tell. It found two things,
+which take 7 to 33 % of the states of the large checks. The rest of the
+growth is orders that a program can see.
+
+**Where the states come from.** Every distinct state of five checks was
+printed field by field, with the kernel as step 185 left it. "Without"
+says by how much the number of states falls when the field is not looked
+at (1.5: a third of the states differ from another one in that field
+only).
+
+| without | `heal` | `pair_wait` | `shared_read` | stuck locker | `told`, no `:global` |
+|---|---|---|---|---|---|
+| states | 102,773 | 430,320 | 129,698 | 493,418 | 49,788 |
+| `gn_in` | 1.21 | 1.56 | 1.33 | 2.57 | 1 |
+| `gnEx` | 1.23 | 1.49 | 1.26 | 2.21 | 3.86 |
+| `gnLost` | 1.29 | 1.29 | 1.32 | 1.60 | 1.03 |
+| `gn` | 1.51 | 1.59 | 1.10 | 1 | 1 |
+| `gnKnown` | 1.17 | 1.27 | 1.26 | 1.25 | 1.48 |
+| `frame` | 1.24 | 2.34 | 1.22 | 1.21 | 1 |
+| `gnLate` | 1.02 | 1.05 | 1.02 | 1.12 | 1.09 |
+| `gn_ack`, `gn_cancel`, `gn_quit`, `gn_held`, each | 1.01 | 1.03 | 1.00 | 1.03 | 1 |
+| all the `gn_` fields | 1.22 | 1.64 | 1.33 | 2.71 | 1 |
+
+(The stuck locker is `cuts_the_join` of step 184 without its random
+search. That step says 78,879 states for it. The kernel it left needs
+493,418, with the same options.) By the step that reached a state first,
+the largest are: `gn_cut` and `gn_down` in `heal`, `gn_down` in
+`pair_wait` (a third of all states), `gn_cut` and `gn_write` in
+`shared_read`, `gn_insync` for the stuck locker (nearly half).
+
+**Kept: a late message that changes nothing goes last.** An `in_sync` that
+is on its way (`gn_in`) and the late answers (`gn_ack`, `gn_cancel`) can
+have an effect or none, and "none" was a step that could come at any
+moment. The only thing that waits for such a message to be gone is
+`GnQuiet`: the end of a run, and the clock with `clock: :quiet`. Whatever
+can happen without the message can happen while it is there. So for every
+run in which it goes early there is one with the same steps in which it
+goes just before the end. The step is now possible only when nothing else
+that `GnQuiet` waits for is certain to be possible (`GnNoneDue`: a
+connection to be made, a report, a nodedown, a registration, a lock to be
+given back, a name to be removed). Each of these is a step that can be
+taken, so no run stops with a message left. (Asked of TLC with `ENABLED` in
+each state of `heal`, `shared_read` and the two `erased` programs: true.)
+
+A random search has no states to save and keeps the step at any moment.
+Without that a seed gave other runs, and one of them had a trace that the
+replay script cannot follow (below).
+
+**Kept: an exchange that all have applied forgets its names.** In the phase
+`"unlock"` only the two nodes and the locked ones are read. The operations,
+the lists of nodes and the decisions stayed until the lock was given back,
+and two exchanges that differ in them only were two states. They are
+emptied with the last node that applies (`GnExDone`). The decisions stay
+until then: the replay reads them while the operations are applied.
+
+**The comparison.** If both are right, the states are the same as before
+when these fields are left out of them, and so are the ends.
+`test/step186_fewer_name_server_steps_test.exs` compares the two sets, for
+a cut during an exchange on two nodes and for the two programs of step 184
+in which a node joins two others. They are equal. Two kernels that leave
+out more fail there: with messages that never go, and with the lists
+emptied when the two ends have applied them and a third node has not, ends
+of runs are missing.
+
+The recorder of `scripts/compare_checks.sh` ran on 28, over the full tier of
+the 50 test files with nodes and the fast tier of the other 96.
+All 1,058 checks of the first and 225 of the 226 of the second have the
+verdict, the property, the reason, the ends and the coverage they had, and
+the same trace, step for step. The last one is a generated program, which is
+another one in every run, also with one kernel. 26 checks have fewer
+states, none has more. Random searches are the same runs.
+
+| check | before | after |
+|---|---|---|
+| `three_nodes_global_heal` | 102,773 states, 23 s | 95,295, 22 s |
+| `three_nodes_global_pair_wait` | 430,320, 104 s | 355,685, 88 s |
+| `shared_waits` (step 156), the same program | 430,320 | 355,685 |
+| `shared_read` (step 156) | 129,698, 28 s | 118,981, 27 s |
+| the stuck locker, exhaustive (no test) | 493,418, 121 s | 332,548, 79 s |
+| `global_late_ends` (step 183) | 824 | 744 |
+| `global_races_told`, no `:global` | 49,788, 14 s | 47,288, 14 s |
+| `global_races_before_links_third` | 150,240 | 142,740 |
+| `global_races_before_watches_third` | 237,426 | 225,426 |
+| the other 18 | | 0.2 to 8 % fewer |
+
+(The times are those of TLC alone, one check at a time.)
+
+The files with `:global` in the full tier: on 28 all pass. On
+`1.21.0-rc.0-otp-29` all 296 tests pass. On `1.19.7-otp-27` 295 pass and one
+failed: "both sides of a cut can have the name" (step 155), in its part on
+real nodes, which does not use the kernel. The nodes gave `:yes` and `:no`,
+the other of the two ends of the model, where the test wants `:yes` twice
+in each of five runs. Alone the test passed five times of five.
+
+**Controls.** An `in_sync` that never has an effect is what "none at any
+moment" would come to if it were taken too far. With that kernel the first
+test of step 184 fails (the registration that hangs is not found in 40,000
+runs), and the exhaustive search is past depth 34 and 1.7 million states
+without the deadlock that is at depth 31. A message kept only if it could
+have an effect when it was sent loses that one too; the random search still
+finds a longer one. The other two are in the test named above. The older
+tests with `:global` hardly notice them: all 100 pass with messages that
+never go, and with the lists emptied too early one fails, only because a
+seed gives another run (below). That is why the test compares sets of
+states.
+
+**Tried and dropped.**
+
+- The lock of an exchange, given back only when a step may come that reads
+  it (a registration, another exchange, a cut of its connections). Nothing
+  was saved: 0 of 49,788 and 0 of 102,773 states. While a process can take a
+  step, that step may be a cut or a registration, and the lock has to be
+  free to go before it. With an unsound rule that ignores processes, both
+  this and the next one together save 1 to 6 % more.
+- A row whose process is gone, removed only when something may read it:
+  0.5 % of `heal`, nothing in `shared_read` and `told`.
+- A report of a lost connection that changes nothing, dropped as late as
+  possible: less than 1 % in four of the five and 5 % for the stuck locker
+  with a rule that is not sound, so the sound one was not written.
+- Throwing away an `in_sync` that can have no effect any more. It cannot be
+  told: after another cut and connection it can have one. In a cut with a
+  registration on a third node, which did not end after 4 million states,
+  the kernel still has 2.3 states for each one that differs in more than
+  these messages (3.2 before). That is what is left to gain, and it needs a
+  proof that no further cut can come.
+
+The kernel has the machinery of steps 183 and 184 in every model, and
+`GlaGlobal` was complete already: where the code cannot use `:global` none
+of the `gn_` fields is ever filled (`told` has one value for each).
+
+**Programs without `:global` stay as they are.** With the late message
+`told` had 2,657,966 states after eight minutes and 1.1 million of them
+still to be looked at; with the two changes 2,626,051 and 1.1 million. It
+takes 16 s and 49,788 states without. The assumption in the result stays.
+
+**Seen on the way, not changed: a replay script that fails.** Of 60 seeds of
+"the kill on real nodes" (step 183) with the kernel before this step, eleven
+gave a script, and five of these ended with `COULD NOT REPLAY`: seeds 44, 47
+and 50 because the nodes are not connected again where the trace has "the
+nodes reconnect" after a cut during an exchange, seeds 37 and 56 because
+"the name server of a has not handled the removal of the name". The test
+takes the first seed with a script and does not see them. The script should
+refuse these traces or force that connection.

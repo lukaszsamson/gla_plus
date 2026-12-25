@@ -3,7 +3,7 @@ defmodule GlaPlus.Fuzz.Differential do
   Generate a batch of deterministic expressions or a protocol with racing
   processes. Only an exhaustive run with at least one end gives an oracle.
   Delays are scheduling perturbations in the BEAM runs. In the model the
-  same code runs with both delays zero and all interleavings enabled.
+  same code runs with delays disabled and all interleavings enabled.
   """
   alias GlaPlus.{Check, Fuzz, Loader}
 
@@ -40,8 +40,9 @@ defmodule GlaPlus.Fuzz.Differential do
     # Cycle the right operand through the term classes independently of
     # the seed. Seven batches cover both orders of each pair.
     comparisons = for j <- 0..6, do: {{:compare, j, rem(j + i, 7)}, x, y, 0}
+    improper = for {l, r} <- [{4, 7}, {7, 4}, {5, 7}, {7, 5}], do: {{:compare, l, r}, x, y, 0}
     {tree, _} = tree(:rand.seed_s(:exsss, {seed, 5, 6}), 4)
-    basic ++ comparisons ++ [{{:tree, tree}, x, y, 0}]
+    basic ++ comparisons ++ improper ++ [{{:tree, tree}, x, y, 0}]
   end
 
   defp tree(state, 0) do
@@ -63,7 +64,8 @@ defmodule GlaPlus.Fuzz.Differential do
   end
 
   defp term(i) when is_integer(i),
-    do: elem({"x", ":blue", "{x, y}", "%{x => y}", "[]", "[y, x]", "<<y, x>>"}, i)
+    do:
+      elem({"x", ":blue", "{x, y}", "%{x => y}", "[]", "[y, x]", "<<y, x>>", "[y, x | :tail]"}, i)
 
   defp term({:pair, l, r}), do: "{#{term(l)}, #{term(r)}}"
   defp term({:less, l, r}), do: "(input(#{term(l)}) < input(#{term(r)}))"
@@ -82,6 +84,17 @@ defmodule GlaPlus.Fuzz.Differential do
   defp subtrees({op, l, r}),
     do: [l, r] ++ for(v <- subtrees(l), do: {op, v, r}) ++ for(v <- subtrees(r), do: {op, l, v})
 
+  # [] is the only empty list. Exercise its boundary with an improper
+  # list as well as equality. All other same-class pairs are unequal.
+  defp right(i, i) do
+    elem(
+      {"x + 1", ":green", "{x, y + 1}", "%{x => y + 1}", "[]", "[y, x + 1]", "<<y, x + 1>>"},
+      i
+    )
+  end
+
+  defp right(_, j), do: term(j)
+
   defp expression({which, a, b, outer}) do
     body =
       case which do
@@ -89,7 +102,7 @@ defmodule GlaPlus.Fuzz.Differential do
           term(tree)
 
         {:compare, l, r} ->
-          "left = input(#{term(l)}); right = input(#{term(r)}); {left < right, left == right, left > right}"
+          "left = input(#{term(l)}); right = input(#{right(l, r)}); {left < right, left == right, left > right}"
 
         0 ->
           "case {x, y} do {^x, z} when z <= x and is_integer(z) -> {:le, z}; _ -> :gt end"
@@ -235,19 +248,53 @@ defmodule GlaPlus.Fuzz.Differential do
           end
           """
 
+        :kill ->
+          """
+          def run(a, b) do
+            child = spawn(fn -> receive do :stop -> :ok end end)
+            spawn(fn -> delay(a); Process.exit(child, :kill) end)
+            delay(b)
+            ref = Process.monitor(child)
+            receive do {:DOWN, ^ref, :process, ^child, reason} -> reason end
+          end
+          """
+
+        :unlink ->
+          """
+          def run(a, b) do
+            Process.flag(:trap_exit, true)
+            child = spawn_link(fn -> delay(a); exit({:shutdown, #{x}}) end)
+            delay(b)
+            Process.unlink(child)
+            send(self(), :marker)
+            receive do :marker -> :ok end
+            receive do {:EXIT, ^child, reason} -> reason after 0 -> :none end
+          end
+          """
+
+        :cancel ->
+          """
+          def run(_a, b) do
+            timer = :erlang.start_timer(2, self(), #{x})
+            delay(b)
+            case :erlang.cancel_timer(timer) do
+              false -> receive do {:timeout, ^timer, n} -> {:fired, n} end
+              _ -> :cancelled
+            end
+          end
+          """
+
         {:ets, worker, caller} ->
           """
           def run(a, b) do
             table = :ets.new(:values, [:public, :set])
             true = :ets.insert(table, {:key, #{x}})
             task = Task.async(fn ->
-              delay(a)
-              #{ets(worker, x + y + 1)}
-              :ets.lookup(table, :key)
+              #{ets(worker, x + y + 1, "a")}
             end)
-            delay(b)
-            #{ets(caller, x + 1)}
-            first = :ets.lookup(table, :key)
+            first = (
+              #{ets(caller, x + 1, "b")}
+            )
             {first, Task.await(task, :infinity)}
           end
           """
@@ -256,6 +303,8 @@ defmodule GlaPlus.Fuzz.Differential do
     """
     defmodule #{inspect(name)} do
       def observe(view), do: view.result.client
+      def delay(0, _), do: :ok
+      def delay(f, n), do: f.(n)
       def delay(0), do: :ok
       def delay(ms), do: Process.sleep(ms)
       #{body}
@@ -263,11 +312,15 @@ defmodule GlaPlus.Fuzz.Differential do
     """
   end
 
-  defp ets(actions, n) do
-    Enum.map_join(actions, "\n", fn
-      :delete -> ":ets.delete(table, :key)"
-      op -> ":ets.#{op}(table, {:key, #{n}})"
-    end)
+  defp ets(actions, n, side) do
+    writes =
+      Enum.map(actions, fn
+        :delete -> ":ets.delete(table, :key)"
+        op -> ":ets.#{op}(table, {:key, #{n}})"
+      end)
+
+    steps = (writes ++ ["v = :ets.lookup(table, :key)", "v"]) |> Enum.with_index()
+    Enum.map_join(steps, "\n", fn {code, i} -> "delay(#{side}, #{i}); #{code}" end)
   end
 
   def race(%{numbers: [x, y, a, b, c, d | _], kind: 5}) do
@@ -275,20 +328,33 @@ defmodule GlaPlus.Fuzz.Differential do
     {{:ets, ops.([a, b]), ops.([c, d])}, x, y, false}
   end
 
-  def race(%{numbers: [x, y, z | _], kind: k}), do: {k, x, y, rem(z, 2) == 0}
-
-  def delays(%{delays: seed}, trials) do
-    {delays, _} =
-      Enum.map_reduce(1..trials, :rand.seed_s(:exsss, {seed, 7, 9}), fn _, state ->
-        draw(state, 2, 5)
-      end)
-
-    [[0, 4], [4, 0], [0, 0] | delays]
+  def race(%{numbers: [x, y, z | _], kind: k, index: i}) do
+    kind = if rem(div(i - 1, 5), 2) == 0, do: k, else: elem({1, :kill, :unlink, :cancel}, k - 1)
+    {kind, x, y, rem(z, 2) == 0}
   end
 
-  defp scenario(name, path, args) do
+  def delays(%{delays: seed, kind: kind}, trials) do
+    {delays, _} =
+      Enum.map_reduce(1..trials, :rand.seed_s(:exsss, {seed, 7, 9}), fn _, state ->
+        if kind == 5 do
+          {ds, state} = draw(state, 6, 4)
+          {Enum.chunk_every(ds, 3), state}
+        else
+          draw(state, 2, 5)
+        end
+      end)
+
+    if kind == 5, do: delays, else: [[0, 8], [8, 0], [0, 0] | delays]
+  end
+
+  defp scenario(name, path, {kind, _} = program) do
+    args = if kind == :seq, do: [], else: [0, 0]
+    expected = if match?({:race, {:kill, _, _, _}}, program), do: [spawned1: :killed], else: []
+
     %{
       name: "differential",
+      timeout: 12,
+      expect_exit: expected,
       files: [path],
       clients: [client: {name, :run, args}],
       observe: {name, :observe},
@@ -304,6 +370,14 @@ defmodule GlaPlus.Fuzz.Differential do
       :same ->
         :ok
 
+      {:extra, seen, extra} ->
+        raise "unseen model ends #{inspect(extra)}, BEAM ends #{inspect(seen)}, program #{inspect(program)}"
+
+      {:incomplete, key, report, {delay, beam}} = failure ->
+        {smaller, {_, ^key, _, {_, result}}} = shrink_failure(program, failure)
+        path = regression(p, smaller, delay, result)
+        raise "incomplete oracle:\n#{report}\nBEAM #{inspect(beam)}. Run mix test #{path}"
+
       different ->
         {smaller, {:different, {delay, beam}, ends}} = shrink(program, different)
         path = regression(p, smaller, delay, beam)
@@ -315,6 +389,29 @@ defmodule GlaPlus.Fuzz.Differential do
       reraise "seed #{p.seed}, program #{p.index}: #{Exception.message(error)}", __STACKTRACE__
   end
 
+  # A bound or a crash cannot stand in for a deadlock, nor can a
+  # different violated property. Limit repeated timeouts while reducing.
+  defp shrink_failure(program, {:incomplete, key, _, {delay, _}} = failure) do
+    keep = fn candidate ->
+      case compare(candidate, [delay]) do
+        {:incomplete, ^key, _, _} = same -> same
+        _ -> :same
+      end
+    end
+
+    case program do
+      {:seq, expressions} ->
+        {small, found} = shrink(expressions, failure, &keep.({:seq, &1}))
+        {{:seq, small}, found}
+
+      {:race, race} ->
+        {small, found} =
+          shrink_race(race, failure, fn candidate, _ -> keep.({:race, candidate}) end)
+
+        {{:race, small}, found}
+    end
+  end
+
   # Losing a rare schedule during reduction must never lose its witness.
   defp shrink({:race, race}, different) do
     {small, mismatch} = shrink_race(race, different, &compare({:race, &1}, [&2]))
@@ -322,15 +419,28 @@ defmodule GlaPlus.Fuzz.Differential do
   end
 
   defp shrink({:seq, expressions}, different) do
-    {small, mismatch} = shrink(expressions, different, &compare({:seq, &1}, [[]]))
+    {small, mismatch} =
+      shrink(expressions, different, fn candidate ->
+        case compare({:seq, candidate}, [[]]) do
+          {:different, _, _} = mismatch -> mismatch
+          _ -> :same
+        end
+      end)
+
     {{:seq, small}, mismatch}
   end
 
   def shrink_race(
         {kind, x, y, flag} = program,
-        {:different, {delay, beam}, _} = different,
+        different,
         compare
       ) do
+    {delay, beam} =
+      case different do
+        {:different, sample, _} -> sample
+        {:incomplete, _, _, sample} -> sample
+      end
+
     shorter =
       case kind do
         {:ets, left, right} ->
@@ -350,8 +460,14 @@ defmodule GlaPlus.Fuzz.Differential do
     Enum.find_value(candidates, {program, different}, fn candidate ->
       if candidate != program do
         case compare.(candidate, delay) do
-          {:different, {^delay, ^beam}, _} = smaller -> shrink_race(candidate, smaller, compare)
-          _ -> nil
+          {:different, {^delay, ^beam}, _} = smaller ->
+            shrink_race(candidate, smaller, compare)
+
+          {:incomplete, _, _, {^delay, ^beam}} = smaller when elem(different, 0) == :incomplete ->
+            shrink_race(candidate, smaller, compare)
+
+          _ ->
+            nil
         end
       end
     end)
@@ -392,7 +508,7 @@ defmodule GlaPlus.Fuzz.Differential do
     id = "#{kind}_#{Integer.to_string(p.seed) |> String.replace("-", "neg")}_#{p.index}"
     path = Path.join(dir, "#{id}_test.exs")
     mod = Module.concat(GlaPlus.Generated, "Regression_#{id}")
-    opts = scenario(mod, "", if(kind == :seq, do: [], else: [0, 0])) |> Map.delete(:files)
+    opts = scenario(mod, "", program) |> Map.delete(:files)
 
     test = ~s'''
     defmodule #{inspect(mod)}Test do
@@ -424,34 +540,150 @@ defmodule GlaPlus.Fuzz.Differential do
     File.mkdir_p!(Path.dirname(path))
     source = source(name, program)
     File.write!(path, if(fault, do: plant(source, program), else: source))
-    args = if elem(program, 0) == :seq, do: [], else: [0, 0]
-    scenario = scenario(name, path, args)
+    scenario = scenario(name, path, program)
     {r, _} = Code.with_diagnostics(fn -> Check.run(scenario) end)
-
-    unless r.kind == :pass and r.exhaustive and match?([_ | _], r.terminals),
-      do: raise("incomplete oracle:\n#{Check.format(r)}\n#{source}")
 
     if fault do
       File.write!(path, source)
       Code.with_diagnostics(fn -> Loader.compile_file(path) end)
     end
 
-    observed = Enum.map(schedules, fn delay -> {delay, beam(name, delay)} end)
+    cond do
+      r.kind == :pass and r.exhaustive and match?([_ | _], r.terminals) ->
+        compare_ends(name, program, schedules, r.terminals)
 
-    case Enum.find(observed, fn {_, result} -> result not in r.terminals end) do
-      nil when elem(program, 0) == :seq and length(r.terminals) != 1 ->
-        {:different, hd(observed), r.terminals}
+      r.kind == :unsupported ->
+        raise "unsupported generated program:\n#{Check.format(r)}\n#{source}"
 
-      nil ->
-        :same
-
-      missing ->
-        {:different, missing, r.terminals}
+      true ->
+        delay = hd(schedules)
+        key = {r.kind, r.property, r.reason}
+        {:incomplete, key, Check.format(r), {delay, sample(name, program, delay)}}
     end
   end
 
-  defp beam(name, args) do
+  defp compare_ends(name, program, schedules, ends) do
+    observed = Enum.map(schedules, fn delay -> {delay, sample(name, program, delay)} end)
+    observed = complete(name, program, observed, ends)
+
+    case Enum.find(observed, fn {_, result} -> result not in ends end) do
+      nil when elem(program, 0) == :seq and length(ends) != 1 ->
+        {:different, hd(observed), ends}
+
+      nil ->
+        seen = Enum.uniq(Enum.map(observed, &elem(&1, 1)))
+
+        case unseen(program, ends, seen) do
+          [] -> :same
+          extra -> {:extra, seen, extra}
+        end
+
+      missing ->
+        {:different, missing, ends}
+    end
+  end
+
+  defp unseen(program, ends, seen) do
+    extra = Enum.uniq(ends) -- seen
+
+    case program do
+      {:race, {1, x, y, true}} ->
+        # A 1 ms call need never time out on this host. Still check
+        # the worker's read, which follows its own cast.
+        extra -- [{:ok, {:timeout, x + y + 1}}]
+
+      _ ->
+        extra
+    end
+  end
+
+  defp complete(_, {:seq, _}, observed, _), do: observed
+
+  defp complete(name, program, observed, ends) do
+    # When random sleeps missed an ETS order, force each shuffle on
+    # the BEAM. Other protocols get wider margins under load.
+    more =
+      case program do
+        {:race, {{:ets, left, right}, _, _, _}} ->
+          for order <- shuffles(length(left) + 1, length(right) + 1), do: {:order, order}
+
+        _ ->
+          [[0, 30], [30, 0], [0, 100], [100, 0]]
+      end
+
+    Enum.reduce_while(more, observed, fn delay, acc ->
+      seen = Enum.map(acc, &elem(&1, 1))
+
+      if unseen(program, ends, seen) == [] or Enum.any?(seen, &(&1 not in ends)) do
+        {:halt, acc}
+      else
+        {:cont, [{delay, sample(name, program, delay)} | acc]}
+      end
+    end)
+  end
+
+  defp shuffles(0, n), do: [List.duplicate(:b, n)]
+  defp shuffles(n, 0), do: [List.duplicate(:a, n)]
+
+  defp shuffles(a, b) do
+    Enum.map(shuffles(a - 1, b), &[:a | &1]) ++ Enum.map(shuffles(a, b - 1), &[:b | &1])
+  end
+
+  defp sample(name, {:race, {{:ets, l, r}, _, _, _}}, {:order, order}) do
+    # Each side announces that it is at its next operation. The final
+    # announcement acknowledges the lookup before the client awaits.
+    gate = self()
+    ref = make_ref()
+    sizes = %{a: length(l) + 1, b: length(r) + 1}
+
+    args =
+      for side <- [:a, :b] do
+        fn i ->
+          send(gate, {ref, side, self()})
+
+          if i < sizes[side] do
+            receive do
+              ^ref -> :ok
+            after
+              5000 -> exit(:gate)
+            end
+          end
+        end
+      end
+
+    beam(name, args, fn ->
+      ready = fn side ->
+        receive do
+          {^ref, ^side, pid} -> pid
+        after
+          5000 -> raise "missing ETS step"
+        end
+      end
+
+      actors = %{a: ready.(:a), b: ready.(:b)}
+
+      Enum.reduce(order, sizes, fn side, left ->
+        if left[side] > 0 do
+          send(actors[side], ref)
+          ready.(side)
+          Map.update!(left, side, &(&1 - 1))
+        else
+          left
+        end
+      end)
+    end)
+  end
+
+  defp sample(name, {:race, {{:ets, _, _}, _, _, _}}, delays) do
+    beam(name, for(ds <- delays, do: fn i -> Process.sleep(Enum.at(ds, i, 0)) end))
+  end
+
+  defp sample(name, _, args), do: beam(name, args)
+
+  defp beam(name, args, start \\ fn -> :ok end) do
     {pid, ref} = spawn_monitor(fn -> exit({:observed, apply(name, :run, args)}) end)
+
+    start.()
 
     receive do
       {:DOWN, ^ref, :process, ^pid, {:observed, result}} ->

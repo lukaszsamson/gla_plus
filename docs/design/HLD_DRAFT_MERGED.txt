@@ -1764,14 +1764,14 @@ code. The depth of the :global model is frozen once the two points of
 item 1 are closed.
 
 Before beta.3
-  1. Global names, last corrections: the kill of the default resolver
-     is sent from the node the resolver runs on (the model sends it from
-     the winner's node, and a cut can lose it there); the three cases in
-     which the model may still connect two nodes too early (step 187)
-     are compared with real nodes, and each is made right or stops the
-     check with a reason.
-  2. CHANGELOG for what is listed above; version and install text;
-     this plan; docs/RELEASE.md on the frozen candidate.
+  1. Done (step 188). Global names, last corrections: the kill of the
+     default resolver comes from the node the resolver runs on, and the
+     three early connections were compared with real nodes and are gone
+     where real nodes do not have them. What still differs is listed at
+     the end of docs/STEP41.md, step 188. The depth of :global is frozen
+     here.
+  2. CHANGELOG, version and install text: done. docs/RELEASE.md on the
+     frozen candidate, then the tag.
 
 After beta.3
   3. Verification campaigns on the real source, each in a directory of

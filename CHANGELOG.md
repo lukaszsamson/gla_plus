@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.3
 
 - A feature that the model's own library code does not have is named in the
   result (`spawn_opt with options other than link and monitor`); some were

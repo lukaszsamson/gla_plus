@@ -46,13 +46,11 @@ defmodule GlaPlus.Step171GlobalResolverTest do
   test "a resolver's step that is missing or another one" do
     path = custom()
 
-    for {step, why} <- [
-          {~r/starts a conflict resolver/, ~r/spawned1 has not been started/},
-          {~r/applies the resolver's result/, ~r/no conflict of names has been decided/},
-          {~r/exchange registrations/, ~r/no exchange of names has come so far/}
-        ] do
-      could_not(drop(path, "without.exs", step), why)
-    end
+    missing_steps(path, [
+      {~r/starts a conflict resolver/, ~r/spawned1 has not been started/},
+      {~r/applies the resolver's result/, ~r/no conflict of names has been decided/},
+      {~r/exchange registrations/, ~r/no exchange of names has come so far/}
+    ])
 
     start = ~r/starts a conflict resolver/
     owners = "{:pid, :bob}, {:pid, :alice}"

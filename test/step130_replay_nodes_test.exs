@@ -417,6 +417,13 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       assert status(port) == 0
     end
 
+    @tag :full
+    test "an edit to the runtime is executed even after a replay", %{path: path} do
+      assert {_, 0} = elixir(path)
+      changed = change(path, "runtime.exs", "def run(c) do", "def run(c) do\n    System.halt(77)")
+      assert {_, 77} = elixir(changed)
+    end
+
     test "are its own: two scripts at once", %{path: path} do
       tasks = for _ <- 1..2, do: Task.async(fn -> elixir(path) end)
       for {out, status} <- Task.await_many(tasks, 120_000), do: assert(status == 0, out)

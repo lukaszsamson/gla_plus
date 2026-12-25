@@ -206,17 +206,15 @@ defmodule GlaPlus.Step156GlobalReplayTest do
   test "each step of the exchange is needed, and in its place" do
     path = conflict()
 
-    for {step, why} <- [
-          {{~r/exchange registrations/, 1}, ~r/cannot arrive|kills/},
-          {{~r/exchange registrations/, 2}, ~r/no exchange of names has come so far/},
-          {{~r/applies the exchanged/, 1}, ~r/the name server of left|still locked/},
-          {{~r/applies the exchanged/, 2}, ~r/global names|the name server of (left|right)/},
-          {{~r/release their lock/, 1}, ~r/still has the lock of :global/},
-          {{~r/handles a nodedown/, 1}, ~r/name server of left/},
-          {{~r/handles a nodedown/, 2}, ~r/name server of right/}
-        ] do
-      could_not(drop(path, "without.exs", step), why)
-    end
+    missing_steps(path, [
+      {{~r/exchange registrations/, 1}, ~r/cannot arrive|kills/},
+      {{~r/exchange registrations/, 2}, ~r/no exchange of names has come so far/},
+      {{~r/applies the exchanged/, 1}, ~r/the name server of left|still locked/},
+      {{~r/applies the exchanged/, 2}, ~r/global names|the name server of (left|right)/},
+      {{~r/release their lock/, 1}, ~r/still has the lock of :global/},
+      {{~r/handles a nodedown/, 1}, ~r/name server of left/},
+      {{~r/handles a nodedown/, 2}, ~r/name server of right/}
+    ])
 
     # the lock is not released before all is applied
     could_not(

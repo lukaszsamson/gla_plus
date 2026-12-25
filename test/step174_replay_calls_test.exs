@@ -67,23 +67,25 @@ defmodule GlaPlus.Step174ReplayCallsTest do
       arrives = ~r/receives a \w+ signal|reaches :right|arrives, and receives it/
 
       # an arrival is missing: the first, the last
-      could_not(drop(path, "first.exs", arrives), ~r/step \d+: /)
       last = path |> File.read!() |> then(&Regex.scan(~r/^  # \d+ \[.*$/m, &1)) |> List.flatten()
       count = Enum.count(last, &(&1 =~ arrives))
-      could_not(drop(path, "last.exs", {arrives, count}), ~r/step \d+: /)
 
       # it comes after the step that needs it
       i = Enum.find_index(last, &(&1 =~ arrives))
       [_, a] = Regex.run(~r/# (\d+)/, Enum.at(last, i))
       [_, b] = Regex.run(~r/# (\d+)/, Enum.at(last, i + 1))
 
-      could_not(
-        swap(path, "late.exs", String.to_integer(a), String.to_integer(b)),
-        ~r/step \d+: /
-      )
-
-      # another end
-      not_reproduced(change(path, "end.exs", "bob: {:ok, ", "bob: {:no, "))
+      controls([
+        fn -> could_not(drop(path, "last.exs", {arrives, count}), ~r/step \d+: /) end,
+        fn -> could_not(drop(path, "first.exs", arrives), ~r/step \d+: /) end,
+        fn ->
+          could_not(
+            swap(path, "late.exs", String.to_integer(a), String.to_integer(b)),
+            ~r/step \d+: /
+          )
+        end,
+        fn -> not_reproduced(change(path, "end.exs", "bob: {:ok, ", "bob: {:no, ")) end
+      ])
     end
   end
 

@@ -94,17 +94,30 @@ defmodule GlaPlus.Step169ReplayTest do
   test "a tampered internal event" do
     path = statem(Replay169.Door)
     inc = ~r/event :internal/
-    could_not(drop(path, "no_event.exs", inc), ~r/door, /)
 
-    could_not(
-      change_step(path, "content.exs", inc, "{:internal, :inc}}", "{:internal, :dec}}"),
-      ~r/door, event/
-    )
-
-    could_not(
-      change_step(path, "result.exs", inc, "value: {:keep_state, 2}", "value: {:keep_state, 3}"),
-      ~r/door, ret/
-    )
+    controls([
+      fn ->
+        could_not(drop(path, "no_event.exs", inc), ~r/door, /)
+      end,
+      fn ->
+        could_not(
+          change_step(path, "content.exs", inc, "{:internal, :inc}}", "{:internal, :dec}}"),
+          ~r/door, event/
+        )
+      end,
+      fn ->
+        could_not(
+          change_step(
+            path,
+            "result.exs",
+            inc,
+            "value: {:keep_state, 2}",
+            "value: {:keep_state, 3}"
+          ),
+          ~r/door, ret/
+        )
+      end
+    ])
   end
 
   for mod <- [Replay169.Door, Replay169.States] do
@@ -112,17 +125,23 @@ defmodule GlaPlus.Step169ReplayTest do
     test "a tampered trace with #{inspect(mod)}" do
       path = statem(unquote(mod))
 
-      could_not(
-        change_step(path, "type.exs", ~r/event :cast/, "{:cast, :open}}", "{:info, :open}}"),
-        ~r/door, event/
-      )
-
-      could_not(
-        drop(path, "no_cast.exs", ~r/\[door\] receives a mail/),
-        ~r/step \d+: /
-      )
-
-      not_reproduced(change(path, "end.exs", "alice: {:ok, 2}", "alice: {:ok, 3}"))
+      controls([
+        fn ->
+          could_not(
+            change_step(path, "type.exs", ~r/event :cast/, "{:cast, :open}}", "{:info, :open}}"),
+            ~r/door, event/
+          )
+        end,
+        fn ->
+          could_not(
+            drop(path, "no_cast.exs", ~r/\[door\] receives a mail/),
+            ~r/step \d+: /
+          )
+        end,
+        fn ->
+          not_reproduced(change(path, "end.exs", "alice: {:ok, 2}", "alice: {:ok, 3}"))
+        end
+      ])
     end
 
     @tag :full

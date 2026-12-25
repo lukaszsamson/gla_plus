@@ -40,7 +40,11 @@ defmodule GlaPlus.Fuzz.Differential do
     # Cycle the right operand through the term classes independently of
     # the seed. Seven batches cover both orders of each pair.
     comparisons = for j <- 0..6, do: {{:compare, j, rem(j + i, 7)}, x, y, 0}
-    improper = for {l, r} <- [{4, 7}, {7, 4}, {5, 7}, {7, 5}], do: {{:compare, l, r}, x, y, 0}
+
+    improper =
+      for {l, r} <- [{4, 7}, {7, 4}, {5, 7}, {7, 5}, {5, 8}, {8, 5}, {7, 8}, {8, 7}, {7, 7}],
+          do: {{:compare, l, r}, x, y, 0}
+
     {tree, _} = tree(:rand.seed_s(:exsss, {seed, 5, 6}), 4)
     basic ++ comparisons ++ improper ++ [{{:tree, tree}, x, y, 0}]
   end
@@ -62,6 +66,8 @@ defmodule GlaPlus.Fuzz.Differential do
       {{op, left}, state}
     end
   end
+
+  defp term(8), do: "[y + 1, x | :tail]"
 
   defp term(i) when is_integer(i),
     do:
@@ -86,6 +92,8 @@ defmodule GlaPlus.Fuzz.Differential do
 
   # [] is the only empty list. Exercise its boundary with an improper
   # list as well as equality. All other same-class pairs are unequal.
+  defp right(7, 7), do: "[y, x | :other]"
+
   defp right(i, i) do
     elem(
       {"x + 1", ":green", "{x, y + 1}", "%{x => y + 1}", "[]", "[y, x + 1]", "<<y, x + 1>>"},
@@ -263,11 +271,14 @@ defmodule GlaPlus.Fuzz.Differential do
           """
           def run(a, b) do
             Process.flag(:trap_exit, true)
-            child = spawn_link(fn -> delay(a); exit({:shutdown, #{x}}) end)
+            child = spawn_link(fn ->
+              receive do :go -> delay(a); exit({:shutdown, #{x}}) end
+            end)
+            ref = Process.monitor(child)
             delay(b)
             Process.unlink(child)
-            send(self(), :marker)
-            receive do :marker -> :ok end
+            send(child, :go)
+            receive do {:DOWN, ^ref, :process, ^child, _} -> :ok end
             receive do {:EXIT, ^child, reason} -> reason after 0 -> :none end
           end
           """
@@ -279,7 +290,12 @@ defmodule GlaPlus.Fuzz.Differential do
             delay(b)
             case :erlang.cancel_timer(timer) do
               false -> receive do {:timeout, ^timer, n} -> {:fired, n} end
-              _ -> :cancelled
+              _ ->
+                receive do
+                  {:timeout, ^timer, n} -> {:late, n}
+                after
+                  4 -> :cancelled
+                end
             end
           end
           """
@@ -371,7 +387,9 @@ defmodule GlaPlus.Fuzz.Differential do
         :ok
 
       {:extra, seen, extra} ->
-        raise "unseen model ends #{inspect(extra)}, BEAM ends #{inspect(seen)}, program #{inspect(program)}"
+        path = regression(p, program, :unseen, {seen, extra})
+
+        raise "unseen model ends #{inspect(extra)}, BEAM ends #{inspect(seen)}. Run mix test #{path}"
 
       {:incomplete, key, report, {delay, beam}} = failure ->
         {smaller, {_, ^key, _, {_, result}}} = shrink_failure(program, failure)
@@ -510,12 +528,31 @@ defmodule GlaPlus.Fuzz.Differential do
     mod = Module.concat(GlaPlus.Generated, "Regression_#{id}")
     opts = scenario(mod, "", program) |> Map.delete(:files)
 
+    {description, assertion} =
+      case {kind, delay} do
+        {:race, :unseen} ->
+          {"Model ends absent from the BEAM sample",
+           """
+           # The sample is finite. Confirm reachability before changing the model.
+           {seen, unseen} = expected
+           assert seen -- result.terminals == []
+           assert Enum.filter(unseen, &(&1 in result.terminals)) == []
+           """}
+
+        {:race, _} ->
+          {"BEAM observation, delays #{inspect(delay)}", "assert expected in result.terminals"}
+
+        {:seq, _} ->
+          {"BEAM observation",
+           "assert {:ok, apply(#{inspect(mod)}, :run, [])} == expected\nassert result.terminals == [expected]"}
+      end
+
     test = ~s'''
     defmodule #{inspect(mod)}Test do
       use ExUnit.Case, async: false
       @tag :tmp_dir
       @tag :tlc
-      test "BEAM observation, seed #{p.seed}, program #{p.index}, delays #{inspect(delay)}", %{tmp_dir: dir} do
+      test "#{description}, seed #{p.seed}, program #{p.index}", %{tmp_dir: dir} do
         file = Path.join(dir, "regression.ex")
         File.write!(file, ~S"""
         #{source(mod, program) |> Code.format_string!() |> IO.iodata_to_binary() |> String.replace("\n", "\n        ")}
@@ -523,7 +560,7 @@ defmodule GlaPlus.Fuzz.Differential do
         result = GlaPlus.Check.run(Map.put(#{inspect(opts)}, :files, [file]))
         assert result.kind == :pass and result.exhaustive, GlaPlus.Check.format(result)
         expected = #{inspect(beam, limit: :infinity, printable_limit: :infinity)}
-        #{if kind == :seq, do: "assert {:ok, apply(#{inspect(mod)}, :run, [])} == expected\n        assert result.terminals == [expected]", else: "assert expected in result.terminals"}
+        #{assertion}
       end
     end
     '''
@@ -599,19 +636,19 @@ defmodule GlaPlus.Fuzz.Differential do
 
   defp complete(_, {:seq, _}, observed, _), do: observed
 
+  # Seeing every model end cannot tell us if the model missed one.
+  # Run all shuffles even when the first samples already cover the model.
+  defp complete(name, {:race, {{:ets, left, right}, _, _, _}} = program, observed, _) do
+    orders = shuffles(length(left) + 1, length(right) + 1)
+
+    Enum.reduce(orders, observed, fn order, acc ->
+      delay = {:order, order}
+      [{delay, sample(name, program, delay)} | acc]
+    end)
+  end
+
   defp complete(name, program, observed, ends) do
-    # When random sleeps missed an ETS order, force each shuffle on
-    # the BEAM. Other protocols get wider margins under load.
-    more =
-      case program do
-        {:race, {{:ets, left, right}, _, _, _}} ->
-          for order <- shuffles(length(left) + 1, length(right) + 1), do: {:order, order}
-
-        _ ->
-          [[0, 30], [30, 0], [0, 100], [100, 0]]
-      end
-
-    Enum.reduce_while(more, observed, fn delay, acc ->
+    Enum.reduce_while([[0, 30], [30, 0], [0, 100], [100, 0]], observed, fn delay, acc ->
       seen = Enum.map(acc, &elem(&1, 1))
 
       if unseen(program, ends, seen) == [] or Enum.any?(seen, &(&1 not in ends)) do
@@ -699,6 +736,18 @@ defmodule GlaPlus.Fuzz.Differential do
   end
 
   defp plant(text, {:seq, _}), do: String.replace(text, "z <= x", "z > x")
+  # Hide the outcome where both readers see the worker's write.
+  defp plant(text, {:race, {{:ets, _, _}, x, y, _}}) do
+    String.replace(text, "def observe(view), do: view.result.client", """
+    def observe(view) do
+      case view.result.client do
+        {:ok, {[key: #{x + y + 1}], [key: #{x + y + 1}]}} -> {:ok, {[key: #{x + 1}], [key: #{x + y + 1}]}}
+        other -> other
+      end
+    end
+    """)
+  end
+
   # Lose the cast's update in the model. The cast and the worker's read
   # come from the same process, so every real run detects this fault.
   defp plant(text, {:race, {1, _, _, _}}),

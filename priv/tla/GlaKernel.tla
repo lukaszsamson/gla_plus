@@ -297,7 +297,10 @@ GnHalfOpen(d) == /\ <<d[2], d[1]>> \in sys.gn_quit /\ d \in sys.gnFresh /\ d \no
 GnExOff == [on |-> FALSE, edge |-> {}, phase |-> "", dec |-> {}, ops |-> {}, todo |-> {},
             ga |-> {}, gb |-> {}, adda |-> {}, addb |-> {}]
 GnExTidy(ex) == IF ex.phase # "apply" \/ ex.todo # {} THEN ex ELSE GnExOff
-GnExDone(ex) == IF ex.todo # {} THEN ex ELSE [ex EXCEPT !.phase = "unlock"]
+\* (when all have applied the operations nothing reads them, the lists of
+\* nodes and the decisions any more)
+GnExDone(ex) == IF ex.todo # {} THEN ex
+                ELSE [ex EXCEPT !.phase = "unlock", !.dec = {}, !.ops = {}, !.adda = {}, !.addb = {}]
 \* The lockers of the two nodes have global's lock on their own nodes, on
 \* those these list and on each other until everything is applied (phase
 \* "unlock"). They then ask each of these nodes to delete it (del_lock,
@@ -4364,16 +4367,25 @@ GnForgets(rows, ops, s, m) ==
 GnAcks(s, add, rows, ops) ==
   {<<s, m>> : m \in {m \in (IF GlaGlobal THEN add ELSE {}) : GnUp(s, m) /\ <<s, m>> \in sys.gnFresh /\ <<s, m>> \notin sys.gnKnown
                                  /\ <<s, m>> \notin sys.gnDowns /\ GnForgets(rows, ops, s, m)}}
+\* A late message that changes nothing (the steps "gn_none" of GnErase and
+\* GnInSync) goes when a run could end with it, or the clock move: only
+\* GnQuiet waits for it to go, and what can happen without it can happen
+\* while it is there. So it need not go sooner, which would be one more
+\* state for each moment (docs/STEP41.md, step 186). Each part here is a
+\* step that is possible for certain, and that GnQuiet waits for.
+GnNoneDue == /\ sys.connecting = {} /\ sys.gnLost = {} /\ sys.gnDowns = {} /\ sys.gnWrites = {}
+             /\ ~(sys.gnEx.on /\ sys.gnEx.phase = "unlock")
+             /\ \A gla_e \in sys.gn : ~gla_e.gone
 GnSays(gla_act, gla_in) == last' = [act |-> gla_act, p |-> NoProc, in |-> gla_in, out |-> <<>>, loc |-> ""]
 GnErase ==
   LET gone(d) == [sys EXCEPT !.gn = @ \ GnOf(@, d[1], d[2]), !.gl = @ \ GnOf(@, d[1], d[2])]
   IN /\ \/ \E d \in sys.gn_ack :
               \* (it came before the names)
-              \/ sys' = [sys EXCEPT !.gn_ack = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
+              \/ GnNoneDue /\ sys' = [sys EXCEPT !.gn_ack = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
               \/ /\ sys' = [gone(d) EXCEPT !.gn_ack = @ \ {d}, !.gn_cancel = @ \cup {<<d[2], d[1]>>}]
                  /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
         \/ \E d \in sys.gn_cancel :
-              \/ sys' = [sys EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
+              \/ GnNoneDue /\ sys' = [sys EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
               \/ sys' = [gone(d) EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
      /\ UNCHANGED <<mbox, status, frame, halt>>
 
@@ -4386,7 +4398,7 @@ GnInSync ==
   /\ \E d \in sys.gn_in :
        LET back == <<d[2], d[1]>>
            done == [sys EXCEPT !.gn_in = @ \ {d}]
-       IN \/ sys' = done /\ GnSays("gn_insync", <<"gn_none", d[2], d[1]>>)
+       IN \/ GnNoneDue /\ sys' = done /\ GnSays("gn_insync", <<"gn_none", d[2], d[1]>>)
           \/ /\ GnUp(d[1], d[2]) /\ back \in sys.gnFresh /\ back \notin sys.gnDowns \cup sys.gnKnown
              /\ ~(sys.gnEx.on /\ sys.gnEx.edge = {d[1], d[2]})
              /\ \E gla_also \in {{}, {d} \cap (sys.gnFresh \ sys.gnKnown)} :

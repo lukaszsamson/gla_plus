@@ -51,6 +51,13 @@ defmodule GlaPlus.ReplayRuns do
     {%{result | dir: dir}, scenario}
   end
 
+  # The shortest deadlock in step 96 and another ordering in step 156.
+  def refused_behind_nodedown(r, scenario) do
+    assert_raise ArgumentError,
+                 ~r/the request of alice comes to the name server of a, which has the end of its connection to b in its mailbox since step \d+; .* the script cannot force that order/,
+                 fn -> Replay.script(r, scenario) end
+  end
+
   def replay_script(module, opts) do
     {result, scenario} = replay_case(module, opts)
     path = Path.join(result.dir, "replay.exs")

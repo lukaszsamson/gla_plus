@@ -359,6 +359,8 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  # Step 96 already checks the shortest deadlock and its refusal.
+  # Exercise the same refusal on a longer trace here.
   @tag :full
   test "a request of a process before the end of a connection gets no script" do
     {r, scenario} =
@@ -371,11 +373,11 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         )
         |> Map.delete(:finally)
         |> Map.put(:checks, [])
+        |> Map.put(:search, {:random, runs: 4_000, depth: 250, seed: 2})
       )
 
-    assert_raise ArgumentError,
-                 ~r/the request of alice comes to the name server of a, which has the end of its connection to b in its mailbox since step \d+; .* the script cannot force that order/,
-                 fn -> Replay.script(r, scenario) end
+    assert r.property == "Deadlock"
+    refused_behind_nodedown(r, scenario)
   end
 
   # (the state of such a step, made from another one)
@@ -556,11 +558,16 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
   @tag :full
   test "a registration behind a report on the connection gets no script" do
+    # No spawn or custom resolver: the three clients are all the
+    # processes. Leave the unused spare pids out of every TLC state.
     {r, scenario} =
       counterexample(
         three("shared_read", @file_, {@fix, [:tells, :idle, :reads]}, {@fix, :not_read})
         |> Map.put(:files, [@file_, "test/fixtures/three_nodes.ex"])
+        |> Map.put(:bounds, %{max_spawns: 0})
       )
+
+    assert r.property == "Fix.GlobalReplay.not_read/1"
 
     assert_raise ArgumentError,
                  ~r/the report of a .* is on the connection from a to c since step \d+, ahead of what the name servers send each other/,

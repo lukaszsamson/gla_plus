@@ -329,11 +329,13 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
   @tag :full
   test "the rejoining node can wait in sync forever" do
-    r = Check.run(scenario("global_pair_wait", @rejoin, connect_all: true, checks: []))
+    scenario = scenario("global_pair_wait", @rejoin, connect_all: true, checks: [])
+    r = Check.run(scenario)
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+    GlaPlus.ReplayRuns.refused_behind_nodedown(r, scenario)
   end
 
-  # (the same without the 146,360 states)
+  # (the same without the breadth-first search)
   @tag :full
   test "a random search finds that wait as well" do
     r =

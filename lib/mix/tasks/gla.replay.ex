@@ -9,6 +9,11 @@ defmodule Mix.Tasks.Gla.Replay do
   distributed script's own limit plus 10 seconds, or 60 seconds for scripts
   without a declared limit.
 
+  At the deadline the launcher stops the replay group and checks for
+  surviving descendants. A background process in another group whose
+  parent has already exited can escape this check. Scripts must clean
+  up their own children on normal exit.
+
   Status 1 requires a final `NOT REPRODUCED` line. A launch or script
   error with status 1 exits with 4. Status 0 requires a final
   `REPRODUCED` or `OUTCOME MATCHED` line. The launcher exits with 2 if the
@@ -39,7 +44,7 @@ defmodule Mix.Tasks.Gla.Replay do
         exit({:shutdown, 2})
 
       :launch_failed ->
-        Mix.shell().error("Replay failed before reporting a verdict.")
+        Mix.shell().error("Replay exited with status 1 without a final NOT REPRODUCED line.")
         exit({:shutdown, 4})
 
       :timeout ->

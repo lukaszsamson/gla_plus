@@ -95,6 +95,13 @@ defmodule GlaPlus.ReplayLauncherTest do
     end
   end
 
+  test "status 1 after a success line is a script failure", %{tmp_dir: dir} do
+    path = script(dir, "IO.puts(\"REPRODUCED\")\nSystem.halt(1)")
+    assert {output, 4} = System.cmd("mix", ["gla.replay", path], stderr_to_stdout: true)
+    assert output =~ "REPRODUCED\n"
+    assert output =~ "status 1 without a final NOT REPRODUCED line"
+  end
+
   test "the distributed script supplies its limit", %{tmp_dir: dir} do
     assert Launcher.timeout(script(dir, "# GLA replay limit 142000 ms\n")) == 152_000
     assert Launcher.timeout(script(dir, "")) == 60_000

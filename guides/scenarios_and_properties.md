@@ -109,7 +109,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. When the search that collects them does not get to its end, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
-| `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. |
+| `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. What the name servers of `:global` keep while they work (the fields of `sys` whose names begin with `gn`) is no part of what a property can rely on: it is cleared as soon as no step reads it, and a release can change when. |
 | `properties` | Temporal formulas of that module. |
 | `allow_crash` | Drops the generic `NoCrash`. |
 | `skip_generic` | Drops generic checks by name. |

@@ -7819,7 +7819,10 @@ except for these. No verdict and no set of ends is different.
 
 The exhaustive check of the first new program (a cut while a node joins) was
 not finished after 600 s before the change; now it finds the hang after
-78,879 states.
+493,418 states (332,548 since step 186). These are states visited before the
+hang is found, not all that can be reached. (This note said 78,879: that was
+a run with an earlier kernel of this step and four timers instead of five,
+in which the hang came while a timer was still outstanding.)
 
 **The replay** refuses both, and says at which step. The script holds a name
 server in front of the messages of a whole exchange. For A the cut is one in
@@ -7991,3 +7994,11 @@ nodes reconnect" after a cut during an exchange, seeds 37 and 56 because
 "the name server of a has not handled the removal of the name". The test
 takes the first seed with a script and does not see them. The script should
 refuse these traces or force that connection.
+
+**After review (GPT).** The second reduction can be seen by a property
+written in TLA+ that reads the name servers' own fields: `sys.gnEx.phase =
+"unlock" => sys.gnEx.ops = {}` has a counterexample before this step and
+passes after it. The comparison in the new test leaves these fields out on
+purpose. No verdict about what an Elixir program does changed. The guide
+"Scenarios and properties" now says under `props` that the fields of `sys`
+that begin with `gn` are not something a property can rely on.

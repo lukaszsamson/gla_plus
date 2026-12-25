@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- `mix gla.check --diagnose` explains a counterexample: the recorded
+  predecessors of the last step, a mark on each step whose origin the
+  graph cannot account for, and, for a lost update on one server, a
+  TLC-confirmed comparison with a passing order of the same calls.
+  `--diagnose-html` writes the same as a page. The guide "What a result
+  means" says what the slice and the comparison leave out.
+- `mix gla.replay REPLAY.exs [--timeout SECONDS]` runs a replay script
+  and exits with 0 only when the script printed a final verdict line: 1
+  not reproduced, 2 no verdict, 3 could not replay, 4 for a failed start
+  or a status that does not match the output, 124 at the deadline.
+- `:erpc`: a request whose caller has given up (a timeout, or a
+  collection that was abandoned) is modelled, and a real crash in it is
+  still found. Absolute deadlines (`{:abs, time}`) stop the check as
+  unsupported. A replay refuses a trace in which a deadline is decided
+  by the clock.
+- `TIER=smoke scripts/check.sh`: ten tests in about half a minute, for
+  work in progress.
+- Differential tests (full tier, and `scripts/fuzz.sh --diff SEED`):
+  generated expressions and small racing OTP programs run on BEAM and
+  in the model, and the ends are compared in both directions.
 - Seven examples of laws on programs that go wrong only in some
   interleavings, each with its repair: `examples/late_reply`,
   `stale_answer`, `shared_demand`, `cancel`, `replica`, `transfer` and

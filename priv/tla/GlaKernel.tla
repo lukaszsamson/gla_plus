@@ -333,6 +333,25 @@ GnExCut(ex, lk) ==
            nx == IF lo THEN [ex EXCEPT !.ga = @ \ {x}, !.todo = todo]
                  ELSE [ex EXCEPT !.gb = @ \ {x}, !.todo = todo]
        IN GnExTidy(nx)
+\* The default resolver runs on the node of the process that the smaller
+\* node of the exchange has under the name: that node calls it there
+\* (exchange_names, rpc:call) and waits for the answer before it tells any
+\* node what to apply (docs/STEP41.md, step 188). The kill ("gnexit") is
+\* sent from there. Where that is the node of the process it kills, the
+\* signal in sys.doomed is the call: it is lost with the connection of the
+\* smaller node to that one, and with no other. (Its sender is then a
+\* process of the smaller node or, if the other process is not there, the
+\* loser itself.)
+\* GnCalled: the kill gla_d is such a call, and has not come back.
+GnCalled(ex, gla_d) ==
+  /\ gla_d[4] = "gnexit" /\ ex.on
+  /\ \E gla_c \in ex.dec : gla_c.pid # gla_d[1] /\
+       \E gla_e \in sys.gn : gla_e.site = GnLo(ex.edge) /\ gla_e.name = gla_c.name /\ gla_e.pid = gla_d[1]
+\* the kill is on its way over the link lk
+GnKillOver(gla_d, lk) ==
+  /\ gla_d[4] = "gnexit"
+  /\ IF Remote(gla_d[3], gla_d[1]) THEN Across(lk, gla_d[3], gla_d[1])
+     ELSE GnCalled(sys.gnEx, gla_d) /\ lk = {GnLo(sys.gnEx.edge), NodeAt(gla_d[1])}
 \* What is in sys.gnLate when the link lk has gone. An end that had not
 \* applied the operations can have the message with them, if the kill of
 \* the resolver, which is ahead of it, has arrived. So can a third node
@@ -349,11 +368,16 @@ GnLateCut(ex, lk, gla_closer) ==
   LET gla_other(n) == CHOOSE m \in lk : m # n
       gla_side(e) == IF e = GnLo(ex.edge) THEN ex.ga ELSE ex.gb
       gla_add(e) == (IF e = GnLo(ex.edge) THEN ex.adda ELSE ex.addb) \ {e}
-      gla_killed(n) == \E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = n /\ Across(lk, d[3], d[1])
+      gla_killed(n) == \E d \in sys.doomed : NodeAt(d[1]) = n /\ GnKillOver(d, lk)
+      \* (the smaller end still waits for its resolver's answer: the other
+      \* one has no `resolved`; the smaller one hears that the call failed
+      \* after its nodedown, 90 of 90 runs on real nodes)
+      gla_calls(n) == \E d \in sys.doomed : GnCalled(ex, d) /\ NodeAt(d[1]) # GnLo(ex.edge)
+                                            /\ (n = GnLo(ex.edge) => GnKillOver(d, lk))
       gla_named == ex.ops # {} \/ (GlaGlobal /\ (ex.ga \cup ex.gb \cup ex.adda \cup ex.addb) # ex.edge)
       gla_own == {[kind |-> "gn_own", gn_at |-> n, from |-> gla_other(n), ops |-> ex.ops, gn_add |-> gla_add(n),
                    gn_locks |-> gla_side(n) \cup {n}] :
-                    n \in {n \in lk \cap ex.todo : ~gla_killed(n) /\ gla_named}}
+                    n \in {n \in lk \cap ex.todo : ~gla_killed(n) /\ ~gla_calls(n) /\ gla_named}}
       gla_news == {[kind |-> "gn_cut", gn_at |-> gla_other(e), from |-> e, ops |-> ex.ops,
                     gn_add |-> gla_add(e) \ {gla_other(e)}, gn_locks |-> {gla_other(e)}] :
                      e \in {e \in lk \cap ex.edge : gla_named /\ e \notin ex.todo /\ gla_other(e) \in ex.todo \cap gla_side(e)
@@ -371,10 +395,10 @@ GnUntold(ex, gla_to) ==
   IF ~GlaGlobal \/ ~ex.on \/ ex.phase # "apply" THEN {}
   ELSE {d \in (ex.ga \cup ex.gb) \X (ex.todo \ gla_to.todo) :
           d[1] \notin ex.todo /\ d[2] \in GnAdds(ex, d[1]) /\ d \in sys.gnKnown}
-\* The locker of such an end deletes its lock on these nodes later, which
-\* connects to them (as GnExLocks).
+\* The locker of an end that had the last message of an exchange deletes
+\* its lock on the nodes it has told, which connects to them (as GnExLocks).
 GnLateDials(lk) ==
-  \E gla_l \in sys.gnLate : gla_l.kind \in {"gn_own", "gn_told"} /\ gla_l.gn_at \in lk
+  \E gla_l \in sys.gnLate : gla_l.kind = "gn_told" /\ gla_l.gn_at \in lk
                             /\ lk \subseteq gla_l.gn_locks \cup {gla_l.from}
 \* A cut takes the connection of an exchange, and an end may have the last
 \* message of it (docs/STEP41.md, step 187). Both lockers have their locks
@@ -396,18 +420,50 @@ GnLateDials(lk) ==
 \*            nodedown in front of its request. Until m has handled that the
 \*            locker of n takes part in no other exchange, and the lock on
 \*            x, the largest of its nodes, which it asks last, is kept.
-GnDialsOf(s, e) == {d \in s.gn_dial : {d[1], d[2]} = e}
+\* Three more things are in gn_dial (step 188):
+\*   <<n, m, "gn_set">>   beside <<n, m>> and <<m, n>>: a resolver had decided
+\*            before the cut. So both lockers had their locks, and neither
+\*            connects before its server has told it;
+\*   <<n, m, "gn_again">>  the two were connected again and that connection
+\*            went too, and n still has the last message of the exchange.
+\*            Its server connects when it goes on (it has the nodeup of the
+\*            second connection behind that message, and greets m);
+\*   <<n, x, "gn_third">>  n is an end of an exchange that has come further
+\*            than its locks, and the cut took its connection to a third
+\*            node x that it has locked. Its locker connects to x when
+\*            its server has told it, and not before (GnThirdConnects).
+GnIsThird(d) == Len(d) = 3 /\ d[3] = "gn_third"
+GnDialsOf(s, e) == {d \in s.gn_dial : {d[1], d[2]} = e /\ ~GnIsThird(d)}
 GnToldOff(s, n, m) ==
-  IF ~\E d \in s.gn_dial : d[1] = n /\ d[2] = m THEN s
-  ELSE [s EXCEPT !.gn_dial = {d \in @ : d[1] # n \/ d[2] # m},
+  IF ~\E d \in GnDialsOf(s, {n, m}) : d[1] = n THEN s
+  ELSE [s EXCEPT !.gn_dial = {d \in @ : d[1] # n \/ d[2] # m \/ GnIsThird(d)},
                  !.connecting = IF <<m, n>> \in s.gn_dial \/ {n, m} \in s.conn THEN @ ELSE @ \cup {{n, m}}]
-GnNotIts(dials, e) == {IF d[2] \in e THEN <<d[1], d[2], "gn_only">> ELSE d : d \in dials}
+GnNotIts(dials, e) == {IF Len(d) = 2 /\ d[2] \in e THEN <<d[1], d[2], "gn_only">> ELSE d : d \in dials}
+\* an end of an exchange that has not applied it
+GnUndone(ex, n) == ex.on /\ n \in ex.edge /\ (ex.phase = "resolve" \/ n \in ex.todo)
+\* a conflict was decided and neither end has applied the names
+GnDecided(ex, lk) == ex.on /\ ex.edge = lk /\ ex.dec # {} /\ \A n \in ex.edge : GnUndone(ex, n)
+\* the server of n has still to tell its locker that an exchange is over
+GnHeldUp(s, n) == GnUndone(s.gnEx, n) \/ \E gla_l \in s.gnLate : gla_l.kind = "gn_own" /\ gla_l.gn_at = n
 \* (gla_told, gla_downs: sys.gnLate and sys.gnDowns after the cut)
 GnCutDials(ex, lk, gla_closer, gla_told, gla_downs) ==
   IF GnDialsOf(sys, lk) # {} THEN GnDialsOf(sys, lk)
+  ELSE IF GnDecided(ex, lk)
+  THEN LET gla_ds == {d \in GnPairs(lk) : d[1] # gla_closer /\ d \in gla_downs}
+       IN gla_ds \cup (IF gla_ds = GnPairs(lk) THEN {<<GnLo(lk), GnHi(lk), "gn_set">>} ELSE {})
   ELSE IF ~\E gla_l \in gla_told : gla_l.kind = "gn_own" /\ {gla_l.gn_at, gla_l.from} = lk THEN {}
-  ELSE IF ~ex.on \/ ex.edge # lk THEN {}
+  ELSE IF ~ex.on \/ ex.edge # lk
+  THEN {<<d[1], d[2], "gn_again">> : d \in {d \in GnPairs(lk) \cap gla_downs : \E gla_l \in gla_told :
+                                                gla_l.kind = "gn_own" /\ gla_l.gn_at = d[1] /\ gla_l.from = d[2]}}
   ELSE {d \in GnPairs(lk) : d[1] \in ex.todo /\ d[1] # gla_closer /\ d \in gla_downs}
+\* The cut takes the connection of an end to a third node. (While nobody
+\* has decided or applied anything the run may be one in which the locker
+\* was still asking for its locks. Then it connects at once.)
+GnThirdDials(ex, lk) ==
+  {<<d[1], d[2], "gn_third">> : d \in {d \in GnPairs(lk) :
+     \/ /\ GnUndone(ex, d[1]) /\ d[2] \notin ex.edge /\ GnExLocks(ex, lk)
+        /\ (ex.dec # {} \/ \E n \in ex.edge : ~GnUndone(ex, n))
+     \/ \E gla_l \in sys.gnLate : gla_l.kind = "gn_own" /\ gla_l.gn_at = d[1] /\ gla_l.from # d[2] /\ d[2] \in gla_l.gn_locks}}
 GnWithout(rows, sites, name) == {e \in rows : e.site \notin sites \/ e.name # name}
 GnUpdate(rows, sites, name, q, method) ==
   GnWithout(rows, sites, name) \cup
@@ -1112,10 +1168,13 @@ CutLink(gla_lk, closer) ==
       down == {<<m.by, DownMsg(m.ref, m.obj, TAtom("noconnection")), m.of, "cutdown", 1 + behind(m.of, m.by)>> : m \in mons}
                 \cup {<<d[3], DownMsg(RefOf(d[2]), d[6], TAtom("noconnection")), d[1], "cutdown", 1 + behind(d[1], d[3])>> : d \in gla_pend}
                 \cup {<<d[1], DownMsg(RefOf(Elem(d[2].msg, 2)), d[6], TAtom("noconnection")), d[3], "cutdown", 1 + behind(d[3], d[1])>> : d \in gla_back}
+      \* (the kill of a resolver, or the call for it, unless the node it is
+      \* sent from closes the connection: then it is there before)
+      gla_nokill(d) == GnKillOver(d, gla_lk) /\ (closer = Nil \/ NodeAt(d[1]) = closer)
       halves == {h \in sys.flk : Across(gla_lk, h[1], h[2])} \cup {<<d[1], d[3]>> : d \in {d \in gla_kept : asked(d)}}
       lost == {HalfLostAt(h, behind(h[2], h[1])) : h \in {h \in halves : Alive(h[1])}}
       wires == {IF d \in gla_late THEN FarCut(d) ELSE IF d \in gla_kept THEN late(d) ELSE d :
-                  d \in {d \in sys.doomed \ gla_back : ~WireOnly(d) \/ ~Across(gla_lk, d[3], d[1]) \/ d \in gla_kept}}
+                  d \in {d \in sys.doomed \ gla_back : (~WireOnly(d) \/ ~Across(gla_lk, d[3], d[1]) \/ d \in gla_kept) /\ ~gla_nokill(d)}}
       signals == (IF gla_kept = {} THEN wires ELSE StillBefore(wires))
                    \cup lost \cup down \cup NodeNews("nodedown", gla_lk) \cup NodeDowns(gla_lk)
       gla_told == GnLateCut(sys.gnEx, gla_lk, closer)
@@ -1123,8 +1182,9 @@ CutLink(gla_lk, closer) ==
       \* longer listed and whose removal was asked for or is not
       \* reported, is not kept: it could only hold others up)
       gla_downs == IF GnShared THEN sys.gnDowns \cup {d \in GnPairs(gla_lk) : \/ d \in sys.gnKnown \/ ~GnQuietDown(d)
+                                                                          \/ GnDecided(sys.gnEx, gla_lk)
                                                                           \/ \E gla_l \in gla_told : gla_l.gn_at = d[1] /\ gla_l.from = d[2]} ELSE sys.gnDowns
-      gla_dials == GnCutDials(sys.gnEx, gla_lk, closer, gla_told, gla_downs)
+      gla_dials == GnCutDials(sys.gnEx, gla_lk, closer, gla_told, gla_downs) \cup GnThirdDials(sys.gnEx, gla_lk)
   IN [sys EXCEPT !.conn = conns,
                 !.gnDowns = gla_downs,
                 !.gnRemoving = {d \in @ : d \notin GnPairs(gla_lk) \/ d \in sys.gnKnown},
@@ -4022,7 +4082,7 @@ GnQuiet == /\ sys.gnWrites = {} /\ sys.glCalls = {} /\ ~sys.gnEx.on /\ sys.gnLat
            /\ (\A e \in sys.conn : \/ \E d \in GnPairs(e) : d \notin sys.gnFresh
                                   \/ (sys.gn_held # {} /\ GnLateLocks(UNION {GnUpGroup(gla_n) : gla_n \in e})))
            /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
-           /\ sys.gn_in = {} /\ sys.gn_ack = {} /\ sys.gn_cancel = {}
+           /\ sys.gn_in = {} /\ sys.gn_ack = {} /\ sys.gn_cancel = {} /\ ~\E d \in sys.gn_dial : GnIsThird(d)
            /\ (sys.gn_quit # {} => ~\E d \in sys.gnFresh : GnHalfOpen(d) /\ ~GnLateLocks({d[2]} \cup GnUpGroup(d[1])))
 Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : PgIdle(q))
          \* (a registry and a pg scope have heard of every death: RgForget, PgForget)
@@ -4125,14 +4185,23 @@ GnLockerConnects ==
            gla_both == <<d[2], d[1]>> \in sys.gn_dial
            gla_boss == GnBoss({d[2], d[1]} \cup GnKnownOf(sys, d[2]))
        IN /\ e \notin sys.conn \cup sys.connecting
-          /\ gla_both => d[1] = GnLo(e)
+          /\ gla_both => d[1] = GnLo(e) /\ <<d[1], d[2], "gn_set">> \notin sys.gn_dial
           /\ sys' = [Connect(sys, e) EXCEPT
                        !.gn_dial = @ \ GnDialsOf(sys, e),
                        !.gnLate = IF gla_both THEN {gla_l \in @ : gla_l.kind # "gn_own" \/ {gla_l.gn_at, gla_l.from} # e} ELSE @,
                        !.gn_busy = IF gla_both THEN @ ELSE @ \cup {<<d[2], d[1], gla_boss>>}]
           /\ last' = [act |-> "connect", p |-> NoProc, in |-> IF gla_both THEN <<"gn_early">> ELSE <<"gn_locker", d[2]>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
-ConnectPending == GnUseConnects \/ GnLockerConnects
+\* ... or one that has its lock on a third node ("gn_third"): it deletes
+\* that when its server is done.
+GnThirdConnects ==
+  /\ halt = <<>>
+  /\ \E d \in {d \in sys.gn_dial : GnIsThird(d)} :
+       /\ ~GnHeldUp(sys, d[1])
+       /\ sys' = [(IF GnUp(d[1], d[2]) THEN sys ELSE Connect(sys, {d[1], d[2]})) EXCEPT !.gn_dial = @ \ {d}]
+       /\ last' = [act |-> "connect", p |-> NoProc, in |-> <<"gn_third", d[1], d[2]>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
+ConnectPending == GnUseConnects \/ GnLockerConnects \/ GnThirdConnects
 
 GnDeliver(w) ==
   /\ halt = <<>>
@@ -4251,7 +4320,9 @@ GnCut ==
            lst == [act |-> "gn_cut", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
        IN /\ ~\E d \in sys.gnLost : d[1] = x /\ d[2] = r
           \* (what x's processes sent before the request arrives before it)
-          /\ ~\E d \in sys.doomed : Wire(d) /\ d[5] < GlaGap /\ d[1] \in Procs /\ NodeAt(d[3]) = x /\ NodeAt(d[1]) = r
+          /\ ~\E d \in sys.doomed : /\ \/ Wire(d) /\ d[1] \in Procs /\ NodeAt(d[3]) = x
+                                       \/ GnKillOver(d, {x, r})
+                                    /\ d[5] < GlaGap /\ NodeAt(d[1]) = r
           \* The sender listed r on this connection, so its init_connect
           \* is ahead of the request: r lists the sender as pending by
           \* now unless it removed it itself. r's nodedown of an earlier
@@ -4334,6 +4405,7 @@ GnReady(e) ==
   /\ \A d \in GnPairs(e) : d \in sys.gnFresh /\ d \notin sys.gnDowns
   /\ ~\E l \in sys.gnLate : {l.gn_at, l.from} = e
   /\ ~\E gla_b \in sys.gn_busy : gla_b[1] \in e
+  /\ ~\E gla_b \in sys.gn_dial : GnIsThird(gla_b) /\ gla_b[1] \in e
   /\ ~GnLateLocks(UNION {GnUpGroup(n) : n \in e})
   /\ \A w \in sys.gnWrites : w.held \cap UNION {GnUpGroup(n) : n \in e} = {}
   /\ ~\E x \in sys.gnReach : x.first /\ NodeAt(x.by) \in UNION {GnUpGroup(n) : n \in e}
@@ -4374,6 +4446,8 @@ GnReconcile(ex) ==
            both == method = TTup(<<TAtom("global"), TAtom("notify_all_name")>>)
            win == IF TermLess(NodeAt(hi.pid), NodeAt(lo.pid)) THEN hi ELSE lo
            lose == IF win = lo THEN hi ELSE lo
+           \* (GnCalled)
+           gla_from == IF lose = lo /\ (NodeAt(lo.pid) = a \/ NodeAt(win.pid) # a) THEN lose.pid ELSE win.pid
            msg(other) == Info(TTup(<<TAtom("global_name_conflict"), n, TPid(other)>>))
            deliveries == IF both THEN <<<<hi.pid, msg(lo.pid)>>, <<lo.pid, msg(hi.pid)>>>>
                          ELSE IF notify THEN <<<<lose.pid, Info(TTup(<<TAtom("global_name_conflict"), n>>))>>>>
@@ -4396,7 +4470,7 @@ GnReconcile(ex) ==
                        /\ UNCHANGED <<mbox, halt>>
           ELSE IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst) /\ UNCHANGED sys
           ELSE /\ sys' = [sys EXCEPT !.gnReach = reach, !.gn_dial = GnNotIts(@, ex.edge), !.gnEx = [ex EXCEPT !.dec = @ \cup {decided}],
-                           !.doomed = IF method = GnDefault THEN @ \cup {Signal(win.pid, lose.pid, TAtom("kill"), "gnexit")} ELSE @]
+                           !.doomed = IF method = GnDefault THEN @ \cup {Signal(gla_from, lose.pid, TAtom("kill"), "gnexit")} ELSE @]
                /\ last' = lst /\ mbox' = sent.mb /\ UNCHANGED <<halt, status, frame>>
 
 GnUnlock ==
@@ -4508,6 +4582,8 @@ GnApplyAt(s) ==
       dials == {m \in add \cup far \cup {NodeAt(o.pid) : o \in new} : m # s /\ ~GnUp(s, m)}
       lst == [act |-> "gn_apply", p |-> NoProc, in |-> <<s>>, out |-> <<>>, loc |-> ""]
   IN /\ s \in ex.edge \/ (inA /\ a \notin ex.todo) \/ (inB /\ b \notin ex.todo)
+     \* (a waits for the resolver it has called, and the others for a)
+     /\ ~\E d \in sys.doomed : GnCalled(ex, d)
      \* (the resolver's exit signal is sent before its node's answer: it
      \* is at a node before that node, or one told by the resolver's
      \* node, applies the operations)

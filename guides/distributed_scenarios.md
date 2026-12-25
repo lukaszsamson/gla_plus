@@ -770,11 +770,13 @@ it. Every set of connections that real nodes ended with was found in the
 model without it too, but not every order of events was compared. The result
 lists it among its assumptions. A node that
 closes a connection because another one asked for it still applies the names
-and nodes which that one had sent it. The model lets two nodes connect again
-earlier than real ones do, before either has handled the messages of the cut
-exchange. A check that looks at connections, or at the order of `:nodeup`
-and `:nodedown` messages, in between can report a run that real nodes do not
-have.
+and nodes which that one had sent it. Two nodes that are cut during an
+exchange are connected again only when a name server has handled its messages
+of it, or when nothing had been decided yet: then the process that locks may
+still have been asking, and connects at once, as on real nodes. After a cut
+in which the kill of a resolver, or the call for it, is lost, the model always
+connects the two again; real nodes sometimes stay apart until a program
+connects them.
 
 On three nodes a session between two name servers can end on one side
 only. A name server that has learned of a node from an exchange tells it

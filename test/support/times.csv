@@ -60,6 +60,7 @@ fast,test/step183_global_late_apply_test.exs,7500
 fast,test/step184_global_stuck_and_erased_test.exs,16400
 fast,test/step186_fewer_name_server_steps_test.exs,4300
 fast,test/step187_global_reconnect_test.exs,3900
+fast,test/step188_global_resolver_node_test.exs,7400
 fast,test/step18_census_test.exs,43823
 fast,test/step19_review3_test.exs,6985
 fast,test/step1_counter_test.exs,7125
@@ -202,6 +203,7 @@ full,test/step183_global_late_apply_test.exs,53000
 full,test/step184_global_stuck_and_erased_test.exs,21400
 full,test/step186_fewer_name_server_steps_test.exs,22900
 full,test/step187_global_reconnect_test.exs,33000
+full,test/step188_global_resolver_node_test.exs,30800
 full,test/step18_census_test.exs,15880
 full,test/step19_review3_test.exs,20651
 full,test/step1_counter_test.exs,34414

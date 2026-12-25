@@ -8128,3 +8128,134 @@ end of the model from its five runs on real nodes, so all five could miss
 the one with `:yes` on both. Three more runs now keep the lockers of both
 nodes suspended until both have registered, and want exactly that end: 60 of
 60 over the three OTP versions, half a second each.
+
+## Step 188. Where the resolver runs, and the last early connections
+
+The two points that step 187 left open. This is the last step on the
+exchange of names: what is still different is listed at the end.
+
+### The resolver
+
+**What OTP does** (`global.erl`, the same in the three releases). Both ends
+start a process for the conflicts, but only the one on the smaller node
+decides. It has two pids for the name, its own node's and the other node's,
+and calls `global:resolve_it` with `rpc:call` on the node of the first.
+There the resolver runs, and the default one does `exit(Max, kill)` there.
+The process on the smaller node wins. The smaller node waits for the answer
+before it tells anyone what to apply. If the call fails, the other node's
+process is taken and nobody is killed.
+
+So the kill is local where the smaller node's process loses (each node has
+the other's process), and what can be lost with a connection is then the
+call. In the other cases it goes from the winner's node to the loser's.
+
+`test/support/probes/global/resolver_node.exs`, 30 runs of each case on
+27.3.4.21, 28.5.0.11 and 29.2.1 (a < b < c, a1 is a process on a):
+
+| case | resolver ran on | after it | OTP 27 / 28 / 29 |
+|---|---|---|---|
+| a has a1, c has c1; cut when it is done | a | c1 killed | 30 / 30 / 30 |
+| the same, the kill is lost with the connection | a | both live, each node keeps its own | 30 / 30 / 30 |
+| a has c1, c has a1; cut when it is done | c | c1 killed | 30 / 30 / 30 |
+| the same, the call is lost with the connection | nowhere | both live, a's answer is stale | 30 / 30 / 30 |
+| a has c1, b has b1, b - c not connected | c | c1 killed | 30 / 30 / 30 |
+| the same, the call is lost with a - c | nowhere, then b | both live; c1 killed after the nodes meet again | 30 / 30 / 30 |
+
+**What the model had.** Step 187 says that a cut can lose a kill that is
+local on real nodes. That is not so: the kill was never lost in a cut. The
+faults were two others.
+
+- *An end too many.* The smaller node could have the result while the kill
+  was still on its way on the loser's own node. In "crossed"
+  (`test/fixtures/global_resolver_node.ex`) carol then answers after a has
+  given its caller the other owner: a counterexample that real nodes do not
+  have.
+- *An end too few.* A kill between two nodes could not be lost with the
+  connection, so "seen" passed, while on real nodes both processes live.
+
+**Now** the kill is sent from the node of the resolver, no end applies the
+names before the smaller node has its answer (`GnCalled`), and a cut can lose
+the kill, or the call (`GnKillOver`), unless the node that closes the
+connection sent it.
+
+| program | before | after |
+|---|---|---|
+| crossed | counterexample (`no_answer`) | passes, 507 states, exhaustive |
+| seen | passes, 1304 states, exhaustive | counterexample (`is_killed`) |
+
+"seen" gets no replay script (a timer with too many steps before it); the
+second case of the probe is that end on real nodes.
+
+### The early connections
+
+`test/support/probes/global/early_connection.exs`, 30 runs of each case on
+each release. "Held" is a name server in front of one message:
+
+| the cut | connected while held (2 s) | OTP 27 / 28 / 29 |
+|---|---|---|
+| no last message: both held in front of `lock_is_set`, or of `exchange_ops` with one or two names | no; yes when a goes on | 30 / 30 / 30 each |
+| no last message: a's locker still asks c for its lock | yes | 30 / 30 / 30 |
+| to a third node: both ends held in front of `exchange_ops` | no; no when the partner goes on; yes when both have | 30 / 30 / 30, for either end |
+| to a third node: the partner has applied, the end is held | no; yes when it goes on | 30 / 30 / 30, for either end |
+| to a third node: the locker still asks the partner | yes, when the partner has answered | 30 / 30 / 30 |
+| a second one, both held in front of `resolved` | no | 30 / 30 / 30 |
+| a second one, a has gone on, c is held | no; yes when c goes on | 30 / 30 / 30, for each of four ways to begin |
+
+So the early connection is real only while a locker still asks for its locks.
+The model begins an exchange with both locks taken, so a state in which
+nobody has decided or applied anything stands for that too, and keeps it. In
+the others it is gone, with three new kinds of entries in `sys.gn_dial`:
+`"gn_set"` (a conflict was decided), `"gn_third"` (the connection to a third
+node) and `"gn_again"` (a second cut). No check stops as unsupported for it.
+
+### Tests
+
+`test/step188_global_resolver_node_test.exs`, five tests, 31 s in the full
+tier and 7 s in the fast one. Each of them runs once more with a kernel
+without the rule, and TLC then finds the opposite. The connections are
+checked as invariants, as in step 187: a program does not see the order as
+such.
+
+The seeds 1 to 60 of step 183 are all still counterexamples. Eleven become a script (9, 13, 15, 17, 29, 35, 37, 38, 44, 47
+and 56), and each was `REPRODUCED` on the three releases, one run each. Seed
+19 had a script and now has a trace that is refused (a name changes during an
+exchange), so it left the list of that test.
+
+### The comparison
+
+`GlaPlus.CheckRecorder` recorded every check of the 67 older test files with
+nodes, full tier, on 28, before and after: 1096 checks. The names of
+temporary files and the numbers in generated names were made equal.
+
+- The 973 checks of 59 files are the same in verdict, ends, coverage,
+  counts of states and trace. They include all those without `:global`.
+- In the eight files on `:global` and on three nodes no verdict and no set of
+  ends differs, and no check stops that did not.
+- Nine exhaustive checks have 2 to 12 % more states: `global_races_told`,
+  `global_races_before_exits_third`, `..._links_third` and
+  `..._watches_third`, `three_nodes_global_heal`,
+  `three_nodes_global_pair_wait`, `shared_waits`, `shared_kept_late` and
+  `shared_read`. The state now has that the connection to a third node is
+  still to be made again (`"gn_third"`): without that rule five of them were
+  run and have exactly the old counts.
+- Random searches: `global_sessions_stuck` finds the same deadlock in
+  another run (29 states for 53), and of the 14 seeds of `global_late_three`
+  that were recorded 19 and 47 find the same violation in another run.
+
+### What is still different from real nodes
+
+- After a cut in which the kill or the call was lost, the model always
+  connects the two nodes again. With an earlier version of the probe, which
+  let them connect at once, they stayed apart in 25 of 90 runs (6, 9 and 10
+  on 27, 28 and 29): the request to delete the lock was lost too.
+- A call that is lost where the resolver runs on a third node, with the
+  smaller node's process as the winner: real nodes take the other node's
+  process, the model keeps the decision. The same holds for the messages of
+  `random_notify_name` and `notify_all_name`.
+- After two cuts with one server held, two real name servers can begin their
+  session anew for each other's messages without an end. In the last
+  four variants of the probe both were busy at each look three and four
+  seconds later in 350 of 360 runs (116, 115 and 119 of 120), and at one of
+  the looks at least in the others. The model has no such run.
+- While nobody has decided or applied anything, the model has the early
+  connection also where both lockers have their locks.

@@ -129,8 +129,9 @@ defmodule GlaPlus.Step183GlobalLateApplyTest do
   # COULD NOT REPLAY is a failure here. (Until step 187 the test took the
   # first seed with a script. Scripts of others did not get to the end:
   # the model had steps that name servers never take, and the script left
-  # the order of others to chance.)
-  @scripts [9, 13, 15, 17, 19, 29, 35, 37, 38, 44, 47, 56]
+  # the order of others to chance. The trace of a seed can change with the
+  # kernel: since step 188 that of 19 gets no script.)
+  @scripts [9, 13, 15, 17, 29, 35, 37, 38, 44, 47, 56]
   # What the script does not force, it says. {seed, reason}
   @refused [
     {25, ~r/a global name is registered or removed while a registration or an exchange of names/},

@@ -58,6 +58,12 @@
   counterexample could have such a step. The replay script for such a cut
   now decides which node connects again, and no longer ends with
   `COULD NOT REPLAY` by chance.
+- `:global`: the default resolver's kill now comes from the node on which
+  the resolver runs. A check could report a loser that acts after the other
+  node had the result, and could pass wrongly where a cut loses the kill, so
+  that both processes live. After a cut, two nodes no longer connect again
+  before a name server is done once a conflict was decided, for a third
+  node, or after a second cut.
 - `:global` on three nodes: a check could pass wrongly in three more cases,
   and now finds them. After a cut while a node joins, the process that locks
   for a name server can wait for ever with the lock, so

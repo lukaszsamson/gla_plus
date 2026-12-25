@@ -69,6 +69,19 @@ external state can change its answer without a change of file.
 The cache uses up to 64 slots of 4 MiB each under `_gla/passes`.
 A larger output is skipped. Removing that directory clears the cache.
 
+## Looking for a shorter random counterexample
+
+With `--shorter`, a random counterexample of two or more steps gets up
+to three further TLC simulations with one worker and new seeds. They
+share at most 15 seconds of TLC time, or the scenario timeout if lower.
+They use a copy of the same generated model, properties and bounds. Only
+the simulation depth and seed change when the original used one worker.
+
+The first strictly shorter violation of the same TLC invariant or
+deadlock is printed separately. It may show a different bug. The original
+remains the input to diagnosis and replay, and the original exit status
+stands. Finding no alternative tells us nothing about minimality.
+
 ## A counterexample
 
 The trace is a sequence of steps of the model. Each step is one process

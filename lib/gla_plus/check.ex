@@ -726,6 +726,12 @@ defmodule GlaPlus.Check do
     |> Enum.map(fn {{s, _}, n} -> %{s | n: n} end)
   end
 
+  @doc false
+  def random_trace(raw) do
+    out = Output.parse(raw)
+    {out.outcome, lines(drop_stutters(out.trace))}
+  end
+
   defp classify(result, %Output{} = out, compiled, dir, scenario) do
     result = %{result | stats: Map.merge(out.stats, random_stats(scenario))}
 

@@ -283,6 +283,19 @@ defmodule GlaPlus.Fuzz.Differential do
           end
           """
 
+        :unlink_race ->
+          """
+          def run(a, b) do
+            Process.flag(:trap_exit, true)
+            child = spawn_link(fn -> delay(a); exit({:shutdown, #{x}}) end)
+            delay(b)
+            Process.unlink(child)
+            send(self(), :marker)
+            receive do :marker -> :ok end
+            receive do {:EXIT, ^child, reason} -> reason after 0 -> :none end
+          end
+          """
+
         :cancel ->
           """
           def run(_a, b) do
@@ -290,12 +303,13 @@ defmodule GlaPlus.Fuzz.Differential do
             delay(b)
             case :erlang.cancel_timer(timer) do
               false -> receive do {:timeout, ^timer, n} -> {:fired, n} end
-              _ ->
+              left when is_integer(left) and left >= 0 and left <= 2 ->
                 receive do
                   {:timeout, ^timer, n} -> {:late, n}
                 after
                   4 -> :cancelled
                 end
+              other -> {:invalid_time_left, other}
             end
           end
           """
@@ -337,6 +351,15 @@ defmodule GlaPlus.Fuzz.Differential do
 
     steps = (writes ++ ["v = :ets.lookup(table, :key)", "v"]) |> Enum.with_index()
     Enum.map_join(steps, "\n", fn {code, i} -> "delay(#{side}, #{i}); #{code}" end)
+  end
+
+  # Unlink must prevent a future EXIT without removing one that is
+  # already in the mailbox. Run both programs with the same delays.
+  def races(p) do
+    case race(p) do
+      {:unlink, x, y, flag} = ordered -> [ordered, {:unlink_race, x, y, flag}]
+      other -> [other]
+    end
   end
 
   def race(%{numbers: [x, y, a, b, c, d | _], kind: 5}) do

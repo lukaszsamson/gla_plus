@@ -95,19 +95,25 @@ that the first violation reported is repeatable.
 
 Run just the sequential and one-node differential tests with
 `scripts/fuzz.sh --diff 7`. The seed fixes both the source and the list
-of delays. The full tier runs seven batches and ten races
+of delays. The full tier runs seven batches and eleven races
 with seed 184 by default. This covers all 49 ordered pairs of integers,
 atoms, tuples, maps, empty lists, nonempty lists and binaries, plus
 proper and improper list comparisons. Same-class pairs have different
 operands except for the empty list, which has only one value.
 
-The campaign defaults to 40 batches and 40 races (`GLA_FUZZ_DIFF`) and
-100 seeded trials per race (`GLA_FUZZ_TRIALS`). It covers GenServer calls
-and casts, monitors, links, timers and tasks sharing ETS. The full sample
-also exercises kill, unlink, selective receive and timer cancellation.
-The unlink case releases the child only after unlinking and waits for DOWN
-before looking for an EXIT. A successful cancellation is followed by a
-receive past the timer deadline.
+With the default `GLA_FUZZ_DIFF=40`, the campaign runs 40 batches and
+44 races, with 100 seeded trials per race (`GLA_FUZZ_TRIALS`). It covers
+GenServer calls and casts, monitors, links, timers and tasks sharing ETS.
+The full sample also exercises kill, unlink, selective receive and timer
+cancellation.
+
+Each unlink case generates two programs. One releases the child after unlinking
+and waits for DOWN before looking for an EXIT. The other races unlink
+against the child's exit and checks whether an EXIT already delivered
+survives a selective receive. Cancelling a two-millisecond timer must
+return `false` or an integer in `0..2`. After a successful cancellation
+the program waits past the deadline to catch a late timeout.
+
 The tests compare every sampled BEAM end with an exhaustive model run.
 They fail on unseen model ends too, except for a correct worker result
 paired with a 1 ms call timeout. For ETS the test also schedules

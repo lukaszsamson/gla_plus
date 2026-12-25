@@ -27,8 +27,8 @@ defmodule GlaPlus.DifferentialTest do
   test "racing ends agree in both directions except for an optional call timeout" do
     trials = size("GLA_FUZZ_TRIALS", 12)
 
-    for p <- programs(10) do
-      D.check(p, {:race, D.race(p)}, D.delays(p, trials))
+    for p <- programs(10), race <- D.races(p) do
+      D.check(p, {:race, race}, D.delays(p, trials))
     end
   end
 

@@ -45,6 +45,22 @@ defmodule GlaPlus.CheckCacheTest do
     end
   end
 
+  test "inherited JVM options contribute to the key", %{tmp_dir: dir} do
+    s = Scenario.load("examples/counter/repaired.exs")
+    key = CheckCache.key(dir, s)
+
+    for var <- ~w(JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS) do
+      previous = System.get_env(var)
+      System.put_env(var, "-Dgla.cache.test=true")
+
+      try do
+        refute CheckCache.key(dir, s) == key
+      after
+        if previous, do: System.put_env(var, previous), else: System.delete_env(var)
+      end
+    end
+  end
+
   test "a slot collision never supplies another pass and an incomplete run never fills it" do
     key = :crypto.strong_rand_bytes(32)
     <<slot, rest::binary>> = key

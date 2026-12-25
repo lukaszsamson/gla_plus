@@ -22,7 +22,13 @@ defmodule Mix.Tasks.Gla.Bench do
 
     Mix.Task.run("compile")
     scenario = Scenario.load(hd(paths))
-    Mix.shell().info("run  wall ms  translation ms  TLC ms  distinct states  result")
+
+    {state_label, state_key} =
+      if Scenario.random?(scenario),
+        do: {"states checked", :checked},
+        else: {"distinct states", :distinct}
+
+    Mix.shell().info("run  wall ms  translation ms  TLC ms  #{state_label}  result")
 
     {times, _} =
       Enum.map_reduce(1..n, scenario, fn i, s ->
@@ -37,7 +43,7 @@ defmodule Mix.Tasks.Gla.Bench do
               ms,
               stats[:translate_ms] || "-",
               stats[:tlc_ms] || "-",
-              stats[:distinct] || "-",
+              stats[state_key] || "-",
               r.kind,
               r.property || r.reason
             ],

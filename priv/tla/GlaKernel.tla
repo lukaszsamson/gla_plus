@@ -49,7 +49,17 @@ VARIABLES
   last      \* what the last action did; for traces only, not in the VIEW
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
-view == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, gla_turn, gla_doze, gla_far>>
+
+\* TLC fingerprints the view for every successor. Encode each all-default
+\* function by 0, which cannot itself be a function on Procs. Any other
+\* value is kept in full. State variables and trace output stay as they are.
+NoneT == TAtom("$none")
+NoValues == [p \in Procs |-> NoneT]
+EmptyHeaps == [p \in Procs |-> EmptyHeap]
+view == <<status, IF st = NoValues THEN 0 ELSE st, frame, mbox,
+          IF result = NoValues THEN 0 ELSE result, refc,
+          IF heap = EmptyHeaps THEN 0 ELSE heap, sys, halt, pgNet,
+          lifecycle, gla_turn, gla_doze, gla_far>>
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -64,7 +74,6 @@ Via5(Op(_, _, _, _, _), g1, g2, g3, g4, g5) == Op(g1, g2, g3, g4, g5)
 Via6(Op(_, _, _, _, _, _), g1, g2, g3, g4, g5, g6) == Op(g1, g2, g3, g4, g5, g6)
 
 NoProc  == "noproc"
-NoneT   == TAtom("$none")
 NoWait  == [w |-> FALSE]
 NoEnv   == <<>>
 IdleFrame == [pc |-> "idle", env |-> NoEnv, wait |-> NoWait, ctx |-> [k |-> "none"]]
@@ -122,7 +131,7 @@ RemoteAddress(p, t) ==
 \* -kernel dist_auto_connect never). Three nodes default to -connect_all false.
 \* With connect_all, GnPartition and GnExchange change links too.
 \* For two nodes there is nothing to tell apart.
-AllLinks == {e \in SUBSET GlaNodes : Cardinality(e) = 2}
+AllLinks == TLCEval({e \in SUBSET GlaNodes : Cardinality(e) = 2})
 Linked(s, a, b) == a = b \/ {a, b} \in s.conn
 FullyLinked(s) == s.conn = AllLinks
 ManyNodes == Cardinality(GlaNodes) > 2
@@ -243,10 +252,10 @@ Evened(D, n, m) ==
                 IN IF Len(d) = 7 THEN [e EXCEPT ![7] = {<<a[1], moved(d[3], a[1], a[2])>> : a \in @}] ELSE e : d \in D}
 \* a nodedown that is not reported to the other nodes
 GnQuietDown(d) == d \in sys.gnRemoving \/ ~(GlaConnectAll /\ ManyNodes)
-\* The order of the two ends of a link never changes. TLC computes
-\* these constant functions once, including for links not up at first.
-GnLower == [e \in AllLinks |-> CHOOSE n \in e : \A m \in e : ~TermLess(m, n)]
-GnHigher == [e \in AllLinks |-> CHOOSE n \in e : n # GnLower[e]]
+\* The order of the two ends of a link never changes. Without TLCEval
+\* TLC can leave the functions lazy and repeat TermLess on every lookup.
+GnLower == TLCEval([e \in AllLinks |-> CHOOSE n \in e : \A m \in e : ~TermLess(m, n)])
+GnHigher == TLCEval([e \in AllLinks |-> CHOOSE n \in e : n # GnLower[e]])
 GnLo(e) == GnLower[e]
 GnHi(e) == GnHigher[e]
 \* The exchange of names over a new connection (the lockers, the
@@ -908,7 +917,9 @@ LinkCut   == TAtom("cut")
 \* what is on its way over a connection between two nodes
 Wire(d) == OnWire(d) /\ d[4] \notin {"cutexit", "cutdown"}
 \* the other ends of p's links (what process_info(self(), links) reads)
-LinkedTo(p) == {q \in Procs : {p, q} \in sys.links \/ <<p, q>> \in sys.flk}
+LinkedTo(p) ==
+  IF sys.links = {} /\ sys.flk = {} THEN {}
+  ELSE {q \in Procs : {p, q} \in sys.links \/ <<p, q>> \in sys.flk}
 \* what is lost with a link between two nodes (of what is on its way over
 \* it): nobody is told, but for what the end of the link itself makes
 WireOnly(d) == d[4] \in {"mail", "erpc", "monitor", "linkreq", "unlinkreq", "exit", "farexit", "cutexit"}
@@ -2696,8 +2707,10 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
                       st[p], [lst EXCEPT !.out = <<"chose", o.opts.l[i]>>])
     [] o.tag = "sys" ->
          \* The continuation reads the call's value from gla_choice.
-         LET r == SysCall(p, o.op, o.args, mb, o.loc)
-         IN  IF r.kind = "gn_wait"
+         \* Bind the result once. A LET here can repeat the call for
+         \* every field read while TLC constructs the successor.
+         \E r \in {SysCall(p, o.op, o.args, mb, o.loc)} :
+             IF r.kind = "gn_wait"
              THEN Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                                 wait |-> [w |-> TRUE, gn |-> o.op, args |-> o.args, loc |-> o.loc]], st[p], lst)
              ELSE IF r.kind = "unsup" THEN Halt(<<"unsupported", r.text>>, lst)
@@ -2830,6 +2843,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
 (* A step sees every table; each records its owner and who may use it.    *)
 (* h.out collects messages the step sends besides its final effect (the    *)
 (* transfer message of ets:give_away), h.alive is who is alive.            *)
+NoTables == \A q \in Procs : DOMAIN heap[q].tabs = {}
 HeapOf(p) ==
   [next |-> heap[p].next,
    pd   |-> heap[p].pd,           \* the process dictionary
@@ -2842,7 +2856,8 @@ HeapOf(p) ==
    rgk  |-> RgkView,              \* the registries
    links |-> LinkedTo(p),                            \* what process_info(self(), links) reads
    trap  |-> p \in sys.trap,                         \* ... and process_info(self(), trap_exit)
-   tabs |-> IF GlaNodes = {} THEN AllTabs
+   tabs |-> IF NoTables THEN <<>>
+            ELSE IF GlaNodes = {} THEN AllTabs
             ELSE LET peers == {q \in Procs : NodeAt(q) = NodeAt(p)}
                      ids == UNION {DOMAIN heap[q].tabs : q \in peers}
                  IN [t \in ids |-> heap[CHOOSE q \in peers : t \in DOMAIN heap[q].tabs].tabs[t]],
@@ -2851,10 +2866,16 @@ HeapOf(p) ==
    alive |-> {q \in Procs : Alive(q)}]
 (* After the step every table is filed under its owner again. *)
 Filed(p, h) ==
-  [q \in Procs |->
-     [next |-> IF q = p THEN h.next ELSE heap[q].next,
-      pd   |-> IF q = p THEN h.pd ELSE heap[q].pd,
-      tabs |-> IF Remote(p, q) THEN heap[q].tabs ELSE [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |-> h.tabs[t]]]]
+  \* With no tables before or after, only p's dictionary and next
+  \* table id can change. A step can create and delete its own table.
+  IF DOMAIN h.tabs = {} /\ NoTables
+  THEN IF h.next = heap[p].next /\ h.pd = <<>> /\ heap[p].pd = <<>> THEN heap
+       ELSE [heap EXCEPT ![p].next = h.next, ![p].pd = h.pd]
+  ELSE [q \in Procs |->
+          [next |-> IF q = p THEN h.next ELSE heap[q].next,
+           pd   |-> IF q = p THEN h.pd ELSE heap[q].pd,
+           tabs |-> IF Remote(p, q) THEN heap[q].tabs
+                    ELSE [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |-> h.tabs[t]]]]
 
 \* rows a call of the kernel's own puts into tables (SysOk, ins)
 RECURSIVE HeapIns(_, _)
@@ -3307,7 +3328,7 @@ FromParent(p, m) ==
 Behaviour(p) == \/ IsServer(p)
                 \/ IsStatem(p) /\ sys.sm[p].q = <<>>
 ParentExit(p) ==
-  /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ Behaviour(p)
   /\ FromParent(p, Head(mbox[p]))
   /\ LET m == Head(mbox[p])
      IN  DoStop(p, Elem(m.msg, 3), st[p], [mbox EXCEPT ![p] = Tail(@)],
@@ -3325,7 +3346,7 @@ ParentExit(p) ==
 (* because it was asked to.                                                *)
 StopReq(m) == m.k = "stop"
 StopAsked(p) ==
-  /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ Behaviour(p)
   /\ StopReq(Head(mbox[p]))
   /\ LET m   == Head(mbox[p])
          ack == TTup(<<TagTerm(m.ref), TAtom("ok")>>)
@@ -3357,7 +3378,7 @@ SysReq(m) == m.k = "info" /\ IsTagged(m.msg, 3, "system") /\ IsTup(Elem(m.msg, 2
 \* (get_state is answered: {ok, State}, to the caller or, when the tag of
 \* the request is gen:call's [alias | Ref], to that alias while it is one.)
 SysAsked(p) ==
-  /\ Behaviour(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ Behaviour(p)
   /\ SysReq(Head(mbox[p]))
   /\ LET m    == Head(mbox[p])
          from == Elem(m.msg, 2)
@@ -3393,7 +3414,7 @@ SysAsked(p) ==
 OddCall(m) == /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
               /\ ~(IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)))
 OddCalled(p) ==
-  /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ IsServer(p)
   /\ OddCall(Head(mbox[p]))
   /\ Halt(<<"unsupported", "a '$gen_call' message whose from is not {pid, tag}">>,
           [act |-> "recv", p |-> p, in |-> Head(mbox[p]), out |-> <<"none">>, loc |-> ""])
@@ -3402,7 +3423,7 @@ OddCalled(p) ==
 (* GenServer loop: take the oldest message and dispatch it. *)
 ReceiveWith(p, ready) ==
   /\ MailboxReady(p)
-  /\ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] # <<>>
+  /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ IsServer(p)
   /\ ~FromParent(p, Head(mbox[p]))
   /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p])) /\ ~OddCall(Head(mbox[p]))
   /\ LET m   == AsCall(Head(mbox[p]))
@@ -3425,8 +3446,8 @@ Receive(p) == ReceiveWith(p, {})
 
 (* A waiting caller takes its reply, leaving other messages queued. *)
 Resume(p) ==
-  /\ MailboxReady(p)
   /\ Calling(p)
+  /\ MailboxReady(p)
   \* (of a call to another node: the monitor goes with the reply, and a
   \* DOWN message of it that has arrived or is on its way: FarUnmon)
   /\ LET i == ReplyIdx(p)
@@ -3613,7 +3634,7 @@ Recv(p) == RecvWith(p, {})
 (* if there is one, else the oldest message.                               *)
 SmStep(p) ==
   /\ MailboxReady(p)
-  /\ IsStatem(p) /\ frame[p].pc = "idle"
+  /\ frame[p].pc = "idle" /\ IsStatem(p)
   /\ sys.sm[p].q # <<>> \/ mbox[p] # <<>>
   /\ sys.sm[p].q = <<>> => /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
                            /\ ~FromParent(p, Head(mbox[p]))

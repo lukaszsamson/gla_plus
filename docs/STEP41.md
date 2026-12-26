@@ -8447,3 +8447,12 @@ does not have, because the model does not look at which one it is.
 
 `test/step193_small_gaps_test.exs` compares the programs with the BEAM, 300
 runs each.
+
+## Steps 192 and 193 and three campaign branches: validation
+
+On `6636e3b` (`eventually:`, the small gaps of step 193, GPT's release
+profile, campaigns and compiler loading): `scripts/matrix.sh` gave 1,885,
+1,886 and 1,886 passed, none failed, in 1,121, 1,139 and 1,382 s, with four
+agents working beside it. `scripts/check.sh` on the same tree: 503 passed.
+The default list of `scripts/compare_checks.sh` against the tree before
+step 192: 104 checks, none different.

@@ -8,8 +8,10 @@ defmodule GlaPlus.Models.TaskStream do
   scenario, so the model returns this struct instead and enumerates it
   with `reduce/3` below. That function and the monitor process it
   starts follow `stream/7` of Elixir's Task.Supervised (Apache-2.0)
-  1.21 statement by statement (and of 1.20 where the two differ in what
-  the task is told):
+  1.21 statement by statement, and of 1.19 and 1.20 where they differ and
+  the running Elixir is one of these: how a task is monitored (a linked
+  one from its start in 1.21, by a request of its own before) and what it
+  is told:
 
     * the options are checked when the stream is made;
     * a process between the caller and the tasks starts the tasks, is
@@ -104,13 +106,21 @@ defmodule GlaPlus.Models.TaskStream do
 
   defp where(timeout), do: {Task.Supervised, :stream, [timeout]}
 
-  # What the monitor process calls to start one task.
-  defp spawner(:link, owner) do
-    fn ->
-      {pid, ref} =
-        Process.spawn(fn -> Task.Supervised.reply(owner, [], :nomonitor) end, [:link, :monitor])
+  # What the monitor process calls to start one task. Before 1.21 it asks
+  # for the monitor of a linked task afterwards, as of one under a
+  # supervisor: a task that has ended by then is reported as :noproc.
+  if @task_announces do
+    defp spawner(:link, owner) do
+      fn ->
+        {pid, ref} =
+          Process.spawn(fn -> Task.Supervised.reply(owner, [], :nomonitor) end, [:link, :monitor])
 
-      {:ok, :link, pid, ref}
+        {:ok, :link, pid, ref}
+      end
+    end
+  else
+    defp spawner(:link, owner) do
+      fn -> {:ok, :link, spawn_link(fn -> Task.Supervised.reply(owner, [], :nomonitor) end)} end
     end
   end
 

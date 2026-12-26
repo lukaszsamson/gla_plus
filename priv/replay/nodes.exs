@@ -2321,7 +2321,7 @@ defmodule GlaReplay.Main do
       begun: Map.new(c.started, &{&1, true})
     }
 
-    s = Enum.reduce(nodes, s, &start_node/2)
+    s = start_peers(nodes, s)
 
     if c.shared do
       registrars = for node <- nodes, do: call(s, node, Process, :whereis, [:global_name_server])
@@ -2361,7 +2361,17 @@ defmodule GlaReplay.Main do
     end
   end
 
-  defp start_node(node, s) do
+  # Only the VM boots overlap. The controller owns every peer from
+  # launch, even if a different one fails to start. Set up each in order
+  # before allowing the first connection through the wire.
+  defp start_peers(nodes, s) do
+    boots =
+      for {node, creation} <- Enum.with_index(nodes, s.starts + 4), do: boot(node, creation, s)
+
+    Enum.reduce(boots, s, &start_node/2)
+  end
+
+  defp boot(node, creation, s) do
     ports =
       for {other, name} <- s.real,
           other != node,
@@ -2376,7 +2386,7 @@ defmodule GlaReplay.Main do
       [~c"+S", ~c"1:1", ~c"+sbwt", ~c"none", ~c"-pa", to_charlist(s.dir)] ++
         Enum.flat_map(s.c.paths, &[~c"-pa", to_charlist(Path.expand(&1))]) ++
         [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}", ~c"-start_epmd", ~c"false"] ++
-        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{s.starts + 4}"] ++
+        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{creation}"] ++
         [
           ~c"-connect_all",
           to_charlist(s.c.shared),
@@ -2388,17 +2398,34 @@ defmodule GlaReplay.Main do
         [~c"-kernel", ~c"net_ticktime", ~c"3600", ~c"-kernel", ~c"net_setuptime", ~c"100"] ++
         ports
 
+    ref = make_ref()
+    until = :erlang.monotonic_time(:millisecond) + 60_000
+
     {:ok, peer, _} =
       :peer.start_link(%{
         name: String.to_charlist(s.real[node]),
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        wait_boot: 60_000,
+        wait_boot: {self(), ref},
         args: args ++ never
       })
 
     Process.put(:gla_peers, [peer | Process.get(:gla_peers, [])])
+    {node, peer, creation, ref, until}
+  end
+
+  defp start_node({node, peer, creation, ref, until}, s) do
+    name = long(s, node)
+
+    receive do
+      {^ref, {:started, ^name, ^peer}} -> :ok
+      {^ref, {:boot_failed, reason, ^peer}} -> exit({:boot_failed, reason})
+      {:EXIT, ^peer, reason} -> exit(reason)
+    after
+      max(0, until - :erlang.monotonic_time(:millisecond)) -> exit(:timeout)
+    end
+
     s = put_in(s.peers[node], peer)
     secret(s, node)
     {:ok, _} = call(s, node, :application, :ensure_all_started, [:elixir])
@@ -2411,7 +2438,7 @@ defmodule GlaReplay.Main do
 
     agent = call(s, node, Agent, :start, [])
     port = call(s, node, :persistent_term, :get, [:gla_dist_port])
-    :ok = Wire.ask({:port, node, port, s.starts + 4})
+    :ok = Wire.ask({:port, node, port, creation})
     %{s | agents: Map.put(s.agents, node, agent), starts: s.starts + 1}
   end
 
@@ -2419,7 +2446,13 @@ defmodule GlaReplay.Main do
   # arguments, which every user of the machine can read. (No connection to
   # the node is let through before its port is known, below.)
   defp secret(s, node) do
-    true = call(s, node, :erlang, :set_cookie, [String.to_atom(s.c.cookie)])
+    # If the peer dies after reporting its boot, the exit from peer.call
+    # includes all the arguments of set_cookie.
+    try do
+      true = call(s, node, :erlang, :set_cookie, [String.to_atom(s.c.cookie)])
+    catch
+      _, _ -> raise "could not set the cookie of node #{node}"
+    end
 
     arguments =
       inspect(call(s, node, :init, :get_arguments, []),
@@ -2810,7 +2843,11 @@ defmodule GlaReplay.Main do
 
     # global:exchange_names/4 calls resolve_it on node(LocalPid).
     if is_pid(local) and node(local) != long(s, site),
-      do: cannot(s, "no matching :global name resolver on #{site}: the local owner is on another node")
+      do:
+        cannot(
+          s,
+          "no matching :global name resolver on #{site}: the local owner is on another node"
+        )
 
     case ask(s, site, {:worker, {:resolver, name, remote, local}, @time}) do
       pid when is_pid(pid) -> known(%{s | gn_resolver: p}, p, site, pid)
@@ -2918,7 +2955,7 @@ defmodule GlaReplay.Main do
 
   defp take(%{do: :node_up, node: node}, s) do
     {clients, rest} = Keyword.pop_first(s.restart, node)
-    s = start_node(node, %{s | restart: rest})
+    s = start_peers([node], %{s | restart: rest})
     s = Enum.reduce(clients, s, fn {name, mfa}, s -> declare({name, mfa, node}, s) end)
     true = ask(s, node, {:given, s.pids})
 
@@ -2985,14 +3022,19 @@ defmodule GlaReplay.Main do
     {from, to} = step.over
 
     if step[:sent] && not Map.has_key?(s.completed, step.sent),
-      do: cannot(s, "the signal #{inspect(step.want)} cannot arrive: step #{step.sent} has not run")
+      do:
+        cannot(s, "the signal #{inspect(step.want)} cannot arrive: step #{step.sent} has not run")
 
     # Wire.same?/3 requires a resolver kill from the node of the
     # designated process. Waiting cannot change which node it runs on.
     case step.want do
       {:gnexit, owner, _} ->
         unless Enum.any?(s.names, fn {pid, p} -> p == owner and node(pid) == long(s, from) end),
-          do: cannot(s, "the signal #{inspect(step.want)} cannot arrive: #{owner} is not on #{from}")
+          do:
+            cannot(
+              s,
+              "the signal #{inspect(step.want)} cannot arrive: #{owner} is not on #{from}"
+            )
 
       _ ->
         :ok
@@ -4138,7 +4180,7 @@ defmodule GlaReplay.Main do
       # end. Waiting cannot reconcile two different expectations.
       if (s.c.shared and expected != server_names(s.c.end_servers)) or
            :erlang.monotonic_time(:millisecond) >= until,
-        do: cannot(s, "global names: #{short(actual)}, not #{short(expected)}")
+         do: cannot(s, "global names: #{short(actual)}, not #{short(expected)}")
 
       Process.sleep(5)
       await_names(expected, s, until)
@@ -4146,8 +4188,10 @@ defmodule GlaReplay.Main do
   end
 
   defp server_names(gn) do
-    for {site, server} <- gn.servers, {name, pid} <- server.names, into: %{},
-      do: {{site, name}, pid}
+    for {site, server} <- gn.servers,
+        {name, pid} <- server.names,
+        into: %{},
+        do: {{site, name}, pid}
   end
 
   defp verdict(c, s) do

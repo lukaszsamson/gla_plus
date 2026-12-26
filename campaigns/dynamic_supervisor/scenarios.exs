@@ -98,8 +98,12 @@ end
     s.(2, [max_children: 1], :start, [{:exit, :normal}, [restart: :temporary]],
       more: [c2: {DS.C, :start, [sup, :idle]}],
       invariants: [{DS.P, :at_most, [1]}],
-      cover_finally: [both: in2.([ok.(:started)]), refused: in2.([ok.(full)])],
-      finally: [in_.([ok.(:started), ok.(full)]), in2.([ok.(:started), ok.(full)]), table]
+      cover_finally: [
+        both: {DS.P, :both_started},
+        first_refused: in_.([ok.(full)]),
+        second_refused: in2.([ok.(full)])
+      ],
+      finally: [{DS.P, :admitted}, table]
     ),
   # the caller has seen the :DOWN of the one child, and starts another
   max_after_down:
@@ -276,9 +280,9 @@ end
       more: [c2: {DS.C, :look, [sup]}],
       finally: [{DS.P, :seen}, left.(2), table],
       cover_finally: [
-        none: in2.([ok.({0, 0, 0, 0, 0})]),
-        between: in2.([ok.({0, 1, 1, 1, 0})]),
-        both: in2.([ok.({2, 2, 2, 2, 0})])
+        none: {DS.P, :observed, [0, 0]},
+        between: {DS.P, :observed, [0, 1]},
+        both: {DS.P, :observed, [2, 2]}
       ]
     ),
   look_after_end: s.(6, [], :look_after_end, [], finally: [in_.([ok.(:gone)]), left.(0), table]),

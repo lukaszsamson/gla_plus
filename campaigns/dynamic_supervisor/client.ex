@@ -306,7 +306,12 @@ defmodule DS.C do
   def start_two(sup), do: {start(sup, :idle), start(sup, :idle)}
 
   def look(sup) do
-    a = length(which(sup))
+    # Do not silently drop malformed entries or count a pid twice.
+    a =
+      Enum.map(DynamicSupervisor.which_children(sup), fn
+        {:undefined, pid, :worker, [__MODULE__]} when is_pid(pid) -> pid
+      end)
+
     c = DynamicSupervisor.count_children(sup)
     {a, c.specs, c.active, c.workers, c.supervisors}
   end
@@ -373,6 +378,13 @@ defmodule DS.P do
     r == {a, b} or r == {b, a}
   end
 
+  def both_started(view),
+    do: view.result.c1 == {:ok, :started} and view.result.c2 == {:ok, :started}
+
+  def admitted(view) do
+    both_started(view) or one_each(view, {:ok, :started}, {:ok, {:error, :max_children}})
+  end
+
   # finally: after :ok nothing lives; after :not_found the child was
   # replaced before, and the new one lives
   def terminated(view) do
@@ -394,6 +406,17 @@ defmodule DS.P do
   # which_children first, count_children after it
   def seen(view) do
     {:ok, {which, specs, active, workers, supervisors}} = view.result.c2
-    which <= specs and specs <= 2 and active == specs and workers == specs and supervisors == 0
+    # The starts are sequential in c1 and neither child dies. A snapshot
+    # must contain the first k children, in either order.
+    children = for {pid, true} <- view.started, do: pid
+    k = length(which)
+
+    :lists.sort(which) == :lists.sort(:lists.sublist(children, k)) and
+      k <= specs and specs <= 2 and active == specs and workers == specs and supervisors == 0
+  end
+
+  def observed(view, count, specs) do
+    {:ok, {which, n, _, _, _}} = view.result.c2
+    length(which) == count and n == specs
   end
 end

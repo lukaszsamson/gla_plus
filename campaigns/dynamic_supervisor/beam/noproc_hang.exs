@@ -21,7 +21,7 @@ defmodule Hang do
 
   def work(:idle), do: Process.sleep(:infinity)
 
-  def work({unlink?, reason}) do
+  def work({unlink?, reason, a}) do
     Process.flag(:trap_exit, true)
 
     receive do
@@ -30,21 +30,21 @@ defmodule Hang do
         # links in the meantime
         Process.sleep(5)
         if unlink?, do: Process.unlink(sup)
-        exit(reason)
+        if reason == :stop_dead, do: :proc_lib.stop(a), else: exit(reason)
     end
   end
 
   def start(sup, fun, args) do
-    spec = %{id: :w, start: {__MODULE__, fun, args}, restart: :temporary}
+    spec = %{id: :w, start: {__MODULE__, fun, args}, shutdown: 100, restart: :temporary}
     {:ok, pid} = DynamicSupervisor.start_child(sup, spec)
     pid
   end
 
-  def one(kill_a?, kind) do
+  def one(kill_a?, {unlink?, reason}) do
     {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
     Process.unlink(sup)
     a = start(sup, :child, [:idle])
-    b = start(sup, :child, [kind])
+    b = start(sup, :child, [{unlink?, reason, a}])
     spawn(fn -> start(sup, :slow_start, []) end)
     Process.sleep(5)
     {stopper, ref} = spawn_monitor(fn -> :ok = DynamicSupervisor.stop(sup) end)
@@ -56,9 +56,11 @@ defmodule Hang do
     after
       2000 ->
         {:current_function, {_, where, _}} = Process.info(sup, :current_function)
+        {:messages, messages} = Process.info(sup, :messages)
+        expired? = Enum.any?(messages, &match?({:timeout, _, :kill}, &1))
         b_alive? = Process.alive?(b)
         for p <- [stopper, sup], do: Process.exit(p, :kill)
-        {:hangs_in, where, child_alive: b_alive?}
+        {:hangs_in, where, child_alive: b_alive?, timer_queued: expired?}
     end
   end
 end
@@ -68,6 +70,7 @@ IO.puts("Elixir #{System.version()}, OTP #{System.otp_release()}")
 
 for {label, kill_a?, kind} <- [
       {"a dead, b unlinks and ends with :noproc  ", true, {true, :noproc}},
+      {"a dead, b unlinks and calls proc_lib.stop", true, {true, :stop_dead}},
       {"a alive, b unlinks and ends with :noproc ", false, {true, :noproc}},
       {"a dead, b ends with :noproc              ", true, {false, :noproc}},
       {"a dead, b unlinks and ends with :shutdown", true, {true, :shutdown}}

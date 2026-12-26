@@ -1,5 +1,5 @@
-# pair, scenario, sync|async, mutant: every one but fixed_* must be a
-# counterexample
+# pair, scenario, sync|async, mutant: fixed_* pass, first_only misses cover both,
+# all others must give a counterexample
 28 start_vs_stop sync no_stop
 28 start_vs_stop_server sync no_stop
 28 start_vs_parent_normal sync no_stop
@@ -10,6 +10,7 @@
 28 stop_noproc async no_monitor
 28 max_two sync one_more
 28 max_racing sync one_more
+28 max_racing sync first_only
 28 max_after_down sync place_kept
 28 max_after_noproc sync place_kept_normal
 28 max_restarting sync restarting_not_counted
@@ -35,6 +36,7 @@
 28 term_slow_two sync timer_left
 28 term_slow_two_race async timer_1_19
 28 look_starts sync counted_twice
+28 look_starts sync duplicate_pid
 28 look_after_end sync place_kept_normal
 28 look_after_noproc sync place_kept_normal
 28 look_restarting sync restarting_active

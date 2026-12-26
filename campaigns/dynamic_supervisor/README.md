@@ -56,6 +56,13 @@ A permanent child that crashes keeps its place in between: another caller never
 gets it (`max_vs_restart`). In the other direction the limit holds strictly:
 never more alive than allowed.
 
+In `max_racing` the first caller starts a temporary child that exits
+immediately. The second starts an idle child. Coverage requires all three
+outcomes: both succeed in turn, the first is refused, and the second is
+refused. Two refusals would violate the final property. In `look_starts`
+the two children start in sequence and stay alive. The returned pids must
+be those of a prefix of that sequence, with no duplicates, in either order.
+
 ## Findings: Elixir's behaviour, confirmed on the BEAM
 
 The counts are from one macOS arm64 machine under heavy other load. Read them
@@ -78,10 +85,16 @@ reason `:noproc` after it was monitored:
 The timer does not help: it has a message for `wait_children/5`, and the
 supervisor waits in `unlink_flush/3`.
 
-`beam/noproc_hang.exs`, 200 supervisors for each row, two seconds for each stop:
+Original run of `beam/noproc_hang.exs`, 200 supervisors for each row, two seconds for each stop:
 
 - 1.21.0-rc.0: 200 of 200 hang (in `unlink_flush`, b dead); 0 of 200 in each control: a alive, b not unlinking, b ending with `:shutdown`
 - 1.20.5: 0 of 200 in all four rows; 1.19.7: 0 of 100 in all four
+
+The current script sets `shutdown: 100` and checks whether the timer
+message is in the mailbox after two seconds. An extra row replaces
+`exit(:noproc)` with `:proc_lib.stop(a)` after a has died. That call exits
+with the same bare reason. A wrapped exit such as the one from
+`GenServer.call/3` would take another path.
 
 It takes a child that unlinks from its supervisor and ends with the bare atom
 `:noproc`, which is rare. The copy `fixed_links` looks at the links again for each such child and
@@ -178,6 +191,12 @@ No counterexample to these on any version, apart from the findings above:
 - beside two starts, `which_children/1` and `count_children/1` agree with some moment of the supervisor. During a failing restart they say `:restarting`, 1 spec, 0 active.
 
 ## GLA+ gaps
+
+- `gaps/flush.exs` isolates a difference in `demonitor(ref, [:flush, :info])`.
+  With an active monitor the BEAM leaves pending progress messages
+  alone. With a spent monitor it removes the first matching five-tuple
+  by reference. The model currently removes every five-tuple with that
+  tag and reference in both cases. This can hide a stray message.
 
 - `:maps.from_keys/2`, which 1.21's `DynamicSupervisor` calls whenever a child ended before it was monitored, was unsupported and stubbed here. It is in the model since step 193: `gaps/from_keys.exs` passes, and `stop_noproc`, `term_report` and `term_unlinked` have the verdicts and numbers of states that they had with the stub, sync and async.
 - **An order of signals that the BEAM's implementation has is not in the model** (links before monitors, above). This is as the guide's text on `async_signals` says, and more general than the BEAM of today; a report does not say that a counterexample depends on it. `max_after_down` is the smallest case here.
@@ -320,7 +339,13 @@ count of a failed check is where TLC stopped.
 
 ## Mutants
 
-Each has to be a counterexample, and is:
+Two additional controls exercise the strengthened properties. In
+`max_racing`, `first_only` refuses to reuse a slot. The required `both`
+end is then unreachable (`NOT_COVERED`). In `look_starts`, `duplicate_pid`
+substitutes two copies of one entry for two different children. It must
+violate `seen/1` even though the count is right.
+
+Original counterexamples before these two extra controls:
 
 - 28, `start_vs_stop` (sync) with `no_stop`: fails left/2, 142 states, 4.1 s
 - 28, `start_vs_stop_server` (sync) with `no_stop`: fails left/2, 114 states, 4.0 s

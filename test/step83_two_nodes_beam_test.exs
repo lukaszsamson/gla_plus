@@ -30,12 +30,10 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
       nodes: [left: [:alice], right: [:bob]],
       clients: [alice: {Fix.Plan, left, [{:pid, :bob}]}, bob: {Fix.Plan, right, [{:pid, :alice}]}],
       keep_alive: [:alice, :bob],
-      checks: [:one_outcome]
+      observe: {GlaPlus.ModelCase, :results}
     }
 
     r = Check.run(Map.merge(scenario, Map.new(opts)))
-    # (a pass, or more than one outcome: no deadlock, crash or cut-off
-    # behind which the outcomes could hide)
     # (in the three scenarios with a name conflict the challenger's
     # registration can replace the name on the owner's node, and no
     # conflict comes: "late", below. The ends are those of the runs that
@@ -43,7 +41,7 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     verdict =
       if name in ~w(name_conflict default_resolver custom_resolver),
         do: r.kind == :counterexample and r.property == "Deadlock",
-        else: r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"}
+        else: r.kind == :pass and r.exhaustive
 
     assert verdict, Check.format(r)
     assert is_list(r.terminals), Check.format(r)

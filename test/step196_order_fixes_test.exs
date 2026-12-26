@@ -34,15 +34,13 @@ defmodule GlaPlus.Step196OrderFixesTest do
             clients: clients,
             keep_alive: Keyword.keys(clients),
             bounds: %{max_spawns: 2},
-            checks: [:one_outcome]
+            observe: {GlaPlus.ModelCase, :results}
           },
           opts
         )
       )
 
-    assert (r.kind == :pass and r.exhaustive) or
-             {r.kind, r.property} == {:counterexample, "one_outcome"},
-           Check.format(r)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
 
     r
   end

@@ -39,11 +39,10 @@ defmodule GlaPlus.Step91NodeNewsTest do
           bob: {Fix.NodeNews, right, [{:pid, :alice}]}
         ],
         keep_alive: [:alice, :bob],
-        checks: [:one_outcome]
+        observe: {GlaPlus.ModelCase, :results}
       })
 
-    assert r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"},
-           Check.format(r)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
 
     for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
   end

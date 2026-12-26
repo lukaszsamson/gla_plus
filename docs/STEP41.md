@@ -8817,3 +8817,11 @@ for this law. What it does not see:
 
 `scripts/compare_checks.sh` against `de1b950`: 104 checks on its default list
 and 22 of `test/step192_eventually_test.exs`, 0 different.
+
+## Step 198 and three of GPT's branches: validation
+
+On `97021f6` (`leads_to:`, `Laws.answered/1`, `GlaCanRun` compared with
+`ENABLED`; `codex/registry-partitions`, `codex/followups-197`,
+`codex/translate-next`): `scripts/matrix.sh` gave 2,024, 2,026 and 2,026
+passed, none failed, in 1,718, 1,255 and 1,224 s. `scripts/check.sh`: 568
+passed. The campaign on `supervisor` came after it and is outside the tests.

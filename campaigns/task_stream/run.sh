@@ -11,16 +11,29 @@
 # TS_ENDS=1 drops the laws and collects the ends of all runs (for
 # compare.exs, where a crash stops the laws' run); TS_RANDOM=N makes N random
 # runs instead of the exhaustive search.
+set -e
 cd "$(dirname "$0")/../.." || exit 1
 here=campaigns/task_stream
 pair=${1:-28}; jobs=${2:-6}; limit=${LIMIT:-960}
-( . $here/env.sh "$pair"; mix compile 2>&1 | tail -1
-  mkdir -p "$TS_OUT"
-  elixir $here/names.exs > "$TS_OUT/names"
-  [ "$pair" = 28 ] && elixir $here/mutants.exs "$TS_OUT/mutants" >/dev/null 2>&1
-  true ) || exit 1
-out=${TS_OUT_ROOT:-$PWD/_gla/task_stream}/$pair
-export TS_TLC_TIMEOUT=${TS_TLC_TIMEOUT:-$(((limit - 60) / 2))}
+case ${MUTANTS:-yes} in
+  yes|no|only) ;;
+  *) echo "MUTANTS must be yes, no or only" >&2; exit 1 ;;
+esac
+set -- "$pair"
+. "$here/env.sh"
+out=$TS_OUT
+mkdir -p "$out"
+mix compile
+mix run --no-compile --no-deps-check "$here/names.exs" > "$out/names"
+if [ "$pair" = 28 ] && [ "${MUTANTS:-}" != no ]; then
+  elixir "$here/mutants.exs" "$out/mutants" >"$out/mutants.log" 2>&1 || {
+    cat "$out/mutants.log" >&2
+    exit 1
+  }
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ts.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
 {
   if [ "${MUTANTS:-}" != only ]; then
     for signals in ${SIGNALS:-sync async}; do
@@ -31,8 +44,14 @@ export TS_TLC_TIMEOUT=${TS_TLC_TIMEOUT:-$(((limit - 60) / 2))}
   fi
   if [ "$pair" = 28 ] && [ "${MUTANTS:-}" != no ]; then
     while read -r name mutant; do
-      case $name in ''|'#'*) ;; *) echo "$name source sync $out/mutants/$mutant" ;; esac
+      case $name in ''|'#'*) continue ;; esac
+      printf '%s source sync "%s"\n' "$name" "$out/mutants/$mutant"
     done < $here/mutants.txt
   fi
-} | xargs -P "$jobs" -L 1 sh $here/one.sh "$pair" "$limit" |
+} > "$tmp/jobs"
+[ -s "$tmp/jobs" ] || { echo "no checks selected for OTP $pair" >&2; exit 1; }
+
+# Keep the live summary without losing a worker failure to tee.
+{ xargs -P "$jobs" -L 1 sh "$here/one.sh" "$pair" "$limit" < "$tmp/jobs" && touch "$tmp/finished"; } |
   tee "$out/summary${TS_ENDS:+.ends}${TS_RANDOM:+.random}.txt"
+[ -f "$tmp/finished" ]

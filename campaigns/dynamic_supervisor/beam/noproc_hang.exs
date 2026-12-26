@@ -14,9 +14,16 @@ n = String.to_integer(List.first(System.argv()) || "200")
 defmodule Hang do
   def child(kind), do: {:ok, spawn_link(__MODULE__, :work, [kind])}
 
-  def slow_start do
-    Process.sleep(20)
-    child(:idle)
+  def slow_start(test) do
+    send(test, {:starting, self()})
+    receive do: (:continue -> child(:idle))
+  end
+
+  defp await(check) do
+    unless check.() do
+      Process.sleep(1)
+      await(check)
+    end
   end
 
   def work(:idle), do: Process.sleep(:infinity)
@@ -26,9 +33,15 @@ defmodule Hang do
 
     receive do
       {:EXIT, sup, _} ->
-        # as long as some cleaning up takes; the supervisor looks at its
-        # links in the meantime
-        Process.sleep(5)
+        # Give the supervisor time to process the first DOWN. By the
+        # time it blocks waiting for us it has taken the links snapshot.
+        await(fn ->
+          case Process.info(sup, [:current_function, :status]) do
+            [current_function: {DynamicSupervisor, :wait_children, _}, status: :waiting] -> true
+            _ -> false
+          end
+        end)
+
         if unlink?, do: Process.unlink(sup)
         if reason == :stop_dead, do: :proc_lib.stop(a), else: exit(reason)
     end
@@ -45,11 +58,24 @@ defmodule Hang do
     Process.unlink(sup)
     a = start(sup, :child, [:idle])
     b = start(sup, :child, [{unlink?, reason, a}])
-    spawn(fn -> start(sup, :slow_start, []) end)
-    Process.sleep(5)
+    test = self()
+    spawn(fn -> start(sup, :slow_start, [test]) end)
+    receive do: ({:starting, ^sup} -> :ok)
     {stopper, ref} = spawn_monitor(fn -> :ok = DynamicSupervisor.stop(sup) end)
-    Process.sleep(5)
-    if kill_a?, do: Process.exit(a, :kill)
+
+    # Queue the stop ahead of a's EXIT, then let the start complete.
+    await(fn ->
+      {:messages, messages} = Process.info(sup, :messages)
+      Enum.any?(messages, &match?({:system, _, {:terminate, _}}, &1))
+    end)
+
+    if kill_a? do
+      mon = Process.monitor(a)
+      Process.exit(a, :kill)
+      receive do: ({:DOWN, ^mon, :process, ^a, :killed} -> :ok)
+    end
+
+    send(sup, :continue)
 
     receive do
       {:DOWN, ^ref, _, _, :normal} -> :stopped

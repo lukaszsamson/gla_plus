@@ -15,6 +15,7 @@ Everything that is not `DynamicSupervisor` itself (`GenServer`, `:gen`,
     sh campaigns/dynamic_supervisor/run.sh 27                 # 1.19.7 / OTP 27
     MUTANTS=only sh campaigns/dynamic_supervisor/run.sh 28
     sh campaigns/dynamic_supervisor/one.sh 28 260 max_two async           # one scenario
+    elixir campaigns/dynamic_supervisor/beam/noproc_hang.exs 20
     elixir campaigns/dynamic_supervisor/beam/stop_killed.exs              # no dependencies
 
 One check at a time, one line for each: number and name, mode, verdict,
@@ -90,8 +91,12 @@ Original run of `beam/noproc_hang.exs`, 200 supervisors for each row, two second
 - 1.21.0-rc.0: 200 of 200 hang (in `unlink_flush`, b dead); 0 of 200 in each control: a alive, b not unlinking, b ending with `:shutdown`
 - 1.20.5: 0 of 200 in all four rows; 1.19.7: 0 of 100 in all four
 
-The current script sets `shutdown: 100` and checks whether the timer
-message is in the mailbox after two seconds. An extra row replaces
+The current script holds the third start until it sees the stop request in
+the mailbox and, in the rows that kill a, has received a's DOWN. Child b
+waits for the supervisor to block in `wait_children` before it unlinks.
+These checks replace sleeps that could miss the race under load.
+The script sets `shutdown: 100` and checks whether the timer message is
+in the mailbox after two seconds. An extra row replaces
 `exit(:noproc)` with `:proc_lib.stop(a)` after a has died. That call exits
 with the same bare reason. A wrapped exit such as the one from
 `GenServer.call/3` would take another path.

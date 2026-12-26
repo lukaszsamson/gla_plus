@@ -73,3 +73,37 @@ This isolates the `:erlang.spawn_opt/2` option used by
 has had the option since step 191, and the check passes. The spike's
 `to_path` scenario still approximates it with a send before exit, so it
 cannot establish the order of the loader's death and the notification.
+
+## Loading a module while compiling to disk
+
+```sh
+mix run campaigns/parallel_compiler/loading.exs
+for case_name in unused consumer producer two failed; do
+  elixir campaigns/parallel_compiler/loading_beam.exs "$case_name" || exit 1
+done
+```
+
+The standalone BEAM script runs real files in a fresh VM. In `failed`,
+the defining module's `@on_load` returns `:oops`. A second file calls
+`Code.ensure_compiled!(ModA)`. The call returns `ModA` even though
+`:code.is_loaded(ModA)` immediately returns `false`. Compilation succeeds.
+Afterwards `Code.ensure_compiled(ModA)` returns `{:error, :on_load_failure}`.
+Run `consumer` for the same order with `:ok` from the hook. The other
+cases put the definition first, supply two consumers, or compile the
+definition alone. In the last case the compiler writes the BEAM file
+without loading the module.
+
+The model runs the installed compiler's `load_module/3` and the error
+handler on Elixir 1.20.5. The loader calls `:code.load_binary/3` but
+does not forward its return value. The error handler interprets the
+loader's DOWN as `:found`, and the coordinator records the module as
+loaded on a tagged DOWN. A failed load thus releases a waiter. The
+`failed` case requires a counterexample to the property that a consumer
+which got `:found` sees the module loaded.
+
+The model inherits file compilation, path and checker stand-ins from
+the spike. An ETS entry represents a successfully installed module.
+The stand-in for the code server either inserts it once or returns the
+load error. The installed compiler starts the loader with a tagged
+monitor in the same step. The notification comes from the loader's
+exit. Only the BEAM script executes the hook itself.

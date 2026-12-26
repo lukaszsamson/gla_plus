@@ -90,9 +90,12 @@ above about three minutes is `:slow`. None of GLA+'s own is at present,
 so `scripts/slow.sh --gla` says so and runs nothing.
 
 The scripts divide the test files among VMs by the times in
-`test/support/times.csv`. After larger changes, refresh them from a run of
-each tier: `elixir scripts/times.exs PATH/times.csv`, with the
-`times.csv` the run left in its log directory.
+`test/support/times.csv`. After larger changes, refresh the full tier with
+`elixir scripts/times.exs PATH/1.*/times.csv`, where `PATH` is the matrix
+log directory. Use the three completed runs of the current matrix. The
+script takes the median time per test file across runs of the same tier.
+Refresh the fast tier separately with `elixir scripts/times.exs _gla/check/times.csv`
+after a complete fast run.
 
 ## Large random campaigns are not a gate
 

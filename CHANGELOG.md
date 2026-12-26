@@ -10,7 +10,9 @@
   property beside a random counterexample. The original trace is kept, and
   the shorter one can have another cause.
 - Diagnosis follows registered names, persistent terms, monitors and
-  changes of connections.
+  changes of connections. It follows a `Task.async` reply and the end of its
+  worker to the owner's mailbox, and for a shared `:set` table it names the
+  step that last changed the row a lookup reads.
 - A name of a spare process in `expect_exit` that the code does not get to
   start is left out, so an unsupported operation before the start is
   reported as such.

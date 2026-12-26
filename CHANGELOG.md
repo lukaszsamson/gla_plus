@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A counterexample of `eventually:` without an end is the same one in every
+  run: TLC is given a fixed fingerprint function.
 - `mix gla.check --cache` reuses TLC's output for an identical exhaustive
   pass (off by default; the scenario is still translated).
   `mix gla.bench SCENARIO.exs [--repeat N]` times repeated checks, and

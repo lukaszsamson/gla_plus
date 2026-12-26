@@ -284,6 +284,10 @@ defmodule GlaPlus.TLC do
         [
           "-workers",
           to_string(workers),
+          # TLC takes a fingerprint function at random otherwise, and which
+          # run without an end it reports for `eventually:` depends on it
+          "-fp",
+          "0",
           "-metadir",
           meta,
           "-config",

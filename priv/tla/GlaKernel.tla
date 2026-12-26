@@ -94,7 +94,17 @@ TermFrameR(reason, from, ref, val) ==
    wait |-> NoWait, ctx |-> [k |-> "none"]]
 \* the callbacks of a GenServer after init
 ServerKinds == {"call", "cast", "info", "cont"}
-EnterFrame(old, gla_prior, posted) == [pc |-> "smenter", env |-> [old |-> old, prior |-> gla_prior, posted |-> posted], wait |-> NoWait, ctx |-> [k |-> "none"]]
+\* posted: where the event the first callback postponed is, in the queue, or
+\* (negative) among the postponed events. gla_acts: the timeout actions of
+\* the first callback, when they wait for those of the enter call (SmResult)
+EnterFrame(old, gla_prior, posted, gla_acts) ==
+  [pc |-> "smenter", wait |-> NoWait, ctx |-> [k |-> "none"],
+   env |-> IF gla_acts = <<>> THEN [old |-> old, prior |-> gla_prior, posted |-> posted]
+           ELSE [old |-> old, prior |-> gla_prior, posted |-> posted, gla_acts |-> gla_acts]]
+GlaEnterCtx(ev, env) ==
+  IF "gla_acts" \in DOMAIN env
+  THEN [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE, prior |-> env.prior, posted |-> env.posted, gla_acts |-> env.gla_acts]
+  ELSE [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE, prior |-> env.prior, posted |-> env.posted]
 
 Alive(p) == status[p].alive
 (* Processes started during the run. The scenario has spare processes      *)
@@ -614,11 +624,19 @@ TimeOpts(x) == IF IsTup(x, 3) THEN <<>> ELSE IF IsList(Elem(x, 4)) THEN Elem(x, 
 AbsTime(x) == LET opts == TimeOpts(x) IN opts # <<>> /\ Elem(opts[Len(opts)], 2) = True
 IdleTimer(p, idle) ==
   LET time == IF IsInt(idle) THEN idle ELSE Elem(idle, 2)
-  IN
+      \* (that one is a timer of its own; the integer is the time of a receive)
+      gla_as(t) == IF IsInt(idle) THEN t ELSE [x \in DOMAIN t \cup {"gla_timer"} |-> IF x = "gla_timer" THEN TRUE ELSE t[x]]
+  IN gla_as(
   [ref |-> IdleRef(p), to |-> TPid(p),
    msg |-> IF IsInt(idle) THEN TAtom("timeout") ELSE Elem(idle, 3), at |-> IF ~IsInt(idle) /\ AbsTime(idle) THEN time.i ELSE sys.now + time.i,
    time |-> time, ev |-> NoneT, nm |-> NoneT, gone |-> FALSE, ack |-> NoProc, kind |-> "idle",
-   done |-> FALSE, fly |-> FALSE]
+   done |-> FALSE, fly |-> FALSE])
+\* After a request of sys the loop of a GenServer begins its receive again,
+\* with the whole time.
+GlaIdleAgain(s, p) ==
+  IF ~GlaClock THEN s
+  ELSE [s EXCEPT !.timers = {IF t.ref = IdleRef(p) /\ "gla_timer" \notin DOMAIN t
+                             THEN [t EXCEPT !.at = s.now + t.time.i] ELSE t : t \in @}]
 
 \* A timer for a pid goes with that process (ERTS cancels the timers of a
 \* process first thing when it exits): one that is still listed for a
@@ -772,6 +790,18 @@ SignalKind(d) == CASE d[4] = "cutexit" -> "farexit"
 DownOnWay(p, d, ref) == d[1] = p /\ SignalKind(d) = "down" /\ IsDownFor(d[2], ref)
 DropDown(D, p, ref) == LET ds == {d \in D : DownOnWay(p, d, ref)}
                        IN  IF ds = {} THEN D ELSE Passed(D, CHOOSE d \in ds : TRUE)
+\* whether the monitor is there for demonitor/2 to remove
+GlaMonitors(p, ref) ==
+  \/ \E m \in sys.mons : m.ref = RefOf(ref) /\ m.by = p
+  \/ \E d \in sys.doomed : (d[3] = p /\ MonSignal(d, RefOf(ref))) \/ DownOnWay(p, d, ref)
+\* The mailbox q of p after the flush of demonitor/2. When the monitor was
+\* there nothing is flushed. Else the first message {_, Ref, _, _, _} goes,
+\* whatever its first element is (erts_internal:flush_monitor_messages/3).
+GlaFlushed(q, p, ref) ==
+  IF GlaMonitors(p, ref) THEN q
+  ELSE LET i == FirstMatchIdx(q, LAMBDA m : /\ m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 2) = ref
+                                            /\ ("al" \in DOMAIN m => AliasOf(m.al) # NoProc))
+       IN  IF i = 0 THEN q ELSE RemoveAt(q, i)
 \* the monitor of a call to another node and its alias are taken away
 \* (and the monitor request, when it is still on its way to a name, or
 \* the DOWN message, when that is)
@@ -1494,14 +1524,13 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("demonitor/2 with options other than :flush and :info is not modelled")
          \* (with :info: whether the monitor was there to be removed)
          ELSE IF Len(g2) = 2 /\ \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("info")
-         THEN SysOk(Bool((\E m \in sys.mons : m.ref = RefOf(g2[1]) /\ m.by = p)
-                         \/ \E d \in sys.doomed : (d[3] = p /\ MonSignal(d, RefOf(g2[1]))) \/ DownOnWay(p, d, g2[1])),
+         THEN SysOk(Bool(GlaMonitors(p, g2[1])),
                     [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
                                 !.doomed = IF RefOf(g2[1])[1] = p THEN DropDown(DropMon(@, RefOf(g2[1])), p, g2[1]) ELSE @,
                                 !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
                                                      \/ a.mode # "demonitor"}],
                     IF \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("flush")
-                    THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
+                    THEN [mb EXCEPT ![p] = GlaFlushed(@, p, g2[1])]
                     ELSE mb)
          \* (the monitor of another process stays: only who monitors can
          \* take a monitor away)
@@ -1510,7 +1539,7 @@ SysCall(p, op, g2, mb, loc) ==
                                       !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
                                                            \/ a.mode # "demonitor"}],
                     IF Len(g2) = 2 /\ g2[2] # Nil
-                    THEN [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1]))]
+                    THEN [mb EXCEPT ![p] = GlaFlushed(@, p, g2[1])]
                     ELSE mb)
     \* a request made with send_request: its replies carry [alias | Ref]
     [] op = "alias_tag" ->
@@ -2162,6 +2191,8 @@ SmResult(p, v, ctx, mb) ==
       THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
       ELSE IF enter /\ f.kind = "go" /\ f.state # SmKeep /\ f.state # Elem(st[p], 1)
       THEN SmBadR("bad_state_enter_return_from_state_function", v)
+      ELSE IF enter /\ ~GlaSmUpdates /\ (\E i \in 1..Len(f.acts) : ActTimer(f.acts[i]) /\ ActTime(f.acts[i]) = TAtom("update"))
+      THEN SmUnsup("the timeout update in a state enter call, where the atom update is made while the program runs, is not modelled")
       ELSE IF gla_invalid # {}
       THEN LET n == CHOOSE i \in gla_invalid : \A j \in gla_invalid : i <= j
                why == bad(f.acts[n])
@@ -2182,12 +2213,23 @@ SmResult(p, v, ctx, mb) ==
             posted  == pset # {} /\ ActPost(acts[CHOOSE i \in pset : \A j \in pset : j <= i])
             post1   == IF ~init /\ posted
                        THEN Append(sm.post, [type |-> ctx.ev.type, content |-> ctx.ev.content])
+                       \* ({postpone, false} of the enter call after repeat_state)
+                       ELSE IF enter /\ ctx.posted < 0 /\ (\E i \in 1..Len(acts) : ActUnpost(acts[i]))
+                       THEN RemoveAt(sm.post, -ctx.posted)
                        ELSE sm.post
             nx      == SelectSeq(acts, ActNext)
             nexts   == [i \in 1..Len(nx) |-> [type |-> Elem(nx[i], 2), content |-> Elem(nx[i], 3)]]
             \* timeouts in the order given; a later one of the same kind (and
             \* name) replaces an earlier one before anything is started
-            ta      == SelectSeq(acts, ActTimer)
+            \* (gen_statem handles the timeouts of a callback and of the
+            \* state enter call that follows as one list, after that call.
+            \* It matters for the time update, so where the code has that
+            \* atom the first callback's wait for the enter call: gla_acts)
+            gla_own  == SelectSeq(acts, ActTimer)
+            gla_hold == GlaSmUpdates /\ ~enter /\ f.kind = "go" /\ SmEnters(p) /\ (init \/ changed \/ SmRepeats(v))
+            ta      == IF gla_hold THEN <<>>
+                       ELSE IF f.kind = "go" /\ "gla_acts" \in DOMAIN ctx THEN ctx.gla_acts \o gla_own
+                       ELSE gla_own
             tm      == [i \in 1..Len(ta) |-> SmTimer(p, ta[i])]
             lasts   == SelectSeq([i \in 1..Len(tm) |-> i],
                                  LAMBDA i : ~\E j \in (i + 1)..Len(tm) :
@@ -2236,7 +2278,8 @@ SmResult(p, v, ctx, mb) ==
             kept    == {[t EXCEPT !.msg = Upd(t.ref, t.nm, @)] : t \in kept0}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
         IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
-             posted |-> IF changed /\ posted THEN Len(nexts) + Len(post1) ELSE 0,
+             posted |-> IF ~posted \/ init THEN 0 ELSE IF changed THEN Len(nexts) + Len(post1) ELSE -Len(post1),
+             gla_acts |-> IF gla_hold THEN gla_own ELSE <<>>,
              replies |-> replies(acts), cancel |-> cancel, upd |-> upd,
              sys |-> [sys EXCEPT
                         !.timers = kept \cup armed,
@@ -2499,7 +2542,7 @@ Return(p, v, mb, ctx, lst) ==
                       enters == /\ SmEnters(p) /\ r.kind = "go" /\ "enter" \notin DOMAIN ctx
                                 /\ (ctx.k = "sminit" \/ r.state # Elem(st[p], 1) \/ SmRepeats(v))
                       from  == IF ctx.k = "sminit" THEN r.state ELSE Elem(st[p], 1)
-                      next  == IF enters THEN EnterFrame(from, IF ctx.k = "sminit" THEN s ELSE st[p], r.posted) ELSE IdleFrame
+                      next  == IF enters THEN EnterFrame(from, IF ctx.k = "sminit" THEN s ELSE st[p], r.posted, r.gla_acts) ELSE IdleFrame
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
                       ELSE IF more # <<>>
                       THEN Local(p, e.mb,
@@ -2598,6 +2641,10 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
                          env |-> WithRaise(stk[i].env, class, reason)], st[p], lst)
       ELSE DieA(p, ExitReason(class, reason), RawReason(reason), mb, ctx, lst)
 
+\* what the cast functions of GenServer, gen_server and gen_statem have a
+\* clause for (anything else is a function_clause)
+GlaCastDest(t) == \/ IsPid(t) \/ IsAtom(t) \/ GlobalName(t) \/ IsTagged(t, 3, "via")
+                  \/ IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ IsAtom(Elem(t, 2))
 MailDest(p, o) == IF o.tag = "cast" THEN ServerAt(p, o.to) ELSE IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
 \* to a name of another node: on its way to whoever has the name when it
 \* arrives (step 119; {:global, Name} is a name of :global for a cast)
@@ -2812,12 +2859,15 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
                                                    ELSE 0]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
+    [] o.tag = "cast" /\ ~GlaCastDest(o.to) ->
+         Raise(p, o, TAtom("error"), TAtom("function_clause"), mb, ctx, lst)
     [] WaitMail(p, o) ->
          IF Cardinality(Between(p, MailTo(p, o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailTo(p, o)>>, lst)
          ELSE Local(p, mb, Continue(o, ctx), st[p], lst)
-    [] o.tag = "cast" /\ ~WaitMail(p, o) ->
+    [] o.tag = "cast" /\ GlaCastDest(o.to) /\ ~WaitMail(p, o) ->
+         \* (a via name of a registry that is not there: cast catches it)
          IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
-         THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
+         THEN Local(p, mb, Continue(o, ctx), st[p], lst)
          ELSE SendOrDrop(p, ServerAt(p, o.to), [k |-> "cast", req |-> o.req],
                          mb, Continue(o, ctx), lst)
     [] o.tag = "send" /\ ~WaitMail(p, o) ->
@@ -3208,6 +3258,12 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                   THEN LET via == Elem(ctx.name, 3)
                            gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
                        IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
+                  \* (a gen_statem without terminate/3 that stops with a reply
+                  \* is dead now: the reply to another node goes on its way)
+                  ELSE IF halt' = <<>> /\ GlaNodes # {} /\ ~status'[p].alive /\ ctx.k \in {"statem", "sminit"}
+                          /\ (o.tag = "ret" \/ (o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")))
+                  THEN LET gla_v == IF o.tag = "ret" THEN o.val ELSE o.raw
+                       IN  FarSent(sys, p, SmFirst(p, gla_v, ctx, SmResult(p, gla_v, ctx, mb)))
                   ELSE IF halt' # <<>> \/ ~status'[p].alive \/ frame'[p].pc = "gla_unname" THEN sys
                   \* (a call to another node: its monitor and its request)
                   ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
@@ -3222,7 +3278,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                   ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
                   ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
                                                 EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
-                  ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to)
+                  ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to) /\ (o.tag = "send" \/ GlaCastDest(o.to))
                   THEN Dial(sys, NodeAt(p), AddrNode(p, o.to))
                   ELSE IF o.tag = "sys"
                   THEN (LET r == SettledCall(p, o, mb, gla_call)
@@ -3412,15 +3468,16 @@ SysAsked(p) ==
          gla_owner == IF via THEN RefOf(tag.it)[1] ELSE PidOf(Elem(from, 1))
          gla_away == gla_owner \in Procs /\ Remote(p, gla_owner)
          gla_ans == IF via THEN [k |-> "info", msg |-> ans.msg, al |-> RefOf(tag.it)] ELSE ans
+         gla_again == GlaIdleAgain(sys, p)
      IN  IF Elem(m.msg, 3) # TAtom("get_state")
          THEN Halt(<<"unsupported", "a sys request to a GenServer or a gen_statem other than get_state and terminate">>, lst)
               /\ UNCHANGED sys
          ELSE IF gla_away
          THEN /\ Local(p, mb, IdleFrame, st[p], lst)
-              /\ sys' = IF Apart(p, NodeAt(gla_owner)) THEN sys
-                        ELSE [Dial(sys, NodeAt(p), NodeAt(gla_owner)) EXCEPT
+              /\ sys' = IF Apart(p, NodeAt(gla_owner)) THEN gla_again
+                        ELSE [Dial(gla_again, NodeAt(p), NodeAt(gla_owner)) EXCEPT
                                 !.doomed = @ \cup {Signal(p, gla_owner, gla_ans, "mail")}]
-         ELSE /\ UNCHANGED sys
+         ELSE /\ sys' = gla_again
               /\ IF to = NoProc \/ ~Alive(to) THEN Local(p, mb, IdleFrame, st[p], lst)
                  ELSE IF Len(mbox[to]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", to>>, lst)
                  ELSE Local(p, [mb EXCEPT ![to] = Append(@, ans)], IdleFrame, st[p], lst)
@@ -3685,7 +3742,7 @@ SmFlush(p) ==
 SmEnter(p) ==
   /\ frame[p].pc = "smenter"
   /\ LET ev  == [type |-> TAtom("enter"), content |-> frame[p].env.old]
-         ctx == [k |-> "statem", ev |-> ev, internal |-> FALSE, enter |-> TRUE, prior |-> frame[p].env.prior, posted |-> frame[p].env.posted]
+         ctx == GlaEnterCtx(ev, frame[p].env)
      IN  \E o \in {Via6(HandleEvent, p, ev.type, ev.content,
                          Elem(st[p], 1), Elem(st[p], 2), HeapOf(p))} :
            Apply(p, o, mbox, ctx,
@@ -5625,7 +5682,7 @@ GlaCanRun(p) ==
                   [] f.pc = "smenter" ->
                        LET gla_in == [type |-> TAtom("enter"), content |-> f.env.old]
                        IN GlaGoes(p, Via6(HandleEvent, p, gla_in.type, gla_in.content, Elem(st[p], 1), Elem(st[p], 2), HeapOf(p)), mbox,
-                                  [k |-> "statem", ev |-> gla_in, internal |-> FALSE, enter |-> TRUE, prior |-> f.env.prior, posted |-> f.env.posted],
+                                  GlaEnterCtx(gla_in, f.env),
                                   "event", gla_in)
                   [] f.pc = "cont" -> GlaGoes(p, Via4(HandleContinue, p, f.env.arg, st[p], HeapOf(p)), mbox, [k |-> "cont"], "run", <<>>)
                   [] f.pc = "timeout_zero" -> GlaGoes(p, Via4(HandleInfo, p, f.env.arg, st[p], HeapOf(p)), mbox, [k |-> "info"], "run", <<>>)

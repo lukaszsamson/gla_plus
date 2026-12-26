@@ -8447,3 +8447,62 @@ does not have, because the model does not look at which one it is.
 
 `test/step193_small_gaps_test.exs` compares the programs with the BEAM, 300
 runs each.
+
+## Step 194: state enter calls, the idle timeout, casts, the last reply of a gen_statem, and the flush of `demonitor/2`
+
+Five entries of a review of the kernel and one finding of another reviewer.
+Every program in `test/step194_behaviour_fixes_test.exs` runs on the BEAM too.
+
+**The time `update` in a state enter call.** gen_statem puts the timeout
+actions of a callback and those of the state enter call that follows into one
+list, and handles the list after the enter call, against the timers from
+before the transition. The model started the callback's timeouts first. So
+`{:timeout, :update, :y}` in the enter call changed the timeout the callback
+had just asked for, and the event came at that timeout's time. On the BEAM no
+such timeout runs yet and the event comes at once. With a timer that was
+running before, the BEAM keeps its time and gives it the new content, also
+when the callback had given it a new time or cancelled it. Now the callback's
+timeouts wait in the frame of the enter call (`gla_acts`), and are resolved
+with those of the enter call. This is done only where the generated code has
+the atom `update` (`GlaSmUpdates`), so that the states of other programs stay
+as they were. A program that makes the atom while it runs, and returns it from
+an enter call, stops the check as unsupported.
+
+**`{:postpone, false}` in the enter call after `repeat_state`.** It takes back
+the `:postpone` of the callback, as it does after `next_state`. The model kept
+the event, and delivered it again in the next state. The frame of the enter
+call now says where the event is among the postponed ones (a negative
+`posted`).
+
+**`:sys.get_state` and the idle timeout of a GenServer.** An integer timeout is
+the time of the `receive` in gen_server's loop. After a request of `sys` the
+loop starts again with the whole time. The model left the timer as it was.
+With a clock it now starts the time again. `{:timeout, Time, Message}` of
+OTP 28 is a timer of its own, which goes on; the model had that right.
+Without a clock nothing changes.
+
+**A cast to something that is no server.** `GenServer.cast/2`,
+`:gen_server.cast/2` and `:gen_statem.cast/2` raise `FunctionClauseError`
+unless they get a pid, an atom, two atoms in a tuple, `{:global, name}` or
+`{:via, module, name}`. The model returned `:ok`, for `{:ok, pid}` among
+others. The other way round, a cast to a `:via` name of a `Registry` that is
+not there is `:ok` on the BEAM (cast catches the error); the model raised
+`ArgumentError`.
+
+**The reply of `{:stop_and_reply, ...}` to another node.** Without
+`terminate/3` the process is dead in the step that sends the reply, and the
+model then left out the signals of that step. The reply is on its way now, as
+with `terminate/3`. The same goes for the replies that come before a bad
+action.
+
+**The flush of `demonitor/2`.** On OTP 27.3.4.21, 28.5.0.11 and 29.2.1, for a
+monitor with a tag (from `spawn_opt` or `:erlang.monitor/3`) and without one:
+
+| The monitor | What `:flush` removes |
+|---|---|
+| is there (`:info` says `true`) | nothing |
+| has fired, or never was one | the first message `{_, ref, _, _, _}`, whatever its first element is |
+
+The model removed every message with the monitor's own tag, and did so with an
+active monitor too. It differed only for a program that sends such tuples
+itself. It now does what the table says.

@@ -8301,3 +8301,42 @@ the 25 runs the registrar was not stopped in time and the name had gone
 before the cut. The fixture now looks for a second, and the test leaves a
 run of the second kind out, as it leaves out the late ones (15 of 15
 after).
+
+## Step 191. `spawn_opt` with a tagged monitor
+
+`:erlang.spawn_opt(fun, monitor: [tag: T])` starts a process and monitors
+it in one operation, as `spawn_monitor` does. The message of the monitor
+has `T` where `:DOWN` is: `{T, ref, :process, pid, reason}`.
+`Kernel.ParallelCompiler` starts its loader so.
+
+The model has this now, for `:erlang.spawn_opt/2,4` and
+`Process.spawn/2,4`, with `link` too. The monitor is the one that
+`monitor(:process, pid, tag: T)` makes, and it is there in the same step as
+the process. `monitor: []` is `monitor`. The compiler reads the options from
+the call and hands the kernel the mode `{:tag, T}` or `{:tag, T, :link}`.
+`campaigns/parallel_compiler/tagged_monitor.exs` passes, exhaustively, with
+8 states.
+
+What stops the check as unsupported:
+
+- `monitor: [alias: _]` and every other option of a monitor. The message
+  names the option.
+- A list of monitor options that is not written out in the call
+  (`monitor: opts`). The message says so.
+- The whole list of options as a value with a `{:monitor, _}` in it. The
+  message is the general one, "spawn_opt with options other than link and
+  monitor".
+- `tag` or `monitor` given twice. On the BEAM the last one counts.
+
+`test/step191_tagged_spawn_monitor_test.exs` runs ten programs in the model
+and 300 times each on the BEAM (OTP 28.5.0.11). Seven have one outcome in
+the model, which is the only one of the BEAM. For the two that give the
+monitor up, the child can end before that or after it: the model has both
+outcomes, and the BEAM showed no other. The tenth expects `:DOWN` and has a
+counterexample.
+
+Nothing changes without the option: `scripts/compare_checks.sh` against
+`3c5b79e`, on its default list, has 104 checks and 0 different.
+
+`test/step189_reports_test.exs` expects that this very option
+(`monitor: [tag: :mine]`) is unsupported. That case fails since this step.

@@ -3100,6 +3100,74 @@ defmodule GlaPlus.Compiler do
     ])
   end
 
+  @spawn_monitor_unread "spawn_opt with a monitor option whose list is not written out in the call"
+
+  # spawn_opt(Fun, Options) with {monitor, MonitorOptions} among the
+  # options: the call it stands for. :none when there is no such option (or
+  # the list of options is a value: GlaPlus.Prelude.spawn_opt/2 matches it).
+  defp spawn_monitor_opts([fun, opts]) do
+    with {:ok, elems} <- list_elements(opts),
+         {[_ | _] = monitors, others} <- Enum.split_with(elems, &pair_of?(&1, :monitor)) do
+      plain? = &(:cerl.is_literal(&1) and :cerl.concrete(&1) in &2)
+
+      cond do
+        not Enum.all?(others, &plain?.(&1, [:link, :monitor])) ->
+          {:unsupported, "spawn_opt with options other than link and monitor"}
+
+        length(monitors) > 1 or Enum.any?(others, &plain?.(&1, [:monitor])) ->
+          {:unsupported, "spawn_opt with the option monitor more than once"}
+
+        true ->
+          [_, monitor_opts] = :cerl.tuple_es(hd(monitors))
+          spawn_tag(fun, others, list_elements(monitor_opts))
+      end
+    else
+      _ -> :none
+    end
+  end
+
+  defp spawn_tag(_fun, _links, :error), do: {:unsupported, @spawn_monitor_unread}
+
+  # {monitor, []} is monitor
+  defp spawn_tag(fun, links, {:ok, []}) do
+    opts = :cerl.abstract(if(links == [], do: [:monitor], else: [:link, :monitor]))
+    {:ok, :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:spawn_opt), [fun, opts])}
+  end
+
+  # the kernel's mode: {tag, Tag}, as for an erpc, or {tag, Tag, link}
+  defp spawn_tag(fun, links, {:ok, elems}) do
+    case Enum.reject(elems, &pair_of?(&1, :tag)) do
+      [] when length(elems) == 1 ->
+        [_, tag] = :cerl.tuple_es(hd(elems))
+        link = if links == [], do: [], else: [:cerl.c_atom(:link)]
+        mode = :cerl.c_tuple([:cerl.c_atom(:tag), tag | link])
+
+        {:ok,
+         :cerl.c_call(:cerl.c_atom(GlaPlus.Prelude), :cerl.c_atom(:spawn_tagged), [fun, mode])}
+
+      [] ->
+        {:unsupported, "spawn_opt with the monitor option tag more than once"}
+
+      [other | _] ->
+        name = if :cerl.is_c_tuple(other), do: List.first(:cerl.tuple_es(other)), else: other
+
+        {:unsupported,
+         if(name != nil and :cerl.is_literal(name),
+           do:
+             "spawn_opt with the monitor option #{inspect(:cerl.concrete(name))} (tag is the only one the model has)",
+           else: @spawn_monitor_unread
+         )}
+    end
+  end
+
+  # {Key, _} with the key written out
+  defp pair_of?(node, key) do
+    :cerl.is_c_tuple(node) and
+      match?([_, _], :cerl.tuple_es(node)) and
+      :cerl.is_literal(hd(:cerl.tuple_es(node))) and
+      :cerl.concrete(hd(:cerl.tuple_es(node))) == key
+  end
+
   defp comp_call(node, env, ctx, k) do
     m = :cerl.call_module(node)
     f = :cerl.call_name(node)
@@ -3219,6 +3287,15 @@ defmodule GlaPlus.Compiler do
         {:ok, code} = lit(:gla_re_pattern)
         {_, kf} = k
         kf.({code, no_fv()})
+
+      # spawn_opt with {monitor, Options}: the list is read here, so that
+      # the message can name an option the model does not have
+      mfa in [{:erlang, :spawn_opt, 2}, {Process, :spawn, 2}] and
+        stub(elem(mfa, 0), elem(mfa, 1), 2) == nil and spawn_monitor_opts(args) != :none ->
+        case spawn_monitor_opts(args) do
+          {:ok, call} -> comp_call(call, env, ctx, k)
+          {:unsupported, what} -> unsup(what, ctx)
+        end
 
       # (not inside the prelude's own function for it: there the call
       # means the function it replaces)
@@ -4109,6 +4186,7 @@ defmodule GlaPlus.Compiler do
     {:erlang, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")", @spawn_arity]},
     {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},
     {GlaPlus.Prelude, :spawn_link_monitor, 1} => {"spawn", [0, "TAtom(\"link_monitor\")"]},
+    {GlaPlus.Prelude, :spawn_tagged, 2} => {"spawn", [0, 1]},
     {:proc_lib, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
     {:proc_lib, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
     # names given during the run

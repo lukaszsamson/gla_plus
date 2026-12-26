@@ -70,6 +70,6 @@ mix gla.check campaigns/parallel_compiler/tagged_monitor.exs --exhaustive
 This isolates the `:erlang.spawn_opt/2` option used by
 `Kernel.ParallelCompiler.load_module/3`. The monitor delivers a
 `{{:module_loaded, ModA}, ref, :process, pid, :normal}` message. GLA+
-currently stops as unsupported. The spike's `to_path` scenario approximates
-this with a send before exit, so it cannot establish the order of the
-loader's death and the notification.
+has had the option since step 191, and the check passes. The spike's
+`to_path` scenario still approximates it with a send before exit, so it
+cannot establish the order of the loader's death and the notification.

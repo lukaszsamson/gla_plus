@@ -1645,6 +1645,15 @@ SysCall(p, op, g2, mb, loc) ==
                                                            !.mons = @ \cup
                                                   {[ref |-> <<p, refc[p]>>, by |-> p, of |-> q,
                                                     obj |-> TPid(q)]}], mb)))
+                        \* {monitor, [{tag, Tag}]}: {tag, Tag}, or {tag, Tag, link}
+                        \* (spawn_opt/2 takes a function of any arity)
+                        [] IsTup(g2[2], 2) \/ IsTup(g2[2], 3) ->
+                             born(OneRef(SysOk(TTup(<<TPid(q), TRef(p, refc[p])>>),
+                                               [sys EXCEPT !.links = IF IsTup(g2[2], 3) THEN @ \cup {{p, q}} ELSE @,
+                                                           !.mtag = @ \cup {<<<<p, refc[p]>>, Elem(g2[2], 2)>>},
+                                                           !.mons = @ \cup
+                                                  {[ref |-> <<p, refc[p]>>, by |-> p, of |-> q,
+                                                    obj |-> TPid(q)]}], mb)))
                         [] OTHER -> born(SysOk(TPid(q), sys, mb))
     [] op \in {"register", "pg_new"} ->        \* register(Name, Pid)
          IF ~IsAtom(g2[1]) \/ ~IsPid(g2[2]) \/ g2[1] = TAtom("undefined") THEN SysBad

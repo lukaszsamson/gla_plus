@@ -737,7 +737,7 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
     Process.put(:gla_spawns, false)
-    for {{:gla_dyn_effect, _, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_dyn_effect, _, _, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
     Process.delete(:gla_named)
     Process.put(:gla_named_given, Keyword.get(opts, :named))
     Process.put(:gla_start_mods, MapSet.new())
@@ -4587,7 +4587,10 @@ defmodule GlaPlus.Compiler do
     end
 
     own = MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), caller)
-    key = {:gla_dyn_effect, own, atom.(m), atom.(f), arity}
+
+    # As in effect_target?, a shared table access ends a process step
+    # even when it is permitted inside the protected part of a try.
+    key = {:gla_dyn_effect, Process.get(:gla_ets_steps), own, atom.(m), atom.(f), arity}
 
     case {MapSet.size(seen), Process.get(key)} do
       {0, known} when is_boolean(known) ->

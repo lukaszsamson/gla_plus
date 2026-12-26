@@ -22,6 +22,10 @@ defmodule GlaPlus.Emit do
 
   @doc "Returns `{tla_text, %Compiler{}}`."
   def code(scenario, opts \\ []) do
+    Compiler.with_inputs(fn -> emit_code(scenario, opts) end)
+  end
+
+  defp emit_code(scenario, opts) do
     servers = scenario.servers
     clients = scenario.clients
     modules = scenario.modules

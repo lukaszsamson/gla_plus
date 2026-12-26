@@ -49,10 +49,15 @@ checked in a random simulation. Only wall time covers the whole check,
 including any retry with node steps apart.
 
 `mix gla.compare examples/counter/lost_update.exs examples/counter/repaired.exs`
-checks both scenarios and shows fields that differ, including observations,
-coverage, trace and state counts. It exits with 1 for differences, 2 for
-unsupported or inconclusive results and 0 for agreement. Two counterexamples
-can agree. Neither command uses the result cache.
+checks both scenarios and shows fields that differ, including coverage
+and state counts. For a trace it reports the first differing step. For
+terminal observations it compares the sorted lists and shows the first
+difference. These positions count from 1.
+
+The command exits with 0 for agreement, 1 for differences, 2 for an
+unsupported or inconclusive result and 3 when the task cannot run the
+comparison, for example because a scenario file is missing. Two
+counterexamples can agree. Neither command uses the result cache.
 
 ## Reusing an exhaustive pass
 

@@ -8,12 +8,12 @@
 #   GLA_TIER=full scripts/compare_checks.sh ../before   with the full tier
 #
 # The tests run with their usual assertions and with a formatter that
-# writes down each result (test/support/check_recorder.ex, copied to the
-# other checkout). Compared: the verdict, the property, the reason, the
+# writes down each result (test/support/check_recorder.ex, loaded from
+# this checkout). Compared: the verdict, the property, the reason, the
 # counts of states, the depth, the ends, the coverage, the trace step by
-# step, and which runs of TLC there were. Exit status 1 if anything is
-# different. The records and logs are in _gla/compare; a record of the
-# other checkout is used again with KEEP=1.
+# step, and which runs of TLC there were. A difference, a failed test
+# run or no recorded checks gives a nonzero exit status. Records and logs
+# are in _gla/compare. KEEP=1 reuses a successful run of the other tree.
 cd "$(dirname "$0")/.." || exit 1
 here=$(pwd -P)
 other=$(cd "${1:?the other checkout}" && pwd -P) || exit 1
@@ -35,21 +35,39 @@ shift
 export GLA_FUZZ_PROGRAMS="${GLA_FUZZ_PROGRAMS:-1}" GLA_FUZZ_STATEM="${GLA_FUZZ_STATEM:-3}" \
   GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-1}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
 out=$here/_gla/compare
-mkdir -p "$out"
-[ "$here" = "$other" ] ||
-  cp test/support/check_recorder.ex "$other/test/support/check_recorder.ex" || exit 1
+mkdir -p "$out" || exit 1
 
-record() {
+record() (
   tree=$1 to=$2
   shift 2
-  rm -f "$to"
-  cd "$tree" && GLA_CHECKS="$to" MIX_ENV=test mix test --seed 0 --max-cases 1 \
-    --formatter ExUnit.CLIFormatter --formatter GlaPlus.CheckRecorder "$@" >"$to.log" 2>&1
+  # The formatter finishes even when a test fails. Only publish its
+  # record for KEEP=1 after Mix reports success.
+  rm -f "$to" || exit 1
+  tmp=$(mktemp "$to.XXXXXX") || exit 1
+  trap 'rm -f "$tmp"' EXIT
+  cd "$tree" || exit 1
+  set -- test --seed 0 --max-cases 1 --formatter ExUnit.CLIFormatter \
+    --formatter GlaPlus.CheckRecorder "$@"
+  # In an older checkout, load the current formatter after compilation
+  # without replacing that checkout's source.
+  recorder=test/support/check_recorder.ex
+  if ! cmp -s "$recorder" "$here/$recorder"; then
+    set -- do run --no-start -r "$here/$recorder" + "$@"
+  fi
+  GLA_CHECKS="$tmp" MIX_ENV=test mix "$@" >"$to.log" 2>&1
+  status=$?
   tail -n 3 "$to.log"
-  cd "$here" || exit 1
-}
-[ -n "$KEEP" ] && [ -f "$out/before" ] || record "$other" "$out/before" "$@"
-record "$here" "$out/after" "$@"
+  [ "$status" -eq 0 ] || exit "$status"
+  if [ ! -s "$tmp" ]; then
+    echo "No checks recorded in $tree (see $to.log)" >&2
+    exit 1
+  fi
+  mv "$tmp" "$to"
+)
+if [ "$KEEP" != 1 ] || [ ! -f "$out/before" ]; then
+  record "$other" "$out/before" "$@" || exit $?
+fi
+record "$here" "$out/after" "$@" || exit $?
 MIX_ENV=test mix run --no-start -e '
   [a, b] = System.argv()
   unless GlaPlus.CheckRecorder.compare(a, b), do: System.halt(1)

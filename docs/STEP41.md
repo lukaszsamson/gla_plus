@@ -8747,3 +8747,16 @@ worker of an `:erpc` request has the leader of the caller, as on real nodes.
 **Timers.** With `async_signals`, or with nodes, a timer waits until nothing
 is on its way. That is not new, but the assumption said that a timer may
 fire at any moment. It now says when it does not.
+
+## Steps 194 to 197: validation
+
+On `4a3c91d` (the four steps of the review of 26 December, the fixed
+fingerprint function, GPT's `codex/process-laws`): `scripts/matrix.sh` gave
+1,978, 1,980 and 1,980 passed, none failed, in 1,217, 1,346 and 1,260 s.
+`scripts/check.sh`: 547 passed.
+
+After it, GPT's `codex/registry-partitions`, `codex/followups-197` and
+`codex/translate-next` merged together: `scripts/check.sh` 555 passed, their
+own and the neighbouring test files in the full tier 111 passed, and the
+default list of `scripts/compare_checks.sh` against `4a3c91d` 104 checks,
+none different. The matrix has not run on these three.

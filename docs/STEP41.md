@@ -8259,3 +8259,31 @@ temporary files and the numbers in generated names were made equal.
   the looks at least in the others. The model has no such run.
 - While nobody has decided or applied anything, the model has the early
   connection also where both lockers have their locks.
+
+## Validation before beta.3
+
+On the candidate `21c3308` (step 188, the report fixes and the version),
+with the three pairs 1.19.7 on OTP 27.3.4.21, 1.20.5 on OTP 28.5.0.11 and
+1.21.0-rc.0 on OTP 29.2.1.
+
+- `scripts/matrix.sh`: 1,815, 1,816 and 1,816 passed, none failed, in
+  2,523, 1,280 and 1,269 s. The first pair ran while other tests used the
+  machine. In that first run the pair on OTP 28 had one failure, in
+  `test/step155_global_races_test.exs:334` ("a replacement that comes too
+  late takes the old name away"): real nodes gave `{true, []}` where the
+  test expects `{true, [:none, :left]}`. Alone on a quiet machine the test
+  passed 12 times of 12, and the pairs on OTP 28 and 29 were run again
+  with nothing else running; the numbers above are of those runs.
+- `scripts/check.sh` with dialyzer: 470 passed, none failed.
+- Replay with `GLA_REPLAY_RUNS=20`, one `mix test` per file: the eleven
+  replay files on OTP 28, 193 tests; the name-server and timer files
+  (steps 156, 171 and 176) on OTP 27 and 29, 32 tests each. No test
+  failed. As one process per pair the files do not finish in 50 minutes:
+  step 156 alone takes 8,500 to 8,800 s and step 174 5,300 s.
+- `mix docs --warnings-as-errors` and `mix hex.build`; the unpacked
+  package as a path dependency of a new project ran three examples
+  with the verdicts their files state.
+
+Not checked here: the install as a git dependency, which needs the
+tag, `scripts/slow.sh --gla`, which runs nothing at present, and
+`scripts/fuzz.sh` at full size, which is not a gate.

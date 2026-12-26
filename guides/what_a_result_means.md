@@ -83,6 +83,23 @@ deadlock is printed separately. It may show a different bug. The original
 remains the input to diagnosis and replay, and the original exit status
 stands. Finding no alternative tells us nothing about minimality.
 
+For example, try the job lost during shutdown from the repository root.
+
+```sh
+mix gla.check examples/shutdown/lost_job.exs --random 100 --depth 100 --seed 1 --workers 1 --shorter
+```
+
+If the alternative reports seed 2 and depth 22, run it directly with
+the same run count and a single worker.
+
+```sh
+mix gla.check examples/shutdown/lost_job.exs --random 100 --depth 22 --seed 2 --workers 1
+```
+
+Use the values printed by your run. Keep the scenario, toolchain and
+sources unchanged. Copy any output you want to keep before rerunning
+the same scenario, as a new run may remove the old run directory.
+
 ## A counterexample
 
 The trace is a sequence of steps of the model. Each step is one process

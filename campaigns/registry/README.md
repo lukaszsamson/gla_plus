@@ -7,7 +7,7 @@ mix run campaigns/registry/model.exs
 elixir campaigns/registry/beam.exs
 ```
 
-The model runs the installed Registry with one partition, shared ETS and
+The first four checks run the installed Registry with one partition, shared ETS and
 a quiet clock. Pass `dispatch`, `duplicates`, `reclaim` or `replace` to select a case.
 
 * Dispatch races the owner's unregister. The final lookup is empty in
@@ -33,6 +33,54 @@ a quiet clock. Pass `dispatch`, `duplicates`, `reclaim` or `replace` to select a
 The BEAM run forces both dispatch orders and runs all cases with one,
 two and four partitions. It additionally kills a unique registry's PID
 partition, waits for all the partitions to restart and checks that the
-surviving owner has lost the old entry and can register anew. The model
-does not exercise the multi-partition hash or this restart. These are
-standalone experiments, outside the test tiers.
+surviving owner has lost the old entry and can register anew. The following checks take two of those partitions into the model.
+All these experiments run outside the test tiers.
+
+
+## Two partitions
+
+Run from the root of GLA+.
+
+```sh
+mix run campaigns/registry/dispatch.exs
+mix run campaigns/registry/restart.exs
+elixir campaigns/registry/partitions_beam.exs
+```
+
+**Handoff during dispatch.** The old subscriber's callback waits for the
+old subscriber to unregister, then for a new one to register. The two
+registrations never overlap. The final lookup must contain only the new
+subscriber. Which callbacks did this one dispatch invoke?
+
+| Old and new PID partitions | Serial | Parallel |
+| --- | --- | --- |
+| Same | Old only | Old only |
+| 1 to 0 | Old then new | Old only, or old then new |
+| 0 to 1 | Old only | Old only, or old then new |
+
+The installed Registry visits partition 1 first in serial dispatch.
+When it visits 0, the new entry can already be there. Parallel dispatch
+starts a task per partition and either task can read first. A control
+requires the serial 1 to 0 case to refute the claim that only the old
+subscriber gets the event. A caller that needs one delivery per logical
+subscriber across handoff cannot infer that guarantee from the absence
+of overlapping registrations.
+
+Pass `serial` or `parallel` to `dispatch.exs` for one mode. Each model
+check requires all the outcomes in its cell and rejects others. The BEAM
+script checks each observed result and prints frequencies. A particular
+sample may miss the rarer parallel outcome.
+
+**Partition restart.** Both the key and its owner belong to partition 1.
+Kill partition 0 and keep the owner alive. A unique Registry restarts both
+partitions and the owner must register again. A duplicate Registry restarts
+only partition 0 and keeps the entry. The checks inspect the partition pids,
+the key lookup and the owner's keys after restart.
+
+**Scope.** The model runs the installed Registry with shared ETS. The only
+stub is `:erlang.phash2/2`. It assigns each owner its specified partition
+for the whole run and places `:topic` in partition 1 for the unique case.
+The BEAM script uses real pids whose hashes give those placements. The
+model uses a quiet clock to check the settled state after restart. The
+BEAM script waits for both children to be alive and the killed pid to be
+absent from the supervisor. Neither checks reads during the restart.

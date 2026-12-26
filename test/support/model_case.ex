@@ -34,6 +34,9 @@ defmodule GlaPlus.ModelCase do
     :ok
   end
 
+  @doc "Observe the clients' results without asking for a witness of a second outcome."
+  def results(view), do: view.result
+
   @doc "Terminal observations as Elixir-syntax strings, sorted."
   def terminals(result), do: result.terminals |> Enum.map(&Value.plain/1) |> Enum.sort()
 

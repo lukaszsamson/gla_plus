@@ -80,6 +80,12 @@ stay there too. Other tests above about five seconds are `:full`.
 after the others, one by one. One that belongs to the full tier has
 `@tag :full` and `@tag timing: :full`.
 
+The fast and full partitions start child BEAMs with two schedulers
+and busy waiting off by default. This keeps simultaneous boots of
+fresh peers from competing for every core. Explicit scheduler flags
+take precedence. The partition VMs themselves and the separate
+`:timing` run keep their usual settings.
+
 The generators of programs run in both tiers: with the size given in
 each test in the full tier, and fewer programs in the fast one
 (`GLA_FUZZ_*` in `scripts/partitions.sh`).

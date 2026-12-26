@@ -33,9 +33,9 @@ a quiet clock. Pass `dispatch`, `duplicates`, `reclaim` or `replace` to select a
 The BEAM run forces both dispatch orders and runs all cases with one,
 two and four partitions. It additionally kills a unique registry's PID
 partition, waits for all the partitions to restart and checks that the
-surviving owner has lost the old entry and can register anew. The following checks take two of those partitions into the model.
-All these experiments run outside the test tiers.
-
+surviving owner has lost the old entry and can register anew. The next
+checks model two partitions. All these experiments run outside the test
+tiers.
 
 ## Two partitions
 

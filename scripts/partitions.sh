@@ -13,11 +13,11 @@
 #
 # Each partition is a copy of the sources with a `_gla` and a TMPDIR of
 # its own, because tests write files with fixed names there, and names
-# made with System.unique_integer/1 are unique in one VM only. The build
-# (_build, made before) is copied too and compiled again there, since Mix
-# compiles everything for another directory. That must not be left to the
-# tests that run Mix tasks: `mix test` compiles without debug information,
-# which the model compiler reads. test/support/times.csv says how long
+# made with System.unique_integer/1 are unique in one VM only. Each copy
+# gets its own build too. The fast and full tiers use the very same
+# sources as the build made just before this script. Keep the beam files
+# even though their debug info names the original checkout. Fixtures are
+# still compiled in the partition. test/support/times.csv says how long
 # each file takes; the files are divided by that. Tests tagged :timing
 # (real time decides what they see) run after the partitions, one by one.
 #
@@ -119,12 +119,17 @@ run() {
   began=$(date +%s)
   (
     cd "$OUT/$name.dir/src" || exit 1
-    mix compile --no-deps-check >"$OUT/$name.compile" 2>&1 ||
-      { cat "$OUT/$name.compile"; exit 1; }
-    rm "$OUT/$name.compile"
+    # Run compile and test in one VM. A Mix task called from a test
+    # then sees compile already done and cannot trigger a rebuild
+    # without debug information. Leave the upstream builds alone.
+    set -- test --no-compile --no-deps-check "$@"
+    case "$TIER" in
+      fast|full) set -- do compile --no-deps-check --no-check-cwd + "$@" ;;
+      *) mix compile --no-deps-check || exit 1 ;;
+    esac
     TMPDIR="$OUT/$name.dir/tmp" MIX_TEST_PARTITION=$name \
       perl -e 'alarm shift; exec @ARGV or die $!' "$left" \
-      mix test --no-compile --no-deps-check "$@"
+      mix "$@"
   ) >"$OUT/$name.log" 2>&1
   status=$?
   if [ "$status" -eq 142 ]; then

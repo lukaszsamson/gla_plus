@@ -10,6 +10,8 @@
   `mix gla.compare BEFORE.exs AFTER.exs` compares two results. It shows
   the first differing trace step or sorted observation. A failure to run
   the comparison after the task starts gives status 3.
+- `mix gla.check --export-test PATH_test.exs` writes an ExUnit test for a
+  counterexample. It requires the scenario to pass exhaustively.
 - `mix gla.check --explain` suggests how to investigate incomplete
   searches, missing coverage and common bounds.
 - Translation reads Core Erlang only for candidate callbacks and reuses

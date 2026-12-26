@@ -11,6 +11,9 @@ defmodule Mix.Tasks.Gla.Check do
 
     * `--explain` - suggest what to check next for common bounds,
       incomplete searches and missing coverage. Does not rerun TLC.
+    * `--export-test PATH_test.exs` - for a counterexample, write an ExUnit
+      test that loads this scenario and requires an exhaustive pass.
+      Takes one scenario. Never overwrites a file.
     * `--cache` - reuse TLC output for an identical exhaustive pass. Off by default.
       Translation still runs. See the guide "What a result means" for limits.
     * `--diagnose` - show recorded dependencies and ask TLC to compare
@@ -70,6 +73,7 @@ defmodule Mix.Tasks.Gla.Check do
         strict: [
           cache: :boolean,
           explain: :boolean,
+          export_test: :string,
           diagnose: :boolean,
           diagnose_html: :boolean,
           replay: :boolean,
@@ -86,9 +90,14 @@ defmodule Mix.Tasks.Gla.Check do
     if invalid != [] or paths == [] or
          ((opts[:depth] || opts[:seed]) && !opts[:random]) do
       cannot_run(
-        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--explain] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]",
+        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--explain] [--export-test PATH_test.exs] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]",
         []
       )
+    end
+
+    if file = opts[:export_test] do
+      unless length(paths) == 1 and String.ends_with?(file, "_test.exs"),
+        do: cannot_run("--export-test needs one scenario and a path ending in _test.exs", [])
     end
 
     or_cannot_run([], fn -> Mix.Task.run("compile") end)
@@ -139,6 +148,9 @@ defmodule Mix.Tasks.Gla.Check do
 
     Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
 
+    if result.kind == :counterexample && opts[:export_test],
+      do: export_test(opts[:export_test], path, result)
+
     if opts[:explain] do
       for hint <- GlaPlus.CheckAdvice.hints(result, scenario),
           do: Mix.shell().info("  " <> hint)
@@ -164,6 +176,13 @@ defmodule Mix.Tasks.Gla.Check do
     else
       result.kind
     end
+  end
+
+  defp export_test(file, path, result) do
+    GlaPlus.Regression.write!(file, path, result)
+    Mix.shell().info("Wrote an exhaustive regression test to #{file}")
+  rescue
+    e in File.Error -> Mix.shell().error("--export-test: #{Exception.message(e)}")
   end
 
   defp random(scenario, opts) do

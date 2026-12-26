@@ -1,8 +1,9 @@
 Code.require_file("entries.ex", __DIR__)
 alias Campaign.{Entries, Index}
-Process.flag(:trap_exit, true)
 
-for n <- [1, 2, 4] do
+run = fn n ->
+  Process.flag(:trap_exit, true)
+
   for expected <- [:late, :empty] do
     owner = self()
     # The model explores both orders without a gate.
@@ -35,6 +36,18 @@ for n <- [1, 2, 4] do
 
   {[:a, :b], [:a, :b]} = Entries.run(:duplicates, n, fn _ -> :ok end)
   Supervisor.stop(Index)
+
+  [] =
+    Entries.run(:reclaim, n, fn
+      {:registered, pid} ->
+        :ok = :sys.suspend(pid)
+
+      {:reclaimed, pid} ->
+        :ok = :sys.resume(pid)
+        :sys.get_state(pid)
+    end)
+
+  Supervisor.stop(Index)
   :undefined = Entries.run(:replace, n, fn _ -> :ok end)
   Supervisor.stop(Index)
 
@@ -66,6 +79,10 @@ for n <- [1, 2, 4] do
   Supervisor.stop(Index)
 
   IO.puts(
-    "#{n} partition(s): both dispatch orders, duplicates, replacement and partition restart"
+    "#{n} partition(s): both dispatch orders, duplicates, reclaim, replacement and partition restart"
   )
+end
+
+for n <- [1, 2, 4] do
+  Task.await(Task.async(fn -> run.(n) end), 15_000)
 end

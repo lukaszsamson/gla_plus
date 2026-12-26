@@ -69,6 +69,31 @@ defmodule Campaign.Entries do
     {values(entries), values(delivered)}
   end
 
+  defp check(:reclaim, gate) do
+    parent = self()
+
+    old =
+      spawn(fn ->
+        {:ok, partition} = Registry.register(@registry, :key, :old)
+        send(parent, {:registered, partition})
+        receive do: (:never -> :ok)
+      end)
+
+    partition = receive do: ({:registered, pid} -> pid)
+    gate.({:registered, partition})
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+    receive do: ({:DOWN, ^ref, :process, ^old, :killed} -> :ok)
+
+    # Reclaim through Registry itself, before the old owner's EXIT has
+    # necessarily been processed by its partition.
+    {:ok, _} = Registry.register(@registry, :key, :new)
+    gate.({:reclaimed, partition})
+    Process.sleep(1)
+    [{^parent, :new}] = Registry.lookup(@registry, :key)
+    Registry.keys(@registry, old)
+  end
+
   defp check(:replace, _gate) do
     name = {:via, Registry, {@registry, :key}}
     {:ok, old} = GenServer.start(__MODULE__, :old, name: name)

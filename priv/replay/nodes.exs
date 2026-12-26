@@ -1,5 +1,9 @@
 # The part of a replay script for nodes that is the same in every script
 # (GlaPlus.Replay.Nodes writes it in front of the steps of the trace).
+#
+# Each standalone script compiles these helpers for a single run. Skip
+# the costly SSA optimizations here only. The scenario and the OTP code
+# that the script instruments still get their usual compiler options.
 
 defmodule GlaReplay.Epmd do
   # What a node asks instead of epmd: the port of another node is a port
@@ -31,6 +35,8 @@ defmodule GlaReplay.Epmd do
 end
 
 defmodule GlaReplay.Gate do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # What the script puts into the scenario's code: before a call that
   # another process can see, and at the start and the end of a callback,
   # the process stops until the script lets it go on. The stop is no
@@ -504,6 +510,8 @@ defmodule GlaReplay.Gate do
 end
 
 defmodule GlaReplay.Agent do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # One on each node: lets one process of the scenario run at a time and
   # sees where it stops. The node has one scheduler and this process the
   # highest priority.
@@ -1145,6 +1153,8 @@ defmodule GlaReplay.Locker do
 end
 
 defmodule GlaReplay.Instrument do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # Puts the stops of GlaReplay.Gate into a compiled module, in its
   # Erlang form. `gates`: the functions before whose calls a process
   # stops, `{module, function, arity} => operation`.
@@ -1512,6 +1522,8 @@ defmodule GlaReplay.Instrument do
 end
 
 defmodule GlaReplay.Wire do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # The connections between the nodes go through this process. Two nodes
   # that connect do it as ever; what they send each other afterwards is
   # kept here, in its order, until the trace says that it arrives. What is
@@ -2192,6 +2204,8 @@ defmodule GlaReplay.Wire do
 end
 
 defmodule GlaReplay.Main do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # Starts the nodes, takes the steps of the trace one after the other and
   # compares what the nodes do with what each step says.
   alias GlaReplay.{Agent, Instrument, Wire}

@@ -1432,4 +1432,10 @@ defmodule GlaPlus.Prelude do
       do: uri_drop_last(binary_part(bin, 0, n - 1), c),
       else: bin
   end
+
+  @doc false
+  # (at the end of the file: traces show the lines of the functions above)
+  # spawn_opt/2 with a tagged monitor; the mode is {:tag, tag} or
+  # {:tag, tag, :link}
+  def spawn_tagged(_fun, _mode), do: :erlang.nif_error(:model_only)
 end

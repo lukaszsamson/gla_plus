@@ -2244,6 +2244,7 @@ defmodule GlaPlus.Check do
       case Value.term(how) do
         ":link" -> ", linked"
         ":monitor" -> ", monitored"
+        "{:tag, " <> _ -> ", monitored with a tag"
         _ -> ""
       end
   end

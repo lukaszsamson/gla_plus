@@ -23,6 +23,9 @@
   monitor of a linked task after it has started the task, as Elixir does.
   With `async_signals: true` a check now finds `{:exit, :noproc}` in place
   of a task's own reason. A stream has more states there than before.
+- `spawn_opt` and `Process.spawn` with `monitor: [tag: term]` are in the
+  model, with `link` too, and `monitor: []` is `monitor`. Another monitor
+  option stops the check with a message that names it.
 
 ## 0.1.0-beta.3
 

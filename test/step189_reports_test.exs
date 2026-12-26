@@ -30,7 +30,8 @@ defmodule GlaPlus.Step189ReportsTest do
     )
   end
 
-  for fun <- [:priority, :tagged] do
+  # (a monitor with a tag is modelled since step 191)
+  for fun <- [:priority] do
     test "spawn_opt with an option the model does not have is named (#{fun})" do
       text = unquote(fun) |> scenario() |> Check.run() |> Check.format()
       assert text =~ "UNSUPPORTED  spawn_opt with options other than link and monitor"

@@ -118,6 +118,17 @@ defmodule GlaPlus.Step22SharedEtsTest do
            )
   end
 
+  test "a write can come between two dynamic reads after a try in a closure" do
+    clients = [
+      alice: {Fix.ShEts, :read_twice, [Fix.ShEts, {:pid, :bob}]},
+      bob: {Fix.ShEts, :bump_other, [{:pid, :alice}]}
+    ]
+
+    {r, results} = run("two_reads", clients, checks: [:one_outcome])
+    assert r.kind == :counterexample, Check.format(r)
+    assert results == [[false, :ok], [true, :ok]]
+  end
+
   test "without shared_ets, use by another process stops the check and says what to set" do
     clients = [
       c1: {Fix.ShEts, :named_owner, [{:pid, :c2}]},

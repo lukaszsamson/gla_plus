@@ -81,6 +81,33 @@ defmodule Fix.ShEts do
     :ok
   end
 
+  def read(), do: :ets.lookup_element(:cnt, :n, 2)
+
+  def read_twice(mod, writer) do
+    :ets.new(:cnt, [:named_table, :public])
+    :ets.insert(:cnt, {:n, 0})
+
+    # The try in the first closure asks whether mod.read() has an
+    # effect. The second closure asks whether it ends a step.
+    initial = fn ->
+      :ets.lookup(:cnt, :n)
+
+      try do
+        mod.read()
+      rescue
+        ArgumentError -> :missing
+      end
+    end
+
+    0 = initial.()
+    send(writer, :go)
+    [same] = Enum.map([mod], fn m -> m.read() == m.read() end)
+
+    receive do
+      :bumped -> same
+    end
+  end
+
   defp bump do
     n = :ets.lookup_element(:cnt, :n, 2)
     :ets.insert(:cnt, {:n, n + 1})

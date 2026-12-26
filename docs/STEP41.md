@@ -8558,7 +8558,7 @@ BEAM too, and the sends on real nodes.
   options, a project that does not compile, a missing or invalid scenario,
   any other exception). It was 1, the status of a counterexample. After a
   counterexample in a scenario before it the status is still 1.
-- **Names of processes (C6).** `pc`, `type`, `content`, `attempt`, `ix` and the
+- **Names of processes (C6).** `pc`, `type`, `content`, `attempt` and the
   other names of parameters and bound variables that the generated modules
   have are refused with the message that `self` had, and so are names of `gla`
   and an upper-case letter or a digit. TLC used to stop with

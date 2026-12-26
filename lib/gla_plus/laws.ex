@@ -543,12 +543,13 @@ defmodule GlaPlus.Laws do
     {Distributed, :result_in, [name, allowed]}
   end
 
-  defp valid_results?(results) when length(results) > 0 do
-    Enum.all?(results, fn
-      :running -> true
-      {kind, _} when kind in [:ok, :exit] -> true
-      _ -> false
-    end)
+  defp valid_results?([_ | _] = results) do
+    not List.improper?(results) and
+      Enum.all?(results, fn
+        :running -> true
+        {kind, _} when kind in [:ok, :exit] -> true
+        _ -> false
+      end)
   end
 
   defp valid_results?(_), do: false

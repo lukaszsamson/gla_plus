@@ -34,6 +34,22 @@
 - `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
   `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
   arguments, as the BEAM does; the check had a `badarg` in the caller.
+- With `shared_ets: true`, `:ets.info`, the creation of a named table and a
+  use of a table that fails end a step like any other use. A race between
+  such a check and the write after it was missed. Scenarios with them have
+  more states. The size of another process's private table stops the check.
+- ETS: a match specification that the BEAM refuses is a `badarg`, a call that
+  fails inside the body of one is `:EXIT` where it stands, `:ets.select/1`
+  sees what changed since the batch before (ordered_set) or stops the check
+  when rows to come have changed (other types), `:ets.setopts/2` takes
+  `{:protection, _}`, and `update_counter/4`, `update_element/3` and `info`
+  fail as they do on the BEAM.
+- `Process.get`, `put` and `delete` take a stored `:undefined` for no value;
+  `:lists.foreach`, `foldl` and `map` with effects no longer take a map or a
+  range; `String.replace` refuses a function of the wrong arity.
+- Patterns with many `::utf8` segments no longer double the generated code
+  with each. Sorting many keys and inserting into a large ordered_set are
+  faster.
 
 ## 0.1.0-beta.3
 

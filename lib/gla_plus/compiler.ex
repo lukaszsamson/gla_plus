@@ -2350,8 +2350,8 @@ defmodule GlaPlus.Compiler do
             else
               {cs2, bs2, e2, local} = bind.(val, "Utf8Val(#{v}, #{off})")
 
-              {cs ++ ["Utf8Ok(#{v}, #{off})"] ++ cs2, bs ++ bs2, e2,
-               "(#{off} + Utf8Len(#{v}, #{off}))", false, local}
+              {cs ++ ["Utf8Ok(#{v}, #{off})"] ++ cs2, bs ++ bs2, e2, "GlaUtf8End(#{v}, #{off})",
+               false, local}
             end
 
           :other ->
@@ -3492,7 +3492,7 @@ defmodule GlaPlus.Compiler do
                 end)
               end)
             else
-              comp_loop(kind, parts, env, ctx, k)
+              comp_loop(kind, Map.put(parts, :gla_mod, mod), env, ctx, k)
             end
         end
 
@@ -4680,9 +4680,15 @@ defmodule GlaPlus.Compiler do
         "large integer maps use the running BEAM traversal order within the generated key range; other maps use key order"
       )
 
+      # (the functions of :lists take a list only)
+      {to_list, to_list_args} =
+        if parts[:gla_mod] == :lists,
+          do: {"GlaListArg", [list, {if(kind == :each, do: "TRUE", else: "FALSE"), no_fv()}]},
+          else: {"EnumToList", [list]}
+
       bif(
-        "EnumToList",
-        [list],
+        to_list,
+        to_list_args,
         ctx,
         {:small,
          fn items0 ->
@@ -5192,7 +5198,7 @@ defmodule GlaPlus.Compiler do
             else:
               "ETS: tables are used by their owner only (use by another process stops the check; set shared_ets: true for it)"
           ) <>
-            "; set tables are traversed in key order; select/3 hands out, in batches of the limit, what was in the table at the first call"
+            "; set tables are traversed in key order; select/1 goes on after the last key of an ordered_set, and for the other types stops the check when rows it had not handed out have changed since the batch before"
         )
 
         if {fun, arity} == {:info, 1} do

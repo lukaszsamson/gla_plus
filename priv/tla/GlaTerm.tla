@@ -248,6 +248,8 @@ BinIs(x, off, bs) == off + Len(bs) <= Len(x.b) /\ SubSeq(x.b, off + 1, off + Len
 \* one UTF-8 code point
 Utf8Len(x, off) == LET c == x.b[off + 1]
                    IN  IF c < 128 THEN 1 ELSE IF c < 224 THEN 2 ELSE IF c < 240 THEN 3 ELSE 4
+\* where the code point at off ends (compiled patterns name off once)
+GlaUtf8End(x, off) == off + Utf8Len(x, off)
 Utf8Ok(x, off) ==
   /\ off < Len(x.b)
   /\ LET c == x.b[off + 1]

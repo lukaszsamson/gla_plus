@@ -358,7 +358,8 @@ defmodule GlaPlus.DiagnosisTest do
     assert {:ok, g} = Graph.read(r, s)
     assert [{insert, read}, {delete, member}] = for({from, to, :ets} <- g.edges, do: {from, to})
 
-    [first, other, removed] =
+    # (the first use is the creation of the named table)
+    [_new, first, other, removed] =
       for e <- g.events, e.proc == "alice", e.text =~ "has used a table", do: e.id
 
     assert insert == first

@@ -843,6 +843,18 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
+          ["unsupported", id] when id in [-195, -196] ->
+            text =
+              case id do
+                -195 ->
+                  ":ets.select/1 on a table that is no ordered_set, when rows that were not handed out yet have changed since the batch before: what the BEAM hands out then depends on its own order of the rows"
+
+                -196 ->
+                  ":ets.info/1 or the size from :ets.info/2 of a private table of another process: the owner's writes of a private table are not steps of their own"
+              end
+
+            %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
+
           ["unsupported", 0] ->
             text = "enumeration of a value that is not a list, a map, a MapSet or a range"
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

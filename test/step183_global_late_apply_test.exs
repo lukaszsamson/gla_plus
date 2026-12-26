@@ -162,7 +162,8 @@ defmodule GlaPlus.Step183GlobalLateApplyTest do
         assert out =~ "bob: {:ok, :yes}", "seed #{seed}"
         assert out =~ "owner: {:exit, :killed}" or out =~ "[owner] killed", "seed #{seed}"
       end,
-      max_concurrency: 3,
+      # During stress each seed already runs several copies of its script.
+      max_concurrency: if(System.get_env("GLA_REPLAY_JOBS"), do: 1, else: 3),
       timeout: :infinity
     )
     |> Enum.each(&assert(match?({:ok, _}, &1)))

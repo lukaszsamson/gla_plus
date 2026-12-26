@@ -8681,3 +8681,69 @@ table that is created, each `:ets.info` and each use that fails, and the
 verdicts are the same: `shets_bump` has 56 states for 54,
 `node_steps_ring_apart` 1,509 for 1,213. `test/diagnosis_test.exs` counted
 the uses of a named table without its creation and has one more now.
+## Step 196: the order of what a death sends, and nodes
+
+From a review of 0.1.0-beta.3. Every BEAM result below was seen on Elixir
+1.20.5 with OTP 28.5.0.11, 100 to 300 runs on one node and 3 to 10 on two
+real nodes. The programs are in `test/fixtures/order_fixes.ex`.
+
+**Several messages of one death.** ERTS keeps the tables of a process and
+the monitors of it in lists, in the order in which they came. The model
+took the messages from a set, in the order of their terms: two named tables
+`:order_zz` and `:order_aa` came to their heir in the wrong order, and so
+did the messages of monitors with the tags `:zz` and `:aa`. Now a table that
+a process made has its place by its id. One that it was given, by
+`give_away/3` or as an heir, has a field for its place, which only such
+tables have. `DOWN` messages of one process's monitors go by the
+counter of its references.
+
+**Several monitors with `async_signals`.** The `DOWN` messages had one
+position on their way, so they arrived in any order. The BEAM has the order
+of the monitors, and so has the model now. Between two nodes that is not so:
+three monitors of a process of another node were answered 1, 3, 2 in 5 of 5
+runs, and four in two different orders. There the model still has every
+order.
+
+**Tables and the life of their owner, with `async_signals`.** A dead process
+was buried some steps after its death, and until then its tables were there
+for processes that already knew it was dead (`Process.alive?/1`,
+`Process.whereis/1`, a failed call). ERTS deletes or hands over the tables
+first. Now no process takes a step between a death and the end of the
+tables, if others can tell: with `shared_ets`, or if one of the tables
+has a name (without `shared_ets` a new table of that name was a `badarg`).
+The transfer message is a signal behind what the dead process has sent.
+Left: on the BEAM somebody can see that the table is gone while the owner
+still has its name. For that a process would have to be neither alive nor
+dead for some steps; the result lists it as an assumption.
+
+**`nodeup`.** `net_kernel` delivers it before any signal of the other node
+that comes over the new connection. In the model such a message could be
+first. Now nothing of a node arrives at another one while a process there
+has the `nodeup` of that node on its way.
+
+**`node_steps: :together` and a name that nobody has.** The `:noproc` of a
+monitor takes its place behind what one process of that node has sent, and
+with the steps together that process has always sent first. A run that has
+such a `:noproc` is now checked again without the sends that go first, and
+with the rest of the option.
+
+**`Process.info(pid, :registered_name)`** was a step that waited for the
+process and then a read together with the next effect. It is one call of the
+kernel now, as `Process.whereis/1` is.
+
+**Three nodes and a cut.** Both ends of a link that goes notice it at the
+same step. On real nodes one end can be later. The model is as it was; the
+result has an assumption for it when the code can cut a link or stop a node.
+
+**An address on a node outside `nodes:`.** `GenServer.call/3` exits with
+`{:nodedown, node}`, a monitor gets `:noconnection` and a message is lost.
+The model had `:noproc`, `badarg` and `badarg`. On a node without a name
+(no `nodes:`) a monitor of such an address is `badarg` on the BEAM too.
+
+**The group leader** that a run starts with was one value for all nodes,
+and `node/1` of it was `:nonode@nohost`. Each node has its own now. The
+worker of an `:erpc` request has the leader of the caller, as on real nodes.
+
+**Timers.** With `async_signals`, or with nodes, a timer waits until nothing
+is on its way. That is not new, but the assumption said that a timer may
+fire at any moment. It now says when it does not.

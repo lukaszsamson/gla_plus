@@ -2241,7 +2241,33 @@ defmodule GlaPlus.Check do
 
         {where, n} ->
           "timers started at #{where} fire at most #{n} times in a run (timer_budgets)"
-      end) ++ remote_calls(scenario, compiled) ++ compiled.assumptions
+      end) ++
+      remote_calls(scenario, compiled) ++
+      lost_links(scenario, compiled) ++
+      tables_of_the_dead(scenario, compiled) ++ compiled.assumptions
+  end
+
+  # (listed with three nodes and code that cuts a link or stops a node: two
+  # nodes have nobody who could tell)
+  defp lost_links(scenario, compiled) do
+    if length(scenario.nodes) == 3 and
+         Enum.any?(compiled.defs, &(&1 =~ ~r/OSys\("(disconnect|node_stop)"/)),
+       do: [
+         "a link that goes: the nodes at its ends notice it at the same moment, and so do all nodes linked to one that stops. On real nodes one can notice it later than the other, and until then list the other node and receive what that one had sent, also after it has heard of the cut through the third node; such a run is not explored"
+       ],
+       else: []
+  end
+
+  defp tables_of_the_dead(scenario, compiled) do
+    if scenario.async_signals and
+         Enum.any?(
+           compiled.assumptions,
+           &String.starts_with?(&1, "ETS: tables may be used by any")
+         ),
+       do: [
+         "async_signals with shared_ets: a process that ends gives up its tables, its name and its life at one moment for all others; the BEAM takes the tables first, and a run in which somebody sees that a table is gone while its owner still has its name is not explored"
+       ],
+       else: []
   end
 
   # (listed when the scenario has nodes and its code a call)
@@ -2444,6 +2470,9 @@ defmodule GlaPlus.Check do
     do:
       "has asked for it: the node #{short(node)} starts again, with #{short(born)}; it has no link yet"
 
+  defp describe_out(["sys", "gla_info_name", [pid | _]]),
+    do: "process_info(#{short(pid, 40)}, :registered_name)"
+
   defp describe_out(["sys", op, args]),
     do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"
 
@@ -2498,6 +2527,9 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["signals", n]),
     do: "#{n} exit or monitor notification(s)"
+
+  defp describe_out(["gla_tables", n]),
+    do: "its #{n} table(s) go to their heirs or are deleted"
 
   defp describe_out(["timers", _n]), do: "the timer budget is used up and a timer is pending"
 

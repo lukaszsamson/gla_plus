@@ -34,6 +34,11 @@ The matrix checks out HEAD for each pair and shares the checkout's
    compiles the scenario from the working directory. `GLA_REPLAY_SOURCE=1`
    runs every standalone script directly for the release check.
 
+   On a machine with spare cores, add `GLA_REPLAY_JOBS=4` to run up to
+   four repetitions of the same script at once. The default is one.
+   Each repetition still starts its own VMs and checks its own verdict.
+   Leave enough CPU for the tests that use real timers.
+
    Run all of it on the Elixir 1.20 pair. On the other two pairs repeat
    steps 156, 171 and 176 (name servers and timers): OTP 29 pauses the
    timers of a suspended process and the earlier releases do not. Give

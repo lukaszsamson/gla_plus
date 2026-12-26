@@ -67,7 +67,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
           String.replace(text, "[node(bob), node()]", "[node(), node(bob)]")
         )
 
-      could_not(path, ~r//, dir)
+      could_not(path, ~r/alice, monitor: .*\{:worker, :left\}.*not .*\{:worker, :right\}/, dir)
       ends = "alice: {:ok, {[right: :right, left: :left], []}}"
       not_reproduced(change(path, "ends.exs", ends, "alice: {:ok, {[right: :right], [:left]}}"))
     end

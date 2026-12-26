@@ -1836,6 +1836,14 @@ defmodule GlaPlus.Replay.Nodes do
         {"sys", [op, [node]]} when op in ["node_stop", "node_start"] ->
           {op, [term(node)]}
 
+        # multi_call receives in reverse request order. Check each tagged
+        # monitor before sending, while both the name and node are known.
+        {"sys", ["monitor", [_, _, _] = params]} when protocol ->
+          case Enum.map(params, &term/1) do
+            [:process, {_, _}, [tag: :"$ref"]] = monitor -> {"monitor", monitor}
+            _ -> {"monitor", :any}
+          end
+
         {"sys", [op | _]} ->
           {op, :any}
 

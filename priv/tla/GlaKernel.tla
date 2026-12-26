@@ -3191,6 +3191,13 @@ Settle(p, o, stk) ==
       \* of a step between them.
       ELSE IF o.tag = "yield" /\ o.h.out = <<>> /\ GlaAlone(p)
       THEN Settle(p, Via5(Step, p, o.k, o.env, TAtom("ok"), [o.h EXCEPT !.uses = 0]), s)
+      \* A use of a table that others can see failed, and a frame further up
+      \* catches the error: the handler is a step of its own (as in the
+      \* compiler's propagate, for a try in the same function).
+      ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
+              /\ GlaSharedEts /\ o.h.uses > 0 /\ o.h.out = <<>>
+      THEN Settle(p, OYield(s[i].k, WithRaise(s[i].env, o.class, o.raw), o.h, o.loc),
+                  SubSeq(s, i + 1, Len(s)))
       ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
       THEN Settle(p, Via5(Step, p, s[i].k, WithRaise(s[i].env, o.class, o.raw),
                           TAtom("ok"), o.h),

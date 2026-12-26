@@ -36,8 +36,24 @@ SeqLess(s, u, gla_exact) ==
   ELSE IF Less(Head(u), Head(s), gla_exact) THEN FALSE
   ELSE SeqLess(Tail(s), Tail(u), gla_exact)
 
+\* Merge sort, for more than a few terms: gla_s sorted, from i to j.
+RECURSIVE GlaSetSeq(_, _), GlaMerge(_, _, _, _, _), GlaMergeSort(_, _, _)
+GlaSetSeq(S, gla_done) ==
+  IF S = {} THEN gla_done
+  ELSE LET x == CHOOSE x \in S : TRUE IN GlaSetSeq(S \ {x}, Append(gla_done, x))
+GlaMerge(a, i, b, j, gla_done) ==
+  IF i > Len(a) THEN gla_done \o SubSeq(b, j, Len(b))
+  ELSE IF j > Len(b) THEN gla_done \o SubSeq(a, i, Len(a))
+  ELSE IF Less(b[j], a[i], TRUE) THEN GlaMerge(a, i, b, j + 1, Append(gla_done, b[j]))
+  ELSE GlaMerge(a, i + 1, b, j, Append(gla_done, a[i]))
+GlaMergeSort(gla_s, i, j) ==
+  IF i = j THEN <<gla_s[i]>>
+  ELSE LET m == (i + j) \div 2
+       IN  GlaMerge(GlaMergeSort(gla_s, i, m), 1, GlaMergeSort(gla_s, m + 1, j), 1, <<>>)
+
 SortTermSet(S) ==
   IF S = {} THEN <<>>
+  ELSE IF Cardinality(S) > 8 THEN GlaMergeSort(GlaSetSeq(S, <<>>), 1, Cardinality(S))
   ELSE LET least == CHOOSE x \in S : \A y \in S : x = y \/ Less(x, y, TRUE)
        IN  <<least>> \o SortTermSet(S \ {least})
 
@@ -546,6 +562,12 @@ EnumEach(self, en, f, h) ==
     CHOOSE gla_c \in {(IF r.ok THEN OkH(TAtom("ok"), r.h) ELSE r) :
                        r \in {MapSeq(self, s, f, <<>>, h)}} : TRUE)
 EnumCount(en)   == WithSeq(en, LAMBDA s : Ok(TInt(Len(s))))
+\* the list of :lists.foreach/2 (gla_each), foldl/3 or map/2 with effects
+GlaListArg(x, gla_each) ==
+  IF IsList(x) THEN Ok(x)
+  ELSE IF IsImp(x) THEN Err(Unsupported(-15))   \* (its elements come first)
+  ELSE IF gla_each THEN Err(TAtom("function_clause"))
+  ELSE Err(TTup(<<TAtom("case_clause"), x>>))
 EnumToList(en)  == WithSeq(en, LAMBDA s : Ok(TList(s)))
 EnumReverse(en) == WithSeq(en, LAMBDA s : Ok(TList(Rev(s))))
 EnumSort(en)    == WithSeq(en, LAMBDA s : Ok(TList(SortTerms(s))))
@@ -638,7 +660,8 @@ ClockIn(h, unit) == ConvertTime(TInt(h.now), TAtom("native"), unit)
 
 \* The process dictionary: h.pd, a function from keys to values. `none` is
 \* what stands for "no value" (nil for Process, undefined for :erlang).
-PdHas(h, k) == k \in DOMAIN h.pd
+\* (Process takes a stored undefined for no value; for :erlang it is `none`.)
+PdHas(h, k) == k \in DOMAIN h.pd /\ h.pd[k] # TAtom("undefined")
 PdGet(k, none, h) == OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none, h)
 PdPut(k, v, none, h) ==
   OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
@@ -668,6 +691,8 @@ GlaStepMark(self, h) == IF self \in GlaStepProcs /\ h.uses = 0 THEN [h EXCEPT !.
 LocalHeir(o, h) == ~IsHeirOpt(o) \/ PidOf(Elem(o, 2)) \notin DOMAIN h.sites
                    \/ h.sites[PidOf(Elem(o, 2))] = h.site
 
+GlaUsed(h) == [h EXCEPT !.uses = @ + 1]
+GlaBadArgUsed(h) == ErrC(TAtom("error"), TAtom("badarg"), GlaUsed(h))
 EtsNew(self, name, opts, h) ==
   IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
   ELSE IF \E i \in 1..Len(opts.l) : (~EtsOptOk(opts.l[i]) \/ ~LocalHeir(opts.l[i], h)) THEN BadArg
@@ -676,9 +701,13 @@ EtsNew(self, name, opts, h) ==
                    owner |-> self, name |-> name, id |-> [e |-> <<self, h.next>>],
                    prot |-> EtsProt(opts.l),
                    heir |-> EtsHeir(opts.l), fixed |-> <<>>]
-       IN  IF HasTab(h, tid) THEN BadArg   \* the name is taken
+           \* (others see that a name is there: a use, like one of the table)
+           gla_seen == GlaSharedEts /\ IsAtom(tid)
+       IN  IF HasTab(h, tid)               \* the name is taken
+           THEN IF gla_seen THEN GlaBadArgUsed(h) ELSE BadArg
            ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab),
-                                   !.uses = IF GlaWriteStep(self) /\ tab.heir # NoHeir THEN @ + 1 ELSE @])
+                                   !.uses = IF gla_seen \/ (GlaWriteStep(self) /\ tab.heir # NoHeir)
+                                            THEN @ + 1 ELSE @])
 
 \* Runs Op on the table, or fails the way the BEAM would. WithTab is for
 \* reading (the owner, or anybody unless the table is private), WithTabW
@@ -696,19 +725,23 @@ EtsNew(self, name, opts, h) ==
 \* gone with its owner, and a kill between two writes of it leaves what a
 \* kill before the first leaves.
 \* GlaStepMark (yield_after:): the step ends here, whatever was used.
-TabUsed(self, t, w, tab, r) ==
+\* A use that fails has looked at the table too (the key is not there).
+TabUsed(self, t, w, tab, r, h) ==
   IF "h" \in DOMAIN r
      /\ \/ GlaSharedEts /\ tab.prot # "private"
         \/ /\ w /\ GlaWriteStep(self)
            /\ tab.heir # NoHeir \/ (t \in DOMAIN r.h.tabs /\ r.h.tabs[t].heir # NoHeir)
-  THEN [r EXCEPT !.h.uses = @ + 1] ELSE r
+  THEN [r EXCEPT !.h.uses = @ + 1]
+  ELSE IF ~r.ok /\ "h" \notin DOMAIN r /\ GlaSharedEts /\ tab.prot # "private" /\ ~Uncatchable(r.v)
+  THEN ErrC(TAtom("error"), r.v, GlaUsed(h))
+  ELSE r
 TabAccess(self, t, h, w, ok(_), Op(_)) ==
   IF ~HasTab(h, t)
-  THEN IF GlaSharedEts THEN ErrC(TAtom("error"), TAtom("badarg"), [h EXCEPT !.uses = @ + 1])
+  THEN IF GlaSharedEts THEN GlaBadArgUsed(h)
        ELSE BadArg
   ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
   ELSE IF ~ok(h.tabs[t]) THEN BadArg
-  ELSE TabUsed(self, t, w, h.tabs[t], Op(h.tabs[t]))
+  ELSE TabUsed(self, t, w, h.tabs[t], Op(h.tabs[t]), h)
 WithTab(self, t, h, Op(_)) ==
   TabAccess(self, t, h, FALSE, LAMBDA tab : tab.owner = self \/ tab.prot # "private", Op)
 WithTabW(self, t, h, Op(_)) ==
@@ -721,12 +754,17 @@ IsObj(tab, o) == IsTuple(o) /\ Len(o.t) >= tab.keypos
 KeyMatches(tab, o, k) == IF tab.type = "ordered_set" THEN TermEqv(KeyOf(tab, o), k) ELSE KeyOf(tab, o) = k
 Keyed(tab) == tab.type \in {"set", "ordered_set"}
 
-RECURSIVE InsertByKey(_, _, _), InsertAll(_, _)
+RECURSIVE GlaKeyPos(_, _, _, _, _), InsertAll(_, _)
+\* the first position in i..j whose key is not less than k, j if there is
+\* none before it (objs is in key order)
+GlaKeyPos(objs, tab, k, i, j) ==
+  IF i = j THEN i
+  ELSE LET m == (i + j) \div 2
+       IN  IF TermLess(KeyOf(tab, objs[m]), k) THEN GlaKeyPos(objs, tab, k, m + 1, j)
+           ELSE GlaKeyPos(objs, tab, k, i, m)
 InsertByKey(objs, tab, o) ==
-  IF objs = <<>> THEN <<o>>
-  ELSE IF TermLess(KeyOf(tab, Head(objs)), KeyOf(tab, o))
-  THEN <<Head(objs)>> \o InsertByKey(Tail(objs), tab, o)
-  ELSE <<o>> \o objs
+  LET n == GlaKeyPos(objs, tab, KeyOf(tab, o), 1, Len(objs) + 1)
+  IN  SubSeq(objs, 1, n - 1) \o <<o>> \o SubSeq(objs, n, Len(objs))
 
 InsertOne(tab, o) ==
   IF Keyed(tab)
@@ -772,7 +810,9 @@ EtsTake(self, t, k, h) ==
 
 EtsDelete1(self, t, h) ==
   WithTabW(self, t, h, LAMBDA tab :
-    OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]]]))
+    OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]],
+                        \* (that the name is free again, others see)
+                        !.uses = IF GlaSharedEts /\ tab.prot = "private" /\ IsAtom(t) THEN @ + 1 ELSE @]))
 
 EtsDeleteObject(self, t, obj, h) ==
   WithTabW(self, t, h, LAMBDA tab :
@@ -856,7 +896,8 @@ EtsUpdateCounter4(self, t, k, up, default, h) ==
         hit == SelectSeq(tab.objs, LAMBDA o : KeyMatches(tab, o, k))
         o0  == IF hit # <<>> THEN hit[1] ELSE TTup([default.t EXCEPT ![tab.keypos] = k])
     IN  IF ~Keyed(tab) \/ ~(\A i \in 1..Len(ops) : CounterOp(ops[i])) THEN BadArg
-        ELSE IF hit = <<>> /\ (default = NoDefault \/ ~IsObj(tab, default)) THEN BadArg
+        ELSE IF default # NoDefault /\ ~IsTuple(default) THEN BadArg
+        ELSE IF (hit = <<>> \/ (default # NoDefault /\ GlaCounterDefaultRow)) /\ ~IsObj(tab, default) THEN BadArg
         ELSE LET r == CounterRun(o0, tab, ops, <<>>)
              IN  IF r.over THEN Err(IntOverflow)
                  ELSE IF ~r.ok THEN BadArg
@@ -882,8 +923,9 @@ EtsUpdateElement(self, t, k, up, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     LET ups == ObjSeq(up)
         ok  == \A i \in 1..Len(ups) : IsTup(ups[i], 2) /\ IsInt(Elem(ups[i], 1))
-    IN  IF ~Keyed(tab) \/ ~ok THEN BadArg
-        ELSE IF ~HasKeyIn(tab, k) THEN OkH(False, h)
+    IN  IF ~Keyed(tab) THEN BadArg
+        ELSE IF ~HasKeyIn(tab, k) THEN OkH(False, h)   \* (whatever the update is)
+        ELSE IF ~ok THEN BadArg
         ELSE IF \E i \in 1..Len(ups) : \E j \in 1..Len(tab.objs) :
                   /\ KeyMatches(tab, tab.objs[j], k)
                   /\ \/ Elem(ups[i], 1).i < 1 \/ Elem(ups[i], 1).i > Len(tab.objs[j].t)
@@ -903,14 +945,22 @@ EtsGiveAway(self, t, pid, data, h) ==
     ELSE OkH(True, [SetTab(h, t, [tab EXCEPT !.owner = PidOf(pid)])
                       EXCEPT !.out = Append(@, <<PidOf(pid), Transfer(t, self, data)>>)]))
 
-\* setopts(Tab, {heir, Pid, Data} | {heir, none})
+\* setopts(Tab, Opt | [Opt]), each option once at most:
+\* {heir, Pid, Data} | {heir, none} | {protection, P}
+GlaProtOpt(o) == IsTup(o, 2) /\ Elem(o, 1) = TAtom("protection")
+                 /\ Elem(o, 2) \in {TAtom("public"), TAtom("protected"), TAtom("private")}
 EtsSetopts(self, t, opt, h) ==
   WithOwned(self, t, h, LAMBDA tab :
     LET opts == ObjSeq(opt)
+        gla_heirs == {i \in 1..Len(opts) : HeirOpt(opts[i]) /\ LocalHeir(opts[i], h)}
+        gla_prots == {i \in 1..Len(opts) : GlaProtOpt(opts[i])}
+        gla_prot == IF gla_prots = {} THEN tab.prot ELSE Elem(opts[CHOOSE i \in gla_prots : TRUE], 2).a
+        gla_tab == [tab EXCEPT !.heir = IF gla_heirs = {} THEN @ ELSE EtsHeir(opts), !.prot = gla_prot]
     IN IF opts = <<>> THEN OkH(True, h)
-       \* (an option given twice is badarg, and heir is the only one here)
-       ELSE IF Len(opts) = 1 /\ HeirOpt(opts[1]) /\ LocalHeir(opts[1], h)
-       THEN OkH(True, SetTab(h, t, [tab EXCEPT !.heir = EtsHeir(opts)]))
+       ELSE IF gla_heirs \cup gla_prots = 1..Len(opts) /\ Cardinality(gla_heirs) <= 1 /\ Cardinality(gla_prots) <= 1
+       \* (a private table that others can see from now on: a use)
+       THEN OkH(True, IF GlaSharedEts /\ tab.prot = "private" /\ gla_prot # "private"
+                      THEN GlaUsed(SetTab(h, t, gla_tab)) ELSE SetTab(h, t, gla_tab))
        ELSE BadArg)
 
 \* info(Tab, Item) for owner, size, type, protection, keypos, named_table;
@@ -927,21 +977,28 @@ EtsInfoItem(tab, t, item) ==
     [] item = TAtom("keypos") -> TInt(tab.keypos)
     [] item = TAtom("named_table") -> Bool(IsAtom(t))
     [] OTHER -> NoneItem
+\* Whoever asks about a table that others can see, or whether there is one,
+\* uses it (h.uses). The owner's writes of a private table are no uses, so
+\* its size is not for others (they may see what the model has no step for).
+GlaInfo(self, t, gla_size, h, Val(_)) ==
+  IF ~HasTab(h, t)
+  THEN IF ~IsAtom(t) /\ ~Is(t, "e") THEN BadArg
+       ELSE OkH(TAtom("undefined"), IF GlaSharedEts THEN GlaUsed(h) ELSE h)
+  ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
+  ELSE IF h.tabs[t].owner # self /\ h.tabs[t].prot = "private" /\ gla_size THEN Err(Unsupported(-196))
+  ELSE IF Val(h.tabs[t]) = NoneItem THEN MsUnknown
+  ELSE OkH(Val(h.tabs[t]),
+           IF GlaSharedEts /\ (h.tabs[t].owner # self \/ h.tabs[t].prot # "private") THEN GlaUsed(h) ELSE h)
 EtsInfo2(self, t, item, h) ==
-  IF ~HasTab(h, t) THEN OkH(TAtom("undefined"), h)
-  ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
-  ELSE IF EtsInfoItem(h.tabs[t], t, item) = NoneItem THEN MsUnknown
-  ELSE OkH(EtsInfoItem(h.tabs[t], t, item), h)
+  GlaInfo(self, t, item = TAtom("size"), h, LAMBDA tab : EtsInfoItem(tab, t, item))
 EtsInfo1(self, t, h) ==
-  IF ~HasTab(h, t) THEN OkH(TAtom("undefined"), h)
-  ELSE IF h.tabs[t].owner # self /\ ~GlaSharedEts THEN SharedEts
-  ELSE LET items == <<"owner", "size", "type", "protection", "keypos", "named_table", "name", "id", "heir">>
-       IN  OkH(TList([i \in 1..Len(items) |->
-                 TTup(<<TAtom(items[i]), EtsInfoItem(h.tabs[t], t, TAtom(items[i]))>>)]), h)
+  LET items == <<"owner", "size", "type", "protection", "keypos", "named_table", "name", "id", "heir">>
+  IN  GlaInfo(self, t, TRUE, h, LAMBDA tab :
+        TList([i \in 1..Len(items) |-> TTup(<<TAtom(items[i]), EtsInfoItem(tab, t, TAtom(items[i]))>>)]))
 
 \* ---- match specifications --------------------------------------------------
-RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _), MsEvalSeq(_, _, _, _),
-          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _), MsShort(_, _, _, _),
+RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _, _), MsEvalSeq(_, _, _, _, _),
+          MsClauses(_, _), MsSelect(_, _, _), MsKeep(_, _, _, _), MsShort(_, _, _, _, _),
           MsVars(_)
 
 \* The variables ('$n', as MsVar numbers them) in a pattern or an expression.
@@ -956,11 +1013,32 @@ MsVars(e) ==
   ELSE {}
 \* A specification the BEAM compiles: clauses {head, guards, body}, and no
 \* variable in a guard or a body that the head does not bind. (Another is
-\* badarg, whatever is in the table.)
+\* badarg, whatever is in the table.) A key of a map in the head is no
+\* variable and no '_'; a tuple in a guard or a body is {{...}}, {const, X}
+\* or a call of a function that match specifications have.
+RECURSIVE GlaMsHeadOk(_), GlaMsExprOk(_)
+GlaMsHeadOk(e) ==
+  IF IsTuple(e) THEN \A i \in 1..Len(e.t) : GlaMsHeadOk(e.t[i])
+  ELSE IF IsList(e) THEN \A i \in 1..Len(e.l) : GlaMsHeadOk(e.l[i])
+  ELSE IF IsImp(e) THEN GlaMsHeadOk(e.it) /\ \A i \in 1..Len(e.il) : GlaMsHeadOk(e.il[i])
+  ELSE IF IsMap(e)
+  THEN \A k \in DOMAIN e.m : ~(IsAtom(k) /\ (k.a = "_" \/ MsVar(k.a) > 0)) /\ GlaMsHeadOk(e.m[k])
+  ELSE TRUE
+GlaMsExprOk(e) ==
+  IF IsTuple(e)
+  THEN IF Len(e.t) = 1 /\ IsTuple(e.t[1]) THEN \A i \in 1..Len(e.t[1].t) : GlaMsExprOk(e.t[1].t[i])
+       ELSE IF Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN TRUE
+       ELSE /\ Len(e.t) >= 1 /\ IsAtom(e.t[1]) /\ GlaMsFun(e.t[1].a, Len(e.t) - 1)
+            /\ \A i \in 2..Len(e.t) : GlaMsExprOk(e.t[i])
+  ELSE IF IsList(e) THEN \A i \in 1..Len(e.l) : GlaMsExprOk(e.l[i])
+  ELSE IF IsImp(e) THEN GlaMsExprOk(e.it) /\ \A i \in 1..Len(e.il) : GlaMsExprOk(e.il[i])
+  ELSE IF IsMap(e) THEN \A k \in DOMAIN e.m : GlaMsExprOk(k) /\ GlaMsExprOk(e.m[k])
+  ELSE TRUE
 MsSpecOk(ms) ==
   \A i \in 1..Len(ms) :
     /\ IsTup(ms[i], 3) /\ IsList(Elem(ms[i], 2)) /\ IsList(Elem(ms[i], 3))
     /\ Elem(ms[i], 3).l # <<>>
+    /\ GlaMsHeadOk(Elem(ms[i], 1)) /\ GlaMsExprOk(Elem(ms[i], 2)) /\ GlaMsExprOk(Elem(ms[i], 3))
     /\ (MsVars(Elem(ms[i], 2)) \cup MsVars(Elem(ms[i], 3))) \subseteq MsVars(Elem(ms[i], 1))
 \* What is left of a list after its first n elements.
 MsRest(t, n) == IF IsList(t) THEN TList(SubSeq(t.l, n + 1, Len(t.l)))
@@ -1024,12 +1102,12 @@ MsOp(op, a) ==
 \* andalso / orelse: operands left to right, stopping at the first that
 \* decides the result (`stop`), so a later operand that would fail is never
 \* evaluated. The last operand's value is the result as it is.
-MsShort(stop, es, b, obj) ==
-  LET r == MsEval(Head(es), b, obj)
+MsShort(stop, es, b, obj, gla_body) ==
+  LET r == MsEval(Head(es), b, obj, gla_body)
   IN  IF Len(es) = 1 \/ ~r.ok THEN r
       ELSE IF r.v = stop THEN r
       ELSE IF ~IsBool(r.v) THEN BadArg
-      ELSE MsShort(stop, Tail(es), b, obj)
+      ELSE MsShort(stop, Tail(es), b, obj, gla_body)
 
 \* '$$': the values of all the variables, in the order of their numbers
 RECURSIVE MsAll(_, _)
@@ -1037,8 +1115,10 @@ MsAll(b, S) == IF S = {} THEN <<>>
                ELSE LET n == CHOOSE n \in S : \A m \in S : n <= m
                     IN  <<b[n]>> \o MsAll(b, S \ {n})
 
-\* A guard or body expression.
-MsEval(e, b, obj) ==
+\* A guard or body expression. In a body (gla_body) the value of a call that
+\* fails is 'EXIT', wherever it stands; a guard with one fails.
+GlaMsExit(r, gla_body) == IF ~gla_body \/ r.ok \/ Uncatchable(r.v) THEN r ELSE Ok(TAtom("EXIT"))
+MsEval(e, b, obj, gla_body) ==
   IF IsAtom(e)
   THEN IF e.a = "$_" THEN Ok(obj)
        ELSE IF e.a = "$$" THEN Ok(TList(MsAll(b, DOMAIN b)))
@@ -1047,32 +1127,32 @@ MsEval(e, b, obj) ==
        ELSE Ok(e)
   ELSE IF IsTuple(e)
   THEN IF Len(e.t) = 1 /\ IsTuple(e.t[1])           \* {{a, b}} builds the tuple {a, b}
-       THEN LET r == MsEvalSeq(e.t[1].t, b, obj, <<>>) IN IF r.ok THEN Ok(TTup(r.v)) ELSE r
+       THEN LET r == MsEvalSeq(e.t[1].t, b, obj, <<>>, gla_body) IN IF r.ok THEN Ok(TTup(r.v)) ELSE r
        ELSE IF Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN Ok(e.t[2])
-       ELSE IF Len(e.t) >= 2 /\ e.t[1] = TAtom("andalso") THEN MsShort(False, Tail(e.t), b, obj)
-       ELSE IF Len(e.t) >= 2 /\ e.t[1] = TAtom("orelse") THEN MsShort(True, Tail(e.t), b, obj)
+       ELSE IF Len(e.t) >= 2 /\ e.t[1] = TAtom("andalso") THEN GlaMsExit(MsShort(False, Tail(e.t), b, obj, gla_body), gla_body)
+       ELSE IF Len(e.t) >= 2 /\ e.t[1] = TAtom("orelse") THEN GlaMsExit(MsShort(True, Tail(e.t), b, obj, gla_body), gla_body)
        ELSE IF Len(e.t) >= 1 /\ IsAtom(e.t[1])
-       THEN LET r == MsEvalSeq(Tail(e.t), b, obj, <<>>) IN IF r.ok THEN MsOp(e.t[1].a, r.v) ELSE r
+       THEN LET r == MsEvalSeq(Tail(e.t), b, obj, <<>>, gla_body) IN IF r.ok THEN GlaMsExit(MsOp(e.t[1].a, r.v), gla_body) ELSE r
        ELSE BadArg
   ELSE IF IsList(e)
-  THEN LET r == MsEvalSeq(e.l, b, obj, <<>>) IN IF r.ok THEN Ok(TList(r.v)) ELSE r
+  THEN LET r == MsEvalSeq(e.l, b, obj, <<>>, gla_body) IN IF r.ok THEN Ok(TList(r.v)) ELSE r
   ELSE IF IsImp(e)
-  THEN LET gla_head == MsEval(Hd(e), b, obj)
-           gla_tail == MsEval(Tl(e), b, obj)
+  THEN LET gla_head == MsEval(Hd(e), b, obj, gla_body)
+           gla_tail == MsEval(Tl(e), b, obj, gla_body)
        IN IF ~gla_head.ok THEN gla_head ELSE IF ~gla_tail.ok THEN gla_tail ELSE BifCons(gla_head.v, gla_tail.v)
   \* a map: its keys and its values are expressions
   ELSE IF IsMap(e)
   THEN LET ks == MapKeysSeq(e)
-           rk == MsEvalSeq(ks, b, obj, <<>>)
-           rv == MsEvalSeq([i \in 1..Len(ks) |-> e.m[ks[i]]], b, obj, <<>>)
+           rk == MsEvalSeq(ks, b, obj, <<>>, gla_body)
+           rv == MsEvalSeq([i \in 1..Len(ks) |-> e.m[ks[i]]], b, obj, <<>>, gla_body)
        IN  IF ~rk.ok THEN rk ELSE IF ~rv.ok THEN rv
            ELSE PairsToMap([i \in 1..Len(ks) |-> TTup(<<rk.v[i], rv.v[i]>>)], EmptyMap)
   ELSE Ok(e)
 
-MsEvalSeq(es, b, obj, done) ==
+MsEvalSeq(es, b, obj, done, gla_body) ==
   IF es = <<>> THEN Ok(done)
-  ELSE LET r == MsEval(Head(es), b, obj)
-       IN  IF r.ok THEN MsEvalSeq(Tail(es), b, obj, Append(done, r.v)) ELSE r
+  ELSE LET r == MsEval(Head(es), b, obj, gla_body)
+       IN  IF r.ok THEN MsEvalSeq(Tail(es), b, obj, Append(done, r.v), gla_body) ELSE r
 
 \* First clause {pattern, guards, body} that accepts obj:
 \* [ok, m |-> matched?, v |-> result], or [ok |-> FALSE, v |-> reason].
@@ -1083,13 +1163,13 @@ MsClauses(cs, obj) ==
            THEN BadArg
            ELSE LET mt == MsMatch(Elem(c, 1), obj, <<>>)
                 IN  IF ~mt.ok THEN MsClauses(Tail(cs), obj)
-                    ELSE LET g == MsEvalSeq(Elem(c, 2).l, mt.b, obj, <<>>)
+                    ELSE LET g == MsEvalSeq(Elem(c, 2).l, mt.b, obj, <<>>, FALSE)
                          \* a guard that fails rejects the object, but leaving
                          \* the model's integer range is not a failure
                          IN  IF ~g.ok /\ (IsUnsupported(g.v) \/ g.v = IntOverflow) THEN g
                              ELSE IF g.ok /\ (\A i \in 1..Len(g.v) : g.v[i] = True)
                              THEN LET body == Elem(c, 3).l
-                                      gla_rs == [i \in 1..Len(body) |-> MsEval(body[i], mt.b, obj)]
+                                      gla_rs == [i \in 1..Len(body) |-> MsEval(body[i], mt.b, obj, TRUE)]
                                       gla_unsupported == {i \in DOMAIN gla_rs : ~gla_rs[i].ok /\ Uncatchable(gla_rs[i].v)}
                                       last == gla_rs[Len(body)]
                                   IN IF gla_unsupported # {} THEN gla_rs[CHOOSE i \in gla_unsupported : TRUE]
@@ -1112,7 +1192,8 @@ MsKeep(objs, ms, kept, n) ==
 
 EtsMatchObject(self, t, pat, h) ==
   WithTab(self, t, h, LAMBDA tab :
-    OkH(TList(SelectSeq(tab.objs, LAMBDA o : MsMatch(pat, o, <<>>).ok)), h))
+    IF ~GlaMsHeadOk(pat) THEN BadArg
+    ELSE OkH(TList(SelectSeq(tab.objs, LAMBDA o : MsMatch(pat, o, <<>>).ok)), h))
 
 EtsSelect2(self, t, ms, h) ==
   WithTab(self, t, h, LAMBDA tab :
@@ -1120,27 +1201,61 @@ EtsSelect2(self, t, ms, h) ==
     ELSE IF ~MsSpecOk(ms.l) THEN BadArg
     ELSE LET r == MsSelect(tab.objs, ms.l, <<>>) IN IF r.ok THEN OkH(TList(r.v), h) ELSE r)
 
-\* select/3 and select/1: batches of `limit` results. The continuation holds
-\* what the first call found and has not handed out: a change of the table
-\* between two batches is not seen (on the BEAM that depends on the table).
+\* select/3 and select/1: batches of `limit` results. The continuation of an
+\* ordered_set holds the last key that was handed out, and the next batch is
+\* what is in the table after it then. That of another table holds the rows
+\* that were handed out and those that were not: when the latter are not what
+\* the specification finds now (but for what was handed out), the next batch
+\* depends on the BEAM's order of the rows, and the check stops.
 SelectEnd == TAtom("$gla_select_end")
-SelectBatch(t, l, n, h) ==
-  IF l = <<>> THEN OkH(EndOfTable, h)
-  ELSE IF Len(l) < n THEN OkH(TTup(<<TList(l), EndOfTable>>), h)
-  ELSE OkH(TTup(<<TList(SubSeq(l, 1, n)),
-                  TTup(<<SelectEnd, t, h.tabs[t].id, TList(SubSeq(l, n + 1, Len(l))), TInt(n)>>)>>), h)
+\* the rows that a specification takes, each with its result
+RECURSIVE GlaMsHits(_, _, _)
+GlaMsHits(objs, ms, gla_done) ==
+  IF objs = <<>> THEN Ok(gla_done)
+  ELSE LET r == MsClauses(ms, Head(objs))
+       IN  IF ~r.ok THEN r
+           ELSE GlaMsHits(Tail(objs), ms, IF r.m THEN Append(gla_done, <<Head(objs), r.v>>) ELSE gla_done)
+GlaRows(hits) == [i \in 1..Len(hits) |-> hits[i][1]]
+GlaSelectBatch(tab, t, ms, n, gla_out, hits, h) ==
+  LET gla_vals(k) == TList([i \in 1..k |-> hits[i][2]])
+      gla_rest == SubSeq(hits, n + 1, Len(hits))
+  IN  IF hits = <<>> THEN OkH(EndOfTable, h)
+      ELSE IF Len(hits) < n THEN OkH(TTup(<<gla_vals(Len(hits)), EndOfTable>>), h)
+      ELSE OkH(TTup(<<gla_vals(n),
+             TTup(<<SelectEnd, t, tab.id, TList(ms), TInt(n)>> \o
+                  IF tab.type = "ordered_set" THEN <<KeyOf(tab, hits[n][1])>>
+                  ELSE <<TList(gla_out \o GlaRows(SubSeq(hits, 1, n))), TList(GlaRows(gla_rest))>>)>>), h)
+\* the rows found now that were not handed out: a row of a set that was
+\* replaced stays where it was
+GlaNotOut(tab, gla_out, rows) ==
+  IF tab.type = "duplicate_bag"
+  THEN IF SubSeq(rows, 1, Len(gla_out)) = gla_out THEN SubSeq(rows, Len(gla_out) + 1, Len(rows)) ELSE rows
+  ELSE SelectSeq(rows, LAMBDA o : \A i \in 1..Len(gla_out) :
+         IF tab.type = "set" THEN KeyOf(tab, gla_out[i]) # KeyOf(tab, o) ELSE gla_out[i] # o)
 EtsSelect3(self, t, ms, limit, h) ==
   IF ~IsInt(limit) \/ limit.i < 1 THEN BadArg
-  ELSE LET r == EtsSelect2(self, t, ms, h)
-       IN  IF ~r.ok THEN r
-           ELSE IF r.v = Nil THEN OkH(TAtom("$end_of_table"), h)
-           ELSE SelectBatch(t, r.v.l, limit.i, h)
+  ELSE WithTab(self, t, h, LAMBDA tab :
+    IF ~IsList(ms) THEN BadArg
+    ELSE IF ~MsSpecOk(ms.l) THEN BadArg
+    ELSE LET r == GlaMsHits(tab.objs, ms.l, <<>>)
+         IN  IF r.ok THEN GlaSelectBatch(tab, t, ms.l, limit.i, <<>>, r.v, h) ELSE r)
 EtsSelect1(self, cont, h) ==
   IF cont = EndOfTable THEN OkH(TAtom("$end_of_table"), h)
-  ELSE IF IsTup(cont, 5) /\ Elem(cont, 1) = SelectEnd /\ IsList(Elem(cont, 4))
+  ELSE IF IsTuple(cont) /\ Len(cont.t) \in {6, 7} /\ Elem(cont, 1) = SelectEnd /\ IsList(Elem(cont, 4))
           /\ IsInt(Elem(cont, 5)) /\ Elem(cont, 5).i > 0
   THEN WithTab(self, Elem(cont, 2), h, LAMBDA tab :
-         IF tab.id = Elem(cont, 3) THEN SelectBatch(Elem(cont, 2), Elem(cont, 4).l, Elem(cont, 5).i, h) ELSE BadArg)
+         LET ms == Elem(cont, 4).l
+             n == Elem(cont, 5).i
+         IN  IF tab.id # Elem(cont, 3) THEN BadArg
+             ELSE IF tab.type = "ordered_set"
+             THEN LET r == GlaMsHits(SelectSeq(tab.objs, LAMBDA o : TermLess(Elem(cont, 6), KeyOf(tab, o))), ms, <<>>)
+                  IN  IF r.ok THEN GlaSelectBatch(tab, Elem(cont, 2), ms, n, <<>>, r.v, h) ELSE r
+             ELSE LET r == GlaMsHits(tab.objs, ms, <<>>)
+                      gla_out == Elem(cont, 6).l
+                      gla_rest == Elem(cont, 7).l
+                  IN  IF ~r.ok THEN r
+                      ELSE IF GlaNotOut(tab, gla_out, GlaRows(r.v)) # gla_rest THEN Err(Unsupported(-195))
+                      ELSE GlaSelectBatch(tab, Elem(cont, 2), ms, n, gla_out, GlaMsHits(gla_rest, ms, <<>>).v, h))
   ELSE BadArg
 
 EtsSelectDelete(self, t, ms, h) ==

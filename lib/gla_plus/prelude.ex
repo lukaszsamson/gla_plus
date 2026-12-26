@@ -1226,11 +1226,21 @@ defmodule GlaPlus.Prelude do
   @doc "`String.match?/2`, `replace/3,4` and `split/2,3` with a regular expression."
   def string_match(string, regex) when is_binary(string), do: Regex.match?(regex, string)
 
+  # (a function of another arity: String.replace refuses it, Regex.replace
+  # has functions of more arguments)
+  def string_replace(_string, _pattern, replacement)
+      when not (is_binary(replacement) or is_function(replacement, 1)),
+      do: :erlang.error(:function_clause)
+
   def string_replace(string, %Regex{} = regex, replacement),
     do: Regex.replace(regex, string, replacement)
 
   def string_replace(string, pattern, replacement),
     do: String.replace(string, pattern, replacement)
+
+  def string_replace(_string, _pattern, replacement, _options)
+      when not (is_binary(replacement) or is_function(replacement, 1)),
+      do: :erlang.error(:function_clause)
 
   def string_replace(string, %Regex{} = regex, replacement, options),
     do: Regex.replace(regex, string, replacement, options)

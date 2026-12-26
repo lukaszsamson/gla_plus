@@ -540,7 +540,57 @@ defmodule GlaPlus.Emit do
 
     MsVar(s) ==
       #{ranked(ms_arms, "0")}
+    \\* is s a function of n arguments in a match specification of this OTP?
+    GlaMsFun(s, n) ==
+      #{ranked(match_spec_functions(atoms), "FALSE")}
+    GlaCounterDefaultRow == #{if counter_default_row?(), do: "TRUE", else: "FALSE"}
     """
+  end
+
+  # Which atoms of the program name a function of match specifications, and
+  # with how many arguments: asked of the BEAM, which refuses any other when
+  # it compiles the specification. (and, or, andalso, orelse take any number
+  # but none.)
+  defp match_spec_functions(atoms) do
+    table = :ets.new(:gla_match_spec, [])
+
+    try do
+      for atom <- atoms,
+          name = Atom.to_string(atom),
+          not String.starts_with?(name, "$"),
+          arities = Enum.filter(0..4, &match_spec_function?(table, atom, &1)),
+          arities != [] do
+        test =
+          if arities == [1, 2, 3, 4], do: "n >= 1", else: "n \\in {#{Enum.join(arities, ", ")}}"
+
+        "s = #{Compiler.str(name)} -> #{test}"
+      end
+    after
+      :ets.delete(table)
+    end
+  end
+
+  defp match_spec_function?(table, atom, arity) do
+    call = List.to_tuple([atom | List.duplicate(:"$1", arity)])
+    :ets.select(table, [{{:"$1"}, [], [call]}]) == []
+  rescue
+    ArgumentError -> false
+  end
+
+  # Does ets:update_counter/4 refuse a default without the key's position
+  # also when the key is there (OTP 29)?
+  defp counter_default_row? do
+    table = :ets.new(:gla_counter_default, [])
+    :ets.insert(table, {:k, 1})
+
+    try do
+      :ets.update_counter(table, :k, 1, {})
+      false
+    rescue
+      ArgumentError -> true
+    after
+      :ets.delete(table)
+    end
   end
 
   # Balance the overrides so the parser's stack grows logarithmically.

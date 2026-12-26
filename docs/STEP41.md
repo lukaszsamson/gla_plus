@@ -8594,3 +8594,90 @@ BEAM too, and the sends on real nodes.
 have the model of `Task.async_stream` in their module, and only the numbers
 in generated names moved (`S1724` is `S1728`); verdicts, traces and counts
 are the same.
+## Step 195: ETS and the term library, from the review of 2026-12-26
+
+Each entry was run in the model and on the BEAM (OTP 27.3.4.21, 28.5.0.11 and
+29.2.1) before the change, and is compared with the BEAM by
+`test/step195_ets_fixes_test.exs`.
+
+**What is a use of a shared table (A1).** With `shared_ets: true` a step ends
+where a table that others can see was used. `:ets.info/1,2`, the creation of
+a named table and a use that fails (`lookup_element` of a key that is not
+there) were not counted. So "ask, then act" was one step, and a pass missed
+the run in which two processes ask before either acts. The BEAM has that run
+for a limiter that reads `info(t, :size)`, for "create the table unless it is
+there", and for a key that is taken in the `rescue` of a failed
+`lookup_element`. All of these count now, and so do deleting a private named
+table (the name is free again) and `setopts` that opens a private table. A
+process that polls `:ets.info(t) == :undefined` was one endless step; now it
+is a cycle of states, and the check ends. Where a use fails and a function
+further up catches the error, the handler is a step of its own (`Settle`), as
+it was for a `try` in the same function. The owner's writes of a private
+table are still no uses, so its size, read by another process with `info`,
+stops the check as unsupported.
+
+**Match specifications (A14, E1).** The BEAM compiles a specification before
+it looks at a row. A tuple in a guard or a body must be `{{...}}`,
+`{:const, X}` or a call of a function that specifications have, with the
+right number of arguments; a key of a map in the head can be no variable and
+no `:_`. Anything else is `badarg`, also with an empty table. The model
+evaluated the specification row by row. It checks it first now. Which
+functions there are is asked of the BEAM that translates the program: OTP 29
+has `is_integer/3`, for example. In a body, a call that fails has the value
+`:EXIT` where it stands, `{1, :EXIT}`; the model made the whole result
+`:EXIT`. In a guard it fails the guard, as before.
+
+**`:ets.select/1` (A15).** The continuation held the results that were left.
+For an ordered_set it holds the last key now, and the next batch is what the
+table has after that key, as on the BEAM. For the other types the BEAM goes
+on in its own order of the rows. The check stops as unsupported when the rows
+that are still to come are not the same as at the batch before. It goes on
+when only rows that were handed out are gone, or rows that the specification
+does not take have come.
+
+**The process dictionary (A16).** `Process.get/1,2`, `put/2` and `delete/1`
+turn a stored `:undefined` into `nil` or the default. The model did so only
+for a key that is not there.
+
+**`:lists` with effects (A17).** `:lists.foreach/2`, `foldl/3` and `map/2`
+with a function that has effects went over a map or a range like `Enum`. They
+raise `function_clause` (`foreach`) or `{:case_clause, term}` now. An improper
+list stops the check.
+
+**Small differences.** `update_counter/4` refuses a default that is no tuple
+even when the key is there (E2); a tuple without the key's position is
+refused then on OTP 29 only, and the model does what the running OTP does.
+`setopts/2` takes `{:protection, _}` (E3). `update_element/3` without the key
+is `false` whatever the update is (E4). `info` of something that is no table
+identifier is `badarg` (E5). `String.replace` with a function of another
+arity than one is a `function_clause` (E6).
+
+**Left (E7).** `Regex.run(~r/(|(?=b)){0}/, "x")` is `nil` on OTP 28 and 29 and
+`[""]` on OTP 27; the model has `[""]`. The neighbours of that expression,
+`(|a){0}` and `((?=b)){0}`, are `[""]` on every release, so it is a property
+of one version of PCRE2 and not a rule to copy.
+
+**Speed (D2, D3).** A pattern with `::utf8` segments named the offset of a
+segment twice in that of the next one. The offset is the argument of an
+operator now, `GlaUtf8End`, which names it once. More than eight keys are
+sorted by merging, and a row is put into a table of ordered keys by a binary
+search. The results are the same. Whole checks on a loaded machine, with
+about 1.3 s for an empty one:
+
+| program | before | after |
+|---|---|---|
+| 8, 12, 16 `::utf8` segments | 1.3, 1.4, 4.3 s | 1.3, 1.3, 1.4 s |
+| 20 x `Map.keys`, 50, 100, 150 tuple keys | 2.4, 5.6, 12.2 s | 1.5, 2.3, 2.1 s |
+| 100, 200, 300 x `:ets.insert`, ordered_set | 1.8, 5.0, 19.3 s | 2.0, 3.0, 8.2 s |
+
+`:lists.keysort/2`, regular expressions and `Base` are as they were.
+
+`scripts/compare_checks.sh` against `326aac4`, on its default list: 104
+checks, 0 different. On twelve files with the checks that use ETS, in the
+full tier: 218 checks, 23 different. Three of those (`eventually_*`) differ
+between two runs of the same checkout, in which of several counterexamples
+TLC finds. The other 20 have the steps of this change, one for each named
+table that is created, each `:ets.info` and each use that fails, and the
+verdicts are the same: `shets_bump` has 56 states for 54,
+`node_steps_ring_apart` 1,509 for 1,213. `test/diagnosis_test.exs` counted
+the uses of a named table without its creation and has one more now.

@@ -924,7 +924,11 @@ defmodule GlaPlus.Check do
               if(kind == :finally,
                 do: "the function is false for a run that has ended",
                 else: "the function is false in a state that is reached"
-              ) <> if(args == [], do: "", else: "; it was given #{inspect(args)}"),
+              ) <>
+                if(args == [],
+                  do: "",
+                  else: "; it was given #{inspect(args)}" <> seen(out.trace, scenario)
+                ),
             trace: render(out.trace)
         }
 
@@ -1048,10 +1052,78 @@ defmodule GlaPlus.Check do
             | kind: :inconclusive,
               terminals: if(observation(scenario), do: out.terminals),
               reason:
-                "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})"
+                "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})" <>
+                  unnamed_exit(scenario, out)
           }
         end
     end
+  end
+
+  # Why a run that ended may not count as successful (SuccessTerminal in
+  # GlaKernel.tla). Which exit it was is not in the result. Without
+  # allow_crash an exit that is not normal has been reported as NoCrash,
+  # and only a client can be the cause. Nothing is said when the probe of
+  # the ends has seen that no run ended at all.
+  defp unnamed_exit(scenario, out) do
+    generic = generic(scenario)
+
+    cond do
+      observation(scenario) && "GlaTerminalProbe" in generic && out.terminals == [] ->
+        ""
+
+      "NoCrash" in generic ->
+        ". A client that ends with an exit (:normal too) counts as successful only when expect_exit: names it with that reason"
+
+      true ->
+        ". A process that ends with a reason that is not normal, and a client that ends with any exit, count as successful only when expect_exit: names them with that reason, also with allow_crash: true"
+    end
+  end
+
+  # What the view had in the last state of the trace, for the reason of a
+  # law with arguments: `result` of the clients (and of what has ended),
+  # `state` of the servers. (No trace: the law is false in the initial
+  # state, which the result does not have.)
+  defp seen([], _scenario), do: ""
+
+  defp seen(trace, scenario) do
+    vars = List.last(trace).vars
+    at = fn var, name -> Value.get(vars[var], {:mv, to_string(name)}) end
+    clients = Keyword.keys(scenario.clients)
+    servers = Keyword.keys(scenario.servers) ++ Keyword.keys(scenario.statems)
+
+    ended = fn name ->
+      cond do
+        Value.get(at.("frame", name), "pc") == "done" ->
+          "{:ok, #{short(at.("result", name), 300)}}"
+
+        Value.get(at.("status", name), "alive") ->
+          ":running"
+
+        true ->
+          "{:exit, #{short(Value.get(at.("status", name), "reason"), 300)}}"
+      end
+    end
+
+    state = fn name ->
+      case at.("st", name) do
+        {:rec, %{"a" => "$none"}} -> "nil"
+        value -> short(value, 300)
+      end
+    end
+
+    results =
+      for name <- clients ++ servers,
+          text = ended.(name),
+          name in clients or text != ":running",
+          do: "#{name}: #{text}"
+
+    states = for name <- servers, do: "#{name}: #{state.(name)}"
+
+    fields =
+      for {field, [_ | _] = values} <- [result: results, state: states],
+          do: "#{field}: %{#{Enum.join(values, ", ")}}"
+
+    "; the view had #{Enum.join(fields, ", ")}"
   end
 
   defp random_stats(%{search: {:random, opts}}), do: Map.new(opts)

@@ -3824,10 +3824,21 @@ defmodule GlaReplay.Main do
   defp await_pg(step, s, until) do
     site = s.where[step.proc]
     result = ask(s, site, {:membership, step.scope})
+    groups = norm(result, s)
 
-    if norm(result, s) == step.groups do
+    if groups == step.groups do
       s
     else
+      # pg.join is synchronous and only accepts local pids. No local
+      # join runs while we wait for this peer. A missing remote member
+      # or the removal of a member can still be on its way.
+      for {group, members} <- step.groups,
+          {:"$pid", name} = pid <- members,
+          s.where[name] == site,
+          pid not in Map.get(groups, group, []) do
+        cannot(s, "pg membership: an update from #{step.from} cannot add #{name} on #{site}")
+      end
+
       if :erlang.monotonic_time(:millisecond) >= until,
         do: same(s, "pg membership:", step.groups, result)
 

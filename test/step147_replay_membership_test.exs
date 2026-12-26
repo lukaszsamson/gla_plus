@@ -213,7 +213,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
           ~s(groups: %{workers: ["$pid": :bob]})
         )
 
-      could_not(bad, ~r/pg membership: /)
+      could_not(bad, ~r/pg membership: an update from left cannot add bob on right/)
     end
 
     @tag :full

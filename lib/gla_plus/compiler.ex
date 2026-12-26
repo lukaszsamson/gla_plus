@@ -751,6 +751,7 @@ defmodule GlaPlus.Compiler do
 
     Process.put(:gla_state, %{
       n: 0,
+      tables: %{},
       defs: [],
       segments: [],
       diags: [],
@@ -1629,7 +1630,7 @@ defmodule GlaPlus.Compiler do
       :literal ->
         value = :cerl.concrete(node)
 
-        case lit(value) do
+        case code_literal(value) do
           {:ok, code} ->
             kf.({code, no_fv()})
 
@@ -6690,6 +6691,32 @@ defmodule GlaPlus.Compiler do
   defp has_fun?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&has_fun?/1)
   defp has_fun?([h | t]), do: has_fun?(h) or has_fun?(t)
   defp has_fun?(_), do: false
+
+  # Base.encode64 inlines a 4096-element tuple at every lookup. Give
+  # large integer tables a constant operator so TLC evaluates each once.
+  # An out-of-range literal must still stop only if its code is reached.
+  defp code_literal(t) when is_tuple(t) and tuple_size(t) >= 64 do
+    case Process.get(:gla_state).tables do
+      %{^t => name} ->
+        {:ok, name}
+
+      tables ->
+        if Enum.all?(Tuple.to_list(t), &(&1 in -2_147_483_647..2_147_483_647)) do
+          {:ok, code} = lit(t)
+          name = "GlaIntTuple#{map_size(tables)}"
+
+          update(
+            &%{&1 | tables: Map.put(tables, t, name), defs: ["#{name} == #{code}" | &1.defs]}
+          )
+
+          {:ok, name}
+        else
+          lit(t)
+        end
+    end
+  end
+
+  defp code_literal(t), do: lit(t)
 
   # TLC's integers are 32 bits. A literal beyond them cannot be written in
   # the module; where it is evaluated the check stops as inconclusive (a

@@ -42,6 +42,30 @@ defmodule GlaPlus.TranslationInputsTest do
     assert emit.(first) == before
   end
 
+  test "restarting for a closure with effects does not affect the next translation" do
+    Loader.compile_file("test/fixtures/tryfx.ex")
+
+    emit = fn clients ->
+      Scenario.new(%{
+        name: "closures",
+        modules: [Fix.Hof, Fix.TryFx],
+        clients: clients
+      })
+      |> Emit.code()
+    end
+
+    quiet = [alice: {Fix.Hof, :quiet, [[1, 2]]}]
+
+    active = [
+      alice: {Fix.Hof, :map, [{:pid, :bob}, [1, 2]]},
+      bob: {Fix.TryFx, :notes, [2, []]}
+    ]
+
+    assert {before, %{effect_closures: false}} = emit.(quiet)
+    assert {_, %{effect_closures: true}} = emit.(active)
+    assert {^before, %{effect_closures: false}} = emit.(quiet)
+  end
+
   test "a translation distinguishes an ebin override from the code path", %{tmp_dir: dir} do
     [first, _] = versions(dir)
     File.write!(Path.join(dir, "Elixir.Fix.EditedClient.beam"), first)

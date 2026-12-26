@@ -113,13 +113,14 @@ defmodule GlaPlus.Emit do
       )
     end
 
-    # A program with closures that have effects is compiled a second time:
-    # then a library call that is given a closure in a variable tests, when
-    # it happens, whether that closure has effects.
+    # Stop the first pass at the first closure with effects. In the new
+    # session a library call given a closure in a variable tests at run
+    # time whether that closure has effects.
     {parts, compiled} =
-      case compile.(false) do
-        {_, %{effect_closures: true}} -> compile.(true)
-        first -> first
+      try do
+        compile.(:probe)
+      catch
+        :gla_effect_closure -> compile.(true)
       end
 
     {server_parts, client_parts, statem_parts, {started, started_sm}, props} = parts

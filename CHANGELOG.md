@@ -10,6 +10,8 @@
   `mix gla.compare BEFORE.exs AFTER.exs` compares two results. It shows
   the first differing trace step or sorted observation. A failure to run
   the comparison after the task starts gives status 3.
+- `mix gla.check --explain` suggests how to investigate incomplete
+  searches, missing coverage and common bounds.
 - Translation reads Core Erlang only for candidate callbacks and reuses
   it within the check. A new translation reads the current BEAM files.
 - `mix gla.check --shorter` looks for a shorter violation of the same

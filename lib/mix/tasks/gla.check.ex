@@ -9,6 +9,8 @@ defmodule Mix.Tasks.Gla.Check do
 
   ## Options
 
+    * `--explain` - suggest what to check next for common bounds,
+      incomplete searches and missing coverage. Does not rerun TLC.
     * `--cache` - reuse TLC output for an identical exhaustive pass. Off by default.
       Translation still runs. See the guide "What a result means" for limits.
     * `--diagnose` - show recorded dependencies and ask TLC to compare
@@ -67,6 +69,7 @@ defmodule Mix.Tasks.Gla.Check do
       OptionParser.parse(args,
         strict: [
           cache: :boolean,
+          explain: :boolean,
           diagnose: :boolean,
           diagnose_html: :boolean,
           replay: :boolean,
@@ -83,7 +86,7 @@ defmodule Mix.Tasks.Gla.Check do
     if invalid != [] or paths == [] or
          ((opts[:depth] || opts[:seed]) && !opts[:random]) do
       cannot_run(
-        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]",
+        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--explain] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]",
         []
       )
     end
@@ -135,6 +138,11 @@ defmodule Mix.Tasks.Gla.Check do
         else: GlaPlus.Check.run(scenario)
 
     Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
+
+    if opts[:explain] do
+      for hint <- GlaPlus.CheckAdvice.hints(result, scenario),
+          do: Mix.shell().info("  " <> hint)
+    end
 
     if diagnose && result.kind == :counterexample,
       do: diagnose(result, scenario, opts[:diagnose_html])

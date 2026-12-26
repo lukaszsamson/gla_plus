@@ -20,6 +20,16 @@ defmodule GlaPlus.Step63RegexTest do
     :ok
   end
 
+  test "greedy character classes give bytes back to the suffix up to their minimum" do
+    for pattern <- ["([a-c]+)ab", "([^z]*)ab", "([a-c]{2,})ab", "([ab]*)a?", "([ab]+)a?"],
+        subject <- ["", "a", "ab", "aab", "abcab", "ABab", "zab"],
+        flags <- [[], [:caseless]],
+        options <- [[], [:global, {:capture, :all, :binary}]] do
+      assert Rx.run(pattern, flags, subject, options) ==
+               :re.run(subject, pattern, flags ++ options)
+    end
+  end
+
   test "global retry of a nonempty alternative after an empty match" do
     pattern = ~S(\b|\s)
     options = [:global, {:capture, :first, :index}]
@@ -171,6 +181,7 @@ defmodule GlaPlus.Step63RegexTest do
         {:op, "x"},
         {:run, "to: bob@example.com."},
         {:run, "nobody"},
+        {:backtrack, "abCabc"},
         {:self_reference, "a"},
         {:run_index, "aabbba"},
         {:run_rest, "ac"},

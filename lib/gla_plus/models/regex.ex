@@ -315,6 +315,16 @@ defmodule GlaPlus.Models.Regex do
       {:close, i, start} ->
         m(rest, s, pos, :maps.put(i, {start, pos - start}, caps), fl)
 
+      # A character class consumes exactly one byte and changes no
+      # captures. Try the rest at the end of the run, then back up a
+      # byte at a time without building the continuation for each byte.
+      {:rep, {:set, neg, items}, min, :inf, true} when min <= 1 ->
+        last = set_end(s, pos, neg, items, fl)
+
+        if min == 1 and last == pos,
+          do: nil,
+          else: back_up(rest, s, last, pos + min, caps, fl)
+
       # (x+ and the last of x{n,} is the loop itself: an iteration that
       # matched nothing ends it, the first one too)
       {:rep, inner, 1, :inf, greedy} ->
@@ -399,6 +409,19 @@ defmodule GlaPlus.Models.Regex do
 
       {:nonempty, start} ->
         if pos == start, do: nil, else: m(rest, s, pos, caps, fl)
+    end
+  end
+
+  defp set_end(s, pos, neg, items, fl) do
+    if pos < byte_size(s) and member?(:binary.at(s, pos), items, fl) != neg,
+      do: set_end(s, pos + 1, neg, items, fl),
+      else: pos
+  end
+
+  defp back_up(rest, s, pos, first, caps, fl) do
+    case m(rest, s, pos, caps, fl) do
+      nil when pos > first -> back_up(rest, s, pos - 1, first, caps, fl)
+      result -> result
     end
   end
 

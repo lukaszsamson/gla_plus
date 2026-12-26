@@ -1773,61 +1773,54 @@ Before beta.3
   2. CHANGELOG, version and install text: done. docs/RELEASE.md on the
      frozen candidate, then the tag.
 
-After beta.3
-  Done since the candidate (docs/STEP41.md, "The batch after beta.3"):
-  items 4 to 8, the campaigns of item 3 (Task streams, the parallel
-  compiler, PartitionSupervisor, ExUnit, DynamicSupervisor), the tagged
-  monitor of spawn_opt (step 191), and the note for item 9
-  (docs/design/FAIRNESS.md, with its first experiment). Open: item 9's
-  implementation, item 10, item 11, a Registry campaign (GPT), the
-  parallel compiler with real module loading (GPT), step 183 in the
-  replay step of docs/RELEASE.md (GPT).
-  3. Verification campaigns on the real source, each in a directory of
-     its own outside the tests, each finding reproduced on BEAM with a
-     standalone script:
-     - Task.async_stream and Task.Supervised: the source, the written
-       model (lib/gla_plus/models/task_stream.ex) and BEAM compared;
-       the helper that kills a timed-out worker when the monitor dies,
-       a timeout against completion, an early end of the enumeration,
-       max_children, the owner's death (linked and unlinked apart);
-     - Kernel.ParallelCompiler: the waiting and deadlock protocol with
-       the real coordinator and stand-ins for the compilation of a file.
-       If the coordinator itself has to be rewritten, stop and say so;
-     - PartitionSupervisor.resize!/2 against lookups; ExUnit.Server and
-       the runner; DynamicSupervisor shutdown and restart.
-  4. A cache of finished checks, off in the gates: exhaustive passes
-     first; the key has the generated modules, the kernel and library
-     files, the scenario's inputs, properties and bounds, the TLC jar
-     and the search settings; a hit says that it is one.
-  5. Suite time: a counterexample that several replay tests mutate is
-     searched once (step 156 is the largest file, 634 s of test time);
-     fixtures compiled once.
-  6. mix gla.bench and mix gla.compare on the existing scripts.
-  7. A shorter trace for a counterexample of a random search: same
-     scenario, processes, faults, bounds and property; confirmed by TLC;
-     shown beside the first one, never in its place.
-  8. Diagnosis: registered names, ETS with table and key, monitors,
-     task lifecycle, operations that depend on a connection.
-  9. Fairness and liveness: a design note first, then the first law
-     over runs that do not end.
- 10. Laws come from the campaigns (bounded concurrency, results in
-     order, jobs accounted for, exclusive execution, no stale routing):
-     first a property of one scenario, a law when a second target needs
-     it.
- 11. Later: replay of the stuck locker and the erased name (single
-     messages held); :pg monitor updates with several changes;
-     Node.spawn with a cut; a dropped arrival that nobody looks at; start
-     and shutdown deadlines in replay; a TLC kept between checks, only
-     if a prototype is 25% faster on small checks with the same results
-     in any order.
+After beta.3 (tagged at 77e502d)
+  Done, each recorded in docs/STEP41.md: the cache, suite time, bench
+  and compare, shorter random counterexamples, diagnosis; campaigns on
+  Task streams, the parallel compiler and its module loading,
+  PartitionSupervisor, ExUnit, DynamicSupervisor, Registry, deadlines,
+  shutdown order; the tagged monitor (191); eventually: with fairness
+  (192, experimental); the review of 26 December (194 to 197 and the
+  follow-ups); Laws.live_workers/2 and Laws.result_in/2.
+
+  Open, in order of worth:
+  1. Liveness, second part: leads_to: and Laws.answered/1. GlaCanRun
+     restates the kernel's guards by hand: a check in the suite that it
+     equals ENABLED on more programs, so that a change of a guard
+     cannot leave it behind unnoticed. Then the cost: a smaller record
+     of the last step that keeps what fairness looks at (the pg program
+     of step 96 does not end in 15 minutes).
+  2. Campaigns, outside the tests: Registry.lock/3 against the restart
+     of a partition (two holders at once were seen on BEAM);
+     Supervisor (intensity, order of shutdown, significant children);
+     Task.Supervisor (cancellation, the caller's death, shutdown);
+     request collections of GenServer; :gen_statem (postponed events,
+     enter calls, timeouts cancelled together); later :logger_olp,
+     :gen_event, the code server.
+  3. Suite time: weights of the partitions from the medians of the
+     three pairs; profiles of steps 128, 75 and 140; a TLC kept between
+     checks only if a prototype is 25% faster on small checks with the
+     same results in any order.
+  4. Local messages that stay on their way (campaigns/task_stream/gaps/
+     relay.exs): an optional mode, measured on the Task campaigns
+     first.
+  5. Laws from the campaigns when a second target needs one: exclusive
+     execution for a key, no stale routing, results in order, nothing
+     left behind by an operation.
+  6. Tools: mix gla.profile (where the time of a check goes), an
+     explanation of why a result is not exhaustive, a counterexample
+     exported as a test.
+  7. Later: replay of the stuck locker and the erased name; :pg monitor
+     updates with several changes; Node.spawn with a cut; start and
+     shutdown deadlines in replay; Broadway and Poolboy as the next
+     libraries.
 
 Who does what
-  - Claude: items 1, 2 and 9, from item 3 Task streams and
-    DynamicSupervisor, from item 11 the distributed model and its
-    replay. priv/tla/GlaKernel.tla stays with Claude.
-  - GPT: items 4 to 8, from item 3 the parallel compiler,
-    PartitionSupervisor and ExUnit.
-  - Item 10 is shared. A campaign that needs something of the kernel
+  - Claude: item 1, from item 2 Supervisor and :gen_statem, item 4,
+    what a campaign needs of the kernel. priv/tla/GlaKernel.tla stays
+    with Claude.
+  - GPT: from item 2 Registry.lock/3, Task.Supervisor and request
+    collections; items 3 and 6.
+  - Item 5 is shared. A campaign that needs something of the kernel
     says what, with a small reproduction.
   Rules for both. A branch each, rebased before it merges; one merge
   to main at a time, and nobody moves main for the other. Before a

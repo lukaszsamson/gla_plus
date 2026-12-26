@@ -26,7 +26,8 @@ The matrix checks out HEAD for each pair and shares the checkout's
      test/step139_replay_stop_test.exs test/step141_replay_calls_test.exs \
      test/step147_replay_membership_test.exs test/step156_global_replay_test.exs \
      test/step169_replay_test.exs test/step171_global_resolver_test.exs \
-     test/step174_replay_calls_test.exs test/step176_replay_timers_test.exs
+     test/step174_replay_calls_test.exs test/step176_replay_timers_test.exs \
+     test/step183_global_late_apply_test.exs
    ```
 
    Ordinary tests can reuse the compiled modules common to distributed
@@ -40,7 +41,7 @@ The matrix checks out HEAD for each pair and shares the checkout's
    Leave enough CPU for the tests that use real timers.
 
    Run all of it on the Elixir 1.20 pair. On the other two pairs repeat
-   steps 156, 171 and 176 (name servers and timers): OTP 29 pauses the
+   steps 156, 171, 176 and 183 (name servers and timers): OTP 29 pauses the
    timers of a suspended process and the earlier releases do not. Give
    the run a `TMPDIR` of its own.
 

@@ -6,7 +6,12 @@ cd "$(dirname "$0")/../.." || exit 1
 . campaigns/task_stream/env.sh "$1"
 limit=$2; shift 2
 [ "$limit" -gt 0 ] || { echo "expected a positive time limit" >&2; exit 1; }
-export TS_TLC_TIMEOUT=${TS_TLC_TIMEOUT:-$(((limit - 60) / 2))}
+# Leave time for startup and two TLC runs even with a short outer limit.
+reserve=60
+[ "$reserve" -le "$((limit / 2))" ] || reserve=$((limit / 2))
+seconds=$(((limit - reserve) / 2))
+[ "$seconds" -gt 0 ] || seconds=1
+export TS_TLC_TIMEOUT=${TS_TLC_TIMEOUT:-$seconds}
 TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/ts.XXXXXX")
 export TMPDIR
 trap 'rm -rf "$TMPDIR"' EXIT

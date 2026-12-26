@@ -9,7 +9,12 @@ limit=$2; shift 2
 # TLC has a limit of its own (DS_TLC_TIMEOUT), well below the hard one: TLC
 # is then ended by the check that started it, and nothing here looks for
 # other processes to stop
-export DS_TLC_TIMEOUT=${DS_TLC_TIMEOUT:-$(((limit - 40) / 2))}
+# Leave time for startup and two TLC runs even with a short outer limit.
+reserve=40
+[ "$reserve" -le "$((limit / 2))" ] || reserve=$((limit / 2))
+seconds=$(((limit - reserve) / 2))
+[ "$seconds" -gt 0 ] || seconds=1
+export DS_TLC_TIMEOUT=${DS_TLC_TIMEOUT:-$seconds}
 TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/ds.XXXXXX")
 export TMPDIR
 trap 'rm -rf "$TMPDIR"' EXIT

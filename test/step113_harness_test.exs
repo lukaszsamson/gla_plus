@@ -169,6 +169,45 @@ defmodule GlaPlus.Step113HarnessTest do
       assert Process.get(:gla_node_restarts) == nil
     end
 
+    test "a caller trapping exits receives no EXIT from the starters" do
+      Process.flag(:trap_exit, true)
+      start = fn side -> {self(), side} end
+
+      assert [{_, :left}, {_, :right}] = NodeRestarts.with_nodes([:left, :right], start, & &1)
+      refute_received {:EXIT, _, _}
+    end
+
+    test "a failed start and a sibling still booting both get cleaned up" do
+      parent = self()
+
+      start = fn side ->
+        # A controller, like :peer.start/1, is an unlinked GenServer.
+        {:ok, peer} = Agent.start(fn -> side end)
+        NodeRestarts.track(peer)
+        send(parent, {side, self(), peer})
+        receive do: (:proceed -> :ok)
+        if side == :one, do: throw(:boot_failed)
+        {peer, side}
+      end
+
+      run =
+        Task.async(fn ->
+          catch_throw(
+            NodeRestarts.with_nodes([:one, :two], start, fn _ -> flunk("not reached") end)
+          )
+        end)
+
+      assert_receive {:one, first, a}, 5000
+      assert_receive {:two, second, b}, 5000
+      mon = Process.monitor(first)
+      send(first, :proceed)
+      assert_receive {:DOWN, ^mon, :process, ^first, :normal}, 5000
+      send(second, :proceed)
+      assert Task.await(run) == :boot_failed
+      refute Process.alive?(a)
+      refute Process.alive?(b)
+    end
+
     test "every node is stopped when the function returns" do
       start = fn _side ->
         {:ok, peer, node} = :peer.start(%{connection: :standard_io})

@@ -7,7 +7,11 @@
 - `mix gla.check --cache` reuses TLC's output for an identical exhaustive
   pass (off by default; the scenario is still translated).
   `mix gla.bench SCENARIO.exs [--repeat N]` times repeated checks, and
-  `mix gla.compare BEFORE.exs AFTER.exs` compares two results.
+  `mix gla.compare BEFORE.exs AFTER.exs` compares two results. It shows
+  the first differing trace step or sorted observation. A failure to run
+  the comparison after the task starts gives status 3.
+- Translation reads Core Erlang only for candidate callbacks and reuses
+  it within the check. A new translation reads the current BEAM files.
 - `mix gla.check --shorter` looks for a shorter violation of the same
   property beside a random counterexample. The original trace is kept, and
   the shorter one can have another cause.

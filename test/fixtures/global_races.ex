@@ -331,12 +331,20 @@ defmodule Fix.GlobalRaces do
     receive do: ({:nodedown, _} -> :ok)
     before = owner()
     receive do: ({:nodeup, _} -> :ok)
-    {before == node(), Enum.uniq(for _ <- 1..150, do: owner_soon()) -- [node()]}
+    # (for a second: the names are exchanged 200 ms after the nodeup, or
+    # 500 ms after it when the request was not in time; a number of looks
+    # is shorter than that on a fast machine)
+    until = System.monotonic_time(:millisecond) + 1_000
+    {before == node(), Enum.uniq(owners_until(until, [])) -- [node()]}
   end
 
-  defp owner_soon do
-    Process.sleep(1)
-    owner()
+  defp owners_until(until, seen) do
+    if System.monotonic_time(:millisecond) > until do
+      Enum.reverse(seen)
+    else
+      Process.sleep(1)
+      owners_until(until, [owner() | seen])
+    end
   end
 
   defp registrar do

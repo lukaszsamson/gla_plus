@@ -16,6 +16,13 @@
 - A name of a spare process in `expect_exit` that the code does not get to
   start is left out, so an unsupported operation before the start is
   reported as such.
+- A vacuous result says that an exit missing from `expect_exit` can be the
+  cause. The reason of a failed law with arguments shows the results and
+  states of the view beside the arguments.
+- On Elixir 1.19 and 1.20 the model of `Task.async_stream` asks for the
+  monitor of a linked task after it has started the task, as Elixir does.
+  With `async_signals: true` a check now finds `{:exit, :noproc}` in place
+  of a task's own reason. A stream has more states there than before.
 
 ## 0.1.0-beta.3
 

@@ -428,8 +428,8 @@ defmodule GlaPlus.Prelude do
   `spawn_opt/2` with the options the model has.
   """
   def spawn_opt(fun, []), do: spawn(fun)
-  def spawn_opt(fun, [:link]), do: spawn_link(fun)
-  def spawn_opt(fun, [:monitor]), do: spawn_monitor(fun)
+  def spawn_opt(fun, [:link]), do: __MODULE__.spawn_any(fun, :link)
+  def spawn_opt(fun, [:monitor]), do: __MODULE__.spawn_any(fun, :monitor)
   def spawn_opt(fun, [:link, :monitor]), do: __MODULE__.spawn_link_monitor(fun)
   def spawn_opt(fun, [:monitor, :link]), do: __MODULE__.spawn_link_monitor(fun)
   def spawn_opt(_fun, _opts), do: __MODULE__.unsupported(:spawn_opt)
@@ -1438,4 +1438,9 @@ defmodule GlaPlus.Prelude do
   # spawn_opt/2 with a tagged monitor; the mode is {:tag, tag} or
   # {:tag, tag, :link}
   def spawn_tagged(_fun, _mode), do: :erlang.nif_error(:model_only)
+
+  @doc false
+  # spawn_opt/2 with :link or :monitor: unlike spawn_monitor/1 (and
+  # spawn_link/1 of OTP 29) it takes a function of any arity
+  def spawn_any(_fun, _mode), do: :erlang.nif_error(:model_only)
 end

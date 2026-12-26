@@ -159,6 +159,7 @@ defmodule GlaPlus.Compiler do
     {:maps, :without, 2} => {"MapsWithout", false, 2},
     {:maps, :new, 0} => {"MapsNew", false, 0},
     {:maps, :from_list, 1} => {"MapsFromList", false, 1},
+    {:maps, :from_keys, 2} => {"MapsFromKeys", false, 2},
     {:maps, :fold, 3} => {"MapsFold", true, 3},
     {:maps, :merge_with, 3} => {"MapsMergeWith", true, 3},
     {:sets, :new, 0} => {"SetsNew", false, 0},
@@ -3237,7 +3238,8 @@ defmodule GlaPlus.Compiler do
               registry_partitions:
                 "Registry.lookup or dispatch of a key that several processes have, in a :duplicate registry with more than one partition (the order depends on the partition each pid is hashed to)",
               erpc_timeout: ":erpc with an absolute timeout (VM-specific monotonic clock)",
-              spawn_opt: "spawn_opt with options other than link and monitor",
+              spawn_opt:
+                "spawn_opt with options other than link and monitor (the options of a monitor, monitor: [tag: term], have to be written out in the call)",
               task_stream_options:
                 "Task.async_stream with options other than max_concurrency, ordered and timeout",
               task_stream_suspend:
@@ -4187,6 +4189,8 @@ defmodule GlaPlus.Compiler do
     {:erlang, :spawn_monitor, 1} => {"spawn", [0, "TAtom(\"monitor\")"]},
     {GlaPlus.Prelude, :spawn_link_monitor, 1} => {"spawn", [0, "TAtom(\"link_monitor\")"]},
     {GlaPlus.Prelude, :spawn_tagged, 2} => {"spawn", [0, 1]},
+    # (spawn_opt/2 takes a function of any arity on every release)
+    {GlaPlus.Prelude, :spawn_any, 2} => {"spawn", [0, 1, "TAtom(\"lax\")"]},
     {:proc_lib, :spawn, 1} => {"spawn", [0, "TAtom(\"none\")"]},
     {:proc_lib, :spawn_link, 1} => {"spawn", [0, "TAtom(\"link\")"]},
     # names given during the run

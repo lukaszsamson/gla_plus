@@ -1626,8 +1626,9 @@ SysCall(p, op, g2, mb, loc) ==
              \* (spawn_monitor/1 wants a function of no arguments; spawn/1 and
              \* spawn_link/1 take any function, and the new process ends
              \* with badarity)
-             \* (from OTP 29 on spawn_link/1 wants one too: "strict")
-             ELSE IF g2[1].f[2] # 0 /\ (g2[2] = TAtom("monitor") \/ (Len(g2) = 3 /\ g2[3] = TAtom("strict")))
+             \* (from OTP 29 on spawn_link/1 wants one too: "strict"; with
+             \* spawn_opt/2 a monitor takes any function: "lax")
+             ELSE IF g2[1].f[2] # 0 /\ ((g2[2] = TAtom("monitor") /\ g2[Len(g2)] # TAtom("lax")) \/ (Len(g2) = 3 /\ g2[3] = TAtom("strict")))
              THEN SysBad
              ELSE IF free = {} THEN [kind |-> "full"]
              ELSE LET q == FirstSpare

@@ -11,9 +11,6 @@ defmodule DS.Stub do
   # in the supervisor's argument is told the kind and the reason
   def report(kind, reason, _pid, _child, %{args: {:to, to, _}}),
     do: send(to, {:report, kind, reason})
-
-  # :maps.from_keys/2 is native code that GLA+ does not know (gaps/)
-  def from_keys(keys, value), do: :maps.from_list(for(key <- keys, do: {key, value}))
 end
 
 # children that are GenServers, for what their init/1 may do

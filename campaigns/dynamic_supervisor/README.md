@@ -23,14 +23,14 @@ is in `_gla/dynamic_supervisor/OTP/NAME.MODE.txt`. "sync" is
 `async_signals: false`, "async" is `async_signals: true`: only there can the
 supervisor hear of a child's end later than somebody else.
 
-- `client.ex`: the children and callers (`DS.C`, `DS.W`), the laws (`DS.P`), two stubs (`DS.Stub`)
+- `client.ex`: the children and callers (`DS.C`, `DS.W`), the laws (`DS.P`), a stub (`DS.Stub`)
 - `scenarios.exs`: the scenarios, each with the number of "What was checked"
 - `mutants.exs`, `mutants.txt`: broken copies, and which scenario has to catch each
 - `beam/`: standalone scripts
 - `gaps/`: the smallest scenario of a GLA+ gap
 
-Two stubs: `report_error/5` in `term_report` only (the log becomes a message),
-and `:maps.from_keys/2` on 1.21 (see "GLA+ gaps"). Most children are plain
+One stub: `report_error/5` in `term_report` only (the log becomes a message).
+Most children are plain
 linked processes and no GenServers, which costs fewer states; `bad_starts` and
 `start_vs_stop_server` have GenServers.
 
@@ -179,7 +179,7 @@ No counterexample to these on any version, apart from the findings above:
 
 ## GLA+ gaps
 
-- **`:maps.from_keys/2` (and `Map.from_keys/2`) is unsupported**: `gaps/from_keys.exs`. 1.21's `DynamicSupervisor` calls it whenever a child ended before it was monitored, so without a stub `stop_noproc`, `term_report` and `term_unlinked` stop on 1.21, sync and async. `check.exs` stubs it there.
+- `:maps.from_keys/2`, which 1.21's `DynamicSupervisor` calls whenever a child ended before it was monitored, was unsupported and stubbed here. It is in the model since step 193: `gaps/from_keys.exs` passes, and `stop_noproc`, `term_report` and `term_unlinked` have the verdicts and numbers of states that they had with the stub, sync and async.
 - **An order of signals that the BEAM's implementation has is not in the model** (links before monitors, above). This is as the guide's text on `async_signals` says, and more general than the BEAM of today; a report does not say that a counterexample depends on it. `max_after_down` is the smallest case here.
 - `campaigns/task_stream/README.md` has the gap that a pass needs every exit named; it applies here as well (`exits:` in `scenarios.exs`).
 

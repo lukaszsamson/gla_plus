@@ -577,7 +577,10 @@ defmodule GlaPlus.Fuzz do
     do: Enum.flat_map(statements, &compare([&1], opts))
 
   defp compared(:ok, name, path, statements, opts) do
-    beam = on_beam(name)
+    beam =
+      if opts[:parallel_beam],
+        do: isolated_on_beam(name, length(statements)),
+        else: on_beam(name)
 
     case in_model(name, path, opts) do
       {:ok, ^beam} ->
@@ -603,6 +606,17 @@ defmodule GlaPlus.Fuzz do
       _ ->
         Enum.flat_map(statements, &compare([&1], opts))
     end
+  end
+
+  # These are the same s0(), s1(), ... that run/0 calls. Collect them
+  # in program order and finish every real wait before starting TLC.
+  defp isolated_on_beam(name, count) do
+    0..(count - 1)//1
+    |> Task.async_stream(fn i -> apply(name, :"s#{i}", []) end,
+      max_concurrency: 8,
+      timeout: 10_000
+    )
+    |> Enum.map(fn {:ok, result} -> result end)
   end
 
   defp on_beam(name) do

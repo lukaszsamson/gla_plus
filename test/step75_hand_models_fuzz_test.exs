@@ -268,7 +268,12 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   @tag :timing
   test "timers: send_after and start_timer, cancel and read, waits, what arrives" do
     seed!()
-    check(for(_ <- 1..(3 * count()), do: timer_program()), timer_fires: 12, mailbox: 12)
+    programs = for _ <- 1..(3 * count()), do: timer_program()
+
+    for {p, r} <-
+          Fuzz.Proc.compare_isolated(programs, helpers: @helpers, timer_fires: 12, mailbox: 12) do
+      assert r == :same, "#{p}   #{inspect(r, limit: 400, printable_limit: 4000)}"
+    end
   end
 
   # ---- :pg ------------------------------------------------------------

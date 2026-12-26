@@ -480,10 +480,37 @@ defmodule GlaPlus.Fuzz.Proc do
     ])
   end
 
+  @doc """
+  Compares independent calls of `isolated/1` in small batches. Each must
+  use only its own processes and relative times, without shared names,
+  tables or peers. On the BEAM their waits can overlap. In the model the
+  calls run in sequence under the quiet clock, sharing one timer budget.
+  """
+  def compare_isolated(programs, opts) do
+    # Longer batches of zero-time actions cost more to explore than the
+    # extra TLC starts save. With real waits, overlap up to eight of them.
+    size = if Keyword.get(opts, :timer_fires, 0) > 0, do: 8, else: 4
+
+    programs
+    |> Enum.uniq()
+    |> Enum.chunk_every(size)
+    |> Enum.flat_map(fn batch ->
+      opts =
+        opts
+        |> Keyword.put(:parallel_beam, true)
+        |> Keyword.update(:timer_fires, 0, &(&1 * length(batch)))
+
+      results = compare(batch, opts)
+      true = length(results) == length(batch)
+      Enum.zip(batch, results)
+    end)
+  end
+
   @doc "As `GlaPlus.Fuzz.compare/2`, for these statements."
   def compare(statements, opts \\ []) do
     GlaPlus.Fuzz.compare(statements,
       race: opts[:race] == true,
+      parallel_beam: opts[:parallel_beam],
       # (`helpers:` more definitions for the generated module)
       helpers: @helpers <> Keyword.get(opts, :helpers, ""),
       # (time passes only when nothing else can happen: the 5 s of

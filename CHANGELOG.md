@@ -71,6 +71,17 @@
   relative paths.
 - Process names that the generated TLA+ uses itself (`pc`, `type`, `content`,
   `attempt`, ...) are refused; TLC stopped with "Multiply-defined symbol".
+  Local variables in optional checks and diagnosis no longer take process
+  names such as `period`, `times`, `ix` and `idx`.
+- With shared ETS, a call through a module variable in a closure can
+  yield between reads even if the same call appeared inside a `try`.
+  The check could miss a write between those reads.
+- On OTP 28 and later a zero count on a group with alternatives, such as
+  `(|(?=b)){0}`, stops the check as unsupported. PCRE2 can use a skipped
+  alternative to decide where to start searching.
+- Large integer lookup tables such as the ones in `Base.encode64/1` are
+  written once. Greedy repetitions of character classes scan the matching
+  bytes before trying the rest of the pattern.
 - The translation of functions that call each other takes time linear in
   their number, not exponential.
 - With `shared_ets: true`, `:ets.info`, the creation of a named table and a

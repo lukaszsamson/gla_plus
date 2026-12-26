@@ -84,3 +84,29 @@ The BEAM script uses real pids whose hashes give those placements. The
 model uses a quiet clock to check the settled state after restart. The
 BEAM script waits for both children to be alive and the killed pid to be
 absent from the supervisor. Neither checks reads during the restart.
+
+## Mutual exclusion during partition restart
+
+Run from the root of GLA+.
+
+```sh
+mix run campaigns/registry/lock.exs
+elixir docs/upstream_repro/elixir/registry_lock_restart.exs
+```
+
+Two callers use `Registry.lock/3` on the same key. The first sets a marker
+inside its callback and removes it before returning. The second looks
+for the marker inside its own callback. Neither caller registers a key.
+The Registry has one partition and the supervisor stays alive.
+
+The source check uses shared ETS and no stubs. The quiet clock lets the
+supervisor restart its child before the second call, then lets the
+contender run until it waits or finishes. With no crash the check
+requires an exhaustive pass. With the partition killed it requires a
+counterexample in which the second callback sees the marker.
+
+The standalone script uses the installed Registry directly. It waits
+for the replacement partition, then requires the second call to return
+before the first is allowed to leave. In the control it waits for the
+second caller to join the queue instead. The crash is injected. This
+does not show that an ordinary lock operation can crash a partition.

@@ -120,7 +120,8 @@ defmodule Exchange do
 
   def run("erased", a, b, c) do
     pair(b, c)
-    :yes = register(b, :b)
+    pid = owner(b)
+    :yes = call(b, :global, :register_name, [:b, pid])
     :yes = register(a, :a)
     hold(c, :exchange_ops, a)
     hold(b, :init_connect, a)
@@ -138,13 +139,15 @@ defmodule Exchange do
     release(a)
     Process.sleep(500)
 
-    for p <- [a, b, c] do
-      :ok = call(p, :global, :sync, [])
-      2 = length(call(p, :erlang, :nodes, []))
-      IO.inspect(call(p, :global, :whereis_name, [:b]), label: "#{name(p)} sees :b")
-    end
+    [:undefined, ^pid, ^pid] =
+      for p <- [a, b, c] do
+        :ok = call(p, :global, :sync, [])
+        2 = length(call(p, :erlang, :nodes, []))
+        IO.inspect(call(p, :global, :whereis_name, [:b]), label: "#{name(p)} sees :b")
+      end
 
-    IO.inspect(register(a, :b), label: "register :b again on a")
+    true = call(b, :erlang, :is_process_alive, [pid])
+    :yes = IO.inspect(register(a, :b), label: "register :b again on a")
   end
 
   def run("stuck", a, b, c) do
@@ -153,6 +156,7 @@ defmodule Exchange do
     connect(a, c)
     wait(c, :held)
     wait(b, {:connected, name(c)})
+    Process.sleep(20)
     call(c, Gate, :delay_sync, [])
     true = call(b, :erlang, :disconnect_node, [name(c)])
     Process.sleep(80)
@@ -167,12 +171,23 @@ defmodule Exchange do
     Process.sleep(3000)
     true = name(b) in call(c, :erlang, :nodes, [])
     locker = elem(call(c, :sys, :get_state, [:global_name_server]), 7)
-    IO.inspect(call(c, :erlang, :process_info, [locker, :current_function]), label: "locker")
+
+    at_lock = fn ->
+      {:current_function, {:global, :lock_is_set, 5}} =
+        call(c, :erlang, :process_info, [locker, :current_function])
+    end
+
+    pid = owner(c)
+    at_lock.()
 
     try do
-      IO.inspect(register(c, :new), label: "register on c")
+      reply = call(c, :global, :register_name, [:new, pid])
+      raise "registration completed: #{inspect(reply)}"
     catch
-      :exit, {:timeout, _} -> IO.puts("register_name on c did not return in 5 s")
+      :exit, {:timeout, _} ->
+        at_lock.()
+        true = name(b) in call(c, :erlang, :nodes, [])
+        IO.puts("register_name on c did not return in 5 s, locker still in lock_is_set/5")
     end
   end
 end

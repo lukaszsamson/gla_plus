@@ -337,6 +337,101 @@ defmodule GlaPlus.DiagnosisTest do
     assert Diagnosis.budget(%{timeout: 4}) == 4
   end
 
+  @tag :full
+  test "a shared lookup follows the changed key and member follows its deletion" do
+    s =
+      Scenario.new(%{
+        name: "diagnosis_ets",
+        files: ["test/fixtures/diagnosis.ex"],
+        clients: [
+          alice: {Counter, :fill, [{:pid, :bob}]},
+          bob: {Counter, :lookup, [{:pid, :alice}]}
+        ],
+        shared_ets: true,
+        finally: [{Counter, :never}]
+      })
+
+    ordinary = Check.run(s)
+    r = Check.run(s, diagnose: true)
+    assert r.kind == :counterexample, Check.format(r)
+    assert GlaPlus.Comparison.facts(r) == GlaPlus.Comparison.facts(ordinary)
+    assert {:ok, g} = Graph.read(r, s)
+    assert [{insert, read}, {delete, member}] = for({from, to, :ets} <- g.edges, do: {from, to})
+
+    [first, other, removed] =
+      for e <- g.events, e.proc == "alice", e.text =~ "has used a table", do: e.id
+
+    assert insert == first
+    assert other < read
+    assert delete == removed
+    assert Enum.at(g.events, read - 1).text =~ ":ets.lookup on :items, key :first"
+    assert Enum.at(g.events, member - 1).text =~ ":ets.member on :items, key :first"
+    assert Diagnosis.HTML.render(nil, r, g) =~ ":ets.member on :items, key :first"
+    refute Graph.format(g) =~ "before reads by"
+  end
+
+  @tag :full
+  test "in a lost update both lookup_element calls read the same initial row" do
+    s =
+      Scenario.new(%{
+        name: "diagnosis_ets_lost_update",
+        files: ["test/fixtures/shared_ets.ex", "test/fixtures/diagnosis.ex"],
+        clients: [
+          alice: {Fix.ShEts, :bump_owner, [{:pid, :bob}]},
+          bob: {Fix.ShEts, :bump_other, [{:pid, :alice}]}
+        ],
+        shared_ets: true,
+        finally: [{Counter, :both_counted}]
+      })
+
+    r = Check.run(s, diagnose: true)
+    assert r.kind == :counterexample, Check.format(r)
+    assert {:ok, g} = Graph.read(r, s)
+
+    assert [first, second | _] =
+             for(e <- g.events, e.text =~ ":ets.lookup_element on :cnt", do: e)
+
+    assert first.proc != second.proc
+    assert [{origin, :ets}] = Enum.filter(g.parents[first.id], &match?({_, :ets}, &1))
+    assert {origin, :ets} in g.parents[second.id]
+    assert Enum.at(g.events, origin - 1).proc == "alice"
+    text = Graph.format(g)
+    assert text =~ "ETS :cnt, key :n last changed at ##{origin} before reads"
+    assert text =~ "##{first.id} #{first.proc} (#{first.loc})"
+    assert text =~ "##{second.id} #{second.proc} (#{second.loc})"
+    refute first.id in Graph.slice(g, second.id)
+  end
+
+  defp task_graph(fun) do
+    graph(%{
+      files: ["test/fixtures/task.ex", "test/fixtures/diagnosis.ex"],
+      clients: [alice: {Fix.Task, fun, []}],
+      allow_crash: true,
+      finally: [{Counter, :never}]
+    })
+  end
+
+  @tag :full
+  test "await follows each worker's reply even when awaited in reverse order" do
+    g = task_graph(:two)
+    events = Map.new(g.events, &{&1.id, &1})
+    replies = for {from, to, :task_reply} <- g.edges, do: {to, events[from].proc}
+    assert [b, a] = Enum.sort(replies)
+    assert {_, "spawned2"} = b
+    assert {_, "spawned1"} = a
+    assert Enum.all?(replies, fn {to, _} -> events[to].proc == "alice" end)
+    assert Enum.count(g.edges, &match?({_, _, :monitor}, &1)) >= 2
+  end
+
+  @tag :full
+  test "a trapped Task failure is a DOWN from the worker, not a reply" do
+    g = task_graph(:crash_trapped)
+    assert [{from, to}] = for({from, to, :task_down} <- g.edges, do: {from, to})
+    assert Enum.at(g.events, from - 1).act == "bury"
+    assert Enum.at(g.events, to - 1).text =~ ":boom"
+    refute Enum.any?(g.edges, &match?({_, _, :task_reply}, &1))
+  end
+
   defp graph(opts) do
     s =
       Scenario.new(

@@ -84,7 +84,20 @@ defmodule GlaPlus.TLC.Output do
         |> Regex.scan(body)
         |> Map.new(fn [_, name, value] -> {name, Value.parse(value)} end)
 
-      %{n: String.to_integer(n), action: action |> String.split(" line") |> hd(), vars: vars}
+      state = %{
+        n: String.to_integer(n),
+        action: action |> String.split(" line") |> hd(),
+        vars: vars
+      }
+
+      case vars["last"] do
+        {:rec, %{"loc" => ["gla_ets", loc, op, table, key]} = last} ->
+          state = put_in(state.vars["last"], {:rec, %{last | "loc" => loc}})
+          Map.put(state, :ets, {op, table, key})
+
+        _ ->
+          state
+      end
     end)
   end
 

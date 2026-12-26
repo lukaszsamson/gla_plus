@@ -129,6 +129,9 @@ records. It tracks repeated identical messages by queue position.
 A send to another node can have two edges, one to delivery and one from
 delivery to the receive. If a queue change obscures the source, the
 report marks the gap. A call to a dead local pid follows its exit.
+For local `Task.async`, the graph follows the monitor alias to the worker.
+A `task_reply` or `task_down` edge identifies the queued reply or DOWN
+that the owner consumed, even when it awaited two tasks in reverse order.
 A lookup of a local atom name follows changes to its live registration on
 that node. A persistent term read follows the most recent recorded change
 of that key on the same node. A `demonitor` with `:info` follows changes to
@@ -143,6 +146,17 @@ a disconnect follows its DOWN message. A disconnect can discard monitors
 without depending on their creation. This is a partial history.
 A final law can read several processes, and the graph cannot tell which
 facts the law read.
+
+With `shared_ets: true`, diagnosis can show the table and key used by
+`:ets.lookup/2`, `:ets.lookup_element/3` and `:ets.member/2`. For a `:set`,
+an `ets` arrow points to the last recorded change of that row, including a
+deletion. When different processes read after the same recorded change,
+the text also lists those reads across the whole trace. This can help
+spot a lost update. Writing an identical row leaves no visible change. The graph
+keeps the gap mark because other accesses can share a step. Only a read
+that ends a step carries a label. Checks with custom TLA+ properties,
+refinement or `:no_unexpected_messages` keep the original trace format
+without these labels.
 
 An unresolved origin means another step may have contributed to the
 result even if the graph shows an arrow for process order or delivery.

@@ -94,14 +94,16 @@ defmodule Mix.Tasks.Gla.Check do
           |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
           |> random(opts)
 
+        diagnose = opts[:diagnose] || opts[:diagnose_html]
+
         result =
-          if opts[:cache],
-            do: GlaPlus.Check.run(scenario, cache: true),
+          if opts[:cache] || diagnose,
+            do: GlaPlus.Check.run(scenario, cache: opts[:cache], diagnose: diagnose),
             else: GlaPlus.Check.run(scenario)
 
         Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
 
-        if (opts[:diagnose] || opts[:diagnose_html]) && result.kind == :counterexample,
+        if diagnose && result.kind == :counterexample,
           do: diagnose(result, scenario, opts[:diagnose_html])
 
         if opts[:shorter] && result.kind == :counterexample do

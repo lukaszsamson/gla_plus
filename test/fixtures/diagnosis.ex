@@ -131,6 +131,34 @@ defmodule Fix.Diagnosis do
   end
 
   def cut_when_ready(peer), do: receive(do: (:ready -> cut(peer)))
+
+  def fill(reader) do
+    t = :ets.new(:items, [:public, :named_table, {:keypos, 2}])
+    :ets.insert(t, {1, :first})
+    :ets.insert(t, {2, :other})
+    send(reader, {t, :first})
+
+    receive do
+      :read -> :ets.delete(t, :first)
+    end
+
+    send(reader, :deleted)
+    receive do: (:done -> :ok)
+  end
+
+  def lookup(writer) do
+    receive do
+      {t, key} ->
+        rows = :ets.lookup(t, key)
+        send(writer, :read)
+        receive do: (:deleted -> :ok)
+        member = :ets.member(t, key)
+        send(writer, :done)
+        {rows, member}
+    end
+  end
+
+  def both_counted(v), do: v.result.alice == {:ok, 2}
 end
 
 defmodule Fix.Diagnosis.Counter do

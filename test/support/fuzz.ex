@@ -529,12 +529,25 @@ defmodule GlaPlus.Fuzz do
   `{:unsupported, reason}`.
   """
   def compare(statements, opts \\ []) do
-    id = System.unique_integer([:positive])
+    helpers = Keyword.get(opts, :helpers, "")
+
+    # The name appears in both source locations and trace values. Give
+    # the same input the same name when comparing two test runs.
+    id =
+      if System.get_env("GLA_CHECKS") do
+        <<id::96, _::binary>> =
+          :crypto.hash(:sha256, :erlang.term_to_binary({helpers, statements}))
+
+        id
+      else
+        System.unique_integer([:positive])
+      end
+
     name = Module.concat(GlaPlus.FuzzProgram, "M#{id}")
     dir = Path.join([GlaPlus.TLC.work_dir(), "fuzz"])
     File.mkdir_p!(dir)
     path = Path.join(dir, "m#{id}.ex")
-    File.write!(path, module(name, statements, Keyword.get(opts, :helpers, "")))
+    File.write!(path, module(name, statements, helpers))
 
     Code.put_compiler_option(:ignore_module_conflict, true)
 

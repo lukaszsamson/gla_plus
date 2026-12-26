@@ -2362,7 +2362,8 @@ Die(p, reason, mb, ctx, lst) ==
 
 StackOf(ctx) == IF "stk" \in DOMAIN ctx THEN ctx.stk ELSE <<>>
 WithStack(ctx, s) ==
-  IF s = <<>> THEN [x \in DOMAIN ctx \ {"stk"} |-> ctx[x]]
+  IF s = <<>> THEN IF "stk" \notin DOMAIN ctx THEN ctx
+                   ELSE [x \in DOMAIN ctx \ {"stk"} |-> ctx[x]]
   ELSE [x \in DOMAIN ctx \cup {"stk"} |-> IF x = "stk" THEN s ELSE ctx[x]]
 CustomTime(x) == GlaOtp >= 28 /\ \E n \in {3, 4} : IsTagged(x, n, "timeout") \/ IsTagged(x, n, "hibernate")
 CustomOk(x) == /\ CustomTime(x)
@@ -2678,7 +2679,10 @@ FarReplied(p, o, ctx, s) ==
                ELSE [Dial(s, NodeAt(p), NodeAt(x[1])) EXCEPT
                        !.doomed = @ \cup {<<x[1], x[2], p, "mail", PosIn(s, p, x[1])>>}]
 
-ApplyOutcome(p, o, mb, ctx, lst) ==
+SettledCall(p, o, mb, gla_call) ==
+  IF gla_call = <<>> THEN SysCall(p, o.op, o.args, mb, o.loc) ELSE gla_call
+
+ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
   CASE o.tag = "unsupported" -> Halt(<<"unsupported", o.id>>, lst)
     [] o.tag = "exit" ->
          IF o.reason = IntOverflow
@@ -2709,7 +2713,7 @@ ApplyOutcome(p, o, mb, ctx, lst) ==
          \* The continuation reads the call's value from gla_choice.
          \* Bind the result once. A LET here can repeat the call for
          \* every field read while TLC constructs the successor.
-         \E r \in {SysCall(p, o.op, o.args, mb, o.loc)} :
+         \E r \in {SettledCall(p, o, mb, gla_call)} :
              IF r.kind = "gn_wait"
              THEN Local(p, mb, [pc |-> o.k, env |-> o.env, ctx |-> ctx,
                                 wait |-> [w |-> TRUE, gn |-> o.op, args |-> o.args, loc |-> o.loc]], st[p], lst)
@@ -3151,10 +3155,10 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   IF Len(gla_s.stk) > MaxStack
   THEN Halt(<<"overflow", "stack", p>>, lst0) /\ UNCHANGED <<heap, sys>>
   ELSE
-  LET o   == gla_s.o
-      ctx == WithStack(ctx0, gla_s.stk)
-      lst == [lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]
-  IN
+  \* These are used throughout the action. Bind their values once rather
+  \* than rebuilding the context and trace record at each field lookup.
+  \E o \in {gla_s.o}, ctx \in {WithStack(ctx0, gla_s.stk)} :
+  \E lst \in {[lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]} :
   /\ BatchProbe(o)
   \* Queries involving another process follow signals already sent to it.
   /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
@@ -3171,82 +3175,86 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
      \* (a call to another node is a signal after those on their way: it
      \* does not wait for them, and one link that goes can take them all)
      ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
-  \* messages the step sent on the side (a table given away) go first
-  /\ LET sent == IF "h" \in DOMAIN o
-                 THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
-                 ELSE [mb |-> mb, over |-> <<>>]
-     IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
-         ELSE ApplyOutcome(p, o, sent.mb, ctx, lst)
-  \* A process that dies keeps its tables until it is buried (Bury hands
-  \* them to their heirs).
-  /\ heap' = LET base == IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
-                  r    == SysCall(p, o.op, o.args, mb, o.loc)
-              IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
-                  THEN HeapIns(base, r.ins)
-                  ELSE IF GlaRegistrySource /\ FailedVia(ctx, o) THEN UnregisterVia(base, p, Elem(ctx.name, 3)) ELSE base
-  /\ LET sysA0 == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name) /\ GlaNodes = {}
-               THEN [sys EXCEPT !.gn = GnWithout(@, GnSites(p), Elem(ctx.name, 2))]
-               ELSE IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
-               THEN LET via == Elem(ctx.name, 3)
-                        gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
-                    IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
-               ELSE IF halt' # <<>> \/ ~status'[p].alive \/ frame'[p].pc = "gla_unname" THEN sys
-               \* (a call to another node: its monitor and its request)
-               ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
-               THEN FarCall(p, o, mb)
-               \* (to another node with no link and none made: lost)
-               ELSE IF WaitMail(p, o) /\ MailNamed(p, o)
-               THEN (IF Apart(p, Elem(o.to, 2)) \/ ("noconnect" \in DOMAIN o /\
-                             {NodeAt(p), Elem(o.to, 2)} \notin sys.conn \cup sys.connecting)
-                     THEN sys
-                     ELSE [Dial(sys, NodeAt(p), Elem(o.to, 2))
-                             EXCEPT !.doomed = @ \cup {NamedSignal(sys, p, o.to, MailOf(o), "mail")}])
-               ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
-               ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
-                                             EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
-               ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to)
-               THEN Dial(sys, NodeAt(p), AddrNode(p, o.to))
-               ELSE IF o.tag = "sys"
-               THEN (LET r == SysCall(p, o.op, o.args, mb, o.loc)
-                     IN  IF r.kind # "ok" THEN sys
-                         \* (a registrar that is done has no list of nodes to reach)
-                         ELSE IF r.born = NoProc THEN [r.sys EXCEPT !.gnReach = {x \in @ : x.by # p}]
-                         ELSE WithLeader(IF GlaNodes = {} THEN r.sys
-                                         ELSE [r.sys EXCEPT !.place[r.born] = NodeAt(p), !.gnReach = {x \in @ : x.by # p}],
-                                         r.born, Leader(p)))
-               \* (the tag of a call is [alias | Ref], as gen:call makes it)
-               ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "ref" \in DOMAIN frame'[p].wait /\ frame'[p].wait.tmo
-               THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
-               \* (a result that was thrown is a result)
-               ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "ret"
-               THEN SmSysFar(p, o.val, ctx, mb)
-               ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "exit" /\ "class" \in DOMAIN o
-                       /\ o.class = TAtom("throw")
-               THEN SmSysFar(p, o.raw, ctx, mb)
-               ELSE sys
-         \* a GenServer taking a message stops its idle timeout; a return
-         \* with a timeout starts one
-         idle == IF o.tag = "ret" THEN IdleOf(o.val, ctx)
-                 ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
-                 THEN IdleOf(o.raw, ctx)
-                 ELSE NoneT
-         \* (a reply for a caller on another node goes on its way)
-         sysA == IF halt' # <<>> THEN sysA0 ELSE FarReplied(p, o, ctx, sysA0)
-         \* (... and its alias ends with that: a further reply that arrives
-         \* later is dropped, one that is already in the mailbox stays)
-         gla_resumed == IF lst.act = "resume" /\ (frame[p].wait.ref \in sys.atag \/ "far" \in DOMAIN frame[p].wait)
-                        THEN [sysA EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sysA
-         \* (the reply of a call to another node: demonitor(Mref, [flush]))
-         gla_afterCall == IF lst.act = "resume" /\ "far" \in DOMAIN frame[p].wait
-                          THEN FarUnmon(gla_resumed, frame[p].wait.ref) ELSE gla_resumed
-         \* (a start that gave no process: flush_EXIT/1 unlinks it. Without
-         \* async_signals the exit of the link is in the mailbox, StartDone.)
-         gla_unlinked == IF GlaAsyncSignals /\ lst.act = "started" /\ halt' = <<>> /\ ~IsTagged(lst.in.val, 2, "ok")
-                        THEN StartUnlinked(gla_afterCall, p, frame[p].wait.to) ELSE gla_afterCall
-     IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN gla_unlinked
-                ELSE [gla_unlinked EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
-                                            (IF idle = NoneT \/ ~status'[p].alive THEN {}
-                                             ELSE {IdleTimer(p, idle)})]
+  \* The outcome, heap and system updates can share the same call only
+  \* when they see the same mailbox. If the step sent a transfer message,
+  \* keep the original evaluations: the outcome sees it, the others do not.
+  /\ \E gla_call \in {IF o.tag = "sys" /\ ("h" \notin DOMAIN o \/ o.h.out = <<>>)
+                      THEN SysCall(p, o.op, o.args, mb, o.loc) ELSE <<>>} :
+     /\ LET sent == IF "h" \in DOMAIN o /\ o.h.out # <<>>
+                    THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
+                    ELSE [mb |-> mb, over |-> <<>>]
+        IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
+            ELSE ApplyOutcome(p, o, sent.mb, ctx, lst, gla_call)
+     \* A process that dies keeps its tables until it is buried (Bury hands
+     \* them to their heirs).
+     /\ heap' = LET base == IF "h" \in DOMAIN o THEN Filed(p, o.h) ELSE heap
+                     r    == SettledCall(p, o, mb, gla_call)
+                 IN  IF o.tag = "sys" /\ halt' = <<>> /\ r.kind = "ok" /\ r.ins # <<>>
+                     THEN HeapIns(base, r.ins)
+                     ELSE IF GlaRegistrySource /\ FailedVia(ctx, o) THEN UnregisterVia(base, p, Elem(ctx.name, 3)) ELSE base
+     /\ LET sysA0 == IF halt' = <<>> /\ FailedNamedInit(ctx, o) /\ GlobalName(ctx.name) /\ GlaNodes = {}
+                  THEN [sys EXCEPT !.gn = GnWithout(@, GnSites(p), Elem(ctx.name, 2))]
+                  ELSE IF halt' = <<>> /\ ~GlaRegistrySource /\ FailedVia(ctx, o)
+                  THEN LET via == Elem(ctx.name, 3)
+                           gla_keep(e) == ~(e.reg = Elem(via, 1) /\ e.key = Elem(via, 2) /\ e.pid = p)
+                       IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
+                  ELSE IF halt' # <<>> \/ ~status'[p].alive \/ frame'[p].pc = "gla_unname" THEN sys
+                  \* (a call to another node: its monitor and its request)
+                  ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
+                  THEN FarCall(p, o, mb)
+                  \* (to another node with no link and none made: lost)
+                  ELSE IF WaitMail(p, o) /\ MailNamed(p, o)
+                  THEN (IF Apart(p, Elem(o.to, 2)) \/ ("noconnect" \in DOMAIN o /\
+                                {NodeAt(p), Elem(o.to, 2)} \notin sys.conn \cup sys.connecting)
+                        THEN sys
+                        ELSE [Dial(sys, NodeAt(p), Elem(o.to, 2))
+                                EXCEPT !.doomed = @ \cup {NamedSignal(sys, p, o.to, MailOf(o), "mail")}])
+                  ELSE IF WaitMail(p, o) /\ Remote(p, MailDest(p, o)) /\ Apart(p, NodeAt(MailDest(p, o))) THEN sys
+                  ELSE IF WaitMail(p, o) THEN [Dial(sys, NodeAt(p), IF Remote(p, MailDest(p, o)) THEN NodeAt(MailDest(p, o)) ELSE NodeAt(p))
+                                                EXCEPT !.doomed = @ \cup {Signal(p, MailDest(p, o), MailOf(o), "mail")}]
+                  ELSE IF o.tag \in {"send", "cast"} /\ RemoteAddress(p, o.to)
+                  THEN Dial(sys, NodeAt(p), AddrNode(p, o.to))
+                  ELSE IF o.tag = "sys"
+                  THEN (LET r == SettledCall(p, o, mb, gla_call)
+                        IN  IF r.kind # "ok" THEN sys
+                            \* (a registrar that is done has no list of nodes to reach)
+                            ELSE IF r.born = NoProc THEN [r.sys EXCEPT !.gnReach = {x \in @ : x.by # p}]
+                            ELSE WithLeader(IF GlaNodes = {} THEN r.sys
+                                            ELSE [r.sys EXCEPT !.place[r.born] = NodeAt(p), !.gnReach = {x \in @ : x.by # p}],
+                                            r.born, Leader(p)))
+                  \* (the tag of a call is [alias | Ref], as gen:call makes it)
+                  ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "ref" \in DOMAIN frame'[p].wait /\ frame'[p].wait.tmo
+                  THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
+                  \* (a result that was thrown is a result)
+                  ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "ret"
+                  THEN SmSysFar(p, o.val, ctx, mb)
+                  ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "exit" /\ "class" \in DOMAIN o
+                          /\ o.class = TAtom("throw")
+                  THEN SmSysFar(p, o.raw, ctx, mb)
+                  ELSE sys
+            \* a GenServer taking a message stops its idle timeout; a return
+            \* with a timeout starts one
+            idle == IF o.tag = "ret" THEN IdleOf(o.val, ctx)
+                    ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
+                    THEN IdleOf(o.raw, ctx)
+                    ELSE NoneT
+            \* (a reply for a caller on another node goes on its way)
+            sysA == IF halt' # <<>> THEN sysA0 ELSE FarReplied(p, o, ctx, sysA0)
+            \* (... and its alias ends with that: a further reply that arrives
+            \* later is dropped, one that is already in the mailbox stays)
+            gla_resumed == IF lst.act = "resume" /\ (frame[p].wait.ref \in sys.atag \/ "far" \in DOMAIN frame[p].wait)
+                           THEN [sysA EXCEPT !.late = @ \cup {frame[p].wait.ref}] ELSE sysA
+            \* (the reply of a call to another node: demonitor(Mref, [flush]))
+            gla_afterCall == IF lst.act = "resume" /\ "far" \in DOMAIN frame[p].wait
+                             THEN FarUnmon(gla_resumed, frame[p].wait.ref) ELSE gla_resumed
+            \* (a start that gave no process: flush_EXIT/1 unlinks it. Without
+            \* async_signals the exit of the link is in the mailbox, StartDone.)
+            gla_unlinked == IF GlaAsyncSignals /\ lst.act = "started" /\ halt' = <<>> /\ ~IsTagged(lst.in.val, 2, "ok")
+                           THEN StartUnlinked(gla_afterCall, p, frame[p].wait.to) ELSE gla_afterCall
+        IN  sys' = IF halt' # <<>> \/ ctx.k \notin ServerKinds \cup {"init"} THEN gla_unlinked
+                   ELSE [gla_unlinked EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)} \cup
+                                               (IF idle = NoneT \/ ~status'[p].alive THEN {}
+                                                ELSE {IdleTimer(p, idle)})]
 
 Apply(p, o0, mb, ctx0, lst0) ==
   \E gla_s \in {Settle(p, o0, StackOf(ctx0))} :

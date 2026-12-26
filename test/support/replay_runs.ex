@@ -23,22 +23,26 @@ defmodule GlaPlus.ReplayRuns do
   # The suite process owns the table. Search on first use so running an
   # individual test never pays for a different scenario.
   def start_searches(%{module: module}) do
-    :ets.new(module, [:named_table, :public])
+    :ets.new(searches(module), [:named_table, :public])
     :ok
   end
 
+  # The suite's own name can already be in use, e.g. by its pg scope.
+  defp searches(module), do: Module.concat(module, ReplaySearches)
+
   def replay_case(module, opts) do
+    table = searches(module)
     scenario = Scenario.new(opts)
 
     result =
-      case :ets.lookup(module, scenario) do
+      case :ets.lookup(table, scenario) do
         [{_, result}] ->
           result
 
         [] ->
           result = Check.run(scenario)
           assert result.kind == :counterexample, Check.format(result)
-          :ets.insert(module, {scenario, result})
+          :ets.insert(table, {scenario, result})
           result
       end
 

@@ -1795,7 +1795,12 @@ defmodule GlaPlus.Replay.Nodes do
       match?("lib/gla_plus/models/global.ex:" <> _, line.loc) and
         out == "sys" and hd(args) in ~w(gl_available gl_set gl_del gl_contact gl_reply nodes)
 
-    if not rpc and not internal and not lock and out == "sys" and
+    # (Task reads its own name so: there the file is the reason, below)
+    info? =
+      out == "sys" and hd(args) == "gla_info_name" and
+        not stops?(to_string(line.loc) |> String.split(":") |> hd(), files)
+
+    if not rpc and not internal and not lock and not info? and out == "sys" and
          not is_map_key(ops(scenario), hd(args)),
        do: cannot(n, "#{line.text}: " <> no_stop_at(hd(args)))
 

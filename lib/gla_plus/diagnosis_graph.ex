@@ -324,7 +324,7 @@ defmodule GlaPlus.Diagnosis.Graph do
       ["sys", op, _] when op in ~w(make_ref flag) ->
         c
 
-      ["sys", "alive", [{:rec, %{"p" => target}}]] ->
+      ["sys", op, [{:rec, %{"p" => target}} | _]] when op in ["alive", "gla_info_name"] ->
         if site(c.prev, p) == site(c.prev, target),
           do: local_target(c, p, target, i),
           else: gap(c, i)

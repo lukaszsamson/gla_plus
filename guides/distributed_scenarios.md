@@ -219,7 +219,8 @@ What the model has between nodes:
   (`test/step128_links_between_nodes_test.exs`).
 - `Node.monitor/2` (one `{:nodedown, node}`) and
   `:net_kernel.monitor_nodes/1` (`{:nodedown, node}` and
-  `{:nodeup, node}`, on their way like messages). With
+  `{:nodeup, node}`, on their way like messages; a `nodeup` arrives before
+  anything the other node sends over the new connection). With
   `:net_kernel.monitor_nodes(true, node_type: :visible)` or
   `node_type: :all` the third element is `[node_type: :visible]`.
   All model links are visible. A subscription to `:hidden` gets no events.
@@ -585,6 +586,11 @@ partitions from overlapping. So a - b and b - c without a - c can last.
 On real nodes with the default settings it does not:
 `prevent_overlapping_partitions` (the default since OTP 25) makes
 `:global` disconnect such nodes within about 100 ms.
+
+When a link goes, both of its nodes notice it at the same step in the
+model; on real nodes one of three can hear of the cut from the third node
+while it still lists the other end and takes its messages, and the result
+lists that among its assumptions.
 
 ## Stopping a server or a supervision tree
 
@@ -1403,8 +1409,9 @@ or stop request to another node, or a sleep begun first whose step
 would have come to something else, the check falls back. It runs
 again with the steps apart. The result gives the first attempt's state
 count and the invariant that failed in `stats.node_steps_first`.
-When a link goes, or a timer of no time is started, while messages of
-other processes are on their way,
+When a monitor finds nobody under a name of another node, or a link goes
+or a timer of no time is started while messages of other processes are on
+their way,
 sending them first may have been too early: the check is done again
 without the first sends and with the rest of the option
 (`stats.node_steps_far`), and the first attempt was for nothing (13 of

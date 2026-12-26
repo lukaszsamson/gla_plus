@@ -135,6 +135,11 @@ AllLinks == TLCEval({e \in SUBSET GlaNodes : Cardinality(e) = 2})
 Linked(s, a, b) == a = b \/ {a, b} \in s.conn
 FullyLinked(s) == s.conn = AllLinks
 ManyNodes == Cardinality(GlaNodes) > 2
+\* {Name, Node} with a node that is none of the scenario's: nothing connects
+\* to it. ({global, Name} is a name of :global. A monitor of such an address
+\* is badarg on a node that has no name, GlaNodes = {}.)
+GlaNowhere(t) == /\ IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ IsAtom(Elem(t, 2)) /\ Elem(t, 1) # TAtom("global")
+                 /\ Elem(t, 2) \notin GlaNodes \cup {TAtom("nonode@nohost")}
 \* the node an address is on
 AddrNode(p, t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN NodeAt(PidOf(t))
                   ELSE IF IsRef(t) /\ RefOf(t)[1] \in Procs THEN NodeAt(RefOf(t)[1])
@@ -778,6 +783,11 @@ DropDown(D, p, ref) == LET ds == {d \in D : DownOnWay(p, d, ref)}
 FarUnmon(s, ref) == [s EXCEPT !.mons = {m \in @ : m.ref # ref}, !.als = {a \in @ : a.ref # ref},
                               !.doomed = DropDown(DropMon(@, ref), ref[1], TRef(ref[1], ref[2]))]
 
+\* the group leader of a node (see "Group leaders", below)
+GlaIoAt(gla_n) == IF GlaNodes = {} THEN TPid("gla_io") ELSE TPid("gla_io@" \o gla_n.a)
+IsIoLeader(t) == IF GlaNodes = {} THEN t = TPid("gla_io")
+                 ELSE IsPid(t) /\ \E gla_n \in GlaNodes : PidOf(t) = "gla_io@" \o gla_n.a
+
 (* A dead process whose death still has consequences to deliver. *)
 Unburied(p) ==
   /\ ~Alive(p)
@@ -799,7 +809,7 @@ Unburied(p) ==
      \/ \E w \in sys.pgWatch : w.by = p
      \/ \E x \in sys.glCalls : x.by = p
      \/ \E e \in sys.gl : e.pid = p
-     \/ \E e \in sys.ldr : e[1] = p
+     \/ \E e \in sys.ldr : e[1] = p /\ ~IsIoLeader(e[2])
      \* (sys.atag is not a reason: every call adds to it, and what a dead
      \* process's references were is kept anyway, in refc)
 Settled == ~GnChanging /\ sys.connecting = {} /\ sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
@@ -809,7 +819,11 @@ Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
 HardDoom == {d \in sys.doomed : d[3] # d[1]}
 MailboxReady(p) == Between(p, p) = {} /\ ~\E d \in sys.doomed : d[1] = p /\ d[4] = "link"
 NoPendingExits == (\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link"
-CalmWith(gla_clear) == GlaAsyncSignals \/ gla_clear
+\* a dead process that still has tables, where others can tell (GlaTabsGo)
+GlaTabsFirst(p) ==
+  /\ GlaAsyncSignals /\ ~Alive(p) /\ DOMAIN heap[p].tabs # {}
+  /\ GlaSharedEts \/ \E t \in DOMAIN heap[p].tabs : IsAtom(t)
+CalmWith(gla_clear) == (GlaAsyncSignals /\ \A q \in Procs : ~GlaTabsFirst(q)) \/ gla_clear
 Calm == CalmWith(NoPendingExits)
 (* What another node is told of a death (step 124). The DOWN message for a *)
 (* process of another node, and the exit signal of a link to one, are on   *)
@@ -843,6 +857,15 @@ OnWire(d) == \/ FarNews(d)
 \* own node can bypass those messages.
 LastNews(d) == /\ FarNews(d)
                /\ d[4] \in {"farexit", "down"}
+\* net_kernel: nodeup is delivered before any signal of the other node that
+\* comes over the new connection. So nothing of a node arrives while a
+\* process of the receiver's node has the nodeup of that node before it.
+GlaAfterUp(d) ==
+  (OnWire(d) /\ d[4] \notin {"cutexit", "cutdown"}) =>
+              ~\E x \in sys.doomed :
+                /\ x[1] = x[3] /\ x[4] = "mail" /\ Alive(x[1]) /\ NodeAt(x[1]) = NodeAt(d[1])
+                /\ x[2].k = "info" /\ IsTuple(x[2].msg) /\ Len(x[2].msg.t) \in {2, 3}
+                /\ Elem(x[2].msg, 1) = TAtom("nodeup") /\ Elem(x[2].msg, 2) = NodeAt(d[3])
 \* what is on its way to q, which has ended, nobody gets, and a monitor
 \* that q asked for is nobody's: they leave with the burial of q. (An
 \* entry of seven elements that q carries stays: it is for who has the
@@ -934,11 +957,13 @@ LatePending == \E m \in sys.mons : m.of = NoProc /\ Alive(m.by)
 (* to group_leader/2, and nothing else (a message to it is an I/O request, *)
 (* which the model does not have). A process started during the run has   *)
 (* the leader of the process that started it.                              *)
-IoLeader  == TPid("gla_io")
+\* With nodes: there is one on each, a process of that node (GlaIoAt). A
+\* process that an erpc request starts has the leader of the caller.
 Leader(p) == IF \E e \in sys.ldr : e[1] = p
-             THEN (CHOOSE e \in sys.ldr : e[1] = p)[2] ELSE IoLeader
-WithLeader(s, q, l) == [s EXCEPT !.ldr = {e \in @ : e[1] # q} \cup
-                                        (IF l = IoLeader THEN {} ELSE {<<q, l>>})]
+             THEN (CHOOSE e \in sys.ldr : e[1] = p)[2] ELSE GlaIoAt(NodeAt(p))
+\* (gla_n: the node of q)
+WithLeader(s, q, l, gla_n) == [s EXCEPT !.ldr = {e \in @ : e[1] # q} \cup
+                                        (IF l = GlaIoAt(gla_n) THEN {} ELSE {<<q, l>>})]
 
 (* Result of a system call by p: a value for the continuation, the new     *)
 (* sys and mailboxes; or an exit of p; or "not modelled".                  *)
@@ -1390,11 +1415,11 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(TAtom("ok"), sys, mb)
     [] op = "group_leader" -> SysOk(Leader(p), sys, mb)
     [] op = "set_group_leader" ->       \* group_leader(Leader, Pid)
-         IF ~IsPid(g2[1]) \/ ~IsPid(g2[2]) \/ g2[2] = IoLeader THEN SysBad
+         IF ~IsPid(g2[1]) \/ ~IsPid(g2[2]) \/ IsIoLeader(g2[2]) THEN SysBad
          ELSE IF ~Alive(PidOf(g2[2])) THEN SysBad
-         ELSE SysOk(True, WithLeader(sys, PidOf(g2[2]), g2[1]), mb)
-    [] /\ op \in {"link", "unlink", "monitor", "exit", "exit_signal", "alive", "send_after", "start_timer"}
-       /\ \E i \in 1..Len(g2) : g2[i] = IoLeader ->
+         ELSE SysOk(True, WithLeader(sys, PidOf(g2[2]), g2[1], NodeAt(PidOf(g2[2]))), mb)
+    [] /\ op \in {"link", "unlink", "monitor", "exit", "exit_signal", "alive", "gla_info_name", "send_after", "start_timer"}
+       /\ \E i \in 1..Len(g2) : IsIoLeader(g2[i]) ->
          SysUnsup("the group leader the run starts with is not a process of the model: it can only be read and given to group_leader/2")
     [] op = "flag" ->          \* process_flag(flag, value)
          IF g2[1] # TAtom("trap_exit")
@@ -1436,7 +1461,7 @@ SysCall(p, op, g2, mb, loc) ==
                  ELSE SysOk(True, [sys EXCEPT !.links = @ \ {{p, q}},
                                                !.doomed = {d \in @ : ~(d[1] = p /\ d[3] = q /\ d[4] = "link")}], mb)
     [] op = "monitor" ->         \* monitor(:process, pid | name) or (..., [alias: mode])
-         IF g2[1] # TAtom("process") \/ (~IsPid(g2[2]) /\ ~IsAtom(LocalName(g2[2]))) THEN SysBad
+         IF g2[1] # TAtom("process") \/ (~IsPid(g2[2]) /\ ~IsAtom(LocalName(g2[2])) /\ (GlaNodes = {} \/ ~GlaNowhere(g2[2]))) THEN SysBad
          ELSE IF Len(g2) = 3 /\ g2[3] \notin {Nil, AliasOpt("demonitor"), AliasOpt("explicit_unalias")} /\ ~TagOpt(g2[3])
          THEN SysUnsup("monitor/3 with options other than [alias: :demonitor], [alias: :explicit_unalias] and [tag: term] is not modelled")
          ELSE LET q   == ResAt(p, g2[2])
@@ -1454,7 +1479,7 @@ SysCall(p, op, g2, mb, loc) ==
                   sysA == [Dial(sys, NodeAt(p), AddrNode(p, g2[2])) EXCEPT !.als = @ \cup als,
                              !.mtag = IF gla_tagged THEN @ \cup {<<ref, gla_tag>>} ELSE @]
                   \* no link to its node and none is made: noconnection
-                  gla_apart == RemoteAddress(p, g2[2]) /\ Apart(p, AddrNode(p, g2[2]))
+                  gla_apart == GlaNowhere(g2[2]) \/ (RemoteAddress(p, g2[2]) /\ Apart(p, AddrNode(p, g2[2])))
                   \* (of a process that is gone: the monitor is there until
                   \* its DOWN message arrives, which is later, see LateDown)
               IN  IF self THEN OneRef(SysOk(TRef(p, refc[p]), sys, mb))
@@ -1616,6 +1641,18 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
          IF ~IsPid(g2[1]) THEN SysBad ELSE IF Remote(p, PidOf(g2[1])) THEN SysBad ELSE SysOk(Bool(Alive(PidOf(g2[1]))), sys, mb)
+    \* process_info(Pid, registered_name): one request, answered by that
+    \* process (g2[2], g2[3]: see InfoRegName, which code reads with where
+    \* there can be no step)
+    [] op = "gla_info_name" ->
+         IF ~IsPid(g2[1]) THEN SysBad
+         ELSE LET q   == PidOf(g2[1])
+                  dyn == {e \in sys.reg : e[2] = q}
+                  tag(n) == TTup(<<TAtom("registered_name"), n>>)
+              IN  IF Remote(p, q) THEN SysBad
+                  ELSE SysOk(IF ~Alive(q) THEN g2[2]
+                             ELSE IF dyn # {} THEN tag((CHOOSE e \in dyn : TRUE)[1])
+                             ELSE IF StaticName(q) # Nil THEN tag(StaticName(q)) ELSE g2[3], sys, mb)
     [] op = "erpc" ->
          IF g2[3] = TAtom("spawn") /\ (GlaHalts \/ GlaCuts \/ GlaConnectAll \/ g2[1] \notin GlaNodes \/ Apart(p, g2[1]))
          THEN SysUnsup("Node.spawn requires a stable connection")
@@ -2795,6 +2832,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
              \* (a via name of a registry that is not there: ArgumentError)
              ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
+             ELSE IF GlaNowhere(o.to) THEN Raise(p, o, TAtom("exit"), why(TTup(<<TAtom("nodedown"), Elem(o.to, 2)>>)), mb, ctx, lst)
              ELSE IF q = NoProc THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
              ELSE IF q = p THEN Raise(p, o, TAtom("exit"), why(TAtom("calling_self")), mb, ctx, lst)
              ELSE IF ~Alive(q) THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
@@ -2825,8 +2863,10 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          \* process's name is gone too) and for anything that is not a pid
          \* or a name. A dead pid is fine: the message is dropped.
          LET q == IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
-         IN  IF o.to = IoLeader
+         IN  IF IsIoLeader(o.to)
              THEN Halt(<<"unsupported", "a message to the group leader the run starts with (an I/O request): it is not a process of the model">>, lst)
+             \* (to a node that is not there: lost)
+             ELSE IF GlaNowhere(o.to) THEN Local(p, mb, Continue(o, ctx), st[p], lst)
              ELSE IF ~IsPid(o.to) /\ ~IsAtom(LocalName(o.to)) /\ ~IsRef(o.to)
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
@@ -2878,6 +2918,24 @@ HeapOf(p) ==
    out |-> <<>>,
    uses |-> 0,          \* uses of tables other processes can see, in this step
    alive |-> {q \in Procs : Alive(q)}]
+(* The order in which a process got its tables: ERTS hands them over in     *)
+(* that order when it ends (Bury). A table a process made has it in its    *)
+(* id, <<process, n>>. One it was given (give_away, an heir) has the field *)
+(* gla_got, <<n, k>>: the k-th it got after it had made its table n.       *)
+GlaTabKey(tab) == IF "gla_got" \in DOMAIN tab THEN tab.gla_got ELSE <<tab.id.e[2], 0>>
+GlaKeyLess(a, b) == a[1] < b[1] \/ (a[1] = b[1] /\ a[2] < b[2])
+\* (q: who gets the table, the i-th one of this step)
+GlaGotTab(q, tab, i) ==
+  LET n    == heap[q].next - 1
+      tabs == heap[q].tabs
+      ks   == {tabs[t].gla_got[2] : t \in {t \in DOMAIN tabs : "gla_got" \in DOMAIN tabs[t] /\ tabs[t].gla_got[1] = n}}
+      last_k == IF ks = {} THEN 0 ELSE CHOOSE k \in ks : \A l \in ks : l <= k
+  IN  [x \in DOMAIN tab \cup {"gla_got"} |-> IF x = "gla_got" THEN <<n, last_k + i>> ELSE tab[x]]
+\* the tables that a step gave to q, in their order (h.out: their messages)
+GlaGiven(q, h, t) ==
+  \E i \in 1..Len(h.out) : h.out[i][1] = q /\ Elem(h.out[i][2], 2) = t /\ h.tabs[t].owner = q
+GlaGivenAt(h, t) == CHOOSE i \in 1..Len(h.out) : Elem(h.out[i][2], 2) = t
+                                                  /\ \A j \in 1..Len(h.out) : Elem(h.out[j][2], 2) = t => j <= i
 (* After the step every table is filed under its owner again. *)
 Filed(p, h) ==
   \* With no tables before or after, only p's dictionary and next
@@ -2889,7 +2947,8 @@ Filed(p, h) ==
           [next |-> IF q = p THEN h.next ELSE heap[q].next,
            pd   |-> IF q = p THEN h.pd ELSE heap[q].pd,
            tabs |-> IF Remote(p, q) THEN heap[q].tabs
-                    ELSE [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |-> h.tabs[t]]]]
+                    ELSE [t \in {t \in DOMAIN h.tabs : h.tabs[t].owner = q} |->
+                            IF h.out # <<>> /\ q # p /\ GlaGiven(q, h, t) THEN GlaGotTab(q, h.tabs[t], GlaGivenAt(h, t)) ELSE h.tabs[t]]]]
 
 \* rows a call of the kernel's own puts into tables (SysOk, ins)
 RECURSIVE HeapIns(_, _)
@@ -3171,7 +3230,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \E lst \in {[lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]} :
   /\ BatchProbe(o)
   \* Queries involving another process follow signals already sent to it.
-  /\ IF o.tag = "sys" /\ o.op \in {"alive", "monitor", "link", "exit", "exit_signal", "stopreq"}
+  /\ IF o.tag = "sys" /\ o.op \in {"alive", "gla_info_name", "monitor", "link", "exit", "exit_signal", "stopreq"}
      THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
               q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
           IN \* (a monitor of a name or of a pid of another node is a
@@ -3181,7 +3240,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
              ELSE IF o.op = "stopreq" /\ (FarPid(p, gla_dst) \/ FarName(p, gla_dst)) THEN TRUE
              ELSE IF o.op \in {"link", "exit", "exit_signal"} /\ q # NoProc /\ Remote(p, q) THEN TRUE
              ELSE (Between(p, q) = {} \/ (GlaAsyncSignals /\ o.op = "link"))
-                  /\ (o.op \notin {"alive", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
+                  /\ (o.op \notin {"alive", "gla_info_name", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
      \* (a call to another node is a signal after those on their way: it
      \* does not wait for them, and one link that goes can take them all)
      ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
@@ -3231,7 +3290,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                             ELSE IF r.born = NoProc THEN [r.sys EXCEPT !.gnReach = {x \in @ : x.by # p}]
                             ELSE WithLeader(IF GlaNodes = {} THEN r.sys
                                             ELSE [r.sys EXCEPT !.place[r.born] = NodeAt(p), !.gnReach = {x \in @ : x.by # p}],
-                                            r.born, Leader(p)))
+                                            r.born, Leader(p), NodeAt(p)))
                   \* (the tag of a call is [alias | Ref], as gen:call makes it)
                   ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "ref" \in DOMAIN frame'[p].wait /\ frame'[p].wait.tmo
                   THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
@@ -3700,7 +3759,7 @@ SmEnter(p) ==
 (* noconnection).                                                          *)
 ReapNamed(d) ==
   /\ Len(d) = 7 /\ d[4] # "erpc"
-  /\ halt = <<>>
+  /\ halt = <<>> /\ GlaAfterUp(d)
   /\ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
   \* (what its sender sent to the node before it has arrived, and no
@@ -3728,7 +3787,7 @@ ReapNamed(d) ==
              /\ UNCHANGED <<status, frame, st, result, refc, halt, heap>>
 
 ReapRpc(d) ==
-  /\ d[4] = "erpc" /\ halt = <<>>
+  /\ d[4] = "erpc" /\ halt = <<>> /\ GlaAfterUp(d)
   /\ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
   /\ d[7] = {} /\ NotBefore(d)
@@ -3737,7 +3796,7 @@ ReapRpc(d) ==
          lst == [act |-> "erpc", p |-> p, in |-> NodeAt(d[1]), out |-> <<>>, loc |-> ""]
      IN IF FreeSpares = {} THEN Halt(<<"overflow", "spawn", p>>, lst) /\ UNCHANGED <<sys, heap>>
         ELSE LET q == FirstSpare
-             IN /\ sys' = [WithLeader(sys, q, req.leader) EXCEPT
+             IN /\ sys' = [WithLeader(sys, q, req.leader, NodeAt(d[1])) EXCEPT
                              !.place[q] = NodeAt(d[1]), !.doomed = Passed(@, d),
                              !.rpcw = IF req.call THEN @ \cup {q} ELSE @,
                              !.mons = IF req.watch /\ Alive(p) THEN @ \cup {RpcMon(p, q, req.r)} ELSE @]
@@ -3749,7 +3808,7 @@ ReapRpc(d) ==
 (* A link or unlink request arrives at its peer (steps 128 and 148).       *)
 ReapLink(d) ==
   /\ d[4] \in {"linkreq", "unlinkreq"}
-  /\ halt = <<>>
+  /\ halt = <<>> /\ GlaAfterUp(d)
   /\ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
   /\ NotBefore(d)
@@ -3773,7 +3832,7 @@ ReapLink(d) ==
 Reap(d) ==
   \* (not a signal to a name, which ReapNamed takes, or ReapLink's)
   /\ Len(d) # 7 /\ d[4] \notin {"linkreq", "unlinkreq"}
-  /\ halt = <<>>
+  /\ halt = <<>> /\ GlaAfterUp(d)
   /\ (~Remote(d[3], d[1]) \/ {NodeAt(d[3]), NodeAt(d[1])} \notin sys.connecting)
   /\ (d[4] # "monitor" \/ Alive(d[1]) \/ ~Unburied(d[1]))
   /\ \A e \in Between(d[3], d[1]) : e[5] >= d[5]
@@ -3813,17 +3872,64 @@ Reap(d) ==
              /\ last' = lst
              /\ UNCHANGED <<st, result, refc, halt, heap>>
 
+\* some tables of a process, in the order in which it got them
+RECURSIVE GlaTabSeq(_, _)
+GlaTabSeq(tabs, S) ==
+  IF S = {} THEN <<>>
+  ELSE LET t == CHOOSE t \in S : \A u \in S \ {t} : GlaKeyLess(GlaTabKey(tabs[t]), GlaTabKey(tabs[u]))
+       IN  <<t>> \o GlaTabSeq(tabs, S \ {t})
+\* monitors in the order in which each process asked for its own
+RECURSIVE GlaMonSeq(_)
+GlaMonSeq(S) ==
+  IF S = {} THEN <<>>
+  ELSE LET m == CHOOSE m \in S : \A n \in S : m.ref[2] <= n.ref[2]
+       IN  <<m>> \o GlaMonSeq(S \ {m})
+\* the tables of p that go to a living heir when p ends, and the heaps then
+GlaInherit(p) ==
+  LET tabs == heap[p].tabs
+  IN  GlaTabSeq(tabs, {t \in DOMAIN tabs : tabs[t].heir # <<>> /\ tabs[t].heir[1] # p /\ Alive(tabs[t].heir[1])})
+GlaInheritMsg(p, t) ==
+  Info(TTup(<<TAtom("ETS-TRANSFER"), t, TPid(p), heap[p].tabs[t].heir[2]>>))
+GlaInherited(p, gla_seq, own) ==
+  LET tabs  == heap[p].tabs
+      at(t) == CHOOSE i \in 1..Len(gla_seq) : gla_seq[i] = t
+  IN  [q \in Procs |->
+         IF q = p THEN own
+         ELSE [heap[q] EXCEPT !.tabs =
+                 [t \in DOMAIN @ \cup {t \in {gla_seq[i] : i \in 1..Len(gla_seq)} : tabs[t].heir[1] = q} |->
+                    IF t \in DOMAIN @ THEN @[t]
+                    ELSE GlaGotTab(q, [tabs[t] EXCEPT !.owner = q], at(t))]]]
+(* With async_signals a dead process is buried later, and others run        *)
+(* before. They can know that it is dead (Process.alive?/1, whereis, a     *)
+(* call), and ERTS has deleted or handed over its tables before anybody    *)
+(* can: the tables go first (erts_continue_exit_process). So where others  *)
+(* can tell, a process that ends with tables gives them up before any      *)
+(* process takes a step (CalmWith). The message to an heir is a signal     *)
+(* behind what the dead process has sent it.                               *)
+GlaTabsGo(p) ==
+  /\ halt = <<>> /\ GlaTabsFirst(p)
+  /\ LET gla_seq == GlaInherit(p)
+         mine(i) == {j \in 1..(i - 1) : heap[p].tabs[gla_seq[j]].heir[1] = heap[p].tabs[gla_seq[i]].heir[1]}
+         to(i)   == heap[p].tabs[gla_seq[i]].heir[1]
+     IN  /\ sys' = [sys EXCEPT !.doomed = @ \cup
+                      {<<to(i), GlaInheritMsg(p, gla_seq[i]), p, "mail", SignalPos(p, to(i)) + Cardinality(mine(i))>> :
+                         i \in 1..Len(gla_seq)}]
+         /\ heap' = GlaInherited(p, gla_seq, [heap[p] EXCEPT !.tabs = EmptyHeap.tabs])
+         /\ last' = [act |-> "bury", p |-> p, in |-> <<>>, out |-> <<"gla_tables", Cardinality(DOMAIN heap[p].tabs)>>, loc |-> ""]
+         /\ UNCHANGED <<status, st, frame, mbox, result, refc, halt>>
+
 (* What a death causes: EXIT messages to linked processes that trap exits, *)
 (* exit signals to those that do not (unless the reason is normal), DOWN   *)
 (* messages to monitoring processes. Those for a process of another node   *)
 (* are signals on their way (FarNews); an exit signal is one whatever the  *)
 (* reason is, and whether that process traps exits is asked when it        *)
 (* arrives (Reap): the link that goes can make it noconnection.            *)
-Bury(p) ==
+GlaBuried(p) ==
   \* (what is on its way inside a node arrives first, but not what is on
   \* its way between two nodes: OnWire. What p itself has on its way there
   \* stays ahead of its news: SignalPos, LastNews.)
   /\ halt = <<>> /\ Unburied(p) /\ (GlaAsyncSignals \/ \A d \in HardDoom : OnWire(d))
+  /\ ~GlaTabsFirst(p)
   /\ LET reason   == status[p].reason
          peers    == {q \in Procs \ {p} : {p, q} \in sys.links /\ Alive(q)}
          \* (the other ends of p's halves, where the connection of the link
@@ -3838,28 +3944,31 @@ Bury(p) ==
          \* erpc:execute_call/4 does: its reason is the result, for the
          \* request's monitor and for everybody else)
          news(m) == IF m.ref \in pending THEN TAtom("noproc") ELSE reason
-         downs    == {<<m.by, DownMsg(m.ref, m.obj, news(m))>> :
-                        m \in {m \in sys.mons : m.of = p /\ Alive(m.by)}}
+         downs    == {m \in sys.mons : m.of = p /\ Alive(m.by)}
+         down(m)  == <<m.by, DownMsg(m.ref, m.obj, news(m))>>
          \* (those that are signals on their way: to another node, and with
          \* async_signals all)
-         ondown   == {x \in downs : GlaAsyncSignals \/ Remote(p, x[1])}
+         ondown   == {m \in downs : GlaAsyncSignals \/ Remote(p, m.by)}
+         \* (the monitors one process has of p: in the order in which it
+         \* asked for them. Real nodes have no such order between nodes: a
+         \* third monitor's message came before the second's.)
+         before(m) == IF Remote(p, m.by) THEN 0
+                      ELSE Cardinality({n \in ondown : n.by = m.by /\ n.ref[2] < m.ref[2]})
          \* a table with a living heir goes to it, with a message; the
-         \* others are deleted
-         tabs     == heap[p].tabs
-         inherit  == {t \in DOMAIN tabs : tabs[t].heir # <<>> /\ tabs[t].heir[1] # p
-                                            /\ Alive(tabs[t].heir[1])}
-         moves    == {<<tabs[t].heir[1],
-                        Info(TTup(<<TAtom("ETS-TRANSFER"), t, TPid(p), tabs[t].heir[2]>>))>> :
-                        t \in inherit}
+         \* others are deleted. In the order in which p got them.
+         inherit  == GlaInherit(p)
+         moves    == [i \in 1..Len(inherit) |-> <<heap[p].tabs[inherit[i]].heir[1], GlaInheritMsg(p, inherit[i])>>]
          \* (ERTS: the tables first, then the links, then the monitors)
          ended    == {m.ref : m \in {m \in sys.mons : m.of = p /\ (GlaAsyncSignals \/ ~Remote(p, m.by))}}
          strip(m) == IF "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
-         first    == EnqSet(mbox, moves)
+         first    == EnqSeq(mbox, moves)
          second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
-         res      == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second ELSE EnqSet(second.mb, downs \ ondown)
+         res      == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
+                     ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
+                          IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
                       out |-> <<"signals", Cardinality(exits) + Cardinality(halves) + Cardinality(downs)>>, loc |-> ""]
-     IN  /\ (\A move \in moves : Between(p, move[1]) = {})
+     IN  /\ (\A i \in 1..Len(moves) : Between(p, moves[i][1]) = {})
          /\ IF res.over # <<>>
             THEN Halt(<<"overflow", "mailbox", res.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
             \* (What p sent through an alias that its DOWN message ends was
@@ -3901,15 +4010,12 @@ Bury(p) ==
                                   ELSE IF reason = TAtom("normal") THEN {}
                                   ELSE {<<q, reason, p, "link", 0>> : q \in peers \ trapping})
                                  \cup {Signal(p, q, reason, "farexit") : q \in halves}
-                                 \cup {<<x[1], x[2], p, "down", SignalPos(p, x[1]) + 1>> : x \in ondown}]
-                 /\ heap' = [q \in Procs |->
-                              IF q = p THEN EmptyHeap
-                              ELSE [heap[q] EXCEPT !.tabs =
-                                      [t \in DOMAIN @ \cup {t \in inherit : tabs[t].heir[1] = q} |->
-                                         IF t \in DOMAIN @ THEN @[t]
-                                         ELSE [tabs[t] EXCEPT !.owner = q]]]]
+                                 \cup {<<m.by, down(m)[2], p, "down", SignalPos(p, m.by) + 1 + before(m)>> : m \in ondown}]
+                 /\ heap' = GlaInherited(p, inherit, EmptyHeap)
                  /\ last' = lst
                  /\ UNCHANGED <<status, st, frame, result, refc, halt>>
+\* (with async_signals the tables go in a step of their own)
+Bury(p) == GlaTabsGo(p) \/ GlaBuried(p)
 
 (* A pending timer fires. Time is not modelled: any pending timer may fire *)
 (* at any moment, at most MaxTimerFires times in a behaviour. A timer for  *)
@@ -5025,7 +5131,7 @@ GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
 (*     link/1 gives the caller its half in the same step, and              *)
 (*     GlaNodeLinksOk fails in the state it leads to, as GlaNodeStepsOk    *)
 (*     does after Process.exit/2, and neither call goes first.             *)
-(* Two kinds of x do not commute with it.                                  *)
+(* Three kinds of x do not commute with it.                                *)
 (*   - A link goes (Disconnect; a node that stops is in GlaNodeStepsOk).   *)
 (*     Sent before, the message can be lost; sent after, it makes the link *)
 (*     again (also a message for a process that is gone does) or is not    *)
@@ -5033,8 +5139,11 @@ GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
 (*   - x waits for Settled: a timer that is due fires, a pg scope or a     *)
 (*     registry hears of a death (GlaSettles). With the entry on its way   *)
 (*     it would have to arrive first.                                      *)
+(*   - A monitor of a name that nobody has arrives (step 196): the noproc  *)
+(*     has its place behind what the carrier has sent (ReapNamed), and a   *)
+(*     message of the carrier that is sent first is ahead of it.           *)
 (* So GlaFarSend is not taken first where GlaSettles holds already, and    *)
-(* GlaFarNext looks at every step for the two kinds. GlaFarOk fails        *)
+(* GlaFarNext looks at every step for these kinds. GlaFarOk fails        *)
 (* (gla_far.bad) after a step                                              *)
 (*   - in which a link goes that a message of another process than         *)
 (*     the one that cuts it is on its way over;                            *)
@@ -5048,6 +5157,7 @@ GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
 (*     between nodes on their way. A timer does not count for the          *)
 (*     only process with such messages when that process started it:       *)
 (*     it is behind its message in every run.                              *)
+(*   - that makes such a noproc.                                           *)
 (* The runner then does the check again with GlaFarSteps FALSE. Whether a  *)
 (* message on its way was sent first is not noted (it was at first, and    *)
 (* the notes alone made a fifth more states in a scenario of two nodes):   *)
@@ -5162,7 +5272,8 @@ GlaFarNext(p, o) ==
                  \/ GlaLost /\ \/ ~GlaCuts \/ gla_far.look \ {last'.p} # {}
                                \/ \E d \in GlaFarMail(sys) :
                                     d[3] # last'.p /\ Linked(sys, NodeAt(d[3]), NodeAt(d[1])) /\ ~Linked(sys', NodeAt(d[3]), NodeAt(d[1]))
-                 \/ GlaFarMail(sys') # {} /\ ~GlaHeld /\ GlaHeld']
+                 \/ GlaFarMail(sys') # {} /\ ~GlaHeld /\ GlaHeld'
+                 \/ \E d \in sys'.doomed : Len(d) = 6 /\ ~IsPid(d[6])]
 GlaFarOk == ~gla_far.bad
 \* 0: p has no step that goes first; 1: it has one; 2: one that can go
 \* round; 3: the start of a sleep beside a process that can run

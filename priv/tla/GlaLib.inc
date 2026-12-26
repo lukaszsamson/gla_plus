@@ -382,8 +382,12 @@ NameOf(x, h) == LET live == {e \in h.reg : e[1] = x /\ e[2] \in h.alive}
                 IN  IF ViaReg(x) THEN ViaIn(x, h.rg, h.alive)
                     ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE LET q == Resolve(x) IN IF q = "noproc" \/ GlaNodes = {} \/ h.sites[q] = h.site THEN q ELSE "noproc"
 Registered(x, h) == NameOf(x, h) # "noproc" /\ NameOf(x, h) \in h.alive
+\* the group leader of a node (the kernel's GlaIoAt)
+GlaIoName(gla_n) == "gla_io@" \o gla_n.a
 \* GenServer.whereis/1: a pid as it is, the pid behind a name, or nil
-ProcessNode(x,h) == IF IsPid(x) /\ x.p \in DOMAIN h.sites THEN Ok(h.sites[x.p])
+ProcessNode(x,h) == IF IsPid(x) /\ \E gla_n \in GlaNodes : x.p = GlaIoName(gla_n)
+                     THEN Ok(CHOOSE gla_n \in GlaNodes : x.p = GlaIoName(gla_n))
+                     ELSE IF IsPid(x) /\ x.p \in DOMAIN h.sites THEN Ok(h.sites[x.p])
                      ELSE IF IsRef(x) /\ x.r[1] \in DOMAIN h.sites THEN Ok(h.sites[x.r[1]])
                      ELSE IF Is(x,"e") /\ x.e[1] \in DOMAIN h.sites THEN Ok(h.sites[x.e[1]])
                      ELSE NodeOf(x)

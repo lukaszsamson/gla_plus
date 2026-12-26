@@ -34,6 +34,25 @@
 - `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
   `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
   arguments, as the BEAM does; the check had a `badarg` in the caller.
+- What one death sends to one process comes in the BEAM's order: tables for
+  an heir in the order in which the owner got them, `DOWN` messages of
+  several monitors on one node in the order of the monitors (tagged ones,
+  and with `async_signals`). Traces and numbers of states can differ.
+- With `async_signals`, a process that ends gives up its tables before
+  others can tell that it is dead (with `shared_ets`, or a named table).
+- `{:nodeup, node}` arrives before anything that node sends over the new
+  connection.
+- `Process.info(pid, :registered_name)` is a step of its own.
+- `node_steps: :together` does the check again without the sends that go
+  first when a monitor finds nobody under a name of another node; it could
+  miss the run in which the `:noproc` is first.
+- `{name, node}` with a node that is not in `nodes:` gives what an
+  unreachable node gives (`{:nodedown, node}`, `:noconnection`, a send that
+  is lost), and each node has its own group leader at the start.
+- The assumptions of a result name three runs that are not explored: a timer
+  before a signal that is on its way, two ends of a cut that notice it at
+  different moments (three nodes), and a table that is gone while its owner
+  still has its name.
 
 ## 0.1.0-beta.3
 

@@ -81,6 +81,8 @@ defmodule GlaPlus.Laws do
     * `answered_agrees/3`: what a caller was answered agrees with the
       server; a caller that was told `nodedown` or timed out is not
       held to anything (`covers_unanswered/4`: both happened);
+    * `answered/1`: entries for `leads_to:` (experimental), a call that a
+      server took is answered, or its caller is gone;
     * `partition_heals/3`: the scenario with a process that takes a link
       and makes it again;
     * `covers_partition/2`, `covers_node_down/1`: entries for `cover:`,
@@ -95,9 +97,9 @@ defmodule GlaPlus.Laws do
   its `reason`. The checks by name `:no_stale_incarnation` and
   `:no_dead_pids_in_tables` (`checks:`) go with them.
 
-  Every one of them looks at the view, which is one state. None says
-  "eventually": a law of the end of a run is about runs that end, with
-  what the scenario made happen before.
+  Every one of them looks at the view, which is one state. But for
+  `answered/1` none says "eventually": a law of the end of a run is about
+  runs that end, with what the scenario made happen before.
   """
 
   alias GlaPlus.Check
@@ -751,6 +753,49 @@ defmodule GlaPlus.Laws do
   end
 
   def eventually_recovered(_, _), do: raise(ArgumentError, "expected a positive probe bound")
+
+  @doc """
+  Every call that a server took is answered, or its caller is gone: the
+  entries of `leads_to:` for the callers of each server.
+
+      %{..., leads_to: GlaPlus.Laws.answered(server: [:alice, :bob])}
+
+  Servers (a GenServer or a gen_statem) and callers are processes that the
+  scenario names. It is about whole runs, also of those that never end, as
+  `leads_to:` is (experimental; see there which runs are fair).
+
+    * A call is one the caller waits in, `GenServer.call/3` or
+      `:gen_statem.call/3`, not a request of `send_request`. The server has
+      taken it when it is no longer in its mailbox; an event that a
+      gen_statem postpones is taken.
+    * It is answered when the reply is on its way or in the caller's mailbox.
+    * The caller is gone when it has ended, or when its call has timed out.
+      A timeout is not certain, so a call that is never answered has a
+      counterexample with `max_call_timeouts:` too.
+    * A server that ends without an answer breaks the law if the caller
+      catches the exit and stays (`keep_alive:`). So does a cut between the
+      taking and the answer. But a later answer of the same server to that
+      caller counts: answers are not matched with requests.
+    * A caller none of whose calls is ever taken makes the check
+      `:not_covered`.
+    * Without another process that goes on, a call that waits for ever is
+      reported as `Deadlock`, which every check looks for.
+  """
+  @spec answered([{atom(), [atom()]}]) :: [{GlaPlus.Scenario.law(), GlaPlus.Scenario.law()}]
+  def answered(servers) do
+    unless Keyword.keyword?(servers) and servers != [] and
+             Enum.all?(servers, fn {_, callers} ->
+               is_list(callers) and callers != [] and Enum.all?(callers, &is_atom/1)
+             end) do
+      raise ArgumentError,
+            "answered/1 takes the callers of each server, as in [server: [:alice, :bob]], got #{inspect(servers)}"
+    end
+
+    for {server, callers} <- servers, caller <- callers do
+      {{Distributed, :call_taken, [server, caller]},
+       {Distributed, :call_answered, [server, caller]}}
+    end
+  end
 
   @doc """
   The replies in a history agree with some sequential execution that

@@ -1,8 +1,8 @@
 # Fairness and the first liveness law: design note
 
-Status: `eventually:` is implemented (step 192: items 1, 2 and 4 of the
-order of work below). `leads_to:` and `Laws.answered/1` are not. Where the
-implementation differs from the text, the text says so ("As built"). Plan
+Status: implemented. `eventually:` in step 192 (items 1, 2 and 4 of the
+order of work below), `leads_to:` and `Laws.answered/1` in step 198 (item 3).
+Where the implementation differs from the text, the text says so ("As built"). Plan
 item 9 of `HLD_DRAFT_MERGED.txt`.
 
 ## What there is today
@@ -31,6 +31,12 @@ which one process is never scheduled again.
 
 The predicates are compiled as those of `always:` are. Nothing new is
 needed in the compiler for them.
+
+As built (step 198): `Laws.answered(server: [:alice, :bob])` gives one entry
+of `leads_to:` for each caller. A predicate sees one state and cannot say
+"this request", but a process waits in one call at a time, so its calls are
+told apart by the caller. The view has a field for it, `gla_calls`, which is
+there only for this law (`GlaCallOf` in the kernel).
 
 ## Which runs are fair
 
@@ -79,7 +85,12 @@ As built (`GlaFair` in `GlaKernel.tla`):
   values of `LET`, which took it more than 25 seconds for one step of code
   that calls `:global.trans` (588 states, checked in 1.4 s without it). The
   kernel has a predicate of the state for "the process can go on"
-  (`GlaCanRun`), and weak fairness is written with that.
+  (`GlaCanRun`), and weak fairness is written with that. Since step 198
+  a test compares it with TLC's own answer in every state of 54 programs
+  (`test/step198_can_run_test.exs`).
+
+For `leads_to` the property is `GlaFair(0) => ([](p => <>(q \/ halt # <<>>))
+\/ <>[]GlaCutOff)`. An entry whose `p` is true in no state is `:not_covered`.
 
 Never fairness for a safety result: `always:` and `finally:` are checked
 as today, without `GlaFair`.

@@ -107,6 +107,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `cover` | Predicates of the view (as for `invariants`), each maybe with a name (`[{MyProps, :retried}, partition: Laws.covers_partition(:a, :b)]`): for each, some reachable state must make it true. A check that would pass with an entry no run reached is `NOT COVERED`, not a pass. See "What the runs must reach". |
 | `cover_finally` | The same for the ends of runs: some run must end in a state that makes it true. |
 | `eventually` | `[{Module, :function}]` (or `{Module, :function, args}`): predicates of the view that must be true at some state of every fair run, also of one that never ends. See "What must happen in the end". |
+| `leads_to` | `[{{Module, :p}, {Module, :q}}]` (each maybe with `args`): in every fair run, a state in which `p` is true is followed by one in which `q` is, or is one. See "What must follow". |
 | `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. When the search that collects them does not get to its end, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
@@ -295,6 +296,53 @@ it is stuck, or which process repeats for ever a step that changes nothing.
   as without `eventually:`. A state in which processes wait for ever is still
   a `Deadlock`.
 
+### What must follow
+
+`leads_to:` asks for an answer to each question, not for one answer in a
+run. It is experimental, as `eventually:` is and for the same reason.
+
+```elixir
+defmodule MyProps do
+  def asked(view, id), do: id in view.state.desk.asked
+  def answered(view, id), do: id in view.state.desk.answered
+end
+
+%{..., leads_to: [{{MyProps, :asked, [:a]}, {MyProps, :answered, [:a]}}]}
+```
+
+In every fair run, whenever the first predicate is `true` in a state, the
+second one has to be `true` in that state or in a later one. What was said of
+`eventually:` holds here too: which runs are fair, the runs that a bound cuts
+off, the cost, `loop`, no random search, no script and no diagnosis.
+
+- The reason of a counterexample names the step after which the first
+  predicate was true and the second never was. `result.violated.step` is the
+  `n` of that step (1 is the start, which the trace does not show).
+- If no run comes to a state in which the first predicate is true, the result
+  is `NOT COVERED`, as for an entry of `cover:`, and not a pass.
+- The predicates see states, not requests. "Some request is open" leads to
+  "no request is open" is false of a correct server that always has a next
+  request waiting. Ask for each request by itself, with arguments.
+
+`Laws.answered(server: [:alice, :bob])` gives such entries for the calls of
+`:alice` and `:bob` to `:server`, a GenServer or a gen_statem: every call that
+the server took is answered, or its caller is gone.
+
+```elixir
+%{..., leads_to: GlaPlus.Laws.answered(server: [:alice, :bob])}
+```
+
+The server has taken a call when the request has left its mailbox (a call
+that a gen_statem postpones is taken). The caller is gone when it has ended,
+or when its call has timed out; since a timeout is not certain, a call that is
+never answered has a counterexample with `max_call_timeouts` too. A server
+that ends without an answer breaks the law if the caller catches the exit and
+stays (`keep_alive`), and so does a cut between the taking and the answer. A
+later answer of the same server to that caller counts, though: the law does
+not match answers with requests. Requests of `send_request` and processes the scenario
+does not name are not seen. If nothing else goes on, a call that waits for
+ever is reported as a `Deadlock` first.
+
 ## Checks by name
 
 `checks: [...]` asks for properties that need no code:
@@ -395,6 +443,7 @@ receives the view.
 | `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. It trusts the recorded fence. |
 | `Laws.fenced_in_order(accepted)` | In the list of `{resource, token}` in acceptance order, the tokens of each resource never decrease. Resources are equal when their terms are (`==`); a store with one fence for everything gives every write the same resource. No recorded fence is needed. |
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
+| `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, or its caller is gone. See "What must follow". |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 
 To compare two recovery paths, run each scenario with the same

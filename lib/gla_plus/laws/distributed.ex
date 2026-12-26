@@ -10,7 +10,8 @@ defmodule GlaPlus.Laws.Distributed do
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
   `causal_delivery/1`, `read_your_writes/1`, `eventually_recovered/2`,
-  `answered_agrees/3`), the predicates of `cover:` that it gives
+  `answered_agrees/3`), the two predicates of `GlaPlus.Laws.answered/1`
+  (`call_taken/3`, `call_answered/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
 
@@ -29,6 +30,26 @@ defmodule GlaPlus.Laws.Distributed do
   @type view :: map()
   @type instances :: [{node() | nil, term()}]
   @type mode :: :linked | :always
+
+  @doc "The server has taken the call that the caller waits in (`GlaPlus.Laws.answered/1`)."
+  @spec call_taken(view(), atom(), atom()) :: boolean()
+  def call_taken(view, server, caller) do
+    case view.gla_calls[caller] do
+      {:taken, pid} -> pid == view.pids[server]
+      {:answered, pid} -> pid == view.pids[server]
+      _ -> false
+    end
+  end
+
+  @doc "The server has answered the call that the caller waits in, or the caller is gone."
+  @spec call_answered(view(), atom(), atom()) :: boolean()
+  def call_answered(view, server, caller) do
+    case view.gla_calls[caller] do
+      {:answered, pid} -> pid == view.pids[server]
+      {:given_up, _} -> true
+      _ -> not view.alive[caller]
+    end
+  end
 
   @doc "What every instance of a node that is up is observed with is the same."
   @spec converges(view(), term(), instances(), mode()) :: boolean()

@@ -161,9 +161,11 @@ defmodule GlaPlus.Replay do
   def script(result, scenario, expect \\ []) do
     scenario = Scenario.new(scenario)
 
-    if match?(%{kind: :eventually}, Map.get(result, :violated)) do
+    kind = Map.get(Map.get(result, :violated) || %{}, :kind)
+
+    if kind in [:eventually, :leads_to] do
       raise ArgumentError,
-            "a counterexample of eventually: is a run in which something never happens, and a script that ends cannot show that"
+            "a counterexample of #{kind}: is a run in which something never happens, and a script that ends cannot show that"
     end
 
     if scenario.nodes == [] and map_size(scenario.stubs) > 0 do

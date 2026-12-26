@@ -240,6 +240,7 @@ defmodule GlaPlus.TLC do
 
   @doc """
   Runs TLC on `MC.tla` in `dir` with the given config file name.
+  `module:` is another root module than `MC.tla`.
   `simulate: [runs: n, depth: d, seed: s]` runs it in simulation mode.
 
   Returns `{status, output}` where status is `:finished` or `:timeout`.
@@ -292,7 +293,7 @@ defmodule GlaPlus.TLC do
           meta,
           "-config",
           config,
-          "MC.tla"
+          Keyword.get(opts, :module, "MC.tla")
         ]
 
     # A port of our own instead of System.cmd/3: after the timeout the

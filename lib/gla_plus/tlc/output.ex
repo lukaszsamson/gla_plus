@@ -82,6 +82,8 @@ defmodule GlaPlus.TLC.Output do
     end
   end
 
+  @state ~r/^State (\d+): <?([^\n>]*)>?\n((?:(?!^State \d+:)(?!^\s*$).*\n?)*)/m
+
   # "State 3: <Run(a) line 1, col 2 to ... of module GlaKernel>" followed by
   # "/\ var = value" lines; a value may continue on the following lines.
   defp trace(raw) do
@@ -91,7 +93,7 @@ defmodule GlaPlus.TLC.Output do
     raw =
       String.replace(raw, ~r/^"GLA_(?:SUCCESS_REACHED|TIMER_CUT|ETS_BATCH|CALL_CUT)"\r?\n/m, "")
 
-    ~r/^State (\d+): <?([^\n>]*)>?\n((?:(?!^State \d+:)(?!^\s*$).*\n?)*)/m
+    @state
     |> Regex.scan(raw)
     |> Enum.map(fn [_, n, action, body] ->
       vars =
@@ -114,6 +116,15 @@ defmodule GlaPlus.TLC.Output do
           state
       end
     end)
+  end
+
+  @doc """
+  The states of the trace as TLC wrote them: `{n, text}`, the text being
+  the conjunction of the variables' values, which TLC reads again.
+  """
+  def state_texts(raw) do
+    for [_, n, _action, "/\\ " <> _ = body] <- Regex.scan(@state, raw),
+        do: {String.to_integer(n), body}
   end
 
   # Lines printed by GlaTerminalProbe: <<"GLA_TERMINAL", obs>>, maybe wrapped.

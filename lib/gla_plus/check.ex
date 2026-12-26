@@ -66,7 +66,8 @@ defmodule GlaPlus.Check do
       time limit was exceeded, or a pass would have been vacuous) or
       `:no_violation_found` (a random search found nothing: not a pass)
       or `:not_covered` (it would have been a pass, but an entry of
-      `cover:` or `cover_finally:` was reached in no run: not a pass)
+      `cover:` or `cover_finally:`, or the first predicate of an entry of
+      `leads_to:`, was reached in no run: not a pass)
     * `search` - `:exhaustive`, or `{:random, runs: n, depth: d, seed: s}`
       for a random search (TLC's simulation mode)
     * `property` - for a counterexample, the invariant or property
@@ -74,11 +75,12 @@ defmodule GlaPlus.Check do
       (two laws of one function have one name): see `t:violated/0`
     * `reason` - for the others, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
-    * `loop` - for a counterexample of `eventually:` that is a run without
-      an end: the `n` of the step the run goes back to after the last step
-      of `trace`. The steps from that one to the last are repeated for
-      ever. `nil` for every other result, also for a run that has ended or
-      is stuck without the predicate ever being true (`reason` says which)
+    * `loop` - for a counterexample of `eventually:` or `leads_to:` that is
+      a run without an end: the `n` of the step the run goes back to after
+      the last step of `trace`. The steps from that one to the last are
+      repeated for ever. `nil` for every other result, also for a run that
+      has ended or is stuck without the predicate being true (`reason` says
+      which)
     * `terminals` - with `observe:` (or `checks: [:one_outcome]`), what
       the finished runs ended with; `elixir_terminals` says that they are
       Elixir terms (an Elixir function observed them), not TLA+ values
@@ -149,6 +151,11 @@ defmodule GlaPlus.Check do
       `finished` is in the last state of the trace (`nil`: not known)
     * `kind: :eventually` - an entry of `eventually:`, with `index`,
       `module`, `function` and `args` as above
+    * `kind: :leads_to` - an entry of `leads_to:`: `index`, `module`,
+      `function` and `args` are its first predicate's, `to` is the second
+      one, and `step` is the `n` of the state in which the first was true
+      and after which the second never was (1: the start, which `trace` does
+      not have)
     * `kind: :check` - an entry of `checks:` by its `name`
     * `kind: :one_outcome` - `checks: [:one_outcome]`: the trace is one of
       two runs that end differently
@@ -173,6 +180,15 @@ defmodule GlaPlus.Check do
               module: module(),
               function: atom(),
               args: [term()]
+            }
+          | %{
+              kind: :leads_to,
+              index: pos_integer(),
+              module: module(),
+              function: atom(),
+              args: [term()],
+              to: {module(), atom(), [term()]},
+              step: pos_integer() | nil
             }
           | %{kind: :check, name: atom()}
           | %{kind: :one_outcome}
@@ -575,10 +591,10 @@ defmodule GlaPlus.Check do
                   ),
                 scenario.properties ++
                   for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}") ++
-                  for(i <- eventually_indices(scenario), do: "GlaEventually#{i}"),
+                  for({_, name, _} <- temporal(scenario), do: name),
                 sim_next(scenario) ++
                   if(marked_indices(scenario) == [], do: [], else: [init: "GlaCoverInit"]) ++
-                  if(scenario.eventually == [], do: [], else: [view: false])
+                  if(temporal(scenario) == [], do: [], else: [view: false])
               ),
             # Collect the ends of the runs that finish, even when the
             # main check has already found a deadlock.
@@ -596,7 +612,7 @@ defmodule GlaPlus.Check do
             "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
           }
           |> Map.merge(cover_configs(scenario, constants))
-          |> Map.merge(eventually_configs(scenario, constants))
+          |> Map.merge(temporal_configs(scenario, constants))
         )
       )
 
@@ -629,7 +645,7 @@ defmodule GlaPlus.Check do
 
     result =
       one_outcome(result, dir, scenario, constants, extends)
-      |> not_covered()
+      |> not_covered(never_held(out, scenario))
       |> ends_not_known(scenario)
 
     # (what an Elixir function observed is given as Elixir terms)
@@ -688,12 +704,13 @@ defmodule GlaPlus.Check do
   defp tla_files(%{props: props}),
     do: Enum.uniq([props | Path.wildcard(Path.join(Path.dirname(props), "*.tla"))])
 
-  defp tlc(dir, config, scenario) do
+  defp tlc(dir, config, scenario, module \\ "MC.tla") do
     t = System.monotonic_time(:millisecond)
 
     out =
       case TLC.run(dir,
              config: config,
+             module: module,
              timeout: scenario.timeout,
              workers: scenario.workers,
              simulate: random_opts(scenario)
@@ -1056,12 +1073,18 @@ defmodule GlaPlus.Check do
             true -> tlc(dir, "probe.cfg", scenario)
           end
 
-        unseen = for i <- eventually_indices(scenario), ~s("GLA_COVER_#{i}") not in lines, do: i
+        # (of leads_to: the second predicate, where the first was true)
+        seen = &(~s("GLA_COVER_#{&1}") in lines)
+
+        unseen =
+          for(i <- eventually_indices(scenario), not seen.(i), do: i) ++
+            for i <- leads_to_indices(scenario), seen.(i), not seen.(i + 1), do: i + 1
 
         # (with `eventually:` a program that never ends is no vacuous one:
-        # each predicate is true at some state of every fair run. What is
+        # each predicate is true at some state of every fair run, and what
+        # `leads_to:` never came to is reported by not_covered/2. What is
         # asked of the ends of runs still needs an end.)
-        endless = scenario.eventually != [] and not asks_ends?(scenario)
+        endless = temporal(scenario) != [] and not asks_ends?(scenario)
 
         if unseen == [] and (probe.outcome == {:invariant, "GlaNotSuccess"} or endless) do
           cut = ~s("GLA_TIMER_CUT") in lines
@@ -1133,32 +1156,37 @@ defmodule GlaPlus.Check do
           else: []
         )
 
-    "eventually: no run makes #{names} true within the bounds" <>
+    key =
+      if Enum.any?(unseen, &(&1 in eventually_indices(scenario))),
+        do: "eventually:",
+        else: "leads_to:"
+
+    "#{key} no run makes #{names} true within the bounds" <>
       if(why == [], do: "", else: " (#{Enum.join(why, "; ")})")
   end
 
-  # Which entry of `eventually:` a violated temporal property is, with
-  # TLC's output for it: TLC does not name the property. With one there is
-  # no question; else each entry is checked by itself, in a run of its own,
-  # until one is violated (nil: it is one of `properties:` or `refines:`).
+  # Which entry of `eventually:` or `leads_to:` a violated temporal property
+  # is, with TLC's output for it: TLC does not name the property. With one
+  # there is no question; else each entry is checked by itself, in a run of
+  # its own, until one is violated (nil: one of `properties:` or `refines:`).
   defp never(out, dir, scenario) do
-    case eventually_indices(scenario) do
+    case temporal(scenario) do
       [] ->
         nil
 
-      [i] when scenario.properties == [] and scenario.refines == [] ->
+      [{i, _, _}] when scenario.properties == [] and scenario.refines == [] ->
         {i, out}
 
       entries ->
-        Enum.find_value(entries, fn i ->
-          one = tlc(dir, "eventually_#{i}.cfg", scenario)
+        Enum.find_value(entries, fn {i, _name, config} ->
+          one = tlc(dir, config, scenario)
           if match?({:property, _}, one.outcome), do: {i, one}
         end)
     end
   end
 
   defp never_text(result, i, out, scenario) do
-    {:eventually, mod, fun, args} = prop = Enum.at(Scenario.elixir_props(scenario), i - 1)
+    prop = Enum.at(Scenario.elixir_props(scenario), i - 1)
     # (TLC's last "state" of a run that stutters has no variables)
     states = Enum.reject(out.trace, &(&1.vars == %{}))
 
@@ -1168,18 +1196,96 @@ defmodule GlaPlus.Check do
         _ -> {nil, stopped_text(states, cuts?(result.dir))}
       end
 
-    %{
-      result
-      | kind: :counterexample,
-        property: prop_name(prop),
-        violated: %{kind: :eventually, index: i, module: mod, function: fun, args: args},
-        reason:
-          "the function is true in no state of #{how}" <>
-            if(args == [], do: "", else: "; it was given #{inspect(args)}"),
-        loop: loop,
-        trace: render(states)
-    }
+    result = %{result | kind: :counterexample, loop: loop, trace: render(states)}
+
+    case prop do
+      {:eventually, mod, fun, args} ->
+        %{
+          result
+          | property: prop_name(prop),
+            violated: %{kind: :eventually, index: i, module: mod, function: fun, args: args},
+            reason:
+              "the function is true in no state of #{how}" <>
+                if(args == [], do: "", else: "; it was given #{inspect(args)}")
+        }
+
+      {:leads_from, mod, fun, args} ->
+        {:leads_to, to_mod, to_fun, to_args} =
+          to = Enum.at(Scenario.elixir_props(scenario), i)
+
+        step = open_step(result.dir, i, out.raw, scenario)
+
+        given =
+          for {p, [_ | _] = args} <- [{prop, args}, {to, to_args}],
+              do: "#{prop_name(p)} was given #{inspect(args)}"
+
+        %{
+          result
+          | property: "#{prop_name(prop)} leads to #{prop_name(to)}",
+            violated: %{
+              kind: :leads_to,
+              index: i,
+              module: mod,
+              function: fun,
+              args: args,
+              to: {to_mod, to_fun, to_args},
+              step: step
+            },
+            reason:
+              "#{prop_name(prop)} is true #{at_step(step)}, and #{prop_name(to)} is true neither there nor in any later state of #{how}" <>
+                Enum.map_join(given, "", &("; " <> &1))
+        }
+    end
   end
+
+  # The state of a counterexample of leads_to: in which the first predicate
+  # was true and stayed without the second: the first such state after the
+  # last one with the second. TLC's trace does not say what the predicates
+  # were, so they are asked again, in a run whose initial states are those of
+  # the trace, as TLC wrote them. (nil: that run did not answer)
+  defp open_step(dir, i, raw, scenario) do
+    texts = Output.state_texts(raw)
+
+    File.write!(Path.join(dir, "GlaTrace.tla"), """
+    ------------------------------ MODULE GlaTrace ------------------------------
+    EXTENDS MC, TLC, Integers, Sequences
+    VARIABLE gla_n
+    #{Enum.map_join(texts, "\n", fn {n, text} -> "GlaAt#{n} ==\n" <> text end)}
+    GlaTraceInit == TLCSet(1, FALSE) /\\ TLCSet(2, FALSE) /\\ TLCSet(3, FALSE) /\\ TLCSet(4, FALSE)
+      /\\ (#{Enum.map_join(texts, " \\/ ", fn {n, _} -> "(gla_n = #{n} /\\ GlaAt#{n})" end)})
+    GlaTraceNext == FALSE /\\ UNCHANGED <<vars, gla_turn, gla_doze, gla_far, gla_n>>
+    GlaTraceSays == PrintT(<<"GLA_HELD", <<gla_n, GlaHeld#{i}, GlaHolds#{i + 1}>>>>)
+    =============================================================================
+    """)
+
+    [constants | _] =
+      dir |> Path.join("leads_to_#{i}.cfg") |> File.read!() |> String.split("INIT ")
+
+    File.write!(Path.join(dir, "trace.cfg"), """
+    #{constants}INIT GlaTraceInit
+    NEXT GlaTraceNext
+    CHECK_DEADLOCK FALSE
+    INVARIANTS
+      GlaTraceSays
+    """)
+
+    said =
+      for {[n, p, q], _} <-
+            Output.printed(tlc(dir, "trace.cfg", scenario, "GlaTrace.tla").raw, "GLA_HELD"),
+          do: {n, p, q}
+
+    if length(said) == length(texts) do
+      said
+      |> Enum.sort(:desc)
+      |> Enum.take_while(fn {_, _, q} -> not q end)
+      |> Enum.reverse()
+      |> Enum.find_value(fn {n, p, _} -> p && n end)
+    end
+  end
+
+  defp at_step(nil), do: "in some state"
+  defp at_step(1), do: "at the start (step 0)"
+  defp at_step(n), do: "after step #{n - 1}"
 
   # A run after whose last step nothing changes any more: it has ended, or
   # a process takes a step for ever that leads to the state it was in, or
@@ -1411,7 +1517,18 @@ defmodule GlaPlus.Check do
           :cast,
           :call
         ] ++
-          [:system, true, false, nil] ++ named(scenario)
+          [:system, true, false, nil] ++
+          named(scenario) ++
+          if(calls?(scenario), do: [:gla_calls, :taken, :answered, :given_up], else: [])
+  end
+
+  # Whether the view has what each process is waiting for: only the law
+  # GlaPlus.Laws.answered/1 asks for it.
+  defp calls?(scenario) do
+    Enum.any?(
+      Scenario.elixir_props(scenario),
+      &match?({_, GlaPlus.Laws.Distributed, f, _} when f in [:call_taken, :call_answered], &1)
+    )
   end
 
   # A law as it is reported: the function and its arity, the view counted.
@@ -1506,7 +1623,9 @@ defmodule GlaPlus.Check do
             # the processes started during the run, in the order they were
             # started: {pid, alive?}
             started: "GlaStarted"
-          ] ++ if(scenario.lifecycle, do: [history: "TList(lifecycle)"], else: [])
+          ] ++
+            if(scenario.lifecycle, do: [history: "TList(lifecycle)"], else: []) ++
+            if(calls?(scenario), do: [gla_calls: tla_map(all, &"GlaCallOf(#{&1})")], else: [])
 
         """
         GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
@@ -1523,6 +1642,12 @@ defmodule GlaPlus.Check do
 
              {{:eventually, _mod, _fun, _args}, i} ->
                cover_text(:cover, i) <> eventually_text(i)
+
+             {{:leads_from, _mod, _fun, _args}, i} ->
+               cover_text(:cover, i)
+
+             {{:leads_to, _mod, _fun, _args}, i} ->
+               cover_text(:cover, i) <> leads_to_text(i - 1)
 
              {{kind, _mod, _fun, _args}, i} ->
                at =
@@ -1682,17 +1807,43 @@ defmodule GlaPlus.Check do
     for {{:eventually, _, _, _}, i} <- Enum.with_index(Scenario.elixir_props(scenario), 1), do: i
   end
 
-  # (one entry by itself: see never/3)
-  defp eventually_configs(scenario, constants) do
-    Map.new(eventually_indices(scenario), fn i ->
-      {"eventually_#{i}.cfg",
-       RunDir.cfg(constants, [], ["GlaEventually#{i}"], deadlock: false, view: false)}
+  # An entry of leads_to:, the predicates i and i + 1: as eventually:, asked
+  # from each state in which the first one is true.
+  defp leads_to_text(i) do
+    """
+    GlaHeld#{i} == halt = <<>> /\\ GlaPV#{i}.tag = "ret" /\\ GlaPV#{i}.val = TAtom("true")
+    GlaHolds#{i + 1} == halt # <<>> \\/ (GlaPV#{i + 1}.tag = "ret" /\\ GlaPV#{i + 1}.val = TAtom("true"))
+    GlaLeadsTo#{i} == GlaFair(0) => ([](GlaHeld#{i} => <>GlaHolds#{i + 1}) \\/ <>[]GlaCutOff)
+    """
+  end
+
+  # (the first predicate of each entry; the second is the next one)
+  defp leads_to_indices(scenario) do
+    for {{:leads_from, _, _, _}, i} <- Enum.with_index(Scenario.elixir_props(scenario), 1), do: i
+  end
+
+  # The properties of whole runs: {index, name, config}, the config being
+  # that of one entry by itself (see never/3).
+  defp temporal(scenario) do
+    for(
+      i <- eventually_indices(scenario),
+      do: {i, "GlaEventually#{i}", "eventually_#{i}.cfg"}
+    ) ++
+      for i <- leads_to_indices(scenario), do: {i, "GlaLeadsTo#{i}", "leads_to_#{i}.cfg"}
+  end
+
+  defp temporal_configs(scenario, constants) do
+    Map.new(temporal(scenario), fn {_i, name, config} ->
+      {config, RunDir.cfg(constants, [], [name], deadlock: false, view: false)}
     end)
   end
 
   # The entries that are noted when a state first makes them true.
   defp marked_indices(scenario),
-    do: for({_, _, i} <- cover_indices(scenario), do: i) ++ eventually_indices(scenario)
+    do:
+      for({_, _, i} <- cover_indices(scenario), do: i) ++
+        eventually_indices(scenario) ++
+        Enum.flat_map(leads_to_indices(scenario), &[&1, &1 + 1])
 
   defp cover_init(scenario) do
     case marked_indices(scenario) do
@@ -1766,9 +1917,31 @@ defmodule GlaPlus.Check do
     %{result | cover: cover, limits: result.limits ++ limits}
   end
 
+  # The entries of leads_to: whose first predicate was true in no state, as
+  # those of a cover: that no run reached.
+  defp never_held(out, scenario) do
+    lines = String.split(out.raw, ~r/\r?\n/)
+
+    for i <- leads_to_indices(scenario), ~s("GLA_COVER_#{i}") not in lines do
+      {_, _, _, args} = prop = Enum.at(Scenario.elixir_props(scenario), i - 1)
+      given = if args == [], do: "", else: ", given #{inspect(args)}"
+      %{name: prop_name(prop) <> given, at: :leads_to}
+    end
+  end
+
   # A pass in which an entry was reached in no run is no pass.
-  defp not_covered(%{kind: :pass, cover: cover} = result) do
-    case Enum.reject(cover, &(&1.status == :reached)) do
+  defp not_covered(%{kind: :pass, cover: cover} = result, never_held) do
+    never_held =
+      Enum.map(
+        never_held,
+        &Map.put(
+          &1,
+          :status,
+          if(result.exhaustive, do: :not_reached, else: :not_reached_within_bounds)
+        )
+      )
+
+    case Enum.reject(cover, &(&1.status == :reached)) ++ never_held do
       [] ->
         result
 
@@ -1791,10 +1964,13 @@ defmodule GlaPlus.Check do
     end
   end
 
-  defp not_covered(result), do: result
+  defp not_covered(result, _never_held), do: result
 
   defp cover_label(%{name: name, at: :any}), do: "#{name} (cover:, in any state)"
   defp cover_label(%{name: name, at: :end}), do: "#{name} (cover_finally:, at an end of a run)"
+
+  defp cover_label(%{name: name, at: :leads_to}),
+    do: "#{name} (leads_to:, what the other predicate has to follow)"
 
   @doc """
   A run of the model to a state in which the entry `name` of `cover:` or
@@ -1977,7 +2153,16 @@ defmodule GlaPlus.Check do
       props
       |> Enum.with_index(1)
       |> Enum.flat_map(fn
-        {{kind, _, _, _}, i} when kind in [:observe, :map, :cover, :cover_finally, :eventually] ->
+        {{kind, _, _, _}, i}
+        when kind in [
+               :observe,
+               :map,
+               :cover,
+               :cover_finally,
+               :eventually,
+               :leads_from,
+               :leads_to
+             ] ->
           ["GlaPropOk#{i}"]
 
         {_, i} ->
@@ -2701,7 +2886,14 @@ defmodule GlaPlus.Check do
 
     names =
       Map.new(runs, fn {c, _ms} ->
-        {c, names[c] || if(c =~ ~r/^eventually_/, do: "which eventually:")}
+        {c,
+         names[c] ||
+           cond do
+             c =~ ~r/^eventually_/ -> "which eventually:"
+             c =~ ~r/^leads_to_/ -> "which leads_to:"
+             c == "trace" -> "which step"
+             true -> nil
+           end}
       end)
 
     " in #{length(runs)} runs (" <>

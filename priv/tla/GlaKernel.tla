@@ -5484,6 +5484,200 @@ GlaSuccessProbe ==
   SuccessTerminal => (TLCGet(4) \/ (PrintT("GLA_SUCCESS_REACHED") /\ TLCSet(4, TRUE)))
 
 -----------------------------------------------------------------------------
+(* Fairness (step 192): what is certain to happen in the runs that an      *)
+(* `eventually:` predicate is asked of. Only a liveness check reads this:  *)
+(* the config has INIT and NEXT, and the property is GlaFair(0) => P. Next *)
+(* and every property of states stay as they are.                          *)
+(*                                                                         *)
+(* All of it is weak fairness, WF_vars(A) for each action A below: a step  *)
+(* that is possible from some moment on without a break is taken. One for  *)
+(*   - each process: it goes on (GlaFairRun);                              *)
+(*   - each sender and receiver: what is on its way between them arrives   *)
+(*     (one condition for all pairs would be met by the messages of a pair *)
+(*     that talks for ever, and the message of another could wait);        *)
+(*   - each kind of step of the system. A run has finitely many deaths,    *)
+(*     timers and late DOWN messages, so a condition for all of them       *)
+(*     together is one for each. Requests to :global are told apart by the *)
+(*     process that waits for them, updates of :pg by their scope.         *)
+(* Not certain, on purpose: a cut (GlaCutNext), a node that stops or       *)
+(* starts (NodeDown, NodeUp), the timeout of a call or of a start          *)
+(* (CallTimeout, StartTimeout), the arrival of what is on its way between  *)
+(* two nodes without a connection (GlaUnsure), and TimerStall and          *)
+(* CallStall, which are no steps of the program. Which way a choice goes   *)
+(* is not said either: a process goes on, with any of its successors. An   *)
+(* exit signal is a step of the process whose code sends it, like its      *)
+(* others: nothing tells a kill from outside from it.                      *)
+(*                                                                         *)
+(* It is not written with WF. TLC works out ENABLED without keeping the    *)
+(* value of a LET, and the generated code is LETs in LETs: a step with     *)
+(* some twenty lines of pure code took it for ever. So "can take a step"   *)
+(* is a predicate of the state (GlaCanRun), and fairness is the same thing *)
+(* said of whole runs:                                                     *)
+(*   - a run with a last change is fair if nothing that is certain to      *)
+(*     happen can happen after it;                                         *)
+(*   - a run that changes for ever is fair if for each action A infinitely *)
+(*     many of its steps are A, or are taken from a state in which A       *)
+(*     cannot be (and that is WF: a state that is left for ever by no      *)
+(*     step is not in such a run).                                         *)
+(* TLC looks for a cycle once for each of the two.                         *)
+(*                                                                         *)
+(* `last` has to be in the states (no VIEW). TLC keeps one step from a     *)
+(* state to a state: where two processes come from one state to the same   *)
+(* view, it has the step of one of them, the other seems never to go on,   *)
+(* no run is fair and every property holds (the two turners of             *)
+(* test/step192_eventually_test.exs).                                      *)
+GlaFairVars == <<status, st, frame, mbox, result, refc, heap, sys, halt, last>>
+GlaFairRun(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Calm
+  /\ \/ Run(p)
+     \/ GlaBehaviours /\ Receive(p)
+     \/ frame[p].wait.w /\ (Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Recv(p))
+     \/ GlaBehaviours /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
+     \/ GlaBehaviours /\ (Cont(p) \/ Terminate(p))
+     \/ StartDone(p)
+     \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p))
+     \/ AliasDrop(p)
+GlaUnsure(d) == Wire(d) /\ ~GnUp(NodeAt(d[3]), NodeAt(d[1]))
+GlaFairSignal(p, q) ==
+  \E d \in Between(p, q) : ~GlaUnsure(d) /\ (Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d))
+GlaFairBury(gla_any) == \E p \in Procs : Bury(p)
+GlaFairLate(gla_any) == \E m \in sys.mons : LateDown(m)
+GlaFairTimer(gla_any) == \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
+GlaFairTick(gla_any) == Tick
+GlaFairPgForget(gla_any) == \E e \in sys.pg : PgForget(e)
+GlaFairRgForget(gla_any) == \E e \in sys.rgp : RgForget(e)
+GlaFairLock(p) == \E e \in sys.glCalls : e.by = p /\ GlAdvance(e)
+GlaFairUnlock(gla_any) == \E e \in sys.gl : GlForget(e)
+GlaFairName(p) == \E w \in sys.gnWrites : w.by = p /\ GnDeliver(w)
+GlaFairConnect(gla_any) == ConnectPending
+GlaFairPartition(gla_any) == GnPartition
+GlaFairReach(gla_any) == GnReach
+GlaFairExchange(gla_any) == GnExchange(FALSE)
+GlaFairResolved(gla_any) == GnResolved
+GlaFairNameDown(gla_any) == \E e \in sys.gn : GnDown(e)
+GlaFairPg(q) == q \in DOMAIN pgNet /\ PgDeliver(q)
+
+\* A step that can lead back to where the process was: code that goes on, a
+\* handle_continue/2 that asks for the same one again, an event of a
+\* gen_statem that makes itself. (All others take a message, or end a
+\* wait.) If p did the last step this one is worked out: the code first,
+\* where TLC keeps the values, and ENABLED for the kernel's part of it.
+GlaGoes(p, gla_o, mb, ctx, act, msg) ==
+  \/ last.act = "init" \/ last.p # p
+  \/ \E gla_s \in {Settle(p, gla_o, StackOf(ctx))} :
+       ENABLED <<ApplySettled(p, gla_s, mb, ctx, [act |-> act, p |-> p, in |-> msg, out |-> <<>>, loc |-> ""])>>_GlaFairVars
+\* What the code of p gives in its next step, where that is known without
+\* the kernel's part: not of a gen_statem, of terminate/2, or behind a call
+\* that failed or the start of a process.
+GlaNextOut(p) ==
+  LET f == frame[p]
+      m == AsCall(Head(mbox[p]))
+  IN IF f.wait.w
+     THEN IF Calling(p) /\ ReplyIdx(p) > 0 THEN {Via5(Step, p, f.pc, f.env, mbox[p][ReplyIdx(p)].val, HeapOf(p))}
+          ELSE IF Receiving(p) /\ RecvIdx(p) > 0
+          THEN {Via5(Step, p, f.pc, f.env, TTup(<<TAtom("$msg"), AsTerm(mbox[p][RecvIdx(p)])>>), HeapOf(p))}
+          ELSE {}
+     ELSE CASE f.pc = "idle" ->
+                 IF ~IsServer(p) \/ mbox[p] = <<>> \/ m.k \notin {"call", "cast", "info"} THEN {}
+                 ELSE {CASE m.k = "call" -> Via5(HandleCall, p, m.req, TTup(<<TPid(m.from), TagTerm(m.ref)>>), st[p], HeapOf(p))
+                         [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], HeapOf(p))
+                         [] OTHER -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))}
+            [] f.pc = "cont" -> {Via4(HandleContinue, p, f.env.arg, st[p], HeapOf(p))}
+            [] f.pc = "timeout_zero" -> {Via4(HandleInfo, p, f.env.arg, st[p], HeapOf(p))}
+            [] f.pc \in {"done", "exited", "smflush", "smenter", "term"} -> {}
+            [] OTHER -> {Via5(Step, p, f.pc, f.env,
+                              IF "timedout" \in DOMAIN f.wait THEN TAtom("$timeout") ELSE TAtom("ok"), HeapOf(p))}
+\* The next step of p cuts a link (Node.disconnect/1). It can happen or
+\* not, as every fault. (GlaCuts: some code has that call.)
+GlaCutNext(p) ==
+  /\ GlaCuts
+  /\ \E gla_o \in GlaNextOut(p) :
+       \E o \in {Settle(p, gla_o, IF frame[p].pc \in {"idle", "cont", "timeout_zero"} THEN <<>> ELSE StackOf(frame[p].ctx)).o} :
+         /\ o.tag = "sys" /\ o.op = "disconnect" /\ IsAtom(o.args[1])
+         /\ o.args[1] \in GlaNodes \ {NodeAt(p)} /\ Linked(sys, NodeAt(p), o.args[1])
+\* ENABLED <<GlaFairRun(p)>>_GlaFairVars: the guards of its actions. (Not
+\* that a query waits for a signal that p sent before, ApplySettled: that
+\* signal is certain to arrive.) But for a cut.
+GlaCanRun(p) ==
+  /\ halt = <<>> /\ Alive(p) /\ Calm /\ ~GlaCutNext(p)
+  /\ LET f == frame[p]
+         i == sys.sm[p].q # <<>>
+         m == Head(mbox[p])
+         gla_ev == IF i THEN Head(sys.sm[p].q) ELSE SmEvent(AsCall(m))
+         gla_asked == mbox[p] # <<>> /\ (FromParent(p, m) \/ StopReq(m) \/ SysReq(m))
+     IN \/ IF f.wait.w
+           THEN \/ Calling(p) /\ ((MailboxReady(p) /\ ReplyIdx(p) > 0) \/ (CallGone(p) /\ ReplyIdx(p) = 0))
+                \/ GnRunnable(p)
+                \/ /\ Receiving(p) /\ MailboxReady(p)
+                   /\ \/ RecvIdx(p) > 0
+                      \/ f.wait.after # TAtom("infinity") /\ (GlaClock => f.wait.at <= sys.now)
+                \/ /\ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(f.wait.to))
+                   /\ GlaAsyncSignals => ~\E d \in Between(f.wait.to, p) : d[4] \in {"linkreq", "unlinkreq"}
+           ELSE CASE f.pc \in {"done", "exited"} -> FALSE
+                  [] f.pc = "idle" ->
+                       \/ IsServer(p) /\ mbox[p] # <<>> /\ (MailboxReady(p) \/ gla_asked \/ OddCall(m))
+                       \/ /\ IsStatem(p) /\ ~i /\ gla_asked
+                       \/ /\ IsStatem(p) /\ (i \/ mbox[p] # <<>>) /\ (i \/ ~gla_asked) /\ MailboxReady(p)
+                          /\ GlaGoes(p, Via6(HandleEvent, p, gla_ev.type, gla_ev.content, Elem(st[p], 1), Elem(st[p], 2), HeapOf(p)),
+                                     [mbox EXCEPT ![p] = AliasSeen(IF i THEN @ ELSE Tail(@))],
+                                     [k |-> "statem", ev |-> gla_ev, internal |-> i], "event", gla_ev)
+                  [] f.pc = "smenter" ->
+                       LET gla_in == [type |-> TAtom("enter"), content |-> f.env.old]
+                       IN GlaGoes(p, Via6(HandleEvent, p, gla_in.type, gla_in.content, Elem(st[p], 1), Elem(st[p], 2), HeapOf(p)), mbox,
+                                  [k |-> "statem", ev |-> gla_in, internal |-> FALSE, enter |-> TRUE, prior |-> f.env.prior, posted |-> f.env.posted],
+                                  "event", gla_in)
+                  [] f.pc = "cont" -> GlaGoes(p, Via4(HandleContinue, p, f.env.arg, st[p], HeapOf(p)), mbox, [k |-> "cont"], "run", <<>>)
+                  [] f.pc = "timeout_zero" -> GlaGoes(p, Via4(HandleInfo, p, f.env.arg, st[p], HeapOf(p)), mbox, [k |-> "info"], "run", <<>>)
+                  [] f.pc \in {"smflush", "term"} -> TRUE
+                  [] OTHER -> GlaGoes(p, Via5(Step, p, f.pc, f.env,
+                                              IF "timedout" \in DOMAIN f.wait THEN TAtom("$timeout") ELSE TAtom("ok"), HeapOf(p)),
+                                      mbox, f.ctx, "run", <<>>)
+        \/ \E gla_i \in 1..Len(mbox[p]) : Unseen(mbox[p][gla_i])
+\* ENABLED <<Op(x)>>_vars for an action of the system
+GlaCanDo(Op(_), x) == ENABLED <<Op(x)>>_GlaFairVars
+GlaCanPg(q) == halt = <<>> /\ q \in DOMAIN pgNet /\ ~PgIdle(q)
+\* the step taken is Op(x), or Op(x) could not be taken
+GlaTookOrNot(Op(_), x) == Op(x) \/ ~GlaCanDo(Op, x)
+\* ... p's, which the trace says is p's
+GlaRanOrNot(p) == (last'.p = p /\ GlaFairRun(p)) \/ ~GlaCanRun(p)
+GlaGotOrNot(p, q) == GlaFairSignal(p, q) \/ ~ENABLED <<GlaFairSignal(p, q)>>_GlaFairVars
+GlaHeardOrNot(q) == GlaFairPg(q) \/ ~GlaCanPg(q)
+\* nothing that is certain to happen can happen
+GlaRests(gla_any) ==
+  /\ \A p \in Procs : ~GlaCanRun(p)
+  /\ \A p, q \in Procs : ~ENABLED <<GlaFairSignal(p, q)>>_GlaFairVars
+  /\ ~GlaCanDo(GlaFairBury, 0) /\ ~GlaCanDo(GlaFairLate, 0) /\ ~GlaCanDo(GlaFairTimer, 0)
+  /\ ~GlaCanDo(GlaFairTick, 0) /\ ~GlaCanDo(GlaFairPgForget, 0) /\ ~GlaCanDo(GlaFairRgForget, 0)
+  /\ \A p \in Procs : ~GlaCanDo(GlaFairLock, p) /\ ~GlaCanDo(GlaFairName, p) /\ ~GlaCanPg(p)
+  /\ ~GlaCanDo(GlaFairUnlock, 0) /\ ~GlaCanDo(GlaFairConnect, 0) /\ ~GlaCanDo(GlaFairPartition, 0)
+  /\ ~GlaCanDo(GlaFairReach, 0) /\ ~GlaCanDo(GlaFairExchange, 0) /\ ~GlaCanDo(GlaFairResolved, 0)
+  /\ ~GlaCanDo(GlaFairNameDown, 0)
+GlaFair(gla_any) ==
+  \/ <>[]GlaRests(0)
+  \/ /\ \A p \in Procs : []<><<GlaRanOrNot(p)>>_vars
+     /\ \A p \in Procs : \A q \in Procs : []<><<GlaGotOrNot(p, q)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairBury, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairLate, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairTimer, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairTick, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairPgForget, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairRgForget, 0)>>_vars
+     /\ \A p \in Procs : []<><<GlaTookOrNot(GlaFairLock, p)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairUnlock, 0)>>_vars
+     /\ \A p \in Procs : []<><<GlaTookOrNot(GlaFairName, p)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairConnect, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairPartition, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairReach, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairExchange, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairResolved, 0)>>_vars
+     /\ []<><<GlaTookOrNot(GlaFairNameDown, 0)>>_vars
+     /\ \A q \in Procs : []<><<GlaHeardOrNot(q)>>_vars
+(* A run in which a timer or a call with a timeout waits for ever because  *)
+(* the budget is used up is cut off there, as a halted one is: the program *)
+(* would go on (GlaTimerProbe says that such states were reached).         *)
+GlaCutOff == halt = <<>> /\ (BudgetOut \/ CallOut)
+
+-----------------------------------------------------------------------------
 (* Observations for user properties. Properties may use these and nothing  *)
 (* else: the folding of steps is only valid for these observations.        *)
 Done(p)     == frame[p].pc = "done"

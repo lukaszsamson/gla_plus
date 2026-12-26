@@ -8361,3 +8361,56 @@ step 155's window), with the three pairs as before.
   1,142, 1,212 and 1,209 s.
 
 Step 191's programs ran on the BEAM of OTP 28 only.
+
+## Step 192. `eventually:`, the first property of whole runs
+
+`eventually: [{Mod, :fun}]` asks that a predicate of the view is true at some
+state of every fair run, also of one that never ends. It is the first part of
+`docs/design/FAIRNESS.md`, where the reasons are. `leads_to:` and
+`Laws.answered/1` are not done.
+
+What was found on the way:
+
+- **The VIEW makes the check wrong.** TLC keeps one step between two states of
+  its graph. Two processes that turn a bit over for ever lead to the same
+  view, one of them seems never to go on, no run is fair, and the check
+  passes: 10 of 10 fingerprints with the VIEW, none without. A check with
+  `eventually:` has `last` in its states.
+- **`WF_vars(A)` does not end for much code.** TLC works out `ENABLED` without
+  keeping the values of `LET`. The program with `:global.trans` of step 96 did
+  not end in 60 s for that one condition. The kernel has a predicate
+  `GlaCanRun(p)` in place of `ENABLED` of a process's step. It was compared
+  with `ENABLED` in the states of 85 checks of 21 test files, with 12 s for
+  each run of TLC, before the exception for a cut was added: no state differed
+  among those reached. Some of the runs did not end in that time. The test
+  file compares the two on seven small programs, to the end.
+- A pass with a budget of timers or of call timeouts used up says that it is
+  not exhaustive; if no run made the predicate true, the check is
+  inconclusive.
+
+What it costs. TLC with one worker, wall time and the largest
+resident memory of the JVM (which takes some 400 MB for the smallest check):
+
+| program | states, plain | with `eventually:` | time | memory |
+|---|---|---|---|---|
+| server, three callers, ticker | 470 | 1,297 | 1.5 s, 2.8 s | 421 MB, 850 MB |
+| step 96, `ring` | 56 | 121 | 1.3 s, 1.5 s | 407 MB, 426 MB |
+| step 96, `apart` | 261 | 655 | 1.4 s, 2.1 s | 414 MB, 573 MB |
+| step 96, `global_owner`, `global_lookup` | 192 | 473 | 1.4 s, 2.1 s | 417 MB, 577 MB |
+| step 96, `global_trans`, `global_try` | 588 | 1,771 | 1.7 s, 4.2 s | 459 MB, 881 MB |
+| step 96, `pg` | 146,464 | 346,883 and 59,030 to go | 44.8 s, stopped at 900 s | 3.2 GB, 3.2 GB |
+
+`last` in the states is most of the growth. With the VIEW, and the wrong
+answer it can give, the same checks had 470, 56, 261, 192 and 588 states:
+2.8, 2.2, 2.5, 2.5 and 3.0 times fewer.
+
+The last row did not finish in 15 minutes (other checks ran beside it): more
+than twenty times slower than the plain check. So `eventually:` is for small
+scenarios, some thousand states.
+
+The program `breaker_heals` of step 96 has a counterexample: its client can
+wait for ever before its `Node.disconnect/1`, since a cut is not certain.
+The same is to be expected wherever the predicate needs a cut to happen.
+
+`scripts/compare_checks.sh` against `18e41a3`, on its default list: 104
+checks, 0 different.

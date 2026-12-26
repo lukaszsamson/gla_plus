@@ -6,16 +6,21 @@ defmodule GlaPlus.TLC.Output do
 
   alias GlaPlus.TLC.Value
 
-  defstruct outcome: nil, trace: [], terminals: [], stats: %{}, raw: ""
+  defstruct outcome: nil, trace: [], loop: nil, terminals: [], stats: %{}, raw: ""
 
   @doc """
   `outcome` is one of `:no_error`, `{:invariant, name}`, `:deadlock`,
   `{:property, name}`, `{:assert, message}` or `{:error, message}`.
+
+  `loop` says how the trace of a temporal property goes on for ever: `{:back,
+  n}`, from the last state back to the state n, `:stuttering`, nothing
+  changes after the last state, or `nil`.
   """
   def parse(raw) do
     %__MODULE__{
       outcome: outcome(raw),
       trace: trace(raw),
+      loop: loop(raw),
       terminals: terminals(raw),
       stats: stats(raw),
       raw: raw
@@ -64,6 +69,16 @@ defmodule GlaPlus.TLC.Output do
           end
 
         {:error, message}
+    end
+  end
+
+  # The line after the last state of such a trace: "Back to state 2: <Next
+  # line ...>", or "State 5: Stuttering".
+  defp loop(raw) do
+    case Regex.run(~r/^(?:Back to state (\d+)|State \d+: Stuttering)/m, raw) do
+      [_, n] -> {:back, String.to_integer(n)}
+      [_] -> :stuttering
+      nil -> nil
     end
   end
 

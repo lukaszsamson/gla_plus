@@ -106,6 +106,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `finally` | `[{Module, :function}]` (or `{Module, :function, args}`): Elixir functions of the view that must hold whenever a run has ended. |
 | `cover` | Predicates of the view (as for `invariants`), each maybe with a name (`[{MyProps, :retried}, partition: Laws.covers_partition(:a, :b)]`): for each, some reachable state must make it true. A check that would pass with an entry no run reached is `NOT COVERED`, not a pass. See "What the runs must reach". |
 | `cover_finally` | The same for the ends of runs: some run must end in a state that makes it true. |
+| `eventually` | `[{Module, :function}]` (or `{Module, :function, args}`): predicates of the view that must be true at some state of every fair run, also of one that never ends. See "What must happen in the end". |
 | `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. When the search that collects them does not get to its end, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
@@ -114,7 +115,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `allow_crash` | Drops the generic `NoCrash`. |
 | `skip_generic` | Drops generic checks by name. |
 | `timeout`, `translate_timeout`, `workers` | Seconds for TLC, seconds for the translation, TLC worker threads. |
-| `search` | `:exhaustive` (the default): every run within the bounds. `{:random, runs: N, depth: D, seed: S}`: TLC's simulation mode, N runs of at most D steps each, every step chosen at random among those that can be taken (defaults 1000 runs, depth 100, a seed chosen and printed; the same seed makes the same runs with `workers: 1`). For a scenario whose exhaustive search does not end. A violation it finds is a counterexample like any other; finding none is `NO VIOLATION FOUND`, which is not a pass (see "What a result means"). Refused (`ArgumentError`) with `checks: [:one_outcome]`, `properties` and `refines`; no terminal observations are collected, and the steps of a node are taken apart (`node_steps`). `mix gla.check --random N [--depth D] [--seed S]` sets it. |
+| `search` | `:exhaustive` (the default): every run within the bounds. `{:random, runs: N, depth: D, seed: S}`: TLC's simulation mode, N runs of at most D steps each, every step chosen at random among those that can be taken (defaults 1000 runs, depth 100, a seed chosen and printed; the same seed makes the same runs with `workers: 1`). For a scenario whose exhaustive search does not end. A violation it finds is a counterexample like any other; finding none is `NO VIOLATION FOUND`, which is not a pass (see "What a result means"). Refused (`ArgumentError`) with `checks: [:one_outcome]`, `eventually`, `properties` and `refines`; no terminal observations are collected, and the steps of a node are taken apart (`node_steps`). `mix gla.check --random N [--depth D] [--seed S]` sets it. |
 
 Checked without being asked: no process ends with an exit that is not
 expected (`NoCrash`), no cycle of processes waiting for each other
@@ -215,6 +216,82 @@ not.
 - `GlaPlus.Laws.covers_partition(a, b)` (both nodes up and without a
   link) and `GlaPlus.Laws.covers_node_down(node)` (the node is stopped)
   are ready-made entries.
+
+## What must happen in the end
+
+`finally:` asks a question of a run that has ended. A program that never
+ends (a server with a ticker, a consumer that polls) has no such run.
+`eventually:` asks whether something happens at all:
+
+```elixir
+defmodule MyProps do
+  def answered(view), do: view.result.alice == {:ok, :yes}
+end
+
+%{..., eventually: [{MyProps, :answered}]}
+```
+
+In every fair run the predicate has to be `true` at some state. It need
+not stay true. A run is a counterexample if it ends, gets stuck or goes
+round for ever and the predicate was true in no state of it.
+
+A run is fair if what is certain to happen does happen:
+
+- a process that can go on does, sooner or later. That includes an exit
+  signal in its code (`Process.exit/2`);
+- a message, a signal or a reply that was sent arrives, between two nodes
+  while they are connected;
+- a timer that is due fires, and time passes (with `clock:`);
+- the end of a process is told to who watches it, and the name servers of
+  `:global` and the scopes of `:pg` handle what they have.
+
+These can happen or not, and a run in which they never do is fair too:
+
+- a link between two nodes is cut (`Node.disconnect/1`), or a node stops or
+  starts (`GlaPlus.Node.stop/1`, `start/1`): the process whose code does it
+  can wait for ever before it (a cut in a callback of a `:gen_statem`, in
+  `terminate/2`, or directly behind a failed call or the start of a process
+  is certain);
+- a call, or the start of a process, times out, within
+  `max_call_timeouts`. A call that nobody answers can so wait for ever,
+  and `eventually:` has a counterexample where the real call would exit.
+  Say what is to happen with the answer, or give the server one;
+- what is on its way between two nodes that are not connected arrives;
+- `GlaPlus.Model.choose/1` gives a certain value: each one can come every
+  time.
+
+A counterexample has the trace as any other. If the run never ends,
+`result.loop` is the `n` of the step the run goes back to, and the report
+says
+
+      and from here the run goes back to step 4: it repeats the steps 4 to 5 for ever
+
+Otherwise `loop` is `nil` and the reason says that the run has ended, that
+it is stuck, or which process repeats for ever a step that changes nothing.
+
+- **Bounds.** A run that a bound cuts off is no counterexample, for nothing
+  is known of what follows. A full mailbox or the like makes the check
+  inconclusive, as for the other properties. With the timers' or the call
+  timeouts' budget used up, a pass says that it is not exhaustive, and it is
+  inconclusive if no run made the predicate true. A program that never ends
+  has to come back to states it was in: one that counts up, or that makes a
+  reference in each round (a call, a monitor, a timer), runs into a bound or
+  does not end the search. A loop with a `receive ... after` has no such
+  trouble without `clock:`.
+- **Runs without an end.** With `eventually:` a check in which no run ends is
+  a pass, not vacuous, unless the scenario asks something of the ends of runs
+  too (`finally:`, `cover_finally:`, `observe:`, most `checks:`).
+- **Cost.** The steps of a node are taken apart (`node_steps`), a state is
+  kept once for each step that led to it (two to three times the states),
+  and TLC then searches for cycles. It is a
+  check for small scenarios: one of 470 states took 2.8 s instead of
+  1.5 s, one of 146,000 did not end in 15 minutes instead of 45 s.
+- **Not with** `search: {:random, ...}` (`ArgumentError`). `--replay` writes
+  no script and `--diagnose` explains nothing for such a counterexample: a
+  script that ends cannot show that something never happens.
+- Every other property of the scenario is checked over all runs, fair or not,
+  as without `eventually:`. A state in which processes wait for ever is still
+  a `Deadlock`.
 
 ## Checks by name
 

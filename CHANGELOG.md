@@ -26,6 +26,10 @@
 - `spawn_opt` and `Process.spawn` with `monitor: [tag: term]` are in the
   model, with `link` too, and `monitor: []` is `monitor`. Another monitor
   option stops the check with a message that names it.
+- `eventually: [{Mod, :fun}]` checks that a predicate of the view is true at
+  some state of every fair run, also of a run that never ends. A
+  counterexample without an end has the step it goes back to in `loop`.
+  See the guide "Scenarios and properties".
 
 ## 0.1.0-beta.3
 

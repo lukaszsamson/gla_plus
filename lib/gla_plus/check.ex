@@ -31,6 +31,9 @@ defmodule GlaPlus.Check do
             violated: nil,
             reason: nil,
             trace: [],
+            # of a counterexample that is a run without an end: the step of
+            # the trace the run goes back to after the last one
+            loop: nil,
             terminals: nil,
             # why terminals is nil although the scenario asks for the ends
             terminals_reason: nil,
@@ -71,6 +74,11 @@ defmodule GlaPlus.Check do
       (two laws of one function have one name): see `t:violated/0`
     * `reason` - for the others, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
+    * `loop` - for a counterexample of `eventually:` that is a run without
+      an end: the `n` of the step the run goes back to after the last step
+      of `trace`. The steps from that one to the last are repeated for
+      ever. `nil` for every other result, also for a run that has ended or
+      is stuck without the predicate ever being true (`reason` says which)
     * `terminals` - with `observe:` (or `checks: [:one_outcome]`), what
       the finished runs ended with; `elixir_terminals` says that they are
       Elixir terms (an Elixir function observed them), not TLA+ values
@@ -116,6 +124,7 @@ defmodule GlaPlus.Check do
           violated: violated() | nil,
           reason: String.t() | nil,
           trace: [map()] | nil,
+          loop: pos_integer() | nil,
           terminals: [term()] | nil,
           terminals_reason: String.t() | nil,
           elixir_terminals: boolean(),
@@ -138,6 +147,8 @@ defmodule GlaPlus.Check do
       `GlaPlus.Scenario.elixir_props/1` (from 1), `module`, `function` and
       `args` are the entry's own, and `finished` is what the view's
       `finished` is in the last state of the trace (`nil`: not known)
+    * `kind: :eventually` - an entry of `eventually:`, with `index`,
+      `module`, `function` and `args` as above
     * `kind: :check` - an entry of `checks:` by its `name`
     * `kind: :one_outcome` - `checks: [:one_outcome]`: the trace is one of
       two runs that end differently
@@ -156,6 +167,13 @@ defmodule GlaPlus.Check do
             args: [term()],
             finished: boolean() | nil
           }
+          | %{
+              kind: :eventually,
+              index: pos_integer(),
+              module: module(),
+              function: atom(),
+              args: [term()]
+            }
           | %{kind: :check, name: atom()}
           | %{kind: :one_outcome}
           | %{kind: :invariant, name: String.t()}
@@ -556,9 +574,11 @@ defmodule GlaPlus.Check do
                     else: []
                   ),
                 scenario.properties ++
-                  for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}"),
+                  for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}") ++
+                  for(i <- eventually_indices(scenario), do: "GlaEventually#{i}"),
                 sim_next(scenario) ++
-                  if(cover_indices(scenario) == [], do: [], else: [init: "GlaCoverInit"])
+                  if(marked_indices(scenario) == [], do: [], else: [init: "GlaCoverInit"]) ++
+                  if(scenario.eventually == [], do: [], else: [view: false])
               ),
             # Collect the ends of the runs that finish, even when the
             # main check has already found a deadlock.
@@ -576,6 +596,7 @@ defmodule GlaPlus.Check do
             "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
           }
           |> Map.merge(cover_configs(scenario, constants))
+          |> Map.merge(eventually_configs(scenario, constants))
         )
       )
 
@@ -952,19 +973,25 @@ defmodule GlaPlus.Check do
         }
 
       {:property, where} ->
-        %{
-          result
-          | kind: :counterexample,
-            property:
-              Enum.join(
-                scenario.properties ++
-                  for(a <- abstract_specs(scenario), do: "refines #{a.module}"),
-                ", "
-              ),
-            violated: %{kind: :property},
-            reason: "violated at #{where}",
-            trace: render(out.trace)
-        }
+        case never(out, dir, scenario) do
+          {i, out} ->
+            never_text(result, i, out, scenario)
+
+          nil ->
+            %{
+              result
+              | kind: :counterexample,
+                property:
+                  Enum.join(
+                    scenario.properties ++
+                      for(a <- abstract_specs(scenario), do: "refines #{a.module}"),
+                    ", "
+                  ),
+                violated: %{kind: :property},
+                reason: "violated at #{where}",
+                trace: render(out.trace)
+            }
+        end
 
       :deadlock ->
         %{
@@ -1017,7 +1044,14 @@ defmodule GlaPlus.Check do
             true -> tlc(dir, "probe.cfg", scenario)
           end
 
-        if probe.outcome == {:invariant, "GlaNotSuccess"} do
+        unseen = for i <- eventually_indices(scenario), ~s("GLA_COVER_#{i}") not in lines, do: i
+
+        # (with `eventually:` a program that never ends is no vacuous one:
+        # each predicate is true at some state of every fair run. What is
+        # asked of the ends of runs still needs an end.)
+        endless = scenario.eventually != [] and not asks_ends?(scenario)
+
+        if unseen == [] and (probe.outcome == {:invariant, "GlaNotSuccess"} or endless) do
           cut = ~s("GLA_TIMER_CUT") in lines
           batch = ~s("GLA_ETS_BATCH") in lines
           calls = ~s("GLA_CALL_CUT") in lines
@@ -1052,12 +1086,143 @@ defmodule GlaPlus.Check do
             | kind: :inconclusive,
               terminals: if(observation(scenario), do: out.terminals),
               reason:
-                "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})" <>
-                  unnamed_exit(scenario, out)
+                if(unseen == [],
+                  do:
+                    "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})" <>
+                      unnamed_exit(scenario, out),
+                  else: cut_before(unseen, lines, scenario)
+                )
           }
         end
     end
   end
+
+  # Whether the scenario asks something of the ends of runs.
+  defp asks_ends?(scenario) do
+    scenario.finally != [] or scenario.cover_finally != [] or !!observation(scenario) or
+      scenario.checks -- [:no_unexpected_messages] != []
+  end
+
+  # No run is a counterexample of `eventually:`, and none makes the
+  # predicate true either: each is cut off by a budget before it does.
+  defp cut_before(unseen, lines, scenario) do
+    names =
+      Enum.map_join(unseen, ", ", &prop_name(Enum.at(Scenario.elixir_props(scenario), &1 - 1)))
+
+    why =
+      if(~s("GLA_TIMER_CUT") in lines,
+        do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
+        else: []
+      ) ++
+        if(~s("GLA_CALL_CUT") in lines,
+          do: [
+            "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
+          ],
+          else: []
+        )
+
+    "eventually: no run makes #{names} true within the bounds" <>
+      if(why == [], do: "", else: " (#{Enum.join(why, "; ")})")
+  end
+
+  # Which entry of `eventually:` a violated temporal property is, with
+  # TLC's output for it: TLC does not name the property. With one there is
+  # no question; else each entry is checked by itself, in a run of its own,
+  # until one is violated (nil: it is one of `properties:` or `refines:`).
+  defp never(out, dir, scenario) do
+    case eventually_indices(scenario) do
+      [] ->
+        nil
+
+      [i] when scenario.properties == [] and scenario.refines == [] ->
+        {i, out}
+
+      entries ->
+        Enum.find_value(entries, fn i ->
+          one = tlc(dir, "eventually_#{i}.cfg", scenario)
+          if match?({:property, _}, one.outcome), do: {i, one}
+        end)
+    end
+  end
+
+  defp never_text(result, i, out, scenario) do
+    {:eventually, mod, fun, args} = prop = Enum.at(Scenario.elixir_props(scenario), i - 1)
+    # (TLC's last "state" of a run that stutters has no variables)
+    states = Enum.reject(out.trace, &(&1.vars == %{}))
+
+    {loop, how} =
+      case out.loop do
+        {:back, n} -> {n, "a run that never ends"}
+        _ -> {nil, stopped_text(states, cuts?(result.dir))}
+      end
+
+    %{
+      result
+      | kind: :counterexample,
+        property: prop_name(prop),
+        violated: %{kind: :eventually, index: i, module: mod, function: fun, args: args},
+        reason:
+          "the function is true in no state of #{how}" <>
+            if(args == [], do: "", else: "; it was given #{inspect(args)}"),
+        loop: loop,
+        trace: render(states)
+    }
+  end
+
+  # A run after whose last step nothing changes any more: it has ended, or
+  # a process takes a step for ever that leads to the state it was in, or
+  # nothing more is certain to happen. (A process in the middle of its code
+  # whose own step was not the last one could take one: it is a cut then.)
+  defp stopped_text(states, cuts?) do
+    vars = if states == [], do: %{}, else: List.last(states).vars
+
+    procs =
+      case vars["status"] do
+        {:fun, pairs} -> for {p, s} <- pairs, Value.get(s, "alive"), do: p
+        _ -> []
+      end
+
+    pc = &Value.get(Value.get(vars["frame"], &1), "pc")
+    waits = &Value.get(Value.get(Value.get(vars["frame"], &1), "wait"), "w")
+
+    # (what a gen_statem has made itself: next_event)
+    own = fn p ->
+      case Value.get(Value.get(vars["sys"], "sm"), p) do
+        nil -> []
+        sm -> Value.get(sm, "q") || []
+      end
+    end
+
+    goes = &(pc.(&1) not in ["idle", "done", "exited"] and waits.(&1) == false)
+    busy = Enum.find(procs, &(goes.(&1) or (pc.(&1) == "idle" and own.(&1) != [])))
+    quiet = &(pc.(&1) == "done" or (pc.(&1) == "idle" and Value.get(vars["mbox"], &1) == []))
+    signals = Value.get(vars["sys"], "doomed")
+
+    cond do
+      states == [] ->
+        "a run in which nothing is certain to happen"
+
+      busy && cuts? ->
+        "a run that is stuck: #{cut_text(Value.pid(busy), vars["last"], busy)}"
+
+      busy ->
+        "a run in which #{Value.pid(busy)} repeats a step for ever that changes nothing"
+
+      Enum.all?(procs, quiet) and signals in [nil, {:set, []}] ->
+        "a run that has ended"
+
+      true ->
+        "a run that is stuck: after the last step nothing more is certain to happen" <>
+          if(cuts?, do: " (a cut, Node.disconnect/1, can happen or not)", else: "")
+    end
+  end
+
+  defp cut_text(name, last, proc) do
+    cut = "the next step of #{name} cuts a link between two nodes, which can happen or not"
+    if Value.get(last, "p") == proc, do: cut <> " (or it changes nothing)", else: cut
+  end
+
+  defp cuts?(dir), do: File.read!(Path.join(dir, "GlaCode.tla")) =~ ~s[OSys("disconnect"]
 
   # Why a run that ended may not count as successful (SuccessTerminal in
   # GlaKernel.tla). Which exit it was is not in the result. Without
@@ -1344,6 +1509,9 @@ defmodule GlaPlus.Check do
              {{kind, _mod, _fun, _args}, i} when kind in [:cover, :cover_finally] ->
                cover_text(kind, i)
 
+             {{:eventually, _mod, _fun, _args}, i} ->
+               cover_text(:cover, i) <> eventually_text(i)
+
              {{kind, _mod, _fun, _args}, i} ->
                at =
                  if kind in [:always, :map],
@@ -1486,14 +1654,42 @@ defmodule GlaPlus.Check do
       """
   end
 
+  # An entry of eventually: (the kernel's GlaFair says which runs are
+  # fair). A run that a bound cuts off is no counterexample: one that is
+  # halted, and one in which a budget stays used up with somebody waiting.
+  # The predicate is asked as a cover entry is too, so that anything but
+  # true or false stops the check, and a pass is known to have seen it.
+  defp eventually_text(i) do
+    """
+    GlaHolds#{i} == halt # <<>> \\/ (GlaPV#{i}.tag = "ret" /\\ GlaPV#{i}.val = TAtom("true"))
+    GlaEventually#{i} == GlaFair(0) => (<>GlaHolds#{i} \\/ <>[]GlaCutOff)
+    """
+  end
+
+  defp eventually_indices(scenario) do
+    for {{:eventually, _, _, _}, i} <- Enum.with_index(Scenario.elixir_props(scenario), 1), do: i
+  end
+
+  # (one entry by itself: see never/3)
+  defp eventually_configs(scenario, constants) do
+    Map.new(eventually_indices(scenario), fn i ->
+      {"eventually_#{i}.cfg",
+       RunDir.cfg(constants, [], ["GlaEventually#{i}"], deadlock: false, view: false)}
+    end)
+  end
+
+  # The entries that are noted when a state first makes them true.
+  defp marked_indices(scenario),
+    do: for({_, _, i} <- cover_indices(scenario), do: i) ++ eventually_indices(scenario)
+
   defp cover_init(scenario) do
-    case cover_indices(scenario) do
+    case marked_indices(scenario) do
       [] ->
         ""
 
-      covers ->
+      marked ->
         "GlaCoverInit == Init" <>
-          Enum.map_join(covers, "", fn {_name, _at, i} -> " /\\ TLCSet(#{10 + i}, FALSE)" end) <>
+          Enum.map_join(marked, "", fn i -> " /\\ TLCSet(#{10 + i}, FALSE)" end) <>
           "\n"
     end
   end
@@ -1769,7 +1965,7 @@ defmodule GlaPlus.Check do
       props
       |> Enum.with_index(1)
       |> Enum.flat_map(fn
-        {{kind, _, _, _}, i} when kind in [:observe, :map, :cover, :cover_finally] ->
+        {{kind, _, _, _}, i} when kind in [:observe, :map, :cover, :cover_finally, :eventually] ->
           ["GlaPropOk#{i}"]
 
         {_, i} ->
@@ -2384,6 +2580,22 @@ defmodule GlaPlus.Check do
           if(s.loc in [nil, ""], do: "", else: "    (#{s.loc})")
       end)
 
+    # (the steps are counted from 0 here, the start)
+    last = if r.trace == [], do: 0, else: List.last(r.trace).n - 1
+
+    steps =
+      if r.loop,
+        do:
+          steps ++
+            [
+              if(r.loop - 1 == last,
+                do: "  and from here the run repeats step #{last} for ever",
+                else:
+                  "  and from here the run goes back to step #{r.loop - 1}: it repeats the steps #{r.loop - 1} to #{last} for ever"
+              )
+            ],
+        else: steps
+
     tail =
       [
         r.cover != [] &&
@@ -2442,6 +2654,11 @@ defmodule GlaPlus.Check do
       "probe" => "is there a successful run",
       "outcomes" => "all outcomes"
     }
+
+    names =
+      Map.new(runs, fn {c, _ms} ->
+        {c, names[c] || if(c =~ ~r/^eventually_/, do: "which eventually:")}
+      end)
 
     " in #{length(runs)} runs (" <>
       Enum.map_join(runs, ", ", fn {c, ms} -> "#{names[c] || c} #{secs(ms)}" end) <> ")"

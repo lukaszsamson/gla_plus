@@ -26,7 +26,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   A stop request to a remote process that never answers gives a deadlock.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -34,8 +34,14 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   @line [{:a, :b}, {:b, :c}]
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_three_nodes_#{System.unique_integer([:positive])}")
-    :ok = ThreeNodes.compile(dir, ["test/fixtures/three_nodes.ex"])
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "gla_three_nodes_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
+    :ok = ThreeNodes.compile(dir, [])
+    :ok = ModelCase.write_fixture(dir, "test/fixtures/three_nodes.ex")
     on_exit(fn -> File.rm_rf!(dir) end)
     {:ok, dir: dir}
   end
@@ -323,11 +329,13 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
   @tag :full
   test "the rejoining node can wait in sync forever" do
-    r = Check.run(scenario("global_pair_wait", @rejoin, connect_all: true, checks: []))
+    scenario = scenario("global_pair_wait", @rejoin, connect_all: true, checks: [])
+    r = Check.run(scenario)
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+    GlaPlus.ReplayRuns.refused_behind_nodedown(r, scenario)
   end
 
-  # (the same without the 146,360 states)
+  # (the same without the breadth-first search)
   @tag :full
   test "a random search finds that wait as well" do
     r =
@@ -397,7 +405,10 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     """
 
     file =
-      Path.join(System.tmp_dir!(), "gla_three_view_#{System.unique_integer([:positive])}.ex")
+      Path.join(
+        System.tmp_dir!(),
+        "gla_three_view_#{System.pid()}_#{System.unique_integer([:positive])}.ex"
+      )
 
     File.write!(file, src)
 

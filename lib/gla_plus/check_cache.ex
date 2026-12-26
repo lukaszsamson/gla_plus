@@ -22,7 +22,10 @@ defmodule GlaPlus.CheckCache do
       TLC.java!(),
       TLC.java_version(TLC.java!()),
       digest(TLC.jar!()),
-      System.get_env("GLA_JAVA_OPTS"),
+      for(
+        var <- ~w(GLA_JAVA_OPTS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS),
+        do: System.get_env(var)
+      ),
       for(m <- [__MODULE__, GlaPlus.Check, TLC, TLC.Output], do: m.module_info(:md5))
     }
 

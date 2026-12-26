@@ -21,13 +21,23 @@ The matrix checks out HEAD for each pair and shares the checkout's
 4. Exercise the positive and negative distributed replays on a quiet machine.
 
    ```sh
-   GLA_REPLAY_RUNS=20 mix test --include full \
+   GLA_REPLAY_SOURCE=1 GLA_REPLAY_RUNS=20 mix test --include full \
      test/step130_replay_nodes_test.exs test/step131_replay_review_test.exs \
      test/step139_replay_stop_test.exs test/step141_replay_calls_test.exs \
      test/step147_replay_membership_test.exs test/step156_global_replay_test.exs \
      test/step169_replay_test.exs test/step171_global_resolver_test.exs \
      test/step174_replay_calls_test.exs test/step176_replay_timers_test.exs
    ```
+
+   Ordinary tests can reuse the compiled modules common to distributed
+   scripts in one test VM. Every script still starts fresh peers and
+   compiles the scenario from the working directory. `GLA_REPLAY_SOURCE=1`
+   runs every standalone script directly for the release check.
+
+   On a machine with spare cores, add `GLA_REPLAY_JOBS=4` to run up to
+   four repetitions of the same script at once. The default is one.
+   Each repetition still starts its own VMs and checks its own verdict.
+   Leave enough CPU for the tests that use real timers.
 
    Run all of it on the Elixir 1.20 pair. On the other two pairs repeat
    steps 156, 171 and 176 (name servers and timers): OTP 29 pauses the

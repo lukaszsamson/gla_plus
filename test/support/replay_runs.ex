@@ -5,6 +5,10 @@ defmodule GlaPlus.ReplayRuns do
 
   `GLA_REPLAY_RUNS` (1 unless set) is how often a test runs a script,
   and `GLA_REPLAY_JOBS` (1) how many of these runs go at once.
+  The first distributed script in the VM runs as written. Later ones
+  can reuse the compiled runtime. Set `GLA_REPLAY_SOURCE=1` for the
+  standalone script every time.
+
   With `GLA_REPLAY_LOG` set to a file, every run adds a line to it: what
   the script's last line says (`REPRODUCED`, `OUTCOME MATCHED`, `NOT
   REPRODUCED`, `COULD NOT REPLAY`, or `OTHER`), its exit status and the
@@ -13,6 +17,57 @@ defmodule GlaPlus.ReplayRuns do
       cut -f1 "$GLA_REPLAY_LOG" | sort | uniq -c
   """
   import ExUnit.Assertions
+  alias GlaPlus.{Check, Replay, Scenario}
+
+  # For suites that replay a counterexample and also tamper with it.
+  # The suite process owns the table. Search on first use so running an
+  # individual test never pays for a different scenario.
+  def start_searches(%{module: module}) do
+    :ets.new(searches(module), [:named_table, :public])
+    :ok
+  end
+
+  # The suite's own name can already be in use, e.g. by its pg scope.
+  defp searches(module), do: Module.concat(module, ReplaySearches)
+
+  def replay_case(module, opts) do
+    table = searches(module)
+    scenario = Scenario.new(opts)
+
+    result =
+      case :ets.lookup(table, scenario) do
+        [{_, result}] ->
+          result
+
+        [] ->
+          result = Check.run(scenario)
+          assert result.kind == :counterexample, Check.format(result)
+          :ets.insert(table, {scenario, result})
+          result
+      end
+
+    # Only the search is shared. Each test still writes and runs its
+    # own scripts, including any modified sources or traces.
+    dir = Path.join(result.dir, "case_#{System.unique_integer([:positive])}")
+    # A different scenario with the same name can prune the old run
+    # directory. The script needs only the captured result and scenario.
+    File.mkdir_p!(dir)
+    {%{result | dir: dir}, scenario}
+  end
+
+  # The shortest deadlock in step 96 and another ordering in step 156.
+  def refused_behind_nodedown(r, scenario) do
+    assert_raise ArgumentError,
+                 ~r/the request of alice comes to the name server of a, which has the end of its connection to b in its mailbox since step \d+; .* the script cannot force that order/,
+                 fn -> Replay.script(r, scenario) end
+  end
+
+  def replay_script(module, opts) do
+    {result, scenario} = replay_case(module, opts)
+    path = Path.join(result.dir, "replay.exs")
+    File.write!(path, Replay.script(result, scenario))
+    Path.expand(path)
+  end
 
   @verdicts ["REPRODUCED", "OUTCOME MATCHED", "NOT REPRODUCED", "COULD NOT REPLAY"]
 
@@ -25,9 +80,22 @@ defmodule GlaPlus.ReplayRuns do
   defp each_run(fun) do
     jobs = String.to_integer(System.get_env("GLA_REPLAY_JOBS", "1"))
 
-    1..runs()
+    run_all(List.duplicate(fun, runs()), jobs) |> hd()
+  end
+
+  # Independent mutations of one script. A missing signal may take the
+  # entire step timeout. Keep that timeout, overlap the waits, and don't
+  # multiply the parallelism of an explicit stress run.
+  def controls(funs) do
+    if runs() == 1 and is_nil(System.get_env("GLA_REPLAY_JOBS")),
+      do: run_all(funs, 2),
+      else: Enum.each(funs, & &1.())
+  end
+
+  defp run_all(funs, jobs) do
+    funs
     |> Task.async_stream(
-      fn _ ->
+      fn fun ->
         try do
           {:ok, fun.()}
         rescue
@@ -41,19 +109,83 @@ defmodule GlaPlus.ReplayRuns do
       {:ok, {:ok, out}} -> out
       {:ok, {:failed, e, stacktrace}} -> reraise(e, stacktrace)
     end)
-    |> hd()
   end
 
   @doc "Runs the script once, in `cwd`: `{output, exit status}`."
   def elixir(path, cwd \\ ".") do
     path = Path.expand(path)
-    {out, status} = System.cmd("elixir", [path], stderr_to_stdout: true, cd: cwd)
+    {out, status} = run_script(path, cwd)
 
     if log = System.get_env("GLA_REPLAY_LOG") do
       File.write!(log, "#{verdict(out)}\t#{status}\t#{path}\n", [:append])
     end
 
     {out, status}
+  end
+
+  # Every replay gets a fresh VM and fresh peers. Only replace the
+  # exact, unmodified block from the generator. The files of the program
+  # are still compiled on every run, in the requested working directory.
+  defp run_script(path, cwd) do
+    run = fn script -> System.cmd("elixir", [script], stderr_to_stdout: true, cd: cwd) end
+
+    with nil <- System.get_env("GLA_REPLAY_SOURCE"),
+         source = Replay.Nodes.runtime(),
+         [before, rest] <- :binary.split(File.read!(path), source),
+         {:ok, loaded} <- compiled_runtime(source) do
+      tmp = path <> ".#{System.pid()}.#{System.unique_integer([:positive])}.exs"
+      File.write!(tmp, [before, loaded, rest], [:exclusive])
+
+      try do
+        run.(tmp)
+      after
+        File.rm!(tmp)
+      end
+    else
+      _ -> run.(path)
+    end
+  end
+
+  defp compiled_runtime(source) do
+    key = {__MODULE__, :runtime}
+
+    :global.trans(
+      {key, self()},
+      fn ->
+        case :persistent_term.get(key, nil) do
+          nil ->
+            :persistent_term.put(key, :source)
+            :source
+
+          :source ->
+            modules = Code.compile_string(source <> "\nruntime\n")
+
+            replacements =
+              Map.new(modules, fn {mod, beam} -> {inspect(mod), load_module(mod, beam)} end)
+
+            loaded = Replay.Nodes.runtime(replacements)
+            :persistent_term.put(key, {source, loaded})
+            {:ok, loaded}
+
+          {^source, loaded} ->
+            {:ok, loaded}
+
+          _ ->
+            :source
+        end
+      end,
+      [node()]
+    )
+  end
+
+  defp load_module(mod, beam) do
+    """
+    (fn code ->
+      {:module, #{inspect(mod)}} = :code.load_binary(#{inspect(mod)}, ~c"replay", code)
+      {:module, #{inspect(mod)}, code, nil}
+    end).(Base.decode64!("#{Base.encode64(beam)}"))
+
+    """
   end
 
   def last(out), do: out |> String.split("\n", trim: true) |> List.last() |> to_string()
@@ -125,6 +257,15 @@ defmodule GlaPlus.ReplayRuns do
       {block, rest} = List.pop_at(blocks, index(blocks, a))
       List.insert_at(rest, index(rest, b), block)
     end)
+  end
+
+  @doc "Check each missing step separately, with its own script and expected refusal."
+  def missing_steps(path, cases) do
+    controls(
+      for {{step, reason}, i} <- Enum.with_index(cases) do
+        fn -> could_not(drop(path, "without_#{i}.exs", step), reason) end
+      end
+    )
   end
 
   @doc "A copy of the script without the step `n` of the trace."

@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step147ReplayMembershipTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
+  alias GlaPlus.Replay
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
@@ -24,19 +24,11 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
 
   defp replay(opts), do: reproduced(script(opts))
 
-  defp counterexample(opts) do
-    scenario = Scenario.new(opts)
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    {r, scenario}
-  end
+  setup_all :start_searches
 
-  defp script(opts) do
-    {r, scenario} = counterexample(opts)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  defp counterexample(opts), do: replay_case(__MODULE__, opts)
+
+  defp script(opts), do: replay_script(__MODULE__, opts)
 
   defp refused(opts, reason) do
     {r, scenario} = counterexample(opts)
@@ -170,9 +162,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     @tag :full
     test "locks: another program, another end, another reply" do
       path =
-        script(
-          Map.put(pair_(:contend, :reserve, :alice, true), :name, "replay_membership_contend_c")
-        )
+        script(pair_(:contend, :reserve, :alice, true))
 
       text = "false = :global.set_lock({:key, self()}, [node() | Node.list()], 0)"
 
@@ -192,7 +182,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
 
     @tag :full
     test "pg: another program, another end, another read, another membership" do
-      path = script(Map.put(pair_(:owner, :reader, :bob, true), :name, "replay_membership_pg_c"))
+      path = script(pair_(:owner, :reader, :bob, true))
       text = "seen = :pg.get_members(:team, :workers)"
 
       dir =
@@ -223,14 +213,14 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
           ~s(groups: %{workers: ["$pid": :bob]})
         )
 
-      could_not(bad, ~r/pg membership: /)
+      could_not(bad, ~r/pg membership: an update from left cannot add bob on right/)
     end
 
     @tag :full
     test "a local decision that waits: decided before the rival asks" do
       path =
         script(%{
-          name: "replay_membership_delayed_c",
+          name: "replay_membership_delayed_lock",
           files: ["test/fixtures/replay_membership.ex"],
           nodes: [left: [:alice, :carol], right: [:bob]],
           keep_alive: [:alice, :bob, :carol],
@@ -251,9 +241,7 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
     @tag :full
     test "pg discovery that waits: the update before the first read" do
       path =
-        script(
-          Map.put(pair_(:owner, :reader, :bob, false), :name, "replay_membership_discovery_c")
-        )
+        script(pair_(:owner, :reader, :bob, false))
 
       sync = ~r/the scope receives a peer membership update/
       bad = move_before(path, "early.exs", sync, ~r/\[bob\] .*pg_members/)

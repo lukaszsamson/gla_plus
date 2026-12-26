@@ -402,7 +402,8 @@ defmodule GlaPlus.Replay.Nodes do
 
   # The modules of the part that is the same in every script; those that
   # go to the nodes are kept with their code.
-  defp runtime do
+  @doc false
+  def runtime(replacements \\ %{}) do
     [head | rest] = String.split(@runtime_text, ~r/^defmodule /m)
 
     {modules, names} =
@@ -410,9 +411,11 @@ defmodule GlaPlus.Replay.Nodes do
         [name] = Regex.run(~r/^[\w.]+/, text)
         bin = "bin_" <> (name |> String.split(".") |> List.last() |> String.downcase())
 
+        definition = Map.get(replacements, name, "defmodule " <> text)
+
         if name in ["GlaReplay.Epmd", "GlaReplay.Gate", "GlaReplay.Agent", "GlaReplay.Locker"],
-          do: {"{:module, _, #{bin}, _} =\ndefmodule " <> text, [{name, bin} | names]},
-          else: {"defmodule " <> text, names}
+          do: {"{:module, _, #{bin}, _} =\n" <> definition, [{name, bin} | names]},
+          else: {definition, names}
       end)
 
     head <>
@@ -757,6 +760,7 @@ defmodule GlaPlus.Replay.Nodes do
     |> lock_requests(links(first.vars))
     |> lock_replies()
     |> NameServers.at_once()
+    |> deliveries()
   end
 
   # ---- lock requests on a connection
@@ -1179,6 +1183,26 @@ defmodule GlaPlus.Replay.Nodes do
             do: want(e)
 
       %{step | flying: now}
+    end
+  end
+
+  # boxes/5 dates a message by the step that delivers it on real nodes.
+  # For an early packet this can be an earlier barrier, and for nodeup
+  # it is the connection itself. Only require explicit delivery steps.
+  defp deliveries(steps) do
+    deliveries =
+      for step <- steps,
+          step.do in [:timer, :connect] or (step.do == :arrive and Map.has_key?(step, :sent)),
+          into: %{},
+          do: {step.n, step.do}
+
+    for step <- steps do
+      {since, step} = Map.pop(step, :since)
+
+      case deliveries[since] do
+        nil -> step
+        kind -> Map.put(step, :delivery, {kind, since})
+      end
     end
   end
 
@@ -1746,7 +1770,7 @@ defmodule GlaPlus.Replay.Nodes do
         _ -> last["in"]
       end
 
-    others = look(delivery, p, input, before, w, n)
+    {others, since} = look(delivery, p, input, before, w, n)
 
     # (Process.exit/2 is one or the other, with the release of Elixir)
     args = if out == "sys" and hd(args) == "exit_signal", do: ["exit" | tl(args)], else: args
@@ -1811,6 +1835,14 @@ defmodule GlaPlus.Replay.Nodes do
 
         {"sys", [op, [node]]} when op in ["node_stop", "node_start"] ->
           {op, [term(node)]}
+
+        # multi_call receives in reverse request order. Check each tagged
+        # monitor before sending, while both the name and node are known.
+        {"sys", ["monitor", [_, _, _] = params]} when protocol ->
+          case Enum.map(params, &term/1) do
+            [:process, {_, _}, [tag: :"$ref"]] = monitor -> {"monitor", monitor}
+            _ -> {"monitor", :any}
+          end
 
         {"sys", [op | _]} ->
           {op, :any}
@@ -1909,6 +1941,7 @@ defmodule GlaPlus.Replay.Nodes do
         enter: enter(act, last["in"]),
         box: if(taken?, do: nil, else: box(delivery, p, input, before, vars)),
         others: if(taken?, do: [], else: others),
+        since: if(not taken?, do: since),
         born: started(vars) -- started(before),
         ends_now: Map.new(base.died, fn {p, _} -> {p, true} end),
         allow: elem(links, 1) -- elem(links, 0),
@@ -2455,10 +2488,17 @@ defmodule GlaPlus.Replay.Nodes do
         if act == "recv" and others != [],
           do: cannot(n, "#{p} takes a message, and on real nodes " <> hd(others))
 
-        others ++ late
+        {others ++ late, since}
+
+      "resume" ->
+        since =
+          Enum.zip(mailbox(before, p), Map.get(w.boxes, p, []))
+          |> Enum.find_value(fn {m, at} -> if m == message, do: at end)
+
+        {[], since}
 
       _ ->
-        []
+        {[], nil}
     end
   end
 

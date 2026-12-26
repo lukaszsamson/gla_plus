@@ -1,11 +1,16 @@
 defmodule GlaPlus.ErpcAbandonTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, TwoNodes}
 
   @moduletag :tlc
   @moduletag :tmp_dir
   @moduletag timeout: 180_000
   @file_ "test/fixtures/erpc_abandon.ex"
+
+  setup %{tmp_dir: dir} do
+    :ok = TwoNodes.compile(dir, [])
+    :ok = ModelCase.write_fixture(dir, @file_)
+  end
 
   defp scenario(fun) do
     %{
@@ -24,8 +29,6 @@ defmodule GlaPlus.ErpcAbandonTest do
   end
 
   test "a reply after abandonment still exits with the request tag", %{tmp_dir: dir} do
-    :ok = TwoNodes.compile(dir, [@file_])
-
     assert TwoNodes.run(dir, Fix.ErpcAbandon, :run, :idle) ==
              {{:ok, {:abandoned, :returned}}, {:ok, :ok}}
 
@@ -36,8 +39,6 @@ defmodule GlaPlus.ErpcAbandonTest do
 
   @tag :full
   test "killing an abandoned worker is still a crash", %{tmp_dir: dir} do
-    :ok = TwoNodes.compile(dir, [@file_])
-
     assert TwoNodes.run(dir, Fix.ErpcAbandon, :killed, :idle) ==
              {{:ok, {:abandoned, :killed}}, {:ok, :ok}}
 

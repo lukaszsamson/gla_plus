@@ -1,5 +1,9 @@
 # The part of a replay script for nodes that is the same in every script
 # (GlaPlus.Replay.Nodes writes it in front of the steps of the trace).
+#
+# Each standalone script compiles these helpers for a single run. Skip
+# the costly SSA optimizations here only. The scenario and the OTP code
+# that the script instruments still get their usual compiler options.
 
 defmodule GlaReplay.Epmd do
   # What a node asks instead of epmd: the port of another node is a port
@@ -31,6 +35,8 @@ defmodule GlaReplay.Epmd do
 end
 
 defmodule GlaReplay.Gate do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # What the script puts into the scenario's code: before a call that
   # another process can see, and at the start and the end of a callback,
   # the process stops until the script lets it go on. The stop is no
@@ -504,6 +510,8 @@ defmodule GlaReplay.Gate do
 end
 
 defmodule GlaReplay.Agent do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # One on each node: lets one process of the scenario run at a time and
   # sees where it stops. The node has one scheduler and this process the
   # highest priority.
@@ -518,6 +526,7 @@ defmodule GlaReplay.Agent do
 
       loop(%{
         workers: %{},
+        grants: %{},
         pending: %{},
         ahead: %{},
         born: [],
@@ -783,8 +792,11 @@ defmodule GlaReplay.Agent do
     end
   end
 
+  defp handle(:held, s), do: {held(s), s}
+
   # what the name server of this node has, and which message it is held at
   defp handle(:name_server, s) do
+    held = held(s)
     [{_, known}] = :ets.lookup(:gla_gates, :gn_known)
     at = for {_, class} <- :ets.lookup(:gla_gates, :gn_at), do: class
     {:messages, messages} = Process.info(Process.whereis(:global_name_server), :messages)
@@ -833,6 +845,7 @@ defmodule GlaReplay.Agent do
        known: known,
        names: names,
        at: at,
+       held: held,
        downs: downs -- quiet,
        locked: locked
      }, s}
@@ -843,7 +856,7 @@ defmodule GlaReplay.Agent do
   defp handle({:gn_pass, class}, s) do
     done = done(class)
     :ets.update_counter(:gla_gates, {:gn_pass, class}, 1, {{:gn_pass, class}, 0})
-    {done, s}
+    {done, %{s | grants: Map.update(s.grants, class, 1, &(&1 + 1))}}
   end
 
   defp handle({:gn_done, class}, s) do
@@ -894,6 +907,20 @@ defmodule GlaReplay.Agent do
   end
 
   defp message(_, m), do: m
+
+  # Seeing gn_at alone is not enough: a pass (e.g. for a quiet
+  # nodedown) can already be on its way. Only this agent grants passes.
+  # The server clears gn_at before it increments done. If it is at this
+  # class after all grants have completed, only a new pass can move it.
+  defp held(s) do
+    with [{_, class}] <- :ets.lookup(:gla_gates, :gn_at),
+         true <- done(class) == Map.get(s.grants, class, 0),
+         [{_, ^class}] <- :ets.lookup(:gla_gates, :gn_at) do
+      class
+    else
+      _ -> nil
+    end
+  end
 
   defp done(class) do
     case :ets.lookup(:gla_gates, {:gn_done, class}) do
@@ -1126,6 +1153,8 @@ defmodule GlaReplay.Locker do
 end
 
 defmodule GlaReplay.Instrument do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # Puts the stops of GlaReplay.Gate into a compiled module, in its
   # Erlang form. `gates`: the functions before whose calls a process
   # stops, `{module, function, arity} => operation`.
@@ -1493,6 +1522,8 @@ defmodule GlaReplay.Instrument do
 end
 
 defmodule GlaReplay.Wire do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # The connections between the nodes go through this process. Two nodes
   # that connect do it as ever; what they send each other afterwards is
   # kept here, in its order, until the trace says that it arrives. What is
@@ -2173,6 +2204,8 @@ defmodule GlaReplay.Wire do
 end
 
 defmodule GlaReplay.Main do
+  @compile [:no_bool_opt, :no_ssa_opt]
+
   # Starts the nodes, takes the steps of the trace one after the other and
   # compares what the nodes do with what each step says.
   alias GlaReplay.{Agent, Instrument, Wire}
@@ -2270,6 +2303,7 @@ defmodule GlaReplay.Main do
       ended: %{},
       left_out: 0,
       blind: [],
+      gn_seen: nil,
       gn_calls: %{},
       gn_answers: %{},
       gn_exchange: nil,
@@ -2281,12 +2315,13 @@ defmodule GlaReplay.Main do
       results: %{},
       scopes: [],
       early_locks: %{},
+      completed: %{},
       barrier: 0,
       step: 0,
       begun: Map.new(c.started, &{&1, true})
     }
 
-    s = Enum.reduce(nodes, s, &start_node/2)
+    s = start_peers(nodes, s)
 
     if c.shared do
       registrars = for node <- nodes, do: call(s, node, Process, :whereis, [:global_name_server])
@@ -2326,7 +2361,17 @@ defmodule GlaReplay.Main do
     end
   end
 
-  defp start_node(node, s) do
+  # Only the VM boots overlap. The controller owns every peer from
+  # launch, even if a different one fails to start. Set up each in order
+  # before allowing the first connection through the wire.
+  defp start_peers(nodes, s) do
+    boots =
+      for {node, creation} <- Enum.with_index(nodes, s.starts + 4), do: boot(node, creation, s)
+
+    Enum.reduce(boots, s, &start_node/2)
+  end
+
+  defp boot(node, creation, s) do
     ports =
       for {other, name} <- s.real,
           other != node,
@@ -2341,7 +2386,7 @@ defmodule GlaReplay.Main do
       [~c"+S", ~c"1:1", ~c"+sbwt", ~c"none", ~c"-pa", to_charlist(s.dir)] ++
         Enum.flat_map(s.c.paths, &[~c"-pa", to_charlist(Path.expand(&1))]) ++
         [~c"-kernel", ~c"inet_dist_use_interface", ~c"{127,0,0,1}", ~c"-start_epmd", ~c"false"] ++
-        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{s.starts + 4}"] ++
+        [~c"-epmd_module", ~c"Elixir.GlaReplay.Epmd", ~c"-gla_creation", ~c"#{creation}"] ++
         [
           ~c"-connect_all",
           to_charlist(s.c.shared),
@@ -2353,17 +2398,34 @@ defmodule GlaReplay.Main do
         [~c"-kernel", ~c"net_ticktime", ~c"3600", ~c"-kernel", ~c"net_setuptime", ~c"100"] ++
         ports
 
+    ref = make_ref()
+    until = :erlang.monotonic_time(:millisecond) + 60_000
+
     {:ok, peer, _} =
       :peer.start_link(%{
         name: String.to_charlist(s.real[node]),
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        wait_boot: 60_000,
+        wait_boot: {self(), ref},
         args: args ++ never
       })
 
     Process.put(:gla_peers, [peer | Process.get(:gla_peers, [])])
+    {node, peer, creation, ref, until}
+  end
+
+  defp start_node({node, peer, creation, ref, until}, s) do
+    name = long(s, node)
+
+    receive do
+      {^ref, {:started, ^name, ^peer}} -> :ok
+      {^ref, {:boot_failed, reason, ^peer}} -> exit({:boot_failed, reason})
+      {:EXIT, ^peer, reason} -> exit(reason)
+    after
+      max(0, until - :erlang.monotonic_time(:millisecond)) -> exit(:timeout)
+    end
+
     s = put_in(s.peers[node], peer)
     secret(s, node)
     {:ok, _} = call(s, node, :application, :ensure_all_started, [:elixir])
@@ -2376,7 +2438,7 @@ defmodule GlaReplay.Main do
 
     agent = call(s, node, Agent, :start, [])
     port = call(s, node, :persistent_term, :get, [:gla_dist_port])
-    :ok = Wire.ask({:port, node, port, s.starts + 4})
+    :ok = Wire.ask({:port, node, port, creation})
     %{s | agents: Map.put(s.agents, node, agent), starts: s.starts + 1}
   end
 
@@ -2384,7 +2446,13 @@ defmodule GlaReplay.Main do
   # arguments, which every user of the machine can read. (No connection to
   # the node is let through before its port is known, below.)
   defp secret(s, node) do
-    true = call(s, node, :erlang, :set_cookie, [String.to_atom(s.c.cookie)])
+    # If the peer dies after reporting its boot, the exit from peer.call
+    # includes all the arguments of set_cookie.
+    try do
+      true = call(s, node, :erlang, :set_cookie, [String.to_atom(s.c.cookie)])
+    catch
+      _, _ -> raise "could not set the cookie of node #{node}"
+    end
 
     arguments =
       inspect(call(s, node, :init, :get_arguments, []),
@@ -2561,7 +2629,18 @@ defmodule GlaReplay.Main do
         do: ask(s, node, {:gn_pass, args(class, s)})
 
     s = blind(step, s)
-    s = take(step, s)
+    prerequisites(step, s)
+    taken = take(step, s)
+
+    # A timer step has just checked the message on the node, including
+    # its actual reference. Keep the payload for the later mailbox read.
+    done =
+      case step do
+        %{do: :timer, timer: id, proc: p} -> {:timer, p, s.timers[id].message}
+        _ -> step.do
+      end
+
+    s = put_in(taken.completed[step.n], done)
     s = breaks(step, s)
     s = Enum.reduce(step.died, s, &died/2)
     s = timers(step, s)
@@ -2601,6 +2680,77 @@ defmodule GlaReplay.Main do
   end
 
   defp blind(_, s), do: s
+
+  # The previous step has already compared these tables and packets
+  # with the nodes. An acknowledgement and a resolver decision neither
+  # install nor remove names: a missing write cannot be made up here.
+  defp prerequisites(_, %{gn_seen: nil}), do: :ok
+
+  defp prerequisites(%{do: op, gn: gn}, s) when op in [:gn_written, :gn_decide, :gn_resolve] do
+    for {site, server} <- s.gn_seen.servers, server.names != gn.servers[site].names do
+      cannot(
+        s,
+        "the name server of #{site} has the names #{short(server.names)}. " <>
+          "The trace is missing a change of names before this step"
+      )
+    end
+  end
+
+  # A connection alone changes no server's list. A nodedown is
+  # handled by one server; any report it sends has a step of its own.
+  defp prerequisites(%{do: :connect, gn: gn}, s), do: same_lists(s, gn, nil)
+
+  defp prerequisites(%{do: :gn_let, class: {:nodedown, _}, gn: gn, site: site}, s),
+    do: same_lists(s, gn, site)
+
+  defp prerequisites(%{do: :gn_let, class: {:write, _, _}, proc: p}, s) do
+    if s.gn_calls[p] != :begun, do: cannot(s, "#{p} has not asked for a change of names")
+  end
+
+  defp prerequisites(%{do: :partition, report: report, over: {a, b}} = step, s) do
+    # A signal kept across the cut arrives later in the model, so
+    # it must still be in the trace's list of signals in flight.
+    if step[:kept] && step.kept.want not in step.flying,
+      do:
+        cannot(
+          s,
+          "the signal #{inspect(step.kept.want)} cannot arrive: it is not on its way in the trace"
+        )
+
+    unless {a, b, report} in s.gn_seen.packets,
+      do:
+        cannot(
+          s,
+          "the signal #{inspect(report)} cannot arrive: it was not on its way from #{a} to #{b}"
+        )
+
+    # Disconnecting a and b cannot consume a report held on another
+    # connection. The controller must have delivered it in a prior step.
+    if step.links != nil do
+      for {from, to, packet} <- s.gn_seen.packets -- step.gn.packets,
+          Enum.sort([from, to]) in step.links do
+        cannot(
+          s,
+          "#{inspect(packet)} of the name server of #{from} is on its way to #{to}, " <>
+            "and the trace has no such report on this unchanged connection"
+        )
+      end
+    end
+  end
+
+  defp prerequisites(_, _), do: :ok
+
+  defp same_lists(s, gn, except) do
+    for {site, server} <- s.gn_seen.servers,
+        site != except,
+        server.known != gn.servers[site].known do
+      cannot(
+        s,
+        "the name server of #{site} lists the nodes #{short(server.known)}. " <>
+          "This step cannot change that list"
+      )
+    end
+  end
 
   # Time passes, in the trace. On the nodes nothing is to be seen of that
   # but the timers that fire (the next step but this one).
@@ -2690,6 +2840,14 @@ defmodule GlaReplay.Main do
   defp take(%{do: :gn_resolve, proc: p, site: site, args: expected} = step, s) do
     s = exchange(step, s)
     [name, remote, local] = args(expected, s)
+
+    # global:exchange_names/4 calls resolve_it on node(LocalPid).
+    if is_pid(local) and node(local) != long(s, site),
+      do:
+        cannot(
+          s,
+          "no matching :global name resolver on #{site}: the local owner is on another node"
+        )
 
     case ask(s, site, {:worker, {:resolver, name, remote, local}, @time}) do
       pid when is_pid(pid) -> known(%{s | gn_resolver: p}, p, site, pid)
@@ -2797,7 +2955,7 @@ defmodule GlaReplay.Main do
 
   defp take(%{do: :node_up, node: node}, s) do
     {clients, rest} = Keyword.pop_first(s.restart, node)
-    s = start_node(node, %{s | restart: rest})
+    s = start_peers([node], %{s | restart: rest})
     s = Enum.reduce(clients, s, fn {name, mfa}, s -> declare({name, mfa, node}, s) end)
     true = ask(s, node, {:given, s.pids})
 
@@ -2862,6 +3020,25 @@ defmodule GlaReplay.Main do
   # a signal between two nodes arrives
   defp take(%{do: :arrive} = step, s) do
     {from, to} = step.over
+
+    if step[:sent] && not Map.has_key?(s.completed, step.sent),
+      do:
+        cannot(s, "the signal #{inspect(step.want)} cannot arrive: step #{step.sent} has not run")
+
+    # Wire.same?/3 requires a resolver kill from the node of the
+    # designated process. Waiting cannot change which node it runs on.
+    case step.want do
+      {:gnexit, owner, _} ->
+        unless Enum.any?(s.names, fn {pid, p} -> p == owner and node(pid) == long(s, from) end),
+          do:
+            cannot(
+              s,
+              "the signal #{inspect(step.want)} cannot arrive: #{owner} is not on #{from}"
+            )
+
+      _ ->
+        :ok
+    end
 
     # Requests that the lock server of `to` handles before one that
     # arrives in this step, ahead of the trace: its own node's, kept back
@@ -3143,8 +3320,10 @@ defmodule GlaReplay.Main do
 
   # the lock of an exchange is given back
   defp unlocked(s, site, until) do
-    if ask(s, site, :name_server).locked do
-      if :erlang.monotonic_time(:millisecond) > until,
+    server = ask(s, site, :name_server)
+
+    if server.locked do
+      if server.held != nil or :erlang.monotonic_time(:millisecond) > until,
         do: cannot(s, "the name server of #{site} is still locked after the exchange of names")
 
       Process.sleep(2)
@@ -3197,13 +3376,27 @@ defmodule GlaReplay.Main do
     }
 
     if real != want do
-      if :erlang.monotonic_time(:millisecond) > until, do: cannot(s, differs(real, want))
+      # Only the name server writes its tables. Incoming reports and
+      # DOWNs can still queue while it is held, so never use their
+      # absence to end the wait. Only the script can end gn_exchange.
+      blocked =
+        Enum.any?(servers, fn {node, server} ->
+          server.held != nil and
+            (seen[node].known != want.servers[node].known or
+               seen[node].names != want.servers[node].names or
+               (want.unlocked and server.locked))
+        end)
+
+      if blocked or (want.unlocked and s.gn_exchange != nil) or
+           :erlang.monotonic_time(:millisecond) > until,
+         do: cannot(s, differs(real, want))
+
       Process.sleep(2)
       # (what they have sent since then may have to pass)
       :ok = Wire.ask({:flush, step.flying})
       name_servers(step, s, until)
     else
-      s
+      %{s | gn_seen: real}
     end
   end
 
@@ -3465,6 +3658,11 @@ defmodule GlaReplay.Main do
     for pair <- step.allow, do: Wire.ask({:allow, pair})
     # (a change of names on this node alone is one step of the trace)
     lets = for {site, class} <- step.lets, do: {site, args(class, s)}
+
+    for {site, _} <- lets, other = ask(s, site, :held), {site, other} not in lets do
+      cannot(s, "the name server of #{site} is held before #{words(other, s)}")
+    end
+
     lets = for {site, class} <- lets, do: {site, class, ask(s, site, {:gn_pass, class})}
     {result, s} = go(step, p, nil, s)
     for pair <- step.allow, do: Wire.ask({:forbid, pair})
@@ -3626,10 +3824,21 @@ defmodule GlaReplay.Main do
   defp await_pg(step, s, until) do
     site = s.where[step.proc]
     result = ask(s, site, {:membership, step.scope})
+    groups = norm(result, s)
 
-    if norm(result, s) == step.groups do
+    if groups == step.groups do
       s
     else
+      # pg.join is synchronous and only accepts local pids. No local
+      # join runs while we wait for this peer. A missing remote member
+      # or the removal of a member can still be on its way.
+      for {group, members} <- step.groups,
+          {:"$pid", name} = pid <- members,
+          s.where[name] == site,
+          pid not in Map.get(groups, group, []) do
+        cannot(s, "pg membership: an update from #{step.from} cannot add #{name} on #{site}")
+      end
+
       if :erlang.monotonic_time(:millisecond) >= until,
         do: same(s, "pg membership:", step.groups, result)
 
@@ -3695,6 +3904,7 @@ defmodule GlaReplay.Main do
 
       {:alive, info} ->
         real = norm(info.messages, s)
+        delivery(step, s, real)
 
         again = fn ->
           if :erlang.monotonic_time(:millisecond) > until, do: cannot(s, box_text(box, p, real))
@@ -3711,6 +3921,32 @@ defmodule GlaReplay.Main do
         end
     end
   end
+
+  # The controller cannot release a packet while it waits for this
+  # mailbox. A real timer, however, can still fire on its own. Only rule
+  # out a timer message when the fire step already observed another one.
+  # These checks can only refuse a trace. Still test the real mailbox.
+  defp delivery(%{delivery: {kind, n}, proc: p, box: box}, s, real) do
+    case {kind, s.completed[n]} do
+      {needed, done} when needed in [:arrive, :connect] and done != needed ->
+        cannot(s, box_text(box, p, real) <> ". The delivery at step #{n} has not run")
+
+      {:timer, {:timer, ^p, message}} ->
+        expected = elem(box, tuple_size(box) - 1)
+
+        if expected != {:timeout, :"$ref", norm(message, s)},
+          do:
+            cannot(
+              s,
+              box_text(box, p, real) <> ". The timer fired with another message at step #{n}"
+            )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp delivery(_, _, _), do: :ok
 
   defp fits?({:first, message}, real), do: match?([m | _] when m == message, real)
   defp fits?({:among, message}, real), do: message in real
@@ -3808,13 +4044,18 @@ defmodule GlaReplay.Main do
       seen == want ->
         :ok
 
-      :erlang.monotonic_time(:millisecond) > until ->
+      (s.step == "the end" and last_links(s.c) != links) or
+          :erlang.monotonic_time(:millisecond) > until ->
         cannot(s, "the nodes are connected as #{inspect(seen)}, not as #{inspect(want)}")
 
       true ->
         Process.sleep(5) && links(s, links, until)
     end
   end
+
+  # At the end there are no more steps that could change the topology
+  # of the trace. Every such change had to be observed on both peers.
+  defp last_links(c), do: Enum.reduce(c.steps, c.links, fn step, links -> step.links || links end)
 
   # the state of a server after a callback
   defp state(s, p, callback, result) do
@@ -3946,12 +4187,22 @@ defmodule GlaReplay.Main do
           do: {{site, norm(name, s)}, norm(pid, s)}
 
     if expected != actual do
-      if :erlang.monotonic_time(:millisecond) >= until,
-        do: cannot(s, "global names: #{short(actual)}, not #{short(expected)}")
+      # A shared replay also checks the same names per server at the
+      # end. Waiting cannot reconcile two different expectations.
+      if (s.c.shared and expected != server_names(s.c.end_servers)) or
+           :erlang.monotonic_time(:millisecond) >= until,
+         do: cannot(s, "global names: #{short(actual)}, not #{short(expected)}")
 
       Process.sleep(5)
       await_names(expected, s, until)
     end
+  end
+
+  defp server_names(gn) do
+    for {site, server} <- gn.servers,
+        {name, pid} <- server.names,
+        into: %{},
+        do: {{site, name}, pid}
   end
 
   defp verdict(c, s) do

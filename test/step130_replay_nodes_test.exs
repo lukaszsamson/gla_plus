@@ -350,6 +350,22 @@ defmodule GlaPlus.Step130ReplayNodesTest do
       end
     end
 
+    @tag :full
+    test "a peer lost after boot does not expose the cookie in the error", %{path: path} do
+      broken =
+        change(
+          path,
+          "lost_peer.exs",
+          "    secret(s, node)\n",
+          "    if node == :right, do: :peer.stop(peer)\n    secret(s, node)\n"
+        )
+
+      {out, status} = elixir(broken)
+      assert status == 3 and last(out) =~ "COULD NOT REPLAY"
+      assert last(out) =~ "could not set the cookie of node right"
+      refute out =~ ~r/[0-9A-F]{40}/
+    end
+
     @tag :timing
     test "end with a script that is killed, which does not say REPRODUCED", %{path: path} do
       # (it has not ended by itself when the signal comes)
@@ -415,6 +431,13 @@ defmodule GlaPlus.Step130ReplayNodesTest do
 
       assert length(strangers) == 10
       assert status(port) == 0
+    end
+
+    @tag :full
+    test "an edit to the runtime is executed even after a replay", %{path: path} do
+      assert {_, 0} = elixir(path)
+      changed = change(path, "runtime.exs", "def run(c) do", "def run(c) do\n    System.halt(77)")
+      assert {_, 77} = elixir(changed)
     end
 
     test "are its own: two scripts at once", %{path: path} do

@@ -1,14 +1,22 @@
 defmodule GlaPlus.Step167PgMonitorTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, TwoNodes}
   alias Fix.PgMonitor
   @moduletag :tlc
   @moduletag timeout: 180_000
   @file_ "test/fixtures/pg_monitor.ex"
 
   setup_all do
-    Code.compile_file(@file_)
-    :ok
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "pg_monitor_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
+    on_exit(fn -> File.rm_rf!(dir) end)
+    :ok = TwoNodes.compile(dir, [])
+    :ok = ModelCase.write_fixture(dir, @file_)
+    {:ok, dir: dir}
   end
 
   defp single(fun, spawns \\ 1) do
@@ -63,23 +71,15 @@ defmodule GlaPlus.Step167PgMonitorTest do
   end
 
   # what `n` runs on two nodes show
-  defp real(left, right, n) do
-    dir =
-      Path.join(
-        System.tmp_dir!(),
-        "pg_monitor_#{System.pid()}_#{System.unique_integer([:positive])}"
-      )
-
-    on_exit(fn -> File.rm_rf!(dir) end)
-    TwoNodes.compile(dir, [@file_])
+  defp real(dir, left, right, n) do
     for _ <- 1..n, uniq: true, do: TwoNodes.run(dir, PgMonitor, left, right)
   end
 
-  test "a remote member joins and leaves" do
+  test "a remote member joins and leaves", %{dir: dir} do
     r = two(:watch, :join)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert r.terminals == [%{alice: {:ok, :ok}, bob: {:ok, :ok}}]
-    assert real(:watch, :join, 1) == [{{:ok, :ok}, {:ok, :ok}}]
+    assert real(dir, :watch, :join, 1) == [{{:ok, :ok}, {:ok, :ok}}]
   end
 
   test "a wrong program, which reads the group before it subscribes, misses a join" do
@@ -102,7 +102,7 @@ defmodule GlaPlus.Step167PgMonitorTest do
           watch_found: [{{:ok, :snapshot}, {:ok, :joined}}, {{:ok, :told}, {:ok, :joined}}]
         ] do
       @tag :full
-      test "#{watch}" do
+      test "#{watch}", %{dir: dir} do
         r = two(unquote(watch), :join_both)
         # (two ends are a counterexample to :one_outcome)
         assert r.exhaustive and
@@ -112,13 +112,13 @@ defmodule GlaPlus.Step167PgMonitorTest do
         assert r.property in [nil, "one_outcome"], Check.format(r)
         ends = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
         assert Enum.sort(Enum.uniq(ends)) == unquote(Macro.escape(ends))
-        assert real(unquote(watch), :join_both, 3) -- ends == []
+        assert real(dir, unquote(watch), :join_both, 3) -- ends == []
       end
     end
   end
 
   @tag :full
-  test "two changes that are watched in one update from another node: refused" do
+  test "two changes that are watched in one update from another node: refused", %{dir: dir} do
     for {left, right} <- [watch_two: :join_two, scope_cut: :join_both] do
       r = two(left, right)
       assert r.kind == :unsupported, Check.format(r)
@@ -127,6 +127,6 @@ defmodule GlaPlus.Step167PgMonitorTest do
 
     # (what the nodes do: one message with both processes, in the order of
     # the list, and one message for each group)
-    assert [{{:ok, {2, true}}, {:ok, :ok}}] = real(:watch_two, :join_two, 1)
+    assert [{{:ok, {2, true}}, {:ok, :ok}}] = real(dir, :watch_two, :join_two, 1)
   end
 end

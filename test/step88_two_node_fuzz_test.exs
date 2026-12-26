@@ -13,7 +13,7 @@ defmodule GlaPlus.Step88TwoNodeFuzzTest do
       GLA_FUZZ_NODES=40 GLA_FUZZ_SEED=7 mix test test/step88_two_node_fuzz_test.exs
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, TwoNodes}
   alias GlaPlus.Fuzz.TwoNode
 
   @moduletag :tlc
@@ -26,21 +26,28 @@ defmodule GlaPlus.Step88TwoNodeFuzzTest do
     n = String.to_integer(System.get_env("GLA_FUZZ_NODES") || "6")
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "1")
     :rand.seed(:exsss, {seed, 88, 1})
-    dir = Path.join(System.tmp_dir!(), "gla_fuzz_nodes_#{System.unique_integer([:positive])}")
+
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "gla_fuzz_nodes_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
     on_exit(fn -> File.rm_rf!(dir) end)
+
+    :ok = TwoNodes.compile(dir, [])
 
     results =
       for k <- 1..n do
         script = TwoNode.script(4 + rem(k, 3), rem(k, 2))
         mod = Module.concat(Fix, "GenNodes#{seed}x#{k}")
         file = Path.join(dir, "gen_nodes_#{k}.ex")
-        File.mkdir_p!(dir)
         File.write!(file, TwoNode.source(mod, script))
         r = TwoNode.model("fuzz_nodes_#{seed}_#{k}", mod, file)
 
         if r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"} do
           outcomes = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
-          :ok = TwoNodes.compile(dir, [file])
+          :ok = ModelCase.write_fixture(dir, file)
           seen = Enum.uniq(for _ <- 1..@trials, do: TwoNodes.run(dir, mod, :left, :right))
 
           case seen -- outcomes do

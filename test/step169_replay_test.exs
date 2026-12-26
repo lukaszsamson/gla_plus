@@ -1,20 +1,14 @@
 defmodule GlaPlus.Step169ReplayTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
   alias Fix.Replay169
   import GlaPlus.ReplayRuns
   @moduletag :tlc
   @moduletag timeout: timeout(300_000)
   @file_ "test/fixtures/replay169.ex"
 
-  defp script(opts) do
-    scenario = Scenario.new(Map.put_new(opts, :files, [@file_]))
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  setup_all :start_searches
+
+  defp script(opts), do: replay_script(__MODULE__, Map.put_new(opts, :files, [@file_]))
 
   defp single(fun) do
     script(%{
@@ -100,17 +94,30 @@ defmodule GlaPlus.Step169ReplayTest do
   test "a tampered internal event" do
     path = statem(Replay169.Door)
     inc = ~r/event :internal/
-    could_not(drop(path, "no_event.exs", inc), ~r/door, /)
 
-    could_not(
-      change_step(path, "content.exs", inc, "{:internal, :inc}}", "{:internal, :dec}}"),
-      ~r/door, event/
-    )
-
-    could_not(
-      change_step(path, "result.exs", inc, "value: {:keep_state, 2}", "value: {:keep_state, 3}"),
-      ~r/door, ret/
-    )
+    controls([
+      fn ->
+        could_not(drop(path, "no_event.exs", inc), ~r/door, /)
+      end,
+      fn ->
+        could_not(
+          change_step(path, "content.exs", inc, "{:internal, :inc}}", "{:internal, :dec}}"),
+          ~r/door, event/
+        )
+      end,
+      fn ->
+        could_not(
+          change_step(
+            path,
+            "result.exs",
+            inc,
+            "value: {:keep_state, 2}",
+            "value: {:keep_state, 3}"
+          ),
+          ~r/door, ret/
+        )
+      end
+    ])
   end
 
   for mod <- [Replay169.Door, Replay169.States] do
@@ -118,17 +125,23 @@ defmodule GlaPlus.Step169ReplayTest do
     test "a tampered trace with #{inspect(mod)}" do
       path = statem(unquote(mod))
 
-      could_not(
-        change_step(path, "type.exs", ~r/event :cast/, "{:cast, :open}}", "{:info, :open}}"),
-        ~r/door, event/
-      )
-
-      could_not(
-        drop(path, "no_cast.exs", ~r/\[door\] receives a mail/),
-        ~r/step \d+: /
-      )
-
-      not_reproduced(change(path, "end.exs", "alice: {:ok, 2}", "alice: {:ok, 3}"))
+      controls([
+        fn ->
+          could_not(
+            change_step(path, "type.exs", ~r/event :cast/, "{:cast, :open}}", "{:info, :open}}"),
+            ~r/door, event/
+          )
+        end,
+        fn ->
+          could_not(
+            drop(path, "no_cast.exs", ~r/\[door\] receives a mail/),
+            ~r/step \d+: .*The delivery at step \d+ has not run/
+          )
+        end,
+        fn ->
+          not_reproduced(change(path, "end.exs", "alice: {:ok, 2}", "alice: {:ok, 3}"))
+        end
+      ])
     end
 
     @tag :full

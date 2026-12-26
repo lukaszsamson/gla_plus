@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step156GlobalReplayTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
+  alias GlaPlus.Replay
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
@@ -9,40 +9,11 @@ defmodule GlaPlus.Step156GlobalReplayTest do
   @fix Fix.GlobalReplay
   @file_ "test/fixtures/global_replay.ex"
 
-  # The suite process owns the table. Search on first use, so running
-  # one test never runs a search for a different test. Share the immutable
-  # counterexample only. Each mutation gets its own directory.
-  setup_all do
-    :ets.new(__MODULE__, [:named_table, :public])
-    :ok
-  end
+  setup_all :start_searches
 
-  defp counterexample(opts) do
-    scenario = Scenario.new(opts)
+  defp counterexample(opts), do: replay_case(__MODULE__, opts)
 
-    r =
-      case :ets.lookup(__MODULE__, scenario) do
-        [{_, result}] ->
-          result
-
-        [] ->
-          result = Check.run(scenario)
-          assert result.kind == :counterexample, Check.format(result)
-          :ets.insert(__MODULE__, {scenario, result})
-          result
-      end
-
-    dir = Path.join(r.dir, "case_#{System.unique_integer([:positive])}")
-    File.mkdir!(dir)
-    {%{r | dir: dir}, scenario}
-  end
-
-  defp script(opts) do
-    {r, scenario} = counterexample(opts)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  defp script(opts), do: replay_script(__MODULE__, opts)
 
   defp names(all) do
     script(%{
@@ -219,7 +190,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     # the exchange before the second registration
     could_not(
       move_before(path, "early.exs", ~r/exchange registrations/, ~r/\[bob\] gn_register/),
-      ~r/the trace has no such|cannot arrive|name server|resolvers/
+      ~r/the name server .*missing a change of names/
     )
 
     # no step of a name server at all
@@ -228,24 +199,22 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         drop(path, "none_#{i}.exs", ~r/a name server handles|the name servers? (on|exchange)/)
       end)
 
-    could_not(none, ~r/the name server of left/)
+    could_not(none, ~r/the name server of left is held before the end of the connection/)
   end
 
   @tag :full
   test "each step of the exchange is needed, and in its place" do
     path = conflict()
 
-    for {step, why} <- [
-          {{~r/exchange registrations/, 1}, ~r/cannot arrive|kills/},
-          {{~r/exchange registrations/, 2}, ~r/no exchange of names has come so far/},
-          {{~r/applies the exchanged/, 1}, ~r/the name server of left|still locked/},
-          {{~r/applies the exchanged/, 2}, ~r/global names|the name server of (left|right)/},
-          {{~r/release their lock/, 1}, ~r/still has the lock of :global/},
-          {{~r/handles a nodedown/, 1}, ~r/name server of left/},
-          {{~r/handles a nodedown/, 2}, ~r/name server of right/}
-        ] do
-      could_not(drop(path, "without.exs", step), why)
-    end
+    missing_steps(path, [
+      {{~r/exchange registrations/, 1}, ~r/cannot arrive|kills/},
+      {{~r/exchange registrations/, 2}, ~r/no exchange of names has come so far/},
+      {{~r/applies the exchanged/, 1}, ~r/the name server of left|still locked/},
+      {{~r/applies the exchanged/, 2}, ~r/global names|the name server of (left|right)/},
+      {{~r/release their lock/, 1}, ~r/still has the lock of :global/},
+      {{~r/handles a nodedown/, 1}, ~r/name server of left/},
+      {{~r/handles a nodedown/, 2}, ~r/name server of right/}
+    ])
 
     # the lock is not released before all is applied
     could_not(
@@ -262,7 +231,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         ":gnexit, :alice",
         ":gnexit, :bob"
       ),
-      ~r/cannot arrive/
+      ~r/cannot arrive: bob is not on left/
     )
   end
 
@@ -273,7 +242,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       drop(path, "unsent.exs", {~r/report of a lost connection/, 4}),
-      ~r/of the name server of c is on its way to [ab], and the trace has no such report/
+      ~r/of the name server of c is on its way to [ab], and the trace has no such report on this unchanged connection/
     )
 
     # a request that the model has ignored must leave the connection
@@ -281,6 +250,22 @@ defmodule GlaPlus.Step156GlobalReplayTest do
       change_step(path, "ignored.exs", ~r/request to disconnect/, "stays: false", "stays: true"),
       ~r/the ignored request to disconnect has ended the connection/
     )
+  end
+
+  @tag :full
+  test "a nodedown with permission can still change the name server's tables" do
+    path = script(partition(:not_separate))
+    assert File.read!(path) =~ "quiet: ["
+
+    # Slow the real server between taking a pass and clearing gn_at.
+    # The controller must still wait for the update on both ends.
+    clear = ":ets.delete(:gla_gates, :gn_at)"
+    delay = "if match?({:nodedown, _}, class), do: Process.sleep(100)"
+    delayed = change(path, "slow_down.exs", clear, delay <> "\n      " <> clear)
+    wait = "let(s, site, class, done, soon())"
+    check = ~S[if ask(s, site, :held) == class, do: cannot(s, "the pass was overlooked")]
+    checked = change(delayed, "checked.exs", wait, check <> "\n    " <> wait)
+    assert reproduced(checked) =~ "alice: {:ok, true}"
   end
 
   @tag :full
@@ -331,7 +316,11 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     # (the third node learns of the new one from the second)
     applies = ~r/applies the exchanged names/
-    could_not(drop(path, "second.exs", {applies, 4}), ~r/the nodes are connected as/)
+
+    could_not(
+      drop(path, "second.exs", {applies, 4}),
+      ~r/the name server of b lists the nodes .*This step cannot change that list/
+    )
 
     could_not(
       drop(path, "third.exs", {applies, 5}),
@@ -360,7 +349,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         {~r/handles a nodedown/, 2},
         {~r/report of a lost connection/, 1}
       ),
-      ~r/name server of/
+      ~r/name server of c lists the nodes .*This step cannot change that list/
     )
 
     # (not kept back, it is ahead of the report)
@@ -370,6 +359,8 @@ defmodule GlaPlus.Step156GlobalReplayTest do
     )
   end
 
+  # Step 96 already checks the shortest deadlock and its refusal.
+  # Exercise the same refusal on a longer trace here.
   @tag :full
   test "a request of a process before the end of a connection gets no script" do
     {r, scenario} =
@@ -382,11 +373,11 @@ defmodule GlaPlus.Step156GlobalReplayTest do
         )
         |> Map.delete(:finally)
         |> Map.put(:checks, [])
+        |> Map.put(:search, {:random, runs: 4_000, depth: 250, seed: 2})
       )
 
-    assert_raise ArgumentError,
-                 ~r/the request of alice comes to the name server of a, which has the end of its connection to b in its mailbox since step \d+; .* the script cannot force that order/,
-                 fn -> Replay.script(r, scenario) end
+    assert r.property == "Deadlock"
+    refused_behind_nodedown(r, scenario)
   end
 
   # (the state of such a step, made from another one)
@@ -455,7 +446,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       drop(path, "unasked.exs", ~r/\[spawned2\] gn_register/),
-      ~r/the name server|has not asked/
+      ~r/has not asked for a change of names/
     )
 
     dir =
@@ -526,7 +517,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
     could_not(
       change(path, "other.exs", want, String.replace(want, ":spawned1", ":alice")),
-      ~r/request to disconnect|it is not on its way/
+      ~r/it is not on its way in the trace/
     )
   end
 
@@ -567,11 +558,16 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
   @tag :full
   test "a registration behind a report on the connection gets no script" do
+    # No spawn or custom resolver: the three clients are all the
+    # processes. Leave the unused spare pids out of every TLC state.
     {r, scenario} =
       counterexample(
         three("shared_read", @file_, {@fix, [:tells, :idle, :reads]}, {@fix, :not_read})
         |> Map.put(:files, [@file_, "test/fixtures/three_nodes.ex"])
+        |> Map.put(:bounds, %{max_spawns: 0})
       )
+
+    assert r.property == "Fix.GlobalReplay.not_read/1"
 
     assert_raise ArgumentError,
                  ~r/the report of a .* is on the connection from a to c since step \d+, ahead of what the name servers send each other/,

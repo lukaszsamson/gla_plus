@@ -29,14 +29,9 @@ defmodule GlaPlus.Step141ReplayCallsTest do
     }
   end
 
-  defp script(scenario) do
-    scenario = Scenario.new(scenario)
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    path = Path.join(r.dir, "replay.exs")
-    File.write!(path, Replay.script(r, scenario))
-    Path.expand(path)
-  end
+  setup_all :start_searches
+
+  defp script(opts), do: replay_script(__MODULE__, opts)
 
   describe "controls" do
     @tag :full
@@ -56,7 +51,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
           ~r/\[alice\] receives a down signal/
         )
 
-      could_not(bad, ~r/cannot arrive|has not been started/)
+      could_not(bad, ~r/cannot arrive: step \d+ has not run/)
     end
 
     @tag :full
@@ -72,7 +67,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
           String.replace(text, "[node(bob), node()]", "[node(), node(bob)]")
         )
 
-      could_not(path, ~r//, dir)
+      could_not(path, ~r/alice, monitor: .*\{:worker, :left\}.*not .*\{:worker, :right\}/, dir)
       ends = "alice: {:ok, {[right: :right, left: :left], []}}"
       not_reproduced(change(path, "ends.exs", ends, "alice: {:ok, {[right: :right], [:left]}}"))
     end
@@ -138,7 +133,7 @@ defmodule GlaPlus.Step141ReplayCallsTest do
       not_reproduced(change(path, "ends.exs", "alice: {:ok, :up}", "alice: {:ok, :down}"))
       # a trace without the step in which the nodes connect
       bad = drop(path, "no_dial.exs", ~r/the nodes reconnect/)
-      could_not(bad, ~r//)
+      could_not(bad, ~r/The delivery at step \d+ has not run/)
     end
 
     test "after the multi_call timeout, :sys.get_state still prevents replay" do

@@ -1,12 +1,14 @@
 defmodule GlaPlus.Step174ReplayCallsTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
+  alias GlaPlus.Scenario
   alias Fix.OtpCalls
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
   @moduletag timeout: timeout(240_000)
   @file_ "test/fixtures/otp_calls.ex"
+
+  setup_all :start_searches
 
   defp script(left, value) do
     right = if left in [:abcast, :erl_abcast], do: :receive_cast, else: :idle
@@ -25,11 +27,7 @@ defmodule GlaPlus.Step174ReplayCallsTest do
         finally: [{OtpCalls, :wrong, [value]}]
       })
 
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    path = Path.expand(Path.join(r.dir, "replay.exs"))
-    File.write!(path, Replay.script(r, scenario))
-    path
+    replay_script(__MODULE__, scenario)
   end
 
   @elsewhere {"def report, do: node()", "def report, do: :elsewhere"}
@@ -69,23 +67,30 @@ defmodule GlaPlus.Step174ReplayCallsTest do
       arrives = ~r/receives a \w+ signal|reaches :right|arrives, and receives it/
 
       # an arrival is missing: the first, the last
-      could_not(drop(path, "first.exs", arrives), ~r/step \d+: /)
       last = path |> File.read!() |> then(&Regex.scan(~r/^  # \d+ \[.*$/m, &1)) |> List.flatten()
       count = Enum.count(last, &(&1 =~ arrives))
-      could_not(drop(path, "last.exs", {arrives, count}), ~r/step \d+: /)
 
       # it comes after the step that needs it
       i = Enum.find_index(last, &(&1 =~ arrives))
       [_, a] = Regex.run(~r/# (\d+)/, Enum.at(last, i))
       [_, b] = Regex.run(~r/# (\d+)/, Enum.at(last, i + 1))
 
-      could_not(
-        swap(path, "late.exs", String.to_integer(a), String.to_integer(b)),
-        ~r/step \d+: /
-      )
-
-      # another end
-      not_reproduced(change(path, "end.exs", "bob: {:ok, ", "bob: {:no, "))
+      controls([
+        fn ->
+          could_not(
+            drop(path, "last.exs", {arrives, count}),
+            ~r/step \d+: .*The delivery at step \d+ has not run/
+          )
+        end,
+        fn -> could_not(drop(path, "first.exs", arrives), ~r/step \d+: /) end,
+        fn ->
+          could_not(
+            swap(path, "late.exs", String.to_integer(a), String.to_integer(b)),
+            ~r/step \d+: /
+          )
+        end,
+        fn -> not_reproduced(change(path, "end.exs", "bob: {:ok, ", "bob: {:no, ")) end
+      ])
     end
   end
 

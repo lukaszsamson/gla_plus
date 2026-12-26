@@ -44,7 +44,8 @@ many it has not been shown to find it.
 
 Run `mix gla.bench examples/counter/repaired.exs --repeat 3` for wall,
 translation and TLC times in milliseconds. Each row gives the verdict
-and the number of distinct states. Only wall time covers the whole check,
+and the state count: distinct states for an exhaustive check or states
+checked in a random simulation. Only wall time covers the whole check,
 including any retry with node steps apart.
 
 `mix gla.compare examples/counter/lost_update.exs examples/counter/repaired.exs`

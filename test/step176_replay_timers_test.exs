@@ -1,12 +1,14 @@
 defmodule GlaPlus.Step176ReplayTimersTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Replay, Scenario}
+  alias GlaPlus.{Replay, Scenario}
   import GlaPlus.ReplayRuns
 
   @moduletag :tlc
   @moduletag :capture_log
   @moduletag timeout: timeout(300_000)
   @file_ "test/fixtures/replay_timers.ex"
+
+  setup_all :start_searches
 
   defp counterexample(fun, ms, value, {bob, args} \\ {:ponger, []}) do
     scenario =
@@ -24,9 +26,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
         finally: [{Fix.ReplayTimers, :not_result, [value]}]
       })
 
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    {r, scenario}
+    replay_case(__MODULE__, scenario)
   end
 
   defp script(fun, ms, value, bob \\ {:ponger, []}) do
@@ -127,7 +127,7 @@ defmodule GlaPlus.Step176ReplayTimersTest do
         "{:timeout, :\"$ref\", :two}",
         "{:timeout, :\"$ref\", :one}"
       ),
-      ~r/the mailbox of alice/
+      ~r/the mailbox of alice .*The timer fired with another message at step \d+/
     )
   end
 

@@ -149,12 +149,9 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
 
   defp count, do: String.to_integer(System.get_env("GLA_FUZZ_HAND") || "8")
 
-  defp check(programs, opts) do
-    programs = Enum.uniq(programs)
-
+  defp check(programs, name, opts) do
     bad =
-      for p <- programs,
-          r = hd(Fuzz.Proc.compare([p], [helpers: @helpers] ++ opts)),
+      for {p, r} <- Fuzz.Proc.compare_named(programs, name, [helpers: @helpers] ++ opts),
           r != :same,
           do: {p, r}
 
@@ -199,13 +196,13 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
 
   test "Registry: servers with names by via, started, called, stopped, killed, started again" do
     seed!()
-    check(for(_ <- 1..(2 * count()), do: via_program()), spawns: 12)
+    check(for(_ <- 1..(2 * count()), do: via_program()), :fz_v, spawns: 12)
   end
 
   @tag :full
   test "Registry from Elixir's source: servers with names by via" do
     seed!()
-    check(for(_ <- 1..(2 * count()), do: via_program()), spawns: 12, registry: :source)
+    check(for(_ <- 1..(2 * count()), do: via_program()), :fz_v, spawns: 12, registry: :source)
   end
 
   # ---- timers ---------------------------------------------------------
@@ -337,6 +334,6 @@ defmodule GlaPlus.Step75HandModelsFuzzTest do
   @tag :full
   test ":pg: generated joins and leaves, members that end, the members in their order" do
     seed!()
-    check(for(_ <- 1..(2 * count()), do: pg_program()), spawns: 6)
+    check(for(_ <- 1..(2 * count()), do: pg_program()), :fz_pg, spawns: 6)
   end
 end

@@ -115,11 +115,8 @@ defmodule GlaPlus.Step75RegistryFuzzTest do
   defp count, do: String.to_integer(System.get_env("GLA_FUZZ_HAND") || "8")
 
   defp check(programs, opts) do
-    programs = Enum.uniq(programs)
-
     bad =
-      for p <- programs,
-          r = hd(Fuzz.Proc.compare([p], [helpers: @helpers] ++ opts)),
+      for {p, r} <- Fuzz.Proc.compare_named(programs, :fz_r, [helpers: @helpers] ++ opts),
           r != :same,
           do: {p, r}
 

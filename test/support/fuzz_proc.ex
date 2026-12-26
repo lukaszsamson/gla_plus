@@ -491,16 +491,30 @@ defmodule GlaPlus.Fuzz.Proc do
     # extra TLC starts save. With real waits, overlap up to eight of them.
     size = if Keyword.get(opts, :timer_fires, 0) > 0, do: 8, else: 4
 
-    programs
-    |> Enum.uniq()
-    |> Enum.chunk_every(size)
-    |> Enum.flat_map(fn batch ->
+    batches(programs, size, fn batch ->
       opts =
         opts
         |> Keyword.put(:parallel_beam, true)
         |> Keyword.update(:timer_fires, 0, &(&1 * length(batch)))
 
-      results = compare(batch, opts)
+      compare(batch, opts)
+    end)
+  end
+
+  @doc """
+  Compares programs that reuse one registered name. Run each separately
+  on the BEAM and as alternatives of a single choice in the model.
+  """
+  def compare_named(programs, name, opts) do
+    batches(programs, 4, &compare(&1, [named: name] ++ opts))
+  end
+
+  defp batches(programs, size, run) do
+    programs
+    |> Enum.uniq()
+    |> Enum.chunk_every(size)
+    |> Enum.flat_map(fn batch ->
+      results = run.(batch)
       true = length(results) == length(batch)
       Enum.zip(batch, results)
     end)
@@ -511,6 +525,7 @@ defmodule GlaPlus.Fuzz.Proc do
     GlaPlus.Fuzz.compare(statements,
       race: opts[:race] == true,
       parallel_beam: opts[:parallel_beam],
+      named: opts[:named],
       # (`helpers:` more definitions for the generated module)
       helpers: @helpers <> Keyword.get(opts, :helpers, ""),
       # (time passes only when nothing else can happen: the 5 s of

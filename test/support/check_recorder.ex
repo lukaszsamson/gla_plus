@@ -1,16 +1,16 @@
 defmodule GlaPlus.CheckRecorder do
   @moduledoc """
   An ExUnit formatter that writes down the result of every
-  `GlaPlus.Check.run/1` of a test run, and the comparison of two such
-  records. For a change that must not change any result (the kernel's text,
-  how TLC is run): scripts/compare_checks.sh runs the same tests in two
-  checkouts and compares.
+  `GlaPlus.Check.run/1` and `run/2` in a test run, and the comparison
+  of two such records. For changes to the kernel or to how TLC runs,
+  scripts/compare_checks.sh runs the same tests in two checkouts
+  and compares the results.
 
   The record is a file of Erlang terms, GLA_CHECKS: `{{scenario name, n},
   result}`, the n-th check of that name.
   """
   use GenServer
-  # The script copies this formatter into the older checkout to record
+  # The script loads this formatter in the older checkout to record
   # the checks. Only the current checkout compares them.
   @compile {:no_warn_undefined, GlaPlus.Comparison}
 
@@ -22,7 +22,12 @@ defmodule GlaPlus.CheckRecorder do
     :erlang.trace(:all, true, [:call, {:tracer, tracer}])
     # (a pattern for a module that is not loaded matches nothing)
     Code.ensure_loaded!(GlaPlus.Check)
-    1 = :erlang.trace_pattern({GlaPlus.Check, :run, 1}, [{:_, [], [{:return_trace}]}], [:local])
+    # run/1 delegates to run/2 where it exists. Trace just the callee.
+    arity = if function_exported?(GlaPlus.Check, :run, 2), do: 2, else: 1
+
+    1 =
+      :erlang.trace_pattern({GlaPlus.Check, :run, arity}, [{:_, [], [{:return_trace}]}], [:local])
+
     {:ok, tracer}
   end
 
@@ -38,6 +43,9 @@ defmodule GlaPlus.CheckRecorder do
     send(tracer, :done)
 
     receive do
+      {:results, []} ->
+        :ok
+
       {:results, results} ->
         File.write!(System.fetch_env!("GLA_CHECKS"), :erlang.term_to_binary(numbered(results)))
     end
@@ -47,13 +55,13 @@ defmodule GlaPlus.CheckRecorder do
 
   def handle_cast(_event, tracer), do: {:noreply, tracer}
 
-  # (Check.run/1 calls nothing of itself: one call open for each process)
+  # (one check open per process)
   defp collect(parent, results, open \\ %{}) do
     receive do
-      {:trace, pid, :call, {_, :run, [scenario]}} ->
+      {:trace, pid, :call, {GlaPlus.Check, :run, [scenario | _]}} ->
         collect(parent, results, Map.put(open, pid, Map.get(scenario, :name)))
 
-      {:trace, pid, :return_from, {_, :run, 1}, result} ->
+      {:trace, pid, :return_from, {GlaPlus.Check, :run, _}, result} ->
         collect(parent, [{open[pid], result} | results], Map.delete(open, pid))
 
       :done ->
@@ -95,10 +103,12 @@ defmodule GlaPlus.CheckRecorder do
     ms = fn m -> m |> Map.values() |> Enum.map(&(&1.stats[:tlc_ms] || 0)) |> Enum.sum() end
 
     IO.puts(
-      "#{length(a)} checks #{kinds}, #{length(different)} different; TLC #{ms.(ma)} ms, now #{ms.(mb)} ms"
+      "#{length(a)} checks #{kinds}, #{length(different)} different, " <>
+        "#{length(only)} only before, #{length(new)} only after; " <>
+        "TLC #{ms.(ma)} ms, now #{ms.(mb)} ms"
     )
 
-    only == [] and new == [] and different == []
+    a != [] and only == [] and new == [] and different == []
   end
 
   defp short(v), do: inspect(v, limit: 30, printable_limit: 300)

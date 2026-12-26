@@ -198,7 +198,11 @@ defmodule GlaPlus.Check do
   end
 
   @spec run(Scenario.t() | map()) :: t()
-  def run(scenario) do
+  def run(scenario), do: run(scenario, [])
+
+  @doc "With `cache: true`, reuse the TLC output of a previous exhaustive pass."
+  @spec run(Scenario.t() | map(), keyword()) :: t()
+  def run(scenario, opts) do
     started = System.monotonic_time(:millisecond)
     scenario = scenario |> Scenario.new() |> Scenario.check_search!() |> with_seed()
 
@@ -207,7 +211,7 @@ defmodule GlaPlus.Check do
     # invariants GlaNodeStepsOk and GlaNodeLinksOk say so), and so is one
     # in which a sleep begun before all others would have begun otherwise
     # later (GlaDozeOk): the check is done with them apart.
-    result = run_steps(scenario)
+    result = run_steps(scenario, opts[:cache] == true and scenario.search == :exhaustive)
 
     # (a result made before TLC ran says nothing of what was reached)
     result =
@@ -289,15 +293,15 @@ defmodule GlaPlus.Check do
   # (GlaFarOk: only a step that told another node something before all
   # others was too early, for a link that goes or a timer that is due at
   # the same moment; the rest of node_steps: :together stays)
-  defp run_steps(scenario) do
-    case run_scenario(scenario) do
+  defp run_steps(scenario, cache) do
+    case run_scenario(scenario, cache) do
       %__MODULE__{kind: :node_steps_apart, property: "GlaFarOk"} = first
       when scenario.node_steps != :forced_near ->
-        again = run_steps(%{scenario | node_steps: :forced_near})
+        again = run_steps(%{scenario | node_steps: :forced_near}, cache)
         %{again | stats: Map.put(again.stats, :node_steps_far, tried(first))}
 
       %__MODULE__{kind: :node_steps_apart} = first ->
-        again = run_scenario(%{scenario | node_steps: :forced_apart})
+        again = run_scenario(%{scenario | node_steps: :forced_apart}, cache)
         %{again | stats: Map.put(again.stats, :node_steps_first, tried(first))}
 
       # A process whose steps go first can reach a bound (a mailbox, an
@@ -308,7 +312,7 @@ defmodule GlaPlus.Check do
       # search passes.
       %__MODULE__{kind: :inconclusive} = first ->
         if Scenario.node_steps?(scenario) and stopped?(first) do
-          again = run_scenario(%{scenario | node_steps: :forced_apart})
+          again = run_scenario(%{scenario | node_steps: :forced_apart}, cache)
           attempt = Map.put(tried(first), :why, first.reason)
           result = if again.kind == :pass, do: first, else: again
           %{result | stats: Map.put(result.stats, :node_steps_first, attempt)}
@@ -336,7 +340,7 @@ defmodule GlaPlus.Check do
     |> Map.put(:why, first.property)
   end
 
-  defp run_scenario(scenario) do
+  defp run_scenario(scenario, cache) do
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 
@@ -358,7 +362,7 @@ defmodule GlaPlus.Check do
     covers_defined!(scenario)
 
     case unreadable(scenario) do
-      nil -> translated(scenario, t0)
+      nil -> translated(scenario, t0, cache)
       reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
     end
   end
@@ -448,10 +452,10 @@ defmodule GlaPlus.Check do
     end)
   end
 
-  defp translated(scenario, t0) do
+  defp translated(scenario, t0, cache) do
     case translate(scenario) do
       {:ok, {code, compiled}} ->
-        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0)
+        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0, cache)
 
       :timeout ->
         %__MODULE__{
@@ -500,7 +504,7 @@ defmodule GlaPlus.Check do
     end
   end
 
-  defp check(scenario, code, compiled, translate_ms) do
+  defp check(scenario, code, compiled, translate_ms, cache) do
     # With deferred replies a wait-for cycle is not necessarily a deadlock.
     scenario =
       if compiled.deferred_reply,
@@ -571,7 +575,18 @@ defmodule GlaPlus.Check do
     }
 
     Process.put(:gla_tlc_runs, [])
-    out = tlc(dir, "MC.cfg", scenario)
+    key = if cache, do: GlaPlus.CheckCache.key(dir, scenario)
+
+    {out, hit} =
+      case GlaPlus.CheckCache.fetch(key) do
+        {:ok, raw} ->
+          File.write!(Path.join(dir, "MC.out"), raw)
+          {Output.parse(raw), true}
+
+        :miss ->
+          {tlc(dir, "MC.cfg", scenario), false}
+      end
+
     result = classify(result, out, compiled, dir, scenario) |> covered(out, scenario)
 
     result =
@@ -610,6 +625,14 @@ defmodule GlaPlus.Check do
             code_bytes: byte_size(code)
           })
     }
+
+    result =
+      if hit do
+        %{result | stats: Map.put(result.stats, :cache_hit, true)}
+      else
+        GlaPlus.CheckCache.store(key, result, out.raw)
+        result
+      end
 
     write_manifest(dir, scenario, compiled, result)
     with_states(result, scenario, Process.delete(:gla_rendered))
@@ -701,6 +724,12 @@ defmodule GlaPlus.Check do
     |> Enum.reject(fn {s, prev} -> prev != nil and same.(s, prev) end)
     |> Enum.with_index(1)
     |> Enum.map(fn {{s, _}, n} -> %{s | n: n} end)
+  end
+
+  @doc false
+  def random_trace(raw) do
+    out = Output.parse(raw)
+    {out.outcome, lines(drop_stutters(out.trace))}
   end
 
   defp classify(result, %Output{} = out, compiled, dir, scenario) do
@@ -2260,6 +2289,8 @@ defmodule GlaPlus.Check do
           head <>
             "\n  with floats as exact fractions (floats: :fractions): not what the BEAM computes where a double is rounded",
         else: head
+
+    head = if r.stats[:cache_hit], do: head <> "\n  cache hit (reused TLC output)", else: head
 
     width = r.trace |> Enum.map(&String.length(&1.proc)) |> Enum.max(fn -> 0 end)
 

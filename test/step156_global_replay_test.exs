@@ -9,11 +9,32 @@ defmodule GlaPlus.Step156GlobalReplayTest do
   @fix Fix.GlobalReplay
   @file_ "test/fixtures/global_replay.ex"
 
+  # The suite process owns the table. Search on first use, so running
+  # one test never runs a search for a different test. Share the immutable
+  # counterexample only. Each mutation gets its own directory.
+  setup_all do
+    :ets.new(__MODULE__, [:named_table, :public])
+    :ok
+  end
+
   defp counterexample(opts) do
     scenario = Scenario.new(opts)
-    r = Check.run(scenario)
-    assert r.kind == :counterexample, Check.format(r)
-    {r, scenario}
+
+    r =
+      case :ets.lookup(__MODULE__, scenario) do
+        [{_, result}] ->
+          result
+
+        [] ->
+          result = Check.run(scenario)
+          assert result.kind == :counterexample, Check.format(result)
+          :ets.insert(__MODULE__, {scenario, result})
+          result
+      end
+
+    dir = Path.join(r.dir, "case_#{System.unique_integer([:positive])}")
+    File.mkdir!(dir)
+    {%{r | dir: dir}, scenario}
   end
 
   defp script(opts) do
@@ -424,7 +445,7 @@ defmodule GlaPlus.Step156GlobalReplayTest do
 
   @tag :full
   test "a changed start under a global name" do
-    path = script(starts("changed", {:asked, :starts_server}, false))
+    path = script(starts("server", {:asked, :starts_server}, false))
     changes = ~r/the name server processes a registration change/
 
     could_not(

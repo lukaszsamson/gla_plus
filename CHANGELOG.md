@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- `mix gla.check --cache` reuses TLC's output for an identical exhaustive
+  pass (off by default; the scenario is still translated).
+  `mix gla.bench SCENARIO.exs [--repeat N]` times repeated checks, and
+  `mix gla.compare BEFORE.exs AFTER.exs` compares two results.
+- `mix gla.check --shorter` looks for a shorter violation of the same
+  property beside a random counterexample. The original trace is kept, and
+  the shorter one can have another cause.
+- Diagnosis follows registered names, persistent terms, monitors and
+  changes of connections.
+- A name of a spare process in `expect_exit` that the code does not get to
+  start is left out, so an unsupported operation before the start is
+  reported as such.
+
 ## 0.1.0-beta.3
 
 - A feature that the model's own library code does not have is named in the

@@ -933,15 +933,9 @@ defmodule GlaPlus.Compiler do
   the calls, or every GenServer module when one call does not name it.
   """
   def start_mods(modules) do
-    servers =
-      Enum.filter(modules ++ @otp_process, fn m ->
-        match?({:ok, _}, fun_def(m, :init, 1)) and fun_def(m, :callback_mode, 0) == :error
-      end)
-
-    case Process.get(:gla_start_mods, MapSet.new()) do
-      :any -> servers
-      set -> Enum.filter(servers, &(&1 in set))
-    end
+    Enum.filter(start_candidates(modules ++ @otp_process), fn m ->
+      match?({:ok, _}, fun_def(m, :init, 1)) and fun_def(m, :callback_mode, 0) == :error
+    end)
   end
 
   @doc """
@@ -949,14 +943,18 @@ defmodule GlaPlus.Compiler do
   the modules with a `callback_mode/0`.
   """
   def start_statem_mods(modules) do
-    statems =
-      Enum.filter(modules, fn m ->
-        match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :callback_mode, 0))
-      end)
+    Enum.filter(start_candidates(modules), fn m ->
+      match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :callback_mode, 0))
+    end)
+  end
 
+  # fun_def reads a module's Core Erlang. Filter the list first, so a
+  # check with no starts need not read all the OTP behaviours. Compiling
+  # a callback can add starts, so consult the set again on every pass.
+  defp start_candidates(modules) do
     case Process.get(:gla_start_mods, MapSet.new()) do
-      :any -> statems
-      set -> Enum.filter(statems, &(&1 in set))
+      :any -> modules
+      set -> Enum.filter(modules, &(&1 in set))
     end
   end
 

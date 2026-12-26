@@ -26,6 +26,9 @@
 - `spawn_opt` and `Process.spawn` with `monitor: [tag: term]` are in the
   model, with `link` too, and `monitor: []` is `monitor`. Another monitor
   option stops the check with a message that names it.
+- `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
+  `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
+  arguments, as the BEAM does; the check had a `badarg` in the caller.
 
 ## 0.1.0-beta.3
 

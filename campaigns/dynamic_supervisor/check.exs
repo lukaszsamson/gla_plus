@@ -24,15 +24,8 @@ started =
 raised = for n <- 1..number_of, do: {:"spawned#{n}", {%ArgumentError{message: "no"}, []}}
 {exits, scenario} = Map.pop(scenario, :exits, [])
 
-# 1.21's DynamicSupervisor calls :maps.from_keys/2 (gaps/from_keys.exs)
-stubs =
-  if Version.match?(System.version(), ">= 1.21.0-rc.0"),
-    do: %{{:maps, :from_keys, 2} => {DS.Stub, :from_keys}},
-    else: %{}
-
 scenario =
   Map.merge(scenario, %{
-    stubs: Map.merge(stubs, scenario[:stubs] || %{}),
     name: "ds_#{name}_#{String.replace(mode, "-", "_")}",
     files: [Path.join(here, "client.ex")],
     ebin: List.wrap(mutant),

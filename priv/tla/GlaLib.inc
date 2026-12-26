@@ -347,6 +347,7 @@ PairsToMap(s, m) ==     \* later pairs win, as in maps:from_list/1
   ELSE IF IsTup(Head(s), 2) THEN PairsToMap(Tail(s), MapPutRaw(m, Elem(Head(s), 1), Elem(Head(s), 2)))
   ELSE BadArg
 MapsFromList(l) == IF IsList(l) THEN PairsToMap(l.l, EmptyMap) ELSE BadArg
+MapsFromKeys(l, v) == IF IsList(l) THEN Ok(TMap([k \in SeqSet(l.l) |-> v])) ELSE BadArg
 
 \* sets version 2: a map from each element to [].
 SetsNew               == Ok(EmptyMap)

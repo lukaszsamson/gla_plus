@@ -8361,3 +8361,37 @@ step 155's window), with the three pairs as before.
   1,142, 1,212 and 1,209 s.
 
 Step 191's programs ran on the BEAM of OTP 28 only.
+
+## Step 193: `:maps.from_keys/2`, and `spawn_opt` with a function of any arity
+
+`:maps.from_keys/2` (and `Map.from_keys/2`) is an operator of the model like
+`:maps.from_list/1`. `campaigns/dynamic_supervisor` no longer stubs it on
+Elixir 1.21: `stop_noproc`, `term_report` and `term_unlinked` have the same
+verdicts and numbers of states as with the stub.
+
+A function that takes one argument, handed to a spawn. The new process calls
+it with none and ends with `{{:badarity, _}, _}`; "badarg" is raised in the
+caller, and there is no process then. Observed on OTP 27.3.4.21, 28.5.0.11
+and 29.2.1:
+
+| Call | OTP 27 and 28 | OTP 29 |
+|---|---|---|
+| `spawn/1`, `spawn_opt(f, [])` | a pid | the same |
+| `spawn_link/1` | a pid; the link reports `badarity` | `badarg` |
+| `spawn_monitor/1` | `badarg` | `badarg` |
+| `spawn_opt(f, [:link])` | a pid; the link reports `badarity` | the same |
+| `spawn_opt(f, [:monitor])`, `[monitor: []]` | `{pid, ref}`; `:DOWN` with `badarity` | the same |
+| `spawn_opt(f, [monitor: [tag: :t]])` | `{pid, ref}`; `:t` with `badarity` | the same |
+
+The model took `spawn_opt(f, [:monitor])` for `spawn_monitor/1` and
+`spawn_opt(f, [:link])` for `spawn_link/1`. So the first was a `badarg` on
+every release and the second on OTP 29. Both are right now; the other rows
+were right before, and so is `[:link]` together with a monitor.
+
+A list of options that is a value and has `{:monitor, _}` in it still stops
+the check. The message now adds that the options of a monitor have to be
+written out in the call. The text is the same for any other option the model
+does not have, because the model does not look at which one it is.
+
+`test/step193_small_gaps_test.exs` compares the programs with the BEAM, 300
+runs each.

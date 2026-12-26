@@ -8760,3 +8760,60 @@ After it, GPT's `codex/registry-partitions`, `codex/followups-197` and
 own and the neighbouring test files in the full tier 111 passed, and the
 default list of `scripts/compare_checks.sh` against `4a3c91d` 104 checks,
 none different. The matrix has not run on these three.
+## Step 198: `leads_to:`, `Laws.answered/1`, and `GlaCanRun` against `ENABLED`
+
+The second part of `docs/design/FAIRNESS.md`.
+
+**`GlaCanRun` was wrong for a step that has to wait.** Fairness is written with
+a predicate of the kernel in place of TLC's `ENABLED` (step 192). If it says
+that a process can go on where it cannot, a run that is stuck counts as unfair,
+and a wrong program can pass. A step that asks about another process
+(`Process.alive?/1`, a monitor, a link, `Process.exit/2`, a call) waits until
+the signals that the process sent it before have arrived. `GlaCanRun` said
+"can go on" there, on purpose: the signal was thought certain to arrive. With
+the kernel of step 192 three of 167 programs compared differ
+(`order_fixes_monitors`, `order_fixes_tags` and `late_lookup_restart_async`,
+all with `async_signals`). The guard is an operator of its own now
+(`GlaInLine`), and both the step and `GlaCanRun` use it. A message of a call's
+reply that no call waits for is a message for `handle_info/2` in it too.
+
+**The comparison.** `test/support/can_run.ex` checks in every state of a
+scenario that `GlaCanRun`, `GlaCutNext` and `GlaCanPg` say what can happen. It
+does so in two ways: with `ENABLED`, or, where TLC does not get to an end with
+that (tasks, supervisors, `Registry`, `:global.trans/2`), with a step from each
+state to a copy of it in which only the process in question can move.
+`test/step198_can_run_test.exs` has 54 programs and a control, a kernel that is
+wrong on purpose in either direction. It is `:full` and takes three minutes.
+
+Once, by hand, the models of 571 checks of the suite were compared: 510 with
+`ENABLED` (15 s for each), 46 of the others in the second way. None differs
+with the kernel as it is. One did at first for the comparison's own fault: a
+cut while a resolver of `:global` runs is not modelled and stops the check, and
+the comparison wanted a cut. 15 did not finish in 20 or 60 s; no state that was
+reached in them differs. They are programs with three nodes, or two and
+`:global`: `global_races` (`told`, `both3`, `before_links_third`,
+`before_watches_third`, `before_exits_third`) and `three_nodes` (`pg`,
+`pg_line`, `global_heal`, `global_heal_end`, `global_pair_true_true`,
+`_true_false`, `_false_true`, `_false_false`, `_wait`, `_wait_random`).
+What `ENABLED` is not asked about: the other actions of the kernel, for which
+fairness uses `ENABLED` itself.
+
+**`leads_to: [{{Mod, :p}, {Mod, :q}}]`.** In every fair run a state with `p` is
+followed by one with `q`, or is one. Bounds, cut-off, random search, replay and
+diagnosis are as for `eventually:`. If `p` is true in no state the result is
+`:not_covered`. TLC's trace does not say where `p` held, and TLC 1.7.4 has no
+`ALIAS`, so TLC is run once more with the states of the trace as its initial
+states; the text names the first state with `p` after the last one with `q`.
+
+**`Laws.answered/1`** gives entries of `leads_to:`, one for each caller of each
+server. The view has one more field for it, `gla_calls`, which is there only
+for this law. What it does not see:
+
+- Answers are not matched with requests. A caller that caught the exit of a
+  call without an answer, and is answered in a later call, counts as answered.
+- Requests of `send_request` are not calls here.
+- A call that waits for ever in a program where nothing else goes on is a
+  `Deadlock`, which is reported first.
+
+`scripts/compare_checks.sh` against `de1b950`: 104 checks on its default list
+and 22 of `test/step192_eventually_test.exs`, 0 different.

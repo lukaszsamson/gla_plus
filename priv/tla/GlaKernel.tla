@@ -3283,6 +3283,24 @@ UnregisterVia(hp, p, via) ==
                         ![q].tabs[k.pids].objs = SelectSeq(@, LAMBDA o :
                             ~(Elem(o, 1) = TPid(p) /\ Elem(o, 2) = key))]
 
+\* Queries involving another process follow signals already sent to it.
+\* (p can take the step with the outcome o only then: GlaCanRun asks too.)
+GlaInLine(p, o) ==
+  IF o.tag = "sys" /\ o.op \in {"alive", "gla_info_name", "monitor", "link", "exit", "exit_signal", "stopreq"}
+  THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
+           q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
+       IN \* (a monitor of a name or of a pid of another node is a
+          \* signal behind those on their way)
+          IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarPid(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
+          \* (so are a stop request, Process.exit/2 and a link)
+          ELSE IF o.op = "stopreq" /\ (FarPid(p, gla_dst) \/ FarName(p, gla_dst)) THEN TRUE
+          ELSE IF o.op \in {"link", "exit", "exit_signal"} /\ q # NoProc /\ Remote(p, q) THEN TRUE
+          ELSE (Between(p, q) = {} \/ (GlaAsyncSignals /\ o.op = "link"))
+               /\ (o.op \notin {"alive", "gla_info_name", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
+  \* (a call to another node is a signal after those on their way: it
+  \* does not wait for them, and one link that goes can take them all)
+  ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
+
 ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* recursion deeper than the bound stops the exploration (inconclusive)
   IF Len(gla_s.stk) > MaxStack
@@ -3293,21 +3311,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \E o \in {gla_s.o}, ctx \in {WithStack(ctx0, gla_s.stk)} :
   \E lst \in {[lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]} :
   /\ BatchProbe(o)
-  \* Queries involving another process follow signals already sent to it.
-  /\ IF o.tag = "sys" /\ o.op \in {"alive", "gla_info_name", "monitor", "link", "exit", "exit_signal", "stopreq"}
-     THEN LET gla_dst == IF o.op = "monitor" THEN o.args[2] ELSE o.args[1]
-              q == IF IsRef(gla_dst) THEN AliasOf(RefOf(gla_dst)) ELSE ResAt(p, gla_dst)
-          IN \* (a monitor of a name or of a pid of another node is a
-             \* signal behind those on their way)
-             IF o.op = "monitor" /\ (FarName(p, gla_dst) \/ FarPid(p, gla_dst)) /\ NameCarrier(sys, p, gla_dst) # NoProc THEN TRUE
-             \* (so are a stop request, Process.exit/2 and a link)
-             ELSE IF o.op = "stopreq" /\ (FarPid(p, gla_dst) \/ FarName(p, gla_dst)) THEN TRUE
-             ELSE IF o.op \in {"link", "exit", "exit_signal"} /\ q # NoProc /\ Remote(p, q) THEN TRUE
-             ELSE (Between(p, q) = {} \/ (GlaAsyncSignals /\ o.op = "link"))
-                  /\ (o.op \notin {"alive", "gla_info_name", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
-     \* (a call to another node is a signal after those on their way: it
-     \* does not wait for them, and one link that goes can take them all)
-     ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
+  /\ GlaInLine(p, o)
   \* The outcome, heap and system updates can share the same call only
   \* when they see the same mailbox. If the step sent a transfer message,
   \* keep the original evaluations: the outcome sees it, the others do not.
@@ -5637,6 +5641,33 @@ Owes(q, ref) ==
   \/ \E i \in 1..Len(mbox[q]) : mbox[q][i].k = "call" /\ mbox[q][i].ref = ref
   \/ frame[q].ctx.k = "call" /\ frame[q].ctx.ref = ref
   \/ IsStatem(q)     \* a gen_statem may reply at any later point
+(* The call that p waits in, for GlaPlus.Laws.answered/1 (step 198):       *)
+(* {taken, Server} when the request is no longer on its way or in a        *)
+(* mailbox, {answered, Server} when the reply is on its way or there,      *)
+(* {given_up, nil} in the state in which its call has just timed out, else *)
+(* nil. A server that ends in the step in which it takes the request had   *)
+(* it: `last` says so (it is in the states of a liveness check).           *)
+GlaTookAndDied(q, gla_ref) ==
+  /\ last.act # "init" /\ last.p = q
+  /\ \/ last.act = "recv" /\ last.in.k = "call" /\ last.in.ref = gla_ref
+     \/ last.act = "event" /\ last.in.type = TTup(<<TAtom("call"), TTup(<<TPid(gla_ref[1]), TagTerm(gla_ref)>>)>>)
+GlaCallOf(p) ==
+  LET gla_w == frame[p].wait
+      gla_mail(k) == \E d \in sys.doomed : d[4] = "mail" /\ d[2].k = k /\ d[2].ref = gla_w.ref
+      gla_queued == \E q \in Procs : \E i \in 1..Len(mbox[q]) :
+                      LET m == AsCall(mbox[q][i]) IN m.k = "call" /\ m.ref = gla_w.ref
+      gla_is(gla_what) == TTup(<<TAtom(gla_what), TPid(gla_w.to)>>)
+  IN IF ~Alive(p) THEN TAtom("nil")
+     ELSE IF last.act \in {"down", "fartimeout"} /\ last.p = p /\ last.out[1] \in {"exit", "callexit"}
+             /\ Elem(last.out[2], 1) = TAtom("timeout")
+     THEN TTup(<<TAtom("given_up"), TAtom("nil")>>)
+     ELSE IF ~Calling(p) THEN TAtom("nil")
+     ELSE IF gla_w.to \notin Procs THEN TAtom("nil")
+     ELSE IF ReplyIdx(p) > 0 \/ gla_mail("reply") THEN gla_is("answered")
+     \* (a request that a cut took was never there, and its monitor is gone)
+     ELSE IF gla_mail("call") \/ gla_queued \/ (FarWait(p) /\ ~\E m \in sys.mons : m.ref = gla_w.ref) THEN TAtom("nil")
+     ELSE IF Alive(gla_w.to) \/ GlaTookAndDied(gla_w.to, gla_w.ref) THEN gla_is("taken")
+     ELSE TAtom("nil")
 WaitsOn(p) ==
   IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      \* (a call whose timeout the budget still allows gets out by itself)
@@ -5741,13 +5772,19 @@ GlaFairResolved(gla_any) == GnResolved
 GlaFairNameDown(gla_any) == \E e \in sys.gn : GnDown(e)
 GlaFairPg(q) == q \in DOMAIN pgNet /\ PgDeliver(q)
 
+\* No query of another process holds p back, with one of these outcomes of
+\* its code (GlaInLine: it waits for a signal that p sent, or an exit).
+GlaFree(p, gla_outs, ctx) ==
+  \/ sys.doomed = {}
+  \/ \A gla_o \in gla_outs : \E gla_s \in {Settle(p, gla_o, StackOf(ctx))} :
+       Len(gla_s.stk) > MaxStack \/ GlaInLine(p, gla_s.o)
 \* A step that can lead back to where the process was: code that goes on, a
 \* handle_continue/2 that asks for the same one again, an event of a
 \* gen_statem that makes itself. (All others take a message, or end a
 \* wait.) If p did the last step this one is worked out: the code first,
 \* where TLC keeps the values, and ENABLED for the kernel's part of it.
 GlaGoes(p, gla_o, mb, ctx, act, msg) ==
-  \/ last.act = "init" \/ last.p # p
+  \/ (last.act = "init" \/ last.p # p) /\ GlaFree(p, {gla_o}, ctx)
   \/ \E gla_s \in {Settle(p, gla_o, StackOf(ctx))} :
        ENABLED <<ApplySettled(p, gla_s, mb, ctx, [act |-> act, p |-> p, in |-> msg, out |-> <<>>, loc |-> ""])>>_GlaFairVars
 \* What the code of p gives in its next step, where that is known without
@@ -5762,9 +5799,10 @@ GlaNextOut(p) ==
           THEN {Via5(Step, p, f.pc, f.env, TTup(<<TAtom("$msg"), AsTerm(mbox[p][RecvIdx(p)])>>), HeapOf(p))}
           ELSE {}
      ELSE CASE f.pc = "idle" ->
-                 IF ~IsServer(p) \/ mbox[p] = <<>> \/ m.k \notin {"call", "cast", "info"} THEN {}
+                 IF ~IsServer(p) \/ mbox[p] = <<>> \/ m.k \notin {"call", "cast", "info", "reply"} THEN {}
                  ELSE {CASE m.k = "call" -> Via5(HandleCall, p, m.req, TTup(<<TPid(m.from), TagTerm(m.ref)>>), st[p], HeapOf(p))
                          [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], HeapOf(p))
+                         [] m.k = "reply" -> Via4(HandleInfo, p, TTup(<<TagTerm(m.ref), m.val>>), st[p], HeapOf(p))
                          [] OTHER -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))}
             [] f.pc = "cont" -> {Via4(HandleContinue, p, f.env.arg, st[p], HeapOf(p))}
             [] f.pc = "timeout_zero" -> {Via4(HandleInfo, p, f.env.arg, st[p], HeapOf(p))}
@@ -5779,9 +5817,8 @@ GlaCutNext(p) ==
        \E o \in {Settle(p, gla_o, IF frame[p].pc \in {"idle", "cont", "timeout_zero"} THEN <<>> ELSE StackOf(frame[p].ctx)).o} :
          /\ o.tag = "sys" /\ o.op = "disconnect" /\ IsAtom(o.args[1])
          /\ o.args[1] \in GlaNodes \ {NodeAt(p)} /\ Linked(sys, NodeAt(p), o.args[1])
-\* ENABLED <<GlaFairRun(p)>>_GlaFairVars: the guards of its actions. (Not
-\* that a query waits for a signal that p sent before, ApplySettled: that
-\* signal is certain to arrive.) But for a cut.
+\* ENABLED <<GlaFairRun(p)>>_GlaFairVars, but for a cut: the guards of its
+\* actions. test/step198_can_run_test.exs compares the two.
 GlaCanRun(p) ==
   /\ halt = <<>> /\ Alive(p) /\ Calm /\ ~GlaCutNext(p)
   /\ LET f == frame[p]
@@ -5790,16 +5827,23 @@ GlaCanRun(p) ==
          gla_ev == IF i THEN Head(sys.sm[p].q) ELSE SmEvent(AsCall(m))
          gla_asked == mbox[p] # <<>> /\ (FromParent(p, m) \/ StopReq(m) \/ SysReq(m))
      IN \/ IF f.wait.w
-           THEN \/ Calling(p) /\ ((MailboxReady(p) /\ ReplyIdx(p) > 0) \/ (CallGone(p) /\ ReplyIdx(p) = 0))
+           THEN \/ Calling(p) /\ ((MailboxReady(p) /\ ReplyIdx(p) > 0 /\ GlaFree(p, GlaNextOut(p), f.ctx)) \/ (CallGone(p) /\ ReplyIdx(p) = 0))
                 \/ GnRunnable(p)
                 \/ /\ Receiving(p) /\ MailboxReady(p)
-                   /\ \/ RecvIdx(p) > 0
-                      \/ f.wait.after # TAtom("infinity") /\ (GlaClock => f.wait.at <= sys.now)
+                   /\ \/ RecvIdx(p) > 0 /\ GlaFree(p, GlaNextOut(p), f.ctx)
+                      \/ RecvIdx(p) = 0 /\ f.wait.after # TAtom("infinity") /\ (GlaClock => f.wait.at <= sys.now)
                 \/ /\ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(f.wait.to))
                    /\ GlaAsyncSignals => ~\E d \in Between(f.wait.to, p) : d[4] \in {"linkreq", "unlinkreq"}
+                   /\ LET gla_val == IF StartIdx(p) > 0 THEN mbox[p][StartIdx(p)].val
+                                     ELSE TTup(<<TAtom("error"), status[f.wait.to].reason>>)
+                      IN GlaFree(p, {Via5(Step, p, f.pc, [x \in DOMAIN f.env \cup {"gla_choice"} |->
+                                                            IF x = "gla_choice" THEN gla_val ELSE f.env[x]],
+                                          TAtom("ok"), HeapOf(p))}, f.ctx)
            ELSE CASE f.pc \in {"done", "exited"} -> FALSE
                   [] f.pc = "idle" ->
-                       \/ IsServer(p) /\ mbox[p] # <<>> /\ (MailboxReady(p) \/ gla_asked \/ OddCall(m))
+                       \/ /\ IsServer(p) /\ mbox[p] # <<>>
+                          /\ \/ gla_asked \/ OddCall(m)
+                             \/ MailboxReady(p) /\ GlaFree(p, GlaNextOut(p), f.ctx)
                        \/ /\ IsStatem(p) /\ ~i /\ gla_asked
                        \/ /\ IsStatem(p) /\ (i \/ mbox[p] # <<>>) /\ (i \/ ~gla_asked) /\ MailboxReady(p)
                           /\ GlaGoes(p, Via6(HandleEvent, p, gla_ev.type, gla_ev.content, Elem(st[p], 1), Elem(st[p], 2), HeapOf(p)),
@@ -5812,7 +5856,10 @@ GlaCanRun(p) ==
                                   "event", gla_in)
                   [] f.pc = "cont" -> GlaGoes(p, Via4(HandleContinue, p, f.env.arg, st[p], HeapOf(p)), mbox, [k |-> "cont"], "run", <<>>)
                   [] f.pc = "timeout_zero" -> GlaGoes(p, Via4(HandleInfo, p, f.env.arg, st[p], HeapOf(p)), mbox, [k |-> "info"], "run", <<>>)
-                  [] f.pc \in {"smflush", "term"} -> TRUE
+                  [] f.pc = "smflush" -> TRUE
+                  [] f.pc = "term" ->
+                       GlaFree(p, {Via4(HandleTerminate, p, IF "arg" \in DOMAIN f.env THEN f.env.arg ELSE f.env.reason,
+                                        st[p], HeapOf(p))}, f.ctx)
                   [] OTHER -> GlaGoes(p, Via5(Step, p, f.pc, f.env,
                                               IF "timedout" \in DOMAIN f.wait THEN TAtom("$timeout") ELSE TAtom("ok"), HeapOf(p)),
                                       mbox, f.ctx, "run", <<>>)

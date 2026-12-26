@@ -37,6 +37,12 @@
   counterexample without an end has the step it goes back to in `loop`.
   Experimental, and for small scenarios: it costs two to three times the
   states and a search for cycles. See the guide "Scenarios and properties".
+- `leads_to: [{{Mod, :p}, {Mod, :q}}]` checks that in every fair run a state
+  with `p` is followed by one with `q`, or is one. A counterexample names the
+  step in which `p` held. If `p` is true in no run the result is
+  `:not_covered`. `GlaPlus.Laws.answered/1` gives such entries: every call
+  that a server took is answered, or its caller is gone. Experimental, as
+  `eventually:` is.
 - `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
   `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
   arguments, as the BEAM does; the check had a `badarg` in the caller.

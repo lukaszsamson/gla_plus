@@ -747,6 +747,8 @@ defmodule GlaPlus.Scenario do
     at_most_once: 2,
     at_most_once_per_request: 2,
     requests_accounted_for: 2,
+    result_in: 2,
+    live_workers: 3,
     quiescent_mailboxes: 1,
     acknowledged_writes_survive: 2,
     demand_respected: 1,
@@ -793,6 +795,9 @@ defmodule GlaPlus.Scenario do
 
         {:eventually_recovered, [_, bound]} when not is_integer(bound) or bound < 1 ->
           raise ArgumentError, "expected a positive probe bound"
+
+        {:result_in, [name, _allowed]} ->
+          law_process!(s, fun, name)
 
         {:quiescent_mailboxes, [names]} ->
           for name <- names, do: law_process!(s, fun, name)

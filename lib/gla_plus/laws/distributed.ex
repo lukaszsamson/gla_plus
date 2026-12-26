@@ -5,7 +5,7 @@ defmodule GlaPlus.Laws.Distributed do
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
-  `requests_accounted_for/2`, `quiescent_mailboxes/1`,
+  `result_in/2`, `live_workers/2`, `requests_accounted_for/2`, `quiescent_mailboxes/1`,
   `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
@@ -184,6 +184,18 @@ defmodule GlaPlus.Laws.Distributed do
   end
 
   defp accounted?(_, _), do: false
+
+  @doc "The process result matches one of the allowed entries."
+  @spec result_in(view(), atom(), [term()]) :: boolean()
+  def result_in(view, name, allowed), do: :lists.member(view.result[name], allowed)
+
+  @doc "The live count after a fixed prefix of starts lies within the bounds."
+  @spec live_workers(view(), non_neg_integer(), non_neg_integer(), non_neg_integer()) :: boolean()
+  def live_workers(view, low, high, skip) do
+    workers = :lists.nthtail(min(skip, length(view.started)), view.started)
+    count = length(for {_, true} <- workers, do: 1)
+    low <= count and count <= high
+  end
 
   @doc "Each process in the list is alive with an empty mailbox."
   @spec quiescent_mailboxes(view(), [atom()]) :: boolean()

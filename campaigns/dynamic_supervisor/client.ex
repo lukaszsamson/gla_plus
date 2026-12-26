@@ -352,16 +352,6 @@ defmodule DS.P do
 
   defp live(view), do: length(for {_, true} <- view.started, do: 1)
 
-  # finally: the client's result is one of these
-  def result_in(view, name, allowed), do: :lists.member(view.result[name], allowed)
-
-  # finally: of the processes started during the run, n live
-  def left(view, n), do: live(view) == n
-
-  # invariants, cover
-  def at_most(view, n), do: live(view) <= n
-  def exactly(view, n), do: live(view) == n
-
   # finally: that many were started in all
   def started(view, n), do: length(view.started) == n
 

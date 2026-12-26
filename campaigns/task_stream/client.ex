@@ -340,23 +340,10 @@ defmodule TS.P do
 
   defp alive(started), do: length(for {_, true} <- started, do: 1)
 
-  # finally: c1's result is one of these
-  def result_in(view, allowed), do: :lists.member(view.result.c1, allowed)
-
   def four_values(view) do
     {:ok, results} = view.result.c1
     :lists.sort(results) == [ok: 1, ok: 2, ok: 3, ok: 4]
   end
-
-  # finally: of the processes started, n live (the supervisor, if any)
-  def left(view, n), do: alive(view.started) == n
-
-  # invariants, cover: the first `skip` processes started (supervisor,
-  # helper) are no tasks
-  def at_most(view, skip, n), do: alive(:lists.nthtail(skip(view, skip), view.started)) <= n
-  def exactly(view, skip, n), do: alive(:lists.nthtail(skip(view, skip), view.started)) == n
-
-  defp skip(view, skip), do: min(skip, length(view.started))
 
   # finally: at most the supervisor, the first process started, is alive
   def sup_only(%{started: []}), do: true

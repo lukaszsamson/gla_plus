@@ -202,13 +202,15 @@ No counterexample to these on any version, apart from the findings above:
 - **An order of signals that the BEAM's implementation has is not in the model** (links before monitors, above). This is as the guide's text on `async_signals` says, and more general than the BEAM of today; a report does not say that a counterexample depends on it. `max_after_down` is the smallest case here.
 - `campaigns/task_stream/README.md` has the gap that a pass needs every exit named; it applies here as well (`exits:` in `scenarios.exs`).
 
-## Candidates for laws
+## Shared laws
 
-Properties written here that more than one scenario needed:
+This campaign and the Task streams use `GlaPlus.Laws.result_in/2` for
+a caller's possible answers and exits. Both use `live_workers/2` to
+limit concurrency, cover a full pool and check how many processes
+remain at the end. Task streams skip a fixed prefix of helper starts.
 
-- the result of a caller is one of these (`DS.P.result_in/3`, in nearly all; `TS.P.result_in/2` of the Task streams);
-- of the processes started during the run, exactly n live at the end (`left/2`, also in the Task streams);
-- at most n of them live, in every state (`at_most/2`, also in the Task streams);
+Two other candidates are still specific to this campaign.
+
 - the living supervisor's table names exactly the children that live (`table_right/1`), for any registry or supervisor with a table of pids;
 - of two callers one has this answer and the other one that (`one_each/3`).
 

@@ -32,7 +32,7 @@ mode =
 # or a kill ends them, c1 as its scenario's law allows. Everything else is a
 # NoCrash counterexample.
 callers =
-  for {TS.P, :result_in, [allowed]} <- scenario[:finally] || [],
+  for {GlaPlus.Laws.Distributed, :result_in, [:c1, allowed]} <- scenario[:finally] || [],
       {:exit, reason} <- allowed,
       do: {:c1, reason}
 

@@ -339,7 +339,14 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       # (a slow second node looks only when the exchange of names is done)
       late = {{:ok, :ok}, {:ok, {true, [:left]}}}
       run = fn -> TwoNodes.run(dir, @mod, :replaces_held, :replaced_held) end
-      seen = Stream.repeatedly(run) |> Stream.take(10) |> Enum.find(&(&1 != late))
+
+      # (a run in which the registrar was not stopped in time has the new
+      # owner before the cut, and is not the case of this test)
+      missed? = &match?({{:ok, :ok}, {:ok, {false, _}}}, &1)
+
+      seen =
+        Stream.repeatedly(run) |> Stream.take(10) |> Enum.find(&(&1 != late and not missed?.(&1)))
+
       assert seen == {{:ok, :ok}, {:ok, {true, [:none, :left]}}}
     end
   end

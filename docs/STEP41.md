@@ -8275,8 +8275,9 @@ with the three pairs 1.19.7 on OTP 27.3.4.21, 1.20.5 on OTP 28.5.0.11 and
   passed 12 times of 12, and the pairs on OTP 28 and 29 were run again
   with nothing else running; the numbers above are of those runs.
 - `scripts/check.sh` with dialyzer: 470 passed, none failed.
-- Replay with `GLA_REPLAY_RUNS=20`, one `mix test` per file: the eleven
-  replay files on OTP 28, 193 tests; the name-server and timer files
+- Replay with `GLA_REPLAY_RUNS=20`, one `mix test` per file: the ten
+  replay files of docs/RELEASE.md and `test/step131_kernel_review_test.exs`
+  on OTP 28, 193 tests; the name-server and timer files
   (steps 156, 171 and 176) on OTP 27 and 29, 32 tests each. No test
   failed. As one process per pair the files do not finish in 50 minutes:
   step 156 alone takes 8,500 to 8,800 s and step 174 5,300 s.
@@ -8287,3 +8288,16 @@ with the three pairs 1.19.7 on OTP 27.3.4.21, 1.20.5 on OTP 28.5.0.11 and
 Not checked here: the install as a git dependency, which needs the
 tag, `scripts/slow.sh --gla`, which runs nothing at present, and
 `scripts/fuzz.sh` at full size, which is not a gate.
+
+The checklist's replay step does not have `test/step183_global_late_apply_test.exs`,
+which replays the cuts on three nodes with global names: it ran once on
+each pair in the matrix and not twenty times.
+
+The failure of step 155 was not the load. On real nodes the new owner is
+there 200 ms after the nodeup, or 490 ms after it when the request came
+late (25 runs on 28). The fixture looked 150 times with a sleep of 1 ms,
+which on a fast machine is over before the 490 ms: no change seen. In 2 of
+the 25 runs the registrar was not stopped in time and the name had gone
+before the cut. The fixture now looks for a second, and the test leaves a
+run of the second kind out, as it leaves out the late ones (15 of 15
+after).

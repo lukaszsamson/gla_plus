@@ -379,6 +379,8 @@ receives the view.
 | `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
 | `Laws.at_most_once_per_request(effects, requests)` | Each id in `effects` occurs once and belongs to `requests`. Both callbacks return lists of ids. Retries may repeat a request id. |
 | `Laws.requests_accounted_for(requests, answers)` | In `finally:`, every distinct requested id occurs exactly once in the answers as `{id, {:ok, value}}` or `{id, {:error, reason}}`. No other id occurs. Both callbacks return lists. |
+| `Laws.result_in(name, allowed)` | Checks the entire process result, e.g. `Laws.result_in(:alice, [{:ok, :done}, {:exit, :shutdown}])`. Crash checks still apply. |
+| `Laws.live_workers(count_or_range, opts)` | Counts live processes started during the run. Use `Laws.live_workers(0..2, skip: 1)` as an invariant and `Laws.live_workers(2, skip: 1)` as a cover when the first start is always a helper. The skip counts starts, including helpers that later exit. |
 | `Laws.quiescent_mailboxes(names)` | In `finally:`, the named processes are alive and have empty mailboxes. Keep clients alive with `keep_alive:` to inspect their mailboxes. |
 | `Laws.acknowledged_writes_survive(acknowledged, retained)` | Each id acknowledged to a caller appears in the recovered data. Use `finally:` and give each write a unique id. |
 | `Laws.no_resurrection(withdrawn, present)` | No id in the list of withdrawn versions is present. Use `{key, generation}` if a key may be registered again. |

@@ -1,13 +1,15 @@
 # The scenarios, as %{name => {property, scenario}}. check.exs adds
 # task_stream: and async_signals:.
+alias GlaPlus.Laws
+
 inf = :infinity
 ok = &{:ok, &1}
 trace_exit = fn reason, timeout -> {:exit, {reason, {Task.Supervised, :stream, [timeout]}}} end
 
-in_ = fn allowed -> {TS.P, :result_in, [allowed]} end
-left = fn n -> {TS.P, :left, [n]} end
-at_most = fn skip, n -> {TS.P, :at_most, [skip, n]} end
-two = fn skip -> [two_at_once: {TS.P, :exactly, [skip, 2]}] end
+in_ = fn allowed -> Laws.result_in(:c1, allowed) end
+left = &Laws.live_workers/1
+at_most = fn skip, n -> Laws.live_workers(0..n, skip: skip) end
+two = fn skip -> [two_at_once: Laws.live_workers(2, skip: skip)] end
 # (:no_leftover_processes is left.(0); with a supervisor left.(1))
 clean = [:no_stray_messages, :no_leftover_monitors, :no_leftover_timers]
 # a supervisor monitors nobody, but its unlinked owner's mailbox is what counts

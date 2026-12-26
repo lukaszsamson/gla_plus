@@ -1,4 +1,4 @@
-# mix run --no-compile campaigns/task_stream/check.exs NAME source|model sync|async [MUTANT_EBIN] [laws|ends]
+# mix run --no-compile campaigns/task_stream/check.exs NAME source|model sync|async [MUTANT_EBIN]
 #
 # Checks one scenario and prints one line:
 #   name | mode | verdict | distinct states | seconds | ends
@@ -7,8 +7,23 @@
 [name, stream, signals | rest] = System.argv()
 here = __DIR__
 {all, _} = Code.eval_file(Path.join(here, "scenarios.exs"))
-{property, scenario} = Map.fetch!(all, String.to_atom(name))
+{property, scenario} = Map.get(all, String.to_atom(name)) || raise("unknown scenario: #{name}")
+unless signals in ["sync", "async"], do: raise("expected sync or async")
+unless stream in ["source", "model"], do: raise("expected source or model")
+if rest != [] and stream != "source", do: raise("mutants require source")
+
+# ebin is a search path. A missing replacement would silently run the
+# original module under the name of the mutant.
+if length(rest) > 1, do: raise("expected at most one mutant directory")
 mutant = List.first(rest)
+
+if mutant do
+  path = Path.join(mutant, "Elixir.Task.Supervised.beam")
+
+  unless match?({:ok, {Task.Supervised, _}}, :beam_lib.md5(String.to_charlist(path))) do
+    raise "missing or invalid replacement: #{path}"
+  end
+end
 
 mode =
   Enum.join([stream, signals] ++ if(mutant, do: [Path.basename(mutant)], else: []), "-")
@@ -17,7 +32,7 @@ mode =
 # or a kill ends them, c1 as its scenario's law allows. Everything else is a
 # NoCrash counterexample.
 callers =
-  for {TS.P, :result_in, [allowed]} <- scenario[:finally] || [],
+  for {GlaPlus.Laws.Distributed, :result_in, [:c1, allowed]} <- scenario[:finally] || [],
       {:exit, reason} <- allowed,
       do: {:c1, reason}
 

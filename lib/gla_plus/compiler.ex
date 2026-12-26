@@ -3101,6 +3101,65 @@ defmodule GlaPlus.Compiler do
     ])
   end
 
+  # As for erpc, only the application belongs to the child. Core has
+  # already evaluated calls in the options (including a monitor's tag).
+  # Keep a literal target and a written-out arity visible for dispatch.
+  defp spawn_mfa({module, op, _}, [m, f, args | opts]) do
+    {values, written?} =
+      case list_elements(args) do
+        {:ok, elems} -> {elems, true}
+        :error -> {[args], false}
+      end
+
+    inputs = [m, f | values]
+
+    vars =
+      for {node, i} <- Enum.with_index(inputs) do
+        if :cerl.is_c_var(node) or literal_atom?(node) or (i >= 2 and :cerl.is_literal(node)),
+          do: node,
+          else: :cerl.c_var(:"gla$spawn#{i}")
+      end
+
+    [mod, fun | argv] = vars
+
+    body =
+      if written?,
+        do: :cerl.c_call(mod, fun, argv),
+        else: :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), [mod, fun | argv])
+
+    spawn = :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(op), [:cerl.c_fun([], body) | opts])
+
+    # The BIF requires a proper argument list. proc_lib guards with
+    # is_list/1, which accepts an improper list, and applies it in init_p.
+    checked =
+      if not written? and module == :erlang do
+        :cerl.c_seq(:cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:length), argv), spawn)
+      else
+        spawn
+      end
+
+    atoms = for node <- [mod, fun], not literal_atom?(node), do: {node, :is_atom}
+
+    tests =
+      if not written? and module == :proc_lib, do: atoms ++ [{hd(argv), :is_list}], else: atoms
+
+    reason = if module == :proc_lib, do: :function_clause, else: :badarg
+    error = :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [:cerl.c_atom(reason)])
+
+    checked =
+      Enum.reduce(Enum.reverse(tests), checked, fn {node, test}, rest ->
+        :cerl.c_case(:cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(test), [node]), [
+          :cerl.c_clause([:cerl.c_atom(true)], rest),
+          :cerl.c_clause([:cerl.c_atom(false)], error)
+        ])
+      end)
+
+    Enum.reduce(Enum.reverse(Enum.zip(vars, inputs)), checked, fn
+      {same, same}, rest -> rest
+      {var, value}, rest -> :cerl.c_let([var], value, rest)
+    end)
+  end
+
   @spawn_monitor_unread "spawn_opt with a monitor option whose list is not written out in the call"
 
   # spawn_opt(Fun, Options) with {monitor, MonitorOptions} among the
@@ -3331,23 +3390,7 @@ defmodule GlaPlus.Compiler do
 
       (mfa in @spawn3 or mfa == {:erlang, :spawn_opt, 4}) and
           stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
-        [sm, sf, list | opts] = args
-
-        # (written out, the call itself: its effects are then seen)
-        body =
-          case list_elements(list) do
-            {:ok, elems} -> :cerl.c_call(sm, sf, elems)
-            :error -> :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:apply), [sm, sf, list])
-          end
-
-        comp_call(
-          :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(elem(mfa, 1)), [
-            :cerl.c_fun([], body) | opts
-          ]),
-          env,
-          ctx,
-          k
-        )
+        comp(spawn_mfa(mfa, args), env, ctx, k)
 
       # proc_lib:hibernate(M, F, [A, B]): the process continues in M:F(A, B)
       # and nothing of the caller is left (its stack is thrown away); when

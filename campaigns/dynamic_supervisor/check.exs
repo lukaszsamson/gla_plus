@@ -7,8 +7,22 @@
 [name, signals | rest] = System.argv()
 here = __DIR__
 {all, _} = Code.eval_file(Path.join(here, "scenarios.exs"))
-{number, scenario} = Map.fetch!(all, String.to_atom(name))
+{number, scenario} = Map.get(all, String.to_atom(name)) || raise("unknown scenario: #{name}")
+unless signals in ["sync", "async"], do: raise("expected sync or async")
+
+# ebin is a search path. A missing replacement would silently run the
+# original module under the name of the mutant.
+if length(rest) > 1, do: raise("expected at most one mutant directory")
 mutant = List.first(rest)
+
+if mutant do
+  path = Path.join(mutant, "Elixir.DynamicSupervisor.beam")
+
+  unless match?({:ok, {DynamicSupervisor, _}}, :beam_lib.md5(String.to_charlist(path))) do
+    raise "missing or invalid replacement: #{path}"
+  end
+end
+
 mode = Enum.join([signals | if(mutant, do: [Path.basename(mutant)], else: [])], "-")
 
 # How the processes started during the run (children, or a supervisor that a

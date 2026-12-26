@@ -28,6 +28,15 @@ for_1_20 = [
   one_more: [
     {"if map_size(children) < max_children do", "if map_size(children) <= max_children do"}
   ],
+  # Release the slot on exit but never admit another child.
+  first_only: [
+    {"if map_size(children) < max_children do",
+     "if map_size(children) < max_children and Process.put(:already_started, true) == nil do"}
+  ],
+  duplicate_pid: [
+    {"    {:reply, reply, state}\n  end\n\n  def handle_call(:count_children",
+     "    reply = case reply do\n      [a, _] -> [a, a]\n      rest -> rest\n    end\n    {:reply, reply, state}\n  end\n\n  def handle_call(:count_children"}
+  ],
   # an ended child keeps its place
   place_kept: [
     {"  defp maybe_restart_child(:temporary, reason, pid, child, state) do\n    report_error(:child_terminated, reason, pid, child, state)\n    {:ok, delete_child(pid, state)}",

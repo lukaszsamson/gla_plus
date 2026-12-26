@@ -1,9 +1,11 @@
 # The scenarios, as %{name => {number, scenario}}: the number is the one of
 # "What was checked" in the README. check.exs adds async_signals:.
+alias GlaPlus.Laws
+
 ok = &{:ok, &1}
-in_ = fn allowed -> {DS.P, :result_in, [:c1, allowed]} end
-in2 = fn allowed -> {DS.P, :result_in, [:c2, allowed]} end
-left = fn n -> {DS.P, :left, [n]} end
+in_ = fn allowed -> Laws.result_in(:c1, allowed) end
+in2 = fn allowed -> Laws.result_in(:c2, allowed) end
+left = &Laws.live_workers/1
 table = {DS.P, :table_right}
 quiet_mail = [:no_stray_messages, :no_leftover_monitors, :no_leftover_timers]
 sup = {:pid, :sup}
@@ -90,27 +92,31 @@ end
   max_two:
     s.(2, [max_children: 1], :start, [:idle],
       more: [c2: {DS.C, :start, [sup, :idle]}],
-      invariants: [{DS.P, :at_most, [1]}],
-      cover: [one: {DS.P, :exactly, [1]}],
+      invariants: [Laws.live_workers(0..1)],
+      cover: [one: Laws.live_workers(1)],
       finally: [{DS.P, :one_each, [ok.(:started), ok.(full)]}, left.(1), table]
     ),
   max_racing:
     s.(2, [max_children: 1], :start, [{:exit, :normal}, [restart: :temporary]],
       more: [c2: {DS.C, :start, [sup, :idle]}],
-      invariants: [{DS.P, :at_most, [1]}],
-      cover_finally: [both: in2.([ok.(:started)]), refused: in2.([ok.(full)])],
-      finally: [in_.([ok.(:started), ok.(full)]), in2.([ok.(:started), ok.(full)]), table]
+      invariants: [Laws.live_workers(0..1)],
+      cover_finally: [
+        both: {DS.P, :both_started},
+        first_refused: in_.([ok.(full)]),
+        second_refused: in2.([ok.(full)])
+      ],
+      finally: [{DS.P, :admitted}, table]
     ),
   # the caller has seen the :DOWN of the one child, and starts another
   max_after_down:
     s.(2, [max_children: 1], :replace, [:told, [restart: :temporary]],
-      invariants: [{DS.P, :at_most, [1]}],
+      invariants: [Laws.live_workers(0..1)],
       finally: [in_.([ok.(:started)]), left.(1), table]
     ),
   # the caller's monitor said :noproc
   max_after_noproc:
     s.(2, [max_children: 1], :replace_noproc, [],
-      invariants: [{DS.P, :at_most, [1]}],
+      invariants: [Laws.live_workers(0..1)],
       finally: [in_.([ok.(:started), ok.(:monitored_in_time)]), table],
       cover_finally: [noproc: in_.([ok.(:started)])]
     ),
@@ -125,7 +131,7 @@ end
   max_vs_restart:
     s.(2, [max_children: 1], :start_and_tell, [:told, [], {:pid, :c2}],
       more: [c2: {DS.C, :end_and_start, [sup]}],
-      invariants: [{DS.P, :at_most, [1]}],
+      invariants: [Laws.live_workers(0..1)],
       finally: [in2.([ok.(full)]), {DS.P, :started, [2]}, left.(1), table]
     ),
 
@@ -152,7 +158,7 @@ end
             do: ok.({:started, r})
           )
         ),
-        {DS.P, :result_in, [:sup, [{:exit, :shutdown}]]},
+        Laws.result_in(:sup, [{:exit, :shutdown}]),
         {DS.P, :started, [3]},
         left.(0)
       ],
@@ -276,9 +282,9 @@ end
       more: [c2: {DS.C, :look, [sup]}],
       finally: [{DS.P, :seen}, left.(2), table],
       cover_finally: [
-        none: in2.([ok.({0, 0, 0, 0, 0})]),
-        between: in2.([ok.({0, 1, 1, 1, 0})]),
-        both: in2.([ok.({2, 2, 2, 2, 0})])
+        none: {DS.P, :observed, [0, 0]},
+        between: {DS.P, :observed, [0, 1]},
+        both: {DS.P, :observed, [2, 2]}
       ]
     ),
   look_after_end: s.(6, [], :look_after_end, [], finally: [in_.([ok.(:gone)]), left.(0), table]),

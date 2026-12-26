@@ -525,6 +525,72 @@ defmodule GlaPlus.Laws do
   end
 
   @doc """
+  The named process has one of the listed results in the current state.
+
+      Laws.result_in(:alice, [{:ok, :started}, {:ok, {:error, :full}}])
+
+  Compare the whole entry in `view.result`, including its `{:ok, value}`
+  or `{:exit, reason}` wrapper. A process may also be `:running`.
+  Allowing an exit here does not exempt it from the crash check.
+  """
+  @spec result_in(atom(), [term()]) :: GlaPlus.Scenario.law()
+  def result_in(name, allowed) do
+    unless is_atom(name) and valid_results?(allowed) do
+      raise ArgumentError,
+            "result_in takes a process name and a nonempty list of {:ok, value}, {:exit, reason} or :running"
+    end
+
+    {Distributed, :result_in, [name, allowed]}
+  end
+
+  defp valid_results?(results) when length(results) > 0 do
+    Enum.all?(results, fn
+      :running -> true
+      {kind, _} when kind in [:ok, :exit] -> true
+      _ -> false
+    end)
+  end
+
+  defp valid_results?(_), do: false
+
+  @doc """
+  The number of live processes started during the run equals a count
+  or falls in an inclusive range.
+
+      invariants: [Laws.live_workers(0..2, skip: 1)],
+      cover: [busy: Laws.live_workers(2, skip: 1)],
+      finally: [Laws.live_workers(0)]
+
+  Counts every live entry of `view.started`, across all nodes. The
+  initial processes of the scenario are outside this list. Use `skip: n`
+  only when the first n starts are known helpers. A helper still occupies
+  its position after exiting. Before all n starts the count is zero.
+  """
+  @spec live_workers(non_neg_integer() | Range.t(), keyword()) :: GlaPlus.Scenario.law()
+  def live_workers(count, opts \\ []) do
+    {low, high} =
+      case count do
+        n when is_integer(n) and n >= 0 ->
+          {n, n}
+
+        first..last//1 when first >= 0 and first <= last ->
+          {first, last}
+
+        _ ->
+          raise ArgumentError, "live_workers takes a nonnegative count or increasing unit range"
+      end
+
+    skip =
+      case opts do
+        [] -> 0
+        [skip: n] when is_integer(n) and n >= 0 -> n
+        _ -> raise ArgumentError, "live_workers accepts only skip: n with a nonnegative integer"
+      end
+
+    {Distributed, :live_workers, [low, high, skip]}
+  end
+
+  @doc """
   The named processes are alive with empty mailboxes at the end of a run.
 
       Laws.quiescent_mailboxes([:pool, :alice])

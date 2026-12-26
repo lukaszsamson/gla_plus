@@ -1774,6 +1774,14 @@ Before beta.3
      frozen candidate, then the tag.
 
 After beta.3
+  Done since the candidate (docs/STEP41.md, "The batch after beta.3"):
+  items 4 to 8, the campaigns of item 3 (Task streams, the parallel
+  compiler, PartitionSupervisor, ExUnit, DynamicSupervisor), the tagged
+  monitor of spawn_opt (step 191), and the note for item 9
+  (docs/design/FAIRNESS.md, with its first experiment). Open: item 9's
+  implementation, item 10, item 11, a Registry campaign (GPT), the
+  parallel compiler with real module loading (GPT), step 183 in the
+  replay step of docs/RELEASE.md (GPT).
   3. Verification campaigns on the real source, each in a directory of
      its own outside the tests, each finding reproduced on BEAM with a
      standalone script:

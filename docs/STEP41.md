@@ -8340,3 +8340,24 @@ Nothing changes without the option: `scripts/compare_checks.sh` against
 
 `test/step189_reports_test.exs` expects that this very option
 (`monitor: [tag: :mine]`) is unsupported. That case fails since this step.
+
+## The batch after beta.3: validation
+
+On `221a06e` (GPT's `codex/optimizations`, steps 190 and 191, the fix of
+step 155's window), with the three pairs as before.
+
+- `scripts/compare_checks.sh`, full tier, `codex/optimizations` against
+  `main` before it: 604 checks, the same in verdict, ends, coverage, counts
+  of states and trace once the names of temporary directories in 36
+  generated programs are made equal. TLC took 1,695 s before and 1,159 s
+  after, over all of them.
+- `scripts/check.sh`: 476 passed, none failed.
+- Replay with `GLA_REPLAY_SOURCE=1 GLA_REPLAY_RUNS=20`, one `mix test` per
+  file: the ten files of the checklist and step 183 on OTP 28, 188 tests;
+  steps 156, 171, 176 and 183 on OTP 27 and 29, 39 tests each. No test
+  failed. The step took an hour and a half, where it took five on the
+  candidate of beta.3; step 156 on OTP 28 took 3,136 s for 8,710 s.
+- `scripts/matrix.sh`: 1,858, 1,859 and 1,859 passed, none failed, in
+  1,142, 1,212 and 1,209 s.
+
+Step 191's programs ran on the BEAM of OTP 28 only.

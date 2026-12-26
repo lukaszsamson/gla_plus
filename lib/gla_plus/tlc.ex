@@ -247,6 +247,7 @@ defmodule GlaPlus.TLC do
   @spec run(Path.t(), keyword()) :: {:finished | :timeout, String.t()}
   def run(dir, opts \\ []) do
     config = Keyword.get(opts, :config, "MC.cfg")
+    GlaPlus.Profile.phase({:tlc, config, :launch})
     timeout = Keyword.get(opts, :timeout, 300)
     workers = Keyword.get(opts, :workers, 1)
     meta = Path.join(dir, "states_" <> Path.rootname(config))
@@ -316,6 +317,7 @@ defmodule GlaPlus.TLC do
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     deadline = System.monotonic_time(:millisecond) + timeout * 1000
     {out, code} = collect(port, os_pid, deadline, [])
+    GlaPlus.Profile.phase(:result)
     forget(port)
     remove!(tmp)
     remove!(meta)
@@ -349,6 +351,7 @@ defmodule GlaPlus.TLC do
 
     receive do
       {^port, {:data, data}} ->
+        GlaPlus.Profile.output(last, data)
         acc = [acc | data]
         last = binary_slice(last <> data, -200..-1//1)
 

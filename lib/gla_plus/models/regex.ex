@@ -25,7 +25,9 @@ defmodule GlaPlus.Models.Regex do
   OTP 27, and with caseless on later versions: its search optimization
   can discard a match. On OTP 27 a capturing group inside a lookaround
   under a repetition (`(?:(?=(a?)).)+`) is too: PCRE 8 keeps what a
-  failed iteration captured there.
+  failed iteration captured there. On OTP 28 and later a zero count on
+  a group with alternatives (`(|(?=b)){0}`) is left to PCRE2 because
+  a skipped alternative can still affect where its search starts.
 
   It is compared with `:re.run/3` on generated patterns and subjects in
   `test/step63_regex_test.exs`.
@@ -258,6 +260,7 @@ defmodule GlaPlus.Models.Regex do
   # exhaust every combination. Keep the first match and its captures.
   # A backreference can consume text captured inside a lookahead.
   defp zero_width?({:group, _, inner}), do: zero_width?(inner)
+  defp zero_width?({:rep, _, 0, 0, _}), do: true
   defp zero_width?({:rep, inner, _, _, _}), do: zero_width?(inner)
   defp zero_width?({:seq, nodes}), do: zero_width?(nodes)
   defp zero_width?({:alt, nodes}), do: zero_width?(nodes)
@@ -550,6 +553,7 @@ defmodule GlaPlus.Models.Regex do
   # PCRE looks further. A ? or * of what takes text ends its search.)
   defp start_look?({:look, _inner, positive}), do: positive
   defp start_look?({:group, _, inner}), do: start_look?(inner)
+  defp start_look?({:rep, _, 0, 0, _}), do: false
   defp start_look?({:rep, inner, _min, _max, _greedy}), do: start_look?(inner)
   defp start_look?({:alt, nodes}), do: any_start_look?(nodes)
   defp start_look?({:seq, nodes}), do: start_look_seq?(nodes)
@@ -929,6 +933,13 @@ defmodule GlaPlus.Models.Regex do
   defp count_like?(_), do: false
 
   defp p_lazy(_atom, _min, _max, "+" <> _), do: Prelude.unsupported(:regex_possessive)
+
+  if List.to_integer(:erlang.system_info(:otp_release)) >= 28 do
+    # PCRE2's first_significant_code skips OP_SKIPZERO by following
+    # one link. When it leads to OP_ALT instead of the end of the group,
+    # the second branch can supply an anchor or an asserted first byte.
+    defp p_lazy({:group, _, {:alt, _}}, 0, 0, _), do: Prelude.unsupported(:regex_zero_alternative)
+  end
 
   defp p_lazy(atom, min, max, rest) do
     if self_ref?(atom), do: Prelude.unsupported(:regex_backreference)

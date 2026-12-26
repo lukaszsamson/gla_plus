@@ -299,6 +299,47 @@ defmodule GlaPlus.Step63RegexTest do
     end
   end
 
+  @tag :tlc
+  @tag :full
+  test "a skipped alternative can change the start of the search on PCRE2" do
+    {r, results} = in_model(:skipped, ["x"])
+
+    if System.otp_release() < "28" do
+      assert F.skipped("x") == [""]
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [F.skipped("x")]
+    else
+      assert F.skipped("x") == nil
+      assert r.kind == :unsupported, Check.format(r)
+    end
+  end
+
+  test "a zero count on a group with alternatives can give a spurious anchor or first byte" do
+    for {p, s} <- [{"(?:a|(?=b)){0,0}", "x"}, {"(|^){0}x", "ax"}, {"((a|(?=b)){0})", "x"}] do
+      if System.otp_release() < "28" do
+        assert Rx.run(p, [], s, []) == :re.run(s, p), p
+      else
+        assert :re.run(s, p) == :nomatch, p
+        assert refused?(p), p
+      end
+    end
+
+    # Even a plain character in the second branch can affect the search
+    # inside a lookahead. On OTP 27 the leading lookahead is itself refused.
+    assert refused?("(?=(a|b){0})")
+
+    for p <- ["(ab){0}", "(a|b){0,1}", "a{0}b", "((a|b)){0}"] do
+      assert Rx.run(p, [], "ab", [:global]) == :re.run("ab", p, [:global]), p
+    end
+  end
+
+  test "a zero count still leaves the next lookahead at the start" do
+    p = "x{0}(?=a)b*A"
+    assert :re.run("A", p, [:caseless]) == :nomatch
+    assert {:match, _} = :re.run("A", p, [:caseless, :no_start_optimize])
+    assert_raise ErlangError, fn -> Rx.run(p, [:caseless], "A", []) end
+  end
+
   test "a multiline anchor following a positive lookahead changes PCRE 8's search" do
     for p <- ["(?=b)^b[^a]", "(?=b)^(?!a)b", "(?=b)\\b^b"] do
       subject = "b a\n"

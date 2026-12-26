@@ -345,11 +345,45 @@ defmodule GlaPlus.Compiler do
     :global => GlaPlus.Models.Global
   }
 
+  # One translation may compile the same code twice (closures with
+  # effects), then read its atoms again to order terms. Keep only the
+  # inputs across passes. Another translation must see any changed BEAM.
+  @doc false
+  def with_inputs(fun) do
+    previous = Process.put(:gla_inputs, %{})
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(:gla_inputs, previous), else: Process.delete(:gla_inputs)
+    end
+  end
+
+  defp input(key, read) do
+    case Process.get(:gla_inputs) do
+      nil ->
+        read.()
+
+      %{^key => value} ->
+        value
+
+      _ ->
+        value = read.()
+        # Reading the atoms also reads the Core Erlang.
+        Process.put(:gla_inputs, Map.put(Process.get(:gla_inputs), key, value))
+        value
+    end
+  end
+
+  defp source_module(Registry) do
+    if Process.get(:gla_registry) == :source, do: Registry, else: Map.fetch!(@models, Registry)
+  end
+
+  defp source_module(mod), do: Map.get(@models, mod, mod)
+
   defp core_of(mod, dirs \\ []) do
-    # (registry: :source in the scenario: Elixir's own Registry)
-    if mod == Registry and Process.get(:gla_registry) == :source,
-      do: Loader.core(mod, dirs),
-      else: Loader.core(Map.get(@models, mod, mod), dirs)
+    source = source_module(mod)
+    input({:core, source, dirs}, fn -> Loader.core(source, dirs) end)
   end
 
   # Library modules that a behaviour reaches through a module held in a
@@ -1079,6 +1113,10 @@ defmodule GlaPlus.Compiler do
   own name. (What "an existing atom" means for the scenario's modules.)
   """
   def module_atoms(mod, beam_dirs \\ []) do
+    input({:atoms, mod, source_module(mod), beam_dirs}, fn -> read_atoms(mod, beam_dirs) end)
+  end
+
+  defp read_atoms(mod, beam_dirs) do
     case core_of(mod, beam_dirs) do
       {:ok, core} ->
         names = for {name, _} <- :cerl.module_defs(core), do: :cerl.fname_id(name)

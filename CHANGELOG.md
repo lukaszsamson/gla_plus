@@ -34,6 +34,18 @@
 - `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
   `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
   arguments, as the BEAM does; the check had a `badarg` in the caller.
+- gen_statem: the timeout `update` in a state enter call is resolved together
+  with the timeouts of the callback before it, and `{:postpone, false}` there
+  also takes back the `:postpone` of a `repeat_state`. The reply of
+  `{:stop_and_reply, ...}` reaches a caller on another node when the module
+  has no `terminate/3`.
+- With a clock, `:sys.get_state` starts the integer idle timeout of a GenServer
+  again, as gen_server does.
+- A cast to something that is no server, such as `{:ok, pid}`, raises
+  `FunctionClauseError`; the check had `:ok`. A cast to a `:via` name of a
+  `Registry` that is not there is `:ok`; the check raised `ArgumentError`.
+- `demonitor` with `:flush` removes the first five-element tuple with the
+  reference, whatever its tag is, and nothing while the monitor is active.
 
 ## 0.1.0-beta.3
 

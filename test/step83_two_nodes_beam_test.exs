@@ -9,7 +9,7 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
   sides: which pids are the same one is compared, not who they are.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -72,7 +72,11 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
       outcomes =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))
 
-      seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.Plan, unquote(left), unquote(right))
+      seen =
+        ModelCase.peer_trials(@trials, fn ->
+          TwoNodes.run(dir, Fix.Plan, unquote(left), unquote(right))
+        end)
+
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
   end

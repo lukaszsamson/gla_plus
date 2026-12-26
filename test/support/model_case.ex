@@ -37,6 +37,31 @@ defmodule GlaPlus.ModelCase do
   @doc "Observe the clients' results without asking for a witness of a second outcome."
   def results(view), do: view.result
 
+  @doc """
+  Overlap independent trials on fresh pairs of nodes. Let all the pairs
+  stop before raising an error from any one of them.
+  """
+  def peer_trials(count, run) do
+    1..count
+    |> Task.async_stream(
+      fn _ ->
+        try do
+          {:ok, run.()}
+        catch
+          kind, reason -> {:error, kind, reason, __STACKTRACE__}
+        end
+      end,
+      max_concurrency: 3,
+      timeout: :infinity
+    )
+    |> Enum.to_list()
+    |> Enum.map(fn
+      {:ok, {:ok, value}} -> value
+      {:ok, {:error, kind, reason, stack}} -> :erlang.raise(kind, reason, stack)
+      {:exit, reason} -> exit(reason)
+    end)
+  end
+
   @doc "Terminal observations as Elixir-syntax strings, sorted."
   def terminals(result), do: result.terminals |> Enum.map(&Value.plain/1) |> Enum.sort()
 

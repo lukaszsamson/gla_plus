@@ -3,7 +3,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   Distributed calls compared with the same program on two peers.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 300_000
@@ -181,7 +181,9 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert outcomes(r) == [{{:ok, expected}, {:ok, :ok}}]
 
     real =
-      for _ <- 1..3, do: TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
+      ModelCase.peer_trials(3, fn ->
+        TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
+      end)
 
     assert Enum.uniq(real) == [{{:ok, expected}, {:ok, :ok}}]
   end
@@ -366,7 +368,12 @@ defmodule GlaPlus.Step140DistributedCallsTest do
            Check.format(r)
 
     model = outcomes(r)
-    real = for _ <- 1..3, do: TwoNodes.run(dir, Fix.DistributedCalls, :cut_by_server, :serve)
+
+    real =
+      ModelCase.peer_trials(3, fn ->
+        TwoNodes.run(dir, Fix.DistributedCalls, :cut_by_server, :serve)
+      end)
+
     assert Enum.all?(real, &(&1 in model)), inspect({real, model})
     # (the monitor's noconnection is the node's own, and comes before a
     # reply that needs a new link)

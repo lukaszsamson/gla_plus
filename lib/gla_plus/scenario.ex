@@ -108,6 +108,16 @@ defmodule GlaPlus.Scenario do
   functions of the view (`t:cover_entry/0`) of which some reachable
   state, or some end of a run, must make each true. A check that would
   pass without that is `:not_covered` (see `GlaPlus.Check`).
+
+  `eventually: [{Mod, :fun}]` names predicates of the view that must be
+  true at some state of every run, also of a run that never ends (a
+  server with a ticker, a consumer that polls). Only fair runs count: a
+  process that can go on does, a message that was sent arrives (between
+  two nodes while they are connected), a timer that is due fires. Not
+  certain are a cut, a node that stops or starts, and the timeout of a
+  call. A run that a bound cuts off is no counterexample. The steps of a
+  node are taken apart then, and `search: {:random, ...}` is refused. See
+  the guide "Scenarios and properties", "What must happen in the end".
   """
 
   defstruct name: nil,
@@ -189,6 +199,9 @@ defmodule GlaPlus.Scenario do
             # {name, law}
             cover: [],
             cover_finally: [],
+            # predicates of the view that must hold at some state of every
+            # fair run (step 192, GlaFair in the kernel)
+            eventually: [],
             # generic checks that are asked for by name, see @checks
             checks: [],
             # abstract specifications the model has to refine:
@@ -271,6 +284,7 @@ defmodule GlaPlus.Scenario do
           finally: [law()],
           cover: [cover_entry()],
           cover_finally: [cover_entry()],
+          eventually: [law()],
           checks: [atom()],
           refines: [{module() | Path.t(), keyword()}],
           properties: [String.t()],
@@ -356,7 +370,7 @@ defmodule GlaPlus.Scenario do
       not s.lifecycle and
       s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and s.cover == [] and
       s.refines == [] and s.properties == [] and s.replay == [] and
-      s.registry == :model and s.checks -- @end_checks == [] and
+      s.registry == :model and s.checks -- @end_checks == [] and s.eventually == [] and
       not random?(s)
   end
 
@@ -372,16 +386,16 @@ defmodule GlaPlus.Scenario do
   @doc """
   The scenario's properties that are Elixir functions, in the order in
   which they are compiled: `{:always | :finally | :map | :cover |
-  :cover_finally | :observe, Mod, fun, args}` (`:map`: the value of a
-  variable of an abstract specification, see `refines:`; `:cover` and
-  `:cover_finally`: the entries of `cover:` and `cover_finally:`, in the
-  order of `covers/1`). The function is called with the view and then
+  :cover_finally | :eventually | :observe, Mod, fun, args}` (`:map`: the
+  value of a variable of an abstract specification, see `refines:`;
+  `:cover` and `:cover_finally`: the entries of `cover:` and
+  `cover_finally:`, in the order of `covers/1`). The function is called with the view and then
   `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
           [
-            {:always | :finally | :map | :cover | :cover_finally | :observe, module(), atom(),
-             [arg()]}
+            {:always | :finally | :map | :cover | :cover_finally | :eventually | :observe,
+             module(), atom(), [arg()]}
           ]
   def elixir_props(%__MODULE__{} = s) do
     for(inv <- s.invariants, not is_binary(inv), do: prop(:always, inv)) ++
@@ -395,6 +409,7 @@ defmodule GlaPlus.Scenario do
         {_name, at, m, f, args} <- covers(s),
         do: {if(at == :any, do: :cover, else: :cover_finally), m, f, args}
       ) ++
+      for(law <- s.eventually, do: prop(:eventually, law)) ++
       case s.observe do
         law when is_tuple(law) -> [prop(:observe, law)]
         _ -> []
@@ -555,6 +570,11 @@ defmodule GlaPlus.Scenario do
             "finally: takes Elixir functions ({Module, :function} or {Module, :function, args}), got #{inspect(f)}"
     end
 
+    unless is_list(s.eventually) and Enum.all?(s.eventually, &law?/1) do
+      raise ArgumentError,
+            "eventually: takes a list of Elixir functions ({Module, :function} or {Module, :function, args}), got #{inspect(s.eventually)}"
+    end
+
     for {key, entries} <- [cover: s.cover, cover_finally: s.cover_finally] do
       unless is_list(entries) and
                Enum.all?(entries, fn
@@ -587,7 +607,9 @@ defmodule GlaPlus.Scenario do
     # call is named, as {Module, :function})
     for law <-
           Enum.reject(s.invariants, &is_binary/1) ++
-            s.finally ++ [s.observe] ++ for({_, _, m, f, a} <- cover_list(s), do: {m, f, a}),
+            s.finally ++
+            s.eventually ++
+            [s.observe] ++ for({_, _, m, f, a} <- cover_list(s), do: {m, f, a}),
         match?({_, _, _}, law),
         {m, f, args} = law,
         not plain?(args) do
@@ -918,8 +940,8 @@ defmodule GlaPlus.Scenario do
   Finding no violation that way is not a pass (the result is
   `:no_violation_found`). What needs every run is refused with an
   `ArgumentError`: `checks: [:one_outcome]` (that all finished runs end
-  alike), temporal `properties:` and `refines:` (GLA+ has not checked
-  how TLC's simulation mode treats a temporal formula).
+  alike), `eventually:`, temporal `properties:` and `refines:` (GLA+ has
+  not checked how TLC's simulation mode treats a temporal formula).
   """
   @spec check_search!(t()) :: t()
   def check_search!(%__MODULE__{search: :exhaustive} = s), do: s
@@ -961,6 +983,13 @@ defmodule GlaPlus.Scenario do
         refuse_random(
           "refines:",
           "a refinement is a temporal formula, and how TLC's simulation mode checks one on a run that is cut at its depth has not been established for GLA+; check it with search: :exhaustive"
+        )
+
+    if s.eventually != [],
+      do:
+        refuse_random(
+          "eventually:",
+          "that something happens in every run is a statement about whole runs, and a random run is cut at its depth; check it with search: :exhaustive"
         )
 
     %{s | search: {:random, Keyword.take(opts, [:runs, :depth, :seed])}}

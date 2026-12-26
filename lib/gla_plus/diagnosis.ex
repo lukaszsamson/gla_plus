@@ -21,6 +21,12 @@ defmodule GlaPlus.Diagnosis do
   def run(result, scenario), do: elem(analyze(result, scenario), 1)
 
   @doc "Read the trace once for the graph and optional order comparison."
+  def analyze(%Check{kind: :counterexample, violated: %{kind: :eventually}}, _scenario) do
+    {nil,
+     {:error,
+      "a counterexample of eventually: is a run in which something never happens: there is no last step to explain, and no order to compare"}}
+  end
+
   def analyze(%Check{kind: :counterexample, dir: dir} = result, scenario) when is_binary(dir) do
     scenario = Scenario.new(scenario)
 

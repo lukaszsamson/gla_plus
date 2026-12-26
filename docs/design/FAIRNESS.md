@@ -1,7 +1,9 @@
 # Fairness and the first liveness law: design note
 
-Status: a note, nothing of it is implemented. Plan item 9 of
-`HLD_DRAFT_MERGED.txt`.
+Status: `eventually:` is implemented (step 192: items 1, 2 and 4 of the
+order of work below). `leads_to:` and `Laws.answered/1` are not. Where the
+implementation differs from the text, the text says so ("As built"). Plan
+item 9 of `HLD_DRAFT_MERGED.txt`.
 
 ## What there is today
 
@@ -57,6 +59,27 @@ Not fair, on purpose:
   or waits, as today;
 - a choice of the environment (`choose`), a timeout of a call within its
   budget: either branch may be taken for ever.
+
+As built (`GlaFair` in `GlaKernel.tla`):
+
+- One condition for each pair of sender and receiver, not one for each kind
+  of signal: a pair that talks for ever would meet the condition for all,
+  and the message of another could wait.
+- A cut is a step of the process whose code calls `Node.disconnect/1`. The
+  kernel works out from the state whether the next step of a process is a
+  cut, and asks nothing of the process then. It cannot do so for a cut in a
+  callback of a gen_statem, in `terminate/2`, or directly behind a failed
+  call or the start of a process: such a cut is certain.
+- A kill from outside cannot be told from another step of the process whose
+  code has `Process.exit/2`. It is certain, as that process's other steps.
+- The timeout of a call is not certain, as the list says. A call that nobody
+  answers then waits for ever, and `eventually:` can have a counterexample
+  that the BEAM, where the call exits, does not have.
+- `WF_vars(A)` is not used. TLC works out `ENABLED A` without keeping the
+  values of `LET`, which took it more than 25 seconds for one step of code
+  that calls `:global.trans` (588 states, checked in 1.4 s without it). The
+  kernel has a predicate of the state for "the process can go on"
+  (`GlaCanRun`), and weak fairness is written with that.
 
 Never fairness for a safety result: `always:` and `finally:` are checked
 as today, without `GlaFair`.
@@ -126,6 +149,40 @@ again. It is a loop of views. So:
   first state where the predicate is false. A control "the same check
   without `GlaFair`" therefore shows nothing; the control is the check
   with the fairness of one process taken out.
+
+**This answer was wrong: a liveness check with the VIEW can pass a program
+that fails.** TLC keeps one step from a state to a state of its graph. Where
+two processes lead from one state to the same view, the graph has the step
+of one of them, and the other seems never to go on. No run is fair then, and
+every property holds. The smallest example is `two_turners` of
+`test/fixtures/eventually.ex`: two processes that turn a bit of a table over
+for ever, and a predicate that is never true.
+
+| | states | violated, for the fingerprints 0 to 9 |
+|---|---|---|
+| without VIEW | 31 | 10 of 10 |
+| with VIEW | 19 | 0 of 10 |
+
+The four properties above have one process that never ends, so they could
+not show it. A liveness check has `last` in its states, although that costs
+2.0 to 3.0 times as many (STEP41, step 192): the limit of twice the states
+was meant for a VIEW that gives the right answer.
+
+### Answer to 2 (step 192)
+
+A liveness check takes the steps of a node apart and tries every step
+(`Scenario.node_steps?/1` is false with `eventually:`). The reduced graph was
+not tried: from a state with a preferred step it lacks the steps of the other
+processes, so the fault of the VIEW is to be expected there too.
+
+### Answer to 3 (step 192)
+
+A server with three callers and a ticker: 470 states and 1.5 s without
+`eventually:`, 1,297 states and 2.8 s with it, 421 MB and 850 MB. The small
+programs of step 96 took 1.2 to 2.5 times as long. Its `:pg` program (146,464
+states, 45 s) did not finish in 15 minutes. That is more than ten times
+slower, so the guide says that liveness is a check for small scenarios. The
+table is in STEP41, step 192.
 
 ## Counterexamples
 

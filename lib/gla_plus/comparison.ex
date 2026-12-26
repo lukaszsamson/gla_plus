@@ -19,6 +19,7 @@ defmodule GlaPlus.Comparison do
       cover: r.cover,
       trace_length: length(r.trace || []),
       trace: r.trace,
+      loop: Map.get(r, :loop),
       states: r.states && :erlang.binary_to_term(r.states),
       runs: for({config, _ms} <- r.stats[:tlc_runs] || [], do: config),
       stats: r.stats |> untimed() |> Map.drop(if stopped, do: [:checked], else: [])

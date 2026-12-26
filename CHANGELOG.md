@@ -26,6 +26,11 @@
 - `spawn_opt` and `Process.spawn` with `monitor: [tag: term]` are in the
   model, with `link` too, and `monitor: []` is `monitor`. Another monitor
   option stops the check with a message that names it.
+- `eventually: [{Mod, :fun}]` checks that a predicate of the view is true at
+  some state of every fair run, also of a run that never ends. A
+  counterexample without an end has the step it goes back to in `loop`.
+  Experimental, and for small scenarios: it costs two to three times the
+  states and a search for cycles. See the guide "Scenarios and properties".
 - `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
   `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
   arguments, as the BEAM does; the check had a `badarg` in the caller.

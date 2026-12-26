@@ -167,6 +167,13 @@ No counterexample to these, apart from the findings above, in every mode that fi
 
 ## Source against the written model
 
+Since this was run (step 190), the written model monitors a linked task as
+the running Elixir does: on 1.19 and 1.20 by a request after `spawn_link`.
+So the first sentence below and the row of `crash_trapping` and `zip_crash`
+describe the model before that change, and the model's state counts for
+linked streams on 1.20 under "State counts and times" are from before it
+too. The campaign was not run again.
+
 Every scenario ran with both on 1.20.5; on 1.21.0-rc.0 those that end soon.
 The written model starts linked tasks as 1.21 does (monitored from the
 start), on every version. The differences:
@@ -182,6 +189,11 @@ Not compared, because one or both did not finish: async `nolink3`,
 `race2_kill`, `sup_dies`, `sup_dies_link`, `foreign` on 1.20.
 
 ## GLA+ gaps
+
+The first three were taken up in step 190: the guide says what
+`async_signals` does not delay, the vacuous result names `expect_exit:`, and
+the reason of a failed law with arguments shows the results and states of the
+view. They are left here as they were found.
 
 - **A message is in the mailbox when it is sent, also with `async_signals: true`** (unless a signal of the same sender is still on its way). So `ordered3` with linked tasks passes exhaustively, async, on all versions, and yet the BEAM has `{:exit, :normal}` for an `off_heap` caller. The manifest of a run says so ("off_heap queues ... are not covered"); the guide's text on `async_signals` does not. Smallest case: `gaps/relay.exs`, a pass with the one end `:direct`; `beam/relay.exs 30` saw `:relayed` first 2 times in 3,049,605 (1.19.7), 4 in 2,107,641 (1.20.5) and 0 in 2,804,252 (1.21.0-rc.0) with `off_heap`, never with the default. The copy `late_reply` stands in for it here.
 - **A pass needs every exit named.** With `allow_crash: true` and a task that is killed, a check whose laws all hold is `INCONCLUSIVE vacuous: no run reaches a successful terminal state (probe: :no_error)`. The text does not say that an exit missing from `expect_exit:` is why. Smallest case: `campaigns/stdlib_spike/async_stream/halted.exs` with `allow_crash: true` in place of `expect_exit:`. And `expect_exit:` cannot name a reason that holds a pid or a call's arguments, such as the helper's `{:noproc, {GenServer, :call, _}}`.

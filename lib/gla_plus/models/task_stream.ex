@@ -109,18 +109,28 @@ defmodule GlaPlus.Models.TaskStream do
   # What the monitor process calls to start one task. Before 1.21 it asks
   # for the monitor of a linked task afterwards, as of one under a
   # supervisor: a task that has ended by then is reported as :noproc.
+  # (`$ancestors` of a linked task: the monitor process, which has none
+  # itself. One under a supervisor has the supervisor's, from its own code.)
   if @task_announces do
     defp spawner(:link, owner) do
       fn ->
+        ancestors = [self()]
+
         {pid, ref} =
-          Process.spawn(fn -> Task.Supervised.reply(owner, [], :nomonitor) end, [:link, :monitor])
+          Process.spawn(fn -> Task.Supervised.reply(owner, ancestors, :nomonitor) end, [
+            :link,
+            :monitor
+          ])
 
         {:ok, :link, pid, ref}
       end
     end
   else
     defp spawner(:link, owner) do
-      fn -> {:ok, :link, spawn_link(fn -> Task.Supervised.reply(owner, [], :nomonitor) end)} end
+      fn ->
+        ancestors = [self()]
+        {:ok, :link, spawn_link(fn -> Task.Supervised.reply(owner, ancestors, :nomonitor) end)}
+      end
     end
   end
 

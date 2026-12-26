@@ -783,10 +783,18 @@ defmodule GlaPlus.Emit do
   defp term(t) when is_tuple(t) and tuple_size(t) > 0 and elem(t, 0) != :pid,
     do: "TTup(<<" <> (t |> Tuple.to_list() |> Enum.map_join(", ", &term/1)) <> ">>)"
 
-  defp term(l) when is_list(l) and l != [],
-    do: "TList(<<" <> Enum.map_join(l, ", ", &term/1) <> ">>)"
+  # (an improper list: its elements and its tail)
+  defp term([_ | _] = l) do
+    case proper(l, []) do
+      {items, []} -> "TList(<<" <> Enum.map_join(items, ", ", &term/1) <> ">>)"
+      {items, tail} -> "TImp(<<" <> Enum.map_join(items, ", ", &term/1) <> ">>, #{term(tail)})"
+    end
+  end
 
   defp term(t), do: Compiler.literal!(t)
+
+  defp proper([h | t], acc), do: proper(t, [h | acc])
+  defp proper(tail, acc), do: {Enum.reverse(acc), tail}
 
   defp names_pid?({:pid, name}) when is_atom(name), do: true
   defp names_pid?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&names_pid?/1)

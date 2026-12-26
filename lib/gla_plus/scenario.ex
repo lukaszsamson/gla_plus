@@ -306,6 +306,10 @@ defmodule GlaPlus.Scenario do
   @tla_files Path.wildcard(Path.join([__DIR__, "..", "..", "priv", "tla", "*"]))
   for file <- @tla_files, do: @external_resource(file)
 
+  @written ~w(ans arg args attempt bs content data from idx ix limit msg old pc period
+              reason req state times type val)
+  @generated ~r/^((x|spawned)\d+|gla[A-Z0-9].*)$/
+
   @reserved @tla_files
             |> Enum.map(&File.read!/1)
             |> Enum.join("\n")
@@ -318,6 +322,10 @@ defmodule GlaPlus.Scenario do
             |> then(&Regex.scan(~r/\b[a-z][a-zA-Z0-9]*\b/, &1))
             |> List.flatten()
             |> Kernel.++(~w(self to))
+            # what the text that GlaPlus.Emit, Compiler and Check write has
+            # beside that: parameters and bound variables (names of `gla`
+            # and an upper-case letter: @generated)
+            |> Kernel.++(@written)
             |> Enum.uniq()
   # Generic checks a scenario asks for by name (`checks:`).
   @checks [
@@ -527,9 +535,9 @@ defmodule GlaPlus.Scenario do
       # would be a *typed* TLC model value, which cannot be compared with
       # values of other kinds.
       unless text =~ ~r/^[a-z][a-zA-Z0-9]+$/ and text not in @reserved and
-               not (text =~ ~r/^(x|spawned)\d+$/) do
+               not (text =~ @generated) do
         why =
-          if text in @reserved or text =~ ~r/^(x|spawned)\d+$/,
+          if text in @reserved or text =~ @generated,
             do: "is a name the model's own TLA+ uses; choose another (callerA, worker1, ...)",
             else: "must be at least two characters and match [a-z][a-zA-Z0-9]+"
 

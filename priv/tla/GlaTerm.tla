@@ -636,6 +636,12 @@ GuardErr(r) == IF r = IntOverflow
                ELSE IF IsUnsupported(r)
                THEN Assert(FALSE, "GLA_UNSUPPORTED code reached inside a guard")
                ELSE FALSE
+\* does a receive clause take the message, when working that out failed? An
+\* error of the program's is no; what the model cannot say stops the check
+GlaRecvErr(r, gla_text) == IF RawReason(r) = IntOverflow
+               THEN Assert(FALSE, "GLA_OVERFLOW integer bound exceeded inside a receive clause")
+               ELSE IF IsUnsupported(RawReason(r)) THEN Assert(FALSE, gla_text)
+               ELSE FALSE
 
 -----------------------------------------------------------------------------
 (* BIFs. Each returns Ok(term) or Err(reason). *)
@@ -907,6 +913,13 @@ OSend(to, msg, k, env, h, loc)  == [tag |-> "send", to |-> to, msg |-> msg,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]
 OMultiSend(to, msg, k, env, h, loc) == [tag |-> "send", to |-> to, msg |-> msg, noconnect |-> TRUE,
                                         k |-> k, env |-> env, h |-> h, loc |-> loc]
+\* send/3: gla_nc, was noconnect given? The value (ok, or noconnect without
+\* a link: GlaNoLink in the kernel) is read from gla_choice.
+GlaOSendOpts(to, msg, opts, k, env, h, loc) ==
+  [tag |-> "send", to |-> to, msg |-> msg,
+   gla_nc |-> \E i \in 1..Len(opts.l) : opts.l[i] = TAtom("noconnect"),
+   k |-> k, env |-> [x \in DOMAIN env \cup {"gla_choice"} |->
+                       IF x = "gla_choice" THEN TAtom("ok") ELSE env[x]], h |-> h, loc |-> loc]
 OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> val,
                                       k |-> k, env |-> env, h |-> h, loc |-> loc]
 (* A nondeterministic choice among the elements of the list opts. *)

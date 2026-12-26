@@ -4,6 +4,9 @@ defmodule GlaPlus.Loader do
   the same way Lynx does.
   """
 
+  # who holds the lock of compile_file/1, in the process that compiles
+  @requester {__MODULE__, :requester}
+
   @doc """
   Compiles a source file once per VM and returns `[{module, beam_binary}]`.
   Modules compiled in memory have no `.beam` on disk, so the binaries are
@@ -22,9 +25,16 @@ defmodule GlaPlus.Loader do
         # compiler options set here are the VM's, not the caller's)
         # ({resource, requester}: the requester is the caller, so a file
         # that compiles another while it is compiled is not kept waiting)
+        requester = Process.get(@requester, self())
+
         :global.trans(
-          {{__MODULE__, :compile}, self()},
-          fn -> compile_once(path, key) end,
+          {{__MODULE__, :compile}, requester},
+          fn ->
+            apart(fn ->
+              if requester != self(), do: Process.put(@requester, requester)
+              compile_once(path, key)
+            end)
+          end,
           [node()]
         )
 
@@ -40,6 +50,46 @@ defmodule GlaPlus.Loader do
         end
 
         mods
+    end
+  end
+
+  @doc false
+  # For something that links processes or ports to the process that asks
+  # for it (Elixir's compiler, System.cmd/3): a caller that traps exits
+  # would find an {:EXIT, _, :normal} of each in its mailbox. For such a
+  # caller it runs in a process of its own.
+  def apart(fun) do
+    if Process.info(self(), :trap_exit) == {:trap_exit, true},
+      do: in_process(fun),
+      else: fun.()
+  end
+
+  defp in_process(fun) do
+    {me, ref} = {self(), make_ref()}
+
+    {pid, mon} =
+      spawn_monitor(fn ->
+        answer =
+          try do
+            {:ok, fun.()}
+          catch
+            kind, reason -> {:raise, kind, reason, __STACKTRACE__}
+          end
+
+        send(me, {ref, answer})
+      end)
+
+    receive do
+      {^ref, answer} ->
+        Process.demonitor(mon, [:flush])
+
+        case answer do
+          {:ok, value} -> value
+          {:raise, kind, reason, stack} -> :erlang.raise(kind, reason, stack)
+        end
+
+      {:DOWN, ^mon, _, ^pid, reason} ->
+        exit(reason)
     end
   end
 

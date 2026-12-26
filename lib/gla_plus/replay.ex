@@ -523,7 +523,7 @@ defmodule GlaPlus.Replay do
   # A term of the scenario as Elixir code; {:pid, name} is that process
   # (of a name the scenario does not have: a tuple like any other).
   defp code({:pid, name} = t, names) when is_atom(name),
-    do: if(name in names, do: var(name), else: inspect(t))
+    do: if(name in names, do: var(name), else: inspect(t, printable_limit: :infinity))
 
   defp code(t, names) when is_tuple(t),
     do: "{" <> (t |> Tuple.to_list() |> Enum.map_join(", ", &code(&1, names))) <> "}"
@@ -545,7 +545,7 @@ defmodule GlaPlus.Replay do
       end) <> "}"
   end
 
-  defp code(t, _names), do: inspect(t, limit: :infinity)
+  defp code(t, _names), do: inspect(t, limit: :infinity, printable_limit: :infinity)
 
   defp wrap(text) do
     text

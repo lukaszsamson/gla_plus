@@ -817,7 +817,7 @@ defmodule GlaPlus.Check do
                   "rescue of an error {:badarg, term}, or of {:badkey, key, term} with a term that is no map: the message of the exception is made with inspect"
 
                 -13 ->
-                  "inspect of a float, of an improper list or of text that is not ASCII"
+                  "inspect of a struct, of a float, of an improper list or of text that is not ASCII"
 
                 -14 ->
                   "to_existing_atom (binary_to_existing_atom, list_to_existing_atom) of a name that no code of the scenario contains: the BEAM may have that atom (OTP, Elixir and the dependencies make many), the model cannot know"

@@ -420,7 +420,7 @@ defmodule GlaPlus.Diagnosis do
                                [] OTHER -> FALSE
     GlaDiagNext ==
       /\\ Next
-      /\\ gla_diag_failed' = (gla_diag_failed \\/ ~#{inv}')
+      /\\ gla_diag_failed' = (gla_diag_failed \\/ ~#{inv})
       /\\ UNCHANGED gla_diag_order
       /\\ (last'.p = #{q} /\\ last'.act \\in {"recv","receive","resume"}) =>
            Len(mbox'[#{q}]) < Len(mbox[#{q}])
@@ -434,7 +434,7 @@ defmodule GlaPlus.Diagnosis do
                  /\\ gla_diag_values' = Append(gla_diag_values,gla_diag_order[n+1])
             ELSE /\\ new = old \\/ (\\E j \\in DOMAIN old : new = RemoveAt(old,j))
                  /\\ UNCHANGED gla_diag_values
-    #{probe()}
+    #{probe(inv)}
     """
   end
 
@@ -451,12 +451,16 @@ defmodule GlaPlus.Diagnosis do
     """
   end
 
-  defp probe do
+  # (gla_diag_failed: the property was false in a state before this one.
+  # Asked of this state here, and not of the next one in GlaDiagNext:
+  # TLC takes far longer to evaluate a property compiled from Elixir for
+  # a primed state inside the action.)
+  defp probe(inv) do
     """
     GlaDiagEnd == IF SuccessTerminal THEN "success" ELSE IF NoCrash THEN "unfinished" ELSE "crash"
     GlaDiagProbe ==
       (halt = <<>> /\\ Ended) =>
-        PrintT(<<"GLA_TERMINAL", <<gla_diag_order, gla_diag_failed, gla_diag_values, GlaDiagEnd>>>>)
+        PrintT(<<"GLA_TERMINAL", <<gla_diag_order, gla_diag_failed \\/ ~#{inv}, gla_diag_values, GlaDiagEnd>>>>)
     """
   end
 
@@ -507,7 +511,7 @@ defmodule GlaPlus.Diagnosis do
            [] OTHER -> FALSE
     GlaDiagNext ==
       /\\ Next
-      /\\ gla_diag_failed' = (gla_diag_failed \\/ ~#{inv}')
+      /\\ gla_diag_failed' = (gla_diag_failed \\/ ~#{inv})
       /\\ UNCHANGED gla_diag_order
       /\\ LET n == Len(gla_diag_values)
              size == Len(gla_diag_order)
@@ -527,7 +531,7 @@ defmodule GlaPlus.Diagnosis do
                                        ELSE FALSE
                            IN /\\ last'.in.from = GlaDiagCaller[idx]
                               /\\ gla_diag_values' = Append(gla_diag_values, <<same, st'[#{srv}], last'.loc>>)
-    #{probe()}
+    #{probe(inv)}
     """
   end
 

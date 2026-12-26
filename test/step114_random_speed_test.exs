@@ -50,11 +50,16 @@ defmodule GlaPlus.Step114RandomSpeedTest do
     text = File.read!(@kernel)
     all = block(text, "\nGlaAllSteps(gla_any) ==", "\nKernelStep(gla_any) ==")
 
-    # (Via1(Op, x) is Op(x))
-    sim =
-      text
-      |> block("\nGlaSimNext(gla_any) ==", "\nGlaSimGoOn ==")
-      |> String.replace("Via1(GlaProcessStep, p)", "GlaProcessStep(p)")
+    # The full search scans for pending exits once. Simulation tries
+    # one process at a time with the same guard.
+    sim = block(text, "\nGlaSimNext(gla_any) ==", "\nGlaSimGoOn ==")
+
+    assert all =~
+             ~S|\E gla_clear \in {NoPendingExits} : \E p \in Procs : GlaProcessStep(p, gla_clear)|
+
+    assert sim =~ "Via2(GlaProcessStep, p, NoPendingExits)"
+    all = String.replace(all, "GlaProcessStep(p, gla_clear)", "GlaProcessStep(p)")
+    sim = String.replace(sim, "Via2(GlaProcessStep, p, NoPendingExits)", "GlaProcessStep(p)")
 
     names = fn body ->
       Regex.scan(

@@ -243,8 +243,12 @@ Evened(D, n, m) ==
                 IN IF Len(d) = 7 THEN [e EXCEPT ![7] = {<<a[1], moved(d[3], a[1], a[2])>> : a \in @}] ELSE e : d \in D}
 \* a nodedown that is not reported to the other nodes
 GnQuietDown(d) == d \in sys.gnRemoving \/ ~(GlaConnectAll /\ ManyNodes)
-GnLo(e) == CHOOSE n \in e : \A m \in e : ~TermLess(m, n)
-GnHi(e) == CHOOSE n \in e : n # GnLo(e)
+\* The order of the two ends of a link never changes. TLC computes
+\* these constant functions once, including for links not up at first.
+GnLower == [e \in AllLinks |-> CHOOSE n \in e : \A m \in e : ~TermLess(m, n)]
+GnHigher == [e \in AllLinks |-> CHOOSE n \in e : n # GnLower[e]]
+GnLo(e) == GnLower[e]
+GnHi(e) == GnHigher[e]
 \* The exchange of names over a new connection (the lockers, the
 \* resolvers, resolved and new_nodes): the two nodes, the nodes each has
 \* locked (ga of the smaller, gb of the other), the conflicts decided,
@@ -795,7 +799,9 @@ Settled == ~GnChanging /\ sys.connecting = {} /\ sys.doomed = {} /\ \A p \in Pro
 Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
 HardDoom == {d \in sys.doomed : d[3] # d[1]}
 MailboxReady(p) == Between(p, p) = {} /\ ~\E d \in sys.doomed : d[1] = p /\ d[4] = "link"
-Calm == GlaAsyncSignals \/ ((\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link")
+NoPendingExits == (\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link"
+CalmWith(gla_clear) == GlaAsyncSignals \/ gla_clear
+Calm == CalmWith(NoPendingExits)
 (* What another node is told of a death (step 124). The DOWN message for a *)
 (* process of another node, and the exit signal of a link to one, are on   *)
 (* their way like a message: entries of sys.doomed from the process that   *)
@@ -5172,13 +5178,13 @@ GlaKind(p) ==
   ELSE <<0, {}>>
 GlaFirst(gla_any) == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 
-\* Calm scans every process for a death still to deliver. Check it
-\* once before trying the actions of a live process. Bury must be able
-\* to run while a death is pending, and NodeUp never needed Calm.
-\* KernelStep's priority branch checks the same guard separately.
-GlaProcessStep(p) ==
-  \/ Bury(p)
-  \/ /\ halt = <<>> /\ Alive(p) /\ Calm
+\* Scan for pending exits once per state. If there are none, Bury
+\* cannot apply. Keep both alternatives of CalmWith in the action:
+\* with async signals TLC can generate the same successor from both.
+\* NodeUp runs independently of Calm.
+GlaProcessStep(p, gla_clear) ==
+  \/ ~gla_clear /\ Bury(p)
+  \/ /\ halt = <<>> /\ Alive(p) /\ CalmWith(gla_clear)
      /\ \/ Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p)
         \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
         \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
@@ -5186,17 +5192,13 @@ GlaProcessStep(p) ==
         \/ NodeDown(p)
   \/ NodeUp(p)
 
-(* The parameter of GlaFirst, GlaAllSteps, KernelStep, LocalStep and       *)
-(* GlaSimNext is not used, and Next and GlaSimNext take the large part of  *)
-(* the step through Via1. Before it explores, TLC asks of each definition  *)
-(* without parameters, in every module that has it, whether it is a        *)
-(* constant, by a walk of the text with all operators written out: seconds *)
-(* for the whole step, longer than a small model takes. It does not ask of *)
-(* a definition with a parameter, nor follow an operator given as an       *)
-(* argument (see Via2). So a definition that has the whole step in it      *)
-(* needs a parameter.                                                      *)
+(* The unused parameter of GlaFirst, GlaAllSteps, KernelStep and          *)
+(* GlaSimNext keeps TLC from expanding the whole step at startup. For     *)
+(* each definition without parameters TLC walks the text with operators   *)
+(* written out to see if the definition is constant. It does not follow   *)
+(* an operator given as an argument (ViaStep and Via2).                    *)
 GlaAllSteps(gla_any) ==
-  \/ \E p \in Procs : GlaProcessStep(p)
+  \/ \E gla_clear \in {NoPendingExits} : \E p \in Procs : GlaProcessStep(p, gla_clear)
   \/ \E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)
   \/ \E m \in sys.mons : LateDown(m)
   \/ \E t \in sys.timers : Fire(t) \/ Forget(t) \/ Land(t)
@@ -5216,6 +5218,11 @@ GlaAllSteps(gla_any) ==
   \/ CallStall
   \/ Stutter
 
+GlaOrdinaryAfter ==
+  /\ gla_turn' = 0
+  /\ gla_far' = GlaFarNext(NoProc, "")
+  /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+
 KernelStep(gla_any) ==
   \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst(gla_any) ELSE {}} :
     IF gla_c # {}
@@ -5227,7 +5234,7 @@ KernelStep(gla_any) ==
            /\ gla_doze' = IF x[2] = 3
                           THEN gla_doze \cup {<<x[1], frame[x[1]], GlaDozeSeen(x[1], frame[x[1]])>>}
                           ELSE gla_doze
-    ELSE GlaAllSteps(gla_any) /\ gla_turn' = 0 /\ gla_far' = GlaFarNext(NoProc, "") /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+    ELSE GlaAllSteps(gla_any) /\ GlaOrdinaryAfter
 
 \* What q's watchers are told of an update from another node. A watcher of
 \* a group is told of that group only, so the changes that count are those
@@ -5262,7 +5269,7 @@ PgDeliver(q) ==
   /\ gla_turn' = 0
   /\ UNCHANGED <<status, st, frame, result, refc, heap, sys, lifecycle, gla_doze, gla_far>>
 
-\* (what every step of LocalStep writes after the kernel's step: pg's view
+\* (what every local step writes after the kernel's step: pg's view
 \* of the nodes, the starts and ends of processes)
 GlaStepAfter ==
   /\ pgNet' = IF GlaNodes = {} \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn)
@@ -5276,7 +5283,11 @@ GlaStepAfter ==
                ELSE IF died # {} THEN LET q == CHOOSE x \in died : TRUE
                                       IN Append(lifecycle, TTup(<<TAtom("exit"), TPid(q), status'[q].reason>>))
                ELSE lifecycle
-LocalStep(gla_any) == KernelStep(gla_any) /\ GlaStepAfter
+
+\* With no priority steps, go straight to the same actions as the
+\* ELSE of KernelStep. Every lookup in the step walks TLC's context:
+\* keep the priority choice and its bindings out of the ordinary search.
+ViaStep(Op(_)) == Op(0)
 
 Next ==
   LET full == {q \in DOMAIN pgNet : \E n \in DOMAIN pgNet[q].pending : Len(pgNet[q].pending[n]) > MaxMailbox}
@@ -5286,14 +5297,17 @@ Next ==
                      [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""])
              /\ gla_turn' = 0
              /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
-     ELSE Via1(LocalStep, halt) \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
+     ELSE \/ /\ IF GlaNodeSteps THEN ViaStep(KernelStep)
+                 ELSE ViaStep(GlaAllSteps) /\ GlaOrdinaryAfter
+             /\ GlaStepAfter
+          \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
 (* that TLC's simulation takes it apart into actions (one for each process *)
 (* of Procs, one for each kind of step of the system, the overflow), picks *)
 (* one at random and works out the successors of that one only (another    *)
 (* if it has none; a run ends as deadlocked only when none has one). It is *)
-(* Next with the IF and LocalStep's /\ distributed over GlaAllSteps' \/:   *)
+(* Next with the IF and GlaStepAfter distributed over GlaAllSteps' \/:     *)
 (* the same steps, from every state; only the chances of a step differ.    *)
 (* Steps of a node are always apart here (GlaNodeSteps is FALSE in a      *)
 (* random search, and MC assumes it), and KernelStep is then GlaAllSteps  *)
@@ -5315,7 +5329,7 @@ GlaSimNext(gla_any) ==
            /\ UNCHANGED <<pgNet, lifecycle, heap, sys, gla_doze, gla_far>>
   \/ \E p \in Procs :
        /\ ~GlaSimFull
-       /\ Via1(GlaProcessStep, p)
+       /\ Via2(GlaProcessStep, p, NoPendingExits)
        /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E d \in sys.doomed : Reap(d) \/ ReapNamed(d) \/ ReapRpc(d) \/ ReapLink(d)) /\ GlaSimAfter
   \/ ~GlaSimFull /\ (\E m \in sys.mons : LateDown(m)) /\ GlaSimAfter
@@ -5400,7 +5414,9 @@ WaitsOn(p) ==
 RECURSIVE WaitReach(_, _)
 WaitReach(S, n) == IF n = 0 THEN S
                    ELSE WaitReach(S \cup UNION {WaitsOn(q) : q \in S}, n - 1)
-NoWaitCycle == \A p \in Procs : p \notin WaitReach(WaitsOn(p), Cardinality(Procs))
+\* A process that is not waiting for a call has no outgoing edge.
+\* Avoid walking the empty set once for every process in that case.
+NoWaitCycle == \A p \in Procs : (Alive(p) /\ Calling(p)) => p \notin WaitReach(WaitsOn(p), Cardinality(Procs))
 
 (* For the vacuity probe: this must be reachable, i.e. the invariant       *)
 (* GlaNotSuccess must be VIOLATED in a separate run.                       *)

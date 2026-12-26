@@ -45,6 +45,11 @@ defmodule Mix.Tasks.Gla.Check do
       scenario) found no violation, or an entry of `cover:` or
       `cover_finally:` was reached by no run (`NOT COVERED`): none of
       these is a pass, so it does not exit with 0
+    * 3 - a check could not be run: wrong options, a project that does not
+      compile, a scenario file that is missing or that is no valid
+      scenario, or any other error (the message is printed). The
+      scenarios after it are not checked. If one before it had a
+      counterexample the status is 1
 
   A pass with `floats: :fractions`, or one that says "not exhaustive",
   is a pass for what the result line says and exits with 0, unless
@@ -77,58 +82,79 @@ defmodule Mix.Tasks.Gla.Check do
 
     if invalid != [] or paths == [] or
          ((opts[:depth] || opts[:seed]) && !opts[:random]) do
-      Mix.raise(
-        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]"
+      cannot_run(
+        "usage: mix gla.check SCENARIO.exs [...] [--cache] [--diagnose | --diagnose-html] [--replay] [--exhaustive] [--timeout S] [--workers N] [--shorter] [--random RUNS [--depth D] [--seed S]]",
+        []
       )
     end
 
-    Mix.Task.run("compile")
+    or_cannot_run([], fn -> Mix.Task.run("compile") end)
 
     kinds =
-      for path <- paths do
-        scenario = GlaPlus.Scenario.load(path)
-
-        scenario =
-          scenario
-          |> then(&if(opts[:timeout], do: %{&1 | timeout: opts[:timeout]}, else: &1))
-          |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
-          |> random(opts)
-
-        diagnose = opts[:diagnose] || opts[:diagnose_html]
-
-        result =
-          if opts[:cache] || diagnose,
-            do: GlaPlus.Check.run(scenario, cache: opts[:cache], diagnose: diagnose),
-            else: GlaPlus.Check.run(scenario)
-
-        Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
-
-        if diagnose && result.kind == :counterexample,
-          do: diagnose(result, scenario, opts[:diagnose_html])
-
-        if opts[:shorter] && result.kind == :counterexample do
-          Mix.shell().info("Looking for a shorter trace (up to #{min(15, scenario.timeout)} s)")
-
-          case GlaPlus.Shorter.run(result, scenario.timeout) do
-            {:ok, alt} -> Mix.shell().info(GlaPlus.Shorter.format(result, alt))
-            {:error, reason} -> Mix.shell().info("No alternative trace (#{reason})")
-          end
-        end
-
-        if opts[:replay], do: replay(result, scenario)
-
-        if result.kind == :pass and opts[:exhaustive] == true and result.exhaustive != true do
-          Mix.shell().info("--exhaustive: this pass is not exhaustive and does not count\n")
-          :inconclusive
-        else
-          result.kind
-        end
-      end
+      Enum.reduce(paths, [], fn path, kinds ->
+        [or_cannot_run(kinds, fn -> check(path, opts) end) | kinds]
+      end)
 
     cond do
       Enum.all?(kinds, &(&1 == :pass)) -> :ok
       :counterexample in kinds -> exit({:shutdown, 1})
       true -> exit({:shutdown, 2})
+    end
+  end
+
+  # Status 1 is for a counterexample, and it is what Mix, a compiler error
+  # and an exception that nobody rescues end with.
+  defp or_cannot_run(kinds, fun) do
+    fun.()
+  rescue
+    e in Mix.Error -> cannot_run(Exception.message(e), kinds)
+    e -> cannot_run(Exception.format(:error, e, __STACKTRACE__), kinds)
+  catch
+    kind, reason -> cannot_run(Exception.format(kind, reason, __STACKTRACE__), kinds)
+  end
+
+  defp cannot_run(message, kinds) do
+    Mix.shell().error("mix gla.check: " <> message)
+    exit({:shutdown, if(:counterexample in kinds, do: 1, else: 3)})
+  end
+
+  defp check(path, opts) do
+    scenario = GlaPlus.Scenario.load(path)
+
+    scenario =
+      scenario
+      |> then(&if(opts[:timeout], do: %{&1 | timeout: opts[:timeout]}, else: &1))
+      |> then(&if(opts[:workers], do: %{&1 | workers: workers(opts[:workers])}, else: &1))
+      |> random(opts)
+
+    diagnose = opts[:diagnose] || opts[:diagnose_html]
+
+    result =
+      if opts[:cache] || diagnose,
+        do: GlaPlus.Check.run(scenario, cache: opts[:cache], diagnose: diagnose),
+        else: GlaPlus.Check.run(scenario)
+
+    Mix.shell().info("== #{path}\n" <> GlaPlus.Check.format(result) <> "\n")
+
+    if diagnose && result.kind == :counterexample,
+      do: diagnose(result, scenario, opts[:diagnose_html])
+
+    if opts[:shorter] && result.kind == :counterexample do
+      Mix.shell().info("Looking for a shorter trace (up to #{min(15, scenario.timeout)} s)")
+
+      case GlaPlus.Shorter.run(result, scenario.timeout) do
+        {:ok, alt} -> Mix.shell().info(GlaPlus.Shorter.format(result, alt))
+        {:error, reason} -> Mix.shell().info("No alternative trace (#{reason})")
+      end
+    end
+
+    if opts[:replay], do: replay(result, scenario)
+
+    if result.kind == :pass and opts[:exhaustive] == true and result.exhaustive != true do
+      Mix.shell().info("--exhaustive: this pass is not exhaustive and does not count\n")
+      :inconclusive
+    else
+      result.kind
     end
   end
 

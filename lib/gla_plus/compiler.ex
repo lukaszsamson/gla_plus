@@ -1974,17 +1974,31 @@ defmodule GlaPlus.Compiler do
          heap_now = heap()
 
          # the predicate the kernel applies to each queued message
-         {pred, pfv} =
+         {{pred, pfv}, untranslated} =
            with_heap("h", fn ->
-             comp(
-               accepts(shape),
-               # (a variable of the predicate: a guard with `or` goes on in
-               # a definition of its own, which is then given the message)
-               Map.put(env, msg_name, {"gla_m", MapSet.new(["gla_m"])}),
-               %{ctx | mode: :fun},
-               fun_tail()
-             )
+             diags = Process.get(:gla_state).diags
+
+             code =
+               comp(
+                 accepts(shape),
+                 # (a variable of the predicate: a guard with `or` goes on in
+                 # a definition of its own, which is then given the message)
+                 Map.put(env, msg_name, {"gla_m", MapSet.new(["gla_m"])}),
+                 %{ctx | mode: :fun},
+                 fun_tail()
+               )
+
+             {code, Enum.drop(Process.get(:gla_state).diags, -length(diags))}
            end)
+
+         # (what stops the check when the predicate cannot say: see GlaRecvErr)
+         why =
+           case List.last(untranslated) do
+             nil -> "a receive clause that cannot be evaluated"
+             %{what: what} -> "a receive clause that cannot be translated: #{what}"
+           end
+           # (GlaPlus.TLC.Output reads the text up to a quote)
+           |> String.replace(~r/["\\\s]+/, &if(&1 =~ "\"", do: "'", else: " "))
 
          # the continuation: resumed with {'$msg', message} or '$timeout'
          {body, bfv} =
@@ -2034,7 +2048,10 @@ defmodule GlaPlus.Compiler do
            4,
            "\\* does the receive at #{here} accept the message gla_m?\n" <>
              "#{test}(self, e, gla_m, h) ==\n" <>
-             indent(lets <> "\\E gla_r \\in {#{pred}} : gla_r.ok /\\ gla_r.v = True")
+             indent(
+               lets <>
+                 "\\E gla_r \\in {#{pred}} : IF gla_r.ok THEN gla_r.v = True ELSE GlaRecvErr(gla_r.v, #{str("GLA_UNSUPPORTED #{why} (#{here})")})"
+             )
          )
 
          update(&%{&1 | receives: [{name, test} | &1.receives]})
@@ -4597,22 +4614,37 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  # (The answer for a function is kept: asked again for every path to
-  # it, a chain of functions that each call the next one twice took time
-  # doubling with its length. "Has an effect" holds whatever was seen on
-  # the way; "has none" is kept when nothing below was left out for
-  # having been seen.)
+  # (Is a function with an effect reached from this one? `seen` is empty
+  # in the question itself and has the path to a function below it.)
   defp effect_target?(mfa, seen) do
     key = {:gla_effect_target, Process.get(:gla_ets_steps), mfa}
+    reached(key, true, MapSet.size(seen) == 0, fn -> effect_target1(mfa, seen) end)
+  end
+
+  # One question of the kind "is a function with this property reached?"
+  # visits every function once: one that was visited adds nothing,
+  # whichever path came to it first. (With only the path to know what was
+  # visited, functions that call each other took time exponential in their
+  # number.) `found` is the answer for a function from which one is
+  # reached; it holds whatever was visited on the way, and is kept. The
+  # other one is kept when the whole question has it, for all functions
+  # that were visited: below that it can mean "asked already".
+  defp reached(key, found, whole?, fun) do
+    visited = if whole?, do: %{}, else: Process.get(:gla_visited, %{})
 
     case Process.get(key) do
+      nil when is_map_key(visited, key) ->
+        not found
+
       nil ->
-        cuts = Process.get(:gla_effect_cuts, 0)
-        r = effect_target1(mfa, seen)
-        # (GLA_EFFECT_MEMO=0: as before, to measure)
-        if (r or Process.get(:gla_effect_cuts, 0) == cuts) and
-             System.get_env("GLA_EFFECT_MEMO") != "0",
-           do: Process.put(key, r)
+        Process.put(:gla_visited, Map.put(visited, key, true))
+        r = fun.()
+
+        cond do
+          r == found -> Process.put(key, r)
+          whole? -> for k <- [key | Map.keys(Process.get(:gla_visited))], do: Process.put(k, r)
+          true -> :ok
+        end
 
         r
 
@@ -4648,10 +4680,6 @@ defmodule GlaPlus.Compiler do
         effect_target?({GlaPlus.Models.TaskStream, fun, a}, seen)
 
       not MapSet.member?(Process.get(:gla_mods), mod) ->
-        false
-
-      MapSet.member?(seen, mfa) ->
-        Process.put(:gla_effect_cuts, Process.get(:gla_effect_cuts, 0) + 1)
         false
 
       true ->
@@ -5099,7 +5127,7 @@ defmodule GlaPlus.Compiler do
 
       mod == Kernel and fun == :inspect and arity in [1, 2] ->
         assume(
-          "inspect/1 prints integers, atoms, strings, tuples, lists and maps as Elixir does (no escapes, map keys in term order, structs as maps); pids, references and functions by their names in the model"
+          "inspect/1 prints integers, atoms, strings, tuples, lists and maps as Elixir does (no escapes, map keys in term order); pids, references and functions by their names in the model"
         )
 
         # (options change what is printed: only the two that cannot, for
@@ -5328,14 +5356,18 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {GlaPlus.Prelude, :multi_send, 2} ->
         effect("OMultiSend", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
 
-      # send/3: the options (noconnect, nosuspend) concern other nodes
+      # send/3: the options (noconnect, nosuspend) concern other nodes;
+      # with `nodes:` noconnect decides whether a link is made, and what
+      # the call returns
       {mod, fun, arity} in [{:erlang, :send, 3}, {Process, :send, 3}] ->
         bif(
           "SendOpts",
           [List.last(vs)],
           ctx,
           big(fn _ ->
-            effect("OSend", Enum.take(vs, 2), ctx, k, {"TAtom(\"ok\")", no_fv()})
+            if Process.get(:gla_distributed) and noconnect?(List.last(vs)),
+              do: effect("GlaOSendOpts", vs, ctx, k, :choice),
+              else: effect("OSend", Enum.take(vs, 2), ctx, k, {"TAtom(\"ok\")", no_fv()})
           end)
         )
 
@@ -5864,7 +5896,7 @@ defmodule GlaPlus.Compiler do
         k,
         value,
         ctx,
-        op in ~w(OCallT OSend OSys OChoose OReply),
+        op in ~w(OCallT OSend GlaOSendOpts OSys OChoose OReply),
         "continues after #{op}"
       )
 
@@ -5872,6 +5904,11 @@ defmodule GlaPlus.Compiler do
 
     {"#{op}(#{Enum.join(args, ", ")})", MapSet.union(MapSet.new(env_vars), fvs(vs))}
   end
+
+  # Can these options of send/3 (code) have noconnect in them? Not if they
+  # are written out without it.
+  defp noconnect?({code, _}),
+    do: code != "Nil" and code != "TList(<<TAtom(\"nosuspend\")>>)"
 
   # The continuation as a segment: its name, the environment to resume it
   # with, and the variables in it.
@@ -6280,20 +6317,8 @@ defmodule GlaPlus.Compiler do
   # Does the function call no closure: no value is called in it, nor in a
   # function it calls, and no library function that takes a closure?
   defp closure_free?(mfa, seen \\ MapSet.new()) do
-    case Process.get({:gla_closure_free, mfa}) do
-      nil ->
-        cuts = Process.get(:gla_closure_cuts, 0)
-        r = closure_free1(mfa, seen)
-
-        # (kept as effect_target?/2 keeps its answers)
-        if not r or Process.get(:gla_closure_cuts, 0) == cuts,
-          do: Process.put({:gla_closure_free, mfa}, r)
-
-        r
-
-      r ->
-        r
-    end
+    key = {:gla_closure_free, mfa}
+    reached(key, false, MapSet.size(seen) == 0, fn -> closure_free1(mfa, seen) end)
   end
 
   defp closure_free1({mod, fun, arity}, seen) do
@@ -6306,10 +6331,6 @@ defmodule GlaPlus.Compiler do
     mfa = {mod, fun, arity}
 
     cond do
-      MapSet.member?(seen, mfa) ->
-        Process.put(:gla_closure_cuts, Process.get(:gla_closure_cuts, 0) + 1)
-        true
-
       # (a function of Enum given something that is no list runs what
       # the enumerable is made of: the stages of a stream are closures)
       mod in @library ->

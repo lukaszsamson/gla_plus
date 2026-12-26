@@ -109,7 +109,7 @@ defmodule GlaPlus.RunDir do
   defp free?(os_pid, _me, _owner, _caller), do: not os_alive?(os_pid)
 
   defp os_alive?(os_pid) do
-    case System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true) do
+    case GlaPlus.TLC.cmd("kill", ["-0", os_pid], stderr_to_stdout: true) do
       {_, 0} -> true
       # (no such process; a process of another user is taken as running)
       {out, _} -> not (out =~ ~r/no such process/i)

@@ -8447,3 +8447,84 @@ does not have, because the model does not look at which one it is.
 
 `test/step193_small_gaps_test.exs` compares the programs with the BEAM, 300
 runs each.
+
+## Step 197: the compiler's and the tools' entries of a review
+
+Entries A2, A5, A13, C1 to C7, D1 and E10 of the review of 0.1.0-beta.3.
+Each was run before the change and showed what the review says. The test
+file is `test/step197_tool_fixes_test.exs`; it runs the programs on the
+BEAM too, and the sends on real nodes.
+
+- **A receive clause whose pattern has no translation (A2).**
+  `{:pkt, <<1::1, _::bitstring>>}` with the message `{:pkt, <<0xFF, 1>>}`
+  matches on the BEAM. The model took "cannot say" for "does not match" and
+  passed with the `after` branch. The check now stops as unsupported, with
+  the place of the receive and the pattern. It stops for every message that
+  gets as far as that clause, also one that is no `{:pkt, _}`, as `case`
+  does. An error of the program's own in a guard is still no match.
+- **`:noconnect` of `Process.send/3` and `:erlang.send/3` (A5).** Without a
+  link real nodes return `:noconnect`, send nothing and make no link. The
+  model returned `:ok`, made the link and delivered. The kernel now has the
+  flag (`gla_nc`, `GlaNoLink`), for a pid, an alias and `{name, node}`. A link
+  that is being set up takes the message, as in `erts_dsig_prepare` of
+  `dist.c`. On one node, and where the options are written out without
+  `:noconnect`, the send is the one it was. `:nosuspend` is never returned:
+  the model has no busy connection.
+- **Atoms outside ASCII (A13).** With `LC_ALL=C` Java read and wrote every
+  such character as `?`, so `:é` and `:ü` were one atom and a check could
+  pass. The JVM is always given UTF-8 for files and output. `GLA_JAVA_OPTS`
+  comes after it and can still change it. A result that `--cache` stored
+  before is not used again: the key has the digest of the compiled
+  `GlaPlus.TLC`, which has changed.
+- **The JVM after its caller (C1).** A small `sh` process beside the JVM
+  waits for the end of its input, which comes when the port closes, and
+  kills the JVM. That is when the caller is killed and when the VM ends. It
+  is also when TLC has written its last line: the JVM used to be left to end
+  by itself. Not on Windows, where the JVM is started as before.
+- **`--diagnose` (C2).** The property was evaluated for the next state inside
+  the action. It is asked of the current state now, and once more at the
+  end. `examples/cancel/event_after_cancel.exs` gets its comparison within
+  the 15 s it did not finish in before.
+- **Replay scripts (C3)** have strings of any length.
+- **`GLA_TLA2TOOLS` (C4)**, and `GLA_JAVA`, can be relative to the directory
+  the check is started in.
+- **Exit status 3 of `mix gla.check` (C5)**: a check could not be run (wrong
+  options, a project that does not compile, a missing or invalid scenario,
+  any other exception). It was 1, the status of a counterexample. After a
+  counterexample in a scenario before it the status is still 1.
+- **Names of processes (C6).** `pc`, `type`, `content`, `attempt`, `ix` and the
+  other names of parameters and bound variables that the generated modules
+  have are refused with the message that `self` had, and so are names of `gla`
+  and an upper-case letter or a digit. TLC used to stop with
+  "Multiply-defined symbol".
+- **A caller that traps exits (C7)** has no `{:EXIT, _, :normal}` of the port,
+  of `System.cmd/3` or of Elixir's compiler in its mailbox afterwards.
+- **Functions that call each other (D1).** The question whether a function
+  reaches an effect visits every function once; it walked every path. The
+  same for the question whether it calls a closure. N functions without
+  effects with three calls each, translation in seconds:
+
+  | N | 12 | 18 | 20 | 22 | 24 | 40 |
+  |---|---|---|---|---|---|---|
+  | before | 0.19 | 0.75 | 1.4 | 4.2 | 14.5 | more than 30 |
+  | after | 0.16 | 0.11 | 0.14 | 0.12 | 0.16 | 0.18 |
+
+  The generated modules of 65 scenarios in `examples/`, `scenarios/` and
+  `campaigns/` were compared as text. Apart from the numbers in names and the
+  changes of this step (A2, `inspect`), 55 are the same. The other ten use
+  the model of `Task.async_stream` and differ by its `$ancestors`.
+- **`$ancestors` in a task of `Task.async_stream` (E10)** has the process that
+  starts the tasks, as on the BEAM. It was empty.
+- **`inspect/1` of a struct** gave `%{__struct__: Range, first: 1, ...}`, which
+  is never what the BEAM prints. It stops the check as unsupported, also for
+  a struct inside another term.
+- **An improper list in the arguments of a process** was a
+  `FunctionClauseError` in `GlaPlus.Emit`. The model has improper lists, so
+  it is an argument like any other now.
+- `campaigns/stdlib_spike/run.sh` takes the repository's `deps`.
+
+`scripts/compare_checks.sh` against `326aac4`: 104 checks, 2 different
+(`three_nodes_global_calls`, `three_nodes_global_pair_false_true`). Both
+have the model of `Task.async_stream` in their module, and only the numbers
+in generated names moved (`S1724` is `S1728`); verdicts, traces and counts
+are the same.

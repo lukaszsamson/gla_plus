@@ -34,6 +34,31 @@
 - `:maps.from_keys/2` is in the model. `spawn_opt` and `Process.spawn` with
   `[:monitor]`, and on OTP 29 with `[:link]`, take a function that has
   arguments, as the BEAM does; the check had a `badarg` in the caller.
+- A receive clause whose pattern has no translation (bits that do not fill a
+  byte, a float in a binary) stops the check as unsupported when a message
+  gets to it. It never matched, and the check could pass.
+- `Process.send/3` and `:erlang.send/3` with `:noconnect` return `:noconnect`
+  and send nothing when there is no link to the other node. The model made
+  the link and delivered.
+- `inspect/1` of a struct stops the check as unsupported; it printed a map.
+- A task of `Task.async_stream` has the process that started it in
+  `$ancestors`.
+- An improper list can be in the arguments of a scenario's process.
+- The JVM is always run with UTF-8. In an ASCII locale (`LC_ALL=C`) atoms
+  outside ASCII were one atom, and a check could pass.
+- The JVM ends when the process that called `Check.run/1` is killed or the VM
+  ends. A caller that traps exits finds no `{:EXIT, _, :normal}` of the check
+  in its mailbox.
+- `mix gla.check` exits with 3 when a check could not be run (wrong options,
+  a missing or invalid scenario, an exception). It was 1, the status of a
+  counterexample.
+- `--diagnose` finishes on `examples/cancel/event_after_cancel.exs`. Replay
+  scripts with a long string compile. `GLA_TLA2TOOLS` and `GLA_JAVA` can be
+  relative paths.
+- Process names that the generated TLA+ uses itself (`pc`, `type`, `content`,
+  `attempt`, ...) are refused; TLC stopped with "Multiply-defined symbol".
+- The translation of functions that call each other takes time linear in
+  their number, not exponential.
 
 ## 0.1.0-beta.3
 

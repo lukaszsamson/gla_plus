@@ -29,6 +29,30 @@ defmodule GlaPlus.TLC do
     "-XX:Tier4BackEdgeThreshold=4000000"
   ]
 
+  # The modules and what TLC prints are UTF-8 whatever the locale is. In
+  # an ASCII one Java read and wrote every other character as "?", and two
+  # atoms were one. (sun.stdout: Java before 18.)
+  @utf8 for name <- ~w(file stdout stderr sun.stdout sun.stderr),
+            do: "-D#{name}.encoding=UTF-8"
+
+  # The JVM must not outlive who started it: a caller that is killed, or
+  # a VM that ends, does not get to the timeout in collect/5. A port is
+  # closed in both cases, which is the end of the watcher's input; TLC
+  # itself reads none. `exec`: the process id of the port is the JVM's.
+  # OTP makes the port's program the leader of a process group, and the
+  # watcher is in that group: while it runs, the number it kills belongs
+  # to no other process.
+  @watcher ~S"""
+  while read -r _; do :; done
+  kill -s KILL "$1"
+  """
+  @watched ~S"""
+  exec 3<&0
+  /bin/sh -c "$1" watcher "$$" <&3 3<&- >/dev/null 2>&1 &
+  shift
+  exec "$@" </dev/null 3<&-
+  """
+
   @doc "Where runs are written: `_gla` in the directory the check is run from."
   @spec work_dir() :: Path.t()
   def work_dir, do: Path.join(File.cwd!(), "_gla")
@@ -71,8 +95,9 @@ defmodule GlaPlus.TLC do
     local = Path.join([work_dir(), "tools", "tla2tools.jar"])
 
     cond do
+      # (Java runs in the directory of the run, not in this one)
       path = System.get_env("GLA_TLA2TOOLS") ->
-        path
+        Path.expand(path)
 
       # (a project's own copy, if it is the pinned release: any other
       # jar has to be asked for by name)
@@ -160,9 +185,14 @@ defmodule GlaPlus.TLC do
   end
 
   defp tlc_help do
-    {out, _} = System.cmd(java!(), ["-cp", jar!(), "tlc2.TLC", "-h"], stderr_to_stdout: true)
+    {out, _} = cmd(java!(), ["-cp", jar!(), "tlc2.TLC", "-h"], stderr_to_stdout: true)
     out
   end
+
+  # (System.cmd/3 is linked to its port)
+  @doc false
+  def cmd(program, args, opts),
+    do: GlaPlus.Loader.apart(fn -> System.cmd(program, args, opts) end)
 
   @doc "The SHA-256 of the jar in use."
   @spec jar_sha256() :: String.t()
@@ -181,16 +211,17 @@ defmodule GlaPlus.TLC do
           System.find_executable("java")
         ]
 
-    Enum.find(candidates, fn path ->
-      path && File.exists?(path) && java_major(path) >= 11
-    end) || raise "no Java 11+ found; set GLA_JAVA to a java executable"
+    candidates
+    |> Enum.map(&(&1 && Path.expand(&1)))
+    |> Enum.find(fn path -> path && File.exists?(path) && java_major(path) >= 11 end) ||
+      raise "no Java 11+ found; set GLA_JAVA to a java executable"
   end
 
   @spec java_version(Path.t()) :: String.t()
   def java_version(path), do: once({:java_version, path}, fn -> read_java_version(path) end)
 
   defp read_java_version(path) do
-    {out, _} = System.cmd(path, ["-version"], stderr_to_stdout: true)
+    {out, _} = cmd(path, ["-version"], stderr_to_stdout: true)
 
     case Regex.run(~r/version "([^"]+)"/, out) do
       [_, v] -> v
@@ -239,6 +270,7 @@ defmodule GlaPlus.TLC do
       ] ++
         gc_threads(workers) ++
         @late_c2 ++
+        @utf8 ++
         String.split(System.get_env("GLA_JAVA_OPTS") || "") ++
         [
           # a long stretch of pure code is one deeply nested expression
@@ -261,19 +293,26 @@ defmodule GlaPlus.TLC do
 
     # A port of our own instead of System.cmd/3: after the timeout the
     # JVM is killed by its process id.
+    {program, args} =
+      case :os.type() do
+        {:win32, _} -> {java!(), java_args}
+        _ -> {"/bin/sh", ["-c", @watched, "gla.tlc", @watcher, java!() | java_args]}
+      end
+
     port =
-      Port.open({:spawn_executable, java!()}, [
+      Port.open({:spawn_executable, program}, [
         :binary,
         :exit_status,
         :stderr_to_stdout,
         :hide,
-        args: java_args,
+        args: args,
         cd: dir
       ])
 
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     deadline = System.monotonic_time(:millisecond) + timeout * 1000
     {out, code} = collect(port, os_pid, deadline, [])
+    forget(port)
     remove!(tmp)
     remove!(meta)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)
@@ -314,8 +353,8 @@ defmodule GlaPlus.TLC do
           # 0.4 s to exit, doing nothing: it gives a thread that waits for
           # connections (TLC's set of fingerprints is an object for remote
           # calls) time to come back. That is a quarter of a small check,
-          # so the JVM is left to exit by itself. (An output without the
-          # line, of a module with an error, ends with the JVM.)
+          # so it is not waited for: the watcher ends the JVM. (An output
+          # without the line, of a module with an error, ends with the JVM.)
           close(port)
           flush(port)
           {IO.iodata_to_binary(acc), 0}
@@ -357,6 +396,20 @@ defmodule GlaPlus.TLC do
     end
   end
 
+  # Nothing of the port is left with the caller: neither messages nor, if
+  # the caller traps exits, the {:EXIT, port, :normal} of its end.
+  defp forget(port) do
+    Process.unlink(port)
+    close(port)
+    flush(port)
+
+    receive do
+      {:EXIT, ^port, _} -> :ok
+    after
+      0 -> :ok
+    end
+  end
+
   # (it may have ended just now)
   defp close(port) do
     Port.close(port)
@@ -375,10 +428,10 @@ defmodule GlaPlus.TLC do
   defp kill(os_pid) do
     case :os.type() do
       {:win32, _} ->
-        System.cmd("taskkill", ["/F", "/T", "/PID", "#{os_pid}"], stderr_to_stdout: true)
+        cmd("taskkill", ["/F", "/T", "/PID", "#{os_pid}"], stderr_to_stdout: true)
 
       _ ->
-        System.cmd("kill", ["-9", "#{os_pid}"], stderr_to_stdout: true)
+        cmd("kill", ["-9", "#{os_pid}"], stderr_to_stdout: true)
     end
   end
 end

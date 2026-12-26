@@ -2601,6 +2601,11 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
 MailDest(p, o) == IF o.tag = "cast" THEN ServerAt(p, o.to) ELSE IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
 \* to a name of another node: on its way to whoever has the name when it
 \* arrives (step 119; {:global, Name} is a name of :global for a cast)
+\* send/3 with noconnect to another node, and no link there or being made:
+\* nothing is sent, no link is made, and the call returns noconnect
+\* (erts_dsig_prepare in dist.c: a pending connection takes the signal)
+GlaNoLink(p, o) == /\ o.tag = "send" /\ "gla_nc" \in DOMAIN o /\ o.gla_nc /\ RemoteAddress(p, o.to)
+                   /\ {NodeAt(p), AddrNode(p, o.to)} \notin sys.conn \cup sys.connecting
 MailNamed(p, o) == /\ o.tag \in {"send", "cast"} /\ FarName(p, o.to) /\ ~(o.tag = "cast" /\ GlobalName(o.to))
                    /\ NameCarrier(sys, p, o.to) # NoProc
 MailTo(p, o) == IF MailNamed(p, o) THEN NameCarrier(sys, p, o.to) ELSE MailDest(p, o)
@@ -2812,7 +2817,9 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
                                                    ELSE 0]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
-    [] WaitMail(p, o) ->
+    [] GlaNoLink(p, o) ->
+         Local(p, mb, [Continue(o, ctx) EXCEPT !.env.gla_choice = TAtom("noconnect")], st[p], lst)
+    [] ~GlaNoLink(p, o) /\ WaitMail(p, o) ->
          IF Cardinality(Between(p, MailTo(p, o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailTo(p, o)>>, lst)
          ELSE Local(p, mb, Continue(o, ctx), st[p], lst)
     [] o.tag = "cast" /\ ~WaitMail(p, o) ->
@@ -2820,7 +2827,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
          ELSE SendOrDrop(p, ServerAt(p, o.to), [k |-> "cast", req |-> o.req],
                          mb, Continue(o, ctx), lst)
-    [] o.tag = "send" /\ ~WaitMail(p, o) ->
+    [] o.tag = "send" /\ ~GlaNoLink(p, o) /\ ~WaitMail(p, o) ->
          \* send/2 raises badarg for a name that is not registered (a dead
          \* process's name is gone too) and for anything that is not a pid
          \* or a name. A dead pid is fine: the message is dropped.
@@ -3212,6 +3219,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                   \* (a call to another node: its monitor and its request)
                   ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
                   THEN FarCall(p, o, mb)
+                  ELSE IF GlaNoLink(p, o) THEN sys
                   \* (to another node with no link and none made: lost)
                   ELSE IF WaitMail(p, o) /\ MailNamed(p, o)
                   THEN (IF Apart(p, Elem(o.to, 2)) \/ ("noconnect" \in DOMAIN o /\

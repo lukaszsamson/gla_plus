@@ -236,12 +236,12 @@ InspInts(b) == IF b = <<>> THEN <<>>
                ELSE IntBytes(Head(b)) \o (IF Len(b) = 1 THEN <<>> ELSE <<44, 32>> \o InspInts(Tail(b)))
 \* What inspect is modelled for: not a float (its shortest decimal form),
 \* not an improper list, not text outside ASCII (printable or not is a
-\* question of Unicode).
+\* question of Unicode), not a struct (its Inspect protocol, or #Name<...>).
 InspOk(x) ==
   CASE Is(x, "b") -> Ascii(x.b)
     [] IsTuple(x) -> \A i \in 1..Len(x.t) : InspOk(x.t[i])
     [] IsList(x)  -> \A i \in 1..Len(x.l) : InspOk(x.l[i])
-    [] IsMap(x)   -> \A k \in DOMAIN x.m : InspOk(k) /\ InspOk(x.m[k])
+    [] IsMap(x)   -> TAtom("__struct__") \notin DOMAIN x.m /\ \A k \in DOMAIN x.m : InspOk(k) /\ InspOk(x.m[k])
     [] IsImp(x)   -> FALSE
     [] IsFlt(x)   -> FALSE
     [] OTHER      -> TRUE

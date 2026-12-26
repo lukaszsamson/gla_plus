@@ -2847,7 +2847,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
 (* A step sees every table; each records its owner and who may use it.    *)
 (* h.out collects messages the step sends besides its final effect (the    *)
 (* transfer message of ets:give_away), h.alive is who is alive.            *)
-NoTables == \A q \in Procs : DOMAIN heap[q].tabs = {}
+NoTables == heap = EmptyHeaps \/ (\A q \in Procs : DOMAIN heap[q].tabs = {})
 HeapOf(p) ==
   [next |-> heap[p].next,
    pd   |-> heap[p].pd,           \* the process dictionary
@@ -4009,7 +4009,7 @@ LateDown(m) ==
 
 Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
 AliasDrop(p) ==
-  /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
+  /\ mbox[p] # <<>> /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
   /\ mbox' = [mbox EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~Unseen(m))]
   /\ last' = [act |-> "late", p |-> p, in |-> <<>>, out |-> <<"alias_dropped">>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, result, refc, heap, sys, halt>>
@@ -4088,8 +4088,8 @@ Moments == {t.at : t \in Due} \cup WaitDue
 Quiet(p) ==
   \/ ~Alive(p)
   \/ p \in Clients /\ frame[p].pc = "done"
-  \/ IsServer(p) /\ frame[p].pc = "idle" /\ mbox[p] = <<>>
-  \/ IsStatem(p) /\ frame[p].pc = "idle" /\ mbox[p] = <<>> /\ sys.sm[p].q = <<>>
+  \/ frame[p].pc = "idle" /\ mbox[p] = <<>> /\ IsServer(p)
+  \/ frame[p].pc = "idle" /\ mbox[p] = <<>> /\ IsStatem(p) /\ sys.sm[p].q = <<>>
   \* a process started with spawn that waits in a receive without `after`
   \* for a message it has not got: a loop of its own that has nothing to
   \* do, as an idle server has. (The scenario's clients are the processes
@@ -5207,6 +5207,10 @@ GlaKind(p) ==
   ELSE <<0, {}>>
 GlaFirst(gla_any) == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 
+\* The generated sets include both initial behaviours and every module
+\* that can be started dynamically. No such modules means no callbacks.
+GlaBehaviours == ~(Servers = {} /\ Statems = {} /\ StartMods = {} /\ StartSmMods = {})
+
 \* Scan for pending exits once per state. If there are none, Bury
 \* cannot apply. Keep both alternatives of CalmWith in the action:
 \* with async signals TLC can generate the same successor from both.
@@ -5214,11 +5218,16 @@ GlaFirst(gla_any) == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 GlaProcessStep(p, gla_clear) ==
   \/ ~gla_clear /\ Bury(p)
   \/ /\ halt = <<>> /\ Alive(p) /\ CalmWith(gla_clear)
-     /\ \/ Run(p) \/ Receive(p) \/ Resume(p) \/ GnResume(p) \/ CallerDown(p)
-        \/ Recv(p) \/ SmStep(p) \/ SmFlush(p) \/ SmEnter(p)
-        \/ CallTimeout(p) \/ StartTimeout(p) \/ Cont(p) \/ Terminate(p) \/ StartDone(p)
-        \/ ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p) \/ AliasDrop(p)
-        \/ NodeDown(p)
+     /\ \/ Run(p)
+        \/ GlaBehaviours /\ Receive(p)
+        \* gn waits also set w, like calls, receives and starts.
+        \/ frame[p].wait.w /\ (Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Recv(p))
+        \/ GlaBehaviours /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
+        \/ frame[p].wait.w /\ (CallTimeout(p) \/ StartTimeout(p))
+        \/ GlaBehaviours /\ (Cont(p) \/ Terminate(p))
+        \/ StartDone(p)
+        \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p))
+        \/ AliasDrop(p) \/ NodeDown(p)
   \/ NodeUp(p)
 
 (* The unused parameter of GlaFirst, GlaAllSteps, KernelStep and          *)
@@ -5249,8 +5258,8 @@ GlaAllSteps(gla_any) ==
 
 GlaOrdinaryAfter ==
   /\ gla_turn' = 0
-  /\ gla_far' = GlaFarNext(NoProc, "")
-  /\ gla_doze' = IF sys'.now = sys.now THEN gla_doze ELSE {}
+  /\ gla_far' = IF GlaFarSteps THEN GlaFarNext(NoProc, "") ELSE GlaNoFar
+  /\ gla_doze' = IF gla_doze = {} \/ sys'.now = sys.now THEN gla_doze ELSE {}
 
 KernelStep(gla_any) ==
   \E gla_c \in {IF GlaNodeSteps /\ halt = <<>> /\ gla_turn < GlaMaxTurn THEN GlaFirst(gla_any) ELSE {}} :
@@ -5301,7 +5310,10 @@ PgDeliver(q) ==
 \* (what every local step writes after the kernel's step: pg's view
 \* of the nodes, the starts and ends of processes)
 GlaStepAfter ==
-  /\ pgNet' = IF GlaNodes = {} \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn)
+  \* With no old view and no new scope, PgOwners would give the
+  \* same empty function even if a link changed.
+  /\ pgNet' = IF GlaNodes = {} \/ (pgNet = <<>> /\ sys'.pgs = {})
+                 \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn)
               THEN pgNet ELSE [q \in PgOwners(sys') |-> PgNext(sys', q)]
   /\ lifecycle' =
        IF ~GlaLifecycle THEN lifecycle
@@ -5420,7 +5432,7 @@ RpcExit(p) == /\ ~Alive(p) /\ p \in sys.rpcw
               /\ LET r == status[p].reason
                  IN (IsTup(r, 3) \/ IsTup(r, 4)) /\ IsRef(Elem(r, 1))
                     /\ Elem(r, 2) \in {TAtom("return"), TAtom("throw"), TAtom("exit"), TAtom("error")}
-NoCrash == \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p) \/ RpcExit(p)
+NoCrash == \A p \in Procs : Alive(p) \/ Unborn(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Downed(p) \/ RpcExit(p)
 
 (* p is blocked on q: p waits, its reply has not arrived, and q still owes *)
 (* it, i.e. the request is queued at q or q is inside the callback for it. *)
@@ -5452,7 +5464,7 @@ NoWaitCycle == \A p \in Procs : (Alive(p) /\ Calling(p)) => p \notin WaitReach(W
 SuccessTerminal ==
   /\ halt = <<>>
   /\ Ended
-  /\ \A p \in Procs : Alive(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Unborn(p) \/ Downed(p) \/ RpcExit(p)
+  /\ \A p \in Procs : Alive(p) \/ Unborn(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Downed(p) \/ RpcExit(p)
   \* (a process of a node that stopped, or of one that did not start again)
   /\ \A p \in Clients : frame[p].pc = "done" \/ Expected(p) \/ Downed(p) \/ (p \in GlaBootSet /\ Unborn(p))
 GlaNotSuccess == ~SuccessTerminal

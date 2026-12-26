@@ -306,8 +306,9 @@ defmodule GlaPlus.Scenario do
   @tla_files Path.wildcard(Path.join([__DIR__, "..", "..", "priv", "tla", "*"]))
   for file <- @tla_files, do: @external_resource(file)
 
-  @written ~w(ans arg args attempt bs content data from idx ix limit msg old pc period
-              reason req state times type val)
+  # For new locals in optional checks use gla_ instead of reserving
+  # another process name for every scenario.
+  @written ~w(ans arg args attempt bs content data from limit msg old pc reason req state type val)
   @generated ~r/^((x|spawned)\d+|gla[A-Z0-9].*)$/
 
   @reserved @tla_files

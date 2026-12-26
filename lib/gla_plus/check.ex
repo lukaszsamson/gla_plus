@@ -1511,7 +1511,7 @@ defmodule GlaPlus.Check do
         """
         GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
         GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
-        GlaStarted == LET ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(ix) |-> TTup(<<TPid(Spares[ix[j]]), GlaBool(Alive(Spares[ix[j]]))>>)])
+        GlaStarted == LET gla_ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(gla_ix) |-> TTup(<<TPid(Spares[gla_ix[j]]), GlaBool(Alive(Spares[gla_ix[j]]))>>)])
         GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
         GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
         """ <>
@@ -1598,8 +1598,8 @@ defmodule GlaPlus.Check do
           ELSE IF IsTuple(x) THEN [i \\in DOMAIN x.t |-> GlaPlain(x.t[i])]
           ELSE IF IsMap(x)
           THEN LET keys == DOMAIN x.m
-                   safe == \\A a, b \\in keys : a = b \\/ (GlaKeysComparable(a, b) /\\ GlaPlain(a) # GlaPlain(b))
-               IN IF safe THEN [k \\in {GlaPlain(key) : key \\in keys} |->
+                   gla_safe == \\A a, b \\in keys : a = b \\/ (GlaKeysComparable(a, b) /\\ GlaPlain(a) # GlaPlain(b))
+               IN IF gla_safe THEN [k \\in {GlaPlain(key) : key \\in keys} |->
                                      GlaPlain(x.m[CHOOSE key \\in keys : GlaPlain(key) = k])]
                   ELSE Assert(FALSE, "GLA_UNSUPPORTED refinement map keys have incompatible or identical plain TLA+ representations")
           ELSE x
@@ -1927,22 +1927,22 @@ defmodule GlaPlus.Check do
       GlaDynSup(p) == p \\in {#{Enum.join(static.(DynamicSupervisor), ", ")}} \\/ DynMod(p) = TAtom("Elixir.DynamicSupervisor")
       GlaChildUp(x) == IsPid(x) /\\ PidOf(x) \\in Procs /\\ Alive(PidOf(x))
       GlaOtpChildren(s) ==
-        LET specs == Elem(Elem(s, 4), 2).m
-            permanent(c) == Elem(c, 5) = TAtom("permanent")
+        LET gla_specs == Elem(Elem(s, 4), 2).m
+            gla_permanent(c) == Elem(c, 5) = TAtom("permanent")
             up(c) == Elem(c, 2) = TAtom("undefined") \\/ GlaChildUp(Elem(c, 2))
         IN IF Elem(s, 3) = TAtom("simple_one_for_one")
-           THEN (\\E id \\in DOMAIN specs : permanent(specs[id])) =>
+           THEN (\\E id \\in DOMAIN gla_specs : gla_permanent(gla_specs[id])) =>
                   (\\A pid \\in DOMAIN Elem(Elem(s, 5), 2).m : GlaChildUp(pid))
-           ELSE \\A id \\in DOMAIN specs : permanent(specs[id]) => up(specs[id])
+           ELSE \\A id \\in DOMAIN gla_specs : gla_permanent(gla_specs[id]) => up(gla_specs[id])
       GlaDynChildren(s) ==
         LET cs == s.m[TAtom("children")].m
         IN \\A pid \\in DOMAIN cs :
              IF IsTagged(cs[pid], 2, "restarting")
              THEN Elem(Elem(cs[pid], 2), 2) # TAtom("permanent")
              ELSE Elem(cs[pid], 2) = TAtom("permanent") => GlaChildUp(pid)
-      GlaRestartLimit(times, limit, period) ==
-        times = Nil \\/ Cardinality({i \\in DOMAIN times.l :
-          Head(times.l).i - times.l[i].i <= period.i}) <= limit.i
+      GlaRestartLimit(gla_times, gla_limit, gla_period) ==
+        gla_times = Nil \\/ Cardinality({i \\in DOMAIN gla_times.l :
+          Head(gla_times.l).i - gla_times.l[i].i <= gla_period.i}) <= gla_limit.i
       GlaCheck_permanent_children_alive == #{ended} \\A p \\in Procs :
         Alive(p) => IF GlaOtpSup(p) THEN GlaOtpChildren(st[p]) ELSE IF GlaDynSup(p) THEN GlaDynChildren(st[p]) ELSE TRUE
       GlaCheck_restart_intensity == #{ended} \\A p \\in Procs :

@@ -411,13 +411,13 @@ defmodule GlaPlus.Diagnosis do
   defp mail_instrument(inv, orders, q, messages) do
     matches =
       Enum.map_join(messages, "\n       [] ", fn {id, {_, code}} ->
-        "idx = #{id} -> msg = #{code}"
+        "gla_idx = #{id} -> msg = #{code}"
       end)
 
     """
     #{initial(inv, orders)}
-    GlaDiagMail(idx,msg) == CASE #{matches}
-                               [] OTHER -> FALSE
+    GlaDiagMail(gla_idx, msg) == CASE #{matches}
+                                    [] OTHER -> FALSE
     GlaDiagNext ==
       /\\ Next
       /\\ gla_diag_failed' = (gla_diag_failed \\/ ~#{inv})
@@ -491,7 +491,7 @@ defmodule GlaPlus.Diagnosis do
           end
 
         """
-        idx = #{op.id} -> #{req}
+        gla_idx = #{op.id} -> #{req}
         """
         |> String.trim_trailing()
       end)
@@ -506,7 +506,7 @@ defmodule GlaPlus.Diagnosis do
     """
     #{initial(inv, orders)}
     GlaDiagCaller == <<#{callers}>>
-    GlaDiagMatch(idx, msg, old, val, ans) ==
+    GlaDiagMatch(gla_idx, msg, old, val, ans) ==
       CASE #{matches}
            [] OTHER -> FALSE
     GlaDiagNext ==
@@ -515,22 +515,22 @@ defmodule GlaPlus.Diagnosis do
       /\\ UNCHANGED gla_diag_order
       /\\ LET n == Len(gla_diag_values)
              size == Len(gla_diag_order)
-             remaining == {GlaDiagCaller[gla_diag_order[j]] : j \\in (n+1)..size}
+             gla_remaining == {GlaDiagCaller[gla_diag_order[j]] : j \\in (n+1)..size}
              extra == [j \\in 1..(size+1) |-> <<FALSE, Nil, "">>]
          IN IF last'.act # "recv" \\/ n > size
             THEN UNCHANGED gla_diag_values
             ELSE IF last'.p # #{srv} \\/ last'.in.k # "call"
                  THEN gla_diag_values' = extra
-                 ELSE IF last'.in.from \\notin remaining
+                 ELSE IF last'.in.from \\notin gla_remaining
                       THEN gla_diag_values' = extra
-                      ELSE LET idx == gla_diag_order[n+1]
+                      ELSE LET gla_idx == gla_diag_order[n+1]
                                out == last'.out
-                               same == IF out[1] = "ret" /\\ IsTup(out[2], 3)
+                               gla_same == IF out[1] = "ret" /\\ IsTup(out[2], 3)
                                        THEN Elem(out[2],1) = TAtom("reply") /\\
-                                            GlaDiagMatch(idx, last'.in, st[#{srv}], st'[#{srv}], Elem(out[2],2))
+                                            GlaDiagMatch(gla_idx, last'.in, st[#{srv}], st'[#{srv}], Elem(out[2],2))
                                        ELSE FALSE
-                           IN /\\ last'.in.from = GlaDiagCaller[idx]
-                              /\\ gla_diag_values' = Append(gla_diag_values, <<same, st'[#{srv}], last'.loc>>)
+                           IN /\\ last'.in.from = GlaDiagCaller[gla_idx]
+                              /\\ gla_diag_values' = Append(gla_diag_values, <<gla_same, st'[#{srv}], last'.loc>>)
     #{probe(inv)}
     """
   end

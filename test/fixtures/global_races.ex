@@ -501,9 +501,28 @@ defmodule Fix.GlobalRaces.Held do
     locker = :global.get_locker()
     true = :erlang.suspend_process(locker)
     send(a, :held)
+    receive do: (:go -> :ok)
+    others_gone(node(a), 200)
+    send(self(), :go)
     r = second2(a)
     send(a, :registered)
     true = :erlang.resume_process(locker)
     r
+  end
+
+  # The node that runs the test is a third one with :global. It is told to
+  # leave both sides of the cut; while it has not left this side, it has
+  # the first side's name and refuses this registration (seen once in a
+  # long run, {:yes, :no}; the cause is read from the code of :global, not
+  # shown by a run). At most two seconds.
+  defp others_gone(_a, 0), do: :ok
+
+  defp others_gone(a, n) do
+    if Node.list() -- [a] == [] do
+      :ok
+    else
+      Process.sleep(10)
+      others_gone(a, n - 1)
+    end
   end
 end

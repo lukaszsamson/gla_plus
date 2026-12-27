@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
+  BEAM node with the full set of client returns in the bounded model.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
 - `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations

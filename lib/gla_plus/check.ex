@@ -591,7 +591,8 @@ defmodule GlaPlus.Check do
                 extra(scenario) <> sim_normalize(scenario)
               ),
             "MC.cfg" =>
-              RunDir.cfg(
+              cfg(
+                scenario,
                 constants,
                 generic(scenario) ++
                   invariants(scenario) ++
@@ -609,7 +610,8 @@ defmodule GlaPlus.Check do
             # Collect the ends of the runs that finish, even when the
             # main check has already found a deadlock.
             "outcomes.cfg" =>
-              RunDir.cfg(
+              cfg(
+                scenario,
                 constants,
                 generic(scenario) ++
                   if(Scenario.node_steps?(scenario),
@@ -619,7 +621,7 @@ defmodule GlaPlus.Check do
                 [],
                 deadlock: false
               ),
-            "probe.cfg" => RunDir.cfg(constants, ["GlaNotSuccess"])
+            "probe.cfg" => cfg(scenario, constants, ["GlaNotSuccess"])
           }
           |> Map.merge(cover_configs(scenario, constants))
           |> Map.merge(temporal_configs(scenario, constants))
@@ -707,6 +709,17 @@ defmodule GlaPlus.Check do
        do: %{result | states: :erlang.term_to_binary(states, [:compressed])}
 
   defp with_states(result, _scenario, _rendered), do: result
+
+  # A TLC config of the scenario (RunDir.cfg/4). With Laws.answered/1 the model
+  # has a variable of its own, so another first state and next step.
+  defp cfg(scenario, constants, invariants, properties \\ [], opts \\ []) do
+    opts =
+      if calls?(scenario),
+        do: Keyword.merge([init: "GlaOwedInit", next: "GlaOwedStep"], opts),
+        else: opts
+
+    RunDir.cfg(constants, invariants, properties, opts)
+  end
 
   # The property module and every other TLA+ module next to it (it may
   # EXTEND or INSTANCE them).
@@ -1246,10 +1259,47 @@ defmodule GlaPlus.Check do
             },
             reason:
               "#{prop_name(prop)} is true #{at_step(step)}, and #{prop_name(to)} is true neither there nor in any later state of #{how}" <>
-                Enum.map_join(given, "", &("; " <> &1))
+                Enum.map_join(given, "", &("; " <> &1)) <> owed_request(prop, states)
         }
     end
   end
+
+  # The request that Laws.answered/1 found without an answer: the one that
+  # gla_owed has at the end of the run, when it was made and how it was over.
+  defp owed_request({_, GlaPlus.Laws.Distributed, :call_taken, [server, caller]}, states) do
+    [server, caller] = for p <- [server, caller], do: {:mv, Atom.to_string(p)}
+    wait = &Value.get(Value.get(&1.vars["frame"], caller), "wait")
+
+    with [_ | _] <- states,
+         [_, _] = ref <- Value.get(List.last(states).vars["gla_owed"], [server, caller]),
+         {_, [made | _] = since} <-
+           Enum.split_while(states, &(Value.get(wait.(&1), "ref") != ref)) do
+      timeouts = &Value.get(&1.vars["sys"], "ctmo")
+
+      how =
+        case Enum.split_while(since, &(Value.get(wait.(&1), "ref") == ref)) do
+          {_, []} ->
+            "#{Value.pid(caller)} waits in it for ever"
+
+          {waiting, [over | _]} ->
+            if(timeouts.(List.last(waiting)) == timeouts.(over),
+              do: "it ended without an answer in step #{over.n - 1}",
+              else: "it timed out in step #{over.n - 1}"
+            )
+        end
+
+      "; the request without an answer is the call that #{Value.pid(caller)} made to #{Value.pid(server)} in step #{made.n - 1}, #{call_text(Value.get(wait.(made), "mfa"))}: #{how}"
+    else
+      _ -> ""
+    end
+  end
+
+  defp owed_request(_prop, _states), do: ""
+
+  defp call_text({:rec, %{"t" => [mod, fun, {:rec, %{"l" => args}}]}}),
+    do: "#{short(mod)}.#{Value.to_elixir(fun)}(#{Enum.map_join(args, ", ", &short/1)})"
+
+  defp call_text(other), do: short(other)
 
   # The state of a counterexample of leads_to: in which the first predicate
   # was true and stayed without the second: the first such state after the
@@ -1532,16 +1582,46 @@ defmodule GlaPlus.Check do
         ] ++
           [:system, true, false, nil] ++
           named(scenario) ++
-          if(calls?(scenario), do: [:gla_calls, :taken, :answered, :given_up], else: [])
+          if(calls?(scenario),
+            do: [:gla_calls, :gla_owed, :taken, :answered, :given_up],
+            else: []
+          )
   end
 
-  # Whether the view has what each process is waiting for: only the law
-  # GlaPlus.Laws.answered/1 asks for it.
-  defp calls?(scenario) do
-    Enum.any?(
-      Scenario.elixir_props(scenario),
-      &match?({_, GlaPlus.Laws.Distributed, f, _} when f in [:call_taken, :call_answered], &1)
+  # Whether the view has what each process is waiting for, and the model the
+  # variable gla_owed (priv/tla/GlaOwed.inc): only the law
+  # GlaPlus.Laws.answered/1 asks for them.
+  defp calls?(scenario), do: owed_pairs(scenario) != []
+
+  # The pairs of that law, {server, caller}.
+  defp owed_pairs(scenario) do
+    for(
+      {_, GlaPlus.Laws.Distributed, f, [server, caller]} when f in [:call_taken, :call_answered] <-
+        Scenario.elixir_props(scenario),
+      do: {server, caller}
     )
+    |> Enum.uniq()
+  end
+
+  defp owed_text(scenario) do
+    case owed_pairs(scenario) do
+      [] ->
+        ""
+
+      pairs ->
+        "GlaOwedPairs == {#{Enum.map_join(pairs, ", ", fn {s, c} -> "<<#{s}, #{c}>>" end)}}\n" <>
+          File.read!(Path.join(RunDir.priv(), "tla/GlaOwed.inc"))
+    end
+  end
+
+  # {server, caller} => whether the server owes the caller an answer.
+  defp owed_view(scenario) do
+    pairs =
+      for {s, c} <- owed_pairs(scenario),
+          do: {"TTup(<<#{atom(s)}, #{atom(c)}>>)", "GlaBool(gla_owed[<<#{s}, #{c}>>] # <<>>)"}
+
+    "TMap([gla_x \\in {#{Enum.map_join(pairs, ", ", &elem(&1, 0))}} |-> CASE " <>
+      Enum.map_join(pairs, " [] ", fn {key, value} -> "gla_x = #{key} -> #{value}" end) <> "])"
   end
 
   # A law as it is reported: the function and its arity, the view counted.
@@ -1638,15 +1718,22 @@ defmodule GlaPlus.Check do
             started: "GlaStarted"
           ] ++
             if(scenario.lifecycle, do: [history: "TList(lifecycle)"], else: []) ++
-            if(calls?(scenario), do: [gla_calls: tla_map(all, &"GlaCallOf(#{&1})")], else: [])
+            if(calls?(scenario),
+              do: [
+                gla_calls: tla_map(all, &"GlaCallOf(#{&1})"),
+                gla_owed: owed_view(scenario)
+              ],
+              else: []
+            )
 
-        """
-        GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
-        GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
-        GlaStarted == LET gla_ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(gla_ix) |-> TTup(<<TPid(Spares[gla_ix[j]]), GlaBool(Alive(Spares[gla_ix[j]]))>>)])
-        GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
-        GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
-        """ <>
+        owed_text(scenario) <>
+          """
+          GlaBool(b) == IF b THEN TAtom("true") ELSE TAtom("false")
+          GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
+          GlaStarted == LET gla_ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(gla_ix) |-> TTup(<<TPid(Spares[gla_ix[j]]), GlaBool(Alive(Spares[gla_ix[j]]))>>)])
+          GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
+          GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
+          """ <>
           (props
            |> Enum.with_index(1)
            |> Enum.map_join("", fn
@@ -1848,7 +1935,7 @@ defmodule GlaPlus.Check do
 
   defp temporal_configs(scenario, constants) do
     Map.new(temporal(scenario), fn {_i, name, config} ->
-      {config, RunDir.cfg(constants, [], [name], deadlock: false, view: false)}
+      {config, cfg(scenario, constants, [], [name], deadlock: false, view: false)}
     end)
   end
 
@@ -1880,7 +1967,7 @@ defmodule GlaPlus.Check do
 
       calls =
         if calls?(scenario),
-          do: Enum.map_join(named(scenario), ", ", &"GlaCallOf(#{&1})"),
+          do: Enum.map_join(named(scenario), ", ", &"GlaCallOf(#{&1})") <> ", gla_owed",
           else: ""
 
       text = """
@@ -1889,6 +1976,7 @@ defmodule GlaPlus.Check do
       VARIABLE gla_open
       GlaOpenNext == #{Enum.map_join(open, " @@ ", fn {i, _, was} -> "#{i} :> (#{was} /\\ ~GlaHolds#{holds[i]})" end)}
       GlaCallsSeen == <<#{calls}>>
+      GlaLiveStep == #{if calls?(scenario), do: "GlaOwedStep", else: "Next"}
       #{File.read!(Path.join(RunDir.priv(), "tla/GlaLive.inc"))}
       GlaLiveInit == GlaCoverInit /\\ TLCSet(5, GlaNoSteps) /\\ gla_open = (#{Enum.map_join(open, " @@ ", fn {i, first, _} -> "#{i} :> #{first}" end)})
       #{Enum.map_join(open, "\n", fn {i, _, _} -> "GlaLive#{i} == GlaLiveFair(0) => ([]<>~GlaOpen(#{i}) \\/ <>[]GlaCutOff)" end)}
@@ -1898,7 +1986,8 @@ defmodule GlaPlus.Check do
       %{
         "GlaLive.tla" => text,
         "live.cfg" =>
-          RunDir.cfg(
+          cfg(
+            scenario,
             constants,
             generic(scenario) ++ invariants(scenario),
             Enum.map(open, fn {i, _, _} -> "GlaLive#{i}" end),
@@ -1978,7 +2067,7 @@ defmodule GlaPlus.Check do
         ""
 
       marked ->
-        "GlaCoverInit == Init" <>
+        "GlaCoverInit == #{if calls?(scenario), do: "GlaOwedInit", else: "Init"}" <>
           Enum.map_join(marked, "", fn i -> " /\\ TLCSet(#{10 + i}, FALSE)" end) <>
           "\n"
     end
@@ -2007,7 +2096,8 @@ defmodule GlaPlus.Check do
 
     Map.new(cover_indices(scenario), fn {_name, _at, i} ->
       {"cover_#{i}.cfg",
-       RunDir.cfg(
+       cfg(
+         scenario,
          constants,
          first ++ ["GlaCoverNot#{i}"],
          [],
@@ -2400,7 +2490,8 @@ defmodule GlaPlus.Check do
 
       File.write!(
         Path.join(dir, "witness.cfg"),
-        RunDir.cfg(
+        cfg(
+          scenario,
           constants,
           (generic(scenario) -- ["GlaTerminalProbe"]) ++ ["GlaCheck_one_outcome"]
         )

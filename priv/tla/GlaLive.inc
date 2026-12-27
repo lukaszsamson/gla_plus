@@ -4,7 +4,9 @@
 \* checks of its own configs. It comes after
 \*   VARIABLE gla_open   for each entry: what it asks for is still to come
 \*   GlaOpenNext         gla_open with what the predicates say of this state
-\*   GlaCallsSeen        what a predicate reads of `last` (GlaCallOf), or <<>>
+\*   GlaCallsSeen        what a predicate reads of `last` (GlaCallOf) and of
+\*                       gla_owed (GlaOwed.inc), or <<>>
+\*   GlaLiveStep         Next, or GlaOwedStep
 \*
 \* The small check (GlaFair in GlaKernel.tla) has `last` in its states and asks
 \* at each step what could have been done instead. Here the states are those of
@@ -95,7 +97,7 @@ GlaNote ==
     ELSE \E gla_what \in {GlaStepOf(0)} :
            TLCSet(5, IF gla_loop THEN [g EXCEPT !.loops = @ \cup gla_what, !.said = @ \cup {last'}]
                      ELSE [g EXCEPT !.away = @ \cup gla_what, !.to = Append(@, <<gla_what, gla_to>>)])
-GlaLiveNext == Next /\ GlaNote /\ gla_open' = TLCGet(5).open
+GlaLiveNext == GlaLiveStep /\ GlaNote /\ gla_open' = TLCGet(5).open
 
 GlaKnown == TLCGet(5).at = GlaHere \/ Assert(FALSE, "GLA_NOTE is of another state")
 GlaOpen(i) == GlaKnown /\ TLCGet(5).open[i]

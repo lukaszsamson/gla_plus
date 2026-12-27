@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `Laws.answered/1` asks for the answer to each request. Before, a later
+  answer to the same caller counted for a call that was cut off, and a call
+  that timed out was not held to anything; such a check could pass. A call
+  that timed out is not answered now, so a caller that catches the timeout
+  and stays breaks the law. The reason names the request.
 - `:gen_statem`: the timeouts that a callback asks for start after the state
   enter call that follows it, as in OTP. With a clock and an enter call that
   takes time they came too early before, so a check could pass wrongly.

@@ -331,22 +331,33 @@ off, the cost, `loop`, no random search, no script and no diagnosis.
 
 `Laws.answered(server: [:alice, :bob])` gives such entries for the calls of
 `:alice` and `:bob` to `:server`, a GenServer or a gen_statem: every call that
-the server took is answered, or its caller is gone.
+the server took is answered, or its caller has ended.
 
 ```elixir
 %{..., leads_to: GlaPlus.Laws.answered(server: [:alice, :bob])}
 ```
 
-The server has taken a call when the request has left its mailbox (a call
-that a gen_statem postpones is taken). The caller is gone when it has ended,
-or when its call has timed out; since a timeout is not certain, a call that is
-never answered has a counterexample with `max_call_timeouts` too. A server
-that ends without an answer breaks the law if the caller catches the exit and
-stays (`keep_alive`), and so does a cut between the taking and the answer. A
-later answer of the same server to that caller counts, though: the law does
-not match answers with requests. Requests of `send_request` and processes the scenario
-does not name are not seen. If nothing else goes on, a call that waits for
-ever is reported as a `Deadlock` first.
+Each request is asked for by itself: a caller whose first call was never
+answered breaks the law, whatever answers it gets later. The reason names the
+request, the step in which it was made, and whether it timed out, ended
+otherwise or waits for ever.
+
+- The server has taken a call when the request has left its mailbox (a call
+  that a gen_statem postpones is taken). It is answered when a reply to it is
+  on its way to the waiting caller or in its mailbox, whoever sends it.
+- A call that timed out is not answered, also if the answer comes later or the
+  server had not taken the call yet. So with `max_call_timeouts` the law fails
+  for a caller that catches the timeout and stays. A timeout is not certain, so
+  a call that is never answered has a counterexample without one too.
+- A server that ends without an answer breaks the law if the caller stays, and
+  so does a cut between the taking and the answer. A request that was still
+  in the mailbox then was not taken.
+- Nothing is owed to a caller that has ended. A client that catches the exit
+  and returns has ended too: keep it with `keep_alive`.
+
+Requests of `send_request` and processes the scenario does not name are not
+seen. If nothing else goes on, a call that waits for ever is reported as a
+`Deadlock` first.
 
 ## Checks by name
 
@@ -448,7 +459,7 @@ receives the view.
 | `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. It trusts the recorded fence. |
 | `Laws.fenced_in_order(accepted)` | In the list of `{resource, token}` in acceptance order, the tokens of each resource never decrease. Resources are equal when their terms are (`==`); a store with one fence for everything gives every write the same resource. No recorded fence is needed. |
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
-| `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, or its caller is gone. See "What must follow". |
+| `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See "What must follow". |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 
 To compare two recovery paths, run each scenario with the same

@@ -31,24 +31,23 @@ defmodule GlaPlus.Laws.Distributed do
   @type instances :: [{node() | nil, term()}]
   @type mode :: :linked | :always
 
-  @doc "The server has taken the call that the caller waits in (`GlaPlus.Laws.answered/1`)."
+  # (view.gla_owed says of a server and a caller whether there is a request
+  # that the server took, or that timed out, and that is not answered:
+  # priv/tla/GlaOwed.inc)
+
+  @doc "The server has taken a call of the caller, and it is not answered or the caller still waits (`GlaPlus.Laws.answered/1`)."
   @spec call_taken(view(), atom(), atom()) :: boolean()
   def call_taken(view, server, caller) do
-    case view.gla_calls[caller] do
-      {:taken, pid} -> pid == view.pids[server]
-      {:answered, pid} -> pid == view.pids[server]
-      _ -> false
-    end
+    view.gla_owed[{server, caller}] or
+      view.gla_calls[caller] == {:answered, view.pids[server]}
   end
 
-  @doc "The server has answered the call that the caller waits in, or the caller is gone."
+  @doc "The server has answered the call that the caller waits in and owes it no other answer, or the caller is gone."
   @spec call_answered(view(), atom(), atom()) :: boolean()
   def call_answered(view, server, caller) do
-    case view.gla_calls[caller] do
-      {:answered, pid} -> pid == view.pids[server]
-      {:given_up, _} -> true
-      _ -> not view.alive[caller]
-    end
+    not view.alive[caller] or
+      (view.gla_calls[caller] == {:answered, view.pids[server]} and
+         not view.gla_owed[{server, caller}])
   end
 
   @doc "What every instance of a node that is up is observed with is the same."

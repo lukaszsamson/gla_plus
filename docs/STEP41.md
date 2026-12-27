@@ -9176,3 +9176,83 @@ again, at most five times, when each is in its own receive; a process that
 waits anywhere else, in `:global` for one, fails the test as before. The
 shape of the frames was looked at on OTP 27 with a run made to wait. The
 matrix was not run again for this.
+
+## Step 203: `Laws.answered/1` request by request
+
+A review said that a later answer can stand for an earlier call that never got
+one. Step 198 had it in its list of what the law does not see.
+
+**Where it was so.** The law was one predicate of a state that leads to
+another: "a call of alice's is taken" to "the call she waits in is answered, or
+timed out, or she has ended". Each caller has an entry of its own, so the
+answer to another process never counted. Nor did a later answer help a server
+that drops a call with `:noreply`: a timeout is not certain, so there is a fair
+run in which the caller waits for ever, and that was found before
+(`max_call_timeouts` or not). What passed, exhaustively:
+
+| program (alice stays at the end) | before | now |
+|---|---|---|
+| the server answers call 1 after alice has given up (a timeout of 5), and call 2 in time | pass | counterexample |
+| the same with call 1 alone, while bob has his answer | pass | counterexample |
+| the server cuts the link when it has call 1 and does not answer, alice is told `nodedown`; call 2 is answered | pass | counterexample |
+| the same with call 1 alone, while bob has his answer | not covered | counterexample |
+| call 1 dropped (`:noreply`, a timeout of 5), call 2 answered | counterexample | counterexample |
+| alice's call dropped (`:infinity`), bob's answered | counterexample | counterexample |
+
+The first two passed because a timeout counted as "the caller is gone", the
+third because of the later answer. In the fourth the call was taken in the step
+in which the link went, and the state after it does not say so.
+
+**What it is now.** A variable of the model, `gla_owed`, has for each pair of
+server and caller the reference of the request that is owed
+(`priv/tla/GlaOwed.inc`). References are not used again (`<<process, counter>>`)
+and a process waits in one call at a time, so one reference is enough: that of
+the call that is taken and has no reply yet, or that of the first one that was
+over without a reply. The reply to that reference takes it away while the
+caller waits, and the end of the caller; nothing else. The two predicates read
+it, and the formula is still that of `leads_to:`. So both checks (with `last`,
+and with the VIEW, whose key has `gla_owed` in it) ask the same.
+
+The variable is in `MC.tla`, not in the liveness module of step 201 alone: the
+small check is done with `MC.tla`, and the two predicates of a `leads_to:`
+entry cannot say by themselves which call they mean. It is only in models of
+scenarios with this law. `GlaKernel.tla` is unchanged.
+
+**What is meant by it.**
+
+- A call that timed out is not answered, whether the server had not taken it
+  yet, answers it later, or has the reply on its way between two nodes. There
+  was no option to accept timeouts and there is none now.
+- A caller that has ended is owed nothing, also when it ended after it had
+  caught the exit of a call. Tests of step 198 ask for that. So a client has to
+  be kept (`keep_alive:`) for the law to say something of its last calls.
+- A server that ends with the request breaks the law if the caller stays: no
+  one else can answer that reference. A request that was in the mailbox when
+  the server ended, or came to no server, was not taken, and the law says
+  nothing of it.
+- A reply that was on its way when a cut took it counts as an answer, as before.
+
+The reason names the request, for example "the request without an answer is the
+call that alice made to server in step 2, GenServer.call(#PID<server>,
+:answer_after, 5): it timed out in step 4".
+
+Cost (1.20.5 / OTP 28, one worker, seconds of TLC, other work on the machine).
+The number of states is the same; a step costs more, since the model asks what
+has become of the call:
+
+| program | states | before | after |
+|---|---|---|---|
+| two callers with one call each, a server that answers late, a ticker | 514 | 3.4 | 4.2 |
+| two callers with two calls each, all answered | 166 | 1.9 | 2.5 |
+| the first with three callers (goes on with the VIEW) | 1,526 | 39 | 44 |
+
+`scripts/compare_checks.sh` against the tree before: 104 checks, 0 different.
+`test/step203_*`, `test/step192_*`, `test/step198_*` and `test/step201_*` with
+the full tier: 92 passed on each of 1.19.7/OTP 27, 1.20.5/OTP 28 and
+1.21.0-rc.0/OTP 29.
+
+Tests: `test/step203_answered_test.exs`. The wrong programs and the right ones
+run in both checks, and `GlaPlus.NotedSteps` compares the notes for one of
+them. Two tests on the BEAM show that the calls without an answer have none
+there (the programs with a cut were not run on nodes). No expectation of an
+earlier test changed.

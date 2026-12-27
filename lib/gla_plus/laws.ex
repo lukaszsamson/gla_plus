@@ -82,7 +82,7 @@ defmodule GlaPlus.Laws do
       server; a caller that was told `nodedown` or timed out is not
       held to anything (`covers_unanswered/4`: both happened);
     * `answered/1`: entries for `leads_to:` (experimental), a call that a
-      server took is answered, or its caller is gone;
+      server took is answered, or its caller has ended;
     * `partition_heals/3`: the scenario with a process that takes a link
       and makes it again;
     * `covers_partition/2`, `covers_node_down/1`: entries for `cover:`,
@@ -755,7 +755,7 @@ defmodule GlaPlus.Laws do
   def eventually_recovered(_, _), do: raise(ArgumentError, "expected a positive probe bound")
 
   @doc """
-  Every call that a server took is answered, or its caller is gone: the
+  Every call that a server took is answered, or its caller has ended: the
   entries of `leads_to:` for the callers of each server.
 
       %{..., leads_to: GlaPlus.Laws.answered(server: [:alice, :bob])}
@@ -764,22 +764,31 @@ defmodule GlaPlus.Laws do
   scenario names. It is about whole runs, also of those that never end, as
   `leads_to:` is (experimental; see there which runs are fair).
 
+    * Each request is asked for by itself: the answer to another call, of the
+      same caller or of another one, does not count for it.
     * A call is one the caller waits in, `GenServer.call/3` or
       `:gen_statem.call/3`, not a request of `send_request`. The server has
       taken it when it is no longer in its mailbox; an event that a
-      gen_statem postpones is taken.
-    * It is answered when the reply is on its way or in the caller's mailbox.
-    * The caller is gone when it has ended, or when its call has timed out.
-      A timeout is not certain, so a call that is never answered has a
-      counterexample with `max_call_timeouts:` too.
+      gen_statem postpones is taken. Of a call that waits in the mailbox,
+      or is lost before it gets there, the law says nothing.
+    * It is answered when a reply to it is on its way to the caller that
+      waits for it, or in its mailbox. Which process sends it does not matter.
+    * A call that timed out is not answered, also if the server had not taken
+      it yet, or answers it later. A timeout is not certain, so a call that is
+      never answered has a counterexample without one too.
+    * When the caller has ended, for any reason, nothing is owed to it. To
+      see a call of a client that catches the exit and then ends, keep the
+      client (`keep_alive:`).
     * A server that ends without an answer breaks the law if the caller
-      catches the exit and stays (`keep_alive:`). So does a cut between the
-      taking and the answer. But a later answer of the same server to that
-      caller counts: answers are not matched with requests.
-    * A caller none of whose calls is ever taken makes the check
-      `:not_covered`.
+      stays, whether or not something starts another server. So does a cut
+      between the taking and the answer.
+    * A caller none of whose calls is ever taken, or times out, makes the
+      check `:not_covered`.
     * Without another process that goes on, a call that waits for ever is
       reported as `Deadlock`, which every check looks for.
+
+  The reason of a counterexample names the request: who made it, in which
+  step, and whether it timed out, ended otherwise or waits for ever.
   """
   @spec answered([{atom(), [atom()]}]) :: [{GlaPlus.Scenario.law(), GlaPlus.Scenario.law()}]
   def answered(servers) do

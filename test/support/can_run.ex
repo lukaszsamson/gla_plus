@@ -90,13 +90,11 @@ defmodule GlaPlus.CanRun do
   `{:ok, states}`, `{:differs, text}` with TLC's trace, `:timeout` if TLC did not
   get to the end in `limit` seconds, or `{:error, text}`.
 
-  Whatever the scenario asks for is checked first, which makes the model; its
-  result does not matter. `change` is given the text of the kernel and returns
-  the one that is compared.
+  Only the guard comparison runs. `change` is given the text of the kernel
+  and returns the one that is compared.
   """
   def compare(scenario, how, limit \\ 60, change \\ & &1) do
-    %{dir: dir} = result = Check.run(scenario)
-    if dir == nil, do: raise("no model: " <> Check.format(result))
+    dir = Check.prepare!(scenario)
 
     {defs, cfg} =
       case how do

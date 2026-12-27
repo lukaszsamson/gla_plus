@@ -18,6 +18,17 @@ without a condition attached.
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
 inconclusive.
 
+Use `mix gla.check scenario.exs --explain` for suggestions when a check
+stops early or leaves work unexplored. For example, when a timer is
+pending with `max_timer_fires: 0`, the command suggests trying
+`max_timer_fires: 1` in `bounds`. That allows one more firing per run.
+A repeating timer can still outlast the new budget. Increasing
+`--timeout` gives TLC more wall time and leaves timer budgets unchanged.
+
+The suggestions cover common bounds, random searches, missing coverage
+and vacuous results. They use the existing report. The command does
+not edit the scenario, rerun TLC or change the exit status.
+
 When comparing two checks, use `workers: 1` (the default). TLC stops at
 the first violation it reports. With several workers, the same search
 can report a crash on one run and a mailbox bound on another. Keep the
@@ -147,6 +158,26 @@ compare the steps, so the entry has to name something that only the
 violation gives: with `replay: [alice: {:ok, :ok}]` the lost update of
 "Getting started" is `REPRODUCED` too, and the repaired program returns
 the same.
+
+### Keeping a counterexample as a regression test
+
+```sh
+mix gla.check examples/counter/lost_update.exs --export-test test/lost_update_test.exs
+mix test test/lost_update_test.exs
+```
+
+The first command still exits with status 1 for the counterexample. It
+writes a test only for a counterexample, takes one scenario and never
+overwrites an existing file. The test should fail until you repair the
+client. For the counter, replace the read and write with one call to
+increment the counter.
+
+Keep the scenario alongside the test in your project. The test loads the
+current scenario by a relative path, so edits to its properties or bounds
+also change the test. It checks the model exhaustively, even if a random
+search found the bug. It uses the scenario's own time limits and worker
+count. Any violation, incomplete search or missed coverage fails the test.
+Use `--replay` to try the particular execution on the BEAM.
 
 ### Following a step back to its source
 

@@ -32,6 +32,12 @@ which one process is never scheduled again.
 The predicates are compiled as those of `always:` are. Nothing new is
 needed in the compiler for them.
 
+Since step 203 the law holds for each request: a variable in the checks
+with this law has the reference of the request that a server still owes a
+caller, and only the answer to that reference, or the caller's end, clears
+it. A call that timed out, and one that ended with the connection, are not
+answered. What follows is the form of step 198.
+
 As built (step 198): `Laws.answered(server: [:alice, :bob])` gives one entry
 of `leads_to:` for each caller. A predicate sees one state and cannot say
 "this request", but a process waits in one call at a time, so its calls are

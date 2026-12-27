@@ -74,3 +74,29 @@ test processes because the VM remains running.
 The controls script checks the one-slot failure case and then requires
 three counterexamples. It splits the group, raises the failure limit to
 two and suppresses the quit notification in separate runs.
+
+## Repeating a suite
+
+```sh
+mix gla.check campaigns/ex_unit/repeat.exs --exhaustive
+mix gla.check campaigns/ex_unit/repeat_order.exs --exhaustive
+elixir campaigns/ex_unit/repeat_beam.exs
+```
+
+With one slot and seed zero, A and C run independently, B has two
+parameter sets in one group and D is synchronous. B is also supplied
+as an additional module. The first check requires both rounds to run
+each of the five jobs once, with the original group and parameters,
+and to leave D until last.
+
+The model uses the admission stubs, records invocations in place of
+module bodies and passes the runner's saved lists back to
+`ExUnit.Server.restore_modules/2` between rounds. The BEAM script runs
+real tests through `ExUnit.run([JobB])` with `repeat_until_failure: 1`.
+
+The second check also requires the same order. On Elixir 1.20.5 it
+finds a counterexample. Both the ungrouped modules and B's parameters
+run in reverse order on repeat. Elixir 1.21.0-rc.0 includes the fix
+from [elixir-lang/elixir#15877](https://github.com/elixir-lang/elixir/pull/15877)
+and passes both checks. This compares the two rounds with one slot.
+With more slots the order in which the tests run can vary.

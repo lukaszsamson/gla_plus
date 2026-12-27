@@ -74,6 +74,7 @@ defmodule GlaPlus.Laws do
     * `causal_delivery/1`: each delivery follows its dependencies at that recipient;
     * `eventually_recovered/2`: every failed probe is followed by success within the next `bound` probes;
     * `monotonic_reads/1`: no client reads an older version of a key;
+    * `exclusive_execution/1`: no two active operations use the same key;
     * `no_resurrection/2`: a withdrawn version is absent at the moment asked;
     * `clean_handoff/3`: every accepted request was completed or handed on once;
     * `fenced_writes/1`: each accepted write met the fence recorded at acceptance;
@@ -510,6 +511,26 @@ defmodule GlaPlus.Laws do
   def at_most_once_per_request(effects, requests) do
     {Distributed, :at_most_once_per_request, [function!(effects), function!(requests)]}
   end
+
+  @doc """
+  At most one operation at a time executes under each key.
+
+      def active(view), do: view.state.ledger || []
+
+      invariants: [Laws.exclusive_execution({Client, :active})]
+
+  The function of the view returns one key per active operation. For a
+  worker pool this can be the pid of the worker in use. Keep duplicates:
+  if two operations use the same worker, its pid must appear twice. A
+  map from key to owner would hide one of them.
+
+  Observe entry and exit inside the protected code. A lock table that
+  forgets a holder on restart cannot tell whether the holder is still
+  executing. Use `invariants:` to catch overlap before either operation
+  finishes, and `cover:` to check that the list can be nonempty.
+  """
+  @spec exclusive_execution({module(), atom()}) :: GlaPlus.Scenario.law()
+  def exclusive_execution(active), do: {Distributed, :exclusive_execution, [function!(active)]}
 
   @doc """
   Each distinct request id has exactly one reply or error.

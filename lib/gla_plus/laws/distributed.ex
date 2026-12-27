@@ -5,7 +5,7 @@ defmodule GlaPlus.Laws.Distributed do
   `observe:` (`GlaPlus.Laws.converges/3`, `at_most_one/3`,
   `exactly_one/3`, `ends_linked/1`, `live_owner_kept/4`, `owners/3`,
   `holders_alive/3`, `agreed_owner/4`, `at_most_once/2`,
-  `result_in/2`, `live_workers/2`, `requests_accounted_for/2`, `quiescent_mailboxes/1`,
+  `exclusive_execution/1`, `result_in/2`, `live_workers/2`, `requests_accounted_for/2`, `quiescent_mailboxes/1`,
   `at_most_once_per_request/2`, `acknowledged_writes_survive/2`, `clean_handoff/3`, `linearizable/3`,
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
@@ -190,6 +190,13 @@ defmodule GlaPlus.Laws.Distributed do
     ids = entries(view, effects)
     asked = entries(view, requests)
     length(keys_of(ids, [])) == length(ids) and included?(ids, asked)
+  end
+
+  @doc "Each active operation has a different key."
+  @spec exclusive_execution(view(), term()) :: boolean()
+  def exclusive_execution(view, active) do
+    keys = entries(view, active)
+    length(keys_of(keys, [])) == length(keys)
   end
 
   @doc "Every logical request has a single final answer."

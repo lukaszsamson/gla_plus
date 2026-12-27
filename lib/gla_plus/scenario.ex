@@ -804,6 +804,7 @@ defmodule GlaPlus.Scenario do
     agreed_owner: 5,
     at_most_once: 2,
     at_most_once_per_request: 2,
+    exclusive_execution: 1,
     requests_accounted_for: 2,
     result_in: 2,
     live_workers: 3,

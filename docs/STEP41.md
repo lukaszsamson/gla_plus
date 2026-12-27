@@ -9256,3 +9256,10 @@ run in both checks, and `GlaPlus.NotedSteps` compares the notes for one of
 them. Two tests on the BEAM show that the calls without an answer have none
 there (the programs with a cut were not run on nodes). No expectation of an
 earlier test changed.
+
+## Step 203: validation
+
+On `90983cc`, with nothing of this work beside it: `scripts/matrix.sh` gave
+2,120 passed on OTP 27, 2,122 on OTP 28 and 2,122 on OTP 29, none failed, in
+1,420, 925 and 909 s. (Why the first pair took half as long again was not
+looked into.) This run has the changed test of step 155 as well.

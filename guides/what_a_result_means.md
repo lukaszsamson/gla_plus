@@ -81,6 +81,45 @@ unsupported or inconclusive result and 3 when the task cannot run the
 comparison, for example because a scenario file is missing. Two
 counterexamples can agree. Neither command uses the result cache.
 
+## Which branches did the model reach?
+
+Run `mix gla.coverage examples/counter/lost_update.exs` to see which
+alternatives the scenario exercises. The counter receives reads and
+writes, but the clients never ask it to increment in one call.
+
+```text
+hit  examples/counter/counter.ex:7  Example.Counter.handle_call/3  clause #1 (:read)
+hit  examples/counter/counter.ex:8  Example.Counter.handle_call/3  clause #2
+unseen  examples/counter/counter.ex:9  Example.Counter.handle_call/3  clause #3 (:inc)
+2 of 3 translated alternatives observed within bounds.
+```
+
+Try `examples/counter/repaired.exs` to see the opposite result. For a
+condition that every check must reach, put a predicate in `cover:`.
+
+The report lists translated function clauses, branches (including
+`case` and `if`), receive clauses and their timeout arms from `files:` and
+`modules:`. A hit means a step took that body. A rejected guard or a
+message skipped in the mailbox does not count. Two paths can both
+count even when they lead to the same state.
+
+Positions and numbering come from Core Erlang. A compiler can reorder
+alternatives, combine them or remove them altogether. A clause with no
+source position or a function that was never translated can be absent.
+The numbers describe those translated alternatives only. They can vary
+between Elixir and OTP versions.
+
+This is a separate exploration with one TLC worker, node steps apart and
+the scenario's bounds. It requires `search: :exhaustive`. It skips the
+properties, observations and deadlock checks so it can keep looking
+after a violation. Run `mix gla.check` for the verdict.
+
+- Status 0 means the search completed. `unseen` applies only to this
+  scenario and its bounds.
+- Status 2 means incomplete coverage, for example after a timeout or
+  an unsupported operation. Alternatives without a hit say `unknown`.
+- Status 3 means the command could not run.
+
 ## Sampling real client returns
 
 `mix gla.diff examples/counter/lost_update.exs --trials 10` asks whether

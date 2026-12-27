@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `mix gla.coverage SCENARIO.exs` lists the branches and clauses reached
+  by a bounded exploration, with source locations. It runs separately
+  from the property check.
+
 - `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
   (a run that is not finished says where each process without a result
   waits, as stack frames) and `limit_ms:`. When a live process has no

@@ -391,24 +391,32 @@ defmodule GlaPlus.Check do
   def prepare!(scenario) do
     scenario = scenario |> Scenario.new() |> Scenario.check_search!() |> with_seed()
 
-    case build(scenario, false) do
+    case build(scenario, []) do
       %__MODULE__{} = result -> raise "no model: " <> format(result)
       %{dir: dir} -> dir
     end
   end
 
   defp run_scenario(scenario, options) do
-    case build(scenario, options.trace_ets) do
+    case build(scenario, trace_ets: options.trace_ets) do
       %__MODULE__{} = result -> result
       model -> check(model, options.cache)
     end
   end
 
-  defp build(scenario, trace_ets) do
+  @doc false
+  def branch_model(scenario), do: build(scenario, branches: true)
+
+  defp build(scenario, opts) do
     GlaPlus.Profile.phase(:compile)
 
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+
+    opts =
+      if opts[:branches],
+        do: Keyword.put(opts, :branches, compiled_mods ++ scenario.modules),
+        else: opts
 
     stub_mods = for {_original, {mod, _fun}} <- scenario.stubs, do: mod
     # (and the modules a law is given by name, as in {Mod, :fun}: the
@@ -429,7 +437,7 @@ defmodule GlaPlus.Check do
     covers_defined!(scenario)
 
     case unreadable(scenario) do
-      nil -> translated(scenario, t0, trace_ets)
+      nil -> translated(scenario, t0, opts)
       reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
     end
   end
@@ -519,8 +527,8 @@ defmodule GlaPlus.Check do
     end)
   end
 
-  defp translated(scenario, t0, trace_ets) do
-    case translate(scenario, trace_ets) do
+  defp translated(scenario, t0, opts) do
+    case translate(scenario, opts) do
       {:ok, {code, compiled}} ->
         prepare(scenario, code, compiled, System.monotonic_time(:millisecond) - t0)
 
@@ -536,7 +544,7 @@ defmodule GlaPlus.Check do
   end
 
   # The translation in a process of its own, so that it can be given up.
-  defp translate(scenario, trace_ets) do
+  defp translate(scenario, opts) do
     parent = self()
     ref = make_ref()
 
@@ -544,7 +552,7 @@ defmodule GlaPlus.Check do
       spawn_monitor(fn ->
         answer =
           try do
-            {:ok, Emit.code(scenario, trace_ets: trace_ets)}
+            {:ok, Emit.code(scenario, opts)}
           catch
             kind, e -> {:raise, kind, e, __STACKTRACE__}
           end
@@ -586,6 +594,14 @@ defmodule GlaPlus.Check do
 
     constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
 
+    if compiled.branches do
+      GlaPlus.Coverage.prepare(scenario, code, compiled.branches, constants)
+    else
+      prepare_check(scenario, code, compiled, translate_ms, constants)
+    end
+  end
+
+  defp prepare_check(scenario, code, compiled, translate_ms, constants) do
     extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
 
     dir =

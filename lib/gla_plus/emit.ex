@@ -94,6 +94,7 @@ defmodule GlaPlus.Emit do
         scenario.ebin,
         scenario.stubs,
         shared_ets: scenario.shared_ets,
+        branches: opts[:branches],
         trace_ets: opts[:trace_ets],
         ets_steps: scenario.ets_steps,
         yield_after: scenario.yield_after,

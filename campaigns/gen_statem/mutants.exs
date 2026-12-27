@@ -59,12 +59,30 @@ mutants = [
   # ---- state enter calls
   # no enter call after repeat_state, or after a change of state
   repeat_is_keep: [
-    {"(ctx.k = \"sminit\" \\/ r.state # Elem(st[p], 1) \\/ SmRepeats(v))",
-     "(ctx.k = \"sminit\" \\/ r.state # Elem(st[p], 1))"}
+    {"gla_enters == f.kind = \"go\" /\\ SmEnters(p) /\\ (SmRepeats(v) \\/ (~enter /\\ (init \\/ changed)))",
+     "gla_enters == f.kind = \"go\" /\\ SmEnters(p) /\\ (~enter /\\ (init \\/ changed))"}
   ],
-  no_enter: [{"enters == /\\ SmEnters(p) /\\", "enters == /\\ FALSE /\\"}],
+  no_enter: [
+    {"gla_enters == f.kind = \"go\" /\\ SmEnters(p)", "gla_enters == f.kind = \"go\" /\\ FALSE"}
+  ],
   always_enter: [
-    {"(ctx.k = \"sminit\" \\/ r.state # Elem(st[p], 1) \\/ SmRepeats(v))", "TRUE"}
+    {"gla_enters == f.kind = \"go\" /\\ SmEnters(p) /\\ (SmRepeats(v) \\/ (~enter /\\ (init \\/ changed)))",
+     "gla_enters == f.kind = \"go\" /\\ SmEnters(p) /\\ (SmRepeats(v) \\/ ~enter)"}
+  ],
+  # the timeouts of the callback start before the enter call (until step 202)
+  timeouts_before_enter: [
+    {"ta      == IF gla_enters THEN <<>> ELSE gla_all", "ta      == gla_own"}
+  ],
+  # a repeated enter call is given the state it is in as the old one; after an
+  # exception in it terminate/3 is given the state and data of the last round;
+  # the timeouts of the rounds before are lost; so is the postponed event
+  loop_new_old: [{"ELSE IF gla_again THEN ctx.ev.content", "ELSE IF FALSE THEN ctx.ev.content"}],
+  loop_prior_lost: [{"ELSE IF gla_again THEN ctx.prior", "ELSE IF FALSE THEN ctx.prior"}],
+  loop_acts_lost: [
+    {"gla_acts |-> IF gla_enters THEN gla_kept", "gla_acts |-> IF gla_enters THEN gla_own"}
+  ],
+  loop_unpost_lost: [
+    {"IF enter THEN IF gla_unposted THEN 0 ELSE ctx.posted", "IF enter THEN 0"}
   ],
   # terminate/3 gets the new state after an exception in the enter call
   enter_prior_lost: [
@@ -76,13 +94,17 @@ mutants = [
      "ELSE IF FALSE"}
   ],
   enter_acts: [
-    {"[] enter /\\ (ActPost(a) \\/ ActNext(a)) -> \"bad_state_enter_action_from_state_function\"",
+    {"[] enter /\\ (a = TAtom(\"postpone\") \\/ ActNext(a)) -> \"bad_state_enter_action_from_state_function\"",
      "[] FALSE -> \"\""}
   ],
-  # the enter call counts as an event
-  enter_is_event: [
-    {"base    == (IF enter THEN <<>> ELSE", "base    == (IF FALSE THEN <<>> ELSE"},
-    {"~ \\/ ~enter /\\ t.ref = <<p, -2>>", "~ \\/ t.ref = <<p, -2>>"}
+  # ... or ends the machine with another reason (until step 202)
+  enter_postpone_true: [
+    {"[] enter /\\ ActPost(a) -> \"bad_action_from_state_function\"",
+     "[] enter /\\ ActPost(a) -> \"bad_state_enter_action_from_state_function\""}
+  ],
+  enter_next_type: [
+    {"(a = TAtom(\"postpone\") \\/ ActNext(a))",
+     "(a = TAtom(\"postpone\") \\/ (ActNext(a) /\\ EventType(Elem(a, 2))))"}
   ],
   # the data of an enter call are lost
   enter_data_lost: [
@@ -117,7 +139,7 @@ mutants = [
   ],
   # the first of two timeouts of one kind counts
   first_wins: [
-    {"LAMBDA i : ~\\E j \\in (i + 1)..Len(tm) :", "LAMBDA i : ~\\E j \\in 1..(i - 1) :"}
+    {"LAMBDA i : ~\\E j \\in (i + 1)..Len(gla_tm) :", "LAMBDA i : ~\\E j \\in 1..(i - 1) :"}
   ],
   # update always finds nothing that runs
   update_is_zero: [
@@ -220,6 +242,11 @@ mutants = [
   stop_overtakes: [
     {"  /\\ sys.sm[p].q # <<>> \\/ mbox[p] # <<>>\n",
      "  /\\ sys.sm[p].q # <<>> \\/ mbox[p] # <<>>\n  /\\ sys.sm[p].q # <<>> => IF mbox[p] = <<>> THEN TRUE ELSE mbox[p][1].k # \"stop\"\n"}
+  ],
+  # a '$gen_call' without {pid, tag} is a message like any other
+  odd_call_is_info: [
+    {"[] m.k = \"oddcall\" -> [type |-> TTup(<<TAtom(\"call\"), m.from>>), content |-> m.req]",
+     "[] m.k = \"oddcall\" -> [type |-> TAtom(\"info\"), content |-> TTup(<<TAtom(\"$gen_call\"), m.from, m.req>>)]"}
   ],
   # the weakest, for scenarios that no other one breaks: a cast has the type :info
   events_renamed: [

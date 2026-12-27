@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `:gen_statem`: the timeouts that a callback asks for start after the state
+  enter call that follows it, as in OTP. With a clock and an enter call that
+  takes time they came too early before, so a check could pass wrongly.
+- `:gen_statem`: a state enter call may return `repeat_state`; it is made
+  again with the same old state. The reasons after `{:postpone, true}` and
+  after a `next_event` with an unknown type in a state enter call are OTP's.
+- A `$gen_call` message written by hand whose from is no `{pid, tag}` is a
+  call for a gen_statem (`{:call, from}`; it was an `:info`) and for a
+  GenServer (`handle_call/3`; the check stopped). A reply to it still stops
+  the check, and so does the end of the server while it handles one.
 - `eventually:` and `leads_to:` cost less in scenarios with many states: from
   2,000 states on the check goes on with the states of a check without them,
   and in a second run of TLC finds the whole trace. The three-node `:pg`

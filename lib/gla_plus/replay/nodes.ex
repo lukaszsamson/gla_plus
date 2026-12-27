@@ -2157,7 +2157,10 @@ defmodule GlaPlus.Replay.Nodes do
 
   # the callback a message is given to, and its first argument
   defp enter("event", {:rec, ev}), do: {:handle_event, {term(ev["type"]), term(ev["content"])}}
-  defp enter("recv", {:rec, %{"k" => "call", "req" => req}}), do: {:handle_call, term(req)}
+
+  defp enter("recv", {:rec, %{"k" => k, "req" => req}}) when k in ["call", "oddcall"],
+    do: {:handle_call, term(req)}
+
   defp enter("recv", {:rec, %{"k" => "cast", "req" => req}}), do: {:handle_cast, term(req)}
   defp enter("recv", {:rec, m}), do: {:handle_info, message({:rec, m})}
   defp enter(_, _), do: nil

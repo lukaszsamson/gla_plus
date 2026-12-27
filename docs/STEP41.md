@@ -9080,3 +9080,82 @@ On `8ba47d1`, with one agent working beside it: `scripts/matrix.sh` gave
 2,074 passed on OTP 27, 2,076 on OTP 28 and 2,076 on OTP 29, none failed, in
 932, 960 and 947 s. This run has the two changes to the tests of step 96
 (the unfinished run with its places, and the late third node) as well.
+
+## Step 202: what the gen_statem campaign found
+
+`campaigns/gen_statem/` compared the kernel's model of `:gen_statem` with the
+BEAM and found four differences and one thing unsupported that need not be.
+Each was run again before the change, in the model and on the BEAM (OTP 28:
+100 runs of each program, one outcome in all of them).
+
+**When the timeouts of a callback start.** The callback changes the state and
+asks for a timeout of 50 ms, the state enter call takes 100 ms, a cast comes
+at 125 ms: the timeout first in the model, the cast first on the BEAM. In
+`gen_statem` the timeouts of the callback and of the enter call are one list
+(`TimeoutsR`, handed on by `loop_state_enter`), and `loop_timeouts` starts them
+in the state transition, after the enter call. The kernel started those of the
+callback with its return. Step 194 had put it right, but only for code with the
+atom `update` (`GlaSmUpdates`): there the order can be seen without a clock,
+since an update in the enter call is of what the callback asked for. That the
+time at which a timer starts is another one too was overlooked. Now the
+timeouts always wait for the enter call (`gla_acts` in the frame of the enter
+call), and the constant is gone, also from the hand models under `test/`. What
+the callback does to timers that run is as before: the event timeout and,
+after a change of state, the state timeout are cancelled with its return. On
+the BEAM that is after the enter call too, but one that fires during the call
+is dropped then, so nobody sees the difference.
+
+**Reasons after a bad action of a state enter call.** `gen_statem` ends with
+`bad_state_enter_action_from_state_function` for `postpone` and for any
+`next_event`, whatever its type, and with `bad_action_from_state_function` for
+`{:postpone, true}`, which no clause of an enter call knows. The model had the
+two reasons the wrong way round for `{:postpone, true}` and for a `next_event`
+whose type is none. The code is the same in OTP 27, 28 and 29.
+
+**A `'$gen_call'` message whose from is no `{pid, tag}`.** `gen_statem` makes
+an event `{:call, from}` of it; the model had an `:info`. `gen_server` calls
+`handle_call/3` with that `from`; the check stopped as unsupported. Both are
+right now where the callback of the GenServer returns `:noreply`. A reply to
+such a `from` still stops the check (`gen:reply/2` sends to a name, to an alias
+in the tag or to nobody, or raises), and so does the end of the server in that
+callback: if it is an error and is logged, `gen_server:client_stacktrace/1` has
+no clause for the `from`, and the server ends with `function_clause` in place
+of its reason; with the logger switched off it keeps the reason.
+
+**`repeat_state` from a state enter call** was refused with "it has no end".
+It is supported now: the call is made again with the same `OldState`, the
+timeouts of all rounds are one list, `{:postpone, false}` of any round counts,
+and `terminate/3` is given, after an exception in any round, the state and data
+from before the first. Of the timeouts that wait only the last of each kind is
+kept, so an enter call that repeats for ever has finitely many states; the
+check then says that no run has an end.
+
+**Timeouts with the same time in one list: left as it is.** The BEAM shows the
+opposite order of the list, the model every order. `gen_statem` goes through
+the list from its end and starts a timer for each with `erlang:start_timer/4`
+and a relative time. That of two timers that expire at the same time the one
+started first is delivered first is not in the documentation of `start_timer`.
+So the order is not promised and the model stays wider.
+
+Two confirmed behaviours of OTP were in the model already and are tests now:
+the `update` of an event timeout is a timeout of 0 (any event has cancelled the
+event timeout before), and `terminate/3` gets the old state and data after an
+exception in the enter call but the new ones after a stop or a bad return.
+
+One expectation of an existing test changed: `test/step84_review13_test.exs`
+asked for `unsupported` for a GenServer that gets a `'$gen_call'` with the from
+`:weird`. The BEAM calls `handle_call/3`, and the test now compares the two.
+
+The campaign after it (`campaigns/gen_statem/README.md`): on OTP 28 450 of 455
+programs agree and on OTP 29 449, and the model lacks no run of the BEAM
+(before: 10 of 447 on OTP 28). What is left is the order of equal times, a call
+with the timeout 0, and `call/3` with a timeout that is none. Of the 201 checks
+with a broken kernel, among them the kernel's own old rules, none survives;
+four of them had to be given another mutant, two of which had never caught
+anything.
+
+`scripts/compare_checks.sh` against the tree before: 104 checks, 0 different.
+Tests: `test/step202_statem_test.exs`.
+`test/step202_*` and `test/step194_*` with the full tier pass on 1.19.7/OTP 27,
+1.20.5/OTP 28 and 1.21.0-rc.0/OTP 29 (42 each); the 35 test files that mention
+a gen_statem on 1.20.5/OTP 28: 392 passed.

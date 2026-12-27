@@ -9,8 +9,6 @@
 # made by mutants.exs, with a changed kernel) the BEAM is the one of the
 # earlier check of the unchanged kernel, and SURVIVED is printed for SAME.
 #
-# GS_UPDATE=1: a reaction that nobody asks for has the atom update. The kernel
-# handles the timeouts of a callback another way where the code has that atom.
 # GS_CLOCK=false: no clock, a timer may fire at any moment. GS_RUNS: how many
 # runs on the BEAM.
 here = __DIR__
@@ -19,7 +17,6 @@ Code.compile_file(Path.join(here, "compare.ex"))
 out = System.get_env("GS_OUT") || raise "GS_OUT is not set: use one.sh"
 File.mkdir_p!(out)
 
-updates = System.get_env("GS_UPDATE") == "1"
 clock = System.get_env("GS_CLOCK")
 none = MapSet.new()
 show = &inspect(&1, limit: :infinity, printable_limit: :infinity, width: 110)
@@ -29,11 +26,6 @@ check = fn name, short, signals, mutant ->
   unless signals in ["sync", "async"], do: raise("expected sync or async")
   module = Module.concat(GS, short)
   beam_file = Path.join(out, "#{name}.#{short}.beam")
-
-  scenario =
-    if updates,
-      do: put_in(scenario, [Access.elem(2), {:a, :unused}], {:keep, [{:timeout, :update, 0}]}),
-      else: scenario
 
   scenario =
     if clock,
@@ -49,7 +41,6 @@ check = fn name, short, signals, mutant ->
 
   modes = [
     signals,
-    if(updates, do: "update"),
     if(clock, do: "clock_#{clock}"),
     if(mutant, do: Path.basename(mutant))
   ]
@@ -69,7 +60,7 @@ check = fn name, short, signals, mutant ->
         end)
 
   beam =
-    if mutant || ((signals == "async" or updates or clock != nil) and File.exists?(beam_file)) do
+    if mutant || ((signals == "async" or clock != nil) and File.exists?(beam_file)) do
       beam_file |> File.read!() |> :erlang.binary_to_term()
     else
       GS.Compare.jitter()

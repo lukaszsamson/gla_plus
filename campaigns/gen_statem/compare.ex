@@ -57,16 +57,6 @@ defmodule GS.Compare do
      (is_list(result.terminals) && Enum.map(result.terminals, fn {:ok, list} -> list end)) || nil}
   end
 
-  def without_update(reaction) do
-    case reaction do
-      {_, :update, _} -> {:postpone, false}
-      list when is_list(list) -> Enum.map(list, &without_update/1)
-      {a, b, c} -> {a, b, without_update(c)}
-      {a, b} -> {a, without_update(b)}
-      other -> other
-    end
-  end
-
   # what `runs` runs on the BEAM gave, with how often: %{outcome => count}
   def beam({_, _, plan, steps, opts}, module, runs, at_once \\ 40) do
     Logger.configure(level: :none)

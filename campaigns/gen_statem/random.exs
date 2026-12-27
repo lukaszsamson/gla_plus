@@ -4,7 +4,7 @@
 # one after the other in one check. Every event and every enter call of the
 # states :a, :b, :c may get a reaction: a change of state or none, postpone,
 # next_event, timeouts of any kind and time, update, cancel, a callback that
-# is busy. Prints the programs for which the model and the BEAM (12 runs)
+# is busy; an enter call may be busy or repeated. Prints the programs for which the model and the BEAM (12 runs)
 # differ, and a count. A plan that has reacted 14 times does nothing more.
 [seed, checks | rest] = Enum.map(System.argv(), &String.to_integer/1)
 per_check = List.first(rest) || 8
@@ -24,7 +24,7 @@ defmodule GS.Random do
       for s <- @states, c <- @contents, :rand.uniform(10) <= 6, do: {{s, c}, reaction(false)}
 
     enters =
-      for s <- @states, enter?, :rand.uniform(10) <= 6, do: {{:enter, s}, {:keep, actions(true)}}
+      for s <- @states, enter?, :rand.uniform(10) <= 6, do: {{:enter, s}, entered()}
 
     plan =
       Map.new(events ++ enters ++ [limit: 14, tell_enter: true, init: actions(false)])
@@ -50,6 +50,17 @@ defmodule GS.Random do
     end
   end
 
+  # an enter call may take time, and be repeated until n in the data is 4
+  defp entered do
+    keep = {:keep, actions(true)}
+
+    case :rand.uniform(4) do
+      1 -> {:nap, Enum.random([53, 97]), keep}
+      2 -> {:until, 4, {:recount, actions(true)}, keep}
+      _ -> keep
+    end
+  end
+
   defp actions(enter?), do: for(_ <- 1..(:rand.uniform(4) - 1)//1, do: action(enter?))
 
   defp action(enter?) do
@@ -68,22 +79,7 @@ defmodule GS.Random do
   defp content, do: Enum.random(@contents)
 end
 
-batches =
-  for _ <- 1..checks do
-    programs = for _ <- 1..per_check, do: GS.Random.program()
-
-    # (the atom update changes how the kernel does it: not in all batches)
-    if :rand.uniform(2) == 1,
-      do: programs,
-      else:
-        Enum.map(programs, fn p ->
-          put_elem(
-            p,
-            2,
-            p |> elem(2) |> Map.new(fn {k, v} -> {k, GS.Compare.without_update(v)} end)
-          )
-        end)
-  end
+batches = for _ <- 1..checks, do: for(_ <- 1..per_check, do: GS.Random.program())
 
 results =
   for {programs, i} <- Enum.with_index(batches, 1) do

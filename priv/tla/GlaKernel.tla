@@ -93,10 +93,10 @@ TermFrameR(reason, from, ref, val) ==
   [pc |-> "term", env |-> [reason |-> reason, rep |-> [to |-> from, ref |-> ref, val |-> val]],
    wait |-> NoWait, ctx |-> [k |-> "none"]]
 \* the callbacks of a GenServer after init
-ServerKinds == {"call", "cast", "info", "cont"}
+ServerKinds == {"call", "oddcall", "cast", "info", "cont"}
 \* posted: where the event the first callback postponed is, in the queue, or
 \* (negative) among the postponed events. gla_acts: the timeout actions of
-\* the first callback, when they wait for those of the enter call (SmResult)
+\* the callbacks before, which wait for the enter call (SmResult)
 EnterFrame(old, gla_prior, posted, gla_acts) ==
   [pc |-> "smenter", wait |-> NoWait, ctx |-> [k |-> "none"],
    env |-> IF gla_acts = <<>> THEN [old |-> old, prior |-> gla_prior, posted |-> posted]
@@ -2135,6 +2135,7 @@ SmEvent(m) ==
   CASE m.k = "call"  -> [type |-> TTup(<<TAtom("call"),
                                          TTup(<<TPid(m.from), TagTerm(m.ref)>>)>>),
                          content |-> m.req]
+    [] m.k = "oddcall" -> [type |-> TTup(<<TAtom("call"), m.from>>), content |-> m.req]
     [] m.k = "cast"  -> [type |-> TAtom("cast"), content |-> m.req]
     [] m.k = "event" -> [type |-> m.type, content |-> m.content]
     [] m.k = "info"  -> [type |-> TAtom("info"), content |-> m.msg]
@@ -2239,10 +2240,14 @@ SmResult(p, v, ctx, mb) ==
       state == IF f.state = SmKeep THEN Elem(gla_prior, 1) ELSE f.state
       data == IF f.data = SmKeep THEN Elem(gla_prior, 2) ELSE f.data
       bad(a) == CASE f.kind = "stop" /\ ~ActReply(a) -> "bad_reply_action_from_state_function"
+                  \* (a state enter call may insert no event, of whatever type.
+                  \* It may not postpone; gen_statem has that reason for the
+                  \* atom only, {postpone, true} is an action it does not know)
+                  [] enter /\ (a = TAtom("postpone") \/ ActNext(a)) -> "bad_state_enter_action_from_state_function"
+                  [] enter /\ ActPost(a) -> "bad_action_from_state_function"
                   [] ActNext(a) /\ ~EventType(Elem(a, 2)) -> "bad_action_from_state_function"
                   [] IsTagged(a, 2, "hibernate") /\ ~IsBool(Elem(a, 2)) -> "bad_action_from_state_function"
                   [] ActTimer(a) /\ ~ActTimeOk(a) /\ ActTime(a) # TAtom("update") -> "bad_action_from_state_function"
-                  [] enter /\ (ActPost(a) \/ ActNext(a)) -> "bad_state_enter_action_from_state_function"
                   [] ~ActKnown(a) -> "unsupported"
                   [] OTHER -> ""
       gla_invalid == {i \in 1..Len(f.acts) : bad(f.acts[i]) # ""}
@@ -2250,13 +2255,8 @@ SmResult(p, v, ctx, mb) ==
                        IN [i \in 1..Len(rp) |-> <<ReplyDest(PidOf(Elem(Elem(rp[i], 2), 1)), TagRef(Elem(Elem(rp[i], 2), 2))),
                              [k |-> "reply", ref |-> TagRef(Elem(Elem(rp[i], 2), 2)), val |-> Elem(rp[i], 3)]>>]
   IN  IF f.kind \in {"bad", "unsup"} THEN f
-      \* (gen_statem makes the enter call again, and again)
-      ELSE IF "enter" \in DOMAIN ctx /\ SmRepeats(v)
-      THEN SmUnsup("repeat_state as the result of a state enter call (it has no end) is not modelled")
       ELSE IF enter /\ f.kind = "go" /\ f.state # SmKeep /\ f.state # Elem(st[p], 1)
       THEN SmBadR("bad_state_enter_return_from_state_function", v)
-      ELSE IF enter /\ ~GlaSmUpdates /\ (\E i \in 1..Len(f.acts) : ActTimer(f.acts[i]) /\ ActTime(f.acts[i]) = TAtom("update"))
-      THEN SmUnsup("the timeout update in a state enter call, where the atom update is made while the program runs, is not modelled")
       ELSE IF gla_invalid # {}
       THEN LET n == CHOOSE i \in gla_invalid : \A j \in gla_invalid : i <= j
                why == bad(f.acts[n])
@@ -2268,7 +2268,8 @@ SmResult(p, v, ctx, mb) ==
             old     == IF init THEN NoneT ELSE Elem(st[p], 1)
             changed == state # old /\ ~init
             sm      == sys.sm[p]
-            restq0  == IF enter /\ ctx.posted > 0 /\ (\E i \in 1..Len(acts) : ActUnpost(acts[i]))
+            gla_unposted == \E i \in 1..Len(acts) : ActUnpost(acts[i])
+            restq0  == IF enter /\ ctx.posted > 0 /\ gla_unposted
                        THEN RemoveAt(sm.q, ctx.posted)
                        ELSE IF ~init /\ ~enter /\ ctx.internal THEN Tail(sm.q) ELSE sm.q
             \* (the last of postpone and {postpone, false} counts; a timeout
@@ -2278,7 +2279,7 @@ SmResult(p, v, ctx, mb) ==
             post1   == IF ~init /\ posted
                        THEN Append(sm.post, [type |-> ctx.ev.type, content |-> ctx.ev.content])
                        \* ({postpone, false} of the enter call after repeat_state)
-                       ELSE IF enter /\ ctx.posted < 0 /\ (\E i \in 1..Len(acts) : ActUnpost(acts[i]))
+                       ELSE IF enter /\ ctx.posted < 0 /\ gla_unposted
                        THEN RemoveAt(sm.post, -ctx.posted)
                        ELSE sm.post
             nx      == SelectSeq(acts, ActNext)
@@ -2286,18 +2287,23 @@ SmResult(p, v, ctx, mb) ==
             \* timeouts in the order given; a later one of the same kind (and
             \* name) replaces an earlier one before anything is started
             \* (gen_statem handles the timeouts of a callback and of the
-            \* state enter call that follows as one list, after that call.
-            \* It matters for the time update, so where the code has that
-            \* atom the first callback's wait for the enter call: gla_acts)
+            \* state enter calls that follow as one list, after the last of
+            \* these calls: a timer runs from then on, and the time update
+            \* is for what the callback asked for too. Until then they are
+            \* in gla_acts)
             gla_own  == SelectSeq(acts, ActTimer)
-            gla_hold == GlaSmUpdates /\ ~enter /\ f.kind = "go" /\ SmEnters(p) /\ (init \/ changed \/ SmRepeats(v))
-            ta      == IF gla_hold THEN <<>>
-                       ELSE IF f.kind = "go" /\ "gla_acts" \in DOMAIN ctx THEN ctx.gla_acts \o gla_own
-                       ELSE gla_own
+            gla_enters == f.kind = "go" /\ SmEnters(p) /\ (SmRepeats(v) \/ (~enter /\ (init \/ changed)))
+            gla_all == IF f.kind = "go" /\ "gla_acts" \in DOMAIN ctx THEN ctx.gla_acts \o gla_own ELSE gla_own
+            Lasts(gla_tm) == SelectSeq([i \in 1..Len(gla_tm) |-> i],
+                                       LAMBDA i : ~\E j \in (i + 1)..Len(gla_tm) :
+                                                    gla_tm[j].ref = gla_tm[i].ref /\ gla_tm[j].nm = gla_tm[i].nm)
+            \* (without those that a later one replaces: an enter call that
+            \* is repeated for ever has finitely many states)
+            gla_kept == LET gla_l == Lasts([i \in 1..Len(gla_all) |-> SmTimer(p, gla_all[i])])
+                        IN [i \in 1..Len(gla_l) |-> gla_all[gla_l[i]]]
+            ta      == IF gla_enters THEN <<>> ELSE gla_all
             tm      == [i \in 1..Len(ta) |-> SmTimer(p, ta[i])]
-            lasts   == SelectSeq([i \in 1..Len(tm) |-> i],
-                                 LAMBDA i : ~\E j \in (i + 1)..Len(tm) :
-                                              tm[j].ref = tm[i].ref /\ tm[j].nm = tm[i].nm)
+            lasts   == Lasts(tm)
             \* The time update: a timeout of that kind (and name) that is
             \* running -- a timer, a timeout of 0 in the queue, one that has
             \* fired and waits in the mailbox -- carries the new content
@@ -2342,8 +2348,10 @@ SmResult(p, v, ctx, mb) ==
             kept    == {[t EXCEPT !.msg = Upd(t.ref, t.nm, @)] : t \in kept0}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
         IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
-             posted |-> IF ~posted \/ init THEN 0 ELSE IF changed THEN Len(nexts) + Len(post1) ELSE -Len(post1),
-             gla_acts |-> IF gla_hold THEN gla_own ELSE <<>>,
+             gla_enters |-> gla_enters,
+             posted |-> IF enter THEN IF gla_unposted THEN 0 ELSE ctx.posted
+                        ELSE IF ~posted \/ init THEN 0 ELSE IF changed THEN Len(nexts) + Len(post1) ELSE -Len(post1),
+             gla_acts |-> IF gla_enters THEN gla_kept ELSE <<>>,
              replies |-> replies(acts), cancel |-> cancel, upd |-> upd,
              sys |-> [sys EXCEPT
                         !.timers = kept \cup armed,
@@ -2476,10 +2484,19 @@ DoStop(p, reason, s, mb, lst) ==
        /\ last'   = lst
        /\ UNCHANGED <<result, refc, halt>>
 
+\* handle_call/3 for a From that is no {Pid, Tag} (AsCall): {noreply, State}
+\* is as for any call. gen:reply/2 with that From sends to a name, to an
+\* alias in the tag or to nobody, or ends the server; and where the server
+\* ends with an error, its report fails on that From if it is logged at all,
+\* and the reason is function_clause then.
+GlaOddHalt(lst) ==
+  Halt(<<"unsupported", "a reply to a '$gen_call' message whose from is not {pid, tag}, or the end of the server while it handles one">>, lst)
+
 (* An exception ends a callback: terminate/2 runs with the reason and the  *)
 (* state as it was before the callback, then the process exits.            *)
 Die(p, reason, mb, ctx, lst) ==
-  IF HasTerm(p) /\ ctx.k \in ServerKinds \cup {"statem"}
+  IF ctx.k = "oddcall" THEN GlaOddHalt(lst)
+  ELSE IF HasTerm(p) /\ ctx.k \in ServerKinds \cup {"statem"}
   THEN Local(p, mb, TermFrame(reason), st[p], lst)
   \* (terminate/2 itself raised: the process ends with that)
   ELSE IF ctx.k = "term" THEN TermExit(p, reason, mb, ctx, lst)
@@ -2610,11 +2627,14 @@ Return(p, v, mb, ctx, lst) ==
                       more == IF reps = <<>> THEN <<>> ELSE Tail(reps)
                       \* With state enter calls: after init/1 and after every
                       \* change of state the callback is called with enter and
-                      \* the state it comes from, before any other event.
-                      enters == /\ SmEnters(p) /\ r.kind = "go" /\ "enter" \notin DOMAIN ctx
-                                /\ (ctx.k = "sminit" \/ r.state # Elem(st[p], 1) \/ SmRepeats(v))
-                      from  == IF ctx.k = "sminit" THEN r.state ELSE Elem(st[p], 1)
-                      next  == IF enters THEN EnterFrame(from, IF ctx.k = "sminit" THEN s ELSE st[p], r.posted, r.gla_acts) ELSE IdleFrame
+                      \* the state it comes from, before any other event. An
+                      \* enter call that returns repeat_state is made again
+                      \* with the same old state (and terminate/3 is given,
+                      \* after an exception, what was before the first one).
+                      gla_again == "enter" \in DOMAIN ctx
+                      from  == IF ctx.k = "sminit" THEN r.state ELSE IF gla_again THEN ctx.ev.content ELSE Elem(st[p], 1)
+                      gla_before == IF ctx.k = "sminit" THEN s ELSE IF gla_again THEN ctx.prior ELSE st[p]
+                      next  == IF r.gla_enters THEN EnterFrame(from, gla_before, r.posted, r.gla_acts) ELSE IdleFrame
                   IN  IF e.over # <<>> THEN Halt(<<"overflow", "mailbox", e.over[1]>>, lst)
                       ELSE IF more # <<>>
                       THEN Local(p, e.mb,
@@ -2680,7 +2700,9 @@ Return(p, v, mb, ctx, lst) ==
          ELSE BadReturn(p, v, mb, ctx, lst)
     [] ctx.k = "term" ->   \* terminate/2 returned: the process ends
          TermExit(p, ctx.reason, mb, ctx, lst)
-    [] OTHER ->   \* cast, info, continue
+    [] ctx.k = "oddcall" /\ ~(IsTagged(v, 2, "noreply") \/ (IsTagged(v, 3, "noreply") /\ ExtraOk(Elem(v, 3)))) ->
+         GlaOddHalt(lst)
+    [] OTHER ->   \* cast, info, continue, a call without {pid, tag}
          IF IsTagged(v, 2, "noreply") THEN Local(p, mb, IdleFrame, Elem(v, 2), lst)
          ELSE IF IsTagged(v, 3, "noreply") /\ ExtraOk(Elem(v, 3))
          THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
@@ -3532,12 +3554,15 @@ GnResume(p) ==
 
 (* A call written out by hand: {'$gen_call', {Pid, Ref}, Request} sent as  *)
 (* a plain message (how a library avoids a second monitor). The server     *)
-(* handles it as a call; the reply goes to Pid as {Ref, Reply}.            *)
+(* handles it as a call; the reply goes to Pid as {Ref, Reply}. Whatever   *)
+(* From is, the callback gets it as it is ("oddcall": no {Pid, Tag}).      *)
 AsCall(m) ==
   IF /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
      /\ IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1))
   THEN [k |-> "call", from |-> PidOf(Elem(Elem(m.msg, 2), 1)),
         ref |-> TagRef(Elem(Elem(m.msg, 2), 2)), req |-> Elem(m.msg, 3)]
+  ELSE IF m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
+  THEN [k |-> "oddcall", from |-> Elem(m.msg, 2), req |-> Elem(m.msg, 3)]
   ELSE IF m.k = "info" /\ IsTagged(m.msg, 2, "$gen_cast")
   THEN [k |-> "cast", req |-> Elem(m.msg, 2)]
   ELSE m
@@ -3636,27 +3661,16 @@ SysAsked(p) ==
                  ELSE Local(p, [mb EXCEPT ![to] = Append(@, ans)], IdleFrame, st[p], lst)
   /\ UNCHANGED heap
 
-(* A call written out by hand whose From is no {Pid, Tag}: gen_server    *)
-(* hands it to handle_call/3 as it is. The kernel's calls have a pid and   *)
-(* a tag, so the check stops.                                              *)
-OddCall(m) == /\ m.k = "info" /\ IsTagged(m.msg, 3, "$gen_call")
-              /\ ~(IsTup(Elem(m.msg, 2), 2) /\ IsPid(Elem(Elem(m.msg, 2), 1)))
-OddCalled(p) ==
-  /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ IsServer(p)
-  /\ OddCall(Head(mbox[p]))
-  /\ Halt(<<"unsupported", "a '$gen_call' message whose from is not {pid, tag}">>,
-          [act |-> "recv", p |-> p, in |-> Head(mbox[p]), out |-> <<"none">>, loc |-> ""])
-  /\ UNCHANGED <<heap, sys>>
-
 (* GenServer loop: take the oldest message and dispatch it. *)
 ReceiveWith(p, ready) ==
   /\ MailboxReady(p)
   /\ frame[p].pc = "idle" /\ mbox[p] # <<>> /\ IsServer(p)
   /\ ~FromParent(p, Head(mbox[p]))
-  /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p])) /\ ~OddCall(Head(mbox[p]))
+  /\ ~StopReq(Head(mbox[p])) /\ ~SysReq(Head(mbox[p]))
   /\ LET m   == AsCall(Head(mbox[p]))
          mb  == [mbox EXCEPT ![p] = AliasSeen(Tail(@))]
          ctx == CASE m.k = "call" -> [k |-> "call", from |-> m.from, ref |-> m.ref]
+                  [] m.k = "oddcall" -> [k |-> "oddcall"]
                   [] m.k = "cast" -> [k |-> "cast"]
                   [] OTHER        -> [k |-> "info"]
      IN  ApplyReady(p, ready,
@@ -3664,6 +3678,7 @@ ReceiveWith(p, ready) ==
                          Via5(HandleCall, p, m.req,
                               TTup(<<TPid(m.from), TagTerm(m.ref)>>),
                               st[p], HeapOf(p))
+                    [] m.k = "oddcall" -> Via5(HandleCall, p, m.req, m.from, st[p], HeapOf(p))
                     [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], HeapOf(p))
                     [] m.k = "info" -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))
                     [] OTHER ->   \* a stray reply reaches handle_info as {ref, value}
@@ -5462,7 +5477,7 @@ GlaKindOf(p, gla_s) ==
 \* ... of an idle server whose oldest message is m0 (Receive)
 GlaKindTaken(p, m0) ==
   LET m == AsCall(m0)
-  IN  IF FromParent(p, m0) \/ StopReq(m0) \/ SysReq(m0) \/ OddCall(m0) \/ m.k \notin {"cast", "info"} THEN <<0, {}>>
+  IN  IF FromParent(p, m0) \/ StopReq(m0) \/ SysReq(m0) \/ m.k \notin {"cast", "info"} THEN <<0, {}>>
       ELSE CHOOSE k \in {<<GlaKindAlone(p, gla_s, [k |-> m.k]), {gla_s}>> :
                             gla_s \in {Settle(p, IF m.k = "cast" THEN Via4(HandleCast, p, m.req, st[p], HeapOf(p))
                                                  ELSE Via4(HandleInfo, p, m.msg, st[p], HeapOf(p)), <<>>)}} : TRUE
@@ -5512,7 +5527,7 @@ GlaProcessStep(p, gla_clear) ==
         \/ frame[p].wait.w /\ (CallTimeout(p) \/ StartTimeout(p))
         \/ GlaBehaviours /\ (Cont(p) \/ Terminate(p))
         \/ StartDone(p)
-        \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p))
+        \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p))
         \/ AliasDrop(p) \/ NodeDown(p)
   \/ NodeUp(p)
 
@@ -5841,7 +5856,7 @@ GlaFairRun(p) ==
      \/ GlaBehaviours /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
      \/ GlaBehaviours /\ (Cont(p) \/ Terminate(p))
      \/ StartDone(p)
-     \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p))
+     \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p))
      \/ AliasDrop(p)
 GlaUnsure(d) == Wire(d) /\ ~GnUp(NodeAt(d[3]), NodeAt(d[1]))
 GlaFairSignal(p, q) ==
@@ -5890,8 +5905,9 @@ GlaNextOut(p) ==
           THEN {Via5(Step, p, f.pc, f.env, TTup(<<TAtom("$msg"), AsTerm(mbox[p][RecvIdx(p)])>>), HeapOf(p))}
           ELSE {}
      ELSE CASE f.pc = "idle" ->
-                 IF ~IsServer(p) \/ mbox[p] = <<>> \/ m.k \notin {"call", "cast", "info", "reply"} THEN {}
+                 IF ~IsServer(p) \/ mbox[p] = <<>> \/ m.k \notin {"call", "oddcall", "cast", "info", "reply"} THEN {}
                  ELSE {CASE m.k = "call" -> Via5(HandleCall, p, m.req, TTup(<<TPid(m.from), TagTerm(m.ref)>>), st[p], HeapOf(p))
+                         [] m.k = "oddcall" -> Via5(HandleCall, p, m.req, m.from, st[p], HeapOf(p))
                          [] m.k = "cast" -> Via4(HandleCast, p, m.req, st[p], HeapOf(p))
                          [] m.k = "reply" -> Via4(HandleInfo, p, TTup(<<TagTerm(m.ref), m.val>>), st[p], HeapOf(p))
                          [] OTHER -> Via4(HandleInfo, p, m.msg, st[p], HeapOf(p))}
@@ -5933,7 +5949,7 @@ GlaCanRun(p) ==
            ELSE CASE f.pc \in {"done", "exited"} -> FALSE
                   [] f.pc = "idle" ->
                        \/ /\ IsServer(p) /\ mbox[p] # <<>>
-                          /\ \/ gla_asked \/ OddCall(m)
+                          /\ \/ gla_asked
                              \/ MailboxReady(p) /\ GlaFree(p, GlaNextOut(p), f.ctx)
                        \/ /\ IsStatem(p) /\ ~i /\ gla_asked
                        \/ /\ IsStatem(p) /\ (i \/ mbox[p] # <<>>) /\ (i \/ ~gla_asked) /\ MailboxReady(p)

@@ -2703,6 +2703,9 @@ defmodule GlaPlus.Check do
   defp describe_in("recv", {:rec, %{"k" => "call"} = m}),
     do: "handle_call(#{short(m["req"])}) from #{Value.pid(m["from"])}"
 
+  defp describe_in("recv", {:rec, %{"k" => "oddcall"} = m}),
+    do: "handle_call(#{short(m["req"])}) from #{short(m["from"], 40)}"
+
   defp describe_in("recv", {:rec, %{"k" => "cast"} = m}),
     do: "handle_cast(#{short(m["req"])})"
 

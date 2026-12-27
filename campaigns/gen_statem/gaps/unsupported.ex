@@ -28,15 +28,6 @@ defmodule GS.U.Other do
   def handle_event({:call, from}, _, _, _), do: {:keep_state_and_data, [{:reply, from, :other}]}
 end
 
-defmodule GS.U.Loop do
-  @behaviour :gen_statem
-  def callback_mode, do: [:handle_event_function, :state_enter]
-  def init(_), do: {:ok, :a, 0}
-  def handle_event(:enter, _, _, n) when n < 2, do: {:repeat_state, n + 1}
-  def handle_event(:enter, _, _, _), do: :keep_state_and_data
-  def handle_event({:call, from}, _, _, n), do: {:keep_state_and_data, [{:reply, from, n}]}
-end
-
 defmodule GS.U do
   alias GS.U.M
 
@@ -127,11 +118,6 @@ defmodule GS.U do
     catch
       :exit, _ -> :call_exits
     end
-  end
-
-  def repeat_in_enter do
-    {:ok, pid} = :gen_statem.start_link(GS.U.Loop, 0, [])
-    :gen_statem.call(pid, :n)
   end
 
   # ---- requests without waiting

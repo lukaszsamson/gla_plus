@@ -82,7 +82,6 @@ GlaAutoConnect == TRUE
 GlaBoots == [gla_n \in GlaNodes |-> <<>>]
 GlaBootSet == {}
 GlaRegistrySource == FALSE
-GlaSmUpdates == FALSE
 InsertOne(tab, o) == tab
 TermLess(a, b) == FALSE
 FunMFA(x) == [v |-> x]

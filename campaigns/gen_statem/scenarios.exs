@@ -371,13 +371,43 @@ entering = %{
       },
       casts.([:go, :e])
     ),
-  # the enter call takes 100 ms; the callback before it asked for 50
+  # ... and timeouts of the callback and of each round
+  e_loop_timeouts:
+    s.(
+      2,
+      enter,
+      %{
+        go => {:next, :b, [{:state_timeout, 100, :s}]},
+        {:enter, :b} =>
+          {:until, 2, {:recount, [{n.(:k), 50, :k}]}, {:keep, [{:timeout, 150, :t}]}}
+      },
+      casts.([:go])
+    ),
+  e_loop_raise:
+    s.(
+      2,
+      enter,
+      %{go => to_b, {:enter, :b} => {:until, 2, {:recount, []}, :raise}},
+      casts.([:go])
+    ),
+  e_loop_unpostpone:
+    s.(
+      2,
+      enter,
+      %{
+        {:a, :e0} => post,
+        go => {:next, :b, [:postpone]},
+        {:enter, :b} => {:until, 1, {:recount, []}, {:keep, [{:postpone, false}]}}
+      },
+      casts.([:e0, :go, :e])
+    ),
+  # the enter call takes 400 ms; the callback before it asked for 200
   e_slow_timeout:
     s.(
       2,
       enter,
-      %{go => {:next, :b, [{:state_timeout, 50, :s}]}, {:enter, :b} => busy.(100, {:keep, []})},
-      [cast.(:go), {:nap, 125}, cast.(:e)]
+      %{go => {:next, :b, [{:state_timeout, 200, :s}]}, {:enter, :b} => busy.(400, {:keep, []})},
+      [cast.(:go), {:nap, 500}, cast.(:e)]
     ),
   e_slow_two_timeouts:
     s.(
@@ -393,8 +423,8 @@ entering = %{
     s.(
       2,
       enter,
-      %{:init => [{:state_timeout, 50, :s}], {:enter, :a} => busy.(100, {:keep, []})},
-      [{:nap, 125}, cast.(:e)]
+      %{:init => [{:state_timeout, 200, :s}], {:enter, :a} => busy.(400, {:keep, []})},
+      [{:nap, 500}, cast.(:e)]
     ),
   # an exception, and a result that is thrown, after the callback has waited
   e_slow_raise:
@@ -853,6 +883,8 @@ replying = %{
       cast.(:e)
     ]),
   r_raw_tag: s.(4, plain, %{{:a, :q} => {:keep, [{:reply, q, 1}]}}, [{:raw_call, :my_tag, :q}]),
+  # (a from that is no {pid, tag})
+  r_odd_call: s.(4, plain, %{}, [{:info, {:"$gen_call", :nobody, :e}}]),
   r_raw_cast: s.(4, plain, %{}, [{:info, {:"$gen_cast", :e}}]),
   r_bye: s.(4, all, %{{:a, :q} => {:bye, :normal, [{:reply, q, 1}]}}, [{:call, :q}]),
   r_bye_none:

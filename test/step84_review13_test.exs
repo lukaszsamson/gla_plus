@@ -13,8 +13,8 @@ defmodule GlaPlus.Step84Review13Test do
     * `Process.link/1` to a process whose linked peer has ended waits
       for that link exit, as `Process.monitor/1` does;
     * `:ets.setopts/2` with an option given twice is badarg;
-    * a `'$gen_call'` message whose from is no `{pid, tag}` stops the
-      check (gen_server hands it to `handle_call/3` as it is).
+    * a `'$gen_call'` message whose from is no `{pid, tag}` goes to
+      `handle_call/3` as it is (until step 202 it stopped the check).
   """
   use ExUnit.Case, async: false
   alias GlaPlus.Fuzz
@@ -113,16 +113,13 @@ defmodule GlaPlus.Step84Review13Test do
   end
 
   @tag :full
-  test "a '$gen_call' whose from is no {pid, tag} stops the check" do
-    assert [unsupported: reason] =
-             compare("""
-             isolated(fn ->
-               {:ok, p} = GenServer.start_link(RawSrv, [])
-               send(p, {:"$gen_call", :weird, :x})
-               GenServer.call(p, :dump)
-             end)
-             """)
-
-    assert reason =~ "$gen_call"
+  test "a '$gen_call' whose from is no {pid, tag} is a call" do
+    assert compare("""
+           isolated(fn ->
+             {:ok, p} = GenServer.start_link(RawSrv, [])
+             send(p, {:"$gen_call", :weird, :x})
+             GenServer.call(p, :dump)
+           end)
+           """) == [:same]
   end
 end

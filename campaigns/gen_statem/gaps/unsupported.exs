@@ -6,7 +6,7 @@ file = Path.join(__DIR__, "unsupported.ex")
 
 all =
   ~w(reply_1 reply_1_one name_local start_timeout hibernate_after spawn_opt start_monitor enter_loop
-     change_module push_module options_none options_abs bad_from unknown_action repeat_in_enter
+     change_module push_module options_none options_abs bad_from unknown_action
      send_request receive_response_1 wait_response check_response collection reqids_add
      replace_state suspend sys_terminate call_itself)
 

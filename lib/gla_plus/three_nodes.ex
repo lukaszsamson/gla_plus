@@ -98,6 +98,21 @@ defmodule GlaPlus.ThreeNodes do
   for each start, as in `[b: :fun]`: its results follow the three (as
   with `GlaPlus.TwoNodes.run/5`).
 
+  `limit_ms:` how long the results are waited for (about: by default
+  20,000 ms of pauses, the calls to the nodes come on top).
+
+  `where: true`: a run that is not finished is `{:not_finished, results,
+  where}`, with `where` a map from the side (`:a`, `:b`, `:c`) of each
+  process that has no result to where it was when the harness gave up:
+  its stack frames `{module, function, arity, line}`, the innermost
+  first, at most as many as the node keeps (8), without those of the
+  harness. A process in a call to a server has the frames of `:gen` and
+  `:gen_server` before its own; a function that made the call as its
+  last act (`:global.sync/0`) has no frame. `[]` is a process that ended
+  without a result (it was killed). `line` is `nil` where the module has
+  no line numbers. It is one look: a process that is still running is
+  shown where it happened to be.
+
   Each function has arity 2 and is given the pids of the two other
   processes. `dir` is the directory given to `compile/2`. Raises if the
   nodes do not have the links asked for.
@@ -176,11 +191,12 @@ defmodule GlaPlus.ThreeNodes do
           runner: GlaPlus.ThreeNodes.Runner,
           mod: mod,
           go: go,
+          pids: pids,
           await: await,
           restart: Keyword.get(opts, :restart, []),
           names: names
         },
-        400
+        opts
       )
     end)
   end

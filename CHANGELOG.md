@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
+  (a run that is not finished says where each process without a result
+  waits, as stack frames) and `limit_ms:`.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
 - A counterexample of `eventually:` without an end is the same one in every

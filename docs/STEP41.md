@@ -8846,3 +8846,44 @@ node on rejoining": on real nodes the second process stayed in
 allow real nodes to show it. It does now, and passes alone as before (three
 times with the flags of a partition, three without). The matrix was not run
 again for this.
+
+## Step 199: where the processes of an unfinished run on real nodes wait
+
+A run on real nodes that does not finish said only which processes had no
+result. `where: true` of `TwoNodes.run/5` and `ThreeNodes.run/3` makes it
+`{:not_finished, results, where}`: for each side without a result the stack
+frames `{module, function, arity, line}` of its process, read from the node
+before it is stopped (`limit_ms:` shortens the wait). Example:
+
+    %{a: [{:gen, :do_call, 4, 262}, {:sys, :send_system_msg, 3, 759},
+          {:proc_lib, :stop, 3, 1588}, {GenServer, :stop, 3, 1141}]}
+
+The entry above on the matrix of `42201f8`, and the comment that came with
+it, said more than was known. That the second process "stayed in
+`:global.sync/0`" was not recorded by anything. And the `Deadlock` of the
+check is not in `sync/0`: its `gn_sync()` step has returned, and bob waits in
+the `receive` for the name conflict after it. The assertion matched the
+returned call.
+
+The model has three deadlocks in `global_challenger/2`, carol waiting for her
+message in each: that receive, the `sync/0` before it (after the connection to
+a) and the `sync/0` after the connection to c. The breadth-first search stops
+at the first; with it taken out of the model's `Next` as a deadlock it stops
+at the last, with both out at the other, and random searches find all three in
+some seconds. "The winner of a name conflict reaches the third node on
+rejoining" finds the three in every run, and an unfinished run of real nodes
+has to wait, both processes, at the lines of one of them. A receive and the
+`sync/0` before it have the same line in a trace and on the BEAM: the frames
+of `:gen_server` above it tell them apart.
+
+What exercises this on every run: "real nodes: the challenger waits where a
+deadlock of the model has it" (the receive, which a late nodedown brings
+about), the stop request that is never answered (after the full wait), and
+`test/step199_where_test.exs` (short limits; one process is in `sync/0`).
+
+Forty runs of the rejoining test on Elixir 1.20.5 and OTP 28.5, the last
+twenty beside eight busy processes: four had an unfinished run of real nodes
+(one of the first twenty, three of the others), all four in the receive, none
+in `sync/0`. Two of the last twenty failed because a node did not start
+within the 15 s of `:peer`. So real nodes have shown one of the three
+deadlocks in this test, not the two in `sync/0`.

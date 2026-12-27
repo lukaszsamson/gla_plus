@@ -100,6 +100,21 @@ defmodule GlaPlus.TwoNodes do
   :"$nodedown"}`, as in the model; one of a node that was not started
   again `{:exit, :"$unborn"}`.
 
+  `limit_ms:` how long the results are waited for (about: by default
+  20,000 ms of pauses, the calls to the nodes come on top).
+
+  `where: true`: a run that is not finished is `{:not_finished, results,
+  where}`, with `where` a map from the side (`:left`, `:right`) of each
+  process that has no result to where it was when the harness gave up:
+  its stack frames `{module, function, arity, line}`, the innermost
+  first, at most as many as the node keeps (8), without those of the
+  harness. A process in a call to a server has the frames of `:gen` and
+  `:gen_server` before its own; a function that made the call as its
+  last act (`:global.sync/0`) has no frame. `[]` is a process that ended
+  without a result (it was killed). `line` is `nil` where the module has
+  no line numbers. It is one look: a process that is still running is
+  shown where it happened to be.
+
   `dir` is the directory given to `compile/2`; `mod` the module that
   has the two functions, each of arity 1. A function that raises, exits
   or throws has `{kind, reason}` as its result instead of `{:ok, value}`.
@@ -134,11 +149,12 @@ defmodule GlaPlus.TwoNodes do
           runner: GlaPlus.TwoNodes.Runner,
           mod: mod,
           go: %{left: {:go, b}, right: {:go, a}},
+          pids: %{left: a, right: b},
           await: [:left, :right],
           restart: Keyword.get(opts, :restart, []),
           names: names
         },
-        400
+        opts
       )
     end)
   end

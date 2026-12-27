@@ -23,14 +23,23 @@ defmodule GlaPlus.NodeRestarts do
   # `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3`; their users
   # do not call it.
 
+  # how long the results are waited for, looking at them every so often
+  @limit_ms 20_000
+  @pause_ms 50
+
   @doc """
   `h`: `sides` (in order), `peer` (side to `{peer, node}`), `start` (a
   function that starts the node of a side again), `runner`, `mod`, `go`
   (side to the message that starts a runner), `await` (the sides whose
-  first result is waited for), `restart`, `names` (for `norm/2`).
+  first result is waited for), `pids` (side to the runner's process),
+  `restart`, `names` (for `norm/2`). `opts` are those of the caller's
+  `run`: `limit_ms:` and `where:` are read here.
   """
-  @spec await(map(), non_neg_integer()) :: term()
-  def await(h, tries) do
+  @spec await(map(), keyword()) :: term()
+  def await(h, opts) do
+    tries = div(Keyword.get(opts, :limit_ms, @limit_ms) + @pause_ms - 1, @pause_ms)
+    h = Map.put(h, :where, Keyword.get(opts, :where, false))
+
     slots =
       for(side <- h.sides, do: if(side in h.await, do: {:live, side}, else: :not_awaited)) ++
         for {side, fun} <- h.restart, do: {:unborn, side, fun}
@@ -194,11 +203,20 @@ defmodule GlaPlus.NodeRestarts do
       :none not in results ->
         GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)
 
+      tries == 0 and h.where ->
+        where = where(h)
+        # (a process that finished while it was looked at was not waiting:
+        # only a place read before the result was still missing counts)
+        results = Enum.map(h.slots, &read(h, &1))
+        waiting = for {{:live, side}, :none} <- Enum.zip(h.slots, results), do: side
+        norm = GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)
+        if waiting == [], do: norm, else: {:not_finished, norm, Map.take(where, waiting)}
+
       tries == 0 ->
         {:not_finished, GlaPlus.TwoNodes.norm(List.to_tuple(results), h.names)}
 
       true ->
-        Process.sleep(50)
+        Process.sleep(@pause_ms)
         loop(h, tries - 1)
     end
   end
@@ -211,6 +229,25 @@ defmodule GlaPlus.NodeRestarts do
   defp result(h, side) do
     {peer, _} = h.peer[side]
     :peer.call(peer, h.runner, :result, [])
+  end
+
+  # where the awaited process of each node is: its frames, the innermost
+  # first, without the runner's; [] if it has ended
+  defp where(h) do
+    for {:live, side} <- h.slots, into: %{} do
+      {peer, _} = h.peer[side]
+
+      frames =
+        case :peer.call(peer, :erlang, :process_info, [h.pids[side], :current_stacktrace]) do
+          {:current_stacktrace, stack} ->
+            for {mod, fun, arity, at} <- stack, mod != h.runner, do: {mod, fun, arity, at[:line]}
+
+          :undefined ->
+            []
+        end
+
+      {side, frames}
+    end
   end
 
   # the requests of the processes of every node that is up, in turn
@@ -272,7 +309,8 @@ defmodule GlaPlus.NodeRestarts do
         %{
           h
           | slots: List.replace_at(h.slots, i, {:live, side}),
-            peer: Map.put(h.peer, side, started)
+            peer: Map.put(h.peer, side, started),
+            pids: Map.put(h.pids, side, pid)
         }
 
       _up ->

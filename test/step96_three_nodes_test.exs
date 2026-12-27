@@ -251,6 +251,71 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end)
   end
 
+  defp source(line) do
+    "test/fixtures/three_nodes.ex" |> File.read!() |> String.split("\n") |> Enum.at(line - 1)
+  end
+
+  # Where the second and the third process wait in the deadlock `r`:
+  # `{:receive, line}` or `{:sync, line}`. (The line of a receive is that
+  # of the expression before it, in a trace and on the BEAM. The step of a
+  # sync/0 has the line of the library: it is the line after the step
+  # before it, Node.connect/1.)
+  defp model_wait(r) do
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+
+    [bob, carol] =
+      for proc <- ["bob", "carol"] do
+        # (the steps of its node's name server are not its own)
+        own = for %{proc: ^proc, loc: loc} = step when loc != "" <- r.trace, do: step
+
+        lines =
+          for %{loc: "test/fixtures/three_nodes.ex:" <> line} <- own, do: String.to_integer(line)
+
+        case List.last(own).text do
+          "waits in receive" -> {:receive, List.last(lines)}
+          "gn_sync()" -> {:sync, List.last(lines) + 1}
+        end
+      end
+
+    {bob, carol}
+  end
+
+  # The first `n` different ones that random searches find, in order.
+  # (Each search is about a second and stops at its first violation.)
+  defp model_waits(funs, n) do
+    Enum.reduce_while(1..60, [], fn seed, waits ->
+      r =
+        Check.run(
+          scenario("global_heal_waits", funs,
+            connect_all: true,
+            checks: [],
+            finally: [{Fix.ThreeNodes, :healed}],
+            search: {:random, runs: 40_000, depth: 250, seed: seed}
+          )
+        )
+
+      waits = if r.property == "Deadlock", do: Enum.uniq([model_wait(r) | waits]), else: waits
+      if length(waits) == n, do: {:halt, waits}, else: {:cont, waits}
+    end)
+    |> Enum.sort()
+  end
+
+  # The same for the frames of a real process that is in `fun`. sync/0
+  # calls the name server as its last act and has no frame; the line of
+  # its caller is in the test's own file and has no other call.
+  defp real_wait(frames, fun) do
+    case frames do
+      [{Fix.ThreeNodes, ^fun, 2, line} | _] ->
+        {:receive, line}
+
+      [{:gen, :do_call, 4, _}, {:gen_server, :call, 3, _}, {Fix.ThreeNodes, ^fun, 2, line} | _] ->
+        {:sync, line}
+
+      other ->
+        {:elsewhere, other}
+    end
+  end
+
   # The challenger's name server can hear of the first cut after the
   # name is gone. The registration then replaces the name on the
   # incumbent's node and the conflict the challenger waits for never
@@ -277,21 +342,33 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
     assert ends_with?("global_heal_end", funs, [:ok, true, true])
 
+    # The runs of the model that wait for ever: the third process waits for
+    # its message, the second in one of three places. The breadth-first
+    # search stops at the receive (no conflict comes); random searches
+    # find that and both calls of sync/0, the one after the connection to
+    # the incumbent and the one after the connection to the third node.
+    waits = model_waits(funs, 3)
+    assert model_wait(r) in waits
+    assert [{{:receive, _}, third}, {{:sync, one}, third}, {{:sync, two}, third}] = waits
+    assert {:receive, _} = third
+    assert one < two
+    for line <- [one, two], do: assert(source(line) =~ ":ok = :global.sync()")
+
     # (under load one run in some dozens ends with the third node not yet
     # told: that end must then be one the check has as well)
     for _ <- 1..@trials do
-      case ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) do
+      case ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true, where: true) do
         {{:ok, :ok}, {:ok, true}, {:ok, true}} ->
           :ok
 
         {{:ok, :ok}, {:ok, true}, {:ok, false}} ->
           assert ends_with?("global_heal_late", funs, [:ok, true, false])
 
-        # (once in six runs of the matrix: the second waits in
-        # :global.sync/0 until the harness gives up, the third for its
-        # message. That is the Deadlock that `r` is, as its last steps say.)
-        {:not_finished, {{:ok, :ok}, :none, :none}} ->
-          assert Check.format(r) =~ ~r/\[bob\s*\] gn_sync\(\)/
+        # (once in six runs of the matrix, before the harness said where:
+        # the two processes must wait where a deadlock of the model has
+        # them, at the same lines)
+        {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} ->
+          assert {real_wait(bob, :global_challenger), real_wait(carol, :global_witness)} in waits
 
         other ->
           flunk("real nodes ended with #{inspect(other)}")
@@ -309,6 +386,32 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     # (both nodes have the challenger under the name, and the third node
     # has not the incumbent)
     assert seen == {{:ok, :ok}, {:ok, {{:stuck, true, true}, false}}, {:ok, false}}
+  end
+
+  # The same run, looked at before the helper lets the challenger go
+  # (after four seconds): it waits in the receive for the conflict, one
+  # of the model's deadlocks. This is what the test above does with a run
+  # of real nodes that does not finish, which it seldom has.
+  @tag :full
+  test "real nodes: the challenger waits where a deadlock of the model has it", %{dir: dir} do
+    funs = [:global_incumbent, :late_challenger, :global_witness]
+    opts = [connect_all: true, where: true, limit_ms: 2_500]
+
+    # (in some runs the conflict comes; under load the helper may not have
+    # made its monitors yet)
+    wait =
+      Enum.find_value(1..20, fn _ ->
+        with {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} <-
+               ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts),
+             {kind, _} = bob when kind != :elsewhere <- real_wait(bob, :global_challenger) do
+          {bob, real_wait(carol, :global_witness)}
+        else
+          _ -> nil
+        end
+      end)
+
+    assert {{:receive, _}, {:receive, _}} = wait
+    assert wait in model_waits([:global_incumbent, :global_challenger, :global_witness], 3)
   end
 
   # After the cut and the new connection the two name servers can each
@@ -442,8 +545,15 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
     # (three real nodes: the caller has no result when the harness gives
     # up, after about 30 s; the two others have theirs)
-    assert ThreeNodes.run(dir, Fix.ThreeNodes, [:stops, :idle, :idle]) ==
-             {:not_finished, {:none, {:ok, :ok}, {:ok, :ok}}}
+    assert {:not_finished, {:none, {:ok, :ok}, {:ok, :ok}}, %{a: alice} = where} =
+             ThreeNodes.run(dir, Fix.ThreeNodes, [:stops, :idle, :idle], where: true)
+
+    # (in the call of GenServer.stop/1; the function of the test made it
+    # as its last act and has no frame)
+    assert map_size(where) == 1
+    assert [{:gen, :do_call, 4, _} | callers] = alice
+    assert {:proc_lib, :stop, 3} in for({m, f, a, _} <- callers, do: {m, f, a})
+    assert {GenServer, :stop, 3} in for({m, f, a, _} <- callers, do: {m, f, a})
   end
 
   describe "what is not modelled stops the check" do

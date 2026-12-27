@@ -704,7 +704,9 @@ File.rm_rf!(dir)
 ```
 
 Pids are numbered by where they first appear, so what is compared is
-which pids are the same, not who they are. `ThreeNodes.run/3` starts
+which pids are the same, not who they are. A run that does not finish is
+`{:not_finished, results}`; with `where: true` it also says where each
+process without a result waits. `ThreeNodes.run/3` starts
 the nodes with `-connect_all false` by default (`auto_connect: false` adds
 `dist_auto_connect never`) and takes `links:`, `connect_all:`, `await:` and `restart:`.
 `test/step83_two_nodes_beam_test.exs` and

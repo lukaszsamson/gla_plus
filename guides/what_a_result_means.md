@@ -81,6 +81,44 @@ unsupported or inconclusive result and 3 when the task cannot run the
 comparison, for example because a scenario file is missing. Two
 counterexamples can agree. Neither command uses the result cache.
 
+## Sampling real client returns
+
+`mix gla.diff examples/counter/lost_update.exs --trials 10` asks whether
+the model includes the results the clients returned together on the BEAM.
+It replaces the scenario's properties, checks, coverage and observation
+with a collection of the client returns. Generic safety checks still run.
+For instance, this counter's clients both return `:ok` even when they lose
+an increment. The sample can agree while `mix gla.check` finds the lost
+update. Server state, mailboxes and the order of operations are outside
+the comparison.
+
+Run trusted code only. The scenario and its files are loaded in a fresh
+VM. Each trial starts another unnamed VM and uses the same compiled
+files. This isolates process names and tables. Files and other external
+resources remain shared. The command starts clients waiting, then starts
+GenServers and state machines in scenario order before releasing the
+clients. The first client released rotates on each trial. A server can
+take a client or earlier server pid as input. Applications from the
+project are on the code path and are not started automatically.
+
+Use a one-node scenario with an exhaustive search, normal client returns
+and no stubs, replacement `ebin` paths or disabled safety checks.
+Return plain data. The command cannot compare pids, references, ports
+or functions. By default each trial gets five seconds after boot.
+Change that with `--timeout SECONDS`. Loading the scenario and compiling
+its files gets 30 seconds. The model uses the scenario's limits, with
+an overall deadline allowing for translation, two searches and 30 seconds
+of overhead.
+
+- **0** means that every sampled return was among the model results.
+  The command counts model results that did not occur in the sample.
+  The sample cannot establish that they are impossible.
+- **1** shows the first BEAM return missing from the model. Check the
+  model's bounds and assumptions before concluding that it is a bug.
+- **2** means the comparison was incomplete. A model without exhaustive
+  results, a client crash or a trial timing out can cause this.
+- **3** means the command could not run, for example a missing file.
+
 ## Reusing an exhaustive pass
 
 `mix gla.check scenario.exs --cache` still loads and translates the scenario.

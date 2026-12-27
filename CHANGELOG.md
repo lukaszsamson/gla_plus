@@ -4,9 +4,16 @@
 
 - `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
   (a run that is not finished says where each process without a result
-  waits, as stack frames) and `limit_ms:`.
+  waits, as stack frames) and `limit_ms:`. When a live process has no
+  visible frames, the harness reports `:unavailable`.
+- A recursive function that passes a local capture to a loop can now
+  send messages in that callback, as in Broadway's acknowledger.
+- `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
+  BEAM node with the full set of client returns in the bounded model.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
+- `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations
+  use different keys, for example worker pids on loan from a pool.
 - A counterexample of `eventually:` without an end is the same one in every
   run: TLC is given a fixed fingerprint function.
 - `mix gla.check --cache` reuses TLC's output for an identical exhaustive

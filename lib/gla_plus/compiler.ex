@@ -4604,6 +4604,19 @@ defmodule GlaPlus.Compiler do
                 _ -> false
               end
 
+            # A local capture such as &notify/1 can be the body of
+            # Enum.each. Core binds the function name to a variable
+            # instead of writing a fun whose body this fold would visit.
+            :let ->
+              arg = :cerl.let_arg(node)
+
+              if :cerl.is_c_fname(arg) do
+                {f, a} = :cerl.var_name(arg)
+                effect_target?({mod, f, a}, seen)
+              else
+                false
+              end
+
             :letrec ->
               match?({:ok, _}, receive_shape(node))
 

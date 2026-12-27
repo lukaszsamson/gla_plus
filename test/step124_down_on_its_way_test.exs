@@ -22,7 +22,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
   @bye {:shutdown, :bye}
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_down_on_way_#{System.unique_integer([:positive])}")
+    dir = GlaPlus.Fuzz.Race.tmp_dir("gla_down_on_way")
     :ok = TwoNodes.compile(dir, [@fixture])
     :ok = ThreeNodes.compile(dir, [])
     on_exit(fn -> File.rm_rf!(dir) end)

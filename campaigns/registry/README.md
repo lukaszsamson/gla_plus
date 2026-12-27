@@ -110,3 +110,12 @@ for the replacement partition, then requires the second call to return
 before the first is allowed to leave. In the control it waits for the
 second caller to join the queue instead. The crash is injected. This
 does not show that an ordinary lock operation can crash a partition.
+
+A second check of each scenario runs a separate ledger
+(`campaigns/execution.ex`). Both callbacks announce the start and end of
+their work with synchronous calls inside the lock. The ledger survives
+the restart and preserves one key per active callback, even when both
+use `:key`. The invariant `Laws.exclusive_execution/1` catches the second
+entry while the first is still present. This checks only the interval
+between ledger operations. They add scheduling points, so the original
+marker check also runs on its own without the ledger.

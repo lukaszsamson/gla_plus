@@ -45,6 +45,24 @@ defmodule Fix.FanoutClient do
     {n, GenServer.call(a, :got, :infinity), GenServer.call(b, :got, :infinity)}
   end
 
+  def captured(a, b) do
+    :ok = broadcast(%{1 => {a, :first}, 2 => {a, :second}, 3 => {b, :third}})
+    n = Enum.reduce([b, a], 0, &number/2)
+    {n, GenServer.call(a, :got, :infinity), GenServer.call(b, :got, :infinity)}
+  end
+
+  # The recursive wrapper needs to run as process code because of
+  # the sends in the local function passed to Enum.each/2.
+  defp broadcast({pid, msg}), do: broadcast(%{1 => {pid, msg}})
+  defp broadcast(peers), do: Enum.each(peers, &notify/1)
+
+  defp notify({_key, {pid, value}}), do: send(pid, {:note, value})
+
+  defp number(pid, n) do
+    send(pid, {:note, n})
+    n + 1
+  end
+
   # calls inside a comprehension, results in order
   def collect(a, b) do
     GenServer.cast(a, {:msg, :x})

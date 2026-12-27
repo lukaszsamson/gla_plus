@@ -385,7 +385,26 @@ defmodule GlaPlus.Check do
     |> Map.put(:why, first.property)
   end
 
+  # The guard comparisons run TLC with a config of their own. They need
+  # the very same model, but no preliminary search or verdict.
+  @doc false
+  def prepare!(scenario) do
+    scenario = scenario |> Scenario.new() |> Scenario.check_search!() |> with_seed()
+
+    case build(scenario, false) do
+      %__MODULE__{} = result -> raise "no model: " <> format(result)
+      %{dir: dir} -> dir
+    end
+  end
+
   defp run_scenario(scenario, options) do
+    case build(scenario, options.trace_ets) do
+      %__MODULE__{} = result -> result
+      model -> check(model, options.cache)
+    end
+  end
+
+  defp build(scenario, trace_ets) do
     GlaPlus.Profile.phase(:compile)
 
     compiled_mods =
@@ -410,7 +429,7 @@ defmodule GlaPlus.Check do
     covers_defined!(scenario)
 
     case unreadable(scenario) do
-      nil -> translated(scenario, t0, options)
+      nil -> translated(scenario, t0, trace_ets)
       reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
     end
   end
@@ -500,10 +519,10 @@ defmodule GlaPlus.Check do
     end)
   end
 
-  defp translated(scenario, t0, options) do
-    case translate(scenario, options.trace_ets) do
+  defp translated(scenario, t0, trace_ets) do
+    case translate(scenario, trace_ets) do
       {:ok, {code, compiled}} ->
-        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0, options.cache)
+        prepare(scenario, code, compiled, System.monotonic_time(:millisecond) - t0)
 
       :timeout ->
         %__MODULE__{
@@ -552,7 +571,7 @@ defmodule GlaPlus.Check do
     end
   end
 
-  defp check(scenario, code, compiled, translate_ms, cache) do
+  defp prepare(scenario, code, compiled, translate_ms) do
     GlaPlus.Profile.phase(:prepare)
     # With deferred replies a wait-for cycle is not necessarily a deadlock.
     scenario =
@@ -620,6 +639,20 @@ defmodule GlaPlus.Check do
         )
       )
 
+    %{
+      scenario: scenario,
+      dir: dir,
+      compiled: compiled,
+      constants: constants,
+      extends: extends,
+      translate_ms: translate_ms,
+      code_bytes: byte_size(code)
+    }
+  end
+
+  defp check(model, cache) do
+    %{scenario: scenario, dir: dir, compiled: compiled} = model
+
     result = %__MODULE__{
       dir: dir,
       assumptions: assumptions(scenario, compiled),
@@ -648,7 +681,7 @@ defmodule GlaPlus.Check do
          else: result
 
     result =
-      one_outcome(result, dir, scenario, constants, extends)
+      one_outcome(result, dir, scenario, model.constants, model.extends)
       |> not_covered(never_held(out, scenario))
       |> ends_not_known(scenario)
 
@@ -671,10 +704,10 @@ defmodule GlaPlus.Check do
       result
       | stats:
           Map.merge(result.stats, %{
-            translate_ms: translate_ms,
+            translate_ms: model.translate_ms,
             tlc_ms: runs |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
             tlc_runs: runs,
-            code_bytes: byte_size(code)
+            code_bytes: model.code_bytes
           })
     }
 

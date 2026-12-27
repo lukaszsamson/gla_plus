@@ -11,7 +11,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   setup_all do
     dir =
-      Path.join(System.tmp_dir!(), "gla_distributed_calls_#{System.unique_integer([:positive])}")
+      GlaPlus.Fuzz.Race.tmp_dir("gla_distributed_calls")
 
     :ok = TwoNodes.compile(dir, [@fixture])
     on_exit(fn -> File.rm_rf!(dir) end)

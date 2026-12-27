@@ -9073,3 +9073,10 @@ before and after, `--include full`: `step192_eventually` 44.4 and 44.4,
 `test/step201_fewer_states_test.exs`.
 
 `scripts/compare_checks.sh` against the tree before: 104 checks, 0 different.
+
+## Step 201 and the gen_statem campaign: validation
+
+On `8ba47d1`, with one agent working beside it: `scripts/matrix.sh` gave
+2,074 passed on OTP 27, 2,076 on OTP 28 and 2,076 on OTP 29, none failed, in
+932, 960 and 947 s. This run has the two changes to the tests of step 96
+(the unfinished run with its places, and the late third node) as well.

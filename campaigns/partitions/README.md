@@ -46,3 +46,26 @@ one operation, then runs the races without holds.
 The negative control bypasses the lock in the competing case. It expects
 a crash when the grow sees the new count before the shrink has stopped
 the old child and the supervisor refuses to restart a running child.
+
+## Draining and replacing a pool
+
+```sh
+mix gla.check campaigns/partitions/drain.exs --exhaustive
+mix gla.check campaigns/partitions/replace.exs --exhaustive
+elixir campaigns/partitions/beam.exs
+```
+
+Draining to zero must stop both workers and make a lookup raise
+`ArgumentError`. A request to grow beyond the original maximum must
+also raise and leave the count at zero. A different process must still
+be able to grow the pool back to two. The racing lookup must observe
+either the empty pool or the new worker for key 1. The check requires
+both outcomes. The BEAM script forces both and also runs without holds.
+
+The replacement case stops a two-worker pool and starts a one-worker
+pool under the same atom name. Child starts return `{:ok, pid, info}`.
+Before the first start and between pools the lookup must exit with
+`:noproc`. After replacement the route must match the new supervisor's
+only child. This case does not cover `{:via, Registry, ...}` names.
+The model stops as unsupported when the Erlang supervisor starts a
+GenServer with that name.

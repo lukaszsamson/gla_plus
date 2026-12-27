@@ -119,3 +119,21 @@ use `:key`. The invariant `Laws.exclusive_execution/1` catches the second
 entry while the first is still present. This checks only the interval
 between ledger operations. They add scheduling points, so the original
 marker check also runs on its own without the ledger.
+
+## A dead lock holder and a dead waiter
+
+```sh
+mix gla.check campaigns/registry/handoff.exs --exhaustive
+elixir campaigns/registry/handoff_beam.exs
+```
+
+Two callers wait for a single key. Kill the first waiter and wait for
+its monitor notification, then kill the holder inside the callback.
+The partition must act on the holder's monitor even though the callback
+never sent an unlock. It must skip the dead waiter, grant the lock to
+the survivor and serve a fresh call on the same key afterwards.
+
+The partition stays alive throughout. The model runs the installed
+Registry with a quiet clock, letting each waiter block before proceeding.
+The BEAM script reads the partition's queue and checks the order of the
+two pids before injecting the exits.

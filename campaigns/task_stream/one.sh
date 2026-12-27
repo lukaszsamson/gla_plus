@@ -1,5 +1,5 @@
 #!/bin/sh
-# one.sh OTP LIMIT_SECONDS NAME source|model sync|async [MUTANT_EBIN]
+# one.sh OTP LIMIT_SECONDS NAME source|model sync|async|all [MUTANT_EBIN]
 # One scenario on the pair of OTP 27, 28 or 29, with a hard limit.
 set -e
 cd "$(dirname "$0")/../.." || exit 1

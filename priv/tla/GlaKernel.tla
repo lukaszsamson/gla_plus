@@ -130,6 +130,16 @@ FirstSpare  == Spares[CHOOSE i \in FreeSpares : \A j \in FreeSpares : i <= j]
 \* process is dead.
 NodeAt(p) == IF GlaNodes = {} THEN TAtom("nonode@nohost") ELSE sys.place[p]
 Remote(p, q) == GlaNodes # {} /\ q \in Procs /\ NodeAt(p) # NodeAt(q)
+\* async_signals: :all (step 200): an ordinary message to another process
+\* of the same node is on its way too, an entry of sys.doomed (kind "mail")
+\* like one to another node, and arrives in a step of its own (Reap). The
+\* config of such a check puts GlaMailTravelsOn in the place of this one.
+GlaMailTravels == FALSE
+GlaMailTravelsOn == TRUE
+\* what p sends to q of its own node is on its way
+GlaLater(p, q) == GlaMailTravels /\ q \in Procs /\ q # p /\ ~Remote(p, q)
+\* ... or q is of another node
+GlaAway(p, q) == Remote(p, q) \/ GlaLater(p, q)
 RemoteAddress(p, t) ==
   IF IsPid(t) THEN Remote(p, PidOf(t))
   ELSE IF IsRef(t) THEN Remote(p, RefOf(t)[1])
@@ -678,13 +688,17 @@ IsDownFor(m, ref) ==
 (* too ([alias: :demonitor]), the request as a message on its way, and the *)
 (* caller waits for the reply, sent to the alias, or for the monitor's     *)
 (* DOWN message. (far: the node the call went to, for {nodedown, Node}.)   *)
+\* (async_signals: :all: what q sent to p before it ended is ahead of the
+\* news of its death, the DOWN of a call's monitor and the answer of a start
+\* that failed)
+GlaMailBehind(q, p) == GlaMailTravels /\ \E d \in sys.doomed : d[3] = q /\ d[1] = p /\ d[4] = "mail"
 FarWait(p)    == Calling(p) /\ "far" \in DOMAIN frame[p].wait
 FarRef(p)     == TRef(frame[p].wait.ref[1], frame[p].wait.ref[2])
 FarDownIdx(p) == FirstMatchIdx(mbox[p], LAMBDA m : IsDownFor(m, FarRef(p)))
 \* The server of a call is gone: it is dead (a call on one node), or the
 \* DOWN message of the call's monitor has arrived (between nodes: nothing
 \* else is known of the other node).
-CallGone(p)   == IF FarWait(p) THEN FarDownIdx(p) > 0 ELSE ~Alive(frame[p].wait.to)
+CallGone(p)   == IF FarWait(p) THEN FarDownIdx(p) > 0 ELSE ~Alive(frame[p].wait.to) /\ ~GlaMailBehind(frame[p].wait.to, p)
 \* A reply that arrives from another node is the caller's if the call's
 \* alias is still one: the DOWN message of the monitor ends it (Reap,
 \* Bury, LateDown), and so do the reply itself and the timeout
@@ -846,6 +860,15 @@ Settled == ~GnChanging /\ sys.connecting = {} /\ sys.doomed = {} /\ \A p \in Pro
 \* Pending signals: <<destination, payload, sender, kind, position>>.
 \* Mail after an exit waits behind it. Other destinations are independent.
 Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
+\* nothing but messages (what a call of p that makes a signal of its own
+\* need not wait for: it has its place behind them)
+GlaOnlyMail(p, q) == GlaMailTravels /\ \A d \in Between(p, q) : d[4] = "mail"
+\* Settled, but for messages on their way inside a node: a timer and what a
+\* registry hears of a death do not wait for the messages of others.
+GlaSettledOrMail ==
+  \/ Settled
+  \/ /\ GlaMailTravels /\ ~GnChanging /\ sys.connecting = {} /\ \A p \in Procs : ~Unburied(p)
+     /\ \A d \in sys.doomed : d[4] = "mail" /\ d[1] # d[3] /\ ~Remote(d[3], d[1])
 HardDoom == {d \in sys.doomed : d[3] # d[1]}
 MailboxReady(p) == Between(p, p) = {} /\ ~\E d \in sys.doomed : d[1] = p /\ d[4] = "link"
 NoPendingExits == (\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link"
@@ -1580,7 +1603,9 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("receive_response/2 by a process that did not make the request")
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.late = @ \cup {RefOf(g2[1])},
-                                !.doomed = DropDown(DropMon(@, RefOf(g2[1])), p, g2[1]),
+                                !.doomed = DropDown(DropMon(IF ~GlaMailTravels THEN @ ELSE
+                                  {d \in @ : ~(d[1] = p /\ d[4] = "mail" /\ d[2].k = "info" /\ d[2].msg = TTup(<<g2[1], TAtom("ok")>>))},
+                                  RefOf(g2[1])), p, g2[1]),
                                 !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p}],
                     [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1])
                       /\ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>)))])
@@ -2088,6 +2113,8 @@ SysCall(p, op, g2, mb, loc) ==
                             !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "mail")}], mb)
              ELSE IF ~IsPid(dest) THEN SysBad
              ELSE IF ~Alive(PidOf(dest)) THEN SysOk(TAtom("ok"), sys, mb)
+             ELSE IF GlaLater(p, PidOf(dest))
+             THEN SysOk(TAtom("ok"), [sys EXCEPT !.doomed = @ \cup {Signal(p, PidOf(dest), req, "mail")}], mb)
              ELSE SysEnq(TAtom("ok"), sys, mb, PidOf(dest), req)
     [] op = "stop_timeout" ->
          SysUnsup("GenServer.stop with a timeout that is neither a time nor infinity")
@@ -2331,12 +2358,15 @@ SmSys(r) == IF "sys" \in DOMAIN r THEN r.sys ELSE sys
 \* those to this node go into the mailbox (Near, EnqSeq), those to another
 \* node go on their way (FarSent), as the reply of a GenServer does
 \* (FarReplied); one that finds the nodes apart is lost.
-Near(p, s) == IF GlaNodes = {} THEN s ELSE SelectSeq(s, LAMBDA x : ~Remote(p, x[1]))
+\* (async_signals: :all: Near is what p sends to itself, all else goes on
+\* its way; what nobody would get when it arrives is dropped here)
+Near(p, s) == IF GlaNodes = {} /\ ~GlaMailTravels THEN s ELSE SelectSeq(s, LAMBDA x : ~GlaAway(p, x[1]))
+GlaNoTaker(p, x) == GlaLater(p, x[1]) /\ ~(Alive(x[1]) /\ (x[2].k = "reply" => ReplyLive(x[1], x[2].ref)))
 RECURSIVE FarSent(_, _, _)
 FarSent(s, p, seq) ==
-  IF GlaNodes = {} \/ seq = <<>> THEN s
+  IF (GlaNodes = {} /\ ~GlaMailTravels) \/ seq = <<>> THEN s
   ELSE LET x == Head(seq)
-       IN  IF ~Remote(p, x[1]) \/ Apart(p, NodeAt(x[1])) THEN FarSent(s, p, Tail(seq))
+       IN  IF ~GlaAway(p, x[1]) \/ GlaNoTaker(p, x) \/ Apart(p, NodeAt(x[1])) THEN FarSent(s, p, Tail(seq))
            ELSE FarSent([Dial(s, NodeAt(p), NodeAt(x[1])) EXCEPT
                            !.doomed = @ \cup {<<x[1], x[2], p, "mail", PosIn(s, p, x[1])>>}],
                         p, Tail(seq))
@@ -2349,9 +2379,14 @@ SmReps(p, v, ctx, r) ==
   ELSE IF SmTold(ctx) /\ (v = TAtom("ignore") \/ IsTagged(v, 2, "error")) THEN <<SmAck(ctx, v)>>
   ELSE r.replies
 \* ... and of these, what goes out in that step
+\* (the answer of a start that failed is in the starter's mailbox at once,
+\* see GlaStartHeard)
 SmFirst(p, v, ctx, r) ==
   IF r.kind = "unsup" THEN <<>>
-  ELSE IF r.kind = "bad" THEN (IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>)
+  ELSE IF r.kind = "bad"
+  THEN (IF "pre" \notin DOMAIN r THEN <<>>
+        ELSE IF SmTold(ctx) THEN <<SmAck(ctx, TTup(<<TAtom("ok"), TPid(p)>>))>> \o r.pre ELSE r.pre)
+  ELSE IF r.kind = "stop" /\ SmTold(ctx) THEN <<>>
   ELSE LET reps == SmReps(p, v, ctx, r) IN IF reps = <<>> THEN <<>> ELSE <<Head(reps)>>
 SmSysFar(p, v, ctx, mb) ==
   LET r == SmResult(p, v, ctx, mb) IN FarSent(SmSys(r), p, SmFirst(p, v, ctx, r))
@@ -2395,7 +2430,7 @@ DoExit(p, reason, mb, lst) ==
 \* the end of terminate/2: the reply of {stop, Reason, Reply, State}, if
 \* one waited for it, goes out with the exit
 TermExit(p, reason, mb, ctx, lst) ==
-  IF "rep" \in DOMAIN ctx /\ ~Remote(p, ctx.rep.to) /\ ReplyLive(ctx.rep.to, ctx.rep.ref)
+  IF "rep" \in DOMAIN ctx /\ ~GlaAway(p, ctx.rep.to) /\ ReplyLive(ctx.rep.to, ctx.rep.ref)
   THEN IF Len(mb[ctx.rep.to]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", ctx.rep.to>>, lst)
        ELSE DoExit(p, reason,
                    [mb EXCEPT ![ctx.rep.to] =
@@ -2543,7 +2578,7 @@ Return(p, v, mb, ctx, lst) ==
              THEN LET ack == IF ctx.k = "sminit" /\ "starter" \in DOMAIN ctx
                              THEN <<<<ctx.starter, [k |-> "reply", ref |-> ctx.sref, val |-> TTup(<<TAtom("ok"), TPid(p)>>)]>>>>
                              ELSE <<>>
-                      sent == EnqSeq(mb, ack \o Near(p, IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>))
+                      sent == EnqSeq(mb, Near(p, ack \o (IF "pre" \in DOMAIN r THEN r.pre ELSE <<>>)))
                       reason == ExitReason(TAtom("error"), r.why)
                   IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
                       ELSE IF HasTerm(p) /\ "state" \in DOMAIN r
@@ -2571,7 +2606,7 @@ Return(p, v, mb, ctx, lst) ==
                       \* that waits in start_link, as a GenServer does
                       reps == SmReps(p, v, ctx, r)
                       \* (a reply to another node goes on its way: SmSysFar)
-                      e   == EnqSeq(mb1, IF reps = <<>> THEN <<>> ELSE Near(p, <<Head(reps)>>))
+                      e   == EnqSeq(mb1, IF reps = <<>> THEN <<>> ELSE IF r.kind = "stop" /\ SmTold(ctx) THEN <<Head(reps)>> ELSE Near(p, <<Head(reps)>>))
                       more == IF reps = <<>> THEN <<>> ELSE Tail(reps)
                       \* With state enter calls: after init/1 and after every
                       \* change of state the callback is called with enter and
@@ -2597,7 +2632,8 @@ Return(p, v, mb, ctx, lst) ==
          \* from the death (StartDone).
          LET told == "starter" \in DOMAIN ctx /\ Alive(ctx.starter) /\ ctx.sref \notin sys.late
              ack(val) == [k |-> "reply", ref |-> ctx.sref, val |-> val]
-             up(fr, s) == IF told
+             \* (async_signals: :all: the answer is on its way, FarReplies)
+             up(fr, s) == IF told /\ ~GlaMailTravels
                           THEN EnqThen(p, ctx.starter, ack(TTup(<<TAtom("ok"), TPid(p)>>)),
                                        mb, fr, s, lst)
                           ELSE Local(p, mb, fr, s, lst)
@@ -2620,7 +2656,7 @@ Return(p, v, mb, ctx, lst) ==
          IF IsTagged(v, 3, "reply") \/ (IsTagged(v, 4, "reply") /\ ExtraOk(Elem(v, 4)))
          THEN LET fr == IF Len(v.t) = 4 THEN FrameAfter(Elem(v, 4)) ELSE IdleFrame
               \* (to another node: on its way, see FarReplies)
-              IN  IF ~Remote(p, to) /\ ReplyLive(to, ctx.ref)
+              IN  IF ~GlaAway(p, to) /\ ReplyLive(to, ctx.ref)
                   THEN EnqThen(p, to,
                                [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 2)],
                                mb, fr, Elem(v, 3), lst)
@@ -2630,12 +2666,12 @@ Return(p, v, mb, ctx, lst) ==
          THEN Local(p, mb, FrameAfter(Elem(v, 3)), Elem(v, 2), lst)
          ELSE IF IsTagged(v, 4, "stop")   \* {:stop, reason, reply, state}
          THEN IF ~Remote(p, to) /\ ~ReplyLive(to, ctx.ref) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
-              ELSE IF ~Remote(p, to) /\ Len(mb[to]) >= MaxMailbox
+              ELSE IF ~GlaAway(p, to) /\ Len(mb[to]) >= MaxMailbox
               THEN Halt(<<"overflow", "mailbox", to>>, lst)
               \* (terminate/2 first, then the reply)
               ELSE IF HasTerm(p)
               THEN Local(p, mb, TermFrameR(Elem(v, 2), to, ctx.ref, Elem(v, 3)), Elem(v, 4), lst)
-              ELSE IF Remote(p, to) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
+              ELSE IF GlaAway(p, to) THEN DoStop(p, Elem(v, 2), Elem(v, 4), mb, lst)
               ELSE DoStop(p, Elem(v, 2), Elem(v, 4),
                           [mb EXCEPT ![to] =
                              Append(@, [k |-> "reply", ref |-> ctx.ref, val |-> Elem(v, 3)])],
@@ -2693,7 +2729,7 @@ GlaNoLink(p, o) == /\ o.tag = "send" /\ "gla_nc" \in DOMAIN o /\ o.gla_nc /\ Rem
 MailNamed(p, o) == /\ o.tag \in {"send", "cast"} /\ FarName(p, o.to) /\ ~(o.tag = "cast" /\ GlobalName(o.to))
                    /\ NameCarrier(sys, p, o.to) # NoProc
 MailTo(p, o) == IF MailNamed(p, o) THEN NameCarrier(sys, p, o.to) ELSE MailDest(p, o)
-WaitMail(p, o) == o.tag \in {"send", "cast"} /\ (MailNamed(p, o) \/ ((Between(p, MailDest(p, o)) # {} \/ Remote(p, MailDest(p, o))) /\ Alive(MailDest(p, o))))
+WaitMail(p, o) == o.tag \in {"send", "cast"} /\ (MailNamed(p, o) \/ ((Between(p, MailDest(p, o)) # {} \/ GlaAway(p, MailDest(p, o))) /\ Alive(MailDest(p, o))))
 MailOf(o) == IF o.tag = "cast" THEN [k |-> "cast", req |-> o.req]
              ELSE IF IsRef(o.to) THEN [k |-> "info", msg |-> o.msg, al |-> RefOf(o.to)]
              ELSE Info(o.msg)
@@ -2736,7 +2772,8 @@ FarCall(p, o, mb) ==
       THEN [s EXCEPT !.doomed = @ \cup {NamedSignal(s, p, o.to, req, "mail")}]
       ELSE IF q = NoProc \/ ~Alive(q) THEN s
       ELSE [s EXCEPT !.doomed = @ \cup {<<q, req, p, "mail", PosIn(s, p, q)>>}]
-(* The reply of a step to a caller on another node: a message on its way   *)
+(* The reply of a step to a caller on another node (async_signals: :all: to *)
+(* any other process, unless nobody would get it): a message on its way   *)
 (* (gen:reply/2 is a send, which makes the link when there is none). The   *)
 (* places that put a reply into a mailbox leave these out: a reply of      *)
 (* handle_call/3, the reply of {stop, Reason, Reply, State} (after         *)
@@ -2752,7 +2789,7 @@ FarReplies(p, o, ctx) ==
            ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")
                    /\ o.reason # IntOverflow /\ ~IsUnsupported(o.reason) THEN o.raw
            ELSE NoneT
-      one(to, ref, val) == IF Remote(p, to) THEN {<<to, [k |-> "reply", ref |-> ref, val |-> val]>>} ELSE {}
+      one(to, ref, val) == IF Remote(p, to) \/ (GlaLater(p, to) /\ ReplyLive(to, ref)) THEN {<<to, [k |-> "reply", ref |-> ref, val |-> val]>>} ELSE {}
   IN  IF ctx.k = "call" /\ v # NoneT
       THEN LET to == ReplyDest(ctx.from, ctx.ref)
            IN  IF IsTagged(v, 3, "reply") \/ (IsTagged(v, 4, "reply") /\ ExtraOk(Elem(v, 4)))
@@ -2769,6 +2806,15 @@ FarReplies(p, o, ctx) ==
                \* one: the reply goes out, and is dropped where it arrives)
                q == IF UserAlias(TagRef(tag)) THEN ReplyAlias(tag)[1] ELSE ResAt(p, Elem(o.from, 1))
            IN  IF q = NoProc THEN {} ELSE one(q, TagRef(tag), o.val)
+      ELSE IF ~GlaMailTravels THEN {}
+      \* (a tag of the program's own: the message {Tag, Reply})
+      ELSE IF o.tag = "reply" /\ IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1))
+      THEN LET q == ResAt(p, Elem(o.from, 1))
+           IN  IF GlaAway(p, q) /\ Alive(q) THEN {<<q, Info(TTup(<<Elem(o.from, 2), o.val>>))>>} ELSE {}
+      \* (a GenServer that has started tells the process that waits for it)
+      ELSE IF ctx.k = "init" /\ "starter" \in DOMAIN ctx /\ v # NoneT
+              /\ (IsTagged(v, 2, "ok") \/ (IsTagged(v, 3, "ok") /\ ExtraOk(Elem(v, 3))))
+      THEN one(ctx.starter, ctx.sref, TTup(<<TAtom("ok"), TPid(p)>>))
       ELSE {}
 FarReplied(p, o, ctx, s) ==
   LET reps == FarReplies(p, o, ctx)
@@ -2777,6 +2823,18 @@ FarReplied(p, o, ctx, s) ==
            IN  IF Apart(p, NodeAt(x[1])) THEN s
                ELSE [Dial(s, NodeAt(p), NodeAt(x[1])) EXCEPT
                        !.doomed = @ \cup {<<x[1], x[2], p, "mail", PosIn(s, p, x[1])>>}]
+
+\* async_signals: :all: the messages of ets:give_away/3 in a step (h.out).
+\* They were sent before what the step ends with, whose entries (those of s
+\* that sys does not have) move up behind them.
+GlaGave(s, p, gla_out) ==
+  LET gla_n(q)  == Cardinality({i \in 1..Len(gla_out) : gla_out[i][1] = q})
+      gla_at(q) == PosIn(sys, p, q)
+  IN  [s EXCEPT !.doomed =
+         {IF d[3] = p /\ gla_n(d[1]) > 0 /\ d[5] >= gla_at(d[1]) THEN [d EXCEPT ![5] = @ + gla_n(d[1])] ELSE d : d \in @}
+         \cup {<<gla_out[i][1], Info(gla_out[i][2]), p, "mail",
+                gla_at(gla_out[i][1]) + Cardinality({j \in 1..(i - 1) : gla_out[j][1] = gla_out[i][1]})>> :
+                  i \in {i \in 1..Len(gla_out) : Alive(gla_out[i][1])}}]
 
 SettledCall(p, o, mb, gla_call) ==
   IF gla_call = <<>> THEN SysCall(p, o.op, o.args, mb, o.loc) ELSE gla_call
@@ -2888,9 +2946,10 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
              ELSE IF q = NoProc THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
              ELSE IF q = p THEN Raise(p, o, TAtom("exit"), why(TAtom("calling_self")), mb, ctx, lst)
              ELSE IF ~Alive(q) THEN Raise(p, o, TAtom("exit"), why(TAtom("noproc")), mb, ctx, lst)
-             ELSE IF Len(mb[q]) >= MaxMailbox
+             ELSE IF ~GlaMailTravels /\ Len(mb[q]) >= MaxMailbox
              THEN Halt(<<"overflow", "mailbox", q>>, lst)
-             ELSE /\ mbox'  = [mb EXCEPT ![q] =
+             \* (async_signals: :all: the request goes on its way, GlaAsked)
+             ELSE /\ mbox'  = IF GlaMailTravels THEN mb ELSE [mb EXCEPT ![q] =
                                  Append(@, [k |-> "call", from |-> p,
                                             ref |-> ref, req |-> o.req])]
                   /\ refc'  = [refc EXCEPT ![p] = @ + 1]
@@ -2937,13 +2996,14 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1)) /\ IsTag(Elem(o.from, 2))
          THEN LET tag == Elem(o.from, 2)
                   q == IF UserAlias(TagRef(tag)) THEN AliasOf(ReplyAlias(tag)) ELSE ResAt(p, Elem(o.from, 1))
-              IN  SendOrDrop(p, IF q # NoProc /\ ~Remote(p, q) /\ ReplyLive(q, TagRef(Elem(o.from, 2)))
+              IN  SendOrDrop(p, IF q # NoProc /\ ~GlaAway(p, q) /\ ReplyLive(q, TagRef(Elem(o.from, 2)))
                                 THEN q ELSE NoProc,
                              [k |-> "reply", ref |-> TagRef(Elem(o.from, 2)), val |-> o.val],
                              mb, Continue(o, ctx), lst)
          \* (a tag of the program's own: the message {Tag, Reply})
          ELSE IF IsTup(o.from, 2) /\ IsPid(Elem(o.from, 1))
-         THEN SendOrDrop(p, ResAt(p, Elem(o.from, 1)), Info(TTup(<<Elem(o.from, 2), o.val>>)),
+         THEN SendOrDrop(p, IF GlaMailTravels /\ GlaAway(p, ResAt(p, Elem(o.from, 1))) THEN NoProc ELSE ResAt(p, Elem(o.from, 1)),
+                         Info(TTup(<<Elem(o.from, 2), o.val>>)),
                          mb, Continue(o, ctx), lst)
          ELSE Raise(p, o, TAtom("error"), TAtom("function_clause"), mb, ctx, lst)
 
@@ -3295,11 +3355,17 @@ GlaInLine(p, o) ==
           \* (so are a stop request, Process.exit/2 and a link)
           ELSE IF o.op = "stopreq" /\ (FarPid(p, gla_dst) \/ FarName(p, gla_dst)) THEN TRUE
           ELSE IF o.op \in {"link", "exit", "exit_signal"} /\ q # NoProc /\ Remote(p, q) THEN TRUE
-          ELSE (Between(p, q) = {} \/ (GlaAsyncSignals /\ o.op = "link"))
+          ELSE (Between(p, q) = {} \/ (GlaAsyncSignals /\ o.op = "link")
+                 \/ (o.op \notin {"alive", "gla_info_name"} /\ GlaOnlyMail(p, q)))
                /\ (o.op \notin {"alive", "gla_info_name", "monitor", "link"} \/ ~\E d \in sys.doomed : d[1] = q /\ d[4] = "link")
   \* (a call to another node is a signal after those on their way: it
   \* does not wait for them, and one link that goes can take them all)
-  ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} ELSE TRUE
+  ELSE IF o.tag = "call" THEN FarTarget(p, o.to) # NoneT \/ Between(p, ServerAt(p, o.to)) = {} \/ GlaOnlyMail(p, ServerAt(p, o.to)) ELSE TRUE
+
+\* the request of a call to a server of the same node, on its way
+GlaAsked(p, o) ==
+  IF ~GlaMailTravels THEN {}
+  ELSE {Signal(p, ServerAt(p, o.to), [k |-> "call", from |-> p, ref |-> <<p, refc[p]>>, req |-> o.req], "mail")}
 
 ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* recursion deeper than the bound stops the exploration (inconclusive)
@@ -3317,7 +3383,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* keep the original evaluations: the outcome sees it, the others do not.
   /\ \E gla_call \in {IF o.tag = "sys" /\ ("h" \notin DOMAIN o \/ o.h.out = <<>>)
                       THEN SysCall(p, o.op, o.args, mb, o.loc) ELSE <<>>} :
-     /\ LET sent == IF "h" \in DOMAIN o /\ o.h.out # <<>>
+     /\ LET sent == IF ~GlaMailTravels /\ "h" \in DOMAIN o /\ o.h.out # <<>>
                     THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
                     ELSE [mb |-> mb, over |-> <<>>]
         IN  IF sent.over # <<>> THEN Halt(<<"overflow", "mailbox", sent.over[1]>>, lst)
@@ -3337,7 +3403,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                        IN [sys EXCEPT !.rg = RgPack({e \in @ : gla_keep(e)}), !.rgp = RgPack({e \in @ : gla_keep(e)})]
                   \* (a gen_statem without terminate/3 that stops with a reply
                   \* is dead now: the reply to another node goes on its way)
-                  ELSE IF halt' = <<>> /\ GlaNodes # {} /\ ~status'[p].alive /\ ctx.k \in {"statem", "sminit"}
+                  ELSE IF halt' = <<>> /\ (GlaNodes # {} \/ GlaMailTravels) /\ ~status'[p].alive /\ ctx.k \in {"statem", "sminit"}
                           /\ (o.tag = "ret" \/ (o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")))
                   THEN LET gla_v == IF o.tag = "ret" THEN o.val ELSE o.raw
                        IN  FarSent(sys, p, SmFirst(p, gla_v, ctx, SmResult(p, gla_v, ctx, mb)))
@@ -3368,7 +3434,9 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                                             r.born, Leader(p), NodeAt(p)))
                   \* (the tag of a call is [alias | Ref], as gen:call makes it)
                   ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "ref" \in DOMAIN frame'[p].wait /\ frame'[p].wait.tmo
-                  THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}]
+                  THEN [sys EXCEPT !.atag = @ \cup {<<p, refc[p]>>}, !.doomed = @ \cup GlaAsked(p, o)]
+                  ELSE IF GlaMailTravels /\ o.tag = "call" /\ frame'[p].wait.w /\ "ref" \in DOMAIN frame'[p].wait
+                  THEN [sys EXCEPT !.doomed = @ \cup GlaAsked(p, o)]
                   \* (a result that was thrown is a result)
                   ELSE IF ctx.k \in {"statem", "sminit"} /\ o.tag = "ret"
                   THEN SmSysFar(p, o.val, ctx, mb)
@@ -3383,7 +3451,10 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                     THEN IdleOf(o.raw, ctx)
                     ELSE NoneT
             \* (a reply for a caller on another node goes on its way)
-            sysA == IF halt' # <<>> THEN sysA0 ELSE FarReplied(p, o, ctx, sysA0)
+            sysA == IF halt' # <<>> THEN sysA0
+                    ELSE IF GlaMailTravels /\ "h" \in DOMAIN o /\ o.h.out # <<>>
+                    THEN GlaGave(FarReplied(p, o, ctx, sysA0), p, o.h.out)
+                    ELSE FarReplied(p, o, ctx, sysA0)
             \* (... and its alias ends with that: a further reply that arrives
             \* later is dropped, one that is already in the mailbox stays)
             gla_resumed == IF lst.act = "resume" /\ (frame[p].wait.ref \in sys.atag \/ "far" \in DOMAIN frame[p].wait)
@@ -3506,7 +3577,11 @@ StopAsked(p) ==
                  out |-> <<"exit", m.reason>>, loc |-> ""]
          mb  == [mbox EXCEPT ![p] = Tail(@)]
          s   == [sys EXCEPT !.timers = {t \in @ : t.ref # IdleRef(p)}]
-     IN  IF Remote(p, m.from)
+     IN  IF GlaLater(p, m.from)
+         THEN /\ DoStop(p, m.reason, st[p], mb, lst)
+              /\ sys' = IF ~Alive(m.from) \/ m.ref \in sys.late THEN s
+                        ELSE [s EXCEPT !.doomed = @ \cup {Signal(p, m.from, Info(ack), "mail")}]
+         ELSE IF Remote(p, m.from)
          \* The acknowledgement goes out before terminate/2. It can be
          \* lost with the link or arrive after the caller closed the alias.
          \* (It is sent whether or not the alias is still one: the server
@@ -3544,7 +3619,7 @@ SysAsked(p) ==
          \* whether or not the alias is still one or the caller is there: it
          \* makes the link when there is none, and Reap drops it)
          gla_owner == IF via THEN RefOf(tag.it)[1] ELSE PidOf(Elem(from, 1))
-         gla_away == gla_owner \in Procs /\ Remote(p, gla_owner)
+         gla_away == gla_owner \in Procs /\ GlaAway(p, gla_owner)
          gla_ans == IF via THEN [k |-> "info", msg |-> ans.msg, al |-> RefOf(tag.it)] ELSE ans
          gla_again == GlaIdleAgain(sys, p)
      IN  IF Elem(m.msg, 3) # TAtom("get_state")
@@ -3641,8 +3716,15 @@ CallerDown(p) ==
 (* GenServer.start / start_link returns: with what the started process    *)
 (* answered when its init/1 returned ({ok, Pid}, ignore), or, when it     *)
 (* died in init/1, with {error, Reason}.                                   *)
+\* async_signals: :all: {ok, Pid} is a message on its way. Of a start that
+\* failed the answer, or the death, is there at once: it counts when what the
+\* process sent before it has arrived.
+GlaStartHeard(p) ==
+  GlaMailTravels =>
+    \/ StartIdx(p) > 0 /\ IsTagged(mbox[p][StartIdx(p)].val, 2, "ok")
+    \/ ~GlaMailBehind(frame[p].wait.to, p)
 StartDone(p) ==
-  /\ Starting(p)
+  /\ Starting(p) /\ GlaStartHeard(p)
   \* (the answer is a signal of the new process behind what it sent of
   \* the link in init/1: those requests have arrived)
   /\ GlaAsyncSignals => ~\E d \in Between(frame[p].wait.to, p) : d[4] \in {"linkreq", "unlinkreq"}
@@ -3936,7 +4018,10 @@ Reap(d) ==
          gla_mail == (gla_kind \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ gla_kind # "monitor" /\ gla_kind \notin {"mail", "down"} /\ q \in sys.trap /\ ~gla_killed)
          gla_kill == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
          lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
-                 out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signal", IF gla_kind = "gnexit" THEN "exit" ELSE gla_kind>>, loc |-> ""]
+                 out |-> IF gla_kill THEN <<"exit", reason>>
+                         ELSE IF d[4] = "mail" /\ GlaLater(d[3], q)
+                         THEN <<IF Alive(q) /\ gla_mail THEN "gla_arrives" ELSE "gla_dropped", d[3], AsTerm(d[2])>>
+                         ELSE <<"signal", IF gla_kind = "gnexit" THEN "exit" ELSE gla_kind>>, loc |-> ""]
      IN IF Alive(q) /\ gla_mail /\ Len(mbox[q]) >= MaxMailbox
         THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
         ELSE /\ status' = IF gla_kill THEN [status EXCEPT ![q] = [alive |-> FALSE, reason |-> reason]] ELSE status
@@ -4036,7 +4121,8 @@ GlaBuried(p) ==
          moves    == [i \in 1..Len(inherit) |-> <<heap[p].tabs[inherit[i]].heir[1], GlaInheritMsg(p, inherit[i])>>]
          \* (ERTS: the tables first, then the links, then the monitors)
          ended    == {m.ref : m \in {m \in sys.mons : m.of = p /\ (GlaAsyncSignals \/ ~Remote(p, m.by))}}
-         strip(m) == IF "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
+         \* (async_signals: :all: the alias ends when the DOWN message arrives, behind those, Reap)
+         strip(m) == IF ~GlaMailTravels /\ "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
          first    == EnqSeq(mbox, moves)
          second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
          res      == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
@@ -4080,7 +4166,7 @@ GlaBuried(p) ==
                                !.sm[p]  = [q |-> <<>>, post |-> <<>>],
                                !.doomed = {IF d[4] = "mail" /\ d[3] = p THEN [d EXCEPT ![2] = strip(@)] ELSE d :
                                              \* (what is on its way to p, nobody hears)
-                                             d \in (IF GlaAsyncSignals THEN {d \in @ : ~(d[1] = p /\ FarNews(d))}
+                                             d \in (IF GlaAsyncSignals THEN {d \in @ : ~(d[1] = p /\ (FarNews(d) \/ (d[4] = "mail" /\ GlaLater(d[3], p))))}
                                                    ELSE WithoutFor(@, p))} \cup
                                  (IF GlaAsyncSignals THEN {Signal(p, q, reason, "link") : q \in peers}
                                   ELSE IF reason = TAtom("normal") THEN {}
@@ -4106,7 +4192,7 @@ AckFull(t) == t.ack # NoProc /\ Alive(t.ack) /\ Len(mbox[t.ack]) >= MaxMailbox
 \* its time, at which the name may have a process.
 NamedWait(t) == GlaClock /\ IsAtom(t.to) /\ ~t.gone /\ t.at > sys.now
 Fire(t) ==
-  /\ halt = <<>> /\ Settled /\ ~t.done /\ ~t.fly
+  /\ halt = <<>> /\ GlaSettledOrMail /\ ~t.done /\ ~t.fly
   /\ LET q == ResAt(t.ref[1], t.to)
      IN  IF q = NoProc \/ ~Alive(q)
          THEN /\ ~NamedWait(t)
@@ -4185,9 +4271,12 @@ Land(t) ==
 (* is on its way between nodes (step 126).                                 *)
 (* (A pid of another node is not here: its request is a signal to that     *)
 (* node and the noproc one on its way back, step 120, FarPid.)             *)
+\* (async_signals: :all: only the messages of the process that was gone are
+\* ahead of it, or of anybody where the monitor is of a name)
+GlaOthersMail(m, d) == d[4] = "mail" /\ GlaLater(d[3], d[1]) /\ IsPid(m.obj) /\ PidOf(m.obj) # d[3]
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
-  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by ELSE \A d \in HardDoom : OnWire(d))
+  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by /\ ~GlaOthersMail(m, d) ELSE \A d \in HardDoom : OnWire(d))
   /\ LET lst == [act |-> "late", p |-> m.by, in |-> <<>>,
                  out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
      IN  IF Len(mbox[m.by]) >= MaxMailbox
@@ -4213,7 +4302,7 @@ PgMail(r) ==
   /\ halt' = IF r.over = <<>> THEN <<>> ELSE <<"overflow", "mailbox", r.over[1]>>
 
 PgForget(e) ==
-  /\ halt = <<>> /\ Settled /\ ~Alive(e[3])
+  /\ halt = <<>> /\ GlaSettledOrMail /\ ~Alive(e[3])
   /\ sys' = [sys EXCEPT !.pg = PgPack(@ \ {e})]
   /\ PgMail(PgNotify(SysOk(True, sys, mbox), e[1], "leave", e[2], <<TPid(e[3])>>))
   /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
@@ -4245,7 +4334,7 @@ GlForget(e) ==
 (* after the death (an EXIT message to the registry's process): until then *)
 (* lookup/2, keys/2 and count/1 still show the entries.                    *)
 RgForget(e) ==
-  /\ halt = <<>> /\ Settled /\ ~Alive(e.pid)
+  /\ halt = <<>> /\ GlaSettledOrMail /\ ~Alive(e.pid)
   /\ sys' = [sys EXCEPT !.rg = RgPack({x \in @ : x.reg # e.reg \/ x.pid # e.pid}),
                        !.rgp = RgPack({x \in @ : x.reg # e.reg \/ x.pid # e.pid})]
   /\ last' = [act |-> "bury", p |-> e.pid, in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
@@ -5675,6 +5764,8 @@ WaitsOn(p) ==
      \* (a call to another node gets out when the link goes)
      /\ ~FarWait(p)
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
+     \* (a gen_statem that has answered: the reply is on its way)
+     /\ GlaMailTravels => ~\E d \in Between(frame[p].wait.to, p) : d[4] = "mail" /\ d[2].k = "reply" /\ d[2].ref = frame[p].wait.ref
   THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)
 WaitReach(S, n) == IF n = 0 THEN S
@@ -5832,7 +5923,7 @@ GlaCanRun(p) ==
                 \/ /\ Receiving(p) /\ MailboxReady(p)
                    /\ \/ RecvIdx(p) > 0 /\ GlaFree(p, GlaNextOut(p), f.ctx)
                       \/ RecvIdx(p) = 0 /\ f.wait.after # TAtom("infinity") /\ (GlaClock => f.wait.at <= sys.now)
-                \/ /\ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(f.wait.to))
+                \/ /\ Starting(p) /\ (StartIdx(p) > 0 \/ ~Alive(f.wait.to)) /\ GlaStartHeard(p)
                    /\ GlaAsyncSignals => ~\E d \in Between(f.wait.to, p) : d[4] \in {"linkreq", "unlinkreq"}
                    /\ LET gla_val == IF StartIdx(p) > 0 THEN mbox[p][StartIdx(p)].val
                                      ELSE TTup(<<TAtom("error"), status[f.wait.to].reason>>)

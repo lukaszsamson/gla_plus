@@ -4864,6 +4864,9 @@ defmodule GlaPlus.Compiler do
           # (Fire waits for Settled)
           busy =
             cond do
+              Process.get(:gla_async_signals) == :all ->
+                " at which no signal other than a message inside a node is on its way (an exit signal, a DOWN message, a link or monitor request, a message between nodes) and no death is still to be told: a run in which a timer fires before such a signal arrives is not explored"
+
               Process.get(:gla_async_signals) ->
                 " at which no signal is on its way (an exit signal, a DOWN message, a link or monitor request, a message between nodes) and no death is still to be told: a run in which a timer fires before such a signal arrives is not explored"
 
@@ -4908,7 +4911,7 @@ defmodule GlaPlus.Compiler do
           )
         end
 
-        if op in ["link", "exit", "monitor", "flag"] and not Process.get(:gla_async_signals) do
+        if op in ["link", "exit", "monitor", "flag"] and !Process.get(:gla_async_signals) do
           assume(
             "exit signals take effect when sent: nothing runs between a death and the EXIT / DOWN messages and kills it causes" <>
               if(Process.get(:gla_distributed),

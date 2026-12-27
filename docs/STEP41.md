@@ -8887,3 +8887,81 @@ twenty beside eight busy processes: four had an unfinished run of real nodes
 in `sync/0`. Two of the last twenty failed because a node did not start
 within the 15 s of `:peer`. So real nodes have shown one of the three
 deadlocks in this test, not the two in `sync/0`.
+
+## Step 200: ordinary messages inside a node on their way
+
+`async_signals: :all` (`true` and `false` are as before, anything else is
+refused now). A message to another process of the same node is an entry of
+`sys.doomed` of kind `"mail"`, as one to another node was already, and
+arrives in a step of its own (`Reap`). So the place of a message among the
+exit signals, links, monitors and `DOWN`s of the same sender to the same
+receiver is the one these had among themselves, and between two senders there
+is none. There is no second set of things in transit. The kernel has a
+constant operator `GlaMailTravels`, false; the config of a check with `:all`
+puts a true one in its place, so the generated modules do not change
+with the mode off.
+
+Covered: `send` to a pid, a name and an alias; casts; the request and the
+reply of a call to a GenServer or a gen_statem, `GenServer.reply/2` with a
+tag of the program's own; the `{:ok, pid}` of a start; system messages
+(`:sys`, `GenServer.stop`) and their answers; the message of
+`:ets.give_away/3`. A timer's message was on its way with `true` already.
+
+At once, and why:
+
+- a message of a process to itself: the BEAM guarantees it;
+- the timeouts of a gen_statem and the answer to an asynchronous
+  `cancel_timer`: the kernel's own, no second process sends them;
+- what a `:pg` scope tells its monitors: the model of `:pg` has no process
+  that would be the sender;
+- the answer of a start that failed: it is in the mailbox at once, but counts
+  only when what the process sent before it has arrived;
+- the table that a process leaves to an heir if others cannot see the table.
+
+What does not wait for messages in transit inside a node: a timer that
+fires, and what `:pg` and `Registry` hear of a death. Time (`clock:`) and the
+end of a run do wait.
+
+Cost, distinct states and seconds of the whole check (1.20.5 / OTP 28, one
+run each, other work on the machine, so the times are rough):
+
+| program | `false` | `true` | `:all` |
+|---|---|---|---|
+| `gaps/relay.exs` | 41, 3.0 | 41, 1.9 | 121, 2.2 |
+| a GenServer, two callers (`counter_fixed`) | 22, 2.7 | 22, 2.5 | 47, 1.7 |
+| `Task.async`/`await` (`Fix.Task.async/0`) | 48, 4.4 | 90, 4.6 | 107, 5.3 |
+| two tasks at once (`Fix.Task.two/0`) | 202, 5.1 | 616, 5.9 | 922, 5.1 |
+| a supervisor with one worker (`Fix.Sup.elixir/0`) | 13, 5.5 | 13, 3.9 | 17, 5.3 |
+| `Registry`, two callers for one key | 174, 5.5 | 174, 6.6 | 266, 6.8 |
+| two nodes, a call cut (`Fix.MonitorOnItsWay`) | 4,540, 4.5 | 4,540, 4.9 | 6,502, 6.5 |
+| Task stream `ordered3`, 1.21.0-rc.0, all ends | 2,077, 8.0 | 3,584, 9.8 | 48,937, 41.6 |
+
+(The first two of the last row are from the campaign's README.)
+On 1.20.5 all the ends of `ordered3` with `:all` were not found in 560 s;
+its counterexample takes 76 s (35,182 states).
+
+In 34 programs of the fixtures (GenServer, gen_statem, tasks, starts,
+supervisors, `Registry`, `:pg`, heirs, timers, two nodes) every end with
+`true` is among the ends with `:all`.
+
+What it finds: `relay.exs` ends with `:relayed` too, and the Task stream
+`ordered3`, which passes with `true`, has the `MatchError` on all three
+versions, and on 1.21.0-rc.0 also `{:exit, :normal}` for a value. The BEAM
+shows both (`campaigns/task_stream/README.md`). It shows the relay rarely:
+`beam/relay.exs 60` on 1.20.5 had 0 in 6,145,838 this time, 4 in 2,107,641
+in the campaign. So the tests ask of the BEAM only that what it shows is
+among the model's ends.
+
+A counterexample found with `:all` has no replay: a script cannot hold back
+one message inside a node. `--replay` and `Replay.script/3` say so.
+
+The assumption about delivery said that a message is in the mailbox when it
+is sent and did not say what follows from that, nor that with `true` it can
+stand behind an earlier signal of its sender. Now it says both, and with
+`:all` which order is kept. Tests: `test/step200_local_messages_test.exs`,
+and nine programs in `test/step198_can_run_test.exs`.
+
+With the mode off, `scripts/compare_checks.sh` against the tree before: 104
+checks, 0 different (default); in the full tier 604 checks, 36 different, all
+generated programs (`grown_*`, `fuzz_race_*`): only the trace and its states
+differ, by the names of temporary directories as far as the log prints them.

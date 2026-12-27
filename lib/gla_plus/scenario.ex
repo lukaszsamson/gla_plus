@@ -153,9 +153,10 @@ defmodule GlaPlus.Scenario do
             ets_steps: nil,
             yield_after: [],
             extra_steps_in: :all,
-            # processes go on while the EXIT and DOWN messages of a death
-            # are still on their way (by default a death and its
-            # consequences are one moment)
+            # true: processes go on while the EXIT and DOWN messages of a
+            # death are still on their way (by default a death and its
+            # consequences are one moment). :all: and ordinary messages
+            # inside a node are on their way too (step 200)
             async_signals: false,
             # :together -- with nodes: what a process does between two uses
             # of a shared table is one step where nobody else of its node
@@ -271,7 +272,7 @@ defmodule GlaPlus.Scenario do
           ets_steps: nil | :owner,
           yield_after: [{module(), atom(), arity()}],
           extra_steps_in: :all | [name()],
-          async_signals: boolean(),
+          async_signals: boolean() | :all,
           node_steps: :together | :apart | :forced_apart | :forced_near,
           task_stream: :model | :source,
           lifecycle: boolean(),
@@ -382,7 +383,7 @@ defmodule GlaPlus.Scenario do
         _ -> s.node_steps in [:together, :forced_near]
       end
 
-    asked and s.node_steps != :forced_apart and s.nodes != [] and not s.async_signals and
+    asked and s.node_steps != :forced_apart and s.nodes != [] and s.async_signals == false and
       not s.lifecycle and
       s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and s.cover == [] and
       s.refines == [] and s.properties == [] and s.replay == [] and
@@ -735,6 +736,13 @@ defmodule GlaPlus.Scenario do
 
     unless s.task_stream in [:model, :source],
       do: raise(ArgumentError, "task_stream: expects :model or :source")
+
+    unless s.async_signals in [false, true, :all],
+      do:
+        raise(
+          ArgumentError,
+          "async_signals: expects false, true or :all, got #{inspect(s.async_signals)}"
+        )
 
     unless is_boolean(s.lifecycle), do: raise(ArgumentError, "lifecycle: expects a boolean")
 

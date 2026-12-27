@@ -874,7 +874,8 @@ reached:
 
 Simplifications that do not stop the check (they are in the result's
 assumptions or in the notes): without `async_signals` a signal inside
-one node takes effect when it is sent; a message sent to a
+one node takes effect when it is sent, and without `async_signals: :all`
+a message inside one node is in the mailbox when it is sent; a message sent to a
 node that has just taken the link down makes the link again and
 arrives, where a real node can still lose it; a message on its way from
 a node that stops is lost or has arrived before, never after.

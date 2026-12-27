@@ -172,6 +172,42 @@ defmodule GlaPlus.Step198CanRunTest do
     ])
   end
 
+  # (messages inside a node on their way too: step 200)
+  test "with async_signals: :all" do
+    all = [async_signals: :all]
+    s1 = [{:pid, :s1}]
+    c1 = {:pid, :c1}
+
+    same([
+      one("all_relay", "local_messages", Fix.LocalMessages, :relay, all),
+      one("all_exit", "local_messages", Fix.LocalMessages, :exit_other, all),
+      one("all_stop_call", "local_messages", Fix.LocalMessages.Server, :stop_call, all),
+      one("all_monitors", "order_fixes", Fix.OrderFixes, :monitors, all),
+      one("all_start", "startsrv", Fix.Start, :named, all),
+      rest(
+        "all_timeout",
+        {Fix.Rest.Slow, 0},
+        :bump_with_timeout,
+        s1,
+        [bounds: [max_call_timeouts: 1]] ++ all
+      ),
+      rest("all_stop", {Fix.Rest.Term, c1}, :stop_by_call, s1, all),
+      scenario(
+        "all_door",
+        "statem",
+        [
+          statems: [fsm: {Fix.Door, 42}],
+          clients: [
+            c1: {Fix.StatemClient, :enter, [{:pid, :fsm}]},
+            c2: {Fix.StatemClient, :unlock, [{:pid, :fsm}]}
+          ]
+        ] ++ all
+      )
+    ])
+
+    same([one("all_task", "task", Fix.Task, :two, all)], :steps)
+  end
+
   # (GlaCanRun said that a process can go on whose next step asks about a
   # process that it has just sent a signal to: the step waits for it)
   test "with async_signals: a query waits for the signals before it" do

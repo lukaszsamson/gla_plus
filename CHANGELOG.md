@@ -5,6 +5,12 @@
 - `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
   (a run that is not finished says where each process without a result
   waits, as stack frames) and `limit_ms:`.
+- `async_signals: :all`: messages between processes of one node are on their
+  way too, and arrive in a step of their own. Only the order of one sender to
+  one receiver is kept, as on the BEAM. `true` and `false` are as before; any
+  other value is refused now. A counterexample found with it has no replay.
+- The assumption about delivery in a result says which order of messages the
+  check covers and which it does not.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
 - A counterexample of `eventually:` without an end is the same one in every

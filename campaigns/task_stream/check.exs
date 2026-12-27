@@ -1,4 +1,4 @@
-# mix run --no-compile campaigns/task_stream/check.exs NAME source|model sync|async [MUTANT_EBIN]
+# mix run --no-compile campaigns/task_stream/check.exs NAME source|model sync|async|all [MUTANT_EBIN]
 #
 # Checks one scenario and prints one line:
 #   name | mode | verdict | distinct states | seconds | ends
@@ -8,7 +8,7 @@
 here = __DIR__
 {all, _} = Code.eval_file(Path.join(here, "scenarios.exs"))
 {property, scenario} = Map.get(all, String.to_atom(name)) || raise("unknown scenario: #{name}")
-unless signals in ["sync", "async"], do: raise("expected sync or async")
+unless signals in ["sync", "async", "all"], do: raise("expected sync, async or all")
 unless stream in ["source", "model"], do: raise("expected source or model")
 if rest != [] and stream != "source", do: raise("mutants require source")
 
@@ -59,7 +59,7 @@ scenario =
     files: [Path.join(here, "client.ex")],
     ebin: List.wrap(mutant),
     task_stream: String.to_atom(stream),
-    async_signals: signals == "async",
+    async_signals: %{"sync" => false, "async" => true, "all" => :all}[signals],
     expect_exit: expect_exit,
     observe: {TS.P, :ends},
     timeout: String.to_integer(System.get_env("TS_TLC_TIMEOUT") || "300"),

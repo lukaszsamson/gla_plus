@@ -308,6 +308,10 @@ defmodule GlaPlus.Diagnosis.Graph do
         # signals/4 follows the message and connection.
         c
 
+      {"signal", [arrival, _, _]} when arrival in ["gla_arrives", "gla_dropped"] ->
+        # (async_signals: :all, the same inside a node)
+        c
+
       {"tick", ["time", _]} ->
         c
 

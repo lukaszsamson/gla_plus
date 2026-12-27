@@ -565,7 +565,13 @@ defmodule GlaPlus.Check do
         Keyword.keys(scenario.statems) ++
         Keyword.keys(scenario.clients) ++ Emit.spares(scenario, compiled)
 
-    constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
+    constants =
+      Enum.map(names, &{&1, &1}) ++
+        RunDir.bound_constants() ++
+        if(scenario.async_signals == :all,
+          do: [GlaMailTravels: "<- GlaMailTravelsOn"],
+          else: []
+        )
 
     extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
 
@@ -2353,11 +2359,27 @@ defmodule GlaPlus.Check do
       "#{d.what} at #{d.loc}" <>
         if(d.stack == [], do: "", else: " (in #{Enum.join(d.stack, " <- ")})")
 
-  defp delivery(%{nodes: []}),
-    do:
-      "delivery: one node; one mailbox per receiver, a message is in it when it is sent (on-heap queues); off_heap queues and distribution are not covered"
+  defp delivery(%{nodes: []} = scenario),
+    do: "delivery: one node; one mailbox per receiver, " <> local_delivery(scenario, "it")
 
-  defp delivery(scenario) do
+  defp delivery(scenario), do: far_delivery(scenario)
+
+  # When a message inside a node is there (step 200).
+  defp local_delivery(%{async_signals: :all}, _mailbox) do
+    "a message to another process is on its way for any number of steps (async_signals: :all): the messages and signals of one sender to one receiver arrive in the order in which they were sent, those of different senders in any order; at once are a message of a process to itself, a gen_statem's own timeouts, the answer to an asynchronous cancel_timer, what a :pg scope tells its monitors, the answer of a start that failed, and the table that a process leaves to an heir if others cannot see the table"
+  end
+
+  defp local_delivery(scenario, mailbox) do
+    "a message is in #{mailbox} when it is sent" <>
+      if(scenario.async_signals,
+        do:
+          " (unless an earlier signal of its sender is still on its way to the receiver: then behind that)",
+        else: ""
+      ) <>
+      ", so messages of different senders arrive in the order in which they were sent; the BEAM keeps an order for two processes only, and a message that arrives after a later one of another process (seen with off_heap queues) is covered with async_signals: :all only"
+  end
+
+  defp far_delivery(scenario) do
     names = Keyword.keys(scenario.nodes)
 
     links =
@@ -2385,8 +2407,10 @@ defmodule GlaPlus.Check do
         do: ", a link is made only by Node.connect/1 (dist_auto_connect never)",
         else: ""
       ) <>
-      "; on a node a message is in the mailbox when it is sent; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); a name of another node ({name, node}) is looked up by that node when the signal arrives (a message, a cast, a monitor; the monitor and the request of a call each when it arrives): the process that has the name then gets it, and with nobody a message is dropped and a monitor says noproc; such a signal keeps its place among all the messages and monitor requests of its sender to that node (the order of one connection); a monitor of a pid of another node is such a signal too: the process can end before the request arrives, and for one that has ended, then or before the monitor was asked for, noproc comes back; a link that goes or a node that stops before that makes it noconnection; the noproc of a monitor on its way back has no place among the messages of the processes of that node (one that took the name later, or one that answers a later message), where one connection has the noproc first; what another node is told of a death (the DOWN message of a monitor, the exit signal of a link) is on its way like a message: others can run before it arrives, and the DOWN message of a death that is on its way when the link goes or the node stops is lost and the watcher has noconnection, and so the exit signal of a link; the exit signal of Process.exit/2 to a process of another node is on its way too, in its place among the messages of its sender, and lost with the link between the nodes; a death does not wait for what is on its way between nodes: a message can arrive after its sender has ended, be lost with the link behind that death, or find another process under the name it was sent to, and what a process sent to a node arrives there before the news of its death; link/1 and unlink/1 of a process of another node are on their way too: each end has its own half of a link, so a process that has ended when the link arrives there gives noproc, a link between the nodes that goes first ends the half that is there with noconnection (the one that called link/1, or the one that has not heard of unlink/1 yet), and an exit signal that arrives after unlink/1 is dropped" <>
-      if(scenario.async_signals,
+      "; on a node " <>
+      local_delivery(scenario, "the mailbox") <>
+      "; between two nodes a message is on its way for any number of steps, messages of one sender to one receiver arrive in the order they were sent, and one can be on its way when the link goes; a link goes or comes only where the scenario's code says so (Node.disconnect/1, Node.connect/1, a node that stops); a name of another node ({name, node}) is looked up by that node when the signal arrives (a message, a cast, a monitor; the monitor and the request of a call each when it arrives): the process that has the name then gets it, and with nobody a message is dropped and a monitor says noproc; such a signal keeps its place among all the messages and monitor requests of its sender to that node (the order of one connection); a monitor of a pid of another node is such a signal too: the process can end before the request arrives, and for one that has ended, then or before the monitor was asked for, noproc comes back; a link that goes or a node that stops before that makes it noconnection; the noproc of a monitor on its way back has no place among the messages of the processes of that node (one that took the name later, or one that answers a later message), where one connection has the noproc first; what another node is told of a death (the DOWN message of a monitor, the exit signal of a link) is on its way like a message: others can run before it arrives, and the DOWN message of a death that is on its way when the link goes or the node stops is lost and the watcher has noconnection, and so the exit signal of a link; the exit signal of Process.exit/2 to a process of another node is on its way too, in its place among the messages of its sender, and lost with the link between the nodes; a death does not wait for what is on its way between nodes: a message can arrive after its sender has ended, be lost with the link behind that death, or find another process under the name it was sent to, and what a process sent to a node arrives there before the news of its death; link/1 and unlink/1 of a process of another node are on their way too: each end has its own half of a link, so a process that has ended when the link arrives there gives noproc, a link between the nodes that goes first ends the half that is there with noconnection (the one that called link/1, or the one that has not heard of unlink/1 yet), and an exit signal that arrives after unlink/1 is dropped" <>
+      if(scenario.async_signals != false,
         do: "",
         else:
           "; without async_signals the signals inside one node (link and unlink requests, a monitor request, an exit signal, a DOWN message) take effect when they are sent"
@@ -2448,7 +2472,7 @@ defmodule GlaPlus.Check do
   end
 
   defp tables_of_the_dead(scenario, compiled) do
-    if scenario.async_signals and
+    if scenario.async_signals != false and
          Enum.any?(
            compiled.assumptions,
            &String.starts_with?(&1, "ETS: tables may be used by any")
@@ -2697,6 +2721,13 @@ defmodule GlaPlus.Check do
     do: "its link finds the process gone, noproc is on its way back"
 
   defp describe_out(["signal", kind]), do: "receives a #{kind} signal"
+
+  # (async_signals: :all, a message between two processes of a node)
+  defp describe_out(["gla_arrives", from, msg]),
+    do: "a message from #{Value.pid(from)} arrives: #{short(msg)}"
+
+  defp describe_out(["gla_dropped", from, msg]),
+    do: "a message from #{Value.pid(from)} arrives and is dropped: #{short(msg)}"
 
   # (a signal to {name, node}: that node looks the name up when it arrives)
   defp describe_out(["named", "mail", to]),

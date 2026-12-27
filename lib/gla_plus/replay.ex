@@ -168,6 +168,11 @@ defmodule GlaPlus.Replay do
             "a counterexample of #{kind}: is a run in which something never happens, and a script that ends cannot show that"
     end
 
+    if scenario.async_signals == :all do
+      raise ArgumentError,
+            "a counterexample found with async_signals: :all has messages that arrive later than they were sent, in an order that a script cannot force on a node"
+    end
+
     if scenario.nodes == [] and map_size(scenario.stubs) > 0 do
       raise ArgumentError, "replay is for scenarios without stubs"
     end

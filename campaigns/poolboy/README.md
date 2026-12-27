@@ -14,7 +14,7 @@ mix run campaigns/poolboy/check.exs handoff stale
 
 With a cached Hex package, use
 `~/.hex/packages/hexpm/poolboy-1.5.2.tar` in the first `tar` command and
-skip the download. With no arguments the script runs all seven cases.
+skip the download. With no arguments the script runs all ten cases.
 For each one, it runs the clients once on a fresh pool on the BEAM and
 checks the return values. It then asks the model for an exhaustive pass
 or, for the deliberately broken client, the specific violation.
@@ -26,6 +26,9 @@ or, for the deliberately broken client, the specific violation.
 | `owner_death` | A borrower exits without a checkin. The next borrower must get the same worker. |
 | `worker_death` | Kill a checked-out worker. A subsequent transaction must get a different pid. |
 | `timeout` | Hold the only worker, time out waiting for another checkout, return the worker and borrow it again. |
+| `cancel_grant` | Race a zero-time checkout against a grant on an idle pool. Both a timeout and a successful loan must allow the next transaction to finish. |
+| `overflow` | Hold both available loans, check that a third checkout is refused, then return the surplus worker and require its shutdown and the original pool capacity. |
+| `overflow_death` | Kill the extra worker with the regular loan still held. Obtain a replacement and repeat the capacity and shutdown checks. |
 | `handoff` | A second borrower holds the worker. A nonblocking checkout should find the pool full. |
 | `stale` | As in `handoff`, but the first borrower checks in its old pid a second time during the second loan. |
 
@@ -37,11 +40,12 @@ that a well-behaved caller can cause the overlap.
 
 ## Scope
 
-One idle GenServer worker, no overflow, one node, a quiet clock and
-synchronous local signals. The model starts the pool and ledger as
-servers and runs the clients directly. It omits the BEAM driver's
-`Task` wrapper and teardown. Only `timeout` permits a call timeout and
-the other calls in that case use `:infinity`. There is no claim about
+One regular GenServer worker, one node, a quiet clock and
+synchronous local signals. Only the two overflow cases allow one
+extra worker. The model starts the pool and ledger as servers and
+runs the clients directly. It omits the BEAM driver's `Task` wrapper
+and teardown. `timeout` and `cancel_grant` permit a single call timeout.
+The other calls in those cases use `:infinity`. There is no claim about
 all wall-clock schedules.
 
 The separate ledger in `campaigns/execution.ex` records each use of a

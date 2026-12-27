@@ -27,6 +27,18 @@ or a running pipeline.
   cancellation with the timeout already in the mailbox. Both must
   deliver the partial batch once, drain the timer and leave nothing
   for a second cancellation.
+- `partitions` sends messages 1, 2 and 3 under one key. The odd
+  partition fills first. Cancellation flushes the remaining even
+  partition. The dispatcher hash must route each batch to the partition
+  in its metadata.
+- `splitter` gives each key a separate budget of ten units. Messages
+  costing four and six units fill the first key. A flush flag on the
+  middle message of the second key must survive the final message in
+  the same delivery. Both the order and the batch sizes are checked.
+- `stale` takes a real timer message from the mailbox, then deliberately
+  handles a delivery that closes the old batch and opens another under
+  the same key. Passing the old timeout to the callback must leave the
+  new batch intact. The driver imposes this callback order.
 - `once` acknowledges two successful messages and one failed message
   immediately, then uses the returned messages for the final
   acknowledgement. A counting acknowledger checks the order, grouping

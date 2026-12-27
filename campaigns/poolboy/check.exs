@@ -17,8 +17,6 @@ Code.prepend_path(ebin)
 files = [Path.join(__DIR__, "../execution.ex"), Path.join(__DIR__, "client.ex")]
 Enum.each(files, &Code.require_file/1)
 
-pool_args = [worker_module: Pool, size: 1, max_overflow: 0]
-
 cases = [
   race: [alice: {:transaction, []}, bob: {:transaction, []}],
   failure: [alice: {:failure, []}],
@@ -26,7 +24,10 @@ cases = [
   worker_death: [alice: {:worker_death, []}],
   handoff: [alice: {:handoff, [false]}],
   stale: [alice: {:handoff, [true]}],
-  timeout: [alice: {:timeout, []}]
+  timeout: [alice: {:timeout, []}],
+  cancel_grant: [alice: {:cancel_grant, []}],
+  overflow: [alice: {:overflow, [false]}],
+  overflow_death: [alice: {:overflow, [true]}]
 ]
 
 for arg <- System.argv() do
@@ -35,6 +36,9 @@ for arg <- System.argv() do
 end
 
 for {name, calls} <- cases, System.argv() == [] or to_string(name) in System.argv() do
+  overflow = if name in [:overflow, :overflow_death], do: 1, else: 0
+  pool_args = [worker_module: Pool, size: 1, max_overflow: overflow]
+  allowed = if name == :cancel_grant, do: [:granted, :cancelled], else: [:ok]
   {:ok, pool} = :poolboy.start_link(pool_args, [])
   {:ok, ledger} = GenServer.start_link(Execution, [])
 
@@ -52,7 +56,7 @@ for {name, calls} <- cases, System.argv() == [] or to_string(name) in System.arg
   if name == :stale do
     [:overlap] = actual
   else
-    true = Enum.all?(actual, &(&1 == :ok))
+    true = Enum.all?(actual, &(&1 in allowed))
   end
 
   scenario = %{
@@ -67,16 +71,30 @@ for {name, calls} <- cases, System.argv() == [] or to_string(name) in System.arg
         do: {key, {Pool, fun, [{:pid, :pool}, {:pid, :ledger} | args]}}
       ),
     clock: :quiet,
-    expect_exit: if(name == :worker_death, do: [spawned2: :killed], else: []),
+    expect_exit:
+      case name do
+        :worker_death -> [spawned2: :killed]
+        :overflow_death -> [spawned3: :killed]
+        _ -> []
+      end,
     invariants: [Laws.exclusive_execution({Execution, :active})],
     cover: [busy: {Execution, :busy}],
-    finally: [{Execution, :idle} | for({key, _} <- calls, do: Laws.result_in(key, ok: :ok))],
+    finally: [
+      {Execution, :idle}
+      | for({key, _} <- calls, do: Laws.result_in(key, Enum.map(allowed, &{:ok, &1})))
+    ],
+    cover_finally:
+      for(
+        outcome <- allowed,
+        name == :cancel_grant,
+        do: {outcome, Laws.result_in(:alice, ok: outcome)}
+      ),
     bounds: %{
       max_int: 5000,
       max_mailbox: 6,
-      max_spawns: 3,
+      max_spawns: if(name == :overflow_death, do: 4, else: 3),
       max_stack: 30,
-      max_call_timeouts: if(name == :timeout, do: 1, else: 0)
+      max_call_timeouts: if(name in [:timeout, :cancel_grant], do: 1, else: 0)
     },
     timeout: 45
   }

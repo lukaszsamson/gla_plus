@@ -21,7 +21,10 @@ for {mode, expected} <- [
       size: {:size, [1, 2]},
       flush: {:flush, [1]},
       expired: {:flush, [1]},
-      timeout: {:timeout, [1]}
+      timeout: {:timeout, [1]},
+      partitions: [{:default, 1, :size, [1, 3]}, {:default, 0, :flush, [2]}],
+      splitter: [{:a, nil, :size, [4, 6]}, {:b, nil, :flush, [1, 2, 3]}],
+      stale: [{:default, nil, :size, [1, 2]}, {:default, nil, :flush, [3]}]
     ] do
   actual = Task.await(Task.async(fn -> Batches.run(mode) end))
   IO.inspect(actual, label: "BEAM #{mode}")

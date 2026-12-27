@@ -1,8 +1,8 @@
 # GenServer request collections
 
 Run `mix run campaigns/requests/check.exs` from the repository root.
-Each case issues two labelled requests to a local server. It holds
-both replies until a third call releases them in reverse order. The
+Each case issues two labelled requests. The local server holds requests
+until a call or cast releases them in reverse order or the server stops. The
 BEAM run inspects the caller's mailbox after stopping the server. The
 model keeps the client alive to check its mailbox and monitors.
 
@@ -13,11 +13,22 @@ model keeps the client alive to check its mailbox and monitors.
   deletion disabled and the other with deletion enabled.
 - `down` stops the server before release. Both requests get a labelled
   error, in either order.
+- `missing` addresses one request to an unregistered local name.
+  Handling its `:noproc` response must leave the live request intact.
+  `receive_response/3` and `check_response/3` must recognize the empty
+  collection afterwards.
+- `partial` keeps the first request id after a server death and deletes
+  the second. The retained id stays in the collection but cannot
+  produce another response.
+- `race` releases both replies by cast while the caller tries a
+  zero-time receive. The model must reach both abandonment and receipt.
+  A reply can arrive while OTP is removing monitors. Neither outcome
+  may leave a reply or monitor behind.
 - `leak` mistakes a wait timeout for abandonment. Both replies are
   left in the BEAM mailbox and the model must refute `no_stray_messages`.
 
-The scenario includes `:gen_server` in `modules:` to follow the installed
-OTP collection code through `:gen`. The guard in `:gen.timeout_value/1`
+The scenario includes `:gen_server` and `:gen` in `modules:` to follow
+the installed OTP collection code. The guard in `:gen.timeout_value/1`
 uses 4294967295, outside TLC's integer range. The only stub accepts
 exactly the two timeouts used here, zero and infinity. This leaves
 validation of other timeouts and absolute deadlines outside the check.

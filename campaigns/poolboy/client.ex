@@ -70,6 +70,53 @@ defmodule Campaign.Pool do
     transaction(pool, ledger)
   end
 
+  # The pool can grant the loan before it receives the caller's cancel.
+  # A retry cannot use the same timeout or borrow from overflow.
+  def cancel_grant(pool, ledger) do
+    result =
+      try do
+        worker = :poolboy.checkout(pool, true, 0)
+        :ok = :poolboy.checkin(pool, worker)
+        :granted
+      catch
+        :exit, {:timeout, _} -> :cancelled
+      end
+
+    :ok = transaction(pool, ledger)
+    result
+  end
+
+  # Keep the regular worker checked out throughout. Losing a second
+  # worker should free overflow capacity, even if a waiter got there first.
+  def overflow(pool, ledger, kill) do
+    regular = :poolboy.checkout(pool)
+    extra = :poolboy.checkout(pool)
+    true = regular != extra
+    :full = :poolboy.checkout(pool, false)
+    {:full, 0, 1, 2} = :poolboy.status(pool)
+
+    surplus =
+      if kill do
+        true = Process.exit(extra, :kill)
+        replacement = :poolboy.checkout(pool)
+        true = replacement != extra and replacement != regular
+        replacement
+      else
+        extra
+      end
+
+    false = GenServer.call(ledger, {:enter, regular})
+    :ok = use_worker(ledger, surplus)
+    :ok = GenServer.call(ledger, {:leave, regular})
+    ref = Process.monitor(surplus)
+    :ok = :poolboy.checkin(pool, surplus)
+    receive do: ({:DOWN, ^ref, :process, ^surplus, :shutdown} -> :ok)
+    {:overflow, 0, 0, 1} = :poolboy.status(pool)
+    :ok = :poolboy.checkin(pool, regular)
+    {:ready, 1, 0, 0} = :poolboy.status(pool)
+    :ok
+  end
+
   # Wait for the second borrower to be using the worker. A stale
   # checkin from the first borrower can return it to the pool again.
   def handoff(pool, ledger, stale) do

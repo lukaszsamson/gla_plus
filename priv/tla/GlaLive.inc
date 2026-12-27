@@ -102,8 +102,9 @@ GlaOpen(i) == GlaKnown /\ TLCGet(5).open[i]
 GlaStays(gla_any) ==
   /\ GlaKnown
   /\ \E g \in {TLCGet(5)} : g.away = {} \/ (Cardinality(g.said) > 1 /\ g.away \subseteq g.loops)
+\* (asked of a step: the note must be of the state it leaves, as in GlaStays)
 GlaMet(i) ==
-  \E g \in {TLCGet(5)} :
+  GlaKnown /\ \E g \in {TLCGet(5)} :
     \/ i \notin g.away \/ i \in g.loops
     \/ \E n \in 1..Len(g.to) : i \in g.to[n][1] /\ g.to[n][2] = GlaKey'
 GlaLiveFair(gla_any) ==

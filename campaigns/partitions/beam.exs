@@ -60,3 +60,8 @@ end
 
 :replaced = Campaign.Replace.run()
 Supervisor.stop(:pool)
+
+:replaced = Campaign.Replace.via()
+Supervisor.stop({:via, Registry, {Campaign.Index, :pool}})
+Supervisor.stop(Campaign.Index)
+Supervisor.stop(PartitionSupervisor.Registry)

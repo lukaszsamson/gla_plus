@@ -1,20 +1,32 @@
 defmodule Campaign.Replace do
   alias PartitionSupervisor, as: Pool
 
-  def run do
-    :missing = lookup()
-    {:ok, old} = start(2)
-    child = lookup()
-    true = Process.alive?(child)
-    2 = Pool.partitions(:pool)
-    :ok = Pool.stop(:pool)
-    false = Process.alive?(child)
-    :missing = lookup()
+  def run, do: replace(:pool)
 
-    {:ok, new} = start(1)
+  def via do
+    Pool.Registry.KeyPartition0 = Registry.Partition.key_name(Pool.Registry, 0)
+    Pool.Registry.PIDPartition0 = Registry.Partition.pid_name(Pool.Registry, 0)
+    {:ok, _} = Registry.start_link(keys: :unique, name: Pool.Registry)
+    {:ok, _} = Registry.start_link(keys: :unique, name: Campaign.Index)
+    replace({:via, Registry, {Campaign.Index, :pool}})
+  end
+
+  defp replace(name) do
+    :missing = lookup(name)
+    {:ok, old} = start(name, 2)
+    {:error, {:already_started, ^old}} = start(name, 1)
+    child = lookup(name)
+    true = Process.alive?(child)
+    2 = Pool.partitions(name)
+    :ok = Pool.stop(name)
+    false = Process.alive?(child)
+    :missing = lookup(name)
+
+    {:ok, new} = start(name, 1)
     true = old != new
-    1 = Pool.partitions(:pool)
-    replacement = lookup()
+    ^new = GenServer.whereis(name)
+    1 = Pool.partitions(name)
+    replacement = lookup(name)
     true = Process.alive?(replacement)
     [{0, ^replacement, _, _}] = Supervisor.which_children(new)
     :replaced
@@ -25,19 +37,19 @@ defmodule Campaign.Replace do
     {:ok, pid, id}
   end
 
-  defp start(size) do
+  defp start(name, size) do
     Pool.start_link(
-      name: :pool,
+      name: name,
       child_spec: %{id: Campaign.Child, start: {__MODULE__, :start_child, []}},
       with_arguments: fn [], id -> [id] end,
       partitions: size
     )
   end
 
-  defp lookup do
-    Pool.whereis_name({:pool, 1})
+  defp lookup(name) do
+    Pool.whereis_name({name, 1})
   catch
-    :exit, {:noproc, {PartitionSupervisor, :partitions, [:pool]}} -> :missing
+    :exit, {:noproc, {PartitionSupervisor, :partitions, [^name]}} -> :missing
   end
 
   def fresh(view), do: view.result.c1 == {:ok, :replaced}

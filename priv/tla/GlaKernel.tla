@@ -1738,10 +1738,10 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("unregister of a name the scenario gave is not modelled")
          ELSE SysOk(True, [sys EXCEPT !.reg = {e \in @ : e[1] # g2[1] \/ NodeAt(e[2]) # NodeAt(p)}], mb)
     [] op = "start" ->           \* GenServer.start_link(Module, Arg, Opts), GenServer.start
-         \* (a fifth argument: the name of gen_server:start_link/4, {local, Name})
+         \* Only {local, Name} loses its tag. Keep the registry and key together.
          LET opts  == IF IsList(g2[3]) THEN g2[3].l ELSE <<>>
              names == {i \in 1..Len(opts) : IsTagged(opts[i], 2, "name")}
-             nm    == IF Len(g2) = 5 THEN (IF GlobalName(g2[5]) THEN g2[5] ELSE Elem(g2[5], 2))
+             nm    == IF Len(g2) = 5 THEN (IF IsTagged(g2[5], 2, "local") THEN Elem(g2[5], 2) ELSE g2[5])
                       ELSE IF names = {} THEN TAtom("$none")
                       \* (name: nil is no name: GenServer drops it)
                       ELSE IF Elem(opts[CHOOSE i \in names : TRUE], 2) = TAtom("nil") THEN TAtom("$none")
@@ -1764,8 +1764,8 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GenServer.start with options other than name, timeout and a spawn_opt without link and monitor is not modelled")
          ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
-         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5])
-         THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} or {global, Name} is not modelled")
+         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5])
+         THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name}, {global, Name} or {:via, Registry, _} is not modelled")
          ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm)
          THEN SysUnsup("GenServer.start with a name other than an atom, {:global, _} or {:via, Registry, _} is not modelled")
          ELSE IF ViaReg(nm) /\ ~\E e \in RgkView : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")

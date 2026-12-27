@@ -182,9 +182,17 @@ defmodule GlaPlus.RunDir do
     GlaMaxTimerFires == #{Map.get(bounds, :max_timer_fires, 2)}
     GlaMaxStack == #{Map.get(bounds, :max_stack, 16)}
     GlaMaxCallTimeouts == #{Map.get(bounds, :max_call_timeouts, 0)}
-    #{last}
+    #{last}#{fingerprint_view()}
     =============================================================================
     """
+  end
+
+  # The identity definition keeps the generated model runnable with TLC
+  # alone. Only VIEW refers to the override. Properties still see plain values.
+  defp fingerprint_view do
+    if System.get_env("GLA_FAST_FP") == "1",
+      do: "\nGlaCached(gla_view) == gla_view\nGlaFpView == GlaCached(view)",
+      else: ""
   end
 
   @doc "Config lines for the bounds defined by `root/3`."
@@ -214,11 +222,19 @@ defmodule GlaPlus.RunDir do
     INIT #{Keyword.get(opts, :init, "Init")}
     NEXT #{Keyword.get(opts, :next, "Next")}
     #{if c = opts[:constraint], do: "CONSTRAINT #{c}", else: ""}
-    #{if Keyword.get(opts, :view, true), do: "VIEW view", else: ""}
+    #{view(opts)}
     CHECK_DEADLOCK #{if Keyword.get(opts, :deadlock, true), do: "TRUE", else: "FALSE"}
     INVARIANTS
     #{Enum.map_join(invariants, "\n", &("  " <> &1))}
     #{if properties == [], do: "", else: "PROPERTIES\n" <> Enum.map_join(properties, "\n", &("  " <> &1))}
     """
+  end
+
+  defp view(opts) do
+    cond do
+      not Keyword.get(opts, :view, true) -> ""
+      System.get_env("GLA_FAST_FP") == "1" -> "VIEW GlaFpView"
+      true -> "VIEW view"
+    end
   end
 end

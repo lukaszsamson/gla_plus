@@ -81,6 +81,22 @@ unsupported or inconclusive result and 3 when the task cannot run the
 comparison, for example because a scenario file is missing. Two
 counterexamples can agree. Neither command uses the result cache.
 
+### Reusing fingerprints in a long search
+
+Try `GLA_FAST_FP=1 mix gla.coverage SCENARIO.exs --workers 4` or set the
+same variable for `mix gla.check`. This experimental option is off by
+default. It needs the pinned TLC 1.7.4 jar and `javac` next to the selected
+`java`. Compiling the helper on first use in a BEAM VM can cost more than
+it saves on short checks.
+
+TLC fingerprints a tuple of state components for each successor. Each
+worker remembers the previous calculation for each position. It can reuse
+the result when both the component object and the fingerprint entering
+that position are unchanged. This helps most when many successors share
+large values near the start of the tuple. The search still explores the
+same transitions. Random simulation and checks that keep the last action
+for liveness skip this optimization.
+
 ## Which branches did the model reach?
 
 Run `mix gla.coverage examples/counter/lost_update.exs` to see which

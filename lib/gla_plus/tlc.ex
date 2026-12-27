@@ -278,7 +278,7 @@ defmodule GlaPlus.TLC do
           # a long stretch of pure code is one deeply nested expression
           "-Xss1g",
           "-cp",
-          jar!(),
+          classpath(dir, config, tmp, opts),
           "tlc2.TLC"
         ] ++
         no_spec_te() ++
@@ -324,6 +324,60 @@ defmodule GlaPlus.TLC do
     remove!(meta)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)
     {if(code == :timeout, do: :timeout, else: :finished), out}
+  end
+
+  # Keep the source in the module so a change also invalidates cached checks.
+  @fp_java Path.join([__DIR__, "..", "..", "priv", "java", "MC.java"])
+  @external_resource @fp_java
+  @fp_source File.read!(@fp_java)
+
+  # TLC discovers operator overrides by module name on the class path.
+  # Compile once per VM, then put the classes in each run's private directory.
+  defp classpath(dir, config, tmp, opts) do
+    jar = jar!()
+
+    if System.get_env("GLA_FAST_FP") == "1" and is_nil(opts[:simulate]) and
+         File.read!(Path.join(dir, config)) =~ "VIEW GlaFpView" do
+      if jar_sha256() != @jar_sha256,
+        do: raise("GLA_FAST_FP needs the pinned TLC 1.7.4 jar")
+
+      classes = Path.join(tmp, "classes")
+      File.mkdir!(classes)
+
+      for {file, bytes} <- once({:fp_classes, @fp_source}, fn -> compile_view(jar, classes) end),
+          do: File.write!(Path.join(classes, file), bytes)
+
+      Enum.join([jar, classes], if(match?({:win32, _}, :os.type()), do: ";", else: ":"))
+    else
+      jar
+    end
+  rescue
+    error ->
+      remove!(tmp)
+      reraise error, __STACKTRACE__
+  end
+
+  defp compile_view(jar, classes) do
+    compiler =
+      Path.join(
+        Path.dirname(java!()),
+        if(match?({:win32, _}, :os.type()), do: "javac.exe", else: "javac")
+      )
+
+    unless File.regular?(compiler),
+      do: raise("GLA_FAST_FP needs javac next to the selected java executable")
+
+    source = Path.join(Path.dirname(classes), "MC.java")
+    File.write!(source, @fp_source)
+    args = ["--release", "11", "-proc:none", "-cp", jar, "-d", classes, source]
+
+    case cmd(compiler, args, stderr_to_stdout: true) do
+      {_, 0} ->
+        for file <- File.ls!(classes), do: {file, File.read!(Path.join(classes, file))}
+
+      {output, _} ->
+        raise "compiling the TLC fingerprint cache failed: #{output}"
+    end
   end
 
   # (one worker makes garbage for two threads at most; by default there

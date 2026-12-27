@@ -55,8 +55,11 @@ defmodule GlaPlus.CheckCache do
     end
   end
 
-  def store(key, %{kind: :pass, exhaustive: true, stats: %{tlc_runs: [{"MC", _}]}}, raw)
-      when is_binary(key) and byte_size(raw) <= @limit do
+  # ("live" is the check of `eventually:` done again with fewer states; what
+  # is kept is its output)
+  def store(key, %{kind: :pass, exhaustive: true, stats: %{tlc_runs: [{"MC", _} | more]}}, raw)
+      when is_binary(key) and byte_size(raw) <= @limit and
+             (more == [] or (length(more) == 1 and elem(hd(more), 0) == "live")) do
     path = slot(key)
     tmp = "#{path}.#{System.pid()}.#{System.unique_integer([:positive])}"
     data = [:crypto.hash(:sha256, [key, raw]), raw]

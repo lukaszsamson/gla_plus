@@ -6,7 +6,7 @@ defmodule GlaPlus.TLC.Output do
 
   alias GlaPlus.TLC.Value
 
-  defstruct outcome: nil, trace: [], loop: nil, terminals: [], stats: %{}, raw: ""
+  defstruct outcome: nil, trace: [], loop: nil, terminals: [], stats: %{}, raw: "", entry: nil
 
   @doc """
   `outcome` is one of `:no_error`, `{:invariant, name}`, `:deadlock`,
@@ -15,6 +15,9 @@ defmodule GlaPlus.TLC.Output do
   `loop` says how the trace of a temporal property goes on for ever: `{:back,
   n}`, from the last state back to the state n, `:stuttering`, nothing
   changes after the last state, or `nil`.
+
+  `entry` is not of TLC: the entry of `eventually:` or `leads_to:` that the
+  check already knows to be violated, `{index, output}`, or `nil`.
   """
   def parse(raw) do
     %__MODULE__{

@@ -202,7 +202,8 @@ defmodule GlaPlus.RunDir do
   `next:` the next-state relation (default `Next`), `constraint:` a
   state constraint, `init:` the initial predicate (default `Init`),
   `deadlock: false` not to look for deadlocks, `view: false` for states
-  with the variable `last` (what the step to it was) kept apart.
+  with the variable `last` (what the step to it was) kept apart, or
+  the name of another view.
   """
   def cfg(constants, invariants, properties \\ [], opts \\ []) do
     """
@@ -214,7 +215,10 @@ defmodule GlaPlus.RunDir do
     INIT #{Keyword.get(opts, :init, "Init")}
     NEXT #{Keyword.get(opts, :next, "Next")}
     #{if c = opts[:constraint], do: "CONSTRAINT #{c}", else: ""}
-    #{if Keyword.get(opts, :view, true), do: "VIEW view", else: ""}
+    #{case Keyword.get(opts, :view, "view") do
+      false -> ""
+      view -> "VIEW #{view}"
+    end}
     CHECK_DEADLOCK #{if Keyword.get(opts, :deadlock, true), do: "TRUE", else: "FALSE"}
     INVARIANTS
     #{Enum.map_join(invariants, "\n", &("  " <> &1))}

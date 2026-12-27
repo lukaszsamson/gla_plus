@@ -8980,3 +8980,96 @@ The run it met was `{{:ok, :ok}, {:ok, {:finished, true}}, {:ok, false}}`:
 the conflict came, and the third node was not yet told. The test before it
 allows that end and names it as one of load. It is now passed over here
 too. The matrix was not run again for this.
+
+## Step 201: `eventually:` and `leads_to:` with fewer states
+
+Measured first (1.20.5 / OTP 28, one worker; seconds of TLC, one run each,
+other work on the machine at times). "Safety" is the same program without the
+entry, with the same `node_steps`:
+
+| program | states, safety | with who moved last | with `last` | safety | `eventually:` before | after |
+|---|---|---|---|---|---|---|
+| a server on another node (step 198) | 75 | 146 | 156 | 1.0 | 1.5 | 1.5, small check |
+| a server that answers late (step 198) | 210 | 509 | 514 | 1.1 | 2.7 | 2.8, small check |
+| a supervisor restart | 38 | 49 | 49 | 1.3 | 1.5 | 1.5, small check |
+| two pairs on two nodes (step 192) | 456 | 1,257 | 1,429 | 1.2 | 2.9 | 2.9, small check |
+| a GenServer, three callers, a ticker | 470 | 1,242 | 1,297 | 1.3 | 2.7 | 2.8, small check |
+| `:global.trans`, two nodes | 588 | 1,233 | 1,771 | 1.6 | 4.1 | 4.1, small check |
+| the same GenServer, five callers | 12,670 | 39,722 | 42,867 | 6.2 | 67 | 17 |
+| three nodes in a line, `:pg` | 41,216 | 151,413 | 170,261 | 17 | 315 | 51 |
+| three nodes, `:pg` (step 96) | 146,464 | - | - | 59 | not in 900 | 226 |
+
+Where the time goes. In the line of three nodes, with `last`, TLC's phases
+"Checking temporal properties" took 8 s of all; the rest is the search. A
+check without a property but with `last` in the states took 55 s (it has four
+times the states), so most of the time is the fairness that TLC works out at
+each step: for n processes 13 + 4n + n² conditions, each with what the kernel
+says could be done. The tableau is small: one branch for `eventually:`, two
+for two entries of `leads_to:`.
+
+What was tried:
+
+- **`last` reduced to what fairness reads: rejected.** Which process moved is
+  nearly all that `last` multiplies (third column): at most 30 % fewer states.
+- **Fewer conditions: rejected.** `<>[]` as `[]<>` in the first half of
+  `GlaFair` and no `ENABLED` where nothing is on its way: 306 s and 315 s, 68 s
+  and 67 s, which is noise. The kernel is as it was.
+- **`-lncheck final`: rejected**, no more than 2 %, for the final phase is not
+  where the time is.
+- **The VIEW, with the steps noted: kept.**
+
+Why the VIEW gave false passes. TLC keeps one step from a state to a state.
+Where two processes lead from s to the same t, only the first one's is there,
+with its `last`. The other one seems to starve, no run is fair, and everything
+holds. The two turners of step 192 are that. But nothing else is lost, and the
+steps that a state has do not depend on `last`. So `Next` now notes every step
+of a state (the conditions it meets, where it leads) in a register before TLC
+drops any, and the fairness asks the note: condition i is met by the step from
+s to t if any step of i leads from s to t, if none leads away from s, or if one
+of i leads from s to s. `priv/tla/GlaLive.inc` has the argument, also for the
+runs that stay in one state. TLC asks of a state right after it has worked out
+its steps only if the formula has no tableau, so the formula is of `[]<>` and
+`<>[]` alone and a variable `gla_open` says for each entry whether what it asks
+for is still to come. A note of another state stops the check with an error.
+
+How it is used: the check begins as before, with `last`, and nothing changes
+if that comes to an end below 2,000 states. From there on (invariant
+`GlaSmall`) `live.cfg` goes on with the VIEW. If it finds a counterexample, a
+third run finds it again with `last` and with the old formula, among the
+states of that run only; the trace and the reason are taken from there. So a
+counterexample is always one of the old formula too. The trace has every step,
+but it can be another run than the small check would have shown: which of the
+wrong runs TLC finds first differs. A scenario with `properties:`, `refines:`,
+`props:` or `checks: [:no_unexpected_messages]`, which can read `last`, stays
+with the old check.
+
+What the evidence is:
+
+- `GlaPlus.NotedSteps` (test support) compares over the whole model of a
+  program each step's conditions with the kernel's actions, and each state's
+  note with `GlaCanRun` and `ENABLED`. By hand on 63 programs of the fixtures
+  (those of `test/step198_can_run_test.exs`, up to 14,291 states): no
+  difference. Nine programs are in the tests, with two changes of the note that
+  the comparison finds.
+- The same 63 programs with three properties each, by both checks: 189 equal
+  verdicts, passes, counterexamples and inconclusive ones. In three the reason
+  names another way to go wrong (stuck, or ended).
+- `test/step192_*` and `test/step198_leads_to_*` with every check forced to
+  go on with the VIEW: 32 of 34 pass; the two others start `MC.cfg` again
+  themselves and find `GlaSmall`.
+- Controls: the VIEW without the note passes the two turners, and so does a
+  note of one step for each pair of states; with the note the run is found.
+  With one condition left out (a writer beside two that write for ever, a
+  message to a process that always has another, the process that sends it) a
+  right program has a counterexample with a cycle.
+- The step 96 program holds for the node that only watches. For the one that
+  waits for the cut it has a counterexample: a cut is not certain.
+
+The test files of steps 192, 198 and 200 are not faster: their programs are
+below 2,000 states, where the start of the JVM is most of the time. Seconds
+before and after, `--include full`: `step192_eventually` 44.4 and 44.4,
+`step198_leads_to` 46.7 and 47.0, `step198_can_run` 199.9 and 200.5,
+`step200_local_messages` 43.1 and 43.2. Tests:
+`test/step201_fewer_states_test.exs`.
+
+`scripts/compare_checks.sh` against the tree before: 104 checks, 0 different.

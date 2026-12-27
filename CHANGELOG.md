@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `eventually:` and `leads_to:` cost less in scenarios with many states: from
+  2,000 states on the check goes on with the states of a check without them,
+  and in a second run of TLC finds the whole trace. The three-node `:pg`
+  program that did not end in 15 minutes takes 4 minutes.
 - `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
   (a run that is not finished says where each process without a result
   waits, as stack frames) and `limit_ms:`.

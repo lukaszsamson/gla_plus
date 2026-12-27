@@ -284,11 +284,16 @@ it is stuck, or which process repeats for ever a step that changes nothing.
 - **Runs without an end.** With `eventually:` a check in which no run ends is
   a pass, not vacuous, unless the scenario asks something of the ends of runs
   too (`finally:`, `cover_finally:`, `observe:`, most `checks:`).
-- **Cost.** The steps of a node are taken apart (`node_steps`), a state is
-  kept once for each step that led to it (two to three times the states),
-  and TLC then searches for cycles. It is a
-  check for small scenarios: one of 470 states took 2.8 s instead of
-  1.5 s, one of 146,000 did not end in 15 minutes instead of 45 s.
+- **Cost.** The steps of a node are taken apart (`node_steps`), what is fair
+  is asked at every step, and TLC then searches for cycles. Up to 2,000
+  states a state is kept once for each step that led to it (two to four times
+  the states). A check that comes to more starts again without that, and a
+  counterexample is then found a second time to show all its steps. One of
+  12,700 states took 17 s instead of 6 s, one of 41,000 51 s instead of
+  17 s, one of 146,000 4 minutes instead of one. A scenario with
+  `properties:`, `refines:`, `props:` or `checks: [:no_unexpected_messages]`
+  always has the larger number of states: ask those in a scenario of their
+  own.
 - **Not with** `search: {:random, ...}` (`ArgumentError`). `--replay` writes
   no script and `--diagnose` explains nothing for such a counterexample: a
   script that ends cannot show that something never happens.

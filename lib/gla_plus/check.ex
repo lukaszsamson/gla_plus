@@ -598,7 +598,7 @@ defmodule GlaPlus.Check do
                   if(Scenario.node_steps?(scenario),
                     do: @steps_apart,
                     else: []
-                  ),
+                  ) ++ if(by_views?(scenario), do: ["GlaSmall"], else: []),
                 scenario.properties ++
                   for({_, i} <- Enum.with_index(scenario.refines, 1), do: "GlaRefines#{i}") ++
                   for({_, name, _} <- temporal(scenario), do: name),
@@ -623,6 +623,7 @@ defmodule GlaPlus.Check do
           }
           |> Map.merge(cover_configs(scenario, constants))
           |> Map.merge(temporal_configs(scenario, constants))
+          |> Map.merge(by_views(scenario, constants))
         )
       )
 
@@ -642,7 +643,7 @@ defmodule GlaPlus.Check do
           {Output.parse(raw), true}
 
         :miss ->
-          {tlc(dir, "MC.cfg", scenario), false}
+          {tlc(dir, "MC.cfg", scenario) |> many_states(dir, scenario), false}
       end
 
     result = classify(result, out, compiled, dir, scenario) |> covered(out, scenario)
@@ -1179,6 +1180,8 @@ defmodule GlaPlus.Check do
   # is, with TLC's output for it: TLC does not name the property. With one
   # there is no question; else each entry is checked by itself, in a run of
   # its own, until one is violated (nil: one of `properties:` or `refines:`).
+  defp never(%{entry: {_, _} = found}, _dir, _scenario), do: found
+
   defp never(out, dir, scenario) do
     case temporal(scenario) do
       [] ->
@@ -1746,6 +1749,7 @@ defmodule GlaPlus.Check do
     """ <>
       view <>
       cover_init(scenario) <>
+      if(by_views?(scenario), do: "GlaSmall == TLCGet(\"distinct\") < #{small()}\n", else: "") <>
       plain <>
       refinements <>
       """
@@ -1846,6 +1850,119 @@ defmodule GlaPlus.Check do
     Map.new(temporal(scenario), fn {_i, name, config} ->
       {config, RunDir.cfg(constants, [], [name], deadlock: false, view: false)}
     end)
+  end
+
+  # A check with `eventually:` or `leads_to:` keeps `last`, what the step to
+  # a state was, in the states: two to four times as many as without. From
+  # @small states on the check is done again with the states of the other
+  # checks, GlaLive.tla (priv/tla/GlaLive.inc says why that is the same). Not
+  # with something in the scenario that can read `last` itself.
+  @small 2000
+  # (the tests have another number)
+  defp small, do: Application.get_env(:gla_plus, :liveness_states, @small)
+
+  defp by_views?(scenario) do
+    temporal(scenario) != [] and scenario.properties == [] and scenario.refines == [] and
+      scenario.props == nil and :no_unexpected_messages not in scenario.checks
+  end
+
+  defp by_views(scenario, constants) do
+    if by_views?(scenario) do
+      # (the value of gla_open at the start, and after a state)
+      open =
+        for(i <- eventually_indices(scenario), do: {i, "TRUE", "gla_open[#{i}]"}) ++
+          for i <- leads_to_indices(scenario),
+              do: {i, "FALSE", "(gla_open[#{i}] \\/ GlaHeld#{i})"}
+
+      holds =
+        Map.new(eventually_indices(scenario), &{&1, &1})
+        |> Map.merge(Map.new(leads_to_indices(scenario), &{&1, &1 + 1}))
+
+      calls =
+        if calls?(scenario),
+          do: Enum.map_join(named(scenario), ", ", &"GlaCallOf(#{&1})"),
+          else: ""
+
+      text = """
+      ------------------------------ MODULE GlaLive ------------------------------
+      EXTENDS MC
+      VARIABLE gla_open
+      GlaOpenNext == #{Enum.map_join(open, " @@ ", fn {i, _, was} -> "#{i} :> (#{was} /\\ ~GlaHolds#{holds[i]})" end)}
+      GlaCallsSeen == <<#{calls}>>
+      #{File.read!(Path.join(RunDir.priv(), "tla/GlaLive.inc"))}
+      GlaLiveInit == GlaCoverInit /\\ TLCSet(5, GlaNoSteps) /\\ gla_open = (#{Enum.map_join(open, " @@ ", fn {i, first, _} -> "#{i} :> #{first}" end)})
+      #{Enum.map_join(open, "\n", fn {i, _, _} -> "GlaLive#{i} == GlaLiveFair(0) => ([]<>~GlaOpen(#{i}) \\/ <>[]GlaCutOff)" end)}
+      =============================================================================
+      """
+
+      %{
+        "GlaLive.tla" => text,
+        "live.cfg" =>
+          RunDir.cfg(
+            constants,
+            generic(scenario) ++ invariants(scenario),
+            Enum.map(open, fn {i, _, _} -> "GlaLive#{i}" end),
+            init: "GlaLiveInit",
+            next: "GlaLiveNext",
+            view: "GlaLiveView"
+          )
+      }
+    else
+      %{}
+    end
+  end
+
+  # The number of states was too large for the check with `last` (GlaSmall).
+  defp many_states(%{outcome: {:invariant, "GlaSmall"}}, dir, scenario) do
+    out = tlc(dir, "live.cfg", scenario, "GlaLive.tla")
+
+    case out.outcome do
+      {:property, _} ->
+        case Enum.find_value(temporal(scenario), &along(&1, out, dir, scenario)) do
+          nil ->
+            message = "a counterexample of eventually: or leads_to: was not found a second time"
+            %{out | outcome: {:error, message}}
+
+          found ->
+            %{out | entry: found}
+        end
+
+      _ ->
+        out
+    end
+  end
+
+  defp many_states(out, _dir, _scenario), do: out
+
+  # The run that was found names one of the steps between two of its states,
+  # and leaves out those that lead back to a state. The whole run is found by
+  # the check with `last`, which here goes to the states of that run only.
+  # What could be done instead is asked in each of them as always (GlaFair).
+  defp along({i, _name, config}, out, dir, scenario) do
+    texts =
+      for {n, text} <- Output.state_texts(out.raw), do: {n, without(text, ~w(last gla_open))}
+
+    File.write!(Path.join(dir, "GlaAlong.tla"), """
+    ------------------------------ MODULE GlaAlong ------------------------------
+    EXTENDS MC, TLC, Integers, Sequences
+    #{Enum.map_join(texts, "\n", fn {n, text} -> "GlaAt#{n} ==\n" <> text end)}
+    GlaOnIt == #{Enum.map_join(texts, " \\/ ", fn {n, _} -> "GlaAt#{n}" end)}
+    GlaGoesOn == GlaOnIt'
+    =============================================================================
+    """)
+
+    cfg = File.read!(Path.join(dir, config)) <> "ACTION_CONSTRAINT GlaGoesOn\n"
+    File.write!(Path.join(dir, "along_#{i}.cfg"), cfg)
+    one = tlc(dir, "along_#{i}.cfg", scenario, "GlaAlong.tla")
+    if match?({:property, _}, one.outcome), do: {i, one}
+  end
+
+  # The text of a state without some of its variables.
+  defp without(text, vars) do
+    ~r/^\/\\ (\w+) = (?:(?!^\/\\ ).*\n?)*/m
+    |> Regex.scan(text)
+    |> Enum.reject(fn [_, var] -> var in vars end)
+    |> Enum.map_join("", &hd/1)
   end
 
   # The entries that are noted when a state first makes them true.
@@ -2918,7 +3035,8 @@ defmodule GlaPlus.Check do
     names = %{
       "MC" => "properties",
       "probe" => "is there a successful run",
-      "outcomes" => "all outcomes"
+      "outcomes" => "all outcomes",
+      "live" => "the same with fewer states"
     }
 
     names =
@@ -2928,6 +3046,7 @@ defmodule GlaPlus.Check do
            cond do
              c =~ ~r/^eventually_/ -> "which eventually:"
              c =~ ~r/^leads_to_/ -> "which leads_to:"
+             c =~ ~r/^along_/ -> "its trace"
              c == "trace" -> "which step"
              true -> nil
            end}

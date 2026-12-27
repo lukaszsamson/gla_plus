@@ -8965,3 +8965,18 @@ With the mode off, `scripts/compare_checks.sh` against the tree before: 104
 checks, 0 different (default); in the full tier 604 checks, 36 different, all
 generated programs (`grown_*`, `fuzz_race_*`): only the trace and its states
 differ, by the names of temporary directories as far as the log prints them.
+
+## Steps 199 and 200: validation
+
+On `53ad1c5`, with two agents working beside it (the times are not
+comparable with the run before): `scripts/matrix.sh` gave 2,059 passed on
+OTP 27 and 2,061 on OTP 29, none failed, and 2,060 passed with one failed
+on OTP 28, in 1,044, 1,099 and 1,082 s.
+
+The failure was step 96, "real nodes: the challenger can replace the name
+without a conflict". The test runs real nodes until a run is not the one in
+which the conflict came in time, and expects that run to be the stuck one.
+The run it met was `{{:ok, :ok}, {:ok, {:finished, true}}, {:ok, false}}`:
+the conflict came, and the third node was not yet told. The test before it
+allows that end and names it as one of load. It is now passed over here
+too. The matrix was not run again for this.

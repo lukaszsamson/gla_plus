@@ -86,6 +86,14 @@ fresh peers from competing for every core. Explicit scheduler flags
 take precedence. The partition VMs themselves and the separate
 `:timing` run keep their usual settings.
 
+For short TLC checks the fast and full partitions use HotSpot's first
+compiler tier to spend less time compiling the parser. Files with long
+searches run separately in the same partition with normal JVM settings.
+Use the TLC times from `GLA_TIMING` to update `short_checks` in
+`scripts/partitions.sh`. Setting `GLA_JAVA_OPTS` (even to an empty string)
+keeps one batch with your JVM settings. Timing tests run separately as
+before.
+
 The generators of programs run in both tiers: with the size given in
 each test in the full tier, and fewer programs in the fast one
 (`GLA_FUZZ_*` in `scripts/partitions.sh`).

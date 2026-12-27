@@ -26,6 +26,23 @@ defmodule GlaPlus.Step199WhereTest do
     {:ok, dir: dir}
   end
 
+  test "rejects invalid wait options before starting the peers", %{dir: dir} do
+    for limit <- [-100, -1, 0.1, :infinity] do
+      assert_raise ArgumentError, ~r/limit_ms/, fn ->
+        TwoNodes.run(dir, @mod, :done, :done, limit_ms: limit)
+      end
+    end
+
+    assert_raise ArgumentError, ~r/where/, fn ->
+      ThreeNodes.run(dir, @mod, [:done, :done, :done], where: :yes)
+    end
+  end
+
+  test "a live process without stack frames is not reported as dead", %{dir: dir} do
+    assert TwoNodes.run(dir, @mod, :done, :no_frames, @opts) ==
+             {:not_finished, {{:ok, :done}, :none}, %{right: :unavailable}}
+  end
+
   defp source(line), do: @fixture |> File.read!() |> String.split("\n") |> Enum.at(line - 1)
 
   # (sync/0 calls the name server as its last act and has no frame: the

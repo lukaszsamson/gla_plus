@@ -27,18 +27,31 @@ defmodule GlaPlus.NodeRestarts do
   @limit_ms 20_000
   @pause_ms 50
 
+  # Validate before a peer starts any of the caller's code. A negative
+  # retry count would move away from zero on every pass through loop/2.
+  @spec wait_options!(keyword()) :: {non_neg_integer(), boolean()}
+  def wait_options!(opts) do
+    limit = Keyword.get(opts, :limit_ms, @limit_ms)
+    where = Keyword.get(opts, :where, false)
+
+    unless is_integer(limit) and limit >= 0,
+      do: raise(ArgumentError, "limit_ms must be a non-negative integer")
+
+    unless is_boolean(where), do: raise(ArgumentError, "where must be a boolean")
+    {div(limit + @pause_ms - 1, @pause_ms), where}
+  end
+
   @doc """
   `h`: `sides` (in order), `peer` (side to `{peer, node}`), `start` (a
   function that starts the node of a side again), `runner`, `mod`, `go`
   (side to the message that starts a runner), `await` (the sides whose
   first result is waited for), `pids` (side to the runner's process),
-  `restart`, `names` (for `norm/2`). `opts` are those of the caller's
-  `run`: `limit_ms:` and `where:` are read here.
+  `restart`, `names` (for `norm/2`). The second argument comes from
+  `wait_options!/1`.
   """
-  @spec await(map(), keyword()) :: term()
-  def await(h, opts) do
-    tries = div(Keyword.get(opts, :limit_ms, @limit_ms) + @pause_ms - 1, @pause_ms)
-    h = Map.put(h, :where, Keyword.get(opts, :where, false))
+  @spec await(map(), {non_neg_integer(), boolean()}) :: term()
+  def await(h, {tries, where}) do
+    h = Map.put(h, :where, where)
 
     slots =
       for(side <- h.sides, do: if(side in h.await, do: {:live, side}, else: :not_awaited)) ++
@@ -240,7 +253,17 @@ defmodule GlaPlus.NodeRestarts do
       frames =
         case :peer.call(peer, :erlang, :process_info, [h.pids[side], :current_stacktrace]) do
           {:current_stacktrace, stack} ->
-            for {mod, fun, arity, at} <- stack, mod != h.runner, do: {mod, fun, arity, at[:line]}
+            # A node can have its backtrace depth set to zero. A live
+            # process can also have only the runner's frame.
+            visible =
+              for {mod, fun, arity, at} <- stack,
+                  mod != h.runner,
+                  do: {mod, fun, arity, at[:line]}
+
+            case visible do
+              [] -> :unavailable
+              frames -> frames
+            end
 
           :undefined ->
             []

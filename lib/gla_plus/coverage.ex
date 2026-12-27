@@ -35,7 +35,7 @@ defmodule GlaPlus.Coverage do
       %{reason: reason} ->
         %{sites: [], incomplete: reason, stats: %{}}
 
-      %{dir: dir, branches: branches} ->
+      %{dir: dir, branches: branches, diagnostics: diagnostics} ->
         {status, raw} = TLC.run(dir, workers: 1, timeout: scenario.timeout)
         out = Output.parse(raw)
         hits = MapSet.new(Output.printed(raw, "GLA_BRANCH"), &elem(&1, 0))
@@ -47,15 +47,15 @@ defmodule GlaPlus.Coverage do
 
         %{
           sites: Enum.sort_by(sites, &{&1.file, &1.line, &1.column, &1.decision, &1.index}),
-          incomplete: incomplete(status, out),
+          incomplete: incomplete(status, out, diagnostics),
           stats: out.stats
         }
     end
   end
 
-  defp incomplete(:timeout, _), do: "TLC timed out"
+  defp incomplete(:timeout, _, _), do: "TLC timed out"
 
-  defp incomplete(_, %{outcome: :no_error, raw: raw}) do
+  defp incomplete(_, %{outcome: :no_error, raw: raw}, _) do
     cond do
       raw =~ "GLA_TIMER_CUT" -> "timer fire budget reached"
       raw =~ "GLA_CALL_CUT" -> "call timeout budget reached"
@@ -64,7 +64,7 @@ defmodule GlaPlus.Coverage do
     end
   end
 
-  defp incomplete(_, %{outcome: {:invariant, "GlaNoHalt"}, trace: trace}) do
+  defp incomplete(_, %{outcome: {:invariant, "GlaNoHalt"}, trace: trace}, diagnostics) do
     case List.last(trace) do
       %{vars: %{"halt" => ["overflow", bound, who]}} ->
         "#{bound} bound exceeded by #{inspect(who)}"
@@ -72,13 +72,16 @@ defmodule GlaPlus.Coverage do
       %{vars: %{"halt" => ["unsupported", why]}} when is_binary(why) ->
         why
 
+      %{vars: %{"halt" => ["unsupported", id]}} when is_map_key(diagnostics, id) ->
+        Map.fetch!(diagnostics, id)
+
       _ ->
         "a bound or unsupported operation stopped the search. Run mix gla.check for details"
     end
   end
 
-  defp incomplete(_, %{outcome: {:error, message}}), do: message
-  defp incomplete(_, %{outcome: reason}), do: inspect(reason)
+  defp incomplete(_, %{outcome: {:error, message}}, _), do: message
+  defp incomplete(_, %{outcome: reason}, _), do: inspect(reason)
 
   def format(%{sites: sites, incomplete: incomplete}) do
     count = Enum.count(sites, & &1.hit)

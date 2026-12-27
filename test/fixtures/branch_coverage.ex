@@ -47,4 +47,6 @@ defmodule Fix.BranchCoverage do
   end
 
   def same_line(x), do: {if(x == 1, do: :up, else: :down), if(x == 2, do: :up, else: :down)}
+
+  def deadline(time), do: :erpc.call(node(), fn -> :ok end, {:abs, time})
 end

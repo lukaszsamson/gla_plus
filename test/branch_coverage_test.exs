@@ -97,6 +97,14 @@ defmodule GlaPlus.BranchCoverageTest do
     refute text =~ "unseen"
   end
 
+  @tag :full
+  test "reports the compiler diagnostic when an unsupported operation stops coverage" do
+    s = scenario(:deadline, 1)
+    report = Coverage.run(s)
+    assert report.incomplete =~ ":erpc with an absolute timeout"
+    assert report.incomplete == Check.run(s).reason
+  end
+
   test "refuses a random search" do
     s = Map.put(scenario(:double, 1), :search, {:random, runs: 1, depth: 3, seed: 1})
     assert_raise ArgumentError, ~r/search: :exhaustive/, fn -> Coverage.run(s) end

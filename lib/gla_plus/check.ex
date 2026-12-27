@@ -595,7 +595,10 @@ defmodule GlaPlus.Check do
     constants = Enum.map(names, &{&1, &1}) ++ RunDir.bound_constants()
 
     if compiled.branches do
+      diagnostics = Map.new(compiled.diagnostics, &{&1.id, unsupported_text(&1)})
+
       GlaPlus.Coverage.prepare(scenario, code, compiled.branches, constants)
+      |> Map.put(:diagnostics, diagnostics)
     else
       prepare_check(scenario, code, compiled, translate_ms, constants)
     end

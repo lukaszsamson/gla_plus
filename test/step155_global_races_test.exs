@@ -311,6 +311,23 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     end
   end
 
+  # The helper of the second node looks for global's lock until it sees it.
+  # Under load the lock can come and go unseen (once in the matrix, on OTP
+  # 27): both processes then wait for the helper's message, each in its own
+  # receive and not in a call of :global. Such a run did not get to the cut
+  # that the test is about and is made again; any other end is returned.
+  defp locked_cut(dir, tries) do
+    case TwoNodes.run(dir, @mod, :cuts_when_locked, :holds_lock, where: true) do
+      {:not_finished, {:none, :none},
+       %{left: [{@mod, :cuts_when_locked, 1, _} | _], right: [{@mod, :holds_lock, 1, _} | _]}}
+      when tries > 0 ->
+        locked_cut(dir, tries - 1)
+
+      other ->
+        other
+    end
+  end
+
   describe "a cut while a node has global's lock" do
     # The lockers of an exchange (and a registrar) delete their lock on
     # every node they had asked, with a request that connects again. The
@@ -322,8 +339,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert Enum.sort(r.terminals) == [[], [{:left, :right}]]
 
       for _ <- 1..3 do
-        assert TwoNodes.run(dir, @mod, :cuts_when_locked, :holds_lock) ==
-                 {{:ok, {[], [:right]}}, {:ok, :ok}}
+        assert locked_cut(dir, 5) == {{:ok, {[], [:right]}}, {:ok, :ok}}
       end
     end
 

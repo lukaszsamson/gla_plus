@@ -9159,3 +9159,20 @@ Tests: `test/step202_statem_test.exs`.
 `test/step202_*` and `test/step194_*` with the full tier pass on 1.19.7/OTP 27,
 1.20.5/OTP 28 and 1.21.0-rc.0/OTP 29 (42 on OTP 28 and 29, 41 on OTP 27, where one test of step 194 does not run); the 35 test files that mention
 a gen_statem on 1.20.5/OTP 28: 392 passed.
+
+## Step 202: validation
+
+On `6c8c9f3`, with one agent working beside it: `scripts/matrix.sh` gave
+2,090 passed on OTP 28 and on OTP 29, none failed, and 2,087 passed with one
+failed on OTP 27, in 1,071, 1,049 and 1,237 s.
+
+The failure was step 155, "a cut during the exchange of names is mended":
+the run on real nodes did not finish, with no result of either process. The
+helper of the second node looks for `:global`'s lock in a loop and tells
+both processes when it sees it; here it did not see it, and both waited for
+its message. Such a run has not come to the cut that the test is about. The
+test now asks where the two processes wait (step 199) and makes the run
+again, at most five times, when each is in its own receive; a process that
+waits anywhere else, in `:global` for one, fails the test as before. The
+shape of the frames was looked at on OTP 27 with a run made to wait. The
+matrix was not run again for this.

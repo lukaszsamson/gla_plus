@@ -30,7 +30,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
   @mod Fix.GlobalRaces
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_global_races_#{System.unique_integer([:positive])}")
+    dir = GlaPlus.Fuzz.Race.tmp_dir("gla_global_races")
     :ok = TwoNodes.compile(dir, [@file_name])
     :ok = ThreeNodes.compile(dir, [])
     on_exit(fn -> File.rm_rf!(dir) end)

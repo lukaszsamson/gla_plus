@@ -109,8 +109,13 @@ source position or a function that was never translated can be absent.
 The numbers describe those translated alternatives only. They can vary
 between Elixir and OTP versions.
 
-This is a separate exploration with one TLC worker, node steps apart and
-the scenario's bounds. It requires `search: :exhaustive`. It skips the
+The search uses the scenario's `workers:` setting (default 1). For a larger
+search try `mix gla.coverage SCENARIO.exs --workers 4`. A branch counts
+once across all workers. With a time limit, which branches the workers
+reach before the search stops can vary.
+
+This is a separate exploration with node steps apart and the scenario's
+bounds. It requires `search: :exhaustive`. It skips the
 properties, observations and deadlock checks so it can keep looking
 after a violation. Run `mix gla.check` for the verdict.
 

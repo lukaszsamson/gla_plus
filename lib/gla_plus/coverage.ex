@@ -36,7 +36,7 @@ defmodule GlaPlus.Coverage do
         %{sites: [], incomplete: reason, stats: %{}}
 
       %{dir: dir, branches: branches, diagnostics: diagnostics} ->
-        {status, raw} = TLC.run(dir, workers: 1, timeout: scenario.timeout)
+        {status, raw} = TLC.run(dir, workers: scenario.workers, timeout: scenario.timeout)
         out = Output.parse(raw)
         hits = MapSet.new(Output.printed(raw, "GLA_BRANCH"), &elem(&1, 0))
 
@@ -252,7 +252,8 @@ defmodule GlaPlus.Coverage do
 
   # The action constraint sees even transitions to an already seen state.
   # It always returns TRUE. As with cover:, a register per site only
-  # suppresses repeat printing. No set of hits grows in the state graph.
+  # suppresses repeat printing on that worker. The reader unions the hits
+  # from all workers. No set of hits grows in the state graph.
   def prepare(scenario, code, branches, constants) do
     init =
       "GlaBranchInit == Init /\\ (\\A i \\in 1..#{map_size(branches)} : TLCSet(10 + i, FALSE))"

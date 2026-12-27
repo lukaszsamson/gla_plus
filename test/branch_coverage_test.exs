@@ -48,6 +48,15 @@ defmodule GlaPlus.BranchCoverageTest do
   end
 
   @tag :full
+  test "parallel coverage keeps the branches of paths that meet in the same state" do
+    s = scenario(:choose, :both)
+    serial = Coverage.run(s)
+    parallel = Coverage.run(Map.put(s, :workers, 4))
+    assert is_nil(serial.incomplete)
+    assert parallel == serial
+  end
+
+  @tag :full
   test "the guard and the branches inside its body" do
     report = Coverage.run(scenario(:guarded, 2))
     assert is_nil(report.incomplete)

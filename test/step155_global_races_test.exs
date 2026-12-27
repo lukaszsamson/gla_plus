@@ -143,18 +143,16 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                %{alice: {:ok, {:yes, :noproc}}, bob: {:exit, :killed}}
              ]
 
-      # The killed process never returns. Give each fresh pair of nodes
-      # the full wait, but let the three waits run at the same time.
-      trials =
-        1..3
-        |> Task.async_stream(fn _ -> TwoNodes.run(dir, @mod, :waits2, :answers2) end,
-          max_concurrency: 3,
-          timeout: :infinity
-        )
-        |> Enum.to_list()
+      # The watcher must have reported the death and the runner must be
+      # gone. A live process still waiting at the deadline fails the test.
+      trial = fn _ ->
+        TwoNodes.run(dir, @mod, :waits2, :answers2, where: true, limit_ms: 5_000)
+      end
 
-      for trial <- trials do
-        assert {:ok, {:not_finished, {{:ok, first}, :none}}} = trial
+      trials = Task.async_stream(1..3, trial, max_concurrency: 3, timeout: :infinity)
+
+      for result <- Enum.to_list(trials) do
+        assert {:ok, {:not_finished, {{:ok, first}, :none}, %{right: []}}} = result
         assert first in for(e <- ends(r), e.bob == {:exit, :killed}, do: elem(e.alice, 1))
       end
     end

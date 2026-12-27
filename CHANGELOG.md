@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A recursive function that passes a local capture to a loop can now
+  send messages in that callback, as in Broadway's acknowledger.
+
 - `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
   BEAM node with the full set of client returns in the bounded model.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and

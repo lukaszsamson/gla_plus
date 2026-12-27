@@ -386,6 +386,8 @@ defmodule GlaPlus.Check do
   end
 
   defp run_scenario(scenario, options) do
+    GlaPlus.Profile.phase(:compile)
+
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
 
@@ -403,6 +405,7 @@ defmodule GlaPlus.Check do
     }
 
     t0 = System.monotonic_time(:millisecond)
+    GlaPlus.Profile.phase(:translate)
     stubs_defined!(scenario)
     covers_defined!(scenario)
 
@@ -550,6 +553,7 @@ defmodule GlaPlus.Check do
   end
 
   defp check(scenario, code, compiled, translate_ms, cache) do
+    GlaPlus.Profile.phase(:prepare)
     # With deferred replies a wait-for cycle is not necessarily a deadlock.
     scenario =
       if compiled.deferred_reply,
@@ -2469,8 +2473,10 @@ defmodule GlaPlus.Check do
   # Trace rendering: one line per action, from the `last` variable.
 
   defp render(states) do
+    GlaPlus.Profile.phase(:trace)
     trace = lines(states)
     Process.put(:gla_rendered, {states, trace})
+    GlaPlus.Profile.phase(:result)
     trace
   end
 

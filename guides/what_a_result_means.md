@@ -48,6 +48,17 @@ and the state count: distinct states for an exhaustive check or states
 checked in a random simulation. Only wall time covers the whole check,
 including any retry with node steps apart.
 
+Use `mix gla.profile examples/counter/lost_update.exs` to see where
+one check spends its time. The first run of TLC finds the violation.
+A second run with `outcomes.cfg` collects the terminal observations.
+Each JVM launch, parsing, semantic analysis, initialization and search
+appears separately when TLC reports those milestones. Timings are
+estimates from when output arrives. Buffered lines can make an interval
+look very short, and missing lines leave time in the preceding interval.
+The total includes loading the scenario, retries and processing the
+result, but excludes compiling the Mix project. The command uses no
+pass cache and exits like `mix gla.check` without options.
+
 `mix gla.compare examples/counter/lost_update.exs examples/counter/repaired.exs`
 checks both scenarios and shows fields that differ, including coverage
 and state counts. For a trace it reports the first differing step. For

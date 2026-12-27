@@ -9157,5 +9157,5 @@ anything.
 `scripts/compare_checks.sh` against the tree before: 104 checks, 0 different.
 Tests: `test/step202_statem_test.exs`.
 `test/step202_*` and `test/step194_*` with the full tier pass on 1.19.7/OTP 27,
-1.20.5/OTP 28 and 1.21.0-rc.0/OTP 29 (42 each); the 35 test files that mention
+1.20.5/OTP 28 and 1.21.0-rc.0/OTP 29 (42 on OTP 28 and 29, 41 on OTP 27, where one test of step 194 does not run); the 35 test files that mention
 a gen_statem on 1.20.5/OTP 28: 392 passed.

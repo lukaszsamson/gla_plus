@@ -48,16 +48,12 @@ for {mode, expected} <- [
 
   IO.puts(GlaPlus.Check.format(result))
 
-  case {mode, result.kind} do
-    {:caller, :unsupported} ->
-      true = result.reason =~ "OSend" and result.reason =~ "Broadway.CallerAcknowledger.ack"
+  [^actual] = result.terminals
 
-    {:twice, :counterexample} ->
-      true = result.property == "GlaPlus.Laws.Distributed.result_in/3"
-      [^actual] = result.terminals
-
-    {mode, :pass} when mode != :twice ->
-      true = result.exhaustive
-      [^actual] = result.terminals
+  if mode == :twice do
+    true = result.kind == :counterexample
+    true = result.property == "GlaPlus.Laws.Distributed.result_in/3"
+  else
+    true = result.kind == :pass and result.exhaustive
   end
 end

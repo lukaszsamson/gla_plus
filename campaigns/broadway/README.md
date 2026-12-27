@@ -33,10 +33,10 @@ or a running pipeline.
   and number of callbacks. `twice` deliberately reuses the originals
   instead. The extra acknowledgement must be seen on the BEAM and
   refute the model's law. This is misuse by the client.
-- `caller` uses Broadway's own caller acknowledger. The BEAM returns
-  one acknowledgement. The model currently refuses the send from the
-  callback nested in `Enum.each/2`. This case checks that specific
-  refusal or an exhaustive match if support is added.
+- `caller` uses Broadway's own caller acknowledger. The callback
+  invoked by `Enum.each/2` sends the successful and failed messages
+  to the caller. Check that the caller receives one acknowledgement
+  and no duplicate.
 
 The model uses a quiet clock. It runs the function inside a telemetry
 span without publishing the events and skips setting a process label.

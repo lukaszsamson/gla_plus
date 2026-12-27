@@ -287,6 +287,12 @@ defmodule GlaPlus.Step96ThreeNodesTest do
         {{:ok, :ok}, {:ok, true}, {:ok, false}} ->
           assert ends_with?("global_heal_late", funs, [:ok, true, false])
 
+        # (once in six runs of the matrix: the second waits in
+        # :global.sync/0 until the harness gives up, the third for its
+        # message. That is the Deadlock that `r` is, as its last steps say.)
+        {:not_finished, {{:ok, :ok}, :none, :none}} ->
+          assert Check.format(r) =~ ~r/\[bob\s*\] gn_sync\(\)/
+
         other ->
           flunk("real nodes ended with #{inspect(other)}")
       end

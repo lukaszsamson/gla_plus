@@ -8825,3 +8825,24 @@ On `97021f6` (`leads_to:`, `Laws.answered/1`, `GlaCanRun` compared with
 `codex/translate-next`): `scripts/matrix.sh` gave 2,024, 2,026 and 2,026
 passed, none failed, in 1,718, 1,255 and 1,224 s. `scripts/check.sh`: 568
 passed. The campaign on `supervisor` came after it and is outside the tests.
+
+## GPT's suite time, profile, explain and export, three campaigns: validation
+
+On `42201f8` (`codex/tlc-startup`, `codex/registry-lock`,
+`codex/task-requests`, `codex/check-profile`, `codex/regression`):
+`scripts/matrix.sh` gave 2,037 passed on OTP 27 and 2,039 on OTP 29, none
+failed, and 2,038 passed with one failed on OTP 28, in 842, 853 and 866 s
+(1,718, 1,224 and 1,255 s the run before). `scripts/check.sh`: 577 passed.
+`scripts/compare_checks.sh` in the full tier against the tree before: 604
+checks, 118 different, all of them in the tests of steps 124, 126 and 128,
+whose scenarios changed (`observe:` for `one_outcome`), and in generated
+programs.
+
+The failure was step 96, "the winner of a name conflict reaches the third
+node on rejoining": on real nodes the second process stayed in
+`:global.sync/0` until the harness gave up, `{:not_finished, {{:ok, :ok},
+:none, :none}}`. The check of the same test has that run as its `Deadlock`
+(the last steps: bob in `gn_sync()`, carol waiting), and the test did not
+allow real nodes to show it. It does now, and passes alone as before (three
+times with the flags of a partition, three without). The matrix was not run
+again for this.

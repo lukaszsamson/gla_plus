@@ -50,16 +50,15 @@ VARIABLES
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
 
-\* TLC fingerprints the view for every successor. Encode each all-default
-\* function by 0, which cannot itself be a function on Procs. Any other
-\* value is kept in full. State variables and trace output stay as they are.
 NoneT == TAtom("$none")
 NoValues == [p \in Procs |-> NoneT]
 EmptyHeaps == [p \in Procs |-> EmptyHeap]
-view == <<status, IF st = NoValues THEN 0 ELSE st, frame, mbox,
-          IF result = NoValues THEN 0 ELSE result, refc,
-          IF heap = EmptyHeaps THEN 0 ELSE heap, sys, halt, pgNet,
-          lifecycle, gla_turn, gla_doze, gla_far>>
+\* With spawns or distribution the mailboxes, reference counters and
+\* system record rarely stay at their defaults. Skip the extra tests.
+GlaStaticLocal == Spares = <<>> /\ GlaNodes = {}
+GlaAllUp == [p \in Procs |-> [alive |-> TRUE]]
+GlaNoMail == [p \in Procs |-> <<>>]
+GlaNoRefs == [p \in Procs |-> 0]
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -3428,9 +3427,9 @@ Init ==
                                  ELSE [alive |-> TRUE]]
   /\ st     = [p \in Procs |-> NoneT]
   /\ frame  = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet THEN DeadFrame ELSE InitFrame(p)]
-  /\ mbox   = [p \in Procs |-> <<>>]
+  /\ mbox   = GlaNoMail
   /\ result = [p \in Procs |-> NoneT]
-  /\ refc   = [p \in Procs |-> 0]
+  /\ refc   = GlaNoRefs
   /\ heap   = [p \in Procs |-> EmptyHeap]
   /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
   /\ lifecycle = <<>>
@@ -3438,6 +3437,18 @@ Init ==
   /\ sys    = SysInit
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
+
+\* TLC fingerprints this tuple for every successor. Only an exact match
+\* with the default gets a 0. No function or record can itself be 0, so
+\* each slot can be decoded independently. Keep last out as before.
+view == <<IF GlaStaticLocal /\ status = GlaAllUp THEN 0 ELSE status,
+          IF st = NoValues THEN 0 ELSE st, frame,
+          IF GlaStaticLocal /\ mbox = GlaNoMail THEN 0 ELSE mbox,
+          IF result = NoValues THEN 0 ELSE result,
+          IF GlaStaticLocal /\ refc = GlaNoRefs THEN 0 ELSE refc,
+          IF heap = EmptyHeaps THEN 0 ELSE heap,
+          IF GlaStaticLocal /\ sys = SysInit THEN 0 ELSE sys,
+          halt, pgNet, lifecycle, gla_turn, gla_doze, gla_far>>
 
 (* Run the next segment of a process that is neither idle nor waiting. *)
 RunWith(p, ready) ==

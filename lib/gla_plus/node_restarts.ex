@@ -39,17 +39,50 @@ defmodule GlaPlus.NodeRestarts do
   end
 
   @doc """
-  Starts a node for each of `sides` with `start` (which `track/1`s it)
-  and calls `fun` with the `{peer, node}` of each, in order. Every node
-  that was started is stopped when it returns or raises, and when a
-  later node does not start: the starts are inside the cleanup.
+  Starts the nodes concurrently with `start` (which `track/1`s each one)
+  and calls `fun` with the `{peer, node}` pairs in the order of `sides`.
+  Stops every tracked node when `fun` returns or raises, or if any
+  start fails.
   """
   @spec with_nodes([atom()], (atom() -> {pid(), node()}), ([{pid(), node()}] -> term())) ::
           term()
   def with_nodes(sides, start, fun) do
-    fun.(Enum.map(sides, start))
+    # Draw the shared cookie once before starting the peers. Otherwise
+    # their first calls can contend for the lock in cookie/0.
+    cookie()
+    # The stream monitor also drains its EXIT when the caller traps
+    # exits. Awaiting individually linked tasks would leave one per node.
+    boots =
+      sides
+      |> Task.async_stream(&boot(start, &1), max_concurrency: 3, timeout: :infinity)
+      |> Enum.to_list()
+
+    # :peer.start/1 leaves the controller running after its starter
+    # returns. Collect every peer, including a sibling that finished
+    # after another boot failed, before propagating the first failure.
+    for {:ok, {_, peers}} <- boots, peer <- peers, do: track(peer)
+
+    started =
+      Enum.map(boots, fn
+        {:ok, {{:ok, pair}, _}} -> pair
+        {:ok, {{:error, kind, reason, stack}, _}} -> :erlang.raise(kind, reason, stack)
+        {:exit, reason} -> exit(reason)
+      end)
+
+    fun.(started)
   after
     stop_all()
+  end
+
+  defp boot(start, side) do
+    result =
+      try do
+        {:ok, start.(side)}
+      catch
+        kind, reason -> {:error, kind, reason, __STACKTRACE__}
+      end
+
+    {result, Process.delete(:gla_node_restarts) || []}
   end
 
   @doc """

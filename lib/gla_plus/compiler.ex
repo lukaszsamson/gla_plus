@@ -5560,6 +5560,13 @@ defmodule GlaPlus.Compiler do
     {"TFun(#{id}, #{length(vars)}, <<#{codes(caps)}>>)", fvs(caps)}
   end
 
+  # Emit starts over with dynamic closure dispatch as soon as it is
+  # needed. Only that first pass is disposable.
+  defp effect_closure do
+    if Process.get(:gla_hof_dynamic) == :probe, do: throw(:gla_effect_closure)
+    Process.put(:gla_effect_closures, true)
+  end
+
   defp define_closure(node, vars, free, ctx, key) do
     cap_params = for _ <- free, do: fresh("x")
     arg_params = for _ <- vars, do: fresh("x")
@@ -5583,7 +5590,7 @@ defmodule GlaPlus.Compiler do
     # A closure with effects is compiled a second time, as process code:
     # that is what a call from process code runs (through a return frame).
     # So is one that calls a closure it was given, which may have effects.
-    if stepful?(:cerl.fun_body(node), ctx.mod), do: Process.put(:gla_effect_closures, true)
+    if stepful?(:cerl.fun_body(node), ctx.mod), do: effect_closure()
 
     proc =
       if stepful?(:cerl.fun_body(node), ctx.mod) or applies_closure?(:cerl.fun_body(node)) or
@@ -5619,7 +5626,7 @@ defmodule GlaPlus.Compiler do
 
     proc =
       if stepful_target?({mod, f, a}) do
-        Process.put(:gla_effect_closures, true)
+        effect_closure()
 
         fn ->
           {pbody, _} =
@@ -5665,7 +5672,7 @@ defmodule GlaPlus.Compiler do
 
         proc =
           if stepful_target?(key) do
-            Process.put(:gla_effect_closures, true)
+            effect_closure()
 
             fn ->
               {pbody, _} =

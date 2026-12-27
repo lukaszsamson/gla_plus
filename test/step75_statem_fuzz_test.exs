@@ -77,18 +77,9 @@ defmodule GlaPlus.Step75StatemFuzzTest do
   defp count, do: String.to_integer(System.get_env("GLA_FUZZ_HAND") || "8")
 
   defp check(programs, opts) do
-    programs = Enum.uniq(programs)
-
-    bad =
-      for p <- programs,
-          r = hd(Fuzz.Proc.compare([p], [helpers: @helpers] ++ opts)),
-          r != :same,
-          do: {p, r}
-
-    assert bad == [],
-           Enum.map_join(bad, "\n", fn {p, r} ->
-             "#{p}   #{inspect(r, limit: 400, printable_limit: 4000)}"
-           end)
+    for {p, r} <- Fuzz.Proc.compare_isolated(programs, [helpers: @helpers] ++ opts) do
+      assert r == :same, "#{p}   #{inspect(r, limit: 400, printable_limit: 4000)}"
+    end
   end
 
   # ---- gen_statem: actions -------------------------------------------

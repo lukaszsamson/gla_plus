@@ -15,5 +15,13 @@ exclude =
     "upstream-default" -> [:slow]
   end
 
+# Parallel partitions can each be booting two or three fresh nodes.
+# Limit only the VMs they start. ERL_AFLAGS comes before both the
+# caller's flags and a replay node's own +S on the command line.
+if System.get_env("GLA_TIER") in ["fast", "full"] and
+     System.get_env("MIX_TEST_PARTITION") not in [nil, "timing"] do
+  System.put_env("ERL_AFLAGS", "+S 2:2 +sbwt none " <> System.get_env("ERL_AFLAGS", ""))
+end
+
 times = if System.get_env("GLA_TIMES"), do: [GlaPlus.TimesFormatter], else: []
 ExUnit.start(exclude: exclude, formatters: [ExUnit.CLIFormatter | times])

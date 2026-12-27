@@ -13,11 +13,11 @@
 #
 # Each partition is a copy of the sources with a `_gla` and a TMPDIR of
 # its own, because tests write files with fixed names there, and names
-# made with System.unique_integer/1 are unique in one VM only. The build
-# (_build, made before) is copied too and compiled again there, since Mix
-# compiles everything for another directory. That must not be left to the
-# tests that run Mix tasks: `mix test` compiles without debug information,
-# which the model compiler reads. test/support/times.csv says how long
+# made with System.unique_integer/1 are unique in one VM only. Each copy
+# gets its own build too. The fast and full tiers use the very same
+# sources as the build made just before this script. Keep the beam files
+# even though their debug info names the original checkout. Fixtures are
+# still compiled in the partition. test/support/times.csv says how long
 # each file takes; the files are divided by that. Tests tagged :timing
 # (real time decides what they see) run after the partitions, one by one.
 #
@@ -109,23 +109,75 @@ copy() {
   esac
 }
 
+# HotSpot's first compiler tier gets through parsing and semantic analysis
+# sooner. Keep the optimizing compiler for files with long searches (from
+# GLA_TIMING), for timing tests and for other projects. Explicit JVM
+# settings and runs with their own formatter get one VM as before.
+short_checks() {
+  case "$1" in
+    test/step57_*|test/step67_*|test/step75_registry_*|test/step81_*|test/step83_*|\
+    test/step88_*|test/step89_*|test/step96_*|test/step105_*|test/step107_*|\
+    test/step117_*|test/step127_*|test/step137_*|test/step138_*|test/step155_*|\
+    test/step156_*|test/step183_*|test/step184_*|test/examples_distributed_*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# One deadline for both batches. Run compile and test in one VM so that a
+# Mix task called from a test cannot rebuild without debug information.
+batch() (
+  left=$((LIMIT - $(date +%s) + start))
+  [ "$left" -gt 0 ] || { echo "no time left"; exit 142; }
+  cd "$OUT/$name.dir/src" || exit 1
+  set -- test --no-compile --no-deps-check "$@"
+  case "$TIER" in
+    fast|full) set -- "do" compile --no-deps-check --no-check-cwd + "$@" ;;
+    *) mix compile --no-deps-check || exit 1 ;;
+  esac
+  TMPDIR="$OUT/$name.dir/tmp" MIX_TEST_PARTITION=$name \
+    perl -e 'alarm shift; exec @ARGV or die $!' "$left" mix "$@"
+)
+
+# Only split plain fast and full runs. In particular keep a single
+# invocation for custom formatters, line filters and explicit JVM options.
+# shellcheck disable=SC2086
+partition() {
+  assigned=$(cat "$1") || return 1
+  shift
+  split=yes
+  case "$TIER" in fast|full) ;; *) split=no ;; esac
+  case "$#:$1" in 0:|2:--seed) ;; *) split=no ;; esac
+  case "$assigned" in *:*) split=no ;; esac
+  if [ "$split" = no ] || [ -n "${GLA_JAVA_OPTS+x}${GLA_CHECKS+x}" ]; then
+    batch --exclude timing "$@" $assigned
+    return
+  fi
+  short=""
+  long=""
+  for f in $assigned; do
+    if short_checks "$f"; then short="$short $f"; else long="$long $f"; fi
+  done
+  result=0
+  set -- --exclude timing "$@"
+  if [ -n "$long" ]; then batch "$@" $long || result=$?; fi
+  [ "$result" -ne 142 ] || return 142
+  if [ -n "$short" ]; then
+    GLA_JAVA_OPTS="-XX:TieredStopAtLevel=1" batch "$@" $short || result=$?
+  fi
+  return "$result"
+}
+
 # mix test in a copy, stopped when the time of the whole run is over
 # (with the JVMs it started, which the path of the copy names)
 run() {
   name=$1
   shift
-  left=$((LIMIT - $(date +%s) + start))
-  [ "$left" -gt 0 ] || { echo "no time left" >"$OUT/$name.log"; return 142; }
   began=$(date +%s)
-  (
-    cd "$OUT/$name.dir/src" || exit 1
-    mix compile --no-deps-check >"$OUT/$name.compile" 2>&1 ||
-      { cat "$OUT/$name.compile"; exit 1; }
-    rm "$OUT/$name.compile"
-    TMPDIR="$OUT/$name.dir/tmp" MIX_TEST_PARTITION=$name \
-      perl -e 'alarm shift; exec @ARGV or die $!' "$left" \
-      mix test --no-compile --no-deps-check "$@"
-  ) >"$OUT/$name.log" 2>&1
+  if [ "$name" = timing ]; then
+    batch "$@"
+  else
+    partition "$@"
+  fi >"$OUT/$name.log" 2>&1
   status=$?
   if [ "$status" -eq 142 ]; then
     pkill -9 -f "$OUT/$name.dir/"
@@ -141,8 +193,7 @@ for list in "$OUT"/*.files; do
   i=$(basename "$list" .files)
   (
     copy "$OUT/$i.dir" || { echo "no copy" >"$OUT/$i.log"; exit 1; }
-    # shellcheck disable=SC2046
-    run "$i" --exclude timing "$@" $(cat "$list")
+    run "$i" "$list" "$@"
   ) &
   pids="$pids $!"
 done

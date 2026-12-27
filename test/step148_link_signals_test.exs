@@ -118,15 +118,13 @@ defmodule GlaPlus.Step148LinkSignalsTest do
             files: [@file_],
             clients: clients,
             keep_alive: Keyword.keys(clients),
-            checks: [:one_outcome]
+            observe: {GlaPlus.ModelCase, :results}
           },
           opts
         )
       )
 
-    assert (r.kind == :pass and r.exhaustive) or
-             {r.kind, r.property} == {:counterexample, "one_outcome"},
-           Check.format(r)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
 
     for terminal <- r.terminals, into: MapSet.new() do
       {:ok, value} = Map.fetch!(terminal, who)

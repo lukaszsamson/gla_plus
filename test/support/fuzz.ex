@@ -530,6 +530,8 @@ defmodule GlaPlus.Fuzz do
   """
   def compare(statements, opts \\ []) do
     helpers = Keyword.get(opts, :helpers, "")
+    named = opts[:named] != nil and length(statements) > 1
+    helpers = if named, do: helpers <> choices(length(statements)), else: helpers
 
     # The name appears in both source locations and trace values. Give
     # the same input the same name when comparing two test runs.
@@ -567,7 +569,62 @@ defmodule GlaPlus.Fuzz do
         {:DOWN, ^ref, :process, ^pid, reason} -> {:crashed, reason}
       end
 
-    compared(compiled, name, path, statements, opts)
+    if named and compiled == :ok do
+      compare_choices(name, path, statements, opts)
+    else
+      compared(compiled, name, path, statements, opts)
+    end
+  end
+
+  # Each choice starts with an empty registry or pg scope and the original
+  # bounds. Keep its index in the result, even if two programs agree.
+  defp choices(count) do
+    indices = Enum.to_list(0..(count - 1))
+
+    """
+      def pick do
+        case GlaPlus.Model.choose(#{inspect(indices)}) do
+          #{Enum.map_join(indices, "\n", &"#{&1} -> {#{&1}, s#{&1}()}")}
+        end
+      end
+    """
+  end
+
+  defp compare_choices(name, path, statements, opts) do
+    beam =
+      for i <- 0..(length(statements) - 1) do
+        result = on_beam(name, :"s#{i}")
+        # The linked supervisor may still be shutting down when the
+        # process that started it has returned its result.
+        await_exit(opts[:named])
+        {i, result}
+      end
+
+    case in_model(name, path, Keyword.put(opts, :race, true), :pick) do
+      {:any, results} when length(results) == length(beam) ->
+        for {{i, real}, observed} <- Enum.zip(beam, Enum.sort(results)) do
+          case observed do
+            {^i, ^real} -> :same
+            {^i, model} -> {:different, real, model}
+            _ -> raise "#{path}: expected outcome #{i}, got #{inspect(observed)}"
+          end
+        end
+
+      other ->
+        raise "#{path}: expected one outcome per program, got #{inspect(other)}"
+    end
+  end
+
+  defp await_exit(registered) do
+    if pid = Process.whereis(registered) do
+      ref = Process.monitor(pid)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _} -> :ok
+      after
+        10_000 -> raise "#{registered} did not stop between programs"
+      end
+    end
   end
 
   defp compared({:crashed, _reason}, _name, _path, [_], _opts),
@@ -577,7 +634,10 @@ defmodule GlaPlus.Fuzz do
     do: Enum.flat_map(statements, &compare([&1], opts))
 
   defp compared(:ok, name, path, statements, opts) do
-    beam = on_beam(name)
+    beam =
+      if opts[:parallel_beam],
+        do: isolated_on_beam(name, length(statements)),
+        else: on_beam(name)
 
     case in_model(name, path, opts) do
       {:ok, ^beam} ->
@@ -605,8 +665,19 @@ defmodule GlaPlus.Fuzz do
     end
   end
 
-  defp on_beam(name) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, name.run()}) end)
+  # These are the same s0(), s1(), ... that run/0 calls. Collect them
+  # in program order and finish every real wait before starting TLC.
+  defp isolated_on_beam(name, count) do
+    0..(count - 1)//1
+    |> Task.async_stream(fn i -> apply(name, :"s#{i}", []) end,
+      max_concurrency: 8,
+      timeout: 10_000
+    )
+    |> Enum.map(fn {:ok, result} -> result end)
+  end
+
+  defp on_beam(name, fun \\ :run) do
+    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(name, fun, [])}) end)
 
     receive do
       {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
@@ -619,13 +690,13 @@ defmodule GlaPlus.Fuzz do
     end
   end
 
-  defp in_model(name, path, opts) do
+  defp in_model(name, path, opts, fun \\ :run) do
     r =
       GlaPlus.Check.run(
         Map.merge(Keyword.get(opts, :scenario, %{}), %{
           name: "fuzz_#{name |> Module.split() |> List.last()}",
           files: [path],
-          clients: [c1: {name, :run, []}],
+          clients: [c1: {name, fun, []}],
           bounds:
             Map.merge(
               %{

@@ -47,15 +47,13 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
               ),
             nodes: for({node, who} <- Enum.zip(nodes, names), do: {node, [who]}),
             keep_alive: names,
-            checks: [:one_outcome]
+            observe: {GlaPlus.ModelCase, :results}
           },
           Map.new(opts)
         )
       )
 
-    assert (r.kind == :pass and r.exhaustive) or
-             {r.kind, r.property} == {:counterexample, "one_outcome"},
-           Check.format(r)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
 
     r
   end

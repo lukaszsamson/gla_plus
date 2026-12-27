@@ -80,6 +80,20 @@ stay there too. Other tests above about five seconds are `:full`.
 after the others, one by one. One that belongs to the full tier has
 `@tag :full` and `@tag timing: :full`.
 
+The fast and full partitions start child BEAMs with two schedulers
+and busy waiting off by default. This keeps simultaneous boots of
+fresh peers from competing for every core. Explicit scheduler flags
+take precedence. The partition VMs themselves and the separate
+`:timing` run keep their usual settings.
+
+For short TLC checks the fast and full partitions use HotSpot's first
+compiler tier to spend less time compiling the parser. Files with long
+searches run separately in the same partition with normal JVM settings.
+Use the TLC times from `GLA_TIMING` to update `short_checks` in
+`scripts/partitions.sh`. Setting `GLA_JAVA_OPTS` (even to an empty string)
+keeps one batch with your JVM settings. Timing tests run separately as
+before.
+
 The generators of programs run in both tiers: with the size given in
 each test in the full tier, and fewer programs in the fast one
 (`GLA_FUZZ_*` in `scripts/partitions.sh`).
@@ -90,9 +104,12 @@ above about three minutes is `:slow`. None of GLA+'s own is at present,
 so `scripts/slow.sh --gla` says so and runs nothing.
 
 The scripts divide the test files among VMs by the times in
-`test/support/times.csv`. After larger changes, refresh them from a run of
-each tier: `elixir scripts/times.exs PATH/times.csv`, with the
-`times.csv` the run left in its log directory.
+`test/support/times.csv`. After larger changes, refresh the full tier with
+`elixir scripts/times.exs PATH/1.*/times.csv`, where `PATH` is the matrix
+log directory. Use the three completed runs of the current matrix. The
+script takes the median time per test file across runs of the same tier.
+Refresh the fast tier separately with `elixir scripts/times.exs _gla/check/times.csv`
+after a complete fast run.
 
 ## Large random campaigns are not a gate
 

@@ -512,8 +512,10 @@ IsTagged(v, n, tag) == IsTup(v, n) /\ Elem(v, 1) = TAtom(tag)
 -----------------------------------------------------------------------------
 (* Selective receive: first message, oldest first, that satisfies Pred.    *)
 FirstMatchIdx(q, Pred(_)) ==
-  LET m == {i \in 1..Len(q) : Pred(q[i])}
-  IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
+  IF Len(q) = 0 THEN 0
+  ELSE IF Pred(q[1]) THEN 1
+  ELSE LET m == {i \in 2..Len(q) : Pred(q[i])}
+       IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
 RemoveAt(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 
 (* A process waits either for the reply to a call ([w, ref, to]) or in a  *)
@@ -3760,8 +3762,10 @@ RecvIdx(p) ==
 (* whenever no queued message is accepted (time is not modelled).          *)
 RecvWith(p, ready) ==
   /\ Receiving(p) /\ MailboxReady(p)
-  /\ LET i == RecvIdx(p)
-     IN  \/ /\ i > 0
+  \* The guard, the selected message and its removal use the same match.
+  \* A LET here can scan the mailbox again at every use of i.
+  /\ \E i \in {RecvIdx(p)} :
+         \/ /\ i > 0
             /\ LET m == mbox[p][i]
                IN  ApplyReady(p, ready,
                        Via5(Step, p, frame[p].pc, frame[p].env,
@@ -4347,6 +4351,7 @@ CanStep(p) ==
                            /\ (GlaClock => frame[p].wait.at <= sys.now)))
      \/ IsStatem(p) /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
+GlaNextMoment(times) == CHOOSE n \in times : \A m \in times : n <= m
 Tick ==
   /\ GlaClock /\ halt = <<>> /\ Settled /\ ~LatePending /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no
@@ -4363,8 +4368,9 @@ Tick ==
            /\ (\A q \in DOMAIN pgNet : PgIdle(q))
            /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
       ELSE TRUE) = TRUE
-  /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
-         who  == CHOOSE p \in Procs : TRUE
+  \* Bind the minimum once for the bound, the new clock and the trace.
+  /\ \E next \in {GlaNextMoment(Moments)} :
+     LET who  == CHOOSE p \in Procs : TRUE
          lst  == [act |-> "tick", p |-> who, in |-> <<>>, out |-> <<"time", next>>, loc |-> ""]
      IN  IF next > MaxInt
          THEN Halt(<<"overflow", "clock", who>>, lst) /\ UNCHANGED <<heap, sys>>
@@ -5408,23 +5414,25 @@ GlaFirst(gla_any) == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 \* that can be started dynamically. No such modules means no callbacks.
 GlaBehaviours == ~(Servers = {} /\ Statems = {} /\ StartMods = {} /\ StartSmMods = {})
 
-\* Scan for pending exits once per state. If there are none, Bury
-\* cannot apply. Keep both alternatives of CalmWith in the action:
-\* with async signals TLC can generate the same successor from both.
-\* NodeUp runs independently of Calm.
+\* A clear state has no Unburied process, hence no GlaTabsFirst.
+\* Otherwise a process can step only under the async arm of CalmWith.
+\* Keep the two alternatives at the end: when both apply TLC still
+\* generates both successors, but evaluates the process code only once.
 GlaProcessStep(p, gla_clear) ==
   \/ ~gla_clear /\ Bury(p)
-  \/ /\ halt = <<>> /\ Alive(p) /\ CalmWith(gla_clear)
+  \/ /\ halt = <<>> /\ Alive(p)
+     /\ (gla_clear \/ CalmWith(FALSE)) = TRUE
      /\ \/ Run(p)
-        \/ GlaBehaviours /\ Receive(p)
+        \/ GlaBehaviours /\ frame[p].pc = "idle" /\ Receive(p)
         \* gn waits also set w, like calls, receives and starts.
         \/ frame[p].wait.w /\ (Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Recv(p))
-        \/ GlaBehaviours /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
-        \/ frame[p].wait.w /\ (CallTimeout(p) \/ StartTimeout(p))
+        \/ (Statems # {} \/ StartSmMods # {}) = TRUE /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
+        \/ MaxCallTimeouts > 0 /\ frame[p].wait.w /\ (CallTimeout(p) \/ StartTimeout(p))
         \/ GlaBehaviours /\ (Cont(p) \/ Terminate(p))
         \/ StartDone(p)
-        \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p))
+        \/ GlaBehaviours /\ frame[p].pc = "idle" /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p) \/ OddCalled(p))
         \/ AliasDrop(p) \/ NodeDown(p)
+     /\ (GlaAsyncSignals \/ gla_clear)
   \/ NodeUp(p)
 
 (* The unused parameter of GlaFirst, GlaAllSteps, KernelStep and          *)

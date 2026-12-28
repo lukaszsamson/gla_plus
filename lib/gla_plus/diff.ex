@@ -1,7 +1,8 @@
 defmodule GlaPlus.Diff do
   @moduledoc false
 
-  alias GlaPlus.{Check, Loader, Scenario}
+  alias GlaPlus.{Check, Loader, RunDir, Scenario}
+  alias GlaPlus.TLC.Value
 
   defmodule Observation do
     @moduledoc false
@@ -88,7 +89,13 @@ defmodule GlaPlus.Diff do
       s.allow_crash or s.skip_generic != [] ->
         {:incomplete, "requires all generic safety checks"}
 
-      mode == :returns and s.expect_exit != [] ->
+      mode == :mailboxes and (s.servers != [] or s.statems != []) ->
+        {:incomplete, "--mailboxes requires a scenario with only clients"}
+
+      mode == :mailboxes and Keyword.keys(s.clients) -- s.keep_alive != [] ->
+        {:incomplete, "--mailboxes requires every client in keep_alive"}
+
+      mode != :exits and s.expect_exit != [] ->
         {:incomplete, "requires normal returns (use --exits with expect_exit)"}
 
       mode == :exits and s.keep_alive != [] ->
@@ -122,14 +129,28 @@ defmodule GlaPlus.Diff do
         refines: []
     }
 
+    projected =
+      if mode == :mailboxes do
+        %{
+          projected
+          | observe: true,
+            props: Path.join(RunDir.priv(), "diff/GlaDiffMailboxes.tla"),
+            invariants: ~w(GlaDiffNoWorkers GlaDiffNoTimers GlaDiffNoExits)
+        }
+      else
+        projected
+      end
+
+    elixir = mode != :mailboxes
+
     case Check.run(projected) do
-      %{kind: :pass, exhaustive: true, terminals: [_ | _] = ends, elixir_terminals: true} ->
+      %{kind: :pass, exhaustive: true, terminals: [_ | _] = ends, elixir_terminals: ^elixir} ->
         clients = Keyword.keys(s.clients)
 
         outcomes =
           for results <- ends, into: MapSet.new() do
             for name <- clients, into: %{} do
-              {name, outcome(name, Map.fetch!(results, name), mode, :model)}
+              {name, model_outcome(results, name, mode)}
             end
           end
 
@@ -141,6 +162,15 @@ defmodule GlaPlus.Diff do
   catch
     {:incomplete, _} = failure -> failure
   end
+
+  defp model_outcome(results, name, :mailboxes) do
+    [value, messages] = Value.get(results, {:mv, Atom.to_string(name)})
+    observ = %{return: Value.to_elixir(value), messages: Enum.map(messages, &Value.to_elixir/1)}
+    outcome(name, {:ok, observ}, :mailboxes, :model)
+  end
+
+  defp model_outcome(results, name, mode),
+    do: outcome(name, Map.fetch!(results, name), mode, :model)
 
   @doc false
   def trial(s, beams, index, mode \\ :returns) do
@@ -179,9 +209,32 @@ defmodule GlaPlus.Diff do
         {name, outcome(name, result, mode, :beam)}
       end
 
-    {:ok, results}
+    if mode == :mailboxes do
+      {:ok, mailboxes(clients, ref, results)}
+    else
+      {:ok, results}
+    end
   catch
     {:incomplete, _} = failure -> failure
+  end
+
+  # Wait for every return before sending any control messages. Each
+  # client waits for a marker from each sender, so even delayed messages
+  # precede that sender's marker. Nothing depends on a quiet period.
+  defp mailboxes(clients, ref, results) do
+    senders = Enum.map(clients, &elem(&1, 1))
+    for pid <- senders, do: send(pid, {ref, :snapshot, senders})
+
+    for {name, pid, mon} <- clients, into: %{} do
+      receive do
+        {^ref, ^pid, :messages, messages} ->
+          observ = %{return: Map.fetch!(results, name), messages: messages}
+          {name, outcome(name, {:ok, observ}, :mailboxes, :beam)}
+
+        {:DOWN, ^mon, :process, ^pid, _} ->
+          throw({:incomplete, "#{name} died before the mailbox snapshot"})
+      end
+    end
   end
 
   # The model commits the return and normal termination together. A
@@ -196,7 +249,7 @@ defmodule GlaPlus.Diff do
   # Keep the original return-only comparison for scenarios without --exits.
   defp outcome(_, {:ok, value}, :returns, :model), do: value
 
-  defp outcome(name, {:exit, reason}, :returns, _),
+  defp outcome(name, {:exit, reason}, mode, _) when mode != :exits,
     do: throw({:incomplete, "#{name} exited: #{inspect(reason)}"})
 
   # The model uses [] for an exception's stacktrace. Neither truncating
@@ -216,7 +269,7 @@ defmodule GlaPlus.Diff do
       throw({:incomplete, why})
     end
 
-    if mode == :returns, do: value, else: result
+    if mode == :exits, do: result, else: value
   end
 
   # Model pids, references (including table ids) and functions decode
@@ -255,7 +308,28 @@ defmodule GlaPlus.Diff do
       {^ref, pids} ->
         value = apply(mod, fun, resolve(args, pids))
         send(parent, {ref, self(), value})
-        if stay, do: receive(do: ({^ref, :stop} -> :ok))
+        if stay, do: park(parent, ref)
+    end
+  end
+
+  defp park(parent, ref) do
+    receive do
+      {^ref, :snapshot, senders} ->
+        for pid <- senders, do: send(pid, {ref, :marker, self()})
+        for pid <- senders, do: receive(do: ({^ref, :marker, ^pid} -> :ok))
+        send(parent, {ref, self(), :messages, drain([])})
+        park(parent, ref)
+
+      {^ref, :stop} ->
+        :ok
+    end
+  end
+
+  defp drain(acc) do
+    receive do
+      message -> drain([message | acc])
+    after
+      0 -> Enum.reverse(acc)
     end
   end
 

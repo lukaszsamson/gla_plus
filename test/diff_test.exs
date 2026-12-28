@@ -120,6 +120,111 @@ defmodule GlaPlus.DiffTest do
     assert out =~ "pid"
   end
 
+  test "mailboxes need live clients as the only senders", %{tmp_dir: dir} do
+    s = %{clients: [alice: {Fix.Client, :run, []}]}
+    path = scenario(dir, s)
+    assert catch_exit(Diff.run([path, "--exits", "--mailboxes"])) == {:shutdown, 3}
+    assert_received {:mix_shell, :error, ["mix gla.diff: usage:" <> _]}
+    assert {:incomplete, why} = GlaPlus.Diff.prepare(path, :mailboxes)
+    assert why =~ "keep_alive"
+
+    with_server = Map.merge(s, %{keep_alive: [:alice], servers: [log: {Fix.Server, nil}]})
+    assert {:incomplete, why} = GlaPlus.Diff.prepare(scenario(dir, with_server), :mailboxes)
+    assert why =~ "only clients"
+
+    dying =
+      GlaPlus.Scenario.new(%{
+        name: "die",
+        clients: [alice: {:erlang, :exit, [:normal]}],
+        keep_alive: [:alice]
+      })
+
+    assert {:incomplete, "alice exited: :normal"} = GlaPlus.Diff.trial(dying, [], 1, :mailboxes)
+  end
+
+  @tag :full
+  @tag :tlc
+  test "mailboxes preserve skipped messages, raw casts and late sends", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "mail.ex"), """
+    defmodule Fix.DiffMail do
+      def wait do
+        receive do
+          :done -> :ok
+        end
+      end
+
+      def post(peer) do
+        send(peer, {:cast, :early})
+        GenServer.cast(peer, :request)
+        send(peer, :done)
+        send(peer, :late)
+      end
+    end
+    """)
+
+    path =
+      scenario(dir, %{
+        files: ["mail.ex"],
+        clients: [alice: {Fix.DiffMail, :wait, []}, bob: {Fix.DiffMail, :post, [{:pid, :alice}]}],
+        keep_alive: [:alice, :bob]
+      })
+
+    args = [path, "--mailboxes", "--trials", "2"]
+    Diff.run(args)
+    assert_received {:mix_shell, :info, ["BEAM trials: 2. Distinct joint outcomes: 1." <> _]}
+    assert_received {:mix_shell, :info, ["Model results not sampled: 0"]}
+
+    # Losing queued messages on return leaves each return value unchanged.
+    fixed = ~S|mbox'   = IF p \in KeepAlive THEN mb ELSE [mb EXCEPT ![p] = <<>>]|
+    change = {~S|mbox'   = [mb EXCEPT ![p] = <<>>]|, fixed}
+
+    GlaPlus.Fuzz.Race.with_kernel(change, fn ->
+      assert catch_exit(Diff.run(args)) == {:shutdown, 1}
+      assert_received {:mix_shell, :error, [out]}
+      assert out =~ "missing from the model"
+      assert out =~ ~S|messages: [{:cast, :early}, {:"$gen_cast", :request}, :late]|
+    end)
+  end
+
+  @tag :full
+  @tag :tlc
+  test "reject undrained senders and nonportable queued messages", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "invalid.ex"), """
+    defmodule Fix.DiffInvalid do
+      def worker do
+        spawn(fn -> :ok end)
+        :ok
+      end
+      def timer do
+        Process.send_after(self(), :late, 1)
+        :ok
+      end
+      def pid do
+        send(self(), %{owner: self()})
+        :ok
+      end
+    end
+    """)
+
+    for {fun, issue} <- [
+          worker: "GlaDiffNoWorkers",
+          timer: "GlaDiffNoTimers",
+          pid: "model: alice"
+        ] do
+      path =
+        scenario(dir, %{
+          files: ["invalid.ex"],
+          clients: [alice: {Fix.DiffInvalid, fun, []}],
+          keep_alive: [:alice],
+          clock: :quiet
+        })
+
+      assert catch_exit(Diff.run([path, "--mailboxes", "--trials", "1"])) == {:shutdown, 2}
+      assert_received {:mix_shell, :error, [why]}
+      assert why =~ issue
+    end
+  end
+
   @tag :full
   @tag :tlc
   test "a violation of an original property is separate from the observed returns" do

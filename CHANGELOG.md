@@ -42,7 +42,9 @@
   send messages in that callback, as in Broadway's acknowledger.
 - `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
   BEAM node with the full set of client returns in the bounded model.
-  Add `--exits` to compare client exit reasons as well.
+  Add `--exits` to compare client exit reasons or `--mailboxes` to compare
+  the messages left after all clients return. The latter requires a
+  closed group of clients in `keep_alive`.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
 - `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations

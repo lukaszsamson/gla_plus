@@ -175,8 +175,8 @@ It replaces the scenario's properties, checks, coverage and observation
 with a collection of the client returns. Generic safety checks still run.
 For instance, this counter's clients both return `:ok` even when they lose
 an increment. The sample can agree while `mix gla.check` finds the lost
-update. Server state, mailboxes and the order of operations are outside
-the comparison.
+update. By default server state, mailboxes and the order of operations
+are outside the comparison.
 
 Run trusted code only. The scenario and its files are loaded in a fresh
 VM. Each trial starts another unnamed VM and uses the same compiled
@@ -194,6 +194,20 @@ and one calling `exit(:normal)` then give different results. This mode
 requires clients to terminate and refuses `keep_alive`. An exit reason
 shaped like `{reason, list}` makes the comparison incomplete because the
 model replaces an exception's stacktrace with `[]`.
+
+Use `--mailboxes` to compare each client's normal return together with
+its ordered mailbox after all clients have returned. Include every
+client in `keep_alive`. For example, a cast leaves `{:"$gen_cast", request}`,
+distinct from a plain message `{:cast, request}`. The command waits for
+all returns before each client sends a private marker to every client.
+Per-sender ordering puts any earlier messages before that marker. Each
+client removes the markers and reports the remaining messages in order.
+
+Only use this mode if all messages come from the clients themselves.
+The command refuses servers and state machines, expected exits, and model
+runs that start workers, schedule message timers or lose a client.
+Use plain data for messages too. A client death before the snapshot
+makes the trial incomplete. Use `--exits` separately to study terminating clients.
 
 Use a one-node scenario with an exhaustive search and no stubs,
 replacement `ebin` paths or disabled safety checks. Return plain data.

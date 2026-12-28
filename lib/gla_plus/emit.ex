@@ -222,6 +222,10 @@ defmodule GlaPlus.Emit do
     \\* list: the elements can be such closures
     MayProcFun(f) == HoldsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns)
 
+    \\* Propagate a failed call inside a function or out of a process step.
+    GlaError(r, h) == ErrC(ErrClass(r), r.v, ErrHeap(r, h))
+    GlaRaise(r, h, loc) == ORaise(ErrClass(r), r.v, ErrHeap(r, h), loc)
+
     #{recursive_declarations(compiled)}
 
     #{File.read!(Path.join(GlaPlus.RunDir.priv(), "tla/GlaLib.inc"))}

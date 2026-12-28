@@ -1506,7 +1506,7 @@ defmodule GlaPlus.Compiler do
   defp propagate(%{mode: :guard}, r), do: {"GuardErr(#{r}.v)", MapSet.new([r])}
 
   defp propagate(%{mode: :fun}, r),
-    do: {"ErrC(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}))", MapSet.new([r])}
+    do: {"GlaError(#{r}, #{heap()})", MapSet.new([r])}
 
   # With shared tables the failed operation was a use of a table: the
   # handler starts a step of its own.
@@ -1534,7 +1534,7 @@ defmodule GlaPlus.Compiler do
   end
 
   defp propagate(_ctx, r),
-    do: {"ORaise(ErrClass(#{r}), #{r}.v, ErrHeap(#{r}, #{heap()}), #{loc()})", MapSet.new([r])}
+    do: {"GlaRaise(#{r}, #{heap()}, #{loc()})", MapSet.new([r])}
 
   defp raise_to(c, class, reason, heap, fv) do
     {"#{c.name}(#{Enum.join(["self" | c.caps] ++ [heap, "<<#{class}, #{reason}>>"], ", ")})",

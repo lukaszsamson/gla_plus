@@ -157,8 +157,10 @@ defmodule GlaPlus.Check do
       and after which the second never was (1: the start, which `trace` does
       not have)
     * `kind: :check` - an entry of `checks:` by its `name`
-    * `kind: :one_outcome` - `checks: [:one_outcome]`: the trace is one of
-      two runs that end differently
+    * `kind: :one_outcome` - two runs end differently. By default the
+      checker searches for a trace to another end than the first.
+      With `one_outcome_trace: false`, `trace` is empty and `terminals`
+      still contains all the observations.
     * `kind: :invariant` - an invariant of TLA+ by its `name`: one of the
       scenario's, one of an abstract specification, or one that every
       scenario has (`"NoCrash"`, `"NoWaitCycle"`)

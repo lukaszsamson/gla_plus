@@ -581,7 +581,7 @@ defmodule GlaPlus.Compiler do
             funs: [],
             # receives: {continuation segment, predicate operator}
             receives: [],
-            # every generated operator as {name, number of parameters}
+            # forward declarations as {name, number of parameters}
             ops: [],
             atoms: [],
             integers: [],
@@ -1099,7 +1099,6 @@ defmodule GlaPlus.Compiler do
 
     add_def(
       name,
-      arity + 2,
       "\\* #{inspect(mod)}.#{fun}/#{arity}\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
     )
 
@@ -1108,7 +1107,6 @@ defmodule GlaPlus.Compiler do
     {:gla_default, {name, params, body}} ->
       add_def(
         name,
-        length(params) + 2,
         "\\* #{inspect(mod)}.#{fun}/#{arity}: default injected by `use GenServer`\n#{name}(#{Enum.join(["self" | params] ++ ["h"], ", ")}) ==\n#{indent(body)}"
       )
 
@@ -1221,11 +1219,20 @@ defmodule GlaPlus.Compiler do
     "#{prefix}#{st.n + 1}"
   end
 
-  # Every generated operator is declared RECURSIVE up front, so definitions
-  # may refer to each other in any order.
-  defp add_def(name, nparams, text, same \\ true) do
-    text = if same, do: same_def(name, text), else: text
-    update(&%{&1 | defs: [text | &1.defs], ops: [{name, nparams} | &1.ops]})
+  # A function whose name is available while its body is being compiled
+  # can have callers before its definition. Declare it RECURSIVE up front.
+  # Join points, handlers, callbacks and receive predicates only give out
+  # their names after emitting the body, so need no forward declaration.
+  defp declare(name, nparams), do: update(&%{&1 | ops: [{name, nparams} | &1.ops]})
+
+  defp add_def(name, nparams, text) do
+    declare(name, nparams)
+    add_def(name, text)
+  end
+
+  defp add_def(name, text) do
+    text = same_def(name, text)
+    update(&%{&1 | defs: [text | &1.defs]})
   end
 
   # A definition that is the same as an earlier one up to the names of its
@@ -1313,15 +1320,10 @@ defmodule GlaPlus.Compiler do
         do: "",
         else: "LET " <> Enum.map_join(env_vars, "\n    ", &"#{&1} == e.#{&1}") <> "\nIN\n"
 
-    # (a segment is named in a state: never a call of another)
-    add_def(
-      name,
-      4,
-      "\\* #{what}\n#{name}(self, e, #{r}, h) ==\n#{indent(lets <> body)}",
-      false
-    )
-
-    update(&%{&1 | segments: [name | &1.segments]})
+    # Segments keep their own names in states. Their dispatcher follows
+    # all definitions. Only the loop below also calls a segment directly.
+    text = "\\* #{what}\n#{name}(self, e, #{r}, h) ==\n#{indent(lets <> body)}"
+    update(&%{&1 | defs: [text | &1.defs], segments: [name | &1.segments]})
   end
 
   defp assume(text), do: update(&%{&1 | assumptions: MapSet.put(&1.assumptions, text)})
@@ -1573,7 +1575,6 @@ defmodule GlaPlus.Compiler do
 
     add_def(
       name,
-      length(params) + 3,
       "#{name}(#{Enum.join(["self" | params] ++ ["h", r], ", ")}) ==\n#{indent(body)}"
     )
 
@@ -2100,7 +2101,6 @@ defmodule GlaPlus.Compiler do
 
          add_def(
            test,
-           4,
            "\\* does the receive at #{here} accept the message gla_m?\n" <>
              "#{test}(self, e, gla_m, h) ==\n" <>
              indent(
@@ -2647,7 +2647,6 @@ defmodule GlaPlus.Compiler do
 
     add_def(
       name,
-      length(caps) + 3,
       "\\* handler of the try at #{here}\n#{name}(#{Enum.join(["self" | caps] ++ ["h", pair], ", ")}) ==\n#{indent(hbody)}"
     )
 
@@ -4833,6 +4832,9 @@ defmodule GlaPlus.Compiler do
              |> MapSet.delete(items)
              |> MapSet.delete(acc)
              |> Enum.sort()
+
+           # The body can call this segment before add_segment emits it.
+           declare(name, 4)
 
            enter = fn items_code, acc_code, heap_code ->
              fields =

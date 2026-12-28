@@ -446,6 +446,8 @@ receives the view.
 | `Laws.requests_accounted_for(requests, answers)` | In `finally:`, every distinct requested id occurs exactly once in the answers as `{id, {:ok, value}}` or `{id, {:error, reason}}`. No other id occurs. Both callbacks return lists. |
 | `Laws.result_in(name, allowed)` | Checks the entire process result, e.g. `Laws.result_in(:alice, [{:ok, :done}, {:exit, :shutdown}])`. Crash checks still apply. |
 | `Laws.live_workers(count_or_range, opts)` | Counts live processes started during the run. Use `Laws.live_workers(0..2, skip: 1)` as an invariant and `Laws.live_workers(2, skip: 1)` as a cover when the first start is always a helper. The skip counts starts, including helpers that later exit. |
+| `Laws.cleanup_on_return(name, resources)` | As an invariant, the client stays alive and the selected resources are gone from its return onwards. In `finally:`, checks only the end of the run. Include the client in `keep_alive:`. |
+| `Laws.resources_in_use(name, resources)` | For `cover:`, the kept client is alive with at least one of each selected resource present in the same state. |
 | `Laws.quiescent_mailboxes(names)` | In `finally:`, the named processes are alive and have empty mailboxes. Keep clients alive with `keep_alive:` to inspect their mailboxes. |
 | `Laws.acknowledged_writes_survive(acknowledged, retained)` | Each id acknowledged to a caller appears in the recovered data. Use `finally:` and give each write a unique id. |
 | `Laws.no_resurrection(withdrawn, present)` | No id in the list of withdrawn versions is present. Use `{key, generation}` if a key may be registered again. |
@@ -462,6 +464,33 @@ receives the view.
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
 | `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See "What must follow". |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
+
+A client can time out in `Task.yield/2` and return while the task is still
+running. The task might then finish on its own and the client's watchdog
+timer fire. To check cleanup as soon as the client returns, use an invariant.
+Require both acquisition and the return paths that matter.
+
+```elixir
+%{...,
+  keep_alive: [:owner],
+  cover: [busy: Laws.resources_in_use(:owner, [:monitors, :timers, :workers])],
+  cover_finally: [
+    cancelled: Laws.result_in(:owner, ok: :cancelled),
+    completed: Laws.result_in(:owner, ok: :completed)
+  ],
+  invariants: [Laws.cleanup_on_return(:owner, [:monitors, :timers])],
+  finally: [Laws.cleanup_on_return(:owner, [:workers])]}
+```
+
+`:monitors` checks the client's entries in the model's monitor set.
+Remote monitor requests in transit and aliases are outside that set.
+`:timers` checks pending timers started by the client, using the same
+test as `read_timer`. Check late messages separately with
+`quiescent_mailboxes/1`. The `:workers` selection counts every live
+process started during the run, including helpers and unrelated processes.
+Here `Task.shutdown/2` can return while its helper is still exiting, so
+the example checks workers at the end. See `test/cleanup_laws_test.exs`
+for the race and the BEAM control.
 
 To compare two recovery paths, run each scenario with the same
 `observe:` function. Include the logical inputs and repaired state in

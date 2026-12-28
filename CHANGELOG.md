@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Laws.cleanup_on_return/2` checks a kept client's monitors and timers
+  or all workers started during a run. Use `Laws.resources_in_use/2`
+  in `cover:` to require acquisition.
 - `Laws.answered/1` asks for the answer to each request. Before, a later
   answer to the same caller counted for a call that was cut off, and a call
   that timed out was not held to anything; such a check could pass. A call

@@ -816,6 +816,8 @@ defmodule GlaPlus.Scenario do
     requests_accounted_for: 2,
     result_in: 2,
     live_workers: 3,
+    cleanup_on_return: 2,
+    resources_in_use: 2,
     quiescent_mailboxes: 1,
     acknowledged_writes_survive: 2,
     demand_respected: 1,
@@ -872,6 +874,16 @@ defmodule GlaPlus.Scenario do
 
         {:result_in, [name, _allowed]} ->
           law_process!(s, fun, name)
+
+        {fun, [name, resources]} when fun in [:cleanup_on_return, :resources_in_use] ->
+          # Check hand-written entries as well, especially empty selections.
+          apply(GlaPlus.Laws, fun, [name, resources])
+          law_process!(s, fun, name)
+
+          unless name in s.keep_alive do
+            raise ArgumentError,
+                  "GlaPlus.Laws.#{fun}: include client #{inspect(name)} in keep_alive:"
+          end
 
         {:quiescent_mailboxes, [names]} ->
           for name <- names, do: law_process!(s, fun, name)

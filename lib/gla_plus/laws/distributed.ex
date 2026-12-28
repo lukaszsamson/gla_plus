@@ -10,7 +10,7 @@ defmodule GlaPlus.Laws.Distributed do
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
   `causal_delivery/1`, `read_your_writes/1`, `eventually_recovered/2`,
-  `answered_agrees/3`), the two predicates of `GlaPlus.Laws.answered/1`
+  `cleanup_on_return/2`, `resources_in_use/2`, `answered_agrees/3`), the two predicates of `GlaPlus.Laws.answered/1`
   (`call_taken/3`, `call_answered/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -550,6 +550,36 @@ defmodule GlaPlus.Laws.Distributed do
   defp heal([node | rest]) do
     Node.connect(node)
     heal(rest)
+  end
+
+  @doc "A kept client has released the selected resources as soon as it returns."
+  @spec cleanup_on_return(view(), atom(), [atom()]) :: boolean()
+  def cleanup_on_return(view, name, resources) do
+    view.alive[name] and
+      case view.result[name] do
+        :running -> not view.finished
+        {:ok, _} -> resources?(view, name, resources, false)
+        _ -> false
+      end
+  end
+
+  @doc "Each selected resource is in use in this state."
+  @spec resources_in_use(view(), atom(), [atom()]) :: boolean()
+  def resources_in_use(view, name, resources) do
+    view.alive[name] and resources?(view, name, resources, true)
+  end
+
+  defp resources?(_view, _name, [], _present), do: true
+
+  defp resources?(view, name, [resource | rest], present) do
+    in_use =
+      case resource do
+        :monitors -> view.gla_monitors[name]
+        :timers -> view.gla_timers[name]
+        :workers -> not live_workers(view, 0, 0, 0)
+      end
+
+    in_use == present and resources?(view, name, rest, present)
   end
 
   ## the instances that are looked at

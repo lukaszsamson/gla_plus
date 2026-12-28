@@ -6,8 +6,8 @@ defmodule GlaPlus.ReplayRuns do
   `GLA_REPLAY_RUNS` (1 unless set) is how often a test runs a script,
   and `GLA_REPLAY_JOBS` (1) how many of these runs go at once.
   The first distributed script in the VM runs as written. Later ones
-  can reuse the compiled runtime. Set `GLA_REPLAY_SOURCE=1` for the
-  standalone script every time.
+  can reuse the compiled runtime and identical copies of OTP modules.
+  Set `GLA_REPLAY_SOURCE=1` for the standalone script every time.
 
   With `GLA_REPLAY_LOG` set to a file, every run adds a line to it: what
   the script's last line says (`REPRODUCED`, `OUTCOME MATCHED`, `NOT
@@ -158,12 +158,13 @@ defmodule GlaPlus.ReplayRuns do
             :source
 
           :source ->
-            modules = Code.compile_string(source <> "\nruntime\n")
+            {definition, helper} = reuse_otp(source)
+            modules = Code.compile_string(definition <> "\nruntime\n")
 
             replacements =
               Map.new(modules, fn {mod, beam} -> {inspect(mod), load_module(mod, beam)} end)
 
-            loaded = Replay.Nodes.runtime(replacements)
+            loaded = helper <> Replay.Nodes.runtime(replacements)
             :persistent_term.put(key, {source, loaded})
             {:ok, loaded}
 
@@ -176,6 +177,32 @@ defmodule GlaPlus.ReplayRuns do
       end,
       [node()]
     )
+  end
+
+  # Install the helper in the fresh controller only if the compiler
+  # call is exactly the one we know. Its directory belongs to this test
+  # VM, so a change of runtime cannot reuse a previous run's files.
+  @compile_call ":compile.noenv_forms(forms, [:nowarn_unused_vars])"
+  defp reuse_otp(source) do
+    with [head, tail] <- String.split(source, @compile_call),
+         true <- String.contains?(head, "defp module(mod, beam, gates, copy) do"),
+         {mod, beam, _} <- :code.get_object_code(GlaPlus.ReplayOTP),
+         dir =
+           Path.join(
+             System.tmp_dir!(),
+             "gla_otp_" <> Base.encode16(:crypto.strong_rand_bytes(16))
+           ),
+         :ok <- File.mkdir(dir),
+         :ok <- File.chmod(dir, 0o700) do
+      System.at_exit(fn _ -> File.rm_rf(dir) end)
+
+      call =
+        "GlaPlus.ReplayOTP.compile(#{inspect(dir)}, mod, copy, beam, gates, forms, [:nowarn_unused_vars])"
+
+      {head <> call <> tail, "_ = " <> load_module(mod, beam)}
+    else
+      _ -> {source, ""}
+    end
   end
 
   defp load_module(mod, beam) do

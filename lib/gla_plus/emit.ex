@@ -494,14 +494,25 @@ defmodule GlaPlus.Emit do
 
     # A CASE over all atoms makes TLC interpret hundreds of comparisons
     # per lookup. Give it constant functions to evaluate once instead.
-    rows =
+    # Write the byte sequence once. Most printed names are the same
+    # bytes with a colon in front. Keep inspect/1's exact output for
+    # quoted atoms, aliases and any other spelling.
+    by_name =
       for {atom, rank} <- Enum.with_index(atoms, 1) do
         name = Atom.to_string(atom)
-        {Compiler.str(name), Compiler.bytes(name), Compiler.bytes(inspect(atom)), rank}
+        bytes = Compiler.bytes(name)
+
+        row =
+          case inspect(atom) do
+            ":" <> ^name -> "GlaColonAtom(#{rank}, #{bytes})"
+            ^name -> "GlaBareAtom(#{rank}, #{bytes})"
+            printed -> "<<#{rank}, #{bytes}, #{Compiler.bytes(printed)}>>"
+          end
+
+        "(#{Compiler.str(name)} :> #{row})"
       end
 
-    by_name = for {s, bs, printed, rank} <- rows, do: "(#{s} :> <<#{rank}, #{bs}, #{printed}>>)"
-    by_bytes = for {s, bs, _, _} <- rows, do: "(#{bs} :> #{s})"
+    by_bytes = for atom <- atoms, do: "GlaReverseAtom(#{Compiler.str(Atom.to_string(atom))})"
     pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
 
     # '$1', '$2', ... are match specification variables
@@ -512,8 +523,11 @@ defmodule GlaPlus.Emit do
       end
 
     """
+    GlaColonAtom(i, b) == <<i, b, <<58>> \\o b>>
+    GlaBareAtom(i, b) == <<i, b, b>>
     GlaAtoms == #{combine(by_name)}
     GlaAtomNames == DOMAIN GlaAtoms
+    GlaReverseAtom(s) == GlaAtoms[s][2] :> s
     GlaAtomsByBytes == #{combine(by_bytes)}
     GlaAtomBytes == DOMAIN GlaAtomsByBytes
 

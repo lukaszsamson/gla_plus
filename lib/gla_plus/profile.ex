@@ -9,17 +9,19 @@ defmodule GlaPlus.Profile do
 
     try do
       result = fun.()
-      stop = now()
-
-      {times, _} =
-        Enum.map_reduce(Process.get(__MODULE__), stop, fn {name, start}, finish ->
-          {{name, finish - start}, start}
-        end)
-
-      {result, Enum.reverse(times)}
+      {result, intervals()}
     after
       if previous, do: Process.put(__MODULE__, previous), else: Process.delete(__MODULE__)
     end
+  end
+
+  defp intervals do
+    {times, _} =
+      Enum.map_reduce(Process.get(__MODULE__), now(), fn {name, start}, finish ->
+        {{name, finish - start}, start}
+      end)
+
+    Enum.reverse(times)
   end
 
   defp now, do: System.monotonic_time(:microsecond)
@@ -39,6 +41,51 @@ defmodule GlaPlus.Profile do
     {:search, ["\nFinished computing initial states:", "\nComputed "]},
     {:report, ["\nError:", "\nModel checking completed."]}
   ]
+
+  @phases [:launch | Keyword.keys(@stages)]
+
+  def phases, do: @phases
+
+  # One line per completed TLC.run/2, including direct uses outside Check.
+  # Isolate its marks, then give them back to any enclosing mix gla.profile.
+  def record(path, dir, config, fun) do
+    previous = Process.put(__MODULE__, [])
+
+    try do
+      {status, _} = result = fun.()
+      stages = for {{:tlc, ^config, stage}, us} <- intervals(), do: {stage, us}
+      write(path, dir, config, status, stages)
+      result
+    after
+      marks = Process.delete(__MODULE__)
+      if previous, do: Process.put(__MODULE__, marks ++ previous)
+    end
+  end
+
+  defp write(path, dir, config, status, stages) do
+    # A shared search begins at initialization. If it cannot supply a
+    # result, the same call may then launch a fresh JVM. Count both costs.
+    mode =
+      cond do
+        not Keyword.has_key?(stages, :launch) -> :shared
+        match?([{:launch, _} | _], stages) -> :fresh
+        true -> :fallback
+      end
+
+    times = for phase <- @phases, do: Enum.sum(Keyword.get_values(stages, phase))
+    partition = System.get_env("MIX_TEST_PARTITION", "-")
+    fields = [partition, Path.basename(dir), config, mode, status | times]
+    line = Enum.map_join(fields, "\t", &String.replace(to_string(&1), ~r/[\t\r\n]/, " "))
+
+    # File.write sends the whole line in one append across partition VMs.
+    case File.write(path, line <> "\n", [:append]) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        IO.warn("cannot append TLC phases to #{path}: #{:file.format_error(reason)}")
+    end
+  end
 
   def output(last, chunk) do
     case Process.get(__MODULE__) do

@@ -94,6 +94,20 @@ Use the TLC times from `GLA_TIMING` to update `short_checks` in
 keeps one batch with your JVM settings. Timing tests run separately as
 before.
 
+To profile a partitioned run, use a fresh absolute file name per pair.
+For example, on a checkout containing the profiler:
+
+```sh
+GLA_PHASES="$PWD/otp28.tsv" PAIRS=1.20.5-otp-28:28.5.0.11 scripts/matrix.sh
+mix gla.profile --suite otp28.tsv
+```
+
+Each finished or timed out `TLC.run/2` appends one line. The report sums
+seconds across partitions, so concurrent calls overlap in wall time.
+A shared search counts as a call with no new JVM. A fallback counts one
+new JVM and includes time spent trying the shared search. Calls killed
+before returning and Java commands outside `TLC.run/2` are absent.
+
 The generators of programs run in both tiers: with the size given in
 each test in the full tier, and fewer programs in the fast one
 (`GLA_FUZZ_*` in `scripts/partitions.sh`).

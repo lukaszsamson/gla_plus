@@ -267,6 +267,14 @@ defmodule GlaPlus.TLC do
   @spec run(Path.t(), keyword()) :: {:finished | :timeout, String.t()}
   def run(dir, opts \\ []) do
     config = Keyword.get(opts, :config, "MC.cfg")
+
+    case System.get_env("GLA_PHASES") do
+      nil -> run_config(dir, config, opts)
+      path -> GlaPlus.Profile.record(path, dir, config, fn -> run_config(dir, config, opts) end)
+    end
+  end
+
+  defp run_config(dir, config, opts) do
     timeout = Keyword.get(opts, :timeout, 300)
 
     result =

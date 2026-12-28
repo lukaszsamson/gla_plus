@@ -1,7 +1,8 @@
-alias Campaign.Requests
+alias Campaign.{Requests, Signals}
 alias GlaPlus.Laws
 file = Path.join(__DIR__, "client.ex")
 Code.require_file(file)
+Code.require_file("../signals.ex", __DIR__)
 
 for mode <- [:wait, :abandon, :check, :down, :leak, :missing, :partial, :race] do
   {actual, messages} =
@@ -39,12 +40,5 @@ for mode <- [:wait, :abandon, :check, :down, :leak, :missing, :partial, :race] d
     timeout: 45
   }
 
-  result = GlaPlus.Check.run(scenario)
-  IO.puts(GlaPlus.Check.format(result))
-
-  if mode == :leak do
-    true = result.kind == :counterexample and result.property == "no_stray_messages"
-  else
-    true = result.kind == :pass and result.exhaustive
-  end
+  Signals.check(scenario, if(mode == :leak, do: "no_stray_messages", else: :pass))
 end

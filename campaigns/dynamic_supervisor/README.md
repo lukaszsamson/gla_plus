@@ -178,6 +178,9 @@ Both are #16020 of Elixir, found again by the scenarios.
 
 ## Counterexamples of the model that the BEAM did not show
 
+(The first of them it does show if the supervisor has an `off_heap` mailbox and
+many senders: `campaigns/local_order/beam/known_dead.exs`.)
+
 - **The caller has the `:DOWN` of a child it monitored in time**, and the supervisor does not have the `:EXIT` (`max_after_down`, `look_after_end`, `look_restarting`, async, all versions). `beam/known_dead.exs`, rows "down": 0 of 303,000 on each pair. Also tried: children with 2,000 links and 2,000 other monitors, and callers and supervisors with `message_queue_data: :off_heap` beside 60 busy callers: none (1.20.5 and 1.21.0-rc.0, 40,000 a row; those scripts are not kept). The reason, read in `erl_process.c` of an OTP 30 checkout: a process that ends signals its links first and its monitors after that. It is a fact of the implementation; the documentation orders only the signals between two processes.
 - **1.19: the late timer crashes the supervisor** (`term_slow_two_race`, async; the copy `timer_1_19` does it to 1.20's source). If the message arrives while the next `terminate_child/2` waits, `Map.fetch!/2` raises for a timer it does not know, and the supervisor and all its children end. In the rounds of `beam/stray_timer.exs` above the message came twice and the crash never.
 

@@ -20,5 +20,7 @@ stays alive through both experiments.
 when it gets the shutdown signal. With an infinite shutdown timeout
 the acknowledgement must be present when the supervisor stops.
 The `brutal` control kills the child and must violate that requirement.
+With `async_signals: :all` the acknowledgement can still be on its way
+(`campaigns/local_order/`).
 This uses local message delivery and a quiet clock. It does not check
 network delivery or a finite shutdown deadline.

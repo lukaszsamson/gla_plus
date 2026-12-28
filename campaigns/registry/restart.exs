@@ -1,4 +1,5 @@
-alias Campaign.RegistryRestart
+alias Campaign.{RegistryRestart, Signals}
+Code.require_file("../signals.ex", __DIR__)
 
 for {kind, expected} <- [unique: :registered_again, duplicate: :retained] do
   scenario = %{
@@ -16,7 +17,5 @@ for {kind, expected} <- [unique: :registered_again, duplicate: :retained] do
     timeout: 60
   }
 
-  result = GlaPlus.Check.run(scenario)
-  IO.puts("#{kind}\n" <> GlaPlus.Check.format(result))
-  true = result.kind == :pass and result.exhaustive
+  Signals.check(scenario, :pass)
 end

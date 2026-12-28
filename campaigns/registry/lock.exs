@@ -1,6 +1,6 @@
-alias Campaign.RegistryLock
-alias Campaign.Execution
-alias GlaPlus.{Check, Laws}
+alias Campaign.{Execution, RegistryLock, Signals}
+alias GlaPlus.Laws
+Code.require_file("../signals.ex", __DIR__)
 
 for restart <- [false, true] do
   scenario = %{
@@ -34,13 +34,6 @@ for restart <- [false, true] do
         {scenario, "Campaign.RegistryLock.exclusive/1"},
         {instrumented, "GlaPlus.Laws.Distributed.exclusive_execution/2"}
       ] do
-    result = Check.run(check)
-    IO.puts("#{check.name}\n" <> Check.format(result))
-
-    if restart do
-      true = result.kind == :counterexample and result.property == property
-    else
-      true = result.kind == :pass and result.exhaustive
-    end
+    Signals.check(check, if(restart, do: property, else: :pass))
   end
 end

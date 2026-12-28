@@ -1,7 +1,7 @@
-alias Campaign.Dispatch
-alias GlaPlus.Check
+alias Campaign.{Dispatch, Signals}
 
 Code.require_file("dispatch.ex", __DIR__)
+Code.require_file("../signals.ex", __DIR__)
 
 modes =
   case System.argv() do
@@ -29,21 +29,18 @@ for parallel <- modes, from <- [1, 0], to <- [0, 1] do
     timeout: 90
   }
 
-  result = Check.run(scenario)
-  IO.puts("#{scenario.name}\n" <> Check.format(result))
-  true = result.kind == :pass and result.exhaustive
+  Signals.check(scenario, :pass)
 
   if not parallel and from == 1 and to == 0 do
     # A single snapshot could not contain both registrations.
-    r =
-      Check.run(%{
+    Signals.check(
+      %{
         scenario
         | name: "dispatch_snapshot",
           finally: [{Dispatch, :seen, [[:old]]}],
           cover_finally: []
-      })
-
-    true = r.kind == :counterexample and r.property == "Campaign.Dispatch.seen/2"
-    IO.puts("Single-snapshot control refuted")
+      },
+      "Campaign.Dispatch.seen/2"
+    )
   end
 end

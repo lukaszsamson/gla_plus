@@ -1,7 +1,8 @@
-alias Campaign.SupervisedTasks
+alias Campaign.{Signals, SupervisedTasks}
 alias GlaPlus.Laws
 file = Path.join(__DIR__, "client.ex")
 Code.require_file(file)
+Code.require_file("../signals.ex", __DIR__)
 
 for {mode, killed} <- [
       race: [:spawned2],
@@ -51,13 +52,6 @@ for {mode, killed} <- [
     timeout: 45
   }
 
-  result = GlaPlus.Check.run(scenario)
-  IO.puts(GlaPlus.Check.format(result))
-
-  if mode == :brutal do
-    true =
-      result.kind == :counterexample and result.property == "GlaPlus.Laws.Distributed.result_in/3"
-  else
-    true = result.kind == :pass and result.exhaustive
-  end
+  expected = if mode == :brutal, do: "GlaPlus.Laws.Distributed.result_in/3", else: :pass
+  Signals.check(scenario, expected)
 end

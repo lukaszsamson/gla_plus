@@ -780,6 +780,10 @@ defmodule GlaPlus.Laws do
 
   Use `quiescent_mailboxes/1` separately to check for late messages.
   Use covers to require acquisition and the return paths of interest.
+
+  `resources_released/2` asks the same of one marked operation, with more
+  kinds of resources (links, tables, names, late messages), and counts only
+  what the process itself made. This law needs no mark in the program.
   """
   @spec cleanup_on_return(atom(), [resource()]) :: GlaPlus.Scenario.law()
   def cleanup_on_return(name, resources), do: resource_law!(:cleanup_on_return, name, resources)

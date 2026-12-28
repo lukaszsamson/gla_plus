@@ -179,10 +179,19 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.kind == :counterexample, Check.format(r)
       assert r.property == "Fix.GlobalRaces.not_both/1"
 
-      for _ <- 1..3 do
-        assert ThreeNodes.run(dir, @mod, funs, connect_all: true) ==
-                 {{:ok, :yes}, {:ok, :yes}, {:ok, :ok}}
+      # (most runs; in one where the first name is known to the second
+      # node in time, the second registration is refused)
+      seen = for _ <- 1..3, do: ThreeNodes.run(dir, @mod, funs, connect_all: true)
+
+      for run <- seen do
+        assert run in [
+                 {{:ok, :yes}, {:ok, :yes}, {:ok, :ok}},
+                 {{:ok, :yes}, {:ok, :no}, {:ok, :ok}},
+                 {{:ok, :no}, {:ok, :yes}, {:ok, :ok}}
+               ]
       end
+
+      assert {{:ok, :yes}, {:ok, :yes}, {:ok, :ok}} in seen
     end
   end
 

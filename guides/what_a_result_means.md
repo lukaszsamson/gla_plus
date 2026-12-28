@@ -92,9 +92,8 @@ still appear in the timings. The JVM closes at the end of the check.
 This experimental option applies to single-worker exhaustive checks
 on Unix with the pinned TLC 1.7.4 and `javac` next to `java`. Custom TLA+,
 coverage, liveness and `GLA_FAST_FP=1` use separate launches. The helper
-compiles once per BEAM VM, so it pays off most in batches. The partitioned
-full test tier enables it by default. Set `GLA_SHARE_TLC=0` for the
-ordinary launcher.
+compiles once per BEAM VM, so it pays off most in batches. It is off
+unless set, also in GLA+'s own test tiers.
 
 ### Reusing fingerprints in a long search
 

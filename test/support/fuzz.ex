@@ -624,8 +624,10 @@ defmodule GlaPlus.Fuzz do
           end
         end
 
-      other ->
-        raise "#{path}: expected an outcome per program, got #{inspect(other)}"
+      # one program stopped the whole run (unsupported, a bound, a limit):
+      # each one alone, so that it is named and the others are still compared
+      _ ->
+        Enum.flat_map(statements, &compare([&1], opts))
     end
   end
 

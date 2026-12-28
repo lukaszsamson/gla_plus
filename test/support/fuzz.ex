@@ -526,12 +526,13 @@ defmodule GlaPlus.Fuzz do
   @doc """
   Runs the statements on the BEAM and in the model. Returns one entry
   per statement: `:same`, `{:different, beam, model}` or
-  `{:unsupported, reason}`.
+  `{:unsupported, reason}`. With `choices: true`, compare each statement
+  in its own BEAM process and as an indexed alternative in the model.
   """
   def compare(statements, opts \\ []) do
     helpers = Keyword.get(opts, :helpers, "")
-    named = opts[:named] != nil and length(statements) > 1
-    helpers = if named, do: helpers <> choices(length(statements)), else: helpers
+    pick = (opts[:named] != nil or opts[:choices] == true) and length(statements) > 1
+    helpers = if pick, do: helpers <> choices(length(statements)), else: helpers
 
     # The name appears in both source locations and trace values. Give
     # the same input the same name when comparing two test runs.
@@ -569,15 +570,15 @@ defmodule GlaPlus.Fuzz do
         {:DOWN, ^ref, :process, ^pid, reason} -> {:crashed, reason}
       end
 
-    if named and compiled == :ok do
+    if pick and compiled == :ok do
       compare_choices(name, path, statements, opts)
     else
       compared(compiled, name, path, statements, opts)
     end
   end
 
-  # Each choice starts with an empty registry or pg scope and the original
-  # bounds. Keep its index in the result, even if two programs agree.
+  # Each choice starts in the initial state with the original bounds.
+  # Keep its index in the result, even if two programs agree.
   defp choices(count) do
     indices = Enum.to_list(0..(count - 1))
 
@@ -596,22 +597,35 @@ defmodule GlaPlus.Fuzz do
         result = on_beam(name, :"s#{i}")
         # The linked supervisor may still be shutting down when the
         # process that started it has returned its result.
-        await_exit(opts[:named])
+        if opts[:named], do: await_exit(opts[:named])
         {i, result}
       end
 
     case in_model(name, path, Keyword.put(opts, :race, true), :pick) do
-      {:any, results} when length(results) == length(beam) ->
-        for {{i, real}, observed} <- Enum.zip(beam, Enum.sort(results)) do
-          case observed do
-            {^i, ^real} -> :same
-            {^i, model} -> {:different, real, model}
-            _ -> raise "#{path}: expected outcome #{i}, got #{inspect(observed)}"
+      {:any, results} ->
+        outcomes = Enum.group_by(results, fn {i, _} -> i end, &elem(&1, 1))
+
+        if map_size(outcomes) != length(beam) do
+          raise "#{path}: expected an outcome per program, got #{inspect(results)}"
+        end
+
+        for {i, real} <- beam do
+          case Map.fetch!(outcomes, i) do
+            [^real] ->
+              :same
+
+            [model] ->
+              {:different, real, model}
+
+            models ->
+              if opts[:race] == true and real in models,
+                do: :same,
+                else: {:different, real, {:outcomes, models}}
           end
         end
 
       other ->
-        raise "#{path}: expected one outcome per program, got #{inspect(other)}"
+        raise "#{path}: expected an outcome per program, got #{inspect(other)}"
     end
   end
 

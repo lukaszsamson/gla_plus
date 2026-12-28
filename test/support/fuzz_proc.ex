@@ -501,6 +501,12 @@ defmodule GlaPlus.Fuzz.Proc do
     end)
   end
 
+  # The same small bounds as one program. Each branch starts from
+  # scratch, even when two protocols happen to use the same name.
+  def compare_choices(programs, opts) do
+    batches(programs, 4, &compare(&1, [choices: true] ++ opts))
+  end
+
   @doc """
   Compares programs that reuse one registered name. Run each separately
   on the BEAM and as alternatives of a single choice in the model.
@@ -522,10 +528,13 @@ defmodule GlaPlus.Fuzz.Proc do
 
   @doc "As `GlaPlus.Fuzz.compare/2`, for these statements."
   def compare(statements, opts \\ []) do
+    count = if opts[:choices], do: 1, else: length(statements)
+
     GlaPlus.Fuzz.compare(statements,
       race: opts[:race] == true,
       parallel_beam: opts[:parallel_beam],
       named: opts[:named],
+      choices: opts[:choices],
       # (`helpers:` more definitions for the generated module)
       helpers: @helpers <> Keyword.get(opts, :helpers, ""),
       # (time passes only when nothing else can happen: the 5 s of
@@ -541,7 +550,7 @@ defmodule GlaPlus.Fuzz.Proc do
         registry: Keyword.get(opts, :registry, :model)
       },
       bounds: %{
-        max_spawns: Keyword.get(opts, :spawns, 4 * length(statements) + 1),
+        max_spawns: Keyword.get(opts, :spawns, 4 * count + 1),
         max_mailbox: Keyword.get(opts, :mailbox, 6),
         # (`timer_fires:` how many timers of the program's own may fire)
         max_timer_fires: Keyword.get(opts, :timer_fires, 0),

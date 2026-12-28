@@ -62,7 +62,9 @@ The installed Registry visits partition 1 first in serial dispatch.
 When it visits 0, the new entry can already be there. Parallel dispatch
 starts a task per partition and either task can read first. A control
 requires the serial 1 to 0 case to refute the claim that only the old
-subscriber gets the event. A caller that needs one delivery per logical
+subscriber gets the event. The two parallel tasks promise no order of what their callbacks send: with
+`async_signals: :all`, and on the BEAM, new can arrive before old
+(`campaigns/local_order/`). A caller that needs one delivery per logical
 subscriber across handoff cannot infer that guarantee from the absence
 of overlapping registrations.
 

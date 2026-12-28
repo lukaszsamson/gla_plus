@@ -120,6 +120,9 @@ says that it "can later be restarted by the supervisor".
 
 ## Counterexamples of the model that the BEAM did not show
 
+(It does if the supervisor has an `off_heap` mailbox and many senders:
+`campaigns/local_order/beam/known_dead.exs`.)
+
 - **The caller has the `:DOWN` of a child it monitored in time, and the supervisor does not have the `:EXIT`** (`look_restarting`, `look_pending`, async: `which_children` lists the dead pid). `beam/known_dead.exs`, rows "down": 0 of 20,000 for each of the three questions, on both releases. Nothing more was tried here. `campaigns/dynamic_supervisor/README.md` has more attempts and the reason: the BEAM signals a dead process's links before its monitors. (`look_pending` fails sync too, for the finding above.)
 
 ## What held

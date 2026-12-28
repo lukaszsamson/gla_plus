@@ -1,4 +1,4 @@
-# mix run --no-compile campaigns/supervisor/check.exs NAME sync|async [MUTANT_EBIN]
+# mix run --no-compile campaigns/supervisor/check.exs NAME sync|async|all [MUTANT_EBIN]
 #
 # Checks one scenario and prints one line:
 #   P<number> name | mode | verdict | distinct states | seconds | ends
@@ -8,7 +8,7 @@
 here = __DIR__
 {all, _} = Code.eval_file(Path.join(here, "scenarios.exs"))
 {number, scenario} = Map.get(all, String.to_atom(name)) || raise("unknown scenario: #{name}")
-unless signals in ["sync", "async"], do: raise("expected sync or async")
+unless signals in ["sync", "async", "all"], do: raise("expected sync, async or all")
 
 # ebin is a search path. A missing replacement would silently run the
 # original module under the name of the mutant.
@@ -42,7 +42,7 @@ scenario =
     name: "sv_#{name}_#{String.replace(mode, "-", "_")}",
     files: [Path.join(here, "client.ex")],
     ebin: List.wrap(mutant),
-    async_signals: signals == "async",
+    async_signals: %{"sync" => false, "async" => true, "all" => :all}[signals],
     expect_exit: started ++ exits,
     observe: {SV.P, :ends},
     timeout: String.to_integer(System.get_env("SV_TLC_TIMEOUT") || "110"),
@@ -58,6 +58,21 @@ scenario =
         scenario[:bounds] || %{}
       )
   })
+
+# SV_ENDS=1: every law dropped, so that the ends of all runs are there to
+# compare also where a law fails (campaigns/local_order/)
+only_ends = System.get_env("SV_ENDS") == "1"
+
+scenario =
+  if only_ends do
+    scenario
+    |> Map.drop([:invariants, :cover, :cover_finally, :finally, :checks, :leads_to, :eventually])
+    |> Map.merge(%{allow_crash: true, skip_generic: ["NoWaitCycle"]})
+  else
+    scenario
+  end
+
+suffix = if only_ends, do: ".ends_only", else: ""
 
 started_at = System.monotonic_time(:millisecond)
 result = GlaPlus.Check.run(scenario)
@@ -77,7 +92,7 @@ ends =
 
 out = System.get_env("SV_OUT") || raise "SV_OUT is not set: use one.sh"
 File.mkdir_p!(out)
-base = Path.join(out, "#{name}.#{mode}")
+base = Path.join(out, "#{name}.#{mode}#{suffix}")
 File.write!(base <> ".txt", GlaPlus.Check.format(result))
 
 File.write!(
@@ -89,7 +104,7 @@ IO.puts(
   Enum.join(
     [
       "P#{number} #{name}",
-      mode,
+      mode <> suffix,
       verdict,
       result.stats[:distinct] || "-",
       Float.round(seconds, 1),

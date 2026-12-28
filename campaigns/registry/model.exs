@@ -1,4 +1,5 @@
-alias Campaign.Entries
+alias Campaign.{Entries, Signals}
+Code.require_file("../signals.ex", __DIR__)
 file = Path.join(__DIR__, "entries.ex")
 
 for {mode, law, ends} <- [
@@ -23,13 +24,12 @@ for {mode, law, ends} <- [
     timeout: 90
   }
 
-  result = GlaPlus.Check.run(scenario)
-  IO.puts(GlaPlus.Check.format(result))
-  true = result.kind == :pass and result.exhaustive
+  Signals.check(scenario, :pass)
 
   if mode == :dispatch do
-    result = GlaPlus.Check.run(%{scenario | finally: [{Entries, :fresh}], cover_finally: []})
-    IO.puts(GlaPlus.Check.format(result))
-    true = result.kind == :counterexample and result.property == "Campaign.Entries.fresh/1"
+    Signals.check(
+      %{scenario | name: "registry_fresh", finally: [{Entries, :fresh}], cover_finally: []},
+      "Campaign.Entries.fresh/1"
+    )
   end
 end

@@ -21,9 +21,6 @@
   2,000 states on the check goes on with the states of a check without them,
   and in a second run of TLC finds the whole trace. The three-node `:pg`
   program that did not end in 15 minutes takes 4 minutes.
-- `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
-  (a run that is not finished says where each process without a result
-  waits, as stack frames) and `limit_ms:`.
 - `async_signals: :all`: messages between processes of one node are on their
   way too, and arrive in a step of their own. Only the order of one sender to
   one receiver is kept, as on the BEAM. `true` and `false` are as before; any
@@ -32,8 +29,8 @@
   check covers and which it does not.
 - `mix gla.coverage SCENARIO.exs` lists the branches and clauses reached
   by a bounded exploration, with source locations. It runs separately
-  from the property check.
-
+  from the property check. Pass several scenario paths to count each
+  alternative once across their searches.
 - `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
   (a run that is not finished says where each process without a result
   waits, as stack frames) and `limit_ms:`. When a live process has no
@@ -42,6 +39,7 @@
   send messages in that callback, as in Broadway's acknowledger.
 - `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
   BEAM node with the full set of client returns in the bounded model.
+  Add `--exits` to compare client exit reasons as well.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
 - `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations

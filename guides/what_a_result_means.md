@@ -110,8 +110,19 @@ unseen  examples/counter/counter.ex:9  Example.Counter.handle_call/3  clause #3 
 2 of 3 translated alternatives observed within bounds.
 ```
 
-Try `examples/counter/repaired.exs` to see the opposite result. For a
-condition that every check must reach, put a predicate in `cover:`.
+The repaired client only asks for `:inc`. To see all three clauses reached
+across the two scenarios, run
+
+```sh
+mix gla.coverage examples/counter/lost_update.exs examples/counter/repaired.exs
+```
+
+Each alternative counts once. A hit in either search suffices. Both
+scenarios must use the same BEAM for a shared module, so that a hit in
+one build cannot hide a missing branch in another. If any search is
+incomplete, hits still count and the remaining alternatives say
+`unknown`. For a condition that every check must reach, put a predicate
+in `cover:`.
 
 The report lists translated function clauses, branches (including
 `case` and `if`), receive clauses and their timeout arms from `files:` and
@@ -135,13 +146,13 @@ bounds. It requires `search: :exhaustive`. It skips the
 properties, observations and deadlock checks so it can keep looking
 after a violation. Run `mix gla.check` for the verdict.
 
-- Status 0 means the search completed. `unseen` applies only to this
-  scenario and its bounds.
+- Status 0 means all searches completed. `unseen` applies only to the
+  supplied scenarios and their bounds.
 - Status 2 means incomplete coverage, for example after a timeout or
   an unsupported operation. Alternatives without a hit say `unknown`.
 - Status 3 means the command could not run.
 
-## Sampling real client returns
+## Sampling real client returns and exits
 
 `mix gla.diff examples/counter/lost_update.exs --trials 10` asks whether
 the model includes the results the clients returned together on the BEAM.
@@ -161,22 +172,30 @@ clients. The first client released rotates on each trial. A server can
 take a client or earlier server pid as input. Applications from the
 project are on the code path and are not started automatically.
 
-Use a one-node scenario with an exhaustive search, normal client returns
-and no stubs, replacement `ebin` paths or disabled safety checks.
-Return plain data. The command cannot compare pids, references, ports
-or functions. By default each trial gets five seconds after boot.
+The default comparison requires normal client returns. For a scenario with
+`expect_exit: [alice: :shutdown]`, add `--exits` to compare each client's
+`{:ok, value}` or `{:exit, reason}`. A client returning `{:exit, :normal}`
+and one calling `exit(:normal)` then give different results. This mode
+requires clients to terminate and refuses `keep_alive`. An exit reason
+shaped like `{reason, list}` makes the comparison incomplete because the
+model replaces an exception's stacktrace with `[]`.
+
+Use a one-node scenario with an exhaustive search and no stubs,
+replacement `ebin` paths or disabled safety checks. Return plain data.
+The command cannot compare pids, references, ports or functions.
+By default each trial gets five seconds after boot.
 Change that with `--timeout SECONDS`. Loading the scenario and compiling
 its files gets 30 seconds. The model uses the scenario's limits, with
 an overall deadline allowing for translation, two searches and 30 seconds
 of overhead.
 
-- **0** means that every sampled return was among the model results.
+- **0** means that every sampled outcome was among the model results.
   The command counts model results that did not occur in the sample.
   The sample cannot establish that they are impossible.
-- **1** shows the first BEAM return missing from the model. Check the
+- **1** shows the first BEAM outcome missing from the model. Check the
   model's bounds and assumptions before concluding that it is a bug.
 - **2** means the comparison was incomplete. A model without exhaustive
-  results, a client crash or a trial timing out can cause this.
+  results, an unexpected client crash or a trial timeout can cause this.
 - **3** means the command could not run, for example a missing file.
 
 ## Reusing an exhaustive pass

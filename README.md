@@ -212,7 +212,8 @@ two halves (`send_request/2`, `wait_response/2`, `receive_response/2`,
 `check_response/2`), with timeouts: after the timeout of
 `receive_response/2` a late reply is dropped, after that of
 `wait_response/2` it is kept, as on the BEAM. As models written for the
-checker: `Registry` (also as `{:via, Registry, _}` names), `:pg`, the
+checker: `Registry` (also as `{:via, Registry, _}` names; a `:via` name of
+another module stops the check), `:pg`, the
 locks and names of `:global`.
 
 Nodes (`nodes:`, two or three): sends to a pid or to `{name, node}`,

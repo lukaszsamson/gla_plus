@@ -1692,6 +1692,7 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF IsTup(g2[1], 2) /\ Elem(g2[1], 1) # TAtom("global") /\ RemoteAddress(p, g2[1])
          THEN SysOk(g2[1], sys, mb)
          ELSE IF GlobalName(g2[1]) THEN LET q == ServerAt(p, g2[1]) IN SysOk(IF q = NoProc THEN TAtom("nil") ELSE TPid(q), sys, mb)
+         ELSE IF GlaViaOther(g2[1]) THEN SysUnsup(GlaViaText(g2[1]))
          ELSE IF ViaBad(g2[1], RgkView, {x \in Procs : Alive(x)}) THEN SysBad
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
@@ -1788,6 +1789,7 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GenServer.start with options other than name, timeout and a spawn_opt without link and monitor is not modelled")
          ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
+         ELSE IF GlaViaOther(nm) THEN SysUnsup(GlaViaText(nm))
          ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5])
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name}, {global, Name} or {:via, Registry, _} is not modelled")
          ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm)
@@ -2868,7 +2870,9 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          IF o.reason = IntOverflow
          THEN Halt(<<"overflow", "integer", p>>, lst)
          ELSE IF IsUnsupported(o.reason)   \* raised inside a function or closure
-         THEN Halt(<<"unsupported", IntOf(Elem(o.reason, 2))>>, lst)
+         \* (the number of a text, or the text: GlaViaText)
+         THEN Halt(<<"unsupported", IF IsAtom(Elem(o.reason, 2)) THEN Elem(o.reason, 2).a
+                                    ELSE IntOf(Elem(o.reason, 2))>>, lst)
          \* gen_server and gen_statem take a value thrown by a callback as
          \* its return value
          ELSE IF "class" \in DOMAIN o /\ o.class = TAtom("throw")
@@ -2962,6 +2966,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
                                             far |-> FarNode(p, o.to)]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
+             ELSE IF GlaViaOther(o.to) THEN Halt(<<"unsupported", GlaViaText(o.to)>>, lst)
              \* (a via name of a registry that is not there: ArgumentError)
              ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
@@ -2992,8 +2997,9 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          IF Cardinality(Between(p, MailTo(p, o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailTo(p, o)>>, lst)
          ELSE Local(p, mb, Continue(o, ctx), st[p], lst)
     [] o.tag = "cast" /\ GlaCastDest(o.to) /\ ~WaitMail(p, o) ->
+         IF GlaViaOther(o.to) THEN Halt(<<"unsupported", GlaViaText(o.to)>>, lst)
          \* (a via name of a registry that is not there: cast catches it)
-         IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
+         ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
          THEN Local(p, mb, Continue(o, ctx), st[p], lst)
          ELSE SendOrDrop(p, ServerAt(p, o.to), [k |-> "cast", req |-> o.req],
                          mb, Continue(o, ctx), lst)

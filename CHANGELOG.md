@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A name `{:via, module, name}` with a module other than `Registry` stops the
+  check as unsupported and says which module, in a call, a cast, a stop,
+  `GenServer.whereis/1` and a start. Before, the name was nobody's without a
+  word: a call exited with `:noproc`, a cast was lost, `whereis/1` was `nil`,
+  so a check could pass, or fail, wrongly. (`:sys.get_state` calls the module's
+  function, as before.)
 - `Laws.resources_released/2`: an operation that is over (returned, raised,
   timed out) left no monitor, alias, timer, link, process, ETS table, name or
   late message behind. The reason names the operation, what it left and the

@@ -439,6 +439,13 @@ one process with the same `:duplicate` key twice, and, in a `:duplicate`
 registry with `partitions:` above 1, `lookup/2` and `dispatch/3` of a key
 that several processes have: their order depends on the partition each
 pid is hashed to.
+A name `{:via, module, name}` is modelled for `Registry` only. With another
+module (`PartitionSupervisor`, `:global`, one of your own) the check stops where
+the name is used (a start, a call, a cast, a stop, `GenServer.whereis/1`), and
+says which module: its `whereis_name/1`, `register_name/2` and `send/2` are not
+called there. Write the lookup out in the
+client (`GenServer.call(PartitionSupervisor.whereis_name({sup, key}), request)`),
+or use `{:global, name}` for a name of `:global`.
 `persistent_term`, `counters` and `atomics` are kernel state.
 
 ## Floats

@@ -414,6 +414,7 @@ WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
                   ELSE IF IsTup(x, 2) /\ IsAtom(Elem(x, 1)) /\ Elem(x, 1) # TAtom("global") /\ Elem(x, 2) \in GlaNodes
                   THEN IF Elem(x, 2) # h.site THEN Ok(x)
                        ELSE IF Registered(Elem(x, 1), h) THEN Ok(TPid(NameOf(Elem(x, 1), h))) ELSE Ok(TAtom("nil"))
+                  ELSE IF GlaViaOther(x) THEN Err(TTup(<<TAtom("$gla_unsupported"), TAtom(GlaViaText(x))>>))
                   ELSE IF ViaBad(x, h.rgk, h.alive) THEN BadArg
                   ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(TAtom("nil"))
 \* Process.whereis/1 (none = nil) and erlang:whereis/1 (undefined): atoms only

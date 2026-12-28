@@ -2,7 +2,7 @@ defmodule Campaign.StaleRoute do
   # A request by key to a pool whose child for that key changes meanwhile.
   # The operation is the lookup and the call: what GenServer.call/3 does with
   # {:via, PartitionSupervisor, {name, key}}, written out, because the model
-  # resolves only the :via names of Registry (gaps/via_module.exs).
+  # resolves only the :via names of Registry, and stops at another.
   use GenServer
   alias GlaPlus.Operation
   alias PartitionSupervisor, as: Pool

@@ -9436,3 +9436,47 @@ condition). For all scenarios of some test files, by hand:
 writes down their scenarios and compares each; `LIMIT=900` for more time,
 `VIEW=1` for one state of each view, `RUNS=1000000` for a random search,
 `ONLY=both3` for some names, `KEEP=1` for the scenarios of the run before.
+
+## Step 206: names by `:via` of other modules, and a run that was seen once
+
+**Names.** `{:via, module, name}` with a module other than `Registry` was
+nobody's name in the model, without a word (found in step 205). On the BEAM
+`module` is asked. Now the check stops and names the module
+(`GlaViaOther`, `GlaViaText` in `GlaTerm.tla`).
+
+| use | before | now |
+|---|---|---|
+| `GenServer.call`, `:gen_server.call`, `:gen_statem.call` | exit `:noproc` | stops |
+| `GenServer.cast`, `:gen_server.cast`, `:gen_statem.cast` | `:ok`, lost | stops |
+| `GenServer.whereis/1`, a step of its own or in a closure | `nil` | stops |
+| `GenServer.stop`, `:gen_server.stop`, `:gen_statem.stop`, `:sys.terminate` (they ask `whereis/1`) | exit `:noproc` | stops |
+| a start with the name: GenServer, `:gen_server`, `:gen_statem`, Agent, Supervisor, a supervisor's child | stopped, without the module's name | stops, with it |
+| `:sys.get_state` (`sys.erl` and `gen.erl` from source) | calls `module:whereis_name/1` | the same |
+| `:gen_server.send_request/2` | stops (any name that is no atom) | the same |
+| `send/2`, `Process.monitor/1`, `Process.whereis/1` | badarg, as on the BEAM | the same |
+
+A name of `Registry` whose key is neither `{registry, key}` nor `{registry, key,
+value}` (a `FunctionClauseError` on the BEAM) was nobody's too and stops now.
+`{:via, :global, name}` stops; `{:global, name}` is modelled.
+
+**A link made again, on three nodes.** `:relinks`, `:passes`, `:ends_behind`
+(step 128) once gave an outcome outside the model's three, on a busy machine with
+tracing on. The assertion did not print it, so what it was is not known. It has not
+come again (OTP 28.5.0.11; each run a new set of nodes):
+
+| condition | runs | `{:none, :shutdown}` | `{:shutdown, :noproc}` |
+|---|---|---|---|
+| 12 schedulers | 110 | 110 | 0 |
+| ... and 8 CPU hogs | 100 | 100 | 0 |
+| `+S 2:2` | 100 | 100 | 0 |
+| `+S 1:1` | 100 | 100 | 0 |
+| `+S 1:1` and 8 CPU hogs | 60 | 60 | 0 |
+| the large message of 0 to 10 MB instead of 64 MB, 12 schedulers | 150 | 96 | 54 |
+| ... `+S 1:1` and 8 CPU hogs | 60 | 34 | 26 |
+
+The third outcome of the model, `{:none, :noproc}`, was not seen. Nothing in the
+model was changed for it, and the question is open. The test now prints what the
+nodes gave, how often, and what the model has; a run that did not finish says
+where each process waits, and a function that raised or exited is no outcome.
+
+Tests: `test/step206_via_test.exs`, `test/step128_links_between_nodes_test.exs`.

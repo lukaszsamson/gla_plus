@@ -76,6 +76,8 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   # (of a node that was stopped: {:exit, :"$nodedown"}, there and here)
   defp value({:ok, v}), do: v
   defp value({:exit, :"$nodedown" = v}), do: v
+  # (a function that raised or exited: no outcome of a program here)
+  defp value({kind, reason}), do: {:failed, kind, reason}
 
   defp model(funs, opts, mod \\ Fix.LinksBetweenNodes),
     do: ends(check(Enum.join(funs, "_"), mod, funs, opts), length(funs))
@@ -84,16 +86,31 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     for _ <- 1..@trials do
       seen =
         case funs do
-          [a, b] -> TwoNodes.run(dir, Fix.LinksBetweenNodes, a, b, opts)
-          _ -> ThreeNodes.run(dir, Fix.LinksBetweenNodes, funs, opts)
+          [a, b] -> TwoNodes.run(dir, Fix.LinksBetweenNodes, a, b, [where: true] ++ opts)
+          _ -> ThreeNodes.run(dir, Fix.LinksBetweenNodes, funs, [where: true] ++ opts)
         end
 
-      List.to_tuple(for v <- Tuple.to_list(seen), do: value(v))
+      case seen do
+        # (as it is, with where each process waits: it is no outcome)
+        {:not_finished, _results, _where} -> seen
+        _ -> List.to_tuple(for v <- Tuple.to_list(seen), do: value(v))
+      end
     end
   end
 
-  defp among(seen, outcomes),
-    do: assert(Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}")
+  # a run that did not finish, or one with an outcome the model lacks
+  defp among(seen, outcomes) do
+    outside = Enum.uniq(seen) -- outcomes
+
+    assert outside == [], """
+    the real nodes gave what the model has not:
+      #{Enum.map_join(outside, "\n  ", &inspect(&1, limit: :infinity))}
+    all #{length(seen)} runs of the nodes, with their counts:
+      #{inspect(Enum.frequencies(seen), limit: :infinity)}
+    the model has:
+      #{Enum.map_join(outcomes, "\n  ", &inspect(&1, limit: :infinity))}
+    """
+  end
 
   # the same outcomes with and without the option, the nodes' among them
   defp same(dir, funs, outcomes, opts \\ []) do

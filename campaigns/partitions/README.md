@@ -107,7 +107,8 @@ and after the change of its child. The owners come from the pool's table.
 
 Registry's lock and the scheduler count are stubbed, as in `routing.exs`.
 
-**Gap.** `gaps/via_module.exs`: the model resolves `{:via, module, name}` for
-`Registry` only. With `PartitionSupervisor`, or any other module, the name is
-nobody's: a call exits with `:noproc` and nothing says that the module was not
-asked. The client here writes out the lookup that `GenServer.call/3` does.
+**Gap.** The model resolves `{:via, module, name}` for `Registry` only. With
+`PartitionSupervisor`, or any other module, the check stops as unsupported and
+names the module (step 206; before, the name was nobody's without a word, which
+`gaps/via_module.exs` showed: `test/step206_via_test.exs` has taken its place).
+The client here writes out the lookup that `GenServer.call/3` does.

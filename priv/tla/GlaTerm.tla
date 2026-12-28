@@ -107,6 +107,19 @@ AtomIs(x, s) == Is(x, "a") /\ x.a = s
 (* model's integer range is not an Erlang error: it must stop the check.   *)
 Unsupported(id) == TTup(<<TAtom("$gla_unsupported"), TInt(id)>>)
 IsUnsupported(r) == Is(r, "t") /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported")
+(* {:via, Module, Name}: of a module other than Registry the check stops,  *)
+(* as Module's own functions say who has the name. (So it does for a name  *)
+(* of Registry that is neither {registry, key} nor {registry, key, value}.) *)
+GlaViaOther(t) == Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("via")
+                  /\ ~(t.t[2] = TAtom("Elixir.Registry") /\ Is(t.t[3], "t") /\ Len(t.t[3].t) \in {2, 3})
+GlaViaText(t) ==
+  IF t.t[2] = TAtom("Elixir.Registry")
+  THEN "a {:via, Registry, _} name that is neither {registry, key} nor {registry, key, value} is not modelled"
+  ELSE LET gla_m == IF Is(t.t[2], "a") THEN t.t[2].a ELSE "that is not an atom"
+           gla_s == IF Len(gla_m) > 7 /\ SubSeq(gla_m, 1, 7) = "Elixir."
+                    THEN SubSeq(gla_m, 8, Len(gla_m)) ELSE gla_m
+       IN  "a :via name of the module " \o gla_s
+           \o ": only Registry is modelled as the module of a :via name (a name of :global can be written {:global, name})"
 TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_trace")
                   THEN t.t[2] ELSE TAtom("error")
 (* The model's own stops are not Erlang errors: no try catches them. *)

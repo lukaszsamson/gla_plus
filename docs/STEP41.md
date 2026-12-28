@@ -9480,3 +9480,18 @@ nodes gave, how often, and what the model has; a run that did not finish says
 where each process waits, and a function that raised or exited is no outcome.
 
 Tests: `test/step206_via_test.exs`, `test/step128_links_between_nodes_test.exs`.
+
+## Steps 204 to 206 and the local_order campaign: validation
+
+On `afaaf5c`, alone: `scripts/matrix.sh` gave 2,185 passed on OTP 27 and
+2,187 on OTP 28, none failed, and 2,186 passed with one failed on OTP 29, in
+1,288, 840 and 838 s. (The first pair was slow again, as two runs before and
+not in the run between; not looked into.)
+
+The failure was step 53, "via_duplicate: one outcome, the BEAM's". Its side
+on the BEAM starts a registry named `Fix.R7.Dup` in a process that then
+ends; the registry is linked to it and ends a moment later. The case before
+it, `dup_update`, uses the same name, and its registry was still there:
+`{:error, {:already_started, _}}` where the model, rightly, has the
+`ArgumentError`. The BEAM side now waits (a second at most) until the name
+is free. The file passes on OTP 29; the matrix was not run again.

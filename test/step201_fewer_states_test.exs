@@ -74,7 +74,13 @@ defmodule GlaPlus.Step201FewerStatesTest do
   # What each process does in a trace. (Which of the runs that break the
   # property TLC finds first, and so the order in which processes take turns,
   # differs between the two checks.)
-  defp by_process(r), do: r.trace |> Enum.group_by(& &1.proc, & &1.text)
+  # (A timer's message arrives in a step of the clock that is shown under
+  # the process: it has no order with what the process does before it
+  # takes the message. Those steps are compared as a set, behind the rest.)
+  defp by_process(r) do
+    {arrivals, own} = Enum.split_with(r.trace, &String.starts_with?(&1.text, "timer:"))
+    {Enum.group_by(own, & &1.proc, & &1.text), Enum.sort(Enum.map(arrivals, &{&1.proc, &1.text}))}
+  end
 
   # The check by views once more with something changed: {file, from, to}
   defp again(dir, config, module, changes) do

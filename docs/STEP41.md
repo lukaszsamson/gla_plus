@@ -9263,3 +9263,27 @@ On `90983cc`, with nothing of this work beside it: `scripts/matrix.sh` gave
 2,120 passed on OTP 27, 2,122 on OTP 28 and 2,122 on OTP 29, none failed, in
 1,420, 925 and 909 s. (Why the first pair took half as long again was not
 looked into.) This run has the changed test of step 155 as well.
+
+## GPT's tools, law, campaigns and suite time: validation
+
+On `478c03c` (`codex/branch-coverage`: `mix gla.diff`, `mix gla.coverage`,
+`Laws.exclusive_execution`, campaigns on `logger_olp`, Poolboy, Broadway and
+PartitionSupervisor, batched checks, five changes to how the kernel is
+evaluated), merged with steps 200 to 203. `scripts/check.sh`: 618 passed.
+`scripts/compare_checks.sh` in the full tier against the tree before: 626
+checks, 110 different, 16 only before, 1 only after. 71 have no trace of
+`one_outcome` any more (the tests that only compare verdicts do not ask for
+the second search; the ends are the same), 36 are generated programs, 3
+with the 16 are checks that now run several small clients at once, and one
+is new. The others are the same in verdict, states and trace.
+
+`scripts/matrix.sh`, alone: 2,142 passed on OTP 27, 2,144 on OTP 28 and on
+OTP 29, each with the same one failed, in 806, 809 and 807 s (1,420, 925 and
+909 s the run before; the slow first pair did not come again). The failure
+was step 201, "a trace has the steps that the small check shows": with the
+kernel's steps in another order the small check finds the run in which the
+timer's message arrives before `init/1` returns, the check by views the run
+in which it arrives after. Both are runs of the program. The test compared
+the steps of each process in order, and the arrival is shown under the
+process though it is the clock's step. Arrivals are now compared as a set.
+The file passes on the three pairs; the matrix was not run again.

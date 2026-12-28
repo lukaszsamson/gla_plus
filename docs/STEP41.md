@@ -9495,3 +9495,24 @@ it, `dup_update`, uses the same name, and its registry was still there:
 `{:error, {:already_started, _}}` where the model, rightly, has the
 `ArgumentError`. The BEAM side now waits (a second at most) until the name
 is free. The file passes on OTP 29; the matrix was not run again.
+
+## Merge of `codex/suite-next`: review and validation
+
+Merged at `48373a1`, with the review's changes in `adcd915`: the tiers no
+longer set `GLA_SHARE_TLC=1` (the matrix runs TLC as a check does without
+the option); a program that stops a batch of choices in `test/support/fuzz.ex`
+is compared alone again, so it is named and the others are still compared;
+step 155, "the same on three nodes with a shared mesh", accepts a real run
+in which the second registration is refused (seen once), and still wants
+both to have the name in one of three runs.
+
+Full-tier `compare_checks.sh` against `7dd1486`: 611 checks, 36 different
+(generated programs, the path of the temporary directory in the trace), 11
+only before (step 96 ran one seeded search in two tests, now once), 0 only
+after; TLC 919 s before, 872 s now. `PARTS=4 scripts/check.sh`: 651 passed.
+
+`scripts/matrix.sh` on `adcd915`, alone: 2,211 / 2,213 / 2,213 passed, none
+failed, in 751, 778 and 771 s.
+
+Open: `Laws.cleanup_on_return/2` and `resources_released/2` ask nearly the
+same thing and only point to each other.

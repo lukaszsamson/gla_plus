@@ -142,6 +142,50 @@ defmodule GlaPlus.DiffTest do
     assert {:incomplete, "alice exited: :normal"} = GlaPlus.Diff.trial(dying, [], 1, :mailboxes)
   end
 
+  def kill_parked(peer, test) do
+    send(test, {:killer, self()})
+    wait_for_return(peer)
+    mon = Process.monitor(peer)
+    Process.exit(peer, :kill)
+
+    receive do
+      {:DOWN, ^mon, :process, ^peer, :killed} -> :ok
+    end
+  end
+
+  defp wait_for_return(peer) do
+    case Process.info(peer, :current_function) do
+      {:current_function, {GlaPlus.Diff, :park, 2}} ->
+        :ok
+
+      _ ->
+        Process.sleep(1)
+        wait_for_return(peer)
+    end
+  end
+
+  test "a later sender dies after returning while the first client needs its marker" do
+    scenario = %{
+      clients: [
+        alice: {__MODULE__, :kill_parked, [{:pid, :bob}, self()]},
+        bob: {:erlang, :node, []}
+      ],
+      keep_alive: [:alice, :bob],
+      servers: [],
+      statems: [],
+      registered: []
+    }
+
+    task = Task.async(fn -> GlaPlus.Diff.trial(scenario, [], 1, :mailboxes) end)
+    assert_receive {:killer, pid}, 1_000
+
+    try do
+      assert {:incomplete, "bob died before the mailbox snapshot"} = Task.await(task)
+    after
+      Process.exit(pid, :kill)
+    end
+  end
+
   @tag :full
   @tag :tlc
   test "mailboxes preserve skipped messages, raw casts and late sends", %{tmp_dir: dir} do
@@ -162,17 +206,22 @@ defmodule GlaPlus.DiffTest do
     end
     """)
 
-    path =
-      scenario(dir, %{
-        files: ["mail.ex"],
-        clients: [alice: {Fix.DiffMail, :wait, []}, bob: {Fix.DiffMail, :post, [{:pid, :alice}]}],
-        keep_alive: [:alice, :bob]
-      })
+    mail = %{
+      files: ["mail.ex"],
+      clients: [alice: {Fix.DiffMail, :wait, []}, bob: {Fix.DiffMail, :post, [{:pid, :alice}]}],
+      keep_alive: [:alice, :bob]
+    }
 
+    path = scenario(dir, mail)
     args = [path, "--mailboxes", "--trials", "2"]
     Diff.run(args)
     assert_received {:mix_shell, :info, ["BEAM trials: 2. Distinct joint outcomes: 1." <> _]}
     assert_received {:mix_shell, :info, ["Model results not sampled: 0"]}
+
+    delayed = scenario(dir, Map.put(mail, :async_signals, :all))
+    Diff.run([delayed, "--mailboxes", "--trials", "1"])
+    assert_received {:mix_shell, :info, ["Model results not sampled: 0"]}
+    scenario(dir, mail)
 
     # Losing queued messages on return leaves each return value unchanged.
     fixed = ~S|mbox'   = IF p \in KeepAlive THEN mb ELSE [mb EXCEPT ![p] = <<>>]|

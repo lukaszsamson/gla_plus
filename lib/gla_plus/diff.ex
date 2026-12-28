@@ -225,14 +225,18 @@ defmodule GlaPlus.Diff do
     senders = Enum.map(clients, &elem(&1, 1))
     for pid <- senders, do: send(pid, {ref, :snapshot, senders})
 
-    for {name, pid, mon} <- clients, into: %{} do
+    # A missing sender can leave every other client waiting for its
+    # marker. Watch all the monitors while collecting each snapshot.
+    monitors = Map.new(clients, fn {name, _, mon} -> {mon, name} end)
+
+    for {name, pid, _} <- clients, into: %{} do
       receive do
         {^ref, ^pid, :messages, messages} ->
           observ = %{return: Map.fetch!(results, name), messages: messages}
           {name, outcome(name, {:ok, observ}, :mailboxes, :beam)}
 
-        {:DOWN, ^mon, :process, ^pid, _} ->
-          throw({:incomplete, "#{name} died before the mailbox snapshot"})
+        {:DOWN, mon, :process, _, _} when is_map_key(monitors, mon) ->
+          throw({:incomplete, "#{monitors[mon]} died before the mailbox snapshot"})
       end
     end
   end

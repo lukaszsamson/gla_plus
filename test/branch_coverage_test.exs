@@ -2,6 +2,7 @@ defmodule GlaPlus.BranchCoverageTest do
   use ExUnit.Case, async: false
 
   alias GlaPlus.{Check, Coverage, Scenario}
+  import ExUnit.CaptureIO
 
   @moduletag :tlc
   @moduletag timeout: 120_000
@@ -112,6 +113,76 @@ defmodule GlaPlus.BranchCoverageTest do
     report = Coverage.run(s)
     assert report.incomplete =~ ":erpc with an absolute timeout"
     assert report.incomplete == Check.run(s).reason
+  end
+
+  @tag :full
+  @tag :tmp_dir
+  test "single-file coverage keeps the original incomplete report", %{tmp_dir: dir} do
+    path = Path.join(dir, "overflow.exs")
+    File.write!(path, inspect(scenario(:double, 2)))
+
+    out =
+      capture_io(fn ->
+        assert catch_exit(Mix.Tasks.Gla.Coverage.run([path])) == {:shutdown, 2}
+      end)
+
+    assert out =~ "INCOMPLETE: integer bound exceeded"
+    refute out =~ path
+  end
+
+  @tag :full
+  test "the combined counter report counts each clause once" do
+    paths = ["examples/counter/lost_update.exs", "examples/counter/repaired.exs"]
+
+    out =
+      capture_io(fn -> assert :ok = Mix.Tasks.Gla.Coverage.run(paths ++ ["--workers", "1"]) end)
+
+    assert out =~ "3 of 3 translated alternatives observed within bounds."
+    assert length(Regex.scan(~r/^hit  /m, out)) == 3
+    refute out =~ "unseen"
+  end
+
+  @tag :full
+  @tag :tmp_dir
+  test "an incomplete scenario preserves later hits and leaves misses unknown", %{tmp_dir: dir} do
+    first = Path.join(dir, "overflow.exs")
+    second = Path.join(dir, "worker.exs")
+    File.write!(first, inspect(scenario(:double, 2)))
+    File.write!(second, inspect(scenario(:worker, :start)))
+
+    out =
+      capture_io(fn ->
+        assert catch_exit(Mix.Tasks.Gla.Coverage.run([first, second])) == {:shutdown, 2}
+      end)
+
+    assert out =~ "INCOMPLETE: #{first}: integer bound exceeded"
+    assert out =~ ~r/hit  .*worker\/1  clause #1/
+    assert out =~ ~r/unknown  .*worker\/1  clause #2/
+    assert out =~ "of 4 translated alternatives"
+    refute out =~ "unseen"
+  end
+
+  @tag :full
+  @tag :tmp_dir
+  test "a replacement BEAM cannot inherit hits at the same source positions", %{tmp_dir: dir} do
+    file = Path.join(dir, "variant.ex")
+    scenario = %{name: "variant", files: [file], clients: [alice: {Fix.Variant, :run, [:a]}]}
+
+    inputs =
+      Stream.map(["original", "patched"], fn version ->
+        File.write!(file, """
+        defmodule Fix.Variant do
+          def run(:a), do: :#{version}
+          def run(:b), do: :other
+        end
+        """)
+
+        {version, scenario}
+      end)
+
+    assert_raise ArgumentError, ~r/Fix.Variant.*different builds.*original.*patched/, fn ->
+      Coverage.run_many(inputs)
+    end
   end
 
   test "refuses a random search" do

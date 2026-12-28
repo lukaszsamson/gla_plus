@@ -1,18 +1,26 @@
 defmodule Mix.Tasks.Gla.Coverage do
   @shortdoc "Reports branches and clauses reached in a bounded exploration"
   @moduledoc """
-      mix gla.coverage SCENARIO.exs [--workers N]
+      mix gla.coverage SCENARIO.exs [SCENARIO.exs ...] [--workers N]
 
-  Uses the scenario's worker count (default 1). Override it with
-  `--workers N` or `--workers auto` for one thread per core.
+      mix gla.coverage examples/counter/lost_update.exs examples/counter/repaired.exs
 
-  Explores the scenario with node steps apart. Reports
+  Explores the scenarios in order and reports the union of translated
+  alternatives. An alternative counts once and is a hit if any scenario
+  reaches it. Scenarios covering the same module must use the same BEAM.
+
+  Uses each scenario's worker count (default 1). Override it for all runs
+  with `--workers N` or `--workers auto` for one thread per core.
+
+  Explores each scenario with node steps apart. Reports
   alternatives from `files:` and `modules:` taken in a step of the model.
   The scenario's properties, observation and deadlock checks are left out
   so a counterexample does not stop the search.
 
-  Exit status 0 means the exploration completed within bounds, 2 means
-  incomplete coverage and 3 a command error. Use `mix gla.check` for a verdict.
+  Exit status 0 means all explorations completed within their bounds.
+  If any is incomplete, the command names the affected scenarios, marks
+  alternatives without hits as `unknown` and exits with status 2. A command
+  error gives status 3. Use `mix gla.check` for a verdict.
   """
   use Mix.Task
   alias GlaPlus.{Coverage, Scenario}
@@ -21,19 +29,33 @@ defmodule Mix.Tasks.Gla.Coverage do
   def run(args) do
     {opts, paths, invalid} = OptionParser.parse(args, strict: [workers: :string])
 
-    unless match?([_], paths) and invalid == [],
-      do: error("usage: mix gla.coverage SCENARIO.exs [--workers N]")
+    if paths == [] or invalid != [],
+      do: error("usage: mix gla.coverage SCENARIO.exs [SCENARIO.exs ...] [--workers N]")
 
-    [path] = paths
     Mix.Task.run("compile")
     Mix.shell().info("Branch coverage only. Skipping properties and observations.")
-    scenario = Scenario.load(path)
-    workers = if opts[:workers], do: workers(opts[:workers]), else: scenario.workers
-    report = Coverage.run(%{scenario | workers: workers})
+    workers = if opts[:workers], do: workers(opts[:workers])
+
+    report =
+      case paths do
+        [path] ->
+          Coverage.run(load(path, workers))
+
+        paths ->
+          paths
+          |> Stream.map(fn path -> {path, load(path, workers)} end)
+          |> Coverage.run_many()
+      end
+
     Mix.shell().info(Coverage.format(report))
     if report.incomplete, do: exit({:shutdown, 2}), else: :ok
   rescue
     e -> error(Exception.message(e))
+  end
+
+  defp load(path, workers) do
+    scenario = Scenario.load(path)
+    %{scenario | workers: workers || scenario.workers}
   end
 
   defp workers("auto"), do: "auto"

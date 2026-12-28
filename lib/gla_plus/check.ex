@@ -23,7 +23,7 @@ defmodule GlaPlus.Check do
   """
 
   alias GlaPlus.{Compiler, Emit, Loader, RunDir, Scenario, TLC}
-  alias GlaPlus.TLC.{Output, Value}
+  alias GlaPlus.TLC.{FollowUp, Output, Value}
 
   defstruct kind: nil,
             property: nil,
@@ -619,6 +619,11 @@ defmodule GlaPlus.Check do
   defp prepare_check(scenario, code, compiled, translate_ms, constants) do
     extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
 
+    share =
+      not is_nil(observation(scenario)) and FollowUp.enabled?(scenario) and
+        marked_indices(scenario) == [] and "GlaNoHalt" in generic(scenario) and
+        "GlaTerminalProbe" in generic(scenario)
+
     dir =
       RunDir.prepare(
         scenario.name,
@@ -632,7 +637,8 @@ defmodule GlaPlus.Check do
                 extends,
                 observation(scenario),
                 scenario.bounds,
-                extra(scenario) <> sim_normalize(scenario)
+                extra(scenario) <> sim_normalize(scenario),
+                if(share, do: FollowUp.operators(), else: "")
               ),
             "MC.cfg" =>
               cfg(
@@ -678,13 +684,20 @@ defmodule GlaPlus.Check do
       dir: dir,
       compiled: compiled,
       constants: constants,
+      share: share,
       extends: extends,
       translate_ms: translate_ms,
       code_bytes: byte_size(code)
     }
   end
 
-  defp check(model, options) do
+  defp check(%{share: true} = model, options) do
+    TLC.with_follow_up(model.dir, fn -> run_checks(model, options) end)
+  end
+
+  defp check(model, options), do: run_checks(model, options)
+
+  defp run_checks(model, options) do
     %{scenario: scenario, dir: dir, compiled: compiled} = model
 
     result = %__MODULE__{

@@ -31,6 +31,11 @@
 : "${OUT:?a directory for the logs}"
 start=$(date +%s)
 export GLA_TIER="$TIER"
+# Amortize compiling the helper over a full partition. The two searches
+# of a model stay separate, with a fresh queue and state set for each.
+if [ "$TIER" = full ]; then
+  export GLA_SHARE_TLC="${GLA_SHARE_TLC:-1}"
+fi
 unset MIX_BUILD_ROOT MIX_BUILD_PATH
 [ -d "_build/${MIX_ENV:=test}" ] || { echo "partitions.sh: compile first" >&2; exit 1; }
 export MIX_ENV

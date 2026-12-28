@@ -81,6 +81,21 @@ unsupported or inconclusive result and 3 when the task cannot run the
 comparison, for example because a scenario file is missing. Two
 counterexamples can agree. Neither command uses the result cache.
 
+### Sharing one model between searches
+
+With `GLA_SHARE_TLC=1`, a check can reuse the JVM and the analyzed model
+for a second search. This applies when collecting terminal observations
+after a failure or finding a witness for `:one_outcome`. Each search
+gets its own queue, fingerprint set, trace and timeout. Both searches
+still appear in the timings. The JVM closes at the end of the check.
+
+This experimental option applies to single-worker exhaustive checks
+on Unix with the pinned TLC 1.7.4 and `javac` next to `java`. Custom TLA+,
+coverage, liveness and `GLA_FAST_FP=1` use separate launches. The helper
+compiles once per BEAM VM, so it pays off most in batches. The partitioned
+full test tier enables it by default. Set `GLA_SHARE_TLC=0` for the
+ordinary launcher.
+
 ### Reusing fingerprints in a long search
 
 Try `GLA_FAST_FP=1 mix gla.coverage SCENARIO.exs --workers 4` or set the

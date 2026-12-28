@@ -53,6 +53,25 @@ defmodule GlaPlus.TLC do
   exec "$@" </dev/null 3<&-
   """
 
+  alias GlaPlus.TLC.FollowUp
+
+  # Only the original check and its optional second BFS share the port.
+  # Closing it also ends a JVM waiting for a request that never came.
+  @doc false
+  def with_follow_up(dir, fun) do
+    Process.put({FollowUp, dir}, :start)
+    fun.()
+  after
+    case Process.delete({FollowUp, dir}) do
+      {port, tmp, _main} ->
+        forget(port)
+        remove!(tmp)
+
+      _ ->
+        :ok
+    end
+  end
+
   @doc "Where runs are written: `_gla` in the directory the check is run from."
   @spec work_dir() :: Path.t()
   def work_dir, do: Path.join(File.cwd!(), "_gla")
@@ -248,8 +267,47 @@ defmodule GlaPlus.TLC do
   @spec run(Path.t(), keyword()) :: {:finished | :timeout, String.t()}
   def run(dir, opts \\ []) do
     config = Keyword.get(opts, :config, "MC.cfg")
-    GlaPlus.Profile.phase({:tlc, config, :launch})
     timeout = Keyword.get(opts, :timeout, 300)
+
+    result =
+      case Process.get({FollowUp, dir}) do
+        :start when config == "MC.cfg" ->
+          Process.delete({FollowUp, dir})
+          launch(dir, config, opts, timeout, true)
+
+        {port, tmp, main} when config in ["outcomes.cfg", "witness.cfg"] ->
+          follow(port, tmp, main, dir, config, timeout) ||
+            launch(dir, config, opts, timeout, false)
+
+        _ ->
+          launch(dir, config, opts, timeout, false)
+      end
+
+    GlaPlus.Profile.phase(:result)
+    File.write!(Path.join(dir, Path.rootname(config) <> ".out"), elem(result, 1))
+    result
+  end
+
+  defp follow(port, tmp, main, dir, config, timeout) do
+    with request when is_binary(request) <- FollowUp.request(dir, config),
+         {:os_pid, os_pid} <- Port.info(port, :os_pid) do
+      GlaPlus.Profile.phase({:tlc, config, :initial})
+      File.write!(Path.join(tmp, "request"), request)
+      File.rename!(Path.join(tmp, "request"), Path.join(tmp, "follow"))
+      deadline = System.monotonic_time(:millisecond) + timeout * 1000
+
+      case collect(port, os_pid, deadline, []) do
+        {out, :timeout} -> {:timeout, out}
+        {out, :finished} -> if FollowUp.valid?(config, main, out), do: {:finished, out}
+        _ -> nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp launch(dir, config, opts, timeout, share) do
+    GlaPlus.Profile.phase({:tlc, config, :launch})
     workers = Keyword.get(opts, :workers, 1)
     meta = Path.join(dir, "states_" <> Path.rootname(config))
     File.rm_rf!(meta)
@@ -278,9 +336,9 @@ defmodule GlaPlus.TLC do
           # a long stretch of pure code is one deeply nested expression
           "-Xss1g",
           "-cp",
-          classpath(dir, config, tmp, opts),
-          "tlc2.TLC"
+          classpath(dir, config, tmp, opts, share)
         ] ++
+        if(share, do: ["FollowUp", tmp], else: ["tlc2.TLC"]) ++
         no_spec_te() ++
         simulate(Keyword.get(opts, :simulate)) ++
         [
@@ -318,11 +376,15 @@ defmodule GlaPlus.TLC do
     {:os_pid, os_pid} = Port.info(port, :os_pid)
     deadline = System.monotonic_time(:millisecond) + timeout * 1000
     {out, code} = collect(port, os_pid, deadline, [])
-    GlaPlus.Profile.phase(:result)
-    forget(port)
-    remove!(tmp)
+
+    if share and code == :finished do
+      Process.put({FollowUp, dir}, {port, tmp, out})
+    else
+      forget(port)
+      remove!(tmp)
+    end
+
     remove!(meta)
-    File.write!(Path.join(dir, Path.rootname(config) <> ".out"), out)
     {if(code == :timeout, do: :timeout, else: :finished), out}
   end
 
@@ -331,20 +393,28 @@ defmodule GlaPlus.TLC do
   @external_resource @fp_java
   @fp_source File.read!(@fp_java)
 
+  @follow_java Path.join([__DIR__, "..", "..", "priv", "java", "follow", "MC.java"])
+  @external_resource @follow_java
+  @follow_source File.read!(@follow_java)
+
   # TLC discovers operator overrides by module name on the class path.
   # Compile once per VM, then put the classes in each run's private directory.
-  defp classpath(dir, config, tmp, opts) do
+  defp classpath(dir, config, tmp, opts, share) do
     jar = jar!()
 
-    if System.get_env("GLA_FAST_FP") == "1" and is_nil(opts[:simulate]) and
-         File.read!(Path.join(dir, config)) =~ "VIEW GlaFpView" do
+    if share or
+         (System.get_env("GLA_FAST_FP") == "1" and is_nil(opts[:simulate]) and
+            File.read!(Path.join(dir, config)) =~ "VIEW GlaFpView") do
       if jar_sha256() != @jar_sha256,
         do: raise("GLA_FAST_FP needs the pinned TLC 1.7.4 jar")
 
       classes = Path.join(tmp, "classes")
       File.mkdir!(classes)
 
-      for {file, bytes} <- once({:fp_classes, @fp_source}, fn -> compile_view(jar, classes) end),
+      source = if share, do: @follow_source, else: @fp_source
+
+      for {file, bytes} <-
+            once({:classes, source}, fn -> compile_helper(jar, classes, source) end),
           do: File.write!(Path.join(classes, file), bytes)
 
       Enum.join([jar, classes], if(match?({:win32, _}, :os.type()), do: ";", else: ":"))
@@ -357,7 +427,7 @@ defmodule GlaPlus.TLC do
       reraise error, __STACKTRACE__
   end
 
-  defp compile_view(jar, classes) do
+  defp compile_helper(jar, classes, code) do
     compiler =
       Path.join(
         Path.dirname(java!()),
@@ -368,7 +438,7 @@ defmodule GlaPlus.TLC do
       do: raise("GLA_FAST_FP needs javac next to the selected java executable")
 
     source = Path.join(Path.dirname(classes), "MC.java")
-    File.write!(source, @fp_source)
+    File.write!(source, code)
     args = ["--release", "11", "-proc:none", "-cp", jar, "-d", classes, source]
 
     case cmd(compiler, args, stderr_to_stdout: true) do
@@ -376,7 +446,7 @@ defmodule GlaPlus.TLC do
         for file <- File.ls!(classes), do: {file, File.read!(Path.join(classes, file))}
 
       {output, _} ->
-        raise "compiling the TLC fingerprint cache failed: #{output}"
+        raise "compiling the TLC helper failed: #{output}"
     end
   end
 
@@ -415,11 +485,9 @@ defmodule GlaPlus.TLC do
           # 0.4 s to exit, doing nothing: it gives a thread that waits for
           # connections (TLC's set of fingerprints is an object for remote
           # calls) time to come back. That is a quarter of a small check,
-          # so it is not waited for: the watcher ends the JVM. (An output
-          # without the line, of a module with an error, ends with the JVM.)
-          close(port)
-          flush(port)
-          {IO.iodata_to_binary(acc), 0}
+          # so the caller closes the port here or after its second search.
+          # An output without the line ends with the JVM.
+          {IO.iodata_to_binary(acc), :finished}
         else
           collect(port, os_pid, deadline, acc, last)
         end

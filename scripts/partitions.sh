@@ -48,6 +48,12 @@ if [ "$TIER" = fast ]; then
     GLA_FUZZ_HAND="${GLA_FUZZ_HAND:-1}" GLA_FUZZ_NODES="${GLA_FUZZ_NODES:-2}"
 fi
 
+shard=""
+if [ "$1" = --shard ]; then
+  [ "$#" -eq 2 ] && [ -n "$2" ] || { echo "use --shard INDEX/COUNT alone" >&2; exit 1; }
+  shard=$2
+  shift 2
+fi
 files=""
 for arg; do
   shift
@@ -91,12 +97,11 @@ export GLA_TIMES="$OUT/times.csv"
 printf '%s\n' $files | awk -F, -v tier="${TIER%%-*}" '
   FILENAME != "-" { if ($1 == tier) ms[$2] = $3; next }
   { f = $1; sub(/:.*/, "", f); print (f in ms ? ms[f] : 20000), $1 }
-' test/support/times.csv - | sort -k1,1rn -k2 | awk -v parts="$PARTS" -v out="$OUT" '
-  { best = 1
-    for (i = 2; i <= parts; i++) if (sum[i] < sum[best]) best = i
-    sum[best] += $1 + 200
-    print $2 > (out "/" best ".files") }
-'
+' test/support/times.csv - | LC_ALL=C sort -k1,1rn -k2 |
+  awk -v parts="$PARTS" -v out="$OUT" -v shard="$shard" -f scripts/assign.awk || exit 1
+
+# Only this host should run the timing tests of its assigned files.
+if [ -n "$shard" ]; then files=$(cat "$OUT"/*.files) || exit 1; fi
 
 # (a clone where the disk can)
 clone() { cp -cR "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -R "$1" "$2"; }; }

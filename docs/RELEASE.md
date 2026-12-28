@@ -111,6 +111,20 @@ script takes the median time per test file across runs of the same tier.
 Refresh the fast tier separately with `elixir scripts/times.exs _gla/check/times.csv`
 after a complete fast run.
 
+### Splitting the matrix across hosts
+
+On two hosts with the same commit, version pairs and tier, run
+`scripts/matrix.sh --shard 1/2` on one and `scripts/matrix.sh --shard 2/2`
+on the other. Each host runs its pairs in sequence. Both must pass for
+the matrix to pass. The summary identifies the shard and the logs go
+under `shard-1-of-2` and `shard-2-of-2` in the matrix directory.
+
+Each file belongs to one host, including its timing tests. The split uses
+the committed file weights before choosing local partitions, so `PARTS`
+can differ between hosts. Use the same shard count everywhere and run
+every index from 1 through that count. File and test filters cannot be
+combined with `--shard`.
+
 ## Large random campaigns are not a gate
 
 `scripts/fuzz.sh` runs the generators with several times the programs of

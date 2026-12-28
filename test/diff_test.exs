@@ -30,6 +30,96 @@ defmodule GlaPlus.DiffTest do
     assert out =~ "requires search: :exhaustive"
   end
 
+  test "exits require opt-in and clients that finish", %{tmp_dir: dir} do
+    s = %{clients: [alice: {Fix.Client, :run, []}], expect_exit: [alice: :normal]}
+    assert catch_exit(Diff.run([scenario(dir, s)])) == {:shutdown, 2}
+    assert_received {:mix_shell, :error, [out]}
+    assert out =~ "--exits"
+
+    path = scenario(dir, Map.put(s, :keep_alive, [:alice]))
+    assert catch_exit(Diff.run([path, "--exits"])) == {:shutdown, 2}
+    assert_received {:mix_shell, :error, [out]}
+    assert out =~ "keep_alive"
+  end
+
+  test "a trial cannot compare a reference in the exit reason or a stacktrace" do
+    for {reason, problem} <- [
+          {%{nested: [1 | make_ref()]}, "reference"},
+          {{:oops, []}, "stacktrace"}
+        ] do
+      s = GlaPlus.Scenario.new(%{name: "diff", clients: [alice: {:erlang, :exit, [reason]}]})
+      assert {:incomplete, why} = GlaPlus.Diff.trial(s, [], 1, :exits)
+      assert why =~ problem
+    end
+  end
+
+  @tag :full
+  @tag :tlc
+  test "a returned exit tuple and a real exit are distinct, including the reason", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "exit.ex"), """
+    defmodule Fix.DiffExit do
+      def returns, do: {:exit, :normal}
+      def exits, do: exit(:normal)
+    end
+    """)
+
+    path =
+      scenario(dir, %{
+        files: ["exit.ex"],
+        clients: [alice: {Fix.DiffExit, :returns, []}, bob: {Fix.DiffExit, :exits, []}],
+        expect_exit: [bob: :normal, bob: :shutdown]
+      })
+
+    args = [path, "--exits", "--trials", "1"]
+    Diff.run(args)
+    assert_received {:mix_shell, :info, ["BEAM trials: 1. Distinct joint outcomes: 1." <> _]}
+    assert_received {:mix_shell, :info, ["Model results not sampled: 0"]}
+
+    # Both reasons are allowed. Changing only the model's exit reason
+    # must still break the comparison.
+    fixed = "reason |-> reason]]\n  /\\ frame'  = [frame EXCEPT ![p] = DeadFrame]"
+    change = {String.replace(fixed, "|-> reason", ~s/|-> TAtom("shutdown")/), fixed}
+
+    GlaPlus.Fuzz.Race.with_kernel(change, fn ->
+      assert catch_exit(Diff.run(args)) == {:shutdown, 1}
+      assert_received {:mix_shell, :error, [out]}
+      assert out =~ "missing from the model"
+      assert out =~ "alice: {:ok, {:exit, :normal}}"
+      assert out =~ "bob: {:exit, :normal}"
+      assert out =~ "bob: {:exit, :shutdown}"
+    end)
+  end
+
+  @tag :full
+  @tag :tlc
+  test "one nonportable model outcome prevents sampling even with a plain alternative", %{
+    tmp_dir: dir
+  } do
+    File.write!(Path.join(dir, "pid.ex"), """
+    defmodule Fix.DiffPid do
+      def offer(peer), do: send(peer, :ready)
+      def wait do
+        receive do
+          :ready -> :ok
+        after
+          0 -> %{owner: self()}
+        end
+      end
+    end
+    """)
+
+    path =
+      scenario(dir, %{
+        files: ["pid.ex"],
+        clients: [alice: {Fix.DiffPid, :wait, []}, bob: {Fix.DiffPid, :offer, [{:pid, :alice}]}]
+      })
+
+    assert catch_exit(Diff.run([path, "--exits", "--trials", "1"])) == {:shutdown, 2}
+    assert_received {:mix_shell, :error, [out]}
+    assert out =~ "model: alice"
+    assert out =~ "pid"
+  end
+
   @tag :full
   @tag :tlc
   test "a violation of an original property is separate from the observed returns" do

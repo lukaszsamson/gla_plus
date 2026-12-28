@@ -50,7 +50,8 @@ defmodule GlaPlus.Step155GlobalRacesTest do
           bounds: %{max_spawns: 1}
         },
         Map.new(opts)
-      )
+      ),
+      one_outcome_trace: false
     )
   end
 
@@ -72,7 +73,8 @@ defmodule GlaPlus.Step155GlobalRacesTest do
           bounds: %{max_spawns: 1}
         },
         Map.new(opts)
-      )
+      ),
+      one_outcome_trace: false
     )
   end
 

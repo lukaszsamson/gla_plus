@@ -37,7 +37,8 @@ defmodule GlaPlus.Step122DownInTransitTest do
           checks: [:one_outcome]
         },
         Map.new(opts)
-      )
+      ),
+      one_outcome_trace: false
     )
   end
 

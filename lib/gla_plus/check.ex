@@ -237,6 +237,9 @@ defmodule GlaPlus.Check do
   @doc """
   With `cache: true`, reuse the TLC output of a previous exhaustive pass.
   With `diagnose: true`, include shared ETS lookup keys in the raw TLC trace.
+  With `one_outcome_trace: false`, report all observations and the same
+  verdict for `:one_outcome` without a second search for an example trace.
+  Leave this enabled for replay.
   """
   @spec run(Scenario.t() | map(), keyword()) :: t()
   def run(scenario, opts) do
@@ -251,6 +254,7 @@ defmodule GlaPlus.Check do
     result =
       run_steps(scenario, %{
         cache: opts[:cache] == true and scenario.search == :exhaustive,
+        one_outcome_trace: opts[:one_outcome_trace] != false,
         # Custom TLA+ can inspect last.loc directly. Leave it alone there.
         trace_ets:
           opts[:diagnose] == true and scenario.shared_ets and is_nil(scenario.props) and
@@ -400,7 +404,7 @@ defmodule GlaPlus.Check do
   defp run_scenario(scenario, options) do
     case build(scenario, trace_ets: options.trace_ets) do
       %__MODULE__{} = result -> result
-      model -> check(model, options.cache)
+      model -> check(model, options)
     end
   end
 
@@ -669,7 +673,7 @@ defmodule GlaPlus.Check do
     }
   end
 
-  defp check(model, cache) do
+  defp check(model, options) do
     %{scenario: scenario, dir: dir, compiled: compiled} = model
 
     result = %__MODULE__{
@@ -679,7 +683,7 @@ defmodule GlaPlus.Check do
     }
 
     Process.put(:gla_tlc_runs, [])
-    key = if cache, do: GlaPlus.CheckCache.key(dir, scenario)
+    key = if options.cache, do: GlaPlus.CheckCache.key(dir, scenario)
 
     {out, hit} =
       case GlaPlus.CheckCache.fetch(key) do
@@ -700,7 +704,7 @@ defmodule GlaPlus.Check do
          else: result
 
     result =
-      one_outcome(result, dir, scenario, model.constants, model.extends)
+      one_outcome(result, model, options.one_outcome_trace)
       |> not_covered(never_held(out, scenario))
       |> ends_not_known(scenario)
 
@@ -2305,53 +2309,56 @@ defmodule GlaPlus.Check do
   # :one_outcome: every finished run ends with the same observation. A
   # pass with more than one is a counterexample; its trace is a run that
   # ends with another observation than the first that was printed.
-  defp one_outcome(
-         %{kind: :pass, terminals: [_, _ | _]} = result,
-         dir,
-         scenario,
-         constants,
-         extends
-       ) do
-    if :one_outcome in scenario.checks do
-      main = File.read!(Path.join(dir, "MC.out"))
-      [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
+  defp one_outcome(%{kind: :pass, terminals: [_, _ | _]} = result, model, trace?) do
+    if :one_outcome in model.scenario.checks do
+      trace = if trace?, do: outcome_trace(model), else: []
+      reason = "the finished runs end with #{length(result.terminals)} different observations"
 
-      File.write!(
-        Path.join(dir, "MC.tla"),
-        RunDir.root(
-          extends,
-          observation(scenario),
-          scenario.bounds,
-          extra(scenario),
-          "GlaCheck_one_outcome == (halt = <<>> /\\ Ended) => GlaObs = #{first}\n"
-        )
-      )
-
-      File.write!(
-        Path.join(dir, "witness.cfg"),
-        RunDir.cfg(
-          constants,
-          (generic(scenario) -- ["GlaTerminalProbe"]) ++ ["GlaCheck_one_outcome"]
-        )
-      )
-
-      witness = tlc(dir, "witness.cfg", scenario)
+      detail =
+        if trace == [], do: "", else: "; the trace is a run that ends with another than the first"
 
       %{
         result
         | kind: :counterexample,
           property: "one_outcome",
           violated: %{kind: :one_outcome},
-          reason:
-            "the finished runs end with #{length(result.terminals)} different observations; the trace is a run that ends with another than the first",
-          trace: if(match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: [])
+          reason: reason <> detail,
+          trace: trace
       }
     else
       result
     end
   end
 
-  defp one_outcome(result, _dir, _scenario, _constants, _extends), do: result
+  defp one_outcome(result, _model, _trace?), do: result
+
+  defp outcome_trace(%{dir: dir, scenario: scenario, constants: constants, extends: extends}) do
+    main = File.read!(Path.join(dir, "MC.out"))
+    [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
+
+    File.write!(
+      Path.join(dir, "MC.tla"),
+      RunDir.root(
+        extends,
+        observation(scenario),
+        scenario.bounds,
+        extra(scenario),
+        "GlaCheck_one_outcome == (halt = <<>> /\\ Ended) => GlaObs = #{first}\n"
+      )
+    )
+
+    File.write!(
+      Path.join(dir, "witness.cfg"),
+      RunDir.cfg(
+        constants,
+        (generic(scenario) -- ["GlaTerminalProbe"]) ++ ["GlaCheck_one_outcome"]
+      )
+    )
+
+    witness = tlc(dir, "witness.cfg", scenario)
+
+    if match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: []
+  end
 
   defp add_terminals(result, dir, compiled, scenario) do
     out = tlc(dir, "outcomes.cfg", scenario)

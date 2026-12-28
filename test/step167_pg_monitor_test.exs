@@ -20,14 +20,17 @@ defmodule GlaPlus.Step167PgMonitorTest do
   end
 
   defp single(fun, spawns \\ 1) do
-    Check.run(%{
-      name: "pg_mon_#{fun}",
-      files: [@file_],
-      clients: [alice: {PgMonitor, fun, []}],
-      keep_alive: [:alice],
-      bounds: %{max_spawns: spawns},
-      checks: [:one_outcome]
-    })
+    Check.run(
+      %{
+        name: "pg_mon_#{fun}",
+        files: [@file_],
+        clients: [alice: {PgMonitor, fun, []}],
+        keep_alive: [:alice],
+        bounds: %{max_spawns: spawns},
+        checks: [:one_outcome]
+      },
+      one_outcome_trace: false
+    )
   end
 
   test "group and scope snapshots, selective demonitor and mailbox flush" do
@@ -66,7 +69,8 @@ defmodule GlaPlus.Step167PgMonitorTest do
           checks: [:one_outcome]
         },
         Map.new(opts)
-      )
+      ),
+      one_outcome_trace: false
     )
   end
 

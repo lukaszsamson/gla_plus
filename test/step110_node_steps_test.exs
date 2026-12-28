@@ -73,8 +73,13 @@ defmodule GlaPlus.Step110NodeStepsTest do
   # the scenario with the steps apart and together: the same verdict
   # and the same ends of runs
   defp both(name, funs, opts \\ []) do
-    apart = Check.run(three(name <> "_apart", funs, opts))
-    together = Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts))
+    apart = Check.run(three(name <> "_apart", funs, opts), one_outcome_trace: false)
+
+    together =
+      Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts),
+        one_outcome_trace: false
+      )
+
     assert together.kind == apart.kind, Check.format(together)
     assert together.property == apart.property
     assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)

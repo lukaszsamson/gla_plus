@@ -41,7 +41,7 @@ defmodule GlaPlus.Step119LateLookupTest do
   end
 
   defp check(scenario) do
-    r = Check.run(scenario)
+    r = Check.run(scenario, one_outcome_trace: false)
 
     assert (r.kind == :pass and r.exhaustive) or
              {r.kind, r.property} == {:counterexample, "one_outcome"},

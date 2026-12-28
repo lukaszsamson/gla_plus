@@ -73,7 +73,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
   end
 
   defp in_model(name, left, right, opts) do
-    r = Check.run(scenario(name, left, right, opts))
+    r = Check.run(scenario(name, left, right, opts), one_outcome_trace: false)
 
     assert (r.kind == :pass and r.exhaustive) or
              {r.kind, r.property} == {:counterexample, "one_outcome"},

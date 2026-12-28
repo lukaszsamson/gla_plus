@@ -37,7 +37,8 @@ defmodule GlaPlus.Step120DeadMonitorTest do
             checks: [:one_outcome]
           },
           Map.new(opts)
-        )
+        ),
+        one_outcome_trace: false
       )
 
     assert (r.kind == :pass and r.exhaustive) or

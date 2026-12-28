@@ -60,10 +60,12 @@ defmodule GlaPlus.Step123NamedTogetherTest do
   # the scenario with the steps apart and together: the steps stay
   # together, the same verdict and the same ends of runs
   defp both(scenario) do
-    apart = Check.run(%{scenario | name: scenario.name <> "_apart"})
+    apart = Check.run(%{scenario | name: scenario.name <> "_apart"}, one_outcome_trace: false)
 
     together =
-      Check.run(Map.put(%{scenario | name: scenario.name <> "_together"}, :node_steps, :together))
+      Check.run(Map.put(%{scenario | name: scenario.name <> "_together"}, :node_steps, :together),
+        one_outcome_trace: false
+      )
 
     assert (apart.kind == :pass and apart.exhaustive) or
              {apart.kind, apart.property} == {:counterexample, "one_outcome"},

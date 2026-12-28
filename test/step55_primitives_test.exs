@@ -7,8 +7,7 @@ defmodule GlaPlus.Step55PrimitivesTest do
   under it wrong; so the cases are many and small.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -18,33 +17,25 @@ defmodule GlaPlus.Step55PrimitivesTest do
 
   setup_all do
     Loader.compile_file(@file_)
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp model(fun, exits, mod \\ Fix.Prim, file \\ @file_, opts \\ %{}) do
-    r =
-      Check.run(
-        Map.merge(
-          %{
-            name: "prim_#{fun}",
-            files: [file],
-            props: "scenarios/results_props.tla",
-            observe: true,
-            clients: [c1: {mod, fun, []}],
-            expect_exit: exits,
-            clock: :quiet,
-            bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 4}
-          },
-          opts
-        )
+  groups = fn funs, separate -> ModelBatch.groups(Enum.map(funs, &{&1, &1, []}), separate) end
+
+  defp model(batches, group, mod, file, fun, exits, opts) do
+    spec =
+      Map.merge(
+        %{
+          name: "prim",
+          files: [file],
+          expect_exit: exits,
+          clock: :quiet,
+          bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 4}
+        },
+        opts
       )
 
-    results =
-      for obs <- r.terminals || [] do
-        ["ok", v] = Value.get(obs, {:mv, "c1"})
-        Value.to_elixir(v)
-      end
-
+    {r, results} = ModelBatch.run(batches, spec, mod, group, fun)
     {r, results |> Enum.uniq() |> Enum.sort()}
   end
 
@@ -74,21 +65,36 @@ defmodule GlaPlus.Step55PrimitivesTest do
     alias_demonitor: [[], [:before]]
   }
 
-  for fun <- ~w(link_dead link_dead_trapping linked_normal_exit kill_trapping unlink_then_crash
+  for group <-
+        groups.(
+          ~w(link_dead link_dead_trapping linked_normal_exit kill_trapping unlink_then_crash
         exit_self_trapping exit_normal_to_other crash_takes_linked monitor_dead demonitor_flush
         demonitor_info monitor_twice monitor_name monitor_no_name alias_unalias alias_demonitor
         alias_ends_with_down alias_explicit_survives alias_of_other cancel_before cancel_after
         timer_order start_timer_shape timer_to_dead read_timer name_free_after_death
         send_to_no_name unregister_unknown raise_in_spawned throw_in_spawned after_runs
-        catch_kinds reraise_keeps call_dead)a do
+        catch_kinds reraise_keeps call_dead)a,
+          [:monitor_dead | Map.keys(@exits)]
+        ),
+      {fun, _, _} <- group do
     if fun not in [:monitor_dead], do: @tag(:full)
 
-    test "#{fun}" do
+    test "#{fun}", %{batches: batches} do
       fun = unquote(fun)
       expected = beam(fun)
       # (apply/3: each test has one constant for `fun`, which the compiler
       # would otherwise warn about as a key the map does not have)
-      {r, results} = model(fun, apply(Map, :get, [@exits, fun, []]))
+      {r, results} =
+        model(
+          batches,
+          unquote(Macro.escape(group)),
+          Fix.Prim,
+          @file_,
+          fun,
+          apply(Map, :get, [@exits, fun, []]),
+          %{}
+        )
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
 
       case apply(Map, :get, [@either, fun, nil]) do
@@ -108,12 +114,17 @@ defmodule GlaPlus.Step55PrimitivesTest do
       :ok
     end
 
-    for fun <- ~w(owner_dies heir_inherits give_away protected_table private_table named_table
+    for group <-
+          groups.(
+            ~w(owner_dies heir_inherits give_away protected_table private_table named_table
           kinds lookups selects unique_two_processes duplicate_two_processes via_name_freed
-          registry_dies unknown_registry)a do
+          registry_dies unknown_registry)a,
+            [:kinds, :registry_dies]
+          ),
+        {fun, _, _} <- group do
       if fun not in [:kinds], do: @tag(:full)
 
-      test "#{fun}" do
+      test "#{fun}", %{batches: batches} do
         fun = unquote(fun)
         expected = beam(fun, Fix.Prim2)
 
@@ -121,7 +132,15 @@ defmodule GlaPlus.Step55PrimitivesTest do
           apply(Keyword, :get, [[registry_dies: [spawned1: :killed, spawned2: :killed]], fun, []])
 
         {r, results} =
-          model(fun, exits, Fix.Prim2, "test/fixtures/primitives2.ex", %{shared_ets: true})
+          model(
+            batches,
+            unquote(Macro.escape(group)),
+            Fix.Prim2,
+            "test/fixtures/primitives2.ex",
+            fun,
+            exits,
+            %{shared_ets: true}
+          )
 
         assert r.kind == :pass and r.exhaustive, Check.format(r)
 

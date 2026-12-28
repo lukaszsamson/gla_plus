@@ -6,7 +6,7 @@ defmodule GlaPlus.Step63RegexTest do
   TLC), and then through the model on a number of calls.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias GlaPlus.TLC.Value
   alias GlaPlus.Models.Regex, as: Rx
   alias Fix.Rx, as: F
@@ -17,7 +17,7 @@ defmodule GlaPlus.Step63RegexTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/rx.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
   test "greedy character classes give bytes back to the suffix up to their minimum" do
@@ -152,16 +152,22 @@ defmodule GlaPlus.Step63RegexTest do
     assert Enum.count(results, &(&1 == :same)) > n * share
   end
 
+  @rx %{
+    name: "rx",
+    files: ["test/fixtures/rx.ex"],
+    bounds: %{max_mailbox: 2, min_int: -10, max_int: 5000, max_timer_fires: 0}
+  }
+
   defp in_model(fun, args) do
     r =
-      Check.run(%{
-        name: "rx_#{fun}",
-        files: ["test/fixtures/rx.ex"],
-        clients: [c1: {F, fun, args}],
-        bounds: %{max_mailbox: 2, min_int: -10, max_int: 5000, max_timer_fires: 0},
-        props: "scenarios/results_props.tla",
-        observe: true
-      })
+      Check.run(
+        Map.merge(@rx, %{
+          name: "rx_#{fun}",
+          clients: [c1: {F, fun, args}],
+          props: "scenarios/results_props.tla",
+          observe: true
+        })
+      )
 
     results =
       for obs <- r.terminals || [] do
@@ -174,45 +180,48 @@ defmodule GlaPlus.Step63RegexTest do
     {r, results}
   end
 
-  for {fun, arg} <- [
-        {:match, "AAb"},
-        {:match, "ba"},
-        {:op, "ab12"},
-        {:op, "x"},
-        {:run, "to: bob@example.com."},
-        {:run, "nobody"},
-        {:backtrack, "abCabc"},
-        {:self_reference, "a"},
-        {:run_index, "aabbba"},
-        {:run_rest, "ac"},
-        {:run_rest, "x"},
-        {:named, "port=80;"},
-        {:named, "none"},
-        {:scan, "1a 2 3b"},
-        {:scan_empty, "baac"},
-        {:replace, "a=1, b=22"},
-        {:replace_fun, "a1b2"},
-        {:replace_once, "banana"},
-        {:split, "a , b,c"},
-        {:split, ""},
-        {:split_opts, "-a-b-c"},
-        {:split_captures, "a,b;c"},
-        {:string_match, "abc"},
-        {:string_match, "ab1"},
-        {:string_replace, "banana"},
-        {:string_split, "a1b1c"},
-        {:compiled, "a"},
-        {:compile_opts, "xa\n"},
-        {:escape, "a.b"},
-        {:escape, "a+b"}
-      ] do
+  examples = [
+    {:match, "AAb"},
+    {:match, "ba"},
+    {:op, "ab12"},
+    {:op, "x"},
+    {:run, "to: bob@example.com."},
+    {:run, "nobody"},
+    {:backtrack, "abCabc"},
+    {:self_reference, "a"},
+    {:run_index, "aabbba"},
+    {:run_rest, "ac"},
+    {:run_rest, "x"},
+    {:named, "port=80;"},
+    {:named, "none"},
+    {:scan, "1a 2 3b"},
+    {:scan_empty, "baac"},
+    {:replace, "a=1, b=22"},
+    {:replace_fun, "a1b2"},
+    {:replace_once, "banana"},
+    {:split, "a , b,c"},
+    {:split, ""},
+    {:split_opts, "-a-b-c"},
+    {:split_captures, "a,b;c"},
+    {:string_match, "abc"},
+    {:string_match, "ab1"},
+    {:string_replace, "banana"},
+    {:string_split, "a1b1c"},
+    {:compiled, "a"},
+    {:compile_opts, "xa\n"},
+    {:escape, "a.b"},
+    {:escape, "a+b"}
+  ]
+
+  for group <- ModelBatch.indexed(for({fun, arg} <- examples, do: {fun, [arg]}), [1]),
+      {i, fun, [arg]} <- group do
     @tag :tlc
     if arg not in ["ba"], do: @tag(:full)
 
-    test "#{fun} #{inspect(arg)}: the BEAM's result" do
+    test "#{fun} #{inspect(arg)}: the BEAM's result", %{batches: batches} do
       fun = unquote(fun)
       arg = unquote(arg)
-      {r, results} = in_model(fun, [arg])
+      {r, results} = ModelBatch.run(batches, @rx, F, unquote(Macro.escape(group)), unquote(i))
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [apply(F, fun, [arg])]
     end

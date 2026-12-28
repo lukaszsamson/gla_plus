@@ -10,24 +10,24 @@ defmodule GlaPlus.Diff do
 
   # No distribution, even for the check. Load the scenario just once and
   # run its compiled files unchanged in a fresh VM for each trial.
-  def run(path, trials, timeout) do
-    with {:ok, s, beams, ends} <- peer(&model(&1, path)) do
-      sample(s, beams, ends, trials, timeout)
+  def run(path, trials, timeout, mode \\ :returns) do
+    with {:ok, s, beams, ends} <- peer(&model(&1, path, mode)) do
+      sample(s, beams, ends, trials, timeout, mode)
     end
   end
 
-  defp model(peer, path) do
-    with {:ok, s, beams} <- call(peer, :prepare, [path], 30_000),
+  defp model(peer, path, mode) do
+    with {:ok, s, beams} <- call(peer, :prepare, [path, mode], 30_000),
          # One check, possibly another search to collect observations.
          limit = min(4_294_967_295, (s.translate_timeout + 2 * s.timeout + 30) * 1000),
-         {:ok, ends} <- call(peer, :collect, [s], limit) do
+         {:ok, ends} <- call(peer, :collect, [s, mode], limit) do
       {:ok, s, beams, ends}
     end
   end
 
-  defp sample(s, beams, ends, trials, timeout) do
+  defp sample(s, beams, ends, trials, timeout, mode) do
     Enum.reduce_while(1..trials, MapSet.new(), fn i, seen ->
-      case peer(&call(&1, :trial, [s, beams, i], timeout)) do
+      case peer(&call(&1, :trial, [s, beams, i, mode], timeout)) do
         {:ok, outcome} ->
           if MapSet.member?(ends, outcome) do
             {:cont, MapSet.put(seen, outcome)}
@@ -72,7 +72,7 @@ defmodule GlaPlus.Diff do
   end
 
   @doc false
-  def prepare(path) do
+  def prepare(path, mode \\ :returns) do
     s = Scenario.load(path)
 
     cond do
@@ -85,8 +85,14 @@ defmodule GlaPlus.Diff do
       map_size(s.stubs) > 0 or s.ebin != [] ->
         {:incomplete, "cannot compare stubs or replacement ebin paths"}
 
-      s.allow_crash or s.expect_exit != [] or s.skip_generic != [] ->
-        {:incomplete, "requires normal returns and all generic safety checks"}
+      s.allow_crash or s.skip_generic != [] ->
+        {:incomplete, "requires all generic safety checks"}
+
+      mode == :returns and s.expect_exit != [] ->
+        {:incomplete, "requires normal returns (use --exits with expect_exit)"}
+
+      mode == :exits and s.keep_alive != [] ->
+        {:incomplete, "--exits cannot observe a keep_alive client after it returns"}
 
       s.search != :exhaustive ->
         {:incomplete, "requires search: :exhaustive"}
@@ -96,10 +102,10 @@ defmodule GlaPlus.Diff do
     end
   end
 
-  # Measure the set of joint returns, even if a property of the original
+  # Measure the set of joint outcomes, even if a property of the original
   # scenario would have stopped the check at the first violating state.
   @doc false
-  def collect(s) do
+  def collect(s, mode \\ :returns) do
     projected = %{
       s
       | name: "diff_#{s.name}",
@@ -123,20 +129,21 @@ defmodule GlaPlus.Diff do
         outcomes =
           for results <- ends, into: MapSet.new() do
             for name <- clients, into: %{} do
-              {:ok, value} = Map.fetch!(results, name)
-              {name, value}
+              {name, outcome(name, Map.fetch!(results, name), mode, :model)}
             end
           end
 
         {:ok, outcomes}
 
       result ->
-        {:incomplete, "no exhaustive set of client returns\n" <> Check.format(result)}
+        {:incomplete, "no exhaustive set of client outcomes\n" <> Check.format(result)}
     end
+  catch
+    {:incomplete, _} = failure -> failure
   end
 
   @doc false
-  def trial(s, beams, index) do
+  def trial(s, beams, index, mode \\ :returns) do
     for {m, bin} <- beams, do: {:module, ^m} = :code.load_binary(m, ~c"gla.diff", bin)
     ref = make_ref()
     parent = self()
@@ -159,15 +166,17 @@ defmodule GlaPlus.Diff do
 
     results =
       for {name, pid, mon} <- clients, into: %{} do
-        receive do
-          {^ref, ^pid, result} ->
-            if portable?(result),
-              do: {name, result},
-              else: throw({:incomplete, "#{name} returned a pid, port, function or reference"})
+        result =
+          receive do
+            {^ref, ^pid, value} ->
+              if mode == :exits, do: await_normal_exit(name, pid, mon)
+              {:ok, value}
 
-          {:DOWN, ^mon, :process, ^pid, reason} ->
-            throw({:incomplete, "#{name} exited: #{inspect(reason)}"})
-        end
+            {:DOWN, ^mon, :process, ^pid, reason} ->
+              {:exit, reason}
+          end
+
+        {name, outcome(name, result, mode, :beam)}
       end
 
     {:ok, results}
@@ -175,12 +184,53 @@ defmodule GlaPlus.Diff do
     {:incomplete, _} = failure -> failure
   end
 
-  # There is no cross-VM identity for these values. In particular a
-  # model reference is decoded as a tagged tuple.
-  defp portable?([h | t]), do: portable?(h) and portable?(t)
-  defp portable?(t) when is_tuple(t), do: portable?(Tuple.to_list(t))
-  defp portable?(t) when is_map(t), do: portable?(:maps.to_list(t))
-  defp portable?(t), do: not (is_pid(t) or is_port(t) or is_function(t) or is_reference(t))
+  # The model commits the return and normal termination together. A
+  # signal could kill the real client just after it sent its result.
+  defp await_normal_exit(name, pid, mon) do
+    receive do
+      {:DOWN, ^mon, :process, ^pid, :normal} -> :ok
+      {:DOWN, ^mon, :process, ^pid, _} -> throw({:incomplete, "#{name} died after returning"})
+    end
+  end
+
+  # Keep the original return-only comparison for scenarios without --exits.
+  defp outcome(_, {:ok, value}, :returns, :model), do: value
+
+  defp outcome(name, {:exit, reason}, :returns, _),
+    do: throw({:incomplete, "#{name} exited: #{inspect(reason)}"})
+
+  # The model uses [] for an exception's stacktrace. Neither truncating
+  # the real reason nor interpreting an explicit exit({reason, []}) as
+  # an exception gives an exact comparison.
+  defp outcome(name, {:exit, {_, stack}}, :exits, source) when is_list(stack),
+    do: throw({:incomplete, "#{source}: #{name} has a stacktrace-shaped exit reason"})
+
+  defp outcome(name, {tag, value} = result, mode, source) when tag in [:ok, :exit] do
+    unless portable?(value, source) do
+      why =
+        case source do
+          :model -> "model: #{name} has a possible pid, reference or function in its outcome"
+          :beam -> "#{name} has a pid, port, function or reference in its outcome"
+        end
+
+      throw({:incomplete, why})
+    end
+
+    if mode == :returns, do: value, else: result
+  end
+
+  # Model pids, references (including table ids) and functions decode
+  # to plain data. Reject ambiguous encodings even in unsampled results.
+  defp portable?({:pid, id}, :model) when is_binary(id), do: false
+  defp portable?({tag, id, _}, :model) when tag in [:ref, :ets] and is_binary(id), do: false
+  defp portable?(:function, :model), do: false
+  defp portable?([h | t], src), do: portable?(h, src) and portable?(t, src)
+  defp portable?(t, src) when is_tuple(t), do: portable?(Tuple.to_list(t), src)
+
+  defp portable?(t, src) when is_map(t),
+    do: portable?(:maps.keys(t), src) and portable?(:maps.values(t), src)
+
+  defp portable?(t, _), do: not (is_pid(t) or is_port(t) or is_function(t) or is_reference(t))
 
   defp start_servers(servers, kind, registered, pids) do
     Enum.reduce(servers, pids, fn {name, {mod, arg}}, acc ->

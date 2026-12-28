@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Gla.Diff do
-  @shortdoc "Compares sampled BEAM client returns with exhaustive model outcomes"
+  @shortdoc "Compares sampled BEAM client outcomes with exhaustive model outcomes"
   @moduledoc """
-      mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS]
+      mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits]
 
   Compares the clients' joint return values on one node. The model
   enumerates all such results in bounds, replacing the scenario's
@@ -9,9 +9,23 @@ defmodule Mix.Tasks.Gla.Diff do
   with the same compiled files. The default is ten trials, each
   with up to five seconds once the VM is up.
 
+  With `--exits`, the joint result records `{:ok, value}` for a return
+  and `{:exit, reason}` for a client that exited, even with `:normal`.
+  Declare expected exits in the scenario with `expect_exit: [alice: :bye]`.
+  The model must still pass all generic safety checks. Clients cannot
+  use `keep_alive` in this mode since a later signal can change a
+  client's final outcome after its function returned.
+
+  Use plain data. Pids, ports, references and functions cannot
+  be compared across VMs. With `--exits`, even literal data matching
+  the model's encodings (`:function`, `{:pid, name}`, `{:ref, name, n}`
+  or `{:ets, name, n}` with a binary name) gives status 2. So does
+  an exit reason shaped like `{reason, list}`, since the model
+  replaces exception stacktraces with `[]`.
+
   Exits with 1 on a BEAM result missing from the model, 2 when
   comparison is incomplete and 3 for a command error. Status 0
-  says only that the sampled returns are among those of the model.
+  says only that the sampled outcomes are among those of the model.
   It does not check the scenario's laws or establish that all model
   outcomes are possible on the BEAM.
   """
@@ -27,25 +41,31 @@ defmodule Mix.Tasks.Gla.Diff do
 
   defp compare(args) do
     {opts, paths, invalid} =
-      OptionParser.parse(args, strict: [trials: :integer, timeout: :integer])
+      OptionParser.parse(args, strict: [trials: :integer, timeout: :integer, exits: :boolean])
 
     trials = Keyword.get(opts, :trials, 10)
     timeout = Keyword.get(opts, :timeout, 5)
 
     unless invalid == [] and length(paths) == 1 and trials > 0 and timeout in 1..4_294_967 do
-      raise ArgumentError, "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS]"
+      raise ArgumentError,
+            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits]"
     end
 
     Mix.Task.run("compile")
 
+    {mode, what, label} =
+      if opts[:exits],
+        do: {:exits, "returns and exits", "outcomes"},
+        else: {:returns, "returns only", "returns"}
+
     Mix.shell().info(
-      "Comparing client returns only. Scenario properties and observations are replaced."
+      "Comparing client #{what}. Scenario properties and observations are replaced."
     )
 
-    case GlaPlus.Diff.run(hd(paths), trials, timeout * 1000) do
+    case GlaPlus.Diff.run(hd(paths), trials, timeout * 1000, mode) do
       {:sampled, count, unseen} ->
         Mix.shell().info(
-          "BEAM trials: #{trials}. Distinct joint returns: #{count}. All sampled returns are in the model."
+          "BEAM trials: #{trials}. Distinct joint #{label}: #{count}. All sampled #{label} are in the model."
         )
 
         Mix.shell().info("Model results not sampled: #{MapSet.size(unseen)}")
@@ -57,7 +77,7 @@ defmodule Mix.Tasks.Gla.Diff do
 
       {:missing, n, value, ends} ->
         Mix.shell().error(
-          "BEAM trial #{n} returned a result missing from the model: #{show(value)}\n" <>
+          "BEAM trial #{n} had a result missing from the model: #{show(value)}\n" <>
             "One of #{MapSet.size(ends)} model results: #{show(Enum.min(ends))}"
         )
 

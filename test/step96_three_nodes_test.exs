@@ -26,7 +26,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   A stop request to a remote process that never answers gives a deadlock.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelBatch, ModelCase, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -43,7 +43,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     :ok = ThreeNodes.compile(dir, [])
     :ok = ModelCase.write_fixture(dir, "test/fixtures/three_nodes.ex")
     on_exit(fn -> File.rm_rf!(dir) end)
-    {:ok, dir: dir}
+    {:ok, dir: dir, waits: ModelBatch.new()}
   end
 
   defp scenario(name, [fa, fb, fc], opts) do
@@ -279,9 +279,15 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     {bob, carol}
   end
 
+  # Both tests look for the same waits with the same seeds. Only the
+  # model searches are shared. Each test still runs its own real nodes.
+  defp model_waits(table, funs, n) do
+    ModelBatch.fetch(table, {funs, n}, fn -> search_waits(funs, n) end)
+  end
+
   # The first `n` different ones that random searches find, in order.
   # (Each search is about a second and stops at its first violation.)
-  defp model_waits(funs, n) do
+  defp search_waits(funs, n) do
     Enum.reduce_while(1..60, [], fn seed, waits ->
       r =
         Check.run(
@@ -326,7 +332,10 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # minutes): a random search finds the one that real nodes have.
   # (68,673 states and the searches; two nodes, untagged, in step 81)
   @tag :full
-  test "the winner of a name conflict reaches the third node on rejoining", %{dir: dir} do
+  test "the winner of a name conflict reaches the third node on rejoining", %{
+    dir: dir,
+    waits: table
+  } do
     funs = [:global_incumbent, :global_challenger, :global_witness]
 
     r =
@@ -346,7 +355,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     # search stops at the receive (no conflict comes); random searches
     # find that and both calls of sync/0, the one after the connection to
     # the incumbent and the one after the connection to the third node.
-    search = Task.async(fn -> model_waits(funs, 3) end)
+    search = Task.async(fn -> model_waits(table, funs, 3) end)
 
     seen =
       for _ <- 1..@trials,
@@ -404,11 +413,14 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # of the model's deadlocks. This is what the test above does with a run
   # of real nodes that does not finish, which it seldom has.
   @tag :full
-  test "real nodes: the challenger waits where a deadlock of the model has it", %{dir: dir} do
+  test "real nodes: the challenger waits where a deadlock of the model has it", %{
+    dir: dir,
+    waits: table
+  } do
     funs = [:global_incumbent, :late_challenger, :global_witness]
     opts = [connect_all: true, where: true, limit_ms: 2_500]
     original = [:global_incumbent, :global_challenger, :global_witness]
-    search = Task.async(fn -> model_waits(original, 3) end)
+    search = Task.async(fn -> model_waits(table, original, 3) end)
 
     # (in some runs the conflict comes; under load the helper may not have
     # made its monitors yet)

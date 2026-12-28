@@ -3,7 +3,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   Distributed calls compared with the same program on two peers.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, TwoNodes}
+  alias GlaPlus.{Check, ModelBatch, ModelCase, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 300_000
@@ -15,7 +15,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
     :ok = TwoNodes.compile(dir, [@fixture])
     on_exit(fn -> File.rm_rf!(dir) end)
-    {:ok, dir: dir}
+    {:ok, dir: dir, invalid: ModelBatch.new()}
   end
 
   defp scenario(left, right) do
@@ -180,6 +180,10 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
     assert outcomes(r) == [{{:ok, expected}, {:ok, :ok}}]
 
+    same_on_nodes(dir, left, extra, expected)
+  end
+
+  defp same_on_nodes(dir, left, extra, expected) do
     real =
       ModelCase.peer_trials(3, fn ->
         TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
@@ -458,14 +462,46 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     end
   end
 
-  for op <- [:call, :call_timeout, :cast, :send_request, :multicall, :multicall_timeout],
-      what <- [:module, :function, :args] do
-    @tag :full
-    test ":erpc #{op} with an invalid #{what} is badarg in the caller", %{dir: dir} do
-      same_with(dir, :invalid, [unquote(op), unquote(what)], :badarg,
+  @invalid for op <- [:call, :call_timeout, :cast, :send_request, :multicall, :multicall_timeout],
+               what <- [:module, :function, :args],
+               do: {op, what}
+
+  # All these calls must return the same answer. Keep :one_outcome and
+  # require a finished run for every choice, even when the answers agree.
+  defp invalid_calls do
+    s = scenario(:invalid, :idle)
+    alice = {Fix.InvalidCalls, :run, [{:pid, :bob}, @invalid]}
+
+    covers =
+      for {op, what} = choice <- @invalid do
+        {wrap(:invalid, [op, what]), {Fix.InvalidCalls, :rejected, [choice]}}
+      end
+
+    Check.run(
+      Map.merge(s, %{
+        files: s.files ++ ["test/fixtures/invalid_calls.ex"],
+        clients: Keyword.replace!(s.clients, :alice, alice),
         clock: :quiet,
-        bounds: %{max_int: 1000, max_spawns: 1}
-      )
+        bounds: %{max_int: 1000, max_spawns: 1},
+        cover_finally: covers,
+        observe: {Fix.InvalidCalls, :results}
+      })
+    )
+  end
+
+  for {op, what} <- @invalid do
+    @tag :full
+    test ":erpc #{op} with an invalid #{what} is badarg in the caller", %{
+      dir: dir,
+      invalid: table
+    } do
+      extra = [unquote(op), unquote(what)]
+      r = ModelBatch.fetch(table, :invalid, &invalid_calls/0)
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert outcomes(r) == [{{:ok, :badarg}, {:ok, :ok}}]
+      key = wrap(:invalid, extra)
+      assert Enum.any?(r.cover, &(&1.name == key and &1.status == :reached))
+      same_on_nodes(dir, :invalid, extra, :badarg)
     end
   end
 end

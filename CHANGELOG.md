@@ -13,6 +13,9 @@
   late message behind. The reason names the operation, what it left and the
   step that made it. `GlaPlus.Operation` marks an operation in the program;
   `Laws.covers_operation/1` is a cover for its end.
+- `Laws.cleanup_on_return/2` checks a kept client's monitors and timers
+  or all workers started during a run. Use `Laws.resources_in_use/2`
+  in `cover:` to require acquisition.
 - `Laws.no_stale_routing/2`: a request that began after its key had changed
   hands does not go to the old owner, alive or dead. With it the view has the
   registered names and the ETS tables (`names`, `tables`).
@@ -35,9 +38,6 @@
   2,000 states on the check goes on with the states of a check without them,
   and in a second run of TLC finds the whole trace. The three-node `:pg`
   program that did not end in 15 minutes takes 4 minutes.
-- `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
-  (a run that is not finished says where each process without a result
-  waits, as stack frames) and `limit_ms:`.
 - `async_signals: :all`: messages between processes of one node are on their
   way too, and arrive in a step of their own. Only the order of one sender to
   one receiver is kept, as on the BEAM. `true` and `false` are as before; any
@@ -46,8 +46,8 @@
   check covers and which it does not.
 - `mix gla.coverage SCENARIO.exs` lists the branches and clauses reached
   by a bounded exploration, with source locations. It runs separately
-  from the property check.
-
+  from the property check. Pass several scenario paths to count each
+  alternative once across their searches.
 - `GlaPlus.TwoNodes.run/5` and `GlaPlus.ThreeNodes.run/3` take `where: true`
   (a run that is not finished says where each process without a result
   waits, as stack frames) and `limit_ms:`. When a live process has no
@@ -56,8 +56,18 @@
   send messages in that callback, as in Broadway's acknowledger.
 - `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
   BEAM node with the full set of client returns in the bounded model.
+  Add `--exits` to compare client exit reasons or `--mailboxes` to compare
+  the messages left after all clients return. The latter requires a
+  closed group of clients in `keep_alive`.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
+  Set `GLA_PHASES` to an absolute file path during a suite run and use
+  `mix gla.profile --suite FILE` to total the phases and count JVM launches.
+- `scripts/matrix.sh --shard 1/2` and `--shard 2/2` split one test tier
+  across two hosts. Run both shards on the same revision and version pair.
+- The full tier can reuse an initialized TLC model for a second search
+  of the same program. Each search has its own queue, fingerprints and
+  trace. See the results guide for the limits of `GLA_SHARE_TLC`.
 - `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations
   use different keys, for example worker pids on loan from a pool.
 - A counterexample of `eventually:` without an end is the same one in every

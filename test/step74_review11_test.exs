@@ -71,6 +71,13 @@ defmodule GlaPlus.Step74Review11Test do
     assert Fuzz.Proc.compare([source], [helpers: @helpers, spawns: 8] ++ opts) == [:same]
   end
 
+  # Each alternative has its own BEAM process and starts from the same
+  # initial model state with the original spawn budget.
+  defp same_choices(programs) do
+    results = Fuzz.Proc.compare(programs, helpers: @helpers, spawns: 8, choices: true)
+    assert results == List.duplicate(:same, length(programs))
+  end
+
   describe "GenServer" do
     @tag :full
     test "a bad return value: terminate/2 runs, with the state as it was" do
@@ -79,7 +86,7 @@ defmodule GlaPlus.Step74Review11Test do
             "GenServer.cast(p, {:ret, :junk})",
             "send(p, {:ret, :junk})"
           ] do
-        same("""
+        """
         isolated(fn ->
           Process.flag(:trap_exit, true)
           {:ok, p} = GenServer.start_link(Gs, {:tell, self()})
@@ -88,8 +95,9 @@ defmodule GlaPlus.Step74Review11Test do
           t = receive do {:terminated, why} -> why after 0 -> :none end
           {is_pid(r) or r, x, t}
         end)
-        """)
+        """
       end
+      |> same_choices()
     end
 
     @tag :full
@@ -109,7 +117,7 @@ defmodule GlaPlus.Step74Review11Test do
             {"Gs", "GenServer.start_link(Gs, {:ret, {:error, :why}})"},
             {"Sm", ":gen_statem.start_link(Sm, {:ret, {:error, :why}}, [])"}
           ] do
-        same("""
+        """
         isolated(fn ->
           #{mod}
           r = #{start}
@@ -117,27 +125,29 @@ defmodule GlaPlus.Step74Review11Test do
           Process.flag(:trap_exit, true)
           {r, receive do {:EXIT, _, why} -> why after 0 -> :no_exit end}
         end)
-        """)
+        """
       end
+      |> same_choices()
     end
 
     @tag :full
     test "{:\"$gen_cast\", message} sent as a plain message is a cast" do
-      same("""
-      isolated(fn ->
-        {:ok, p} = GenServer.start_link(Gs, 0)
-        send(p, {:"$gen_cast", {:put, :viaraw}})
-        GenServer.call(p, :get)
-      end)
-      """)
-
-      same("""
-      isolated(fn ->
-        {:ok, p} = :gen_statem.start_link(Sm, [], [])
-        send(p, {:"$gen_cast", :hello})
-        :gen_statem.call(p, :get)
-      end)
-      """)
+      same_choices([
+        """
+        isolated(fn ->
+          {:ok, p} = GenServer.start_link(Gs, 0)
+          send(p, {:"$gen_cast", {:put, :viaraw}})
+          GenServer.call(p, :get)
+        end)
+        """,
+        """
+        isolated(fn ->
+          {:ok, p} = :gen_statem.start_link(Sm, [], [])
+          send(p, {:"$gen_cast", :hello})
+          :gen_statem.call(p, :get)
+        end)
+        """
+      ])
     end
 
     test "the tag of a call is [:alias | reference]; a tag of the program's own is sent as it is" do
@@ -203,7 +213,7 @@ defmodule GlaPlus.Step74Review11Test do
             ":gen_statem.cast(p, {:ret, :junk})",
             ":gen_statem.stop(p)"
           ] do
-        same("""
+        """
         isolated(fn ->
           Process.flag(:trap_exit, true)
           {:ok, p} = :gen_statem.start_link(Sm, {:tell, self(), 0}, [])
@@ -212,8 +222,9 @@ defmodule GlaPlus.Step74Review11Test do
           t = receive do {:terminated, why, state} -> {why, state} after 0 -> :none end
           {r, x, t}
         end)
-        """)
+        """
       end
+      |> same_choices()
     end
 
     @tag :full
@@ -230,14 +241,15 @@ defmodule GlaPlus.Step74Review11Test do
             "[{:timeout, 0, :e}, {:state_timeout, 0, :s}]",
             "[{:timeout, 0, :e}]"
           ] do
-        same("""
+        """
         isolated(fn ->
           {:ok, p} = :gen_statem.start_link(Sm, [], [])
           :gen_statem.cast(p, {:ret, {:keep_state_and_data, #{actions}}})
           :gen_statem.call(p, :get)
         end)
-        """)
+        """
       end
+      |> same_choices()
     end
 
     @tag :full
@@ -270,26 +282,28 @@ defmodule GlaPlus.Step74Review11Test do
             ":gen_statem.call(p, {:ret, fn from -> {:stop_and_reply, :r, [{:reply, from, :x}, :postpone]} end})",
             ":gen_statem.cast(p, {:ret, {:keep_state_and_data, [{:timeout, -1, :e}]}})"
           ] do
-        same("""
+        """
         isolated(fn ->
           Process.flag(:trap_exit, true)
           {:ok, p} = :gen_statem.start_link(Sm, 0, [])
           r = try do #{request} catch :exit, e -> e end
           {is_tuple(r) or r, receive do {:EXIT, ^p, why} -> why end}
         end)
-        """)
+        """
       end
+      |> same_choices()
 
       # (an error in init/1: start_link gives the reason as it was raised)
       for arg <- ["{:ret, :junk}", "{:raise, :why}"] do
-        same("""
+        """
         isolated(fn ->
           Process.flag(:trap_exit, true)
           r = :gen_statem.start_link(Sm, #{arg}, [])
           {r, receive do {:EXIT, _, why} -> why after 0 -> :no_exit end}
         end)
-        """)
+        """
       end
+      |> same_choices()
     end
 
     @tag :full
@@ -323,20 +337,21 @@ defmodule GlaPlus.Step74Review11Test do
 
     @tag :full
     test "Process.exit(self(), :normal), as the running Elixir has it" do
-      same("""
-      isolated(fn ->
-        Process.exit(self(), :normal)
-        receive do :never -> :x after 0 -> :survived end
-      end)
-      """)
-
-      same("""
-      isolated(fn ->
-        Process.flag(:trap_exit, true)
-        Process.exit(self(), :hello)
-        receive do {:EXIT, _, why} -> why after 0 -> :none end
-      end)
-      """)
+      same_choices([
+        """
+        isolated(fn ->
+          Process.exit(self(), :normal)
+          receive do :never -> :x after 0 -> :survived end
+        end)
+        """,
+        """
+        isolated(fn ->
+          Process.flag(:trap_exit, true)
+          Process.exit(self(), :hello)
+          receive do {:EXIT, _, why} -> why after 0 -> :none end
+        end)
+        """
+      ])
     end
 
     @tag :full

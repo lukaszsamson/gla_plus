@@ -5,6 +5,7 @@
 #
 #   scripts/matrix.sh                      the full tier of HEAD on every pair
 #   scripts/matrix.sh test/a_test.exs ...  only these files (or `mix test` options)
+#   scripts/matrix.sh --shard 1/2          one of two hosts (also run 2/2)
 #   TIER=fast scripts/matrix.sh            the fast tier (what `mix test` runs)
 #   PAIRS="1.19.7-otp-27:27.3.4.21" scripts/matrix.sh   only these pairs
 #   PARTS=4 scripts/matrix.sh              VMs for each pair (default: two for
@@ -40,6 +41,16 @@ esac
 export TIER PARTS LIMIT
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 dir=${GLA_MATRIX_DIR:-${TMPDIR:-/tmp}/gla_plus_matrix}
+label=""
+if [ "$1" = --shard ]; then
+  if [ "$#" -ne 2 ] || ! printf '%s\n' "$2" | grep -Eq '^[1-9][0-9]*/[1-9][0-9]*$' ||
+     ! [ "${2%/*}" -le "${2#*/}" ]; then
+    echo "use scripts/matrix.sh --shard INDEX/COUNT, starting at 1" >&2
+    exit 1
+  fi
+  label="shard $2 "
+  dir=$dir/shard-${2%/*}-of-${2#*/}
+fi
 mkdir -p "$dir" || exit 1
 # (physical path: the build links to priv by a relative path)
 dir=$(cd "$dir" && pwd -P) || exit 1
@@ -120,10 +131,10 @@ for pair in $PAIRS; do
   log=$dir/$name.log
   line=$(grep -E "^[0-9]+ passed, " "$log" | tail -1)
   if [ "$(tail -1 "$log")" = "exit 0" ]; then
-    echo "ok    $name  $line"
+    echo "ok    ${label}$name  $line"
   else
     failed=1
-    echo "FAIL  $name  $line  ($log, $dir/$name/)"
+    echo "FAIL  ${label}$name  $line  ($log, $dir/$name/)"
   fi
 done
 exit $failed

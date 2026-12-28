@@ -81,6 +81,21 @@ unsupported or inconclusive result and 3 when the task cannot run the
 comparison, for example because a scenario file is missing. Two
 counterexamples can agree. Neither command uses the result cache.
 
+### Sharing one model between searches
+
+With `GLA_SHARE_TLC=1`, a check can reuse the JVM and the analyzed model
+for a second search. This applies when collecting terminal observations
+after a failure or finding a witness for `:one_outcome`. Each search
+gets its own queue, fingerprint set, trace and timeout. Both searches
+still appear in the timings. The JVM closes at the end of the check.
+
+This experimental option applies to single-worker exhaustive checks
+on Unix with the pinned TLC 1.7.4 and `javac` next to `java`. Custom TLA+,
+coverage, liveness and `GLA_FAST_FP=1` use separate launches. The helper
+compiles once per BEAM VM, so it pays off most in batches. The partitioned
+full test tier enables it by default. Set `GLA_SHARE_TLC=0` for the
+ordinary launcher.
+
 ### Reusing fingerprints in a long search
 
 Try `GLA_FAST_FP=1 mix gla.coverage SCENARIO.exs --workers 4` or set the
@@ -110,8 +125,19 @@ unseen  examples/counter/counter.ex:9  Example.Counter.handle_call/3  clause #3 
 2 of 3 translated alternatives observed within bounds.
 ```
 
-Try `examples/counter/repaired.exs` to see the opposite result. For a
-condition that every check must reach, put a predicate in `cover:`.
+The repaired client only asks for `:inc`. To see all three clauses reached
+across the two scenarios, run
+
+```sh
+mix gla.coverage examples/counter/lost_update.exs examples/counter/repaired.exs
+```
+
+Each alternative counts once. A hit in either search suffices. Both
+scenarios must use the same BEAM for a shared module, so that a hit in
+one build cannot hide a missing branch in another. If any search is
+incomplete, hits still count and the remaining alternatives say
+`unknown`. For a condition that every check must reach, put a predicate
+in `cover:`.
 
 The report lists translated function clauses, branches (including
 `case` and `if`), receive clauses and their timeout arms from `files:` and
@@ -135,13 +161,13 @@ bounds. It requires `search: :exhaustive`. It skips the
 properties, observations and deadlock checks so it can keep looking
 after a violation. Run `mix gla.check` for the verdict.
 
-- Status 0 means the search completed. `unseen` applies only to this
-  scenario and its bounds.
+- Status 0 means all searches completed. `unseen` applies only to the
+  supplied scenarios and their bounds.
 - Status 2 means incomplete coverage, for example after a timeout or
   an unsupported operation. Alternatives without a hit say `unknown`.
 - Status 3 means the command could not run.
 
-## Sampling real client returns
+## Sampling real client returns and exits
 
 `mix gla.diff examples/counter/lost_update.exs --trials 10` asks whether
 the model includes the results the clients returned together on the BEAM.
@@ -149,8 +175,8 @@ It replaces the scenario's properties, checks, coverage and observation
 with a collection of the client returns. Generic safety checks still run.
 For instance, this counter's clients both return `:ok` even when they lose
 an increment. The sample can agree while `mix gla.check` finds the lost
-update. Server state, mailboxes and the order of operations are outside
-the comparison.
+update. By default server state, mailboxes and the order of operations
+are outside the comparison.
 
 Run trusted code only. The scenario and its files are loaded in a fresh
 VM. Each trial starts another unnamed VM and uses the same compiled
@@ -161,22 +187,44 @@ clients. The first client released rotates on each trial. A server can
 take a client or earlier server pid as input. Applications from the
 project are on the code path and are not started automatically.
 
-Use a one-node scenario with an exhaustive search, normal client returns
-and no stubs, replacement `ebin` paths or disabled safety checks.
-Return plain data. The command cannot compare pids, references, ports
-or functions. By default each trial gets five seconds after boot.
+The default comparison requires normal client returns. For a scenario with
+`expect_exit: [alice: :shutdown]`, add `--exits` to compare each client's
+`{:ok, value}` or `{:exit, reason}`. A client returning `{:exit, :normal}`
+and one calling `exit(:normal)` then give different results. This mode
+requires clients to terminate and refuses `keep_alive`. An exit reason
+shaped like `{reason, list}` makes the comparison incomplete because the
+model replaces an exception's stacktrace with `[]`.
+
+Use `--mailboxes` to compare each client's normal return together with
+its ordered mailbox after all clients have returned. Include every
+client in `keep_alive`. For example, a cast leaves `{:"$gen_cast", request}`,
+distinct from a plain message `{:cast, request}`. The command waits for
+all returns before each client sends a private marker to every client.
+Per-sender ordering puts any earlier messages before that marker. Each
+client removes the markers and reports the remaining messages in order.
+
+Only use this mode if all messages come from the clients themselves.
+The command refuses servers and state machines, expected exits, and model
+runs that start workers, schedule message timers or lose a client.
+Use plain data for messages too. A client death before the snapshot
+makes the trial incomplete. Use `--exits` separately to study terminating clients.
+
+Use a one-node scenario with an exhaustive search and no stubs,
+replacement `ebin` paths or disabled safety checks. Return plain data.
+The command cannot compare pids, references, ports or functions.
+By default each trial gets five seconds after boot.
 Change that with `--timeout SECONDS`. Loading the scenario and compiling
 its files gets 30 seconds. The model uses the scenario's limits, with
 an overall deadline allowing for translation, two searches and 30 seconds
 of overhead.
 
-- **0** means that every sampled return was among the model results.
+- **0** means that every sampled outcome was among the model results.
   The command counts model results that did not occur in the sample.
   The sample cannot establish that they are impossible.
-- **1** shows the first BEAM return missing from the model. Check the
+- **1** shows the first BEAM outcome missing from the model. Check the
   model's bounds and assumptions before concluding that it is a bug.
 - **2** means the comparison was incomplete. A model without exhaustive
-  results, a client crash or a trial timing out can cause this.
+  results, an unexpected client crash or a trial timeout can cause this.
 - **3** means the command could not run, for example a missing file.
 
 ## Reusing an exhaustive pass

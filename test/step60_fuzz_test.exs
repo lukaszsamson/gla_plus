@@ -14,11 +14,15 @@ defmodule GlaPlus.Step60FuzzTest do
   what was unsupported is printed with `GLA_FUZZ_REPORT=1`.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.Fuzz
+  alias GlaPlus.{Fuzz, ModelBatch}
 
   @moduletag :tlc
   @moduletag :capture_log
   @moduletag timeout: 3_600_000
+
+  setup_all do
+    {:ok, regressions: ModelBatch.new()}
+  end
 
   defp env(name, default), do: String.to_integer(System.get_env(name) || default)
 
@@ -64,8 +68,7 @@ defmodule GlaPlus.Step60FuzzTest do
     results =
       Fuzz.Proc.statement()
       |> Enum.take(statements)
-      |> Enum.uniq()
-      |> Enum.map(fn s -> {s, hd(Fuzz.Proc.compare([s]))} end)
+      |> Fuzz.Proc.compare_choices([])
 
     bad = for {s, r} <- results, r != :same, do: {s, r}
 
@@ -84,8 +87,7 @@ defmodule GlaPlus.Step60FuzzTest do
     results =
       Fuzz.Proc.statement()
       |> Enum.take(statements)
-      |> Enum.uniq()
-      |> Enum.map(fn s -> {s, hd(Fuzz.Proc.compare([s], race: true, async_signals: true))} end)
+      |> Fuzz.Proc.compare_choices(race: true, async_signals: true)
 
     bad = for {s, r} <- results, r != :same, do: {s, r}
 
@@ -175,37 +177,47 @@ defmodule GlaPlus.Step60FuzzTest do
   end
 
   # What the generator found, kept as written: each is the BEAM's result.
-  for {name, source} <- [
-        {"KeyError from a map update", ~S[%{%{nil: :ok} | a: "Abc"}]},
-        {"KeyError from :maps.get/2", ~S[:maps.get(:b, %{true: 5})]},
-        {"KeyError from Map.fetch!/2", ~S[Map.fetch!(%{3 => true}, true)]},
-        {"BadMapError", ~S[:maps.keys(" x ")]},
-        {"FunctionClauseError from a library function", ~S[List.flatten("ab")]},
-        {"FunctionClauseError from lists:reverse/1", ~S[:lists.reverse(-2)]},
-        {"FunctionClauseError from lists:seq/2", ~S[:lists.seq(4, 2)]},
-        {"list_to_binary of a binary", ~S[:erlang.list_to_binary("a,b")]},
-        {"MatchError", ~S[(fn x -> {:ok, _} = x end).(:no)]},
-        {"CaseClauseError", ~S[(fn x -> case x do 1 -> :one end end).(2)]},
-        {"WithClauseError", ~S[(fn x -> with {:ok, v} <- x do v else :never -> 0 end end).(:no)]},
-        {"BadFunctionError", ~S[(fn f -> f.() end).(:not_a_function)]},
-        {"BadArityError", ~S[(fn f -> f.(1, 2) end).(fn x -> x end)]},
-        {"BadBooleanError", ~S[(fn x -> x and true end).(1)]},
-        {"CondClauseError", ~S[(fn x -> cond do x == 1 -> :one end end).(2)]},
-        {"Tuple.insert_at/3", ~S[Tuple.insert_at({:ok}, 1, :x)]},
-        {"Tuple.duplicate/2", ~S[Tuple.duplicate(-3, 2)]},
-        {"String.duplicate/2", ~S[String.duplicate("12", 3)]},
-        {"Integer.floor_div/2 by zero", ~S[Integer.floor_div(5, 0)]},
-        {"Integer.gcd/2", ~S[Integer.gcd(2, 6)]},
-        {"inspect of a map with atom keys", ~S[inspect(%{a: 5})]},
-        {"inspect of a keyword list", ~S|inspect([a: 1, b: [c: 2]])|},
-        {"inspect of a list of characters", ~S|inspect([97, 98, 10])|},
-        {"inspect of a string with a quote and a newline", ~S|inspect("a\"b\n")|},
-        {"inspect of mixed keys", ~S|inspect(%{:a => 1, 2 => 3})|}
-      ] do
-    if name not in ["KeyError from Map.fetch!/2"], do: @tag(:full)
+  cases = [
+    {"KeyError from a map update", ~S[%{%{nil: :ok} | a: "Abc"}]},
+    {"KeyError from :maps.get/2", ~S[:maps.get(:b, %{true: 5})]},
+    {"KeyError from Map.fetch!/2", ~S[Map.fetch!(%{3 => true}, true)]},
+    {"BadMapError", ~S[:maps.keys(" x ")]},
+    {"FunctionClauseError from a library function", ~S[List.flatten("ab")]},
+    {"FunctionClauseError from lists:reverse/1", ~S[:lists.reverse(-2)]},
+    {"FunctionClauseError from lists:seq/2", ~S[:lists.seq(4, 2)]},
+    {"list_to_binary of a binary", ~S[:erlang.list_to_binary("a,b")]},
+    {"MatchError", ~S[(fn x -> {:ok, _} = x end).(:no)]},
+    {"CaseClauseError", ~S[(fn x -> case x do 1 -> :one end end).(2)]},
+    {"WithClauseError", ~S[(fn x -> with {:ok, v} <- x do v else :never -> 0 end end).(:no)]},
+    {"BadFunctionError", ~S[(fn f -> f.() end).(:not_a_function)]},
+    {"BadArityError", ~S[(fn f -> f.(1, 2) end).(fn x -> x end)]},
+    {"BadBooleanError", ~S[(fn x -> x and true end).(1)]},
+    {"CondClauseError", ~S[(fn x -> cond do x == 1 -> :one end end).(2)]},
+    {"Tuple.insert_at/3", ~S[Tuple.insert_at({:ok}, 1, :x)]},
+    {"Tuple.duplicate/2", ~S[Tuple.duplicate(-3, 2)]},
+    {"String.duplicate/2", ~S[String.duplicate("12", 3)]},
+    {"Integer.floor_div/2 by zero", ~S[Integer.floor_div(5, 0)]},
+    {"Integer.gcd/2", ~S[Integer.gcd(2, 6)]},
+    {"inspect of a map with atom keys", ~S[inspect(%{a: 5})]},
+    {"inspect of a keyword list", ~S|inspect([a: 1, b: [c: 2]])|},
+    {"inspect of a list of characters", ~S|inspect([97, 98, 10])|},
+    {"inspect of a string with a quote and a newline", ~S|inspect("a\"b\n")|},
+    {"inspect of mixed keys", ~S|inspect(%{:a => 1, 2 => 3})|}
+  ]
 
-    test "found by the generator: #{name}" do
-      assert Fuzz.compare([unquote(source)]) == [:same]
+  fast = ["KeyError from Map.fetch!/2"]
+
+  for group <- ModelBatch.groups(cases, fast), {{name, _}, i} <- Enum.with_index(group) do
+    if name not in fast, do: @tag(:full)
+    statements = Enum.map(group, &elem(&1, 1))
+
+    test "found by the generator: #{name}", %{regressions: table} do
+      statements = unquote(statements)
+
+      results =
+        ModelBatch.fetch(table, statements, fn -> Fuzz.compare(statements, choices: true) end)
+
+      assert Enum.fetch!(results, unquote(i)) == :same
     end
   end
 end

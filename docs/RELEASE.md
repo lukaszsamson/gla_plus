@@ -94,6 +94,20 @@ Use the TLC times from `GLA_TIMING` to update `short_checks` in
 keeps one batch with your JVM settings. Timing tests run separately as
 before.
 
+To profile a partitioned run, use a fresh absolute file name per pair.
+For example, on a checkout containing the profiler:
+
+```sh
+GLA_PHASES="$PWD/otp28.tsv" PAIRS=1.20.5-otp-28:28.5.0.11 scripts/matrix.sh
+mix gla.profile --suite otp28.tsv
+```
+
+Each finished or timed out `TLC.run/2` appends one line. The report sums
+seconds across partitions, so concurrent calls overlap in wall time.
+A shared search counts as a call with no new JVM. A fallback counts one
+new JVM and includes time spent trying the shared search. Calls killed
+before returning and Java commands outside `TLC.run/2` are absent.
+
 The generators of programs run in both tiers: with the size given in
 each test in the full tier, and fewer programs in the fast one
 (`GLA_FUZZ_*` in `scripts/partitions.sh`).
@@ -110,6 +124,20 @@ log directory. Use the three completed runs of the current matrix. The
 script takes the median time per test file across runs of the same tier.
 Refresh the fast tier separately with `elixir scripts/times.exs _gla/check/times.csv`
 after a complete fast run.
+
+### Splitting the matrix across hosts
+
+On two hosts with the same commit, version pairs and tier, run
+`scripts/matrix.sh --shard 1/2` on one and `scripts/matrix.sh --shard 2/2`
+on the other. Each host runs its pairs in sequence. Both must pass for
+the matrix to pass. The summary identifies the shard and the logs go
+under `shard-1-of-2` and `shard-2-of-2` in the matrix directory.
+
+Each file belongs to one host, including its timing tests. The split uses
+the committed file weights before choosing local partitions, so `PARTS`
+can differ between hosts. Use the same shard count everywhere and run
+every index from 1 through that count. File and test filters cannot be
+combined with `--shard`.
 
 ## Large random campaigns are not a gate
 

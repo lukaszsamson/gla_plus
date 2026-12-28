@@ -68,6 +68,8 @@ defmodule GlaPlus.Laws do
     * `linearizable/3`: up to four operations, completed or pending,
       agree with a sequential reference;
     * `demand_respected/1`: each batch fits the outstanding demand for its tag;
+    * `cleanup_on_return/2`: a client returns without leaving resources in use;
+    * `resources_in_use/2`: a cover for acquisition before cleanup;
     * `no_events_after_cancel/1`: no events arrive after cancellation takes effect;
     * `delivery_accounted_for/3`: each accepted event is delivered or explicitly dropped once;
     * `read_your_writes/1`: reads reflect all earlier confirmed writes by that client to that key;
@@ -750,6 +752,54 @@ defmodule GlaPlus.Laws do
       end
 
     {Distributed, :live_workers, [low, high, skip]}
+  end
+
+  @type resource :: :monitors | :timers | :workers
+
+  @doc """
+  As an invariant, checks cleanup from the moment a kept client returns.
+  In `finally:` only the end of the run is checked, when a forgotten
+  timer might already have fired or a worker exited on its own.
+
+      keep_alive: [:owner],
+      cover: [busy: Laws.resources_in_use(:owner, [:monitors, :timers, :workers])],
+      cover_finally: [cancelled: Laws.result_in(:owner, ok: :cancelled)],
+      invariants: [Laws.cleanup_on_return(:owner, [:monitors, :timers, :workers])]
+
+  The client must stay alive and return successfully. Select one or more
+  resources that must be absent after any return, including cancellation:
+
+    * `:monitors` checks the client's entries in the model's monitor
+      set. It excludes remote monitor requests still in transit, aliases
+      and DOWN messages.
+    * `:timers` checks timers the client started, regardless of destination,
+      using the model's `read_timer` test. A timer whose message is in
+      flight or already delivered is no longer pending.
+    * `:workers` checks **all** processes started during the run, as in
+      `live_workers(0)`. The view does not attribute starts to a client.
+
+  Use `quiescent_mailboxes/1` separately to check for late messages.
+  Use covers to require acquisition and the return paths of interest.
+  """
+  @spec cleanup_on_return(atom(), [resource()]) :: GlaPlus.Scenario.law()
+  def cleanup_on_return(name, resources), do: resource_law!(:cleanup_on_return, name, resources)
+
+  @doc """
+  For `cover:`, the named client is alive with at least one of **each**
+  selected resource in use at the same time. See `cleanup_on_return/2`
+  for what is counted.
+  """
+  @spec resources_in_use(atom(), [resource()]) :: GlaPlus.Scenario.law()
+  def resources_in_use(name, resources), do: resource_law!(:resources_in_use, name, resources)
+
+  defp resource_law!(law, name, resources) do
+    unless is_atom(name) and is_list(resources) and resources != [] and
+             not List.improper?(resources) and resources -- [:monitors, :timers, :workers] == [] do
+      raise ArgumentError,
+            "#{law} takes a client name and a nonempty selection of :monitors, :timers and :workers without duplicates"
+    end
+
+    {Distributed, law, [name, resources]}
   end
 
   @doc """

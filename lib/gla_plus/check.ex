@@ -23,7 +23,7 @@ defmodule GlaPlus.Check do
   """
 
   alias GlaPlus.{Compiler, Emit, Loader, RunDir, Scenario, TLC}
-  alias GlaPlus.TLC.{Output, Value}
+  alias GlaPlus.TLC.{FollowUp, Output, Value}
 
   defstruct kind: nil,
             property: nil,
@@ -619,6 +619,11 @@ defmodule GlaPlus.Check do
   defp prepare_check(scenario, code, compiled, translate_ms, constants) do
     extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
 
+    share =
+      not is_nil(observation(scenario)) and FollowUp.enabled?(scenario) and
+        marked_indices(scenario) == [] and "GlaNoHalt" in generic(scenario) and
+        "GlaTerminalProbe" in generic(scenario)
+
     dir =
       RunDir.prepare(
         scenario.name,
@@ -632,7 +637,8 @@ defmodule GlaPlus.Check do
                 extends,
                 observation(scenario),
                 scenario.bounds,
-                extra(scenario) <> sim_normalize(scenario)
+                extra(scenario) <> sim_normalize(scenario),
+                if(share, do: FollowUp.operators(), else: "")
               ),
             "MC.cfg" =>
               cfg(
@@ -678,13 +684,20 @@ defmodule GlaPlus.Check do
       dir: dir,
       compiled: compiled,
       constants: constants,
+      share: share,
       extends: extends,
       translate_ms: translate_ms,
       code_bytes: byte_size(code)
     }
   end
 
-  defp check(model, options) do
+  defp check(%{share: true} = model, options) do
+    TLC.with_follow_up(model.dir, fn -> run_checks(model, options) end)
+  end
+
+  defp check(model, options), do: run_checks(model, options)
+
+  defp run_checks(model, options) do
     %{scenario: scenario, dir: dir, compiled: compiled} = model
 
     result = %__MODULE__{
@@ -1653,6 +1666,7 @@ defmodule GlaPlus.Check do
         ] ++
           [:system, true, false, nil] ++
           named(scenario) ++
+          Keyword.keys(resource_fields(scenario)) ++
           if(calls?(scenario),
             do: [:gla_calls, :gla_owed, :taken, :answered, :given_up],
             else: []
@@ -1663,6 +1677,25 @@ defmodule GlaPlus.Check do
                 GlaPlus.Operation.kinds(),
             else: []
           )
+  end
+
+  # Only project these resources for clients selected by a cleanup law.
+  # As in read_timer, a timer already fired or cancelled is not pending.
+  defp resource_fields(scenario) do
+    requests =
+      for {_, GlaPlus.Laws.Distributed, law, [name, resources]} <- Scenario.elixir_props(scenario),
+          law in [:cleanup_on_return, :resources_in_use],
+          resource <- resources,
+          do: {resource, name}
+
+    for {resource, field, test} <- [
+          {:monitors, :gla_monitors, &"GlaBool(\\E m \\in sys.mons : m.by = #{&1})"},
+          {:timers, :gla_timers,
+           &"GlaBool(\\E t \\in sys.timers : t.ref[1] = #{&1} /\\ ~t.gone /\\ ~t.done /\\ ~t.fly /\\ TimerHas(t))"}
+        ],
+        names = Enum.uniq(Keyword.get_values(requests, resource)),
+        names != [],
+        do: {field, tla_map(names, test)}
   end
 
   # Whether the scenario has a law of operations (GlaPlus.Operation), for
@@ -1866,6 +1899,7 @@ defmodule GlaPlus.Check do
             # started: {pid, alive?}
             started: "GlaStarted"
           ] ++
+            resource_fields(scenario) ++
             if(scenario.lifecycle, do: [history: "TList(lifecycle)"], else: []) ++
             if(calls?(scenario),
               do: [

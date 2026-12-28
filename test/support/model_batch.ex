@@ -12,6 +12,20 @@ defmodule GlaPlus.ModelBatch do
   # Owned by setup_all. Tests in one module run serially, in any order.
   def new, do: :ets.new(__MODULE__, [:public])
 
+  # Start the search only if a test that uses it was selected. Cache any
+  # returned result. A raise or exit leaves nothing for the next test.
+  def fetch(table, key, search) do
+    case :ets.lookup(table, key) do
+      [] ->
+        result = search.()
+        :ets.insert(table, {key, result})
+        result
+
+      [{_, result}] ->
+        result
+    end
+  end
+
   # Only zero-argument functions with no expected exits share a search.
   # Keep the fast-tier example and any other checks in the file independent.
   def functions(cases, fast) do
@@ -67,22 +81,13 @@ defmodule GlaPlus.ModelBatch do
   end
 
   def run(table, spec, mod, group, id) do
-    key = {spec, mod, group}
-
     {r, answers} =
-      case :ets.lookup(table, key) do
-        [] ->
-          r = batch(spec, mod, group)
-
-          ids = Map.new(Enum.with_index(group, 1), fn {{key, _, _}, i} -> {i, key} end)
-          answers = Enum.group_by(values(r), fn {i, _} -> Map.fetch!(ids, i) end, &elem(&1, 1))
-
-          :ets.insert(table, {key, r, answers})
-          {r, answers}
-
-        [{_, r, answers}] ->
-          {r, answers}
-      end
+      fetch(table, {spec, mod, group}, fn ->
+        r = batch(spec, mod, group)
+        ids = Map.new(Enum.with_index(group, 1), fn {{key, _, _}, i} -> {i, key} end)
+        answers = Enum.group_by(values(r), fn {i, _} -> Map.fetch!(ids, i) end, &elem(&1, 1))
+        {r, answers}
+      end)
 
     {r, Map.get(answers, id, [])}
   end

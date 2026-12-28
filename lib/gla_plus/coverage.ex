@@ -5,6 +5,56 @@ defmodule GlaPlus.Coverage do
   alias GlaPlus.TLC.Output
 
   def run(input) do
+    {scenario, model} = build(input)
+    {hits, reason, stats} = explore(scenario, model)
+    %{sites: sites(hits), incomplete: reason, stats: stats}
+  end
+
+  def run_many(scenarios) do
+    {hits, _, reasons} =
+      Enum.reduce(scenarios, {%{}, %{}, []}, fn {path, input}, {hits, builds, reasons} ->
+        {scenario, model} = build(input)
+        builds = check_builds(builds, path, scenario, model)
+        {observed, reason, _stats} = explore(scenario, model)
+
+        hits = Map.merge(hits, observed, fn _site, left, right -> left or right end)
+        reasons = if reason, do: ["#{path}: #{reason}" | reasons], else: reasons
+        {hits, builds, reasons}
+      end)
+
+    incomplete = if reasons != [], do: Enum.join(Enum.reverse(reasons), "\n  ")
+    %{sites: sites(hits), incomplete: incomplete}
+  end
+
+  # A later file can redefine a module, and ebin: can select a patched
+  # build with identical source positions. Check before the next load.
+  defp check_builds(builds, path, scenario, model) do
+    modules =
+      for {site, _} <- Map.get(model, :branches, %{}), into: MapSet.new(), do: elem(site.mfa, 0)
+
+    Enum.reduce(modules, builds, fn mod, acc ->
+      digest = Loader.beam_digest(mod, scenario.ebin)
+
+      case acc do
+        %{^mod => {^digest, _}} when digest != "unknown" ->
+          acc
+
+        %{^mod => {_, first}} ->
+          raise ArgumentError,
+                "cannot combine coverage for #{inspect(mod)} from different builds in #{first} and #{path}"
+
+        _ ->
+          Map.put(acc, mod, {digest, path})
+      end
+    end)
+  end
+
+  defp sites(hits) do
+    sites = for {site, hit} <- hits, do: Map.put(site, :hit, hit)
+    Enum.sort_by(sites, &{&1.file, &1.line, &1.column, &1.decision, &1.index, &1.mfa, &1.kind})
+  end
+
+  defp build(input) do
     scenario = input |> Scenario.new() |> Scenario.check_search!()
 
     if scenario.search != :exhaustive,
@@ -31,26 +81,20 @@ defmodule GlaPlus.Coverage do
         refines: []
     }
 
-    case Check.branch_model(projected) do
-      %{reason: reason} ->
-        %{sites: [], incomplete: reason, stats: %{}}
+    {scenario, Check.branch_model(projected)}
+  end
 
-      %{dir: dir, branches: branches, diagnostics: diagnostics} ->
-        {status, raw} = TLC.run(dir, workers: scenario.workers, timeout: scenario.timeout)
-        out = Output.parse(raw)
-        hits = MapSet.new(Output.printed(raw, "GLA_BRANCH"), &elem(&1, 0))
+  defp explore(_, %{reason: reason}), do: {%{}, reason, %{}}
 
-        sites =
-          for {site, id} <- branches do
-            Map.put(site, :hit, MapSet.member?(hits, id))
-          end
+  defp explore(scenario, %{dir: dir, branches: branches, diagnostics: diagnostics}) do
+    {status, raw} = TLC.run(dir, workers: scenario.workers, timeout: scenario.timeout)
+    out = Output.parse(raw)
+    ids = MapSet.new(Output.printed(raw, "GLA_BRANCH"), &elem(&1, 0))
 
-        %{
-          sites: Enum.sort_by(sites, &{&1.file, &1.line, &1.column, &1.decision, &1.index}),
-          incomplete: incomplete(status, out, diagnostics),
-          stats: out.stats
-        }
-    end
+    # Numeric ids are local to a translation. Keep the translator's full
+    # site key, including the decision number for tests on the same line.
+    hits = Map.new(branches, fn {site, id} -> {site, MapSet.member?(ids, id)} end)
+    {hits, incomplete(status, out, diagnostics), out.stats}
   end
 
   defp incomplete(:timeout, _, _), do: "TLC timed out"

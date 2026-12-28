@@ -97,8 +97,8 @@ defmodule GlaPlus.Step71StatemFuzzTest do
     seed = String.to_integer(System.get_env("GLA_FUZZ_SEED") || "20261130")
     :rand.seed(:exsss, {seed, seed, seed})
 
-    programs = Enum.uniq(for _ <- 1..n, do: program())
-    results = Enum.map(programs, fn p -> {p, hd(Fuzz.Proc.compare([p], helpers: @machine))} end)
+    programs = for _ <- 1..n, do: program()
+    results = Fuzz.Proc.compare_choices(programs, helpers: @machine)
     bad = for {p, r} <- results, r != :same, do: {p, r}
 
     assert bad == [],

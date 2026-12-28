@@ -55,7 +55,9 @@ done
 all=$(find test -name '*_test.exs' -not -path 'test/fixtures/*' | sort)
 # shellcheck disable=SC2086
 upstream=$(grep -lE '@(module|describe)?tag :upstream' $all)
+whole_suite=no
 if [ -z "$files" ]; then
+  whole_suite=yes
   case "$TIER" in
     upstream*) files=$upstream ;;
     *)
@@ -108,6 +110,23 @@ copy() {
     upstream*) [ ! -d _gla/upstream ] || clone _gla/upstream "$1/src/_gla/upstream" ;;
   esac
 }
+
+# Train HotSpot once on the small term fixture. Only the JVM classes
+# are shared. Each TLC invocation still parses and checks its own model.
+# The archive belongs to this run (same java and jar); unsupported JVMs
+# keep the usual flags. GLA_JAVA_OPTS is split on whitespace.
+archive=""
+if [ "$TIER" = full ] && [ "$whole_suite" = yes ] &&
+   [ -z "${GLA_JAVA_OPTS+x}${GLA_CHECKS+x}${GLA_FAST_FP+x}" ]; then
+  case "$#:$1:$OUT" in
+    *[[:space:]]*) ;;
+    0::*|2:--seed:*)
+      if mix run --no-compile --no-deps-check --no-start scripts/tlc_archive.exs >"$OUT/archive.log" 2>&1 &&
+         [ -s "$OUT/tlc.jsa" ]; then
+        archive=" -Xshare:auto -XX:SharedArchiveFile=$OUT/tlc.jsa"
+      fi ;;
+  esac
+fi
 
 # HotSpot's first compiler tier gets through parsing and semantic analysis
 # sooner. Keep the optimizing compiler for files with long searches (from
@@ -162,7 +181,7 @@ partition() {
   if [ -n "$long" ]; then batch "$@" $long || result=$?; fi
   [ "$result" -ne 142 ] || return 142
   if [ -n "$short" ]; then
-    GLA_JAVA_OPTS="-XX:TieredStopAtLevel=1" batch "$@" $short || result=$?
+    GLA_JAVA_OPTS="-XX:TieredStopAtLevel=1$archive" batch "$@" $short || result=$?
   fi
   return "$result"
 }

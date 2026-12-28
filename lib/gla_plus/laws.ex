@@ -77,6 +77,10 @@ defmodule GlaPlus.Laws do
     * `eventually_recovered/2`: every failed probe is followed by success within the next `bound` probes;
     * `monotonic_reads/1`: no client reads an older version of a key;
     * `exclusive_execution/1`: no two active operations use the same key;
+    * `resources_released/2`: a completed operation left no monitor, timer,
+      process, late reply, ... behind (`covers_operation/1`: one completed);
+    * `no_stale_routing/2`: a request that began after a handoff does not go
+      to the old owner;
     * `no_resurrection/2`: a withdrawn version is absent at the moment asked;
     * `clean_handoff/3`: every accepted request was completed or handed on once;
     * `fenced_writes/1`: each accepted write met the fence recorded at acceptance;
@@ -533,6 +537,140 @@ defmodule GlaPlus.Laws do
   """
   @spec exclusive_execution({module(), atom()}) :: GlaPlus.Scenario.law()
   def exclusive_execution(active), do: {Distributed, :exclusive_execution, [function!(active)]}
+
+  @doc """
+  Nothing that an operation made is still there once the operation is over.
+
+      GlaPlus.Operation.run(:fetch, fn -> Client.fetch(server) end)
+
+      invariants: [Laws.resources_released([:fetch])],
+      cover: [fetched: Laws.covers_operation(:fetch)]
+
+  The checks by name (`:no_leftover_monitors`, `:no_stray_messages`, ...) look
+  at the end of a run. This law is about one **operation** of one process: the
+  code between two marks that the program makes (`GlaPlus.Operation`). It is
+  over when it returned, raised, threw or exited, which is also how a call
+  that timed out ends. An operation in which the process is killed is not
+  over, and the law says nothing of it.
+
+  A **leftover** is something the process made in the operation, and still
+  has:
+
+  | Kind | Still there |
+  |---|---|
+  | `:monitors`, `:aliases` | a monitor or an active alias of the process |
+  | `:timers` | a timer it started that has not fired, for a living process |
+  | `:links` | a link it made |
+  | `:processes` | a living process it started, itself: `spawn`, `start_link`. One that a supervisor started for it is the supervisor's |
+  | `:tables` | an ETS table it created and still owns (not one it gave away) |
+  | `:names` | a name it gave to a process that was there before, or an entry in a `Registry` |
+  | `:messages` | a message in its mailbox with a reference that the operation made (a late reply, a `DOWN`, the message of `:erlang.start_timer/3`), of a timer that the operation started, or the `EXIT` of a process it linked to |
+
+  `names` is `:all` or a list; an operation named `{tag, key}` is meant by its
+  tag too. Options:
+
+    * `allow:` kinds that may be left (`[:timers]`), or `{operation, kind}`;
+    * `keep:` `{Mod, :function}`, called with the view, returns what is left on
+      purpose, as pids, references, names or tables: a worker that the
+      process's state holds now.
+
+  In `invariants:` it holds in every state from the end of the operation on:
+  also a process that is told to end and has not yet is a leftover then, and a
+  late message that something takes out of the mailbox afterwards. In
+  `finally:` it is about what is left when the run has ended.
+
+  What it cannot see: a message without a reference of the operation (`{:done,
+  value}` sent by a process that was asked); what another process made for the
+  operation; process flags, `:global` locks, persistent terms and the
+  dictionary. A process that has ended has nothing left but the processes it
+  started, so a client whose last operation is asked about has to be in
+  `keep_alive:`. A program without a mark passes: use `covers_operation/1`.
+  """
+  @spec resources_released(:all | [term()], keyword()) :: GlaPlus.Scenario.law()
+  def resources_released(names \\ :all, opts \\ []) do
+    names = operations!(:resources_released, names)
+    options!(:resources_released, opts, [:allow, :keep])
+    allow = Keyword.get(opts, :allow, [])
+    kinds = GlaPlus.Operation.kinds()
+
+    unless is_list(allow) and
+             Enum.all?(allow, fn
+               {_operation, kind} -> kind in kinds
+               kind -> kind in kinds
+             end) do
+      raise ArgumentError,
+            "resources_released: allow: takes kinds (#{inspect(kinds)}) or {operation, kind}, got #{inspect(allow)}"
+    end
+
+    keep = Keyword.get(opts, :keep)
+    {GlaPlus.Operation, :released, [names, allow, keep && function!(keep)]}
+  end
+
+  @doc """
+  A request that began after its key had changed hands does not go to the old
+  owner.
+
+      # {:ask, key} is the name of the operation
+      GlaPlus.Operation.run({:ask, key}, fn -> GenServer.call(lookup(key), :work) end)
+
+      def owners(view), do: for {{MyRegistry, key}, pid} <- view.names, do: {key, pid}
+
+      invariants: [Laws.no_stale_routing({MyProps, :owners}, operations: [:ask])]
+
+  `owners` is called with the view and returns `[{key, pid}]`: who owns each
+  key now. The model notes what it returned in every state. A process is a
+  **retired** owner of a key when it was returned for it in some state, and now
+  is dead or is not returned for it any more.
+
+  A **request** is an operation (`GlaPlus.Operation`) named `{tag, key}`, with
+  the lookup inside it. The handoff is **confirmed** for a request when the old
+  owner was retired before the operation began: whatever the request looked up,
+  it did so after the change. The law is broken when, in such an operation, its
+  process sends a message, a cast or a call to that old owner, which then gets
+  it if it is alive (`taken`) or never does if it is dead (`lost`).
+
+  A request that began before the handoff is not held to anything, also if it
+  looks up the key, or arrives, after it: it was in flight. Neither is one that
+  finds no owner and sends nothing.
+
+  Options: `operations:` a list of names or tags (default `:all`);
+  `confirmed: :replaced` asks only about requests that began when the key had
+  another living owner already (the default, `:retired`, also about those in the
+  gap between the two).
+
+  With this law the view has two more fields: `names`, `%{name => pid}` with the
+  registered names and, as `{registry, key}`, the entries of unique registries,
+  as the registry has them (the pid can be dead); and `tables`, `%{table =>
+  rows}` for the ETS tables, by name or, without one, by reference: that is
+  where a `PartitionSupervisor` has its children. With `nodes:` they are of all
+  nodes together: use the law on one.
+
+  What it cannot see: a request that another process sends for the operation,
+  and a message sent to an old owner that is no part of the request but is sent
+  within the operation, which counts as one. It is about where a request goes,
+  and not about its answer. One scenario takes one `owners` function.
+  """
+  @spec no_stale_routing({module(), atom()}, keyword()) :: GlaPlus.Scenario.law()
+  def no_stale_routing(owners, opts \\ []) do
+    options!(:no_stale_routing, opts, [:operations, :confirmed])
+    confirmed = Keyword.get(opts, :confirmed, :retired)
+
+    unless confirmed in [:retired, :replaced] do
+      raise ArgumentError,
+            "no_stale_routing: confirmed: is :retired or :replaced, got #{inspect(confirmed)}"
+    end
+
+    names = operations!(:no_stale_routing, Keyword.get(opts, :operations, :all))
+    {GlaPlus.Operation, :routed, [function!(owners), names, confirmed]}
+  end
+
+  @doc """
+  For `cover:`, a state in which a living process has completed the operation
+  `name` (or one named `{name, key}`), so that `resources_released/2` does not
+  pass because the operation never came to its end.
+  """
+  @spec covers_operation(term()) :: GlaPlus.Scenario.law()
+  def covers_operation(name), do: {GlaPlus.Operation, :completed, [name]}
 
   @doc """
   Each distinct request id has exactly one reply or error.
@@ -1185,6 +1323,18 @@ defmodule GlaPlus.Laws do
   defp function!(other),
     do:
       raise(ArgumentError, "a law takes a function as {Module, :function}, got #{inspect(other)}")
+
+  defp operations!(_law, :all), do: :all
+  defp operations!(_law, [_ | _] = names), do: names
+
+  defp operations!(law, other),
+    do: raise(ArgumentError, "#{law}: takes :all or a list of operations, got #{inspect(other)}")
+
+  defp options!(law, opts, known) do
+    unless Keyword.keyword?(opts) and Keyword.keys(opts) -- known == [],
+      do:
+        raise(ArgumentError, "#{law}: takes the options #{inspect(known)}, got #{inspect(opts)}")
+  end
 
   defp observer!(how) when how in [:state, :result], do: how
   defp observer!(other), do: function!(other)

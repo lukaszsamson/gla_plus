@@ -9263,3 +9263,85 @@ On `90983cc`, with nothing of this work beside it: `scripts/matrix.sh` gave
 2,120 passed on OTP 27, 2,122 on OTP 28 and 2,122 on OTP 29, none failed, in
 1,420, 925 and 909 s. (Why the first pair took half as long again was not
 looked into.) This run has the changed test of step 155 as well.
+
+## GPT's tools, law, campaigns and suite time: validation
+
+On `478c03c` (`codex/branch-coverage`: `mix gla.diff`, `mix gla.coverage`,
+`Laws.exclusive_execution`, campaigns on `logger_olp`, Poolboy, Broadway and
+PartitionSupervisor, batched checks, five changes to how the kernel is
+evaluated), merged with steps 200 to 203. `scripts/check.sh`: 618 passed.
+`scripts/compare_checks.sh` in the full tier against the tree before: 626
+checks, 110 different, 16 only before, 1 only after. 71 have no trace of
+`one_outcome` any more (the tests that only compare verdicts do not ask for
+the second search; the ends are the same), 36 are generated programs, 3
+with the 16 are checks that now run several small clients at once, and one
+is new. The others are the same in verdict, states and trace.
+
+`scripts/matrix.sh`, alone: 2,142 passed on OTP 27, 2,144 on OTP 28 and on
+OTP 29, each with the same one failed, in 806, 809 and 807 s (1,420, 925 and
+909 s the run before; the slow first pair did not come again). The failure
+was step 201, "a trace has the steps that the small check shows": with the
+kernel's steps in another order the small check finds the run in which the
+timer's message arrives before `init/1` returns, the check by views the run
+in which it arrives after. Both are runs of the program. The test compared
+the steps of each process in order, and the arrival is shown under the
+process though it is the clock's step. Arrivals are now compared as a set.
+The file passes on the three pairs; the matrix was not run again.
+
+## Step 205: what an operation leaves, and requests to an old owner
+
+Two laws, each with a first real target. The kernel is not changed: both have
+variables of their own, pasted into `MC.tla` for a scenario with the law only
+(`priv/tla/GlaOperations.inc`, `priv/tla/GlaRoutes.inc`), as `Laws.answered/1`
+has. `GlaPlus.Operation` marks the operation in the program.
+
+**`Laws.resources_released/2`.** An operation is over when it returned, raised,
+threw or exited, not when its process was killed. Left is what the process made
+between the marks and still has: monitors, aliases, timers, links, processes it
+started itself, ETS tables it owns, names, and messages with a reference of the
+operation, of its timers, or the `EXIT` of what it linked to. The number of a
+reference says in which operation it was made, so a monitor adds no states.
+`allow:` lets kinds stay and `keep:` things.
+
+**`Laws.no_stale_routing/2`.** The handoff is confirmed for a request when the
+old owner was dead, or no longer returned by `owners`, when the operation began.
+A request that began before is in flight and no violation. `confirmed:
+:replaced` leaves out the gap without an owner. The owners are asked for in the
+state a step starts from: TLC works out the parts of a primed expression again
+for every use, and with the tables of a PartitionSupervisor that had no end.
+
+Programs, on the BEAM (1.19.7 / OTP 27, 1.20.5 / OTP 28, 1.21.0-rc.0 / OTP 29,
+the same counts on each):
+
+| program | wrong | mended |
+|---|---|---|
+| a question by hand, late answer in the mailbox | 200 of 200 | 0 of 200 |
+| a deadline whose timer has fired | 300 of 300 | 0 of 300 |
+| a helper told to stop, not waited for | 300 of 300 | 0 of 300 |
+| a kept pid after the handover, old owner alive or dead | 100 of 100 | 0 of 100 |
+
+What the campaigns showed (their READMEs have the numbers):
+
+- **Task, before Elixir 1.21**: `ignore/1`, `await/2`, `await_many/2` and
+  `yield_many/2` with `on_timeout: :ignore` can leave the task's reply in the
+  mailbox after they gave the task up. Confirmed on OTP 27 and 28, repaired in
+  1.21.0-rc.0 (none on OTP 29).
+- **PartitionSupervisor**: between the end of a child and its restart a lookup by
+  key returns the dead pid. Confirmed on OTP 28 and 29. A call exits with
+  `:noproc`, as for a name without a process.
+- **Registry**: a lookup on duplicate keys returns a dead subscriber until the
+  partition has cleaned up. Documented there.
+- `GenServer.call/3` that times out, `receive_response/3`, Poolboy's checkout and
+  transaction, a `:via` name of Registry, `resize!/2`: nothing.
+- Gap: `{:via, module, _}` with a module other than Registry is nobody's name in
+  the model, without a word (`campaigns/partitions/gaps/via_module.exs`). Not
+  repaired here: it is the kernel's.
+- Allowed on purpose: the process that `Task.shutdown/2` starts.
+
+What the laws cannot say: a message without a reference of the operation; what
+another process made for the operation (a server's monitor of the caller, a
+supervisor's child); flags, `:global` locks, persistent terms, the dictionary; a
+request that another process sends for the operation. An owner has to be in some
+state's list to be an old one later.
+
+Tests: `test/step205_laws_test.exs`. No expectation of an earlier test changed.

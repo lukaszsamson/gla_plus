@@ -32,3 +32,26 @@ the installed OTP collection code. The guard in `:gen.timeout_value/1`
 uses 4294967295, outside TLC's integer range. The only stub accepts
 exactly the two timeouts used here, zero and infinity. This leaves
 validation of other timeouts and absolute deadlines outside the check.
+
+## What a caller that stops waiting has left
+
+```sh
+mix run campaigns/requests/leaves.exs
+```
+
+`Laws.resources_released/2` on the question and the waiting. Another process
+has the server answer at any moment. 1,000 runs on the BEAM for each case:
+
+- `call`: `GenServer.call/3` that times out, its exit caught. Nothing is left,
+  in the model and on the BEAM. OTP 24 and later close the alias and look for
+  the reply once more. A separate count of 5,000 calls answered after the
+  timeout had no late reply on OTP 27, 28 and 29.
+- `by_hand`: the same message without an alias, as before OTP 24. The late reply
+  is left in every run. This is the control.
+- `abandon`: `receive_response/3`, all requests or the rest after one reply.
+  Nothing is left.
+- `wait`: `wait_response/3` does not give the requests up: the monitors and
+  aliases stay, as documented. A misuse, as in `leak`.
+
+The process that has the server answer is started in the operation:
+`allow: [:processes]`.

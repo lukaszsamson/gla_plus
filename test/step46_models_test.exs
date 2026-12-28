@@ -6,8 +6,7 @@ defmodule GlaPlus.Step46ModelsTest do
   the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.Mod, as: D
 
   @moduletag :tlc
@@ -17,34 +16,19 @@ defmodule GlaPlus.Step46ModelsTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/models.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "models_#{fun}",
-        files: ["test/fixtures/models.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {D, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
-      })
+  @scenario %{
+    name: "models",
+    files: ["test/fixtures/models.ex"],
+    keep_alive: [:c1],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
+  }
 
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  defp run(fun, exits), do: ModelBatch.single(@scenario, D, fun, exits)
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -56,12 +40,17 @@ defmodule GlaPlus.Step46ModelsTest do
     end
   end
 
-  for fun <- [:registry, :registry_down, :duplicate, :via_name, :via_noproc, :global_lock] do
-    if fun not in [:registry], do: @tag(:full)
+  cases = [:registry, :registry_down, :duplicate, :via_name, :via_noproc, :global_lock]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :registry) do
+    if fun != :registry, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), [])
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, D, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
 
       # (a lookup right after the DOWN of the key's owner: the registry

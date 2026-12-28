@@ -12,8 +12,7 @@ defmodule GlaPlus.Step58Review8Test do
   the alias ends.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.R8, as: D
 
   @moduletag :tlc
@@ -23,34 +22,17 @@ defmodule GlaPlus.Step58Review8Test do
 
   setup_all do
     Loader.compile_file("test/fixtures/review8.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "r8_#{fun}",
-        files: ["test/fixtures/review8.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {D, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 8, min_int: 0, max_int: 5000, max_spawns: 7}
-      })
-
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  @scenario %{
+    name: "r8",
+    files: ["test/fixtures/review8.ex"],
+    keep_alive: [:c1],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 8, min_int: 0, max_int: 5000, max_spawns: 7}
+  }
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -62,24 +44,29 @@ defmodule GlaPlus.Step58Review8Test do
     end
   end
 
-  for {fun, exits} <- [
-        lazy_take: [],
-        zero: [],
-        timeout: [spawned2: :killed],
-        kill_task: [spawned2: :killed],
-        infinity: [],
-        zip: [spawned2: :boom],
-        alias_call: [],
-        alias_start: [],
-        orphan: [spawned2: :killed, spawned3: :killed, spawned4: :killed],
-        sup_stream: [spawned6: :boom],
-        six: []
-      ] do
-    if fun not in [:alias_start], do: @tag(:full)
+  cases = [
+    lazy_take: [],
+    zero: [],
+    timeout: [spawned2: :killed],
+    kill_task: [spawned2: :killed],
+    infinity: [],
+    zip: [spawned2: :boom],
+    alias_call: [],
+    alias_start: [],
+    orphan: [spawned2: :killed, spawned3: :killed, spawned4: :killed],
+    sup_stream: [spawned6: :boom],
+    six: []
+  ]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :alias_start) do
+    if fun != :alias_start, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), unquote(exits))
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, D, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end

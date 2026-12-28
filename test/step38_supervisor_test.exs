@@ -5,8 +5,7 @@ defmodule GlaPlus.Step38SupervisorTest do
   GenServer started during the run. Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.Sup, as: S
 
   @moduletag :tlc
@@ -16,36 +15,21 @@ defmodule GlaPlus.Step38SupervisorTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/sup.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "sup_#{fun}",
-        files: ["test/fixtures/sup.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {S, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        # the supervisor reads the time when it restarts a child, and sets
-        # a timer to hibernate when it is idle (held: it never fires)
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
-      })
+  @scenario %{
+    name: "sup",
+    files: ["test/fixtures/sup.ex"],
+    keep_alive: [:c1],
+    # the supervisor reads the time when it restarts a child, and sets
+    # a timer to hibernate when it is idle (held: it never fires)
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
+  }
 
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  defp run(fun, exits), do: ModelBatch.single(@scenario, S, fun, exits)
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -57,19 +41,24 @@ defmodule GlaPlus.Step38SupervisorTest do
     end
   end
 
-  for {fun, exits} <- [
-        erl: [],
-        elixir: [],
-        children: [],
-        gives_up: [spawned2: :crashed],
-        shutdown: [],
-        all: [spawned2: :crashed]
-      ] do
-    if fun not in [:children], do: @tag(:full)
+  cases = [
+    erl: [],
+    elixir: [],
+    children: [],
+    gives_up: [spawned2: :crashed],
+    shutdown: [],
+    all: [spawned2: :crashed]
+  ]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :children) do
+    if fun != :children, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), unquote(exits))
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, S, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end

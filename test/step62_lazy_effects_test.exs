@@ -5,8 +5,7 @@ defmodule GlaPlus.Step62LazyEffectsTest do
   happens when the stream is enumerated. Each compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.LazyFx
 
   @moduletag :tlc
@@ -16,53 +15,45 @@ defmodule GlaPlus.Step62LazyEffectsTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/lazy_fx.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  for fun <- [
-        :resource,
-        :map,
-        :each_run,
-        :lazy,
-        :filter_take,
-        :flat_map,
-        :transform,
-        :transform3,
-        :repeatedly,
-        :unfold,
-        :comprehension,
-        :reduce_and_each,
-        :two_stages,
-        :with_index_chunk,
-        :raise_in_stream,
-        :pure
-      ] do
+  funs = [
+    :resource,
+    :map,
+    :each_run,
+    :lazy,
+    :filter_take,
+    :flat_map,
+    :transform,
+    :transform3,
+    :repeatedly,
+    :unfold,
+    :comprehension,
+    :reduce_and_each,
+    :two_stages,
+    :with_index_chunk,
+    :raise_in_stream,
+    :pure
+  ]
+
+  for {fun, group} <- ModelBatch.calls(funs, [:flat_map]) do
     if fun not in [:flat_map], do: @tag(:full)
 
-    test "#{fun}" do
+    test "#{fun}", %{batches: batches} do
       fun = unquote(fun)
       beam = Task.async(fn -> apply(LazyFx, fun, []) end) |> Task.await()
 
-      r =
-        Check.run(%{
-          name: "lazyfx_#{fun}",
-          files: ["test/fixtures/lazy_fx.ex"],
-          clients: [c1: {LazyFx, fun, []}],
-          keep_alive: [:c1],
-          clock: :quiet,
-          bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 2, max_stack: 16},
-          props: "scenarios/results_props.tla",
-          observe: true
-        })
+      scenario = %{
+        name: "lazyfx",
+        files: ["test/fixtures/lazy_fx.ex"],
+        keep_alive: [:c1],
+        clock: :quiet,
+        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 2, max_stack: 16}
+      }
 
+      {r, results} = ModelBatch.run(batches, scenario, LazyFx, unquote(Macro.escape(group)), fun)
       assert r.kind == :pass and r.exhaustive, Check.format(r)
-
-      results =
-        for obs <- r.terminals do
-          ["ok", v] = Value.get(obs, {:mv, "c1"})
-          Value.to_elixir(v)
-        end
-
       assert results == [beam]
     end
   end

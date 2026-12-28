@@ -5,8 +5,7 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
   `rest_for_one`, `simple_one_for_one`. Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.SupMore, as: D
 
   @moduletag :tlc
@@ -16,34 +15,19 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/sup_more.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "supmore_#{fun}",
-        files: ["test/fixtures/sup_more.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {D, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 7}
-      })
+  @scenario %{
+    name: "supmore",
+    files: ["test/fixtures/sup_more.ex"],
+    keep_alive: [:c1],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 7}
+  }
 
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  defp run(fun, exits), do: ModelBatch.single(@scenario, D, fun, exits)
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -55,17 +39,22 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
     end
   end
 
-  for {fun, exits} <- [
-        start_child: [],
-        terminate_restart_delete: [],
-        rest_for_one: [spawned3: :crashed],
-        simple_one_for_one: []
-      ] do
-    if fun not in [:terminate_restart_delete], do: @tag(:full)
+  cases = [
+    start_child: [],
+    terminate_restart_delete: [],
+    rest_for_one: [spawned3: :crashed],
+    simple_one_for_one: []
+  ]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :terminate_restart_delete) do
+    if fun != :terminate_restart_delete, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), unquote(exits))
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, D, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end

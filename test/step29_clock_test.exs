@@ -5,7 +5,7 @@ defmodule GlaPlus.Step29ClockTest do
   and `monotonic_time` reads the clock. Compared with runs on the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias GlaPlus.TLC.Value
 
   @moduletag :tlc
@@ -15,23 +15,26 @@ defmodule GlaPlus.Step29ClockTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/clock.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
+
+  @scenario %{
+    name: "clock",
+    files: ["test/fixtures/clock.ex"],
+    bounds: %{max_mailbox: 4, min_int: -10, max_int: 6000, max_timer_fires: 2},
+    clock: true
+  }
 
   defp run(name, opts) do
     r =
       Check.run(
-        Map.merge(
-          %{
-            name: "clock_#{name}",
-            files: ["test/fixtures/clock.ex"],
-            bounds: %{max_mailbox: 4, min_int: -10, max_int: 6000, max_timer_fires: 2},
-            props: "scenarios/results_props.tla",
-            observe: true,
-            clock: true
-          },
-          Map.new(opts)
-        )
+        @scenario
+        |> Map.merge(%{
+          name: "clock_#{name}",
+          props: "scenarios/results_props.tla",
+          observe: true
+        })
+        |> Map.merge(Map.new(opts))
       )
 
     results =
@@ -69,30 +72,31 @@ defmodule GlaPlus.Step29ClockTest do
     end
   end
 
+  @groups ModelBatch.calls(Keyword.keys(cases), [])
+
+  defp timed(batches, fun) do
+    {r, results} = ModelBatch.run(batches, @scenario, Fix.Clock, @groups[fun], fun)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    Enum.sort(results)
+  end
+
   describe "clock: true (time may pass at any moment)" do
     for {fun, value} <- cases do
       @tag :full
-      test "#{fun}: what the BEAM does is among the outcomes" do
-        fun = unquote(fun)
-        value = unquote(Macro.escape(value))
-        {r, results} = run(fun, clients: [c1: {Fix.Clock, fun, []}])
-        assert r.kind == :pass and r.exhaustive, Check.format(r)
-        assert value in results
+      test "#{fun}: what the BEAM does is among the outcomes", %{batches: batches} do
+        assert unquote(Macro.escape(value)) in timed(batches, unquote(fun))
       end
     end
 
     @tag :full
-    test "a process can be late between two timers" do
-      {_, results} = run("two", clients: [c1: {Fix.Clock, :two_timers, []}])
-      assert results == [[:early, :late], [:late, :early]]
+    test "a process can be late between two timers", %{batches: batches} do
+      assert timed(batches, :two_timers) == [[:early, :late], [:late, :early]]
     end
 
     @tag :full
-    test "what was measured is never less than the timer's time" do
-      {_, results} = run("waited2", clients: [c1: {Fix.Clock, :waited, []}])
-      assert results == [true]
-      {_, results} = run("absolute2", clients: [c1: {Fix.Clock, :absolute, []}])
-      assert results == [true]
+    test "what was measured is never less than the timer's time", %{batches: batches} do
+      assert timed(batches, :waited) == [true]
+      assert timed(batches, :absolute) == [true]
     end
   end
 

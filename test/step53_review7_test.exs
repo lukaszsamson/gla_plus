@@ -5,7 +5,7 @@ defmodule GlaPlus.Step53Review7Test do
   timer for a name). Each is run on the BEAM and in the model.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias GlaPlus.TLC.Value
   alias Fix.R7, as: D
 
@@ -16,34 +16,19 @@ defmodule GlaPlus.Step53Review7Test do
 
   setup_all do
     Loader.compile_file("test/fixtures/review7.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "r7_#{fun}",
-        files: ["test/fixtures/review7.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {D, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
-      })
+  @scenario %{
+    name: "r7",
+    files: ["test/fixtures/review7.ex"],
+    keep_alive: [:c1],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
+  }
 
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  defp run(fun, exits), do: ModelBatch.single(@scenario, D, fun, exits)
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -55,19 +40,24 @@ defmodule GlaPlus.Step53Review7Test do
     end
   end
 
-  for fun <- [
-        :dup_update,
-        :via_unstarted,
-        :via_duplicate,
-        :via_call_unstarted,
-        :pg_stop,
-        :timer_to_name
-      ] do
-    if fun not in [:timer_to_name], do: @tag(:full)
+  cases = [
+    :dup_update,
+    :via_unstarted,
+    :via_duplicate,
+    :via_call_unstarted,
+    :pg_stop,
+    :timer_to_name
+  ]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :timer_to_name) do
+    if fun != :timer_to_name, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), [])
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, D, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end

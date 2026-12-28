@@ -6,7 +6,7 @@ defmodule GlaPlus.Step40TaskTest do
   Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias GlaPlus.TLC.Value
   alias Fix.Task, as: T
 
@@ -17,27 +17,27 @@ defmodule GlaPlus.Step40TaskTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/task.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits, extra \\ %{}) do
+  @scenario %{
+    name: "task",
+    files: ["test/fixtures/task.ex"],
+    keep_alive: [:c1],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
+  }
+
+  defp run(fun, extra) do
     r =
       Check.run(
-        Map.merge(
-          %{
-            name: "task_#{fun}",
-            files: ["test/fixtures/task.ex"],
-            props: "scenarios/results_props.tla",
-            observe: true,
-            clients: [c1: {T, fun, []}],
-            keep_alive: [:c1],
-            expect_exit: exits,
-            clock: :quiet,
-            timer_budgets: %{idle: 0},
-            bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 5}
-          },
-          extra
-        )
+        Map.merge(@scenario, %{
+          name: "task_#{fun}",
+          props: "scenarios/results_props.tla",
+          observe: true
+        })
+        |> Map.merge(extra)
       )
 
     results =
@@ -61,26 +61,31 @@ defmodule GlaPlus.Step40TaskTest do
     end
   end
 
-  for {fun, exits} <- [
-        async: [],
-        mfa: [],
-        two: [],
-        many: [],
-        crash: [spawned1: :boom, c1: :boom],
-        crash_trapped: [spawned1: :boom],
-        start: [],
-        start_link: [],
-        yield: [],
-        shutdown: [spawned1: :killed],
-        supervised: [],
-        supervised_nolink: [spawned2: :boom],
-        supervised_child: []
-      ] do
+  cases = [
+    async: [],
+    mfa: [],
+    two: [],
+    many: [],
+    crash: [spawned1: :boom, c1: :boom],
+    crash_trapped: [spawned1: :boom],
+    start: [],
+    start_link: [],
+    yield: [],
+    shutdown: [spawned1: :killed],
+    supervised: [],
+    supervised_nolink: [spawned2: :boom],
+    supervised_child: []
+  ]
+
+  for {fun, group} <- ModelBatch.functions(cases, :crash_trapped) do
     if fun not in [:crash_trapped], do: @tag(:full)
 
-    test "#{fun}: one outcome, the BEAM's" do
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), unquote(exits))
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, T, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end
@@ -92,7 +97,7 @@ defmodule GlaPlus.Step40TaskTest do
     GenServer.stop(srv)
 
     {r, results} =
-      run(fun, [], %{
+      run(fun, %{
         servers: [srv: {Fix.Task.Srv, 0}],
         clients: [c1: {T, fun, [{:pid, :srv}]}]
       })

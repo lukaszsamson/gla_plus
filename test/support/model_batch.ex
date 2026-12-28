@@ -12,6 +12,46 @@ defmodule GlaPlus.ModelBatch do
   # Owned by setup_all. Tests in one module run serially, in any order.
   def new, do: :ets.new(__MODULE__, [:public])
 
+  # Only zero-argument functions with no expected exits share a search.
+  # Keep the fast-tier example and any other checks in the file independent.
+  def functions(cases, fast) do
+    entries =
+      Enum.map(cases, fn
+        fun when is_atom(fun) -> {fun, []}
+        {fun, exits} -> {fun, exits}
+      end)
+
+    {alone, batch} = Enum.split_with(entries, fn {fun, exits} -> fun == fast or exits != [] end)
+    singles = for {fun, exits} <- alone, do: {fun, {:single, exits}}
+    singles ++ calls(Keyword.keys(batch), [])
+  end
+
+  def calls(funs, separate) do
+    cases = Enum.map(funs, &{&1, &1, []})
+    for group <- groups(cases, separate), {fun, _, _} <- group, do: {fun, group}
+  end
+
+  def function(_table, spec, mod, fun, {:single, exits}), do: single(spec, mod, fun, exits)
+
+  def function(table, spec, mod, fun, group) do
+    {r, results} = run(table, spec, mod, group, fun)
+    {r, results |> Enum.uniq() |> Enum.sort()}
+  end
+
+  def single(spec, mod, fun, exits) do
+    r = check(Map.put(spec, :expect_exit, exits), fun, {mod, fun, []})
+
+    results =
+      for obs <- r.terminals || [] do
+        case Value.get(obs, {:mv, "c1"}) do
+          ["ok", v] -> Value.to_elixir(v)
+          ["exit", v] -> {:exit, Value.to_elixir(v)}
+        end
+      end
+
+    {r, results |> Enum.uniq() |> Enum.sort()}
+  end
+
   def indexed(cases, separate) do
     cases |> Enum.with_index(fn {fun, args}, i -> {i, fun, args} end) |> groups(separate)
   end

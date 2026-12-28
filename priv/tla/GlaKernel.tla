@@ -3951,8 +3951,8 @@ Reap(d) ==
          \* (the exit signal of a link that q has no half of any more)
          gla_void == gla_kind = "farexit" /\ <<q, d[3]>> \notin sys.flk
          gla_mail == (gla_kind \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ gla_kind # "monitor" /\ gla_kind \notin {"mail", "down"} /\ q \in sys.trap /\ ~gla_killed)
-         deadly == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
-     IN  \E gla_kill \in {deadly} :
+         gla_deadly == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
+     IN  \E gla_kill \in {gla_deadly} :
      LET lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
                  out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signal", IF gla_kind = "gnexit" THEN "exit" ELSE gla_kind>>, loc |-> ""]
      IN IF Alive(q) /\ gla_mail /\ Len(mbox[q]) >= MaxMailbox
@@ -4057,15 +4057,15 @@ GlaBuried(p) ==
          strip(m) == IF "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
          first    == EnqSeq(mbox, moves)
          second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
-         delivery == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
-                     ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
-                          IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
+         gla_delivery == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
+                         ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
+                              IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
                       out |-> <<"signals", Cardinality(exits) + Cardinality(halves) + Cardinality(downs)>>, loc |-> ""]
      IN  /\ (\A i \in 1..Len(moves) : Between(p, moves[i][1]) = {})
          \* Bind the result after the ordering check. Otherwise TLC repeats
          \* the whole delivery for each mailbox and each message in it.
-         /\ \E res \in {delivery} :
+         /\ \E res \in {gla_delivery} :
             IF res.over # <<>>
             THEN Halt(<<"overflow", "mailbox", res.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
             \* (What p sent through an alias that its DOWN message ends was
@@ -4368,7 +4368,7 @@ CanStep(p) ==
                            /\ (GlaClock => frame[p].wait.at <= sys.now)))
      \/ IsStatem(p) /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
-GlaNextMoment(times) == CHOOSE n \in times : \A m \in times : n <= m
+GlaNextMoment(gla_times) == CHOOSE n \in gla_times : \A m \in gla_times : n <= m
 Tick ==
   /\ GlaClock /\ halt = <<>> /\ Settled /\ ~LatePending /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no

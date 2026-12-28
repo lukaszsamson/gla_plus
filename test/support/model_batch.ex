@@ -12,8 +12,8 @@ defmodule GlaPlus.ModelBatch do
   # Owned by setup_all. Tests in one module run serially, in any order.
   def new, do: :ets.new(__MODULE__, [:public])
 
-  # Start the search only if a test that uses it was selected. A failed
-  # search that raises or times out leaves nothing for the next test.
+  # Start the search only if a test that uses it was selected. Cache any
+  # returned result. A raise or exit leaves nothing for the next test.
   def fetch(table, key, search) do
     case :ets.lookup(table, key) do
       [] ->

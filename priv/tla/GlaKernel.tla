@@ -3931,8 +3931,10 @@ Reap(d) ==
   \* (and so is one that a process sent before it ended, whose news d is)
   \* (... or the noproc for a monitor of its pid)
   /\ (Sent(d) \/ LastNews(d) \/ (Len(d) = 6 /\ IsPid(d[6]))) => NotBefore(d)
-  /\ LET q == d[1]
-         gla_kind == SignalKind(d)
+  \* A LET is expanded at each use. Evaluate the signal kind once for
+  \* the mailbox, process state and trace.
+  /\ \E gla_kind \in {SignalKind(d)} :
+     LET q == d[1]
          \* (the untrappable one; the reason kill of a link is another thing)
          gla_killed == gla_kind \in {"exit", "gnexit"} /\ d[2] = TAtom("kill")
          reason == IF gla_killed THEN TAtom("killed") ELSE d[2]
@@ -3949,8 +3951,9 @@ Reap(d) ==
          \* (the exit signal of a link that q has no half of any more)
          gla_void == gla_kind = "farexit" /\ <<q, d[3]>> \notin sys.flk
          gla_mail == (gla_kind \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ gla_kind # "monitor" /\ gla_kind \notin {"mail", "down"} /\ q \in sys.trap /\ ~gla_killed)
-         gla_kill == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
-         lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
+         deadly == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
+     IN  \E gla_kill \in {deadly} :
+     LET lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
                  out |-> IF gla_kill THEN <<"exit", reason>> ELSE <<"signal", IF gla_kind = "gnexit" THEN "exit" ELSE gla_kind>>, loc |-> ""]
      IN IF Alive(q) /\ gla_mail /\ Len(mbox[q]) >= MaxMailbox
         THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
@@ -4054,13 +4057,16 @@ GlaBuried(p) ==
          strip(m) == IF "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
          first    == EnqSeq(mbox, moves)
          second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
-         res      == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
+         delivery == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
                      ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
                           IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
                       out |-> <<"signals", Cardinality(exits) + Cardinality(halves) + Cardinality(downs)>>, loc |-> ""]
      IN  /\ (\A i \in 1..Len(moves) : Between(p, moves[i][1]) = {})
-         /\ IF res.over # <<>>
+         \* Bind the result after the ordering check. Otherwise TLC repeats
+         \* the whole delivery for each mailbox and each message in it.
+         /\ \E res \in {delivery} :
+            IF res.over # <<>>
             THEN Halt(<<"overflow", "mailbox", res.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
             \* (What p sent through an alias that its DOWN message ends was
             \* sent before it died, and signals of one process arrive in

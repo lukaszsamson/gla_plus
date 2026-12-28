@@ -9345,3 +9345,94 @@ request that another process sends for the operation. An owner has to be in some
 state's list to be an old one later.
 
 Tests: `test/step205_laws_test.exs`. No expectation of an earlier test changed.
+
+## Step 204: the fairness predicates against the steps of `Next`
+
+Step 198 compared `GlaCanRun`, `GlaCutNext` and `GlaCanPg` with TLC's `ENABLED`,
+and 15 of the 571 checks of the suite did not come to an end. (They are not
+among the 54 programs of its test.) The check of a predicate does not need
+`ENABLED`: the steps that `Next` has from a state say the same.
+
+**The comparison** (`test/support/fair_steps.ex`). TLC takes the parts of a
+next-state relation in their order. The first notes what the kernel says can
+be done in this state, for every condition of `GlaFair`; the second is the
+model's own `Next` and notes the conditions that each step meets, by the actions
+themselves; the third stops the check if the two sets are not the same. The first
+and the third have no successors, so the states are those of the model with
+`last` in them. Each step is also compared with what
+`GlaStepOf` (`GlaLive.inc`) says of it, and a process whose next step is a cut
+by `GlaCutNext` must have a step that is one. The conditions for which
+`GlaFair` uses `ENABLED` itself (those with no generated code) are compared
+too, with that `ENABLED`. A kernel that is wrong on purpose, either way, and a
+`GlaStepOf` that lacks an action are found.
+
+**The 15.** They are nine programs: `global_heal_end` is `global_heal` with
+another search, and the six `global_pair_*` are one.
+
+| program | states with `last` | seconds | verdict |
+|---|---|---|---|
+| `global_races` `told` | 193,497 | 93 | same, every state |
+| `before_exits_third` | 193,541 | 93 | same, every state |
+| `before_links_third` | 615,145 | 352 | same, every state |
+| `before_watches_third` | 996,938 | 652 | same, every state |
+| `three_nodes` `pg_line` | 170,261 | 124 | same, every state |
+| `three_nodes` `pg` | 598,749 | 666 | same, every state |
+| `global_races` `both3` | 2,198,448 | 900 | same as far as it came |
+| `three_nodes` `global_heal`, `_end` | 1,858,919 | 900 | same as far as it came |
+| `global_pair_*` (six) | 1,963,273 | 900 | same as far as it came |
+
+The last three have more states than an exhaustive check of the program
+itself gets through (steps 96 and 155 search them at random). They were
+also searched in TLC's simulation mode for 400 s each, where every step of each
+state on the way is worked out (`both3` 3,279,148 states, `global_heal`
+1,792,063, `global_pair` 2,358,259): no difference. And what they are made of was
+compared in every state in smaller programs:
+
+| what is in them | smaller program | states |
+|---|---|---|
+| a name on each side of a cut, the resolver's kill (`both3`) | the same code on two nodes (`first2`, `second2`; `waits2`, `answers2`) | 1,001; 2,425 |
+| a name conflict that is told to its owner, a second registration (`global_heal`) | the same on two nodes (step 81, `global_name_conflict`) | 565 |
+| cut, `sync/0`, new connection, `sync/0`, late messages of the name servers (`global_pair`) | `gives_up` on two nodes (step 187) | 1,891 |
+| the reports of a cut on three nodes that share names (all) | `global_cut`; the same and `sync/0` | 645; 1,021 |
+| ... and a new connection, with the exchange over it (all) | `Node.disconnect/1`, `Node.connect/1` on three nodes, one state of each view | 406,848 |
+| registrations on three nodes that share names | three at once; one and two lookups | 916; 473 |
+
+No small program was found that has a name and a cut on three nodes that share
+names and comes to an end: a cut and one registration had 1,619,853 views
+after 700 s, with 680,413 waiting (no difference). So the late messages about
+names between three nodes (`gn_new`, `gn_told`, `gn_cut`) are compared only
+in part of the states.
+
+**All others.** The scenarios of the tests of steps 198, 200, 201 and 203, and
+of 24 more test files (`:global`, `:pg`, `Registry`, clocks, links and
+monitors between nodes, node restarts, `:erpc`, gen_statem, ETS): 502 programs, of
+which 499 came to an end with 377,553 states in all, no difference. The three
+others (`global_sessions_stuck`, `global_reconnect_three`,
+`global_resolver_node_three`: three nodes with names again) had 300,000 to
+500,000 states in 150 s, no difference. Every kind of condition is in at least one
+of the programs, the rarest being `unlock` (one program) and `resolved`,
+`late` (two). Twenty more on two and three nodes, from the
+fixtures of steps 96 and 155 (157 to 35,819 states each): no difference.
+
+Found: nothing to correct. The kernel and `GlaLive.inc` are unchanged.
+
+**The values of `act`.** The kernel writes 41 of them. `GlaStepOf` knows all
+but four, and these are rightly not certain: `init` (no step), `stall` (the
+budget of timers or calls is used up; it stops the check), `node_down` and
+`node_up` (faults; the kernel has no condition for them either). Four more are
+certain only sometimes, and `GlaStepOf` asks the rest of the step: `down` and
+`fartimeout` that use up the budget of timeouts, `signal` between two
+nodes that are apart, and every step of a process that is a cut. A test reads
+the kernel's text, so a new `act` has to be put into one of the two lists.
+
+What the comparison does not say: a cut that `GlaCutNext` cannot know (in a
+callback of a gen_statem, in `terminate/2`, behind a failed call) counts as
+certain, as step 192 has it. The predicate and the step agree on that. And
+whether these are the right conditions is a question to the BEAM, not to `Next`.
+
+Tests: `test/step204_fair_steps_test.exs` (full tier, one minute; every kind of
+condition). For all scenarios of some test files, by hand:
+`scripts/fair_steps.sh test/step198_can_run_test.exs ...`. It runs the tests,
+writes down their scenarios and compares each; `LIMIT=900` for more time,
+`VIEW=1` for one state of each view, `RUNS=1000000` for a random search,
+`ONLY=both3` for some names, `KEEP=1` for the scenarios of the run before.

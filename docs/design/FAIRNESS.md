@@ -93,7 +93,11 @@ As built (`GlaFair` in `GlaKernel.tla`):
   kernel has a predicate of the state for "the process can go on"
   (`GlaCanRun`), and weak fairness is written with that. Since step 198
   a test compares it with TLC's own answer in every state of 54 programs
-  (`test/step198_can_run_test.exs`).
+  (`test/step198_can_run_test.exs`). That did not come to an end for programs
+  with three nodes and `:global`. Since step 204 every condition is compared
+  with the steps that `Next` has from the state, which needs no `ENABLED` of
+  generated code (`test/step204_fair_steps_test.exs`, and
+  `scripts/fair_steps.sh` for the scenarios of whole test files).
 
 For `leads_to` the property is `GlaFair(0) => ([](p => <>(q \/ halt # <<>>))
 \/ <>[]GlaCutOff)`. An entry whose `p` is true in no state is `:not_covered`.

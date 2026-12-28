@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `Laws.resources_released/2`: an operation that is over (returned, raised,
+  timed out) left no monitor, alias, timer, link, process, ETS table, name or
+  late message behind. The reason names the operation, what it left and the
+  step that made it. `GlaPlus.Operation` marks an operation in the program;
+  `Laws.covers_operation/1` is a cover for its end.
+- `Laws.no_stale_routing/2`: a request that began after its key had changed
+  hands does not go to the old owner, alive or dead. With it the view has the
+  registered names and the ETS tables (`names`, `tables`).
 - `Laws.answered/1` asks for the answer to each request. Before, a later
   answer to the same caller counted for a call that was cut off, and a call
   that timed out was not held to anything; such a check could pass. A call

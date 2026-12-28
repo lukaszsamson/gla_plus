@@ -462,6 +462,47 @@ receives the view.
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
 | `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See "What must follow". |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
+| `Laws.resources_released(names, opts)` | (`invariants:` or `finally:`) an operation that is over left nothing it made: monitors, aliases, timers, links, processes, ETS tables, names, late messages. See "What an operation leaves". |
+| `Laws.no_stale_routing(owners, opts)` | (`invariants:`) a request that began after its key had changed hands does not go to the old owner. `owners` returns `[{key, pid}]`. See "What an operation leaves". |
+| `Laws.covers_operation(name)` | (`cover:`) a state in which a living process has completed the operation `name`. |
+
+### What an operation leaves
+
+Two laws are about one operation of a process, and the program says where it
+begins and ends. On the BEAM the marks only write to the process dictionary:
+
+```elixir
+def fetch(server, key) do
+  GlaPlus.Operation.run({:fetch, key}, fn -> GenServer.call(lookup(key), :get, 100) end)
+end
+
+%{...,
+  keep_alive: [:alice],
+  invariants: [
+    Laws.resources_released([:fetch], allow: [:timers]),
+    Laws.no_stale_routing({MyProps, :owners}, operations: [:fetch])
+  ],
+  cover: [fetched: Laws.covers_operation(:fetch)]}
+```
+
+`Operation.begin/1` and `Operation.finish/0` are the same without a function:
+use them around code that works on ETS tables with `shared_ets: true`, whose
+accesses are steps of their own only outside a function that is passed on.
+
+An operation that raised, or whose call timed out, is over as well. One whose
+process was killed is not. `allow:` takes kinds, or `{operation, kind}`, and
+`keep:` a function of the view that returns what stays on purpose. A process
+that was told to end and has not yet is a leftover in `invariants:` and none in
+`finally:`.
+
+For `no_stale_routing` an old owner is one that was the owner of the key and,
+when the operation **begins**, is dead or is not the owner any more. A request
+that began before that is in flight and may go anywhere. Between the end of a
+process and the start of the next one a table still has the dead process: such
+a request is lost, and the law says so. `confirmed: :replaced` asks only about
+requests that began when there was another owner. With this law the view also has
+`names` (`%{name => pid}`, `{registry, key}` for unique registries) and `tables`
+(`%{table => rows}`).
 
 To compare two recovery paths, run each scenario with the same
 `observe:` function. Include the logical inputs and repaired state in
@@ -653,6 +694,15 @@ the old tag violates cancellation. For the corresponding program see
   that concluded something from it and the law has the run where the
   server did the other. That both happen behind an `:unknown` is not
   assumed if `cover:` has `covers_unanswered` for each.
+
+- **`resources_released` sees what the process itself made.** A monitor
+  that a server has of the caller, a child that a supervisor started for
+  it, `{:done, value}` without a reference of the operation, a `:global`
+  lock or a process flag are not seen. A process that has ended has
+  nothing left but the processes it started: use `keep_alive:`.
+- **`no_stale_routing` knows the owners that `owners` returned.** One
+  that was never in a state's list is never an old one. A request that a
+  helper process sends is not the operation's.
 
 Two checks by name go with them (`checks:`, above):
 `:no_stale_incarnation` for the pids of a node that stopped, and

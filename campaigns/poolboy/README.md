@@ -55,3 +55,18 @@ acquiring the worker and entering the ledger and between leaving it and
 returning the worker. The ledger adds scheduling points. Passing cases
 also require a nonempty ledger to be reachable and an empty ledger at
 the end.
+
+## What a borrower has left
+
+```sh
+mix run campaigns/poolboy/leaves.exs
+```
+
+`Laws.resources_released/2` on a checkout with a time limit while the worker is
+out (`timeout`) and on a transaction that throws (`failure`). Both pass
+exhaustively, with the grant and the timeout both reached in the first, and
+1,000 runs of each on the BEAM leave no message and no monitor in the borrower.
+The borrower catches the timeout in `:poolboy.checkout/3`, which cancels the
+wait. The pool's monitor of the borrower is made by the pool and is outside the
+law: `:no_leftover_monitors` covers it in the model, and `Process.info/2` of
+the pool on the BEAM.

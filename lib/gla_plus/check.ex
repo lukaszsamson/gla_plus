@@ -771,12 +771,21 @@ defmodule GlaPlus.Check do
   # A TLC config of the scenario (RunDir.cfg/4). With Laws.answered/1 the model
   # has a variable of its own, so another first state and next step.
   defp cfg(scenario, constants, invariants, properties \\ [], opts \\ []) do
-    opts =
-      if calls?(scenario),
-        do: Keyword.merge([init: "GlaOwedInit", next: "GlaOwedStep"], opts),
-        else: opts
+    # (GlaMarkedStep: a law of operations, whose variables the view has too. It
+    # has the step of Laws.answered/1 in it, marked_text/1)
+    own =
+      cond do
+        operations?(scenario) ->
+          [init: "GlaMarkedInit", next: "GlaMarkedStep", view: "GlaMarkedView"]
 
-    RunDir.cfg(constants, invariants, properties, opts)
+        calls?(scenario) ->
+          [init: "GlaOwedInit", next: "GlaOwedStep"]
+
+        true ->
+          []
+      end
+
+    RunDir.cfg(constants, invariants, properties, Keyword.merge(own, opts))
   end
 
   # The property module and every other TLA+ module next to it (it may
@@ -833,10 +842,13 @@ defmodule GlaPlus.Check do
   # of the system) instead of all; and a run ends where nothing but the
   # stutter is left, instead of stuttering to the depth (GlaKernel.tla,
   # GlaSimNext and GlaSimGoOn).
+  # (with a law of operations every step is one action: GlaMarkedStep)
   defp sim_next(scenario) do
-    if Scenario.random?(scenario),
-      do: [next: "GlaSimSearch", constraint: "GlaSimGoOn"],
-      else: []
+    cond do
+      not Scenario.random?(scenario) -> []
+      operations?(scenario) -> [constraint: "GlaSimGoOn"]
+      true -> [next: "GlaSimSearch", constraint: "GlaSimGoOn"]
+    end
   end
 
   defp random_opts(%{search: {:random, opts}}), do: opts
@@ -1057,6 +1069,7 @@ defmodule GlaPlus.Check do
                 do: "the function is false for a run that has ended",
                 else: "the function is false in a state that is reached"
               ) <>
+                GlaPlus.Operation.Reason.text(prop, out) <>
                 if(args == [],
                   do: "",
                   else: "; it was given #{inspect(args)}" <> seen(out.trace, scenario)
@@ -1643,7 +1656,85 @@ defmodule GlaPlus.Check do
           if(calls?(scenario),
             do: [:gla_calls, :gla_owed, :taken, :answered, :given_up],
             else: []
+          ) ++
+          if(operations?(scenario),
+            do:
+              [:gla_operation, :gla_left, :gla_completed, :gla_stale, :lost, :names, :tables] ++
+                GlaPlus.Operation.kinds(),
+            else: []
           )
+  end
+
+  # Whether the scenario has a law of operations (GlaPlus.Operation), for
+  # which the model has the variables of priv/tla/GlaOperations.inc, and
+  # whether it has no_stale_routing/2 and those of GlaRoutes.inc.
+  defp operations?(scenario),
+    do: Enum.any?(Scenario.elixir_props(scenario), &(elem(&1, 1) == GlaPlus.Operation))
+
+  defp routes?(scenario), do: owners_index(scenario) != nil
+
+  # (the function that says who owns what, among the functions of the view)
+  defp owners_index(scenario) do
+    case Enum.find_index(Scenario.elixir_props(scenario), &(elem(&1, 0) == :owners)) do
+      nil -> nil
+      i -> i + 1
+    end
+  end
+
+  # What GlaPlus.Operation needs before the view, and after the functions.
+  defp marks_text(scenario) do
+    if operations?(scenario) do
+      File.read!(Path.join(RunDir.priv(), "tla/GlaOperations.inc")) <>
+        if routes?(scenario) do
+          given = Enum.map_join(scenario.registered, ", ", &"<<#{atom(&1)}, #{&1}>>")
+          "GlaGivenNames == {#{given}}\n" <> hd(routes_text())
+        else
+          ""
+        end
+    else
+      ""
+    end
+  end
+
+  defp marked_text(scenario) do
+    next =
+      cond do
+        Scenario.random?(scenario) -> "GlaSimNext(0)"
+        calls?(scenario) -> "GlaOwedStep"
+        true -> "Next"
+      end
+
+    init = if calls?(scenario), do: "GlaOwedInit", else: "Init"
+
+    cond do
+      not operations?(scenario) ->
+        ""
+
+      routes?(scenario) ->
+        pv = "GlaPV#{owners_index(scenario)}"
+
+        """
+        \\* (one element: TLC works out the function once)
+        GlaOwnersNow == CHOOSE gla_x \\in {IF halt = <<>> /\\ gla_v.tag = "ret" /\\ GlaOwnersOk(gla_v.val) THEN {<<x.t[1], PidOf(x.t[2])>> : x \\in {gla_v.val.l[i] : i \\in 1..Len(gla_v.val.l)}} ELSE {} : gla_v \\in {#{pv}}} : TRUE
+        #{List.last(routes_text())}
+        GlaMarkedInit == #{init} /\\ GlaOpsInit /\\ GlaRoutesInit
+        GlaMarkedStep == #{next} /\\ GlaOpsAfter /\\ GlaRoutesAfter
+        GlaMarkedView == <<view, gla_ops, gla_owned, gla_routes, gla_stale>>
+        """
+
+      true ->
+        """
+        GlaMarkedInit == #{init} /\\ GlaOpsInit
+        GlaMarkedStep == #{next} /\\ GlaOpsAfter
+        GlaMarkedView == <<view, gla_ops>>
+        """
+    end
+  end
+
+  defp routes_text do
+    Path.join(RunDir.priv(), "tla/GlaRoutes.inc")
+    |> File.read!()
+    |> String.split(~r/^.*-- after the view --.*\n/m)
   end
 
   # Whether the view has what each process is waiting for, and the model the
@@ -1782,6 +1873,14 @@ defmodule GlaPlus.Check do
                 gla_owed: owed_view(scenario)
               ],
               else: []
+            ) ++
+            if(operations?(scenario),
+              do: [gla_left: "GlaOpLeft", gla_completed: "GlaOpCompleted"],
+              else: []
+            ) ++
+            if(routes?(scenario),
+              do: [gla_stale: "GlaStaleSeen", names: "GlaRouteNames", tables: "GlaRouteTables"],
+              else: []
             )
 
         owed_text(scenario) <>
@@ -1790,7 +1889,7 @@ defmodule GlaPlus.Check do
           GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
           GlaStarted == LET gla_ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(gla_ix) |-> TTup(<<TPid(Spares[gla_ix[j]]), GlaBool(Alive(Spares[gla_ix[j]]))>>)])
           GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
-          GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
+          #{marks_text(scenario)}GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
           """ <>
           (props
            |> Enum.with_index(1)
@@ -1807,26 +1906,38 @@ defmodule GlaPlus.Check do
              {{:leads_to, _mod, _fun, _args}, i} ->
                cover_text(:cover, i) <> leads_to_text(i - 1)
 
-             {{kind, _mod, _fun, _args}, i} ->
+             {{kind, mod, _fun, _args}, i} ->
                at =
-                 if kind in [:always, :map],
+                 if kind in [:always, :map, :owners],
                    do: "halt # <<>>",
                    else: "halt # <<>> \\/ ~Ended"
 
                good =
-                 if kind in [:observe, :map],
-                   do: "GlaPV#{i}.tag = \"ret\"",
-                   else:
+                 cond do
+                   kind in [:observe, :map] ->
+                     "GlaPV#{i}.tag = \"ret\""
+
+                   kind == :owners ->
+                     "(\\E gla_v \\in {GlaPV#{i}} : gla_v.tag = \"ret\" /\\ GlaOwnersOk(gla_v.val))"
+
+                   true ->
                      "(GlaPV#{i}.tag = \"ret\" /\\ GlaPV#{i}.val \\in {TAtom(\"true\"), TAtom(\"false\")})"
+                 end
 
                # (an invariant that is false says whether the run has ended
                # there: the view's `finished`, for GlaPlus.Replay)
                ended = if kind == :always, do: " \\/ ~PrintT(<<\"GLA_FINISHED\", #{i}, Ended>>)"
 
+               # (one of an operation says what the view had of it)
+               told =
+                 if mod == GlaPlus.Operation and kind in [:always, :finally],
+                   do:
+                     " \\/ ~PrintT(<<\"GLA_MARKED\", <<gla_ops, GlaOpLeft#{if routes?(scenario), do: ", GlaStaleSeen"}>>>>)"
+
                pv_def(i) <>
                  """
                  GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
-                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")#{ended}
+                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")#{told}#{ended}
                  """
            end))
       end
@@ -1893,6 +2004,7 @@ defmodule GlaPlus.Check do
     GlaResultOf(p) == IF Done(p) THEN TTup(<<TAtom("ok"), Result(p)>>) ELSE IF Alive(p) THEN TAtom("running") ELSE TTup(<<TAtom("exit"), status[p].reason>>)
     """ <>
       view <>
+      marked_text(scenario) <>
       cover_init(scenario) <>
       if(by_views?(scenario), do: "GlaSmall == TLCGet(\"distinct\") < #{small()}\n", else: "") <>
       plain <>
@@ -2007,7 +2119,8 @@ defmodule GlaPlus.Check do
   defp small, do: Application.get_env(:gla_plus, :liveness_states, @small)
 
   defp by_views?(scenario) do
-    temporal(scenario) != [] and scenario.properties == [] and scenario.refines == [] and
+    temporal(scenario) != [] and not operations?(scenario) and scenario.properties == [] and
+      scenario.refines == [] and
       scenario.props == nil and :no_unexpected_messages not in scenario.checks
   end
 
@@ -2125,7 +2238,11 @@ defmodule GlaPlus.Check do
         ""
 
       marked ->
-        "GlaCoverInit == #{if calls?(scenario), do: "GlaOwedInit", else: "Init"}" <>
+        "GlaCoverInit == #{cond do
+          operations?(scenario) -> "GlaMarkedInit"
+          calls?(scenario) -> "GlaOwedInit"
+          true -> "Init"
+        end}" <>
           Enum.map_join(marked, "", fn i -> " /\\ TLCSet(#{10 + i}, FALSE)" end) <>
           "\n"
     end
@@ -2432,6 +2549,7 @@ defmodule GlaPlus.Check do
         when kind in [
                :observe,
                :map,
+               :owners,
                :cover,
                :cover_finally,
                :eventually,

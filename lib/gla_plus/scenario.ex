@@ -388,7 +388,8 @@ defmodule GlaPlus.Scenario do
       s.clock in [false, :quiet] and s.props == nil and s.invariants == [] and s.cover == [] and
       s.refines == [] and s.properties == [] and s.replay == [] and
       s.registry == :model and s.checks -- @end_checks == [] and s.eventually == [] and
-      s.leads_to == [] and not random?(s)
+      s.leads_to == [] and not random?(s) and
+      not Enum.any?(s.finally, &match?({GlaPlus.Operation, _, _}, &1))
   end
 
   @doc """
@@ -408,7 +409,8 @@ defmodule GlaPlus.Scenario do
   value of a variable of an abstract specification, see `refines:`;
   `:cover` and `:cover_finally`: the entries of `cover:` and
   `cover_finally:`, in the order of `covers/1`; `:leads_from` and then
-  `:leads_to`: the two predicates of an entry of `leads_to:`). The function is called with the view and then
+  `:leads_to`: the two predicates of an entry of `leads_to:`; `:owners`:
+  the function that `GlaPlus.Laws.no_stale_routing/2` is given). The function is called with the view and then
   `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
@@ -421,6 +423,7 @@ defmodule GlaPlus.Scenario do
              | :eventually
              | :leads_from
              | :leads_to
+             | :owners
              | :observe, module(), atom(), [arg()]}
           ]
   def elixir_props(%__MODULE__{} = s) do
@@ -437,10 +440,28 @@ defmodule GlaPlus.Scenario do
       ) ++
       for(law <- s.eventually, do: prop(:eventually, law)) ++
       Enum.flat_map(s.leads_to, fn {p, q} -> [prop(:leads_from, p), prop(:leads_to, q)] end) ++
+      owners_props(s) ++
       case s.observe do
         law when is_tuple(law) -> [prop(:observe, law)]
         _ -> []
       end
+  end
+
+  # (one function: the model notes what it returned in the states before)
+  defp owners_props(s) do
+    for(
+      {GlaPlus.Operation, :routed, [{m, f} | _]} <- s.invariants ++ s.finally,
+      do: {:owners, m, f, []}
+    )
+    |> Enum.uniq()
+    |> case do
+      [_, _ | _] = several ->
+        raise ArgumentError,
+              "GlaPlus.Laws.no_stale_routing: one scenario takes one function of owners, got #{inspect(for {_, m, f, _} <- several, do: {m, f})}"
+
+      one ->
+        one
+    end
   end
 
   @doc """

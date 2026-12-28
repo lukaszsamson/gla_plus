@@ -82,3 +82,32 @@ Use Elixir 1.20.5 for the replacement check as written. On 1.19.7 startup
 and routing through `:via` work, but `PartitionSupervisor.stop/3` accepts
 only an atom. The BEAM case also completes there with `Supervisor.stop/1`
 in place of `Pool.stop/1`.
+
+## A request after the child was replaced
+
+```sh
+mix run campaigns/partitions/stale.exs
+elixir campaigns/partitions/beam/stale.exs
+```
+
+`Laws.no_stale_routing/2` on `whereis_name` and a call for key 1, before, during
+and after the change of its child. The owners come from the pool's table.
+
+- `shrink`: `resize!/2` to one partition. No request that begins after it goes to
+  the stopped child.
+- `kill`, `confirmed: :replaced`: once the next child is in the table no request
+  goes to the one before.
+- `kill`, the default: a request that begins when the child is dead and its row
+  not yet replaced goes to the dead pid. `whereis_name/1` returns what the table
+  has and does not ask whether it is alive, unlike `Registry.whereis_name/1`. A
+  call exits with `:noproc`, as for a name that nobody has; a cast is lost, as
+  for such a name too. `GenServer.whereis/1` returns a dead pid. On the BEAM,
+  with the supervisor held, always; without a hold in 1,988 of 2,000 lookups
+  made right after the child's `DOWN` (OTP 28), 1,994 on OTP 29.
+
+Registry's lock and the scheduler count are stubbed, as in `routing.exs`.
+
+**Gap.** `gaps/via_module.exs`: the model resolves `{:via, module, name}` for
+`Registry` only. With `PartitionSupervisor`, or any other module, the name is
+nobody's: a call exits with `:noproc` and nothing says that the module was not
+asked. The client here writes out the lookup that `GenServer.call/3` does.

@@ -137,3 +137,25 @@ The partition stays alive throughout. The model runs the installed
 Registry with a quiet clock, letting each waiter block before proceeding.
 The BEAM script reads the partition's queue and checks the order of the
 two pids before injecting the exits.
+
+## A request after the owner has gone
+
+```sh
+mix run campaigns/registry/stale.exs
+elixir campaigns/registry/beam/stale.exs
+```
+
+`Laws.no_stale_routing/2`, with the owners from the registry's tables.
+
+- `kill`, `leave`: the owner of a `:via` name is killed, or unregisters and stays,
+  and another process takes the name. No request that begins afterwards goes to
+  the first one, also in between. `kept`, the control: a caller that has the pid
+  from before asks the first one.
+- `subscriber_left`: a dispatch after `unregister` has returned finds nobody.
+- `subscriber_killed`: a lookup on duplicate keys that begins after the
+  subscriber's `DOWN` and before the partition has cleaned up returns the dead
+  process, and the event is lost. The documentation of `Registry` says so
+  ("Registrations"); with `confirmed: :replaced` the check passes. On the BEAM
+  with the partition held, always; without a hold in 26 of 2,000 dispatches on
+  OTP 28 and 21 on OTP 29. With the partition held `lookup/2` on unique keys
+  returns the dead owner as well, and `whereis_name/1` nobody.

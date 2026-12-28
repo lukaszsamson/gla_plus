@@ -572,6 +572,7 @@ defmodule GlaPlus.Compiler do
   }
 
   defstruct defs: [],
+            branches: nil,
             segments: [],
             diagnostics: [],
             assumptions: [],
@@ -783,10 +784,13 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_procops, %{})
     Process.put(:gla_exports, %{})
 
+    Process.put(:gla_branch_modules, opts[:branches])
+
     Process.put(:gla_state, %{
+      branches: if(opts[:branches], do: %{}),
       n: 0,
       tables: %{},
-      defs: [],
+      defs: if(opts[:branches], do: [GlaPlus.Coverage.helpers()], else: []),
       segments: [],
       diags: [],
       assumptions: MapSet.new(),
@@ -867,6 +871,7 @@ defmodule GlaPlus.Compiler do
 
       {result,
        %__MODULE__{
+         branches: st.branches,
          defs: Enum.reverse(st.defs),
          segments: Enum.reverse(st.segments),
          diagnostics: Enum.reverse(st.diags),
@@ -887,6 +892,7 @@ defmodule GlaPlus.Compiler do
     after
       for key <- [
             :gla_state,
+            :gla_branch_modules,
             :gla_mods,
             :gla_loc,
             :gla_trace_ets,
@@ -1334,8 +1340,11 @@ defmodule GlaPlus.Compiler do
           defs =
             case core_of(mod, Process.get(:gla_beam_dirs, [])) do
               {:ok, core} ->
+                cover = mod in (Process.get(:gla_branch_modules) || [])
+
                 Map.new(:cerl.module_defs(core), fn {name, def} ->
-                  {{:cerl.fname_id(name), :cerl.fname_arity(name)}, def}
+                  key = {:cerl.fname_id(name), :cerl.fname_arity(name)}
+                  {key, if(cover, do: GlaPlus.Coverage.annotate(mod, key, def), else: def)}
                 end)
 
               :error ->
@@ -1837,7 +1846,7 @@ defmodule GlaPlus.Compiler do
 
       :letrec ->
         case receive_shape(node) do
-          {:ok, shape} when ctx.mode == :code -> comp_receive(shape, env, ctx, k)
+          {:ok, shape} when ctx.mode == :code -> comp_receive(node, shape, env, ctx, k)
           {:ok, _shape} -> unsup("receive inside a closure or a recursive function", ctx)
           :error -> comp_letrec(node, env, ctx, k)
         end
@@ -1891,6 +1900,7 @@ defmodule GlaPlus.Compiler do
       {:ok,
        %{
          msg: msg,
+         origin: :cerl.let_arg(peek),
          taken: :cerl.clause_body(on_message),
          timeout: timeout,
          after_body: :cerl.clause_body(on_timeout)
@@ -1929,6 +1939,7 @@ defmodule GlaPlus.Compiler do
       {:ok,
        %{
          msg: msg,
+         origin: :cerl.let_arg(wait),
          taken: :cerl.c_case(msg, [:cerl.c_clause([:cerl.c_var(:gla_any)], skip)]),
          timeout: timeout,
          after_body: :cerl.clause_body(on_timeout)
@@ -1993,7 +2004,7 @@ defmodule GlaPlus.Compiler do
       end)
   end
 
-  defp comp_receive(shape, env, ctx, k) do
+  defp comp_receive(node, shape, env, ctx, k) do
     here = Process.get(:gla_loc)
     here_code = loc()
     k = reify(k)
@@ -2042,8 +2053,14 @@ defmodule GlaPlus.Compiler do
            with_heap("h", fn ->
              Process.put(:gla_loc, here)
 
+             {message_site, after_site} =
+               if covering?(ctx),
+                 do: GlaPlus.Coverage.receive_sites(node, shape, tc),
+                 else: {nil, nil}
+
              {mc, mfv} =
-               comp(
+               branch_body(
+                 message_site,
                  shape.taken,
                  Map.put(env, msg_name, {"Elem(#{r}, 2)", MapSet.new([r])}),
                  ctx,
@@ -2051,7 +2068,8 @@ defmodule GlaPlus.Compiler do
                )
 
              Process.put(:gla_loc, here)
-             {ac, afv} = comp(shape.after_body, env, ctx, k)
+
+             {ac, afv} = branch_body(after_site, shape.after_body, env, ctx, k)
 
              # A time that is no timeout (a negative number, an atom) is
              # the error timeout_value, when no message is there to take.
@@ -2755,6 +2773,22 @@ defmodule GlaPlus.Compiler do
   # ---------------------------------------------------------------------
   # case and patterns
 
+  defp covering?(ctx) do
+    Process.get(:gla_branch_modules) != nil and ctx.mode != :guard and
+      not Map.get(ctx, :noframes, false)
+  end
+
+  # Carry the selected body through the rest of the step on the temporary
+  # heap. A guard or mailbox predicate alone never enters the body.
+  defp branch_body(nil, node, env, ctx, k), do: comp(node, env, ctx, k)
+
+  defp branch_body(site, node, env, ctx, k) do
+    sites = Process.get(:gla_state).branches
+    id = Map.get(sites, site, map_size(sites) + 1)
+    update(&%{&1 | branches: Map.put(sites, site, id)})
+    with_heap("GlaHit(#{heap()}, #{id})", fn -> comp(node, env, ctx, k) end)
+  end
+
   defp comp_case(node, env, ctx, k) do
     clauses = :cerl.case_clauses(node)
 
@@ -2808,7 +2842,8 @@ defmodule GlaPlus.Compiler do
       {:gla_unsupported, what} when ctx.mode != :guard -> {:unsupported, what}
     else
       {conds, binds, env2, guard_c} ->
-        {body, bfv} = comp(:cerl.clause_body(clause), env2, ctx, k)
+        site = if covering?(ctx), do: :proplists.get_value(:gla_site, :cerl.get_ann(clause), nil)
+        {body, bfv} = branch_body(site, :cerl.clause_body(clause), env2, ctx, k)
         bound = MapSet.new(binds, &elem(&1, 0))
         used = if guard_c, do: MapSet.union(bfv, elem(guard_c, 1)), else: bfv
         binds = Enum.filter(binds, fn {x, _} -> MapSet.member?(used, x) end)
@@ -4604,6 +4639,19 @@ defmodule GlaPlus.Compiler do
                 _ -> false
               end
 
+            # A local capture such as &notify/1 can be the body of
+            # Enum.each. Core binds the function name to a variable
+            # instead of writing a fun whose body this fold would visit.
+            :let ->
+              arg = :cerl.let_arg(node)
+
+              if :cerl.is_c_fname(arg) do
+                {f, a} = :cerl.var_name(arg)
+                effect_target?({mod, f, a}, seen)
+              else
+                false
+              end
+
             :letrec ->
               match?({:ok, _}, receive_shape(node))
 
@@ -5967,6 +6015,15 @@ defmodule GlaPlus.Compiler do
         op in ~w(OCallT OSend GlaOSendOpts OSys OChoose OReply),
         "continues after #{op}"
       )
+
+    # ApplyOutcome replaces the brief output of a choice or a new process.
+    # Only for those effects the location is free to carry the hits instead.
+    here =
+      if Process.get(:gla_branch_modules) &&
+           (op == "OChoose" or
+              (op == "OSys" and elem(hd(vs), 0) in ~w("spawn" "start" "erpc"))),
+         do: "GlaBranchIds(#{heap_now})",
+         else: here
 
     args = Enum.map(vs, &elem(&1, 0)) ++ [str(name), env_code, heap_now, here]
 

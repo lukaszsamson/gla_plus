@@ -5,7 +5,7 @@ defmodule GlaPlus.Step31BytesTest do
   patterns. Compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias GlaPlus.TLC.Value
   alias Fix.Bytes
 
@@ -16,19 +16,25 @@ defmodule GlaPlus.Step31BytesTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/bytes.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
+
+  @spec_base %{
+    name: "bytes",
+    files: ["test/fixtures/bytes.ex"],
+    bounds: %{max_mailbox: 4, min_int: -1000, max_int: 100_000, max_timer_fires: 0}
+  }
 
   defp run(name, clients) do
     r =
-      Check.run(%{
-        name: "bytes_#{name}",
-        files: ["test/fixtures/bytes.ex"],
-        clients: clients,
-        bounds: %{max_mailbox: 4, min_int: -1000, max_int: 100_000, max_timer_fires: 0},
-        props: "scenarios/results_props.tla",
-        observe: true
-      })
+      Check.run(
+        Map.merge(@spec_base, %{
+          name: "bytes_#{name}",
+          clients: clients,
+          props: "scenarios/results_props.tla",
+          observe: true
+        })
+      )
 
     results =
       for obs <- r.terminals || [] do
@@ -80,15 +86,18 @@ defmodule GlaPlus.Step31BytesTest do
     {"str_parse_bad", :parse, ["nonsense"]}
   ]
 
-  for {name, fun, args} <- string_cases do
+  for group <- ModelBatch.groups(string_cases, ["str_cases"]), {name, fun, args} <- group do
     if name != "str_cases", do: @tag(:full)
 
-    test name do
+    test name, %{batches: batches} do
       fun = unquote(fun)
       args = unquote(Macro.escape(args))
-      {r, results} = run(unquote(name), c1: {Fix.Str, fun, args})
+
+      {r, results} =
+        ModelBatch.run(batches, @spec_base, Fix.Str, unquote(Macro.escape(group)), unquote(name))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
-      assert results == [[apply(Fix.Str, fun, args)]]
+      assert results == [apply(Fix.Str, fun, args)]
     end
   end
 
@@ -108,15 +117,25 @@ defmodule GlaPlus.Step31BytesTest do
       {"r5_units", :units, []}
     ]
 
-    for {name, fun, args} <- r5 do
+    for group <- ModelBatch.groups(r5, ["r5_part_bad", "r5_existing"]),
+        {name, fun, args} <- group do
       if name not in ["r5_part_bad"], do: @tag(:full)
 
-      test name do
+      test name, %{batches: batches} do
         fun = unquote(fun)
         args = unquote(Macro.escape(args))
-        {r, results} = run(unquote(name), c1: {Fix.Review5, fun, args})
+
+        {r, results} =
+          ModelBatch.run(
+            batches,
+            @spec_base,
+            Fix.Review5,
+            unquote(Macro.escape(group)),
+            unquote(name)
+          )
+
         assert r.kind == :pass and r.exhaustive, Check.format(r)
-        assert results == [[apply(Fix.Review5, fun, args)]]
+        assert results == [apply(Fix.Review5, fun, args)]
       end
     end
 
@@ -145,15 +164,18 @@ defmodule GlaPlus.Step31BytesTest do
     assert r.reason =~ "not ASCII"
   end
 
-  for {name, fun, args} <- cases do
+  for group <- ModelBatch.groups(cases, ["frame"]), {name, fun, args} <- group do
     if name != "frame", do: @tag(:full)
 
-    test name do
+    test name, %{batches: batches} do
       fun = unquote(fun)
       args = unquote(Macro.escape(args))
-      {r, results} = run(unquote(name), c1: {Bytes, fun, args})
+
+      {r, results} =
+        ModelBatch.run(batches, @spec_base, Bytes, unquote(Macro.escape(group)), unquote(name))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
-      assert results == [[apply(Bytes, fun, args)]]
+      assert results == [apply(Bytes, fun, args)]
     end
   end
 

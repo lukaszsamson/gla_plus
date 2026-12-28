@@ -5,7 +5,7 @@ defmodule GlaPlus.Step37StartTest do
   with runs on the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias GlaPlus.TLC.Value
   alias Fix.Start, as: S
 
@@ -16,19 +16,25 @@ defmodule GlaPlus.Step37StartTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/startsrv.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
+
+  @scenario %{
+    name: "start",
+    files: ["test/fixtures/startsrv.ex"],
+    bounds: %{max_mailbox: 4, min_int: 0, max_int: 20}
+  }
 
   defp run(name, opts) do
     bounds =
-      Map.merge(%{max_mailbox: 4, min_int: 0, max_int: 20}, Map.new(opts[:bounds] || []))
+      Map.merge(@scenario.bounds, Map.new(opts[:bounds] || []))
 
     r =
       Check.run(
         Map.merge(
           %{
             name: "start_#{name}",
-            files: ["test/fixtures/startsrv.ex"],
+            files: @scenario.files,
             props: "scenarios/results_props.tla",
             observe: true
           },
@@ -72,37 +78,54 @@ defmodule GlaPlus.Step37StartTest do
     end
   end
 
-  for {fun, args, exits} <- [
-        {:use_it, [], []},
-        {:unlinked, [], []},
-        {:erlang_style, [], []},
-        {:init_first, [], []},
-        {:continued, [], []},
-        {:stops, [:no], [spawned1: :no]},
-        {:stops, [:normal], []},
-        {:stops_start, [:no], [spawned1: :no]},
-        {:ignored, [], []},
-        {:ignored_linked, [], []},
-        {:raises, [], [spawned1: {:bad_init, []}]},
-        {:stop_it, [], []},
-        {:crash_it, [], [spawned1: :crashed]},
-        {:terminated, [], []},
-        {:two, [], []},
-        {:named, [], []},
-        {:erlang_named, [], []},
-        {:named_in_init, [], []},
-        {:registers, [], []}
-      ] do
+  cases = [
+    {:use_it, [], []},
+    {:unlinked, [], []},
+    {:erlang_style, [], []},
+    {:init_first, [], []},
+    {:continued, [], []},
+    {:stops, [:no], [spawned1: :no]},
+    {:stops, [:normal], []},
+    {:stops_start, [:no], [spawned1: :no]},
+    {:ignored, [], []},
+    {:ignored_linked, [], []},
+    {:raises, [], [spawned1: {:bad_init, []}]},
+    {:stop_it, [], []},
+    {:crash_it, [], [spawned1: :crashed]},
+    {:terminated, [], []},
+    {:two, [], []},
+    {:named, [], []},
+    {:erlang_named, [], []},
+    {:named_in_init, [], []},
+    {:registers, [], []}
+  ]
+
+  # Keep the actual arguments and exit expectations for the other starts.
+  calls = for {fun, [], []} <- cases, do: fun
+  groups = ModelBatch.calls(calls, [:init_first])
+
+  defp started(batches, fun, [], [], group) do
+    {r, values} = ModelBatch.run(batches, Map.put(@scenario, :keep_alive, [:c1]), S, group, fun)
+    {r, values |> Enum.map(&[&1]) |> Enum.uniq() |> Enum.sort()}
+  end
+
+  defp started(_batches, fun, args, exits, _group) do
+    run(fun, clients: [c1: {S, fun, args}], expect_exit: exits, keep_alive: [:c1])
+  end
+
+  for {fun, args, exits} <- cases do
     if fun not in [:init_first], do: @tag(:full)
 
-    test "#{fun}(#{Enum.map_join(args, ", ", &inspect/1)}): as on the BEAM" do
+    test "#{fun}(#{Enum.map_join(args, ", ", &inspect/1)}): as on the BEAM", %{batches: batches} do
       expected = beam(unquote(fun), unquote(args))
 
       {r, results} =
-        run(unquote(fun),
-          clients: [c1: {S, unquote(fun), unquote(args)}],
-          expect_exit: unquote(exits),
-          keep_alive: [:c1]
+        started(
+          batches,
+          unquote(fun),
+          unquote(args),
+          unquote(exits),
+          unquote(Macro.escape(groups[fun]))
         )
 
       assert r.kind == :pass and r.exhaustive, Check.format(r)

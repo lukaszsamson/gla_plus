@@ -442,6 +442,7 @@ receives the view.
 |---|---|
 | `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
 | `Laws.at_most_once_per_request(effects, requests)` | Each id in `effects` occurs once and belongs to `requests`. Both callbacks return lists of ids. Retries may repeat a request id. |
+| `Laws.exclusive_execution(active)` | In `invariants:`, no two active operations use the same key. Return a list of the keys held inside the protected code, one per invocation, preserving duplicates. |
 | `Laws.requests_accounted_for(requests, answers)` | In `finally:`, every distinct requested id occurs exactly once in the answers as `{id, {:ok, value}}` or `{id, {:error, reason}}`. No other id occurs. Both callbacks return lists. |
 | `Laws.result_in(name, allowed)` | Checks the entire process result, e.g. `Laws.result_in(:alice, [{:ok, :done}, {:exit, :shutdown}])`. Crash checks still apply. |
 | `Laws.live_workers(count_or_range, opts)` | Counts live processes started during the run. Use `Laws.live_workers(0..2, skip: 1)` as an invariant and `Laws.live_workers(2, skip: 1)` as a cover when the first start is always a helper. The skip counts starts, including helpers that later exit. |

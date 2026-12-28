@@ -55,6 +55,7 @@ defmodule GlaPlus.Step13EffectLoopsTest do
         {:each, true, "Enum.each with a cast per element"},
         {:reduce, false, "Enum.reduce with a send per element keeps its accumulator"},
         {:collect, false, "a comprehension and Enum.map of calls return the replies in order"},
+        {:captured, false, "local captures send once per element of a map and a list"},
         {:nested, false, "a loop in a loop, the effect inside a called function"}
       ] do
     if what not in ["a comprehension and Enum.map of calls return the replies in order"],

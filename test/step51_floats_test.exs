@@ -7,8 +7,7 @@ defmodule GlaPlus.Step51FloatsTest do
   says so in its assumptions. Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.Floats, as: D
 
   @moduletag :tlc
@@ -18,35 +17,20 @@ defmodule GlaPlus.Step51FloatsTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/floats.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "floats_#{fun}",
-        files: ["test/fixtures/floats.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {D, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        floats: :fractions,
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
-      })
+  @scenario %{
+    name: "floats",
+    files: ["test/fixtures/floats.ex"],
+    keep_alive: [:c1],
+    floats: :fractions,
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
+  }
 
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  defp run(fun, exits), do: ModelBatch.single(@scenario, D, fun, exits)
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -58,12 +42,17 @@ defmodule GlaPlus.Step51FloatsTest do
     end
   end
 
-  for fun <- [:arith, :interval, :compare, :in_terms, :not_a_number, :by_zero] do
-    if fun not in [:not_a_number], do: @tag(:full)
+  cases = [:arith, :interval, :compare, :in_terms, :not_a_number, :by_zero]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :not_a_number) do
+    if fun != :not_a_number, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), [])
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, D, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end

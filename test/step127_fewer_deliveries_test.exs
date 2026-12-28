@@ -62,12 +62,19 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   # the same ends of runs
   defp both(name, funs, opts \\ []) do
     apart =
-      Check.run(%{
-        GlaPlus.Scenario.new(three(name <> "_apart", funs, opts))
-        | node_steps: :forced_apart
-      })
+      Check.run(
+        %{
+          GlaPlus.Scenario.new(three(name <> "_apart", funs, opts))
+          | node_steps: :forced_apart
+        },
+        one_outcome_trace: false
+      )
 
-    together = Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts))
+    together =
+      Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts),
+        one_outcome_trace: false
+      )
+
     assert apart.terminals != nil, Check.format(apart)
     assert {together.kind, together.property} == {apart.kind, apart.property}
     assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)
@@ -79,7 +86,9 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   # `from` (once in it) replaced by `to`
   defp wrong(name, funs, {from, to}, opts \\ []) do
     Race.with_kernel({to, from}, fn ->
-      Check.run(three(name <> "_wrong", funs, [node_steps: :together] ++ opts))
+      Check.run(three(name <> "_wrong", funs, [node_steps: :together] ++ opts),
+        one_outcome_trace: false
+      )
     end)
   end
 
@@ -148,8 +157,12 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
 
   @tag :full
   test "a node that stops: the steps of a node are apart" do
-    apart = Check.run(three("stop_apart", [:sends, :stops, :takes], []))
-    r = Check.run(three("stop_together", [:sends, :stops, :takes], node_steps: :together))
+    apart = Check.run(three("stop_apart", [:sends, :stops, :takes], []), one_outcome_trace: false)
+
+    r =
+      Check.run(three("stop_together", [:sends, :stops, :takes], node_steps: :together),
+        one_outcome_trace: false
+      )
 
     assert File.read!("_gla/runs/fewer_deliveries_stop_together/GlaCode.tla") =~
              "GlaCuts == FALSE"

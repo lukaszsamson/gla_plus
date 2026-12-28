@@ -5,8 +5,7 @@ defmodule GlaPlus.Step42StartedStatemTest do
   starts it again. Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
-  alias GlaPlus.TLC.Value
+  alias GlaPlus.{Check, Loader, ModelBatch}
   alias Fix.DynSm, as: D
 
   @moduletag :tlc
@@ -16,34 +15,17 @@ defmodule GlaPlus.Step42StartedStatemTest do
 
   setup_all do
     Loader.compile_file("test/fixtures/dyn_statem.ex")
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
-  defp run(fun, exits) do
-    r =
-      Check.run(%{
-        name: "dynsm_#{fun}",
-        files: ["test/fixtures/dyn_statem.ex"],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {D, fun, []}],
-        keep_alive: [:c1],
-        expect_exit: exits,
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
-      })
-
-    results =
-      for obs <- r.terminals || [] do
-        case Value.get(obs, {:mv, "c1"}) do
-          ["ok", v] -> Value.to_elixir(v)
-          ["exit", v] -> {:exit, Value.to_elixir(v)}
-        end
-      end
-
-    {r, results |> Enum.uniq() |> Enum.sort()}
-  end
+  @scenario %{
+    name: "dynsm",
+    files: ["test/fixtures/dyn_statem.ex"],
+    keep_alive: [:c1],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: -100, max_int: 5000, max_spawns: 5}
+  }
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
@@ -55,19 +37,24 @@ defmodule GlaPlus.Step42StartedStatemTest do
     end
   end
 
-  for {fun, exits} <- [
-        start: [],
-        named: [],
-        refused: [spawned2: :failed],
-        supervised: [spawned2: :crashed],
-        stop: [],
-        sup_stop: []
-      ] do
-    if fun not in [:stop], do: @tag(:full)
+  cases = [
+    start: [],
+    named: [],
+    refused: [spawned2: :failed],
+    supervised: [spawned2: :crashed],
+    stop: [],
+    sup_stop: []
+  ]
 
-    test "#{fun}: one outcome, the BEAM's" do
+  for {fun, group} <- ModelBatch.functions(cases, :stop) do
+    if fun != :stop, do: @tag(:full)
+
+    test "#{fun}: one outcome, the BEAM's", %{batches: batches} do
       expected = beam(unquote(fun))
-      {r, results} = run(unquote(fun), unquote(exits))
+
+      {r, results} =
+        ModelBatch.function(batches, @scenario, D, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]
     end

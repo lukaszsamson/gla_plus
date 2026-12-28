@@ -5,7 +5,7 @@ defmodule GlaPlus.Step41Review6Test do
   BEAM's result as its only outcome.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, Replay}
+  alias GlaPlus.{Check, Loader, ModelBatch, Replay}
   alias GlaPlus.TLC.Value
   alias Fix.R6
 
@@ -17,23 +17,26 @@ defmodule GlaPlus.Step41Review6Test do
 
   setup_all do
     Loader.compile_file(@file_)
-    :ok
+    {:ok, batches: ModelBatch.new()}
   end
 
+  @scenario %{
+    name: "r6",
+    files: [@file_],
+    clock: :quiet,
+    timer_budgets: %{idle: 0},
+    bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 3}
+  }
+
   defp scenario(fun, opts) do
-    Map.merge(
-      %{
-        name: "r6_#{fun}",
-        files: [@file_],
-        props: "scenarios/results_props.tla",
-        observe: true,
-        clients: [c1: {R6, fun, []}],
-        clock: :quiet,
-        timer_budgets: %{idle: 0},
-        bounds: %{max_mailbox: 4, min_int: 0, max_int: 5000, max_spawns: 3}
-      },
-      Map.new(opts)
-    )
+    @scenario
+    |> Map.merge(%{
+      name: "r6_#{fun}",
+      clients: [c1: {R6, fun, []}],
+      props: "scenarios/results_props.tla",
+      observe: true
+    })
+    |> Map.merge(Map.new(opts))
   end
 
   defp model(fun, opts \\ []) do
@@ -58,23 +61,27 @@ defmodule GlaPlus.Step41Review6Test do
     end
   end
 
-  for {fun, opts} <- [
-        nil_name: [],
-        register_nil: [],
-        register_twice: [],
-        spawned_waits: [],
-        stop_dead_noproc: [expect_exit: [spawned1: :killed]],
-        stop_dead_normal: [expect_exit: [spawned1: :killed]],
-        stop_self: [],
-        stop_self_server: [],
-        stop_lookalike: [],
-        demonitor_other: [],
-        closure_param: [],
-        closure_param_enum: []
-      ] do
+  cases = [
+    nil_name: [],
+    register_nil: [],
+    register_twice: [],
+    spawned_waits: [],
+    stop_dead_noproc: [spawned1: :killed],
+    stop_dead_normal: [spawned1: :killed],
+    stop_self: [],
+    stop_self_server: [],
+    stop_lookalike: [],
+    demonitor_other: [],
+    closure_param: [],
+    closure_param_enum: []
+  ]
+
+  for {fun, group} <- ModelBatch.functions(cases, nil) do
     @tag :full
-    test "#{fun}: as on the BEAM" do
-      {r, results} = model(unquote(fun), unquote(opts))
+    test "#{fun}: as on the BEAM", %{batches: batches} do
+      {r, results} =
+        ModelBatch.function(batches, @scenario, R6, unquote(fun), unquote(Macro.escape(group)))
+
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [beam(unquote(fun))]
     end

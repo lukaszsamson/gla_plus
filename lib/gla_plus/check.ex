@@ -157,8 +157,10 @@ defmodule GlaPlus.Check do
       and after which the second never was (1: the start, which `trace` does
       not have)
     * `kind: :check` - an entry of `checks:` by its `name`
-    * `kind: :one_outcome` - `checks: [:one_outcome]`: the trace is one of
-      two runs that end differently
+    * `kind: :one_outcome` - two runs end differently. By default the
+      checker searches for a trace to another end than the first.
+      With `one_outcome_trace: false`, `trace` is empty and `terminals`
+      still contains all the observations.
     * `kind: :invariant` - an invariant of TLA+ by its `name`: one of the
       scenario's, one of an abstract specification, or one that every
       scenario has (`"NoCrash"`, `"NoWaitCycle"`)
@@ -237,6 +239,9 @@ defmodule GlaPlus.Check do
   @doc """
   With `cache: true`, reuse the TLC output of a previous exhaustive pass.
   With `diagnose: true`, include shared ETS lookup keys in the raw TLC trace.
+  With `one_outcome_trace: false`, report all observations and the same
+  verdict for `:one_outcome` without a second search for an example trace.
+  Leave this enabled for replay.
   """
   @spec run(Scenario.t() | map(), keyword()) :: t()
   def run(scenario, opts) do
@@ -251,6 +256,7 @@ defmodule GlaPlus.Check do
     result =
       run_steps(scenario, %{
         cache: opts[:cache] == true and scenario.search == :exhaustive,
+        one_outcome_trace: opts[:one_outcome_trace] != false,
         # Custom TLA+ can inspect last.loc directly. Leave it alone there.
         trace_ets:
           opts[:diagnose] == true and scenario.shared_ets and is_nil(scenario.props) and
@@ -385,11 +391,38 @@ defmodule GlaPlus.Check do
     |> Map.put(:why, first.property)
   end
 
+  # The guard comparisons run TLC with a config of their own. They need
+  # the very same model, but no preliminary search or verdict.
+  @doc false
+  def prepare!(scenario) do
+    scenario = scenario |> Scenario.new() |> Scenario.check_search!() |> with_seed()
+
+    case build(scenario, []) do
+      %__MODULE__{} = result -> raise "no model: " <> format(result)
+      %{dir: dir} -> dir
+    end
+  end
+
   defp run_scenario(scenario, options) do
+    case build(scenario, trace_ets: options.trace_ets) do
+      %__MODULE__{} = result -> result
+      model -> check(model, options)
+    end
+  end
+
+  @doc false
+  def branch_model(scenario), do: build(scenario, branches: true)
+
+  defp build(scenario, opts) do
     GlaPlus.Profile.phase(:compile)
 
     compiled_mods =
       Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+
+    opts =
+      if opts[:branches],
+        do: Keyword.put(opts, :branches, compiled_mods ++ scenario.modules),
+        else: opts
 
     stub_mods = for {_original, {mod, _fun}} <- scenario.stubs, do: mod
     # (and the modules a law is given by name, as in {Mod, :fun}: the
@@ -410,7 +443,7 @@ defmodule GlaPlus.Check do
     covers_defined!(scenario)
 
     case unreadable(scenario) do
-      nil -> translated(scenario, t0, options)
+      nil -> translated(scenario, t0, opts)
       reason -> %__MODULE__{kind: :unsupported, exhaustive: false, reason: reason, stats: %{}}
     end
   end
@@ -500,10 +533,10 @@ defmodule GlaPlus.Check do
     end)
   end
 
-  defp translated(scenario, t0, options) do
-    case translate(scenario, options.trace_ets) do
+  defp translated(scenario, t0, opts) do
+    case translate(scenario, opts) do
       {:ok, {code, compiled}} ->
-        check(scenario, code, compiled, System.monotonic_time(:millisecond) - t0, options.cache)
+        prepare(scenario, code, compiled, System.monotonic_time(:millisecond) - t0)
 
       :timeout ->
         %__MODULE__{
@@ -517,7 +550,7 @@ defmodule GlaPlus.Check do
   end
 
   # The translation in a process of its own, so that it can be given up.
-  defp translate(scenario, trace_ets) do
+  defp translate(scenario, opts) do
     parent = self()
     ref = make_ref()
 
@@ -525,7 +558,7 @@ defmodule GlaPlus.Check do
       spawn_monitor(fn ->
         answer =
           try do
-            {:ok, Emit.code(scenario, trace_ets: trace_ets)}
+            {:ok, Emit.code(scenario, opts)}
           catch
             kind, e -> {:raise, kind, e, __STACKTRACE__}
           end
@@ -552,7 +585,7 @@ defmodule GlaPlus.Check do
     end
   end
 
-  defp check(scenario, code, compiled, translate_ms, cache) do
+  defp prepare(scenario, code, compiled, translate_ms) do
     GlaPlus.Profile.phase(:prepare)
     # With deferred replies a wait-for cycle is not necessarily a deadlock.
     scenario =
@@ -573,6 +606,17 @@ defmodule GlaPlus.Check do
           else: []
         )
 
+    if compiled.branches do
+      diagnostics = Map.new(compiled.diagnostics, &{&1.id, unsupported_text(&1)})
+
+      GlaPlus.Coverage.prepare(scenario, code, compiled.branches, constants)
+      |> Map.put(:diagnostics, diagnostics)
+    else
+      prepare_check(scenario, code, compiled, translate_ms, constants)
+    end
+  end
+
+  defp prepare_check(scenario, code, compiled, translate_ms, constants) do
     extends = if scenario.props, do: Path.basename(scenario.props, ".tla"), else: "GlaKernel"
 
     dir =
@@ -629,6 +673,20 @@ defmodule GlaPlus.Check do
         )
       )
 
+    %{
+      scenario: scenario,
+      dir: dir,
+      compiled: compiled,
+      constants: constants,
+      extends: extends,
+      translate_ms: translate_ms,
+      code_bytes: byte_size(code)
+    }
+  end
+
+  defp check(model, options) do
+    %{scenario: scenario, dir: dir, compiled: compiled} = model
+
     result = %__MODULE__{
       dir: dir,
       assumptions: assumptions(scenario, compiled),
@@ -636,7 +694,7 @@ defmodule GlaPlus.Check do
     }
 
     Process.put(:gla_tlc_runs, [])
-    key = if cache, do: GlaPlus.CheckCache.key(dir, scenario)
+    key = if options.cache, do: GlaPlus.CheckCache.key(dir, scenario)
 
     {out, hit} =
       case GlaPlus.CheckCache.fetch(key) do
@@ -657,7 +715,7 @@ defmodule GlaPlus.Check do
          else: result
 
     result =
-      one_outcome(result, dir, scenario, constants, extends)
+      one_outcome(result, model, options.one_outcome_trace)
       |> not_covered(never_held(out, scenario))
       |> ends_not_known(scenario)
 
@@ -680,10 +738,10 @@ defmodule GlaPlus.Check do
       result
       | stats:
           Map.merge(result.stats, %{
-            translate_ms: translate_ms,
+            translate_ms: model.translate_ms,
             tlc_ms: runs |> Enum.map(&elem(&1, 1)) |> Enum.sum(),
             tlc_runs: runs,
-            code_bytes: byte_size(code)
+            code_bytes: model.code_bytes
           })
     }
 
@@ -2466,54 +2524,57 @@ defmodule GlaPlus.Check do
   # :one_outcome: every finished run ends with the same observation. A
   # pass with more than one is a counterexample; its trace is a run that
   # ends with another observation than the first that was printed.
-  defp one_outcome(
-         %{kind: :pass, terminals: [_, _ | _]} = result,
-         dir,
-         scenario,
-         constants,
-         extends
-       ) do
-    if :one_outcome in scenario.checks do
-      main = File.read!(Path.join(dir, "MC.out"))
-      [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
+  defp one_outcome(%{kind: :pass, terminals: [_, _ | _]} = result, model, trace?) do
+    if :one_outcome in model.scenario.checks do
+      trace = if trace?, do: outcome_trace(model), else: []
+      reason = "the finished runs end with #{length(result.terminals)} different observations"
 
-      File.write!(
-        Path.join(dir, "MC.tla"),
-        RunDir.root(
-          extends,
-          observation(scenario),
-          scenario.bounds,
-          extra(scenario),
-          "GlaCheck_one_outcome == (halt = <<>> /\\ Ended) => GlaObs = #{first}\n"
-        )
-      )
-
-      File.write!(
-        Path.join(dir, "witness.cfg"),
-        cfg(
-          scenario,
-          constants,
-          (generic(scenario) -- ["GlaTerminalProbe"]) ++ ["GlaCheck_one_outcome"]
-        )
-      )
-
-      witness = tlc(dir, "witness.cfg", scenario)
+      detail =
+        if trace == [], do: "", else: "; the trace is a run that ends with another than the first"
 
       %{
         result
         | kind: :counterexample,
           property: "one_outcome",
           violated: %{kind: :one_outcome},
-          reason:
-            "the finished runs end with #{length(result.terminals)} different observations; the trace is a run that ends with another than the first",
-          trace: if(match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: [])
+          reason: reason <> detail,
+          trace: trace
       }
     else
       result
     end
   end
 
-  defp one_outcome(result, _dir, _scenario, _constants, _extends), do: result
+  defp one_outcome(result, _model, _trace?), do: result
+
+  defp outcome_trace(%{dir: dir, scenario: scenario, constants: constants, extends: extends}) do
+    main = File.read!(Path.join(dir, "MC.out"))
+    [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
+
+    File.write!(
+      Path.join(dir, "MC.tla"),
+      RunDir.root(
+        extends,
+        observation(scenario),
+        scenario.bounds,
+        extra(scenario),
+        "GlaCheck_one_outcome == (halt = <<>> /\\ Ended) => GlaObs = #{first}\n"
+      )
+    )
+
+    File.write!(
+      Path.join(dir, "witness.cfg"),
+      cfg(
+        scenario,
+        constants,
+        (generic(scenario) -- ["GlaTerminalProbe"]) ++ ["GlaCheck_one_outcome"]
+      )
+    )
+
+    witness = tlc(dir, "witness.cfg", scenario)
+
+    if match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: []
+  end
 
   defp add_terminals(result, dir, compiled, scenario) do
     out = tlc(dir, "outcomes.cfg", scenario)

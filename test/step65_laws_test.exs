@@ -12,7 +12,7 @@ defmodule GlaPlus.Step65LawsTest do
   @moduletag :capture_log
   @moduletag timeout: 600_000
 
-  defp counter(name, fun, opts) do
+  defp counter(name, fun, opts, check_opts \\ []) do
     Check.run(
       Map.merge(
         %{
@@ -26,7 +26,8 @@ defmodule GlaPlus.Step65LawsTest do
           bounds: %{max_int: 3}
         },
         Map.new(opts)
-      )
+      ),
+      check_opts
     )
   end
 
@@ -137,6 +138,16 @@ defmodule GlaPlus.Step65LawsTest do
       assert r.reason =~ "2 different observations"
       assert length(r.trace) > 5
       assert length(r.terminals) == 2
+    end
+
+    @tag :full
+    test "the observations alone decide the verdict without the witness search" do
+      r = counter("one_ends", :increment, [checks: [:one_outcome]], one_outcome_trace: false)
+      assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+      assert length(r.terminals) == 2
+      assert r.trace == []
+      refute r.reason =~ "trace"
+      assert length(r.stats.tlc_runs) == 1
     end
 
     test "the repaired client has one" do

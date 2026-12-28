@@ -93,6 +93,7 @@ defmodule GlaPlus.Emit do
         scenario.ebin,
         scenario.stubs,
         shared_ets: scenario.shared_ets,
+        branches: opts[:branches],
         trace_ets: opts[:trace_ets],
         ets_steps: scenario.ets_steps,
         yield_after: scenario.yield_after,
@@ -258,8 +259,7 @@ defmodule GlaPlus.Emit do
       IF e.gla_choice = TAtom("pending") THEN OSys("gn_done", <<>>, "gla_unnamed", e, h, "")
       ELSE [x \\in DOMAIN e.o \\cup {"h"} |-> IF x = "h" THEN h ELSE e.o[x]]
 
-    Step(self, pc, e, r, h) ==
-      #{cases(Enum.map(compiled.segments ++ @started_segments, &"pc = \"#{&1}\" -> #{&1}(self, e, r, h)"))}
+    #{step(compiled.segments ++ @started_segments)}
 
     RecvMatch(self, pc, e, m, h) ==
       #{recv_cases(compiled.receives)}
@@ -801,6 +801,32 @@ defmodule GlaPlus.Emit do
         started_parts(modules, [part | done], done_sm)
     end
   end
+
+  # TLC tries CASE arms in order. For a long program, first look up the
+  # pc in constant sets, then try only the arms in the matching set.
+  # Each inner CASE is total on its set. The outer retains the fallback
+  # for an unknown pc.
+  @step_group 24
+  defp step(segments) when length(segments) <= 2 * @step_group do
+    "Step(self, pc, e, r, h) ==\n  " <> cases(Enum.map(segments, &step_arm/1))
+  end
+
+  defp step(segments) do
+    {sets, arms} =
+      segments
+      |> Enum.chunk_every(@step_group)
+      |> Enum.with_index(fn group, i ->
+        name = "GlaPc#{i}"
+        set = Enum.map_join(group, ", ", &~s("#{&1}"))
+        body = Enum.map_join(group, "\n          [] ", &step_arm/1)
+        {"#{name} == {#{set}}", "pc \\in #{name} -> (CASE #{body})"}
+      end)
+      |> Enum.unzip()
+
+    Enum.join(sets, "\n") <> "\nStep(self, pc, e, r, h) ==\n  " <> cases(arms)
+  end
+
+  defp step_arm(seg), do: ~s|pc = "#{seg}" -> #{seg}(self, e, r, h)|
 
   # A CASE needs at least one arm besides OTHER.
   defp recv_cases([]), do: "FALSE"

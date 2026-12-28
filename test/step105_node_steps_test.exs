@@ -55,8 +55,13 @@ defmodule GlaPlus.Step105NodeStepsTest do
 
   # the scenario with the steps apart and together
   defp both(name, funs, opts) do
-    apart = Check.run(three(name <> "_apart", funs, opts))
-    together = Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts))
+    apart = Check.run(three(name <> "_apart", funs, opts), one_outcome_trace: false)
+
+    together =
+      Check.run(three(name <> "_together", funs, [node_steps: :together] ++ opts),
+        one_outcome_trace: false
+      )
+
     {apart, together}
   end
 

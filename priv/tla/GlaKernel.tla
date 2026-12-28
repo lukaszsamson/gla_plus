@@ -50,16 +50,15 @@ VARIABLES
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
 
-\* TLC fingerprints the view for every successor. Encode each all-default
-\* function by 0, which cannot itself be a function on Procs. Any other
-\* value is kept in full. State variables and trace output stay as they are.
 NoneT == TAtom("$none")
 NoValues == [p \in Procs |-> NoneT]
 EmptyHeaps == [p \in Procs |-> EmptyHeap]
-view == <<status, IF st = NoValues THEN 0 ELSE st, frame, mbox,
-          IF result = NoValues THEN 0 ELSE result, refc,
-          IF heap = EmptyHeaps THEN 0 ELSE heap, sys, halt, pgNet,
-          lifecycle, gla_turn, gla_doze, gla_far>>
+\* With spawns or distribution the mailboxes, reference counters and
+\* system record rarely stay at their defaults. Skip the extra tests.
+GlaStaticLocal == Spares = <<>> /\ GlaNodes = {}
+GlaAllUp == [p \in Procs |-> [alive |-> TRUE]]
+GlaNoMail == [p \in Procs |-> <<>>]
+GlaNoRefs == [p \in Procs |-> 0]
 
 (* Calls into the generated code go through an operator PARAMETER. At      *)
 (* startup TLC computes a "level" for every definition without parameters  *)
@@ -522,8 +521,10 @@ IsTagged(v, n, tag) == IsTup(v, n) /\ Elem(v, 1) = TAtom(tag)
 -----------------------------------------------------------------------------
 (* Selective receive: first message, oldest first, that satisfies Pred.    *)
 FirstMatchIdx(q, Pred(_)) ==
-  LET m == {i \in 1..Len(q) : Pred(q[i])}
-  IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
+  IF Len(q) = 0 THEN 0
+  ELSE IF Pred(q[1]) THEN 1
+  ELSE LET m == {i \in 2..Len(q) : Pred(q[i])}
+       IN  IF m = {} THEN 0 ELSE CHOOSE i \in m : \A j \in m : i <= j
 RemoveAt(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
 
 (* A process waits either for the reply to a call ([w, ref, to]) or in a  *)
@@ -1761,10 +1762,10 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("unregister of a name the scenario gave is not modelled")
          ELSE SysOk(True, [sys EXCEPT !.reg = {e \in @ : e[1] # g2[1] \/ NodeAt(e[2]) # NodeAt(p)}], mb)
     [] op = "start" ->           \* GenServer.start_link(Module, Arg, Opts), GenServer.start
-         \* (a fifth argument: the name of gen_server:start_link/4, {local, Name})
+         \* Only {local, Name} loses its tag. Keep the registry and key together.
          LET opts  == IF IsList(g2[3]) THEN g2[3].l ELSE <<>>
              names == {i \in 1..Len(opts) : IsTagged(opts[i], 2, "name")}
-             nm    == IF Len(g2) = 5 THEN (IF GlobalName(g2[5]) THEN g2[5] ELSE Elem(g2[5], 2))
+             nm    == IF Len(g2) = 5 THEN (IF IsTagged(g2[5], 2, "local") THEN Elem(g2[5], 2) ELSE g2[5])
                       ELSE IF names = {} THEN TAtom("$none")
                       \* (name: nil is no name: GenServer drops it)
                       ELSE IF Elem(opts[CHOOSE i \in names : TRUE], 2) = TAtom("nil") THEN TAtom("$none")
@@ -1787,8 +1788,8 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GenServer.start with options other than name, timeout and a spawn_opt without link and monitor is not modelled")
          ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
-         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5])
-         THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name} or {global, Name} is not modelled")
+         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5])
+         THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name}, {global, Name} or {:via, Registry, _} is not modelled")
          ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm)
          THEN SysUnsup("GenServer.start with a name other than an atom, {:global, _} or {:via, Registry, _} is not modelled")
          ELSE IF ViaReg(nm) /\ ~\E e \in RgkView : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
@@ -3519,9 +3520,9 @@ Init ==
                                  ELSE [alive |-> TRUE]]
   /\ st     = [p \in Procs |-> NoneT]
   /\ frame  = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet THEN DeadFrame ELSE InitFrame(p)]
-  /\ mbox   = [p \in Procs |-> <<>>]
+  /\ mbox   = GlaNoMail
   /\ result = [p \in Procs |-> NoneT]
-  /\ refc   = [p \in Procs |-> 0]
+  /\ refc   = GlaNoRefs
   /\ heap   = [p \in Procs |-> EmptyHeap]
   /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
   /\ lifecycle = <<>>
@@ -3529,6 +3530,18 @@ Init ==
   /\ sys    = SysInit
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
+
+\* TLC fingerprints this tuple for every successor. Only an exact match
+\* with the default gets a 0. No function or record can itself be 0, so
+\* each slot can be decoded independently. Keep last out as before.
+view == <<IF GlaStaticLocal /\ status = GlaAllUp THEN 0 ELSE status,
+          IF st = NoValues THEN 0 ELSE st, frame,
+          IF GlaStaticLocal /\ mbox = GlaNoMail THEN 0 ELSE mbox,
+          IF result = NoValues THEN 0 ELSE result,
+          IF GlaStaticLocal /\ refc = GlaNoRefs THEN 0 ELSE refc,
+          IF heap = EmptyHeaps THEN 0 ELSE heap,
+          IF GlaStaticLocal /\ sys = SysInit THEN 0 ELSE sys,
+          halt, pgNet, lifecycle, gla_turn, gla_doze, gla_far>>
 
 (* Run the next segment of a process that is neither idle nor waiting. *)
 RunWith(p, ready) ==
@@ -3857,8 +3870,10 @@ RecvIdx(p) ==
 (* whenever no queued message is accepted (time is not modelled).          *)
 RecvWith(p, ready) ==
   /\ Receiving(p) /\ MailboxReady(p)
-  /\ LET i == RecvIdx(p)
-     IN  \/ /\ i > 0
+  \* The guard, the selected message and its removal use the same match.
+  \* A LET here can scan the mailbox again at every use of i.
+  /\ \E i \in {RecvIdx(p)} :
+         \/ /\ i > 0
             /\ LET m == mbox[p][i]
                IN  ApplyReady(p, ready,
                        Via5(Step, p, frame[p].pc, frame[p].env,
@@ -4013,8 +4028,10 @@ Reap(d) ==
   \* (and so is one that a process sent before it ended, whose news d is)
   \* (... or the noproc for a monitor of its pid)
   /\ (Sent(d) \/ LastNews(d) \/ (Len(d) = 6 /\ IsPid(d[6]))) => NotBefore(d)
-  /\ LET q == d[1]
-         gla_kind == SignalKind(d)
+  \* A LET is expanded at each use. Evaluate the signal kind once for
+  \* the mailbox, process state and trace.
+  /\ \E gla_kind \in {SignalKind(d)} :
+     LET q == d[1]
          \* (the untrappable one; the reason kill of a link is another thing)
          gla_killed == gla_kind \in {"exit", "gnexit"} /\ d[2] = TAtom("kill")
          reason == IF gla_killed THEN TAtom("killed") ELSE d[2]
@@ -4031,8 +4048,9 @@ Reap(d) ==
          \* (the exit signal of a link that q has no half of any more)
          gla_void == gla_kind = "farexit" /\ <<q, d[3]>> \notin sys.flk
          gla_mail == (gla_kind \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ gla_kind # "monitor" /\ gla_kind \notin {"mail", "down"} /\ q \in sys.trap /\ ~gla_killed)
-         gla_kill == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
-         lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
+         gla_deadly == ~gla_void /\ gla_kind \notin {"monitor", "mail", "down"} /\ Alive(q) /\ ~gla_mail /\ reason # TAtom("normal")
+     IN  \E gla_kill \in {gla_deadly} :
+     LET lst == [act |-> IF gla_kill THEN "killed" ELSE "signal", p |-> q, in |-> <<>>,
                  out |-> IF gla_kill THEN <<"exit", reason>>
                          ELSE IF d[4] = "mail" /\ GlaLater(d[3], q)
                          THEN <<IF Alive(q) /\ gla_mail THEN "gla_arrives" ELSE "gla_dropped", d[3], AsTerm(d[2])>>
@@ -4140,13 +4158,16 @@ GlaBuried(p) ==
          strip(m) == IF ~GlaMailTravels /\ "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
          first    == EnqSeq(mbox, moves)
          second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
-         res      == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
-                     ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
-                          IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
+         gla_delivery == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
+                         ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
+                              IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
                       out |-> <<"signals", Cardinality(exits) + Cardinality(halves) + Cardinality(downs)>>, loc |-> ""]
      IN  /\ (\A i \in 1..Len(moves) : Between(p, moves[i][1]) = {})
-         /\ IF res.over # <<>>
+         \* Bind the result after the ordering check. Otherwise TLC repeats
+         \* the whole delivery for each mailbox and each message in it.
+         /\ \E res \in {gla_delivery} :
+            IF res.over # <<>>
             THEN Halt(<<"overflow", "mailbox", res.over[1]>>, lst) /\ UNCHANGED <<heap, sys>>
             \* (What p sent through an alias that its DOWN message ends was
             \* sent before it died, and signals of one process arrive in
@@ -4451,6 +4472,7 @@ CanStep(p) ==
                            /\ (GlaClock => frame[p].wait.at <= sys.now)))
      \/ IsStatem(p) /\ frame[p].pc = "idle" /\ (sys.sm[p].q # <<>> \/ mbox[p] # <<>>)
      \/ frame[p].pc = "smflush"
+GlaNextMoment(gla_times) == CHOOSE n \in gla_times : \A m \in gla_times : n <= m
 Tick ==
   /\ GlaClock /\ halt = <<>> /\ Settled /\ ~LatePending /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no
@@ -4467,8 +4489,9 @@ Tick ==
            /\ (\A q \in DOMAIN pgNet : PgIdle(q))
            /\ (\A e \in sys.rgp : Alive(e.pid)) /\ (\A e \in sys.pg : Alive(e[3]))
       ELSE TRUE) = TRUE
-  /\ LET next == CHOOSE n \in Moments : \A m \in Moments : n <= m
-         who  == CHOOSE p \in Procs : TRUE
+  \* Bind the minimum once for the bound, the new clock and the trace.
+  /\ \E next \in {GlaNextMoment(Moments)} :
+     LET who  == CHOOSE p \in Procs : TRUE
          lst  == [act |-> "tick", p |-> who, in |-> <<>>, out |-> <<"time", next>>, loc |-> ""]
      IN  IF next > MaxInt
          THEN Halt(<<"overflow", "clock", who>>, lst) /\ UNCHANGED <<heap, sys>>
@@ -5512,23 +5535,25 @@ GlaFirst(gla_any) == {x \in {<<p>> \o GlaKind(p) : p \in Procs} : x[2] > 0}
 \* that can be started dynamically. No such modules means no callbacks.
 GlaBehaviours == ~(Servers = {} /\ Statems = {} /\ StartMods = {} /\ StartSmMods = {})
 
-\* Scan for pending exits once per state. If there are none, Bury
-\* cannot apply. Keep both alternatives of CalmWith in the action:
-\* with async signals TLC can generate the same successor from both.
-\* NodeUp runs independently of Calm.
+\* A clear state has no Unburied process, hence no GlaTabsFirst.
+\* Otherwise a process can step only under the async arm of CalmWith.
+\* Keep the two alternatives at the end: when both apply TLC still
+\* generates both successors, but evaluates the process code only once.
 GlaProcessStep(p, gla_clear) ==
   \/ ~gla_clear /\ Bury(p)
-  \/ /\ halt = <<>> /\ Alive(p) /\ CalmWith(gla_clear)
+  \/ /\ halt = <<>> /\ Alive(p)
+     /\ (gla_clear \/ CalmWith(FALSE)) = TRUE
      /\ \/ Run(p)
-        \/ GlaBehaviours /\ Receive(p)
+        \/ GlaBehaviours /\ frame[p].pc = "idle" /\ Receive(p)
         \* gn waits also set w, like calls, receives and starts.
         \/ frame[p].wait.w /\ (Resume(p) \/ GnResume(p) \/ CallerDown(p) \/ Recv(p))
-        \/ GlaBehaviours /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
-        \/ frame[p].wait.w /\ (CallTimeout(p) \/ StartTimeout(p))
+        \/ (Statems # {} \/ StartSmMods # {}) = TRUE /\ (SmStep(p) \/ SmFlush(p) \/ SmEnter(p))
+        \/ MaxCallTimeouts > 0 /\ frame[p].wait.w /\ (CallTimeout(p) \/ StartTimeout(p))
         \/ GlaBehaviours /\ (Cont(p) \/ Terminate(p))
         \/ StartDone(p)
-        \/ GlaBehaviours /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p))
+        \/ GlaBehaviours /\ frame[p].pc = "idle" /\ (ParentExit(p) \/ StopAsked(p) \/ SysAsked(p))
         \/ AliasDrop(p) \/ NodeDown(p)
+     /\ (GlaAsyncSignals \/ gla_clear)
   \/ NodeUp(p)
 
 (* The unused parameter of GlaFirst, GlaAllSteps, KernelStep and          *)

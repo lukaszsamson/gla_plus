@@ -30,7 +30,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
   @mod Fix.GlobalRaces
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_global_races_#{System.unique_integer([:positive])}")
+    dir = GlaPlus.Fuzz.Race.tmp_dir("gla_global_races")
     :ok = TwoNodes.compile(dir, [@file_name])
     :ok = ThreeNodes.compile(dir, [])
     on_exit(fn -> File.rm_rf!(dir) end)
@@ -50,7 +50,8 @@ defmodule GlaPlus.Step155GlobalRacesTest do
           bounds: %{max_spawns: 1}
         },
         Map.new(opts)
-      )
+      ),
+      one_outcome_trace: false
     )
   end
 
@@ -72,8 +73,17 @@ defmodule GlaPlus.Step155GlobalRacesTest do
           bounds: %{max_spawns: 1}
         },
         Map.new(opts)
-      )
+      ),
+      one_outcome_trace: false
     )
+  end
+
+  # Each trial has its own nodes. Run them one after the other while
+  # the model checks the same three functions.
+  defp compare(dir, name, funs, opts, trials) do
+    check = Task.async(fn -> three(name, funs, opts) end)
+    seen = for _ <- 1..trials, do: ThreeNodes.run(dir, @mod, funs, connect_all: true)
+    {Task.await(check, :infinity), seen}
   end
 
   # (nil: the ends are not known, `terminals_reason` says why)
@@ -135,10 +145,16 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                %{alice: {:ok, {:yes, :noproc}}, bob: {:exit, :killed}}
              ]
 
-      for _ <- 1..3 do
-        assert {:not_finished, {{:ok, first}, :none}} =
-                 TwoNodes.run(dir, @mod, :waits2, :answers2)
+      # The watcher must have reported the death and the runner must be
+      # gone. A live process still waiting at the deadline fails the test.
+      trial = fn _ ->
+        TwoNodes.run(dir, @mod, :waits2, :answers2, where: true, limit_ms: 5_000)
+      end
 
+      trials = Task.async_stream(1..3, trial, max_concurrency: 3, timeout: :infinity)
+
+      for result <- Enum.to_list(trials) do
+        assert {:ok, {:not_finished, {{:ok, first}, :none}, %{right: []}}} = result
         assert first in for(e <- ends(r), e.bob == {:exit, :killed}, do: elem(e.alice, 1))
       end
     end
@@ -178,15 +194,12 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     @tag :full
     test "does not lose what the node that disconnects had sent", %{dir: dir} do
       funs = [:tells_third, :idle, :told]
-      r = three("told", funs)
+      {r, seen} = compare(dir, "told", funs, [], 5)
 
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert ends(r) == [%{alice: {:ok, :sent}, bob: {:ok, :ok}, carol: {:ok, :got}}]
 
-      for _ <- 1..5 do
-        assert ThreeNodes.run(dir, @mod, funs, connect_all: true) ==
-                 {{:ok, :sent}, {:ok, :ok}, {:ok, :got}}
-      end
+      for result <- seen, do: assert(result == {{:ok, :sent}, {:ok, :ok}, {:ok, :got}})
     end
   end
 
@@ -211,7 +224,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       test "#{name} arrives", %{dir: dir} do
         funs = unquote(funs)
         expected = unquote(Macro.escape(expected))
-        r = three("before_#{hd(funs)}", funs, unquote(Macro.escape(opts)))
+        {r, seen} = compare(dir, "before_#{hd(funs)}", funs, unquote(Macro.escape(opts)), 3)
 
         verdict =
           if length(expected) == 1, do: {:pass, nil}, else: {:counterexample, "one_outcome"}
@@ -219,8 +232,8 @@ defmodule GlaPlus.Step155GlobalRacesTest do
         assert {r.kind, r.property} == verdict, Check.format(r)
         assert ends(r) == for({a, c} <- expected, do: %{alice: a, bob: {:ok, :ok}, carol: c})
 
-        for _ <- 1..3 do
-          assert {a, {:ok, :ok}, c} = ThreeNodes.run(dir, @mod, funs, connect_all: true)
+        for result <- seen do
+          assert {a, {:ok, :ok}, c} = result
           assert {a, c} in expected
         end
       end

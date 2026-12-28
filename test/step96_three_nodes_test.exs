@@ -64,13 +64,18 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     )
   end
 
-  defp model(name, funs, opts) do
-    r = Check.run(scenario(name, funs, opts))
+  # The peers load the fixture compiled by setup_all. They can run
+  # while TLC searches, still one fresh cluster at a time.
+  defp compare(dir, name, funs, opts) do
+    check = Task.async(fn -> Check.run(scenario(name, funs, opts)) end)
+    seen = for _ <- 1..@trials, do: ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts)
+    r = Task.await(check, :infinity)
 
     assert r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"},
            Check.format(r)
 
-    for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob, t.carol})
+    results = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob, t.carol})
+    {results, seen}
   end
 
   # {name, the functions of a, b and c, options of the scenario and of
@@ -119,12 +124,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       expected = unquote(Macro.escape(expected))
       wrapped = expected |> Tuple.to_list() |> Enum.map(&{:ok, &1}) |> List.to_tuple()
 
-      assert model(unquote(name), unquote(funs), opts) == [wrapped]
-
-      seen =
-        for _ <- 1..@trials,
-            do: ThreeNodes.run(dir, Fix.ThreeNodes, unquote(funs), opts)
-
+      {results, seen} = compare(dir, unquote(name), unquote(funs), opts)
+      assert results == [wrapped]
       assert Enum.uniq(seen) == [wrapped]
     end
   end
@@ -145,28 +146,26 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   @tag :full
   test "a refused lock rolls back the third node only if the refusal gets through", %{dir: dir} do
     funs = [:global_lost, :global_cut_holder, :idle]
-    results = model("global_lost", funs, [])
+    {results, seen} = compare(dir, "global_lost", funs, [])
 
     assert Enum.sort(results) == [
              {{:ok, {false, true}}, {:ok, :ok}, {:ok, :ok}},
              {{:ok, {true, false}}, {:ok, :ok}, {:ok, :ok}}
            ]
 
-    for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs) in results)
+    for result <- seen, do: assert(result in results)
   end
 
   @tag :full
   test "only one of three simultaneous registrations can succeed", %{dir: dir} do
     funs = [:global_name, :global_name, :global_name]
     opts = [connect_all: true]
-    results = model("global_race", funs, opts)
+    {results, seen} = compare(dir, "global_race", funs, opts)
     yes = {:ok, :yes}
     no = {:ok, :no}
     assert Enum.sort(Enum.uniq(results)) == [{no, no, yes}, {no, yes, no}, {yes, no, no}]
 
-    for _ <- 1..@trials do
-      assert ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts) in results
-    end
+    for result <- seen, do: assert(result in results)
   end
 
   @tag :full
@@ -221,14 +220,14 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   test "the third node hears of the extra disconnect", %{dir: dir} do
     funs = [:global_break, :idle, :global_watch]
     opts = [connect_all: true]
-    results = model("global_watch", funs, opts)
+    {results, seen} = compare(dir, "global_watch", funs, opts)
 
     assert Enum.sort(Enum.uniq(results)) == [
              {{:ok, true}, {:ok, :ok}, {:ok, :a}},
              {{:ok, true}, {:ok, :ok}, {:ok, :b}}
            ]
 
-    for _ <- 1..@trials, do: assert(ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts) in results)
+    for result <- seen, do: assert(result in results)
   end
 
   # Does a random search find a run that ends with these results? (Each
@@ -347,7 +346,13 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     # search stops at the receive (no conflict comes); random searches
     # find that and both calls of sync/0, the one after the connection to
     # the incumbent and the one after the connection to the third node.
-    waits = model_waits(funs, 3)
+    search = Task.async(fn -> model_waits(funs, 3) end)
+
+    seen =
+      for _ <- 1..@trials,
+          do: ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true, where: true)
+
+    waits = Task.await(search, :infinity)
     assert model_wait(r) in waits
     assert [{{:receive, _}, third}, {{:sync, one}, third}, {{:sync, two}, third}] = waits
     assert {:receive, _} = third
@@ -356,8 +361,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
     # (under load one run in some dozens ends with the third node not yet
     # told: that end must then be one the check has as well)
-    for _ <- 1..@trials do
-      case ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true, where: true) do
+    for result <- seen do
+      case result do
         {{:ok, :ok}, {:ok, true}, {:ok, true}} ->
           :ok
 
@@ -402,6 +407,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   test "real nodes: the challenger waits where a deadlock of the model has it", %{dir: dir} do
     funs = [:global_incumbent, :late_challenger, :global_witness]
     opts = [connect_all: true, where: true, limit_ms: 2_500]
+    original = [:global_incumbent, :global_challenger, :global_witness]
+    search = Task.async(fn -> model_waits(original, 3) end)
 
     # (in some runs the conflict comes; under load the helper may not have
     # made its monitors yet)
@@ -417,7 +424,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
       end)
 
     assert {{:receive, _}, {:receive, _}} = wait
-    assert wait in model_waits([:global_incumbent, :global_challenger, :global_witness], 3)
+    assert wait in Task.await(search, :infinity)
   end
 
   # After the cut and the new connection the two name servers can each

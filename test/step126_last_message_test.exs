@@ -22,7 +22,7 @@ defmodule GlaPlus.Step126LastMessageTest do
   @killed [expect_exit: [spawned1: :killed]]
 
   setup_all do
-    dir = Path.join(System.tmp_dir!(), "gla_last_message_#{System.unique_integer([:positive])}")
+    dir = GlaPlus.Fuzz.Race.tmp_dir("gla_last_message")
     :ok = TwoNodes.compile(dir, [@fixture])
     :ok = ThreeNodes.compile(dir, [])
     on_exit(fn -> File.rm_rf!(dir) end)

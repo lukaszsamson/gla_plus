@@ -81,6 +81,104 @@ unsupported or inconclusive result and 3 when the task cannot run the
 comparison, for example because a scenario file is missing. Two
 counterexamples can agree. Neither command uses the result cache.
 
+### Reusing fingerprints in a long search
+
+Try `GLA_FAST_FP=1 mix gla.coverage SCENARIO.exs --workers 4` or set the
+same variable for `mix gla.check`. This experimental option is off by
+default. It needs the pinned TLC 1.7.4 jar and `javac` next to the selected
+`java`. Compiling the helper on first use in a BEAM VM can cost more than
+it saves on short checks.
+
+TLC fingerprints a tuple of state components for each successor. Each
+worker remembers the previous calculation for each position. It can reuse
+the result when both the component object and the fingerprint entering
+that position are unchanged. This helps most when many successors share
+large values near the start of the tuple. The search still explores the
+same transitions. Random simulation and checks that keep the last action
+for liveness skip this optimization.
+
+## Which branches did the model reach?
+
+Run `mix gla.coverage examples/counter/lost_update.exs` to see which
+alternatives the scenario exercises. The counter receives reads and
+writes, but the clients never ask it to increment in one call.
+
+```text
+hit  examples/counter/counter.ex:7  Example.Counter.handle_call/3  clause #1 (:read)
+hit  examples/counter/counter.ex:8  Example.Counter.handle_call/3  clause #2
+unseen  examples/counter/counter.ex:9  Example.Counter.handle_call/3  clause #3 (:inc)
+2 of 3 translated alternatives observed within bounds.
+```
+
+Try `examples/counter/repaired.exs` to see the opposite result. For a
+condition that every check must reach, put a predicate in `cover:`.
+
+The report lists translated function clauses, branches (including
+`case` and `if`), receive clauses and their timeout arms from `files:` and
+`modules:`. A hit means a step took that body. A rejected guard or a
+message skipped in the mailbox does not count. Two paths can both
+count even when they lead to the same state.
+
+Positions and numbering come from Core Erlang. A compiler can reorder
+alternatives, combine them or remove them altogether. A clause with no
+source position or a function that was never translated can be absent.
+The numbers describe those translated alternatives only. They can vary
+between Elixir and OTP versions.
+
+The search uses the scenario's `workers:` setting (default 1). For a larger
+search try `mix gla.coverage SCENARIO.exs --workers 4`. A branch counts
+once across all workers. With a time limit, which branches the workers
+reach before the search stops can vary.
+
+This is a separate exploration with node steps apart and the scenario's
+bounds. It requires `search: :exhaustive`. It skips the
+properties, observations and deadlock checks so it can keep looking
+after a violation. Run `mix gla.check` for the verdict.
+
+- Status 0 means the search completed. `unseen` applies only to this
+  scenario and its bounds.
+- Status 2 means incomplete coverage, for example after a timeout or
+  an unsupported operation. Alternatives without a hit say `unknown`.
+- Status 3 means the command could not run.
+
+## Sampling real client returns
+
+`mix gla.diff examples/counter/lost_update.exs --trials 10` asks whether
+the model includes the results the clients returned together on the BEAM.
+It replaces the scenario's properties, checks, coverage and observation
+with a collection of the client returns. Generic safety checks still run.
+For instance, this counter's clients both return `:ok` even when they lose
+an increment. The sample can agree while `mix gla.check` finds the lost
+update. Server state, mailboxes and the order of operations are outside
+the comparison.
+
+Run trusted code only. The scenario and its files are loaded in a fresh
+VM. Each trial starts another unnamed VM and uses the same compiled
+files. This isolates process names and tables. Files and other external
+resources remain shared. The command starts clients waiting, then starts
+GenServers and state machines in scenario order before releasing the
+clients. The first client released rotates on each trial. A server can
+take a client or earlier server pid as input. Applications from the
+project are on the code path and are not started automatically.
+
+Use a one-node scenario with an exhaustive search, normal client returns
+and no stubs, replacement `ebin` paths or disabled safety checks.
+Return plain data. The command cannot compare pids, references, ports
+or functions. By default each trial gets five seconds after boot.
+Change that with `--timeout SECONDS`. Loading the scenario and compiling
+its files gets 30 seconds. The model uses the scenario's limits, with
+an overall deadline allowing for translation, two searches and 30 seconds
+of overhead.
+
+- **0** means that every sampled return was among the model results.
+  The command counts model results that did not occur in the sample.
+  The sample cannot establish that they are impossible.
+- **1** shows the first BEAM return missing from the model. Check the
+  model's bounds and assumptions before concluding that it is a bug.
+- **2** means the comparison was incomplete. A model without exhaustive
+  results, a client crash or a trial timing out can cause this.
+- **3** means the command could not run, for example a missing file.
+
 ## Reusing an exhaustive pass
 
 `mix gla.check scenario.exs --cache` still loads and translates the scenario.

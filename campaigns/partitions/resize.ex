@@ -41,6 +41,35 @@ defmodule Campaign.Resize do
           true -> :stale
         end
 
+      :drain ->
+        2 = Pool.resize!(:pool, 0)
+        0 = Pool.partitions(:pool)
+        false = Process.alive?(first)
+        false = Process.alive?(old)
+        :empty = route()
+
+        # The failed resize must release the registry lock for the next caller.
+        :rejected = invalid_resize()
+        0 = Pool.partitions(:pool)
+        spawn(fn -> resize(owner, :grown, 2, step) end)
+        step.(:lookup)
+        during = route()
+        step.(:looked_up)
+
+        receive do
+          {:grown, 0} -> :ok
+        end
+
+        replacement = lookup(0)
+        true = replacement != first
+        current = verify(sup, replacement, old, 2)
+
+        case during do
+          :empty -> :empty
+          ^current -> :restored
+          _ -> :stale
+        end
+
       :compete ->
         spawn(fn -> resize(owner, :shrunk, 1, step) end)
         spawn(fn -> resize(owner, :grown, 2, step) end)
@@ -69,6 +98,18 @@ defmodule Campaign.Resize do
 
   defp lookup(key), do: Pool.whereis_name({:pool, key})
 
+  defp route do
+    lookup(1)
+  rescue
+    ArgumentError -> :empty
+  end
+
+  defp invalid_resize do
+    Pool.resize!(:pool, 3)
+  rescue
+    ArgumentError -> :rejected
+  end
+
   defp verify(sup, first, old, size) do
     ^size = Pool.partitions(:pool)
     ^first = lookup(0)
@@ -94,6 +135,7 @@ defmodule Campaign.Resize do
   end
 
   def fresh(view), do: view.result.c1 in [{:ok, :before}, {:ok, :after}]
+  def recovered(view), do: view.result.c1 in [{:ok, :empty}, {:ok, :restored}]
   def serial(view), do: view.result.c1 in [{:ok, {1, 2}}, {:ok, {2, 1}}]
   def seen(view, result), do: view.result.c1 == {:ok, result}
 end

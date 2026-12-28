@@ -98,8 +98,8 @@ defmodule GlaPlus.ThreeNodes do
   for each start, as in `[b: :fun]`: its results follow the three (as
   with `GlaPlus.TwoNodes.run/5`).
 
-  `limit_ms:` how long the results are waited for (about: by default
-  20,000 ms of pauses, the calls to the nodes come on top).
+  `limit_ms:` a non-negative integer. The default allows 20,000 ms
+  of pauses, plus the time spent calling the nodes. Zero polls once.
 
   `where: true`: a run that is not finished is `{:not_finished, results,
   where}`, with `where` a map from the side (`:a`, `:b`, `:c`) of each
@@ -108,8 +108,9 @@ defmodule GlaPlus.ThreeNodes do
   first, at most as many as the node keeps (8), without those of the
   harness. A process in a call to a server has the frames of `:gen` and
   `:gen_server` before its own; a function that made the call as its
-  last act (`:global.sync/0`) has no frame. `[]` is a process that ended
-  without a result (it was killed). `line` is `nil` where the module has
+  last act (`:global.sync/0`) has no frame. `[]` means the process ended
+  without a result. `:unavailable` means the process was still alive
+  but had no visible frames. `line` is `nil` where the module has
   no line numbers. It is one look: a process that is still running is
   shown where it happened to be.
 
@@ -119,6 +120,8 @@ defmodule GlaPlus.ThreeNodes do
   """
   @spec run(Path.t(), module(), [atom(), ...], keyword()) :: term()
   def run(dir, mod, [_, _, _] = funs, opts \\ []) do
+    wait = GlaPlus.NodeRestarts.wait_options!(opts)
+
     auto = Keyword.get(opts, :auto_connect, true)
     links = Keyword.get(opts, :links, @links)
     all = Keyword.get(opts, :connect_all, false)
@@ -196,7 +199,7 @@ defmodule GlaPlus.ThreeNodes do
           restart: Keyword.get(opts, :restart, []),
           names: names
         },
-        opts
+        wait
       )
     end)
   end

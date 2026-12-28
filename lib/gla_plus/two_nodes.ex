@@ -100,8 +100,8 @@ defmodule GlaPlus.TwoNodes do
   :"$nodedown"}`, as in the model; one of a node that was not started
   again `{:exit, :"$unborn"}`.
 
-  `limit_ms:` how long the results are waited for (about: by default
-  20,000 ms of pauses, the calls to the nodes come on top).
+  `limit_ms:` a non-negative integer. The default allows 20,000 ms
+  of pauses, plus the time spent calling the nodes. Zero polls once.
 
   `where: true`: a run that is not finished is `{:not_finished, results,
   where}`, with `where` a map from the side (`:left`, `:right`) of each
@@ -110,8 +110,9 @@ defmodule GlaPlus.TwoNodes do
   first, at most as many as the node keeps (8), without those of the
   harness. A process in a call to a server has the frames of `:gen` and
   `:gen_server` before its own; a function that made the call as its
-  last act (`:global.sync/0`) has no frame. `[]` is a process that ended
-  without a result (it was killed). `line` is `nil` where the module has
+  last act (`:global.sync/0`) has no frame. `[]` means the process ended
+  without a result. `:unavailable` means the process was still alive
+  but had no visible frames. `line` is `nil` where the module has
   no line numbers. It is one look: a process that is still running is
   shown where it happened to be.
 
@@ -121,6 +122,8 @@ defmodule GlaPlus.TwoNodes do
   """
   @spec run(Path.t(), module(), atom(), atom(), keyword()) :: term()
   def run(dir, mod, left, right, opts \\ []) do
+    wait = GlaPlus.NodeRestarts.wait_options!(opts)
+
     # (the VM's process id too: two VMs that run this at the same time
     # count their unique integers from the same start, and a name that is
     # taken fails the peer's boot)
@@ -154,7 +157,7 @@ defmodule GlaPlus.TwoNodes do
           restart: Keyword.get(opts, :restart, []),
           names: names
         },
-        opts
+        wait
       )
     end)
   end

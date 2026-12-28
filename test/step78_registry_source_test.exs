@@ -87,6 +87,31 @@ defmodule GlaPlus.Step78RegistrySourceTest do
     """)
   end
 
+  # Supervisor.start_link reaches the four-argument Erlang API. It passes
+  # the whole name separately from the options, including the value to store.
+  @tag :full
+  test "a named :gen_server start releases a refused name and keeps an existing owner" do
+    source = """
+    isolated(fn ->
+      {:ok, _} = Registry.start_link(keys: :unique, name: :fz_q9)
+      name = {:via, Registry, {:fz_q9, :server, :value}}
+      :ignore = :gen_server.start(name, Srv, :refuse, [])
+      [] = Registry.lookup(:fz_q9, :server)
+      {:ok, p} = :gen_server.start_link(name, Srv, 7, [])
+      {:error, {:already_started, ^p}} =
+        :gen_server.start({:via, Registry, {:fz_q9, :server}}, Srv, 8, [])
+      [{^p, :value}] = Registry.lookup(:fz_q9, :server)
+      seen = GenServer.call(name, :get)
+      :ok = GenServer.stop(name)
+      {seen, GenServer.whereis(name)}
+    end)
+    """
+
+    for registry <- [:model, :source] do
+      assert Fuzz.Proc.compare([source], registry: registry, spawns: 5) == [:same]
+    end
+  end
+
   test "a name by :via in a registry with duplicate keys, or in none, stops the check" do
     source = """
     isolated(fn ->

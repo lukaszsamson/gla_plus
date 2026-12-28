@@ -5,6 +5,12 @@ defmodule Fix.NodeWaits do
 
   def done(_other), do: :done
 
+  # This is a private peer. No other test shares its backtrace depth.
+  def no_frames(other) do
+    :erlang.system_flag(:backtrace_depth, 0)
+    in_receive(other)
+  end
+
   def in_receive(_other) do
     receive do: (:never -> :ok)
     :unreachable

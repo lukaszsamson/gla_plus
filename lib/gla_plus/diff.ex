@@ -86,6 +86,9 @@ defmodule GlaPlus.Diff do
       map_size(s.stubs) > 0 or s.ebin != [] ->
         {:incomplete, "cannot compare stubs or replacement ebin paths"}
 
+      s.app_env != [] ->
+        {:incomplete, "cannot compare a scenario with app_env:"}
+
       s.allow_crash or s.skip_generic != [] ->
         {:incomplete, "requires all generic safety checks"}
 

@@ -647,6 +647,17 @@ defmodule GlaPlus.Compiler do
               {m, f} != {:proc_lib, :spawn_monitor},
               do: {m, f, 3}
 
+  # The application environment is what the scenario says (app_env:), the
+  # same on every node; nothing in the model changes it.
+  @app_env [
+    {Application, :get_env, 2},
+    {Application, :get_env, 3},
+    {Application, :fetch_env, 2},
+    {Application, :fetch_env!, 2},
+    {:application, :get_env, 2},
+    {:application, :get_env, 3}
+  ]
+
   @erpc_mfa [
     {:erpc, :call, 4},
     {:erpc, :call, 5},
@@ -711,7 +722,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {:proc_lib, :hibernate, 3} or
       {mod, fun, arity} in @erpc_mfa or {mod, fun, arity} in @spawn3 or
       {mod, fun, arity} == {:erlang, :spawn_opt, 4} or
-      {mod, fun, arity} in @starts or
+      {mod, fun, arity} in @starts or {mod, fun, arity} in @app_env or
       (mod in @otp_process and core_of(mod) != :error) or
       {mod, fun, arity} == {System, :convert_time_unit, 3} or
       is_map_key(@pdict, {mod, fun, arity}) or
@@ -781,6 +792,12 @@ defmodule GlaPlus.Compiler do
     )
 
     Process.put(:gla_floats, Keyword.get(opts, :floats))
+
+    Process.put(
+      :gla_app_env,
+      for({app, pairs} <- Keyword.get(opts, :app_env, []), {k, v} <- pairs, do: {{app, k}, v})
+    )
+
     Process.put(:gla_registry, Keyword.get(opts, :registry, :model))
     Process.put(:gla_source_stream, Keyword.get(opts, :task_stream) == :source)
     Process.put(:gla_async_signals, Keyword.get(opts, :async_signals, false))
@@ -791,6 +808,7 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_spawns, false)
     for {{:gla_dyn_effect, _, _, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
     Process.delete(:gla_named)
+    Process.delete(:gla_named_starts)
     Process.put(:gla_named_given, Keyword.get(opts, :named))
     Process.put(:gla_start_mods, MapSet.new())
     Process.put(:gla_remote_funs, %{})
@@ -1712,9 +1730,19 @@ defmodule GlaPlus.Compiler do
           # its parts, so that the capture becomes the closure it is
           :error ->
             case unfold_literal(value) do
-              {:ok, tree} -> comp(tree, env, ctx, k)
-              :error when is_float(value) -> unsup(@no_floats, ctx)
-              :error -> unsup("literal #{inspect(value, limit: 5)}", ctx)
+              {:ok, tree} ->
+                comp(tree, env, ctx, k)
+
+              :error when is_float(value) ->
+                unsup(@no_floats, ctx)
+
+              :error ->
+                why =
+                  if is_bitstring(value) and not is_binary(value),
+                    do: " (a bitstring that is not whole bytes: the model's binaries are bytes)",
+                    else: ""
+
+                unsup("literal #{inspect(value, limit: 5)}#{why}", ctx)
             end
         end
 
@@ -3417,7 +3445,10 @@ defmodule GlaPlus.Compiler do
                 "enumeration of a value that is not a list, a map, a MapSet, a range, a function or a stream",
               registry_partition_ended:
                 "a partition of a Registry that ends while the registry lives (its supervisor would start an empty one)",
-              phash2: ":erlang.phash2 into more than one bucket",
+              phash2:
+                ":erlang.phash2 into more than one bucket, of a term that is not written out at the call (the model does not compute the BEAM's hash; a stub can say which bucket)",
+              app_env:
+                "Application.fetch_env! of a key that app_env: has no value for, or Application.get_env, fetch_env or fetch_env! with an application that is not an atom",
               send_request_server:
                 ":gen_server.send_request to a server that is not given as a pid or a registered name",
               request_id_collection:
@@ -3462,6 +3493,15 @@ defmodule GlaPlus.Compiler do
           {:ok, call} -> comp_call(call, env, ctx, k)
           {:unsupported, what} -> unsup(what, ctx)
         end
+
+      lit? and mfa in @app_env and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
+        comp_app_env(mfa, args, env, ctx, k)
+
+      # The hash is the same on every node and release (documented for
+      # phash2), so that of a term which is written out is known here.
+      mfa in [{:erlang, :phash2, 1}, {:erlang, :phash2, 2}] and constant_hash(args) != nil and
+          stub(:erlang, :phash2, elem(mfa, 2)) == nil ->
+        comp(:cerl.abstract(constant_hash(args)), env, ctx, k)
 
       # (not inside the prelude's own function for it: there the call
       # means the function it replaces)
@@ -3609,6 +3649,77 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  defp constant_hash(args) do
+    if Enum.all?(args, &:cerl.is_literal/1) do
+      case Enum.map(args, &:cerl.concrete/1) do
+        [term] -> :erlang.phash2(term)
+        [term, range] when range in 1..4_294_967_296 -> :erlang.phash2(term, range)
+        _ -> nil
+      end
+    end
+  end
+
+  # Application.get_env/2,3, fetch_env/2, fetch_env!/2 and their Erlang
+  # functions: the value that app_env: of the scenario has. A key without
+  # one has the default, and the result says so.
+  defp comp_app_env({mod, fun, _}, [app, key | default], env, ctx, k) do
+    pairs = Process.get(:gla_app_env, [])
+
+    if pairs != [],
+      do:
+        assume(
+          "the application environment is that of app_env:, on every node and during the whole run"
+        )
+
+    name = if mod == Application, do: "Application.#{fun}", else: ":application.#{fun}"
+    known? = :cerl.is_literal(app) and :cerl.is_literal(key) and is_atom(:cerl.concrete(app))
+    at = if known?, do: {:cerl.concrete(app), :cerl.concrete(key)}
+
+    cond do
+      fun == :fetch_env! ->
+        :ok
+
+      known? and not List.keymember?(pairs, at, 0) ->
+        assume(
+          "#{name}(#{inspect(elem(at, 0))}, #{inspect(elem(at, 1))}): app_env: has no value for it, so there is none and a default is taken"
+        )
+
+      not known? ->
+        assume(
+          "#{name} with an application or a key that is a value of the run: one that app_env: has no value for has none and a default is taken"
+        )
+
+      true ->
+        :ok
+    end
+
+    # (only the entry that is meant, where that is known)
+    pairs = if known?, do: Enum.filter(pairs, &(elem(&1, 0) == at)), else: pairs
+
+    kind =
+      case {mod, fun} do
+        {_, :get_env} when default != [] -> :default
+        {Application, :get_env} -> :default
+        {:application, :get_env} -> :erlang
+        {_, :fetch_env} -> :fetch
+        {_, :fetch_env!} -> :fetch!
+      end
+
+    default = List.first(default) || :cerl.abstract(nil)
+    rest = Enum.map([kind, mod == Application, pairs], &:cerl.abstract/1)
+
+    comp_call(
+      :cerl.c_call(
+        :cerl.c_atom(GlaPlus.Prelude),
+        :cerl.c_atom(:app_env),
+        [app, key, default | rest]
+      ),
+      env,
+      ctx,
+      k
+    )
+  end
+
   # how many functions a call with a computed target may choose among
   @max_computed 64
 
@@ -3645,8 +3756,10 @@ defmodule GlaPlus.Compiler do
           {fun, arity} <- Enum.sort(set),
           known.(f) == fun or (known.(f) == nil and named?(mod, fun)),
           fun not in [:module_info, :__info__, :behaviour_info],
-          {mod, fun, arity} not in ctx.stack,
+          {mod, fun, arity} not in ctx.stack and {mod, fun, arity} not in @starts,
           do: {mod, fun, arity}
+
+    candidates = candidates ++ named_starts(known.(m), known.(f))
 
     # apply(:erlang, :apply, [fun, args]): how Task carries a closure
     closure? = known.(m) in [nil, :erlang] and known.(f) in [nil, :apply]
@@ -3700,7 +3813,11 @@ defmodule GlaPlus.Compiler do
                                                                      {else_code, fv} ->
                 Process.put(:gla_loc, here)
                 args = for i <- 1..arity//1, do: {"#{lc}.l[#{i}]", lfv}
-                {code, cfv} = inline_one_of(length(candidates), mod, fun, arity, args, ctx, k)
+
+                {code, cfv} =
+                  if {mod, fun, arity} in @starts,
+                    do: dispatch(mod, fun, args, ctx, k),
+                    else: inline_one_of(length(candidates), mod, fun, arity, args, ctx, k)
 
                 {"IF #{mc} = #{str_atom(mod)} /\\ #{fc} = #{str_atom(fun)} /\\ Len(#{lc}.l) = #{arity}\nTHEN #{code}\nELSE #{else_code}",
                  MapSet.union(fv, cfv)}
@@ -3890,6 +4007,42 @@ defmodule GlaPlus.Compiler do
   # names are written in exit reasons, and nothing calls them by name.
   @never_named [{Task.Supervised, :stream}]
 
+  # GenServer.start_link/2,3 and the other starts that apply/3 can mean: a
+  # child whose start is {GenServer, :start_link, [Mod, arg]}. As for the
+  # modules of the scenario, the name has to be written next to the module.
+  defp named_starts(mod, fun) do
+    set =
+      case Process.get(:gla_named_starts) do
+        nil ->
+          starts = Enum.uniq(for {m, _, _} <- @starts, do: m)
+
+          set =
+            for {m, f} <- named_pairs(value_mods(nil), starts), m in starts, into: MapSet.new() do
+              {m, f}
+            end
+
+          Process.put(:gla_named_starts, set)
+          set
+
+        set ->
+          set
+      end
+
+    for {m, f, _} = mfa <- @starts,
+        mod in [nil, m] and fun in [nil, f],
+        MapSet.member?(set, {m, f}) or (mod == m and fun == f),
+        do: mfa
+  end
+
+  # the functions named next to one of `mods` in the code of `from`
+  defp named_pairs(from, mods) do
+    for mod <- from,
+        {:ok, core} <- [core_of(mod, Process.get(:gla_beam_dirs, []))],
+        {_name, def} <- :cerl.module_defs(core),
+        pair <- named_in(def, mods),
+        do: pair
+  end
+
   defp named?(mod, fun) do
     set = named()
 
@@ -3902,13 +4055,7 @@ defmodule GlaPlus.Compiler do
       nil ->
         mods = value_mods(nil)
 
-        set =
-          for mod <- mods,
-              {:ok, core} <- [core_of(mod, Process.get(:gla_beam_dirs, []))],
-              {_name, def} <- :cerl.module_defs(core),
-              pair <- named_in(def, mods),
-              into: MapSet.new(),
-              do: pair
+        set = MapSet.new(named_pairs(mods, mods))
 
         # ... or as an atom in the arguments the scenario gives its processes
         set =
@@ -4710,6 +4857,12 @@ defmodule GlaPlus.Compiler do
               fun not in [:module_info, :__info__, :behaviour_info],
               do: {mod, fun, a}
 
+        candidates =
+          candidates ++
+            for {_, _, a} = mfa <- named_starts(atom.(m), atom.(f)),
+                arity == nil or arity == a,
+                do: mfa
+
         result =
           length(candidates) <= @max_computed and Enum.any?(candidates, &effect_target?(&1, seen))
 
@@ -5415,6 +5568,13 @@ defmodule GlaPlus.Compiler do
         # gen_server:start_link(Name, Module, Arg, Opts)
         {name, [m, arg | rest]} = if arity == 4, do: {[hd(vs)], tl(vs)}, else: {[], vs}
         opts = List.first(rest) || {"Nil", no_fv()}
+
+        # (a name among the options is GenServer's; gen passes over it)
+        opts =
+          if mod != GenServer and arity == 3 and elem(opts, 0) != "Nil",
+            do: {"GlaNoNames(#{elem(opts, 0)})", elem(opts, 1)},
+            else: opts
+
         link = if fun == :start_link, do: "link", else: "none"
 
         # the modules that are started: their callbacks are compiled too

@@ -41,7 +41,6 @@ scenario =
       timeout: String.to_integer(System.get_env("TLC_TIMEOUT") || "600"),
       timer_budgets: %{"causal_crdt.ex:#{sync_timer + 1}" => 0},
       stubs: %{
-        {Application, :get_env, 3} => {s, :get_env},
         {:telemetry, :execute, 3} => {s, :execute},
         {:rand, :uniform, 1} => {s, :fresh},
         {System, :monotonic_time, 1} => {s, :stamp},

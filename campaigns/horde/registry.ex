@@ -261,8 +261,8 @@ defmodule HC.Reg do
     wait(:done)
     tell(bob, :go)
     wait(:done)
-    # (not found(:k), which asks the other node by :erpc: gaps/erpc_then_stop.exs)
-    1 = Horde.Registry.count(:reg)
+    # (found/1 asks the node of the owner by :erpc)
+    {_, :b} = found(:k)
     :ok = GlaPlus.Node.stop(node(bob))
     Process.sleep(100)
     before = {found(:k), Horde.Registry.count(:reg)}

@@ -1778,15 +1778,16 @@ SysCall(p, op, g2, mb, loc) ==
          IF ~IsAtom(g2[1]) THEN SysBad
          ELSE IF g2[1] \notin StartMods \cup StartSmMods
          THEN SysUnsup("GenServer.start of a module that is not a GenServer or gen_statem module of the scenario")
+         \* gen looks for timeout, spawn_opt, debug and hibernate_after with
+         \* lists:keyfind/3 and passes over everything else, a name in the
+         \* options of :gen_server too (GlaNoNames). GenServer looks for name,
+         \* and then takes a list of pairs only.
          \* (spawn_opt with settings of the memory of the process, which
          \* the model does not have: link and monitor are not among them)
-         ELSE IF ~IsList(g2[3]) \/ \E i \in 1..Len(opts) :
-                   /\ ~IsTagged(opts[i], 2, "name") /\ ~IsTagged(opts[i], 2, "timeout")
-                   /\ ~(IsTagged(opts[i], 2, "spawn_opt") /\ IsList(Elem(opts[i], 2))
-                        /\ \A j \in 1..Len(Elem(opts[i], 2).l) :
-                              LET so == Elem(opts[i], 2).l[j]
-                              IN  IsTuple(so) /\ Len(so.t) = 2 /\ Elem(so, 1) # TAtom("monitor"))
-         THEN SysUnsup("GenServer.start with options other than name, timeout and a spawn_opt without link and monitor is not modelled")
+         ELSE IF ~IsList(g2[3]) THEN SysUnsup("GenServer.start with options that are not a list")
+         ELSE IF \E i \in 1..Len(opts) : GlaStartOpt(opts[i], Len(g2) = 4, names # {}) # ""
+         THEN SysUnsup(LET i == CHOOSE i \in 1..Len(opts) : GlaStartOpt(opts[i], Len(g2) = 4, names # {}) # ""
+                       IN  GlaStartOpt(opts[i], Len(g2) = 4, names # {}))
          ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
          ELSE IF GlaViaOther(nm) THEN SysUnsup(GlaViaText(nm))
@@ -5118,7 +5119,9 @@ NodeDown(p) ==
                           !.ldr = {e \in @ : e[1] \notin gla_gone},
                           !.atag = {r \in @ : r[1] \notin gla_gone},
                           !.mtag = {e \in @ : e[1][1] \notin gla_gone},
-                          !.rpcw = @ \ gla_gone,
+                          \* (not a worker that had ended: RpcExit still has to know that
+                          \* its reason is how it returned. One that ran is Downed.)
+                          !.rpcw = @ \ gla_ended,
                           !.cnt = {c \in @ : c.ref[1] \notin gla_gone},
                           !.sm = [q \in Procs |-> IF q \in gla_gone THEN [q |-> <<>>, post |-> <<>>] ELSE @[q]],
                           \* (the news of a death on the node that is on its way from it is

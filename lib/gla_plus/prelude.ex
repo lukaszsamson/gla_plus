@@ -1453,4 +1453,22 @@ defmodule GlaPlus.Prelude do
   # spawn_opt/2 with :link or :monitor: unlike spawn_monitor/1 (and
   # spawn_link/1 of OTP 29) it takes a function of any arity
   def spawn_any(_fun, _mode), do: :erlang.nif_error(:model_only)
+
+  @doc false
+  # The application environment (app_env: of the scenario, `pairs`).
+  # Application's functions want an atom for the application, those of
+  # :application take any term.
+  def app_env(app, _key, _default, _kind, true, _pairs) when not is_atom(app),
+    do: __MODULE__.unsupported(:app_env)
+
+  def app_env(app, key, default, kind, _elixir, pairs) do
+    case {:lists.keyfind({app, key}, 1, pairs), kind} do
+      {{_, value}, k} when k in [:default, :fetch!] -> value
+      {{_, value}, _} -> {:ok, value}
+      {false, :default} -> default
+      {false, :erlang} -> :undefined
+      {false, :fetch} -> :error
+      {false, :fetch!} -> __MODULE__.unsupported(:app_env)
+    end
+  end
 end

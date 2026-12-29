@@ -1,9 +1,6 @@
 # What the model has in the place of functions that it cannot run. The README
 # says what each one leaves out.
 defmodule HC.Stubs do
-  # Application.get_env/3: no configuration, so the default
-  def get_env(_app, _key, default), do: default
-
   # :telemetry.execute/3: nobody listens
   def execute(_event, _measurements, _metadata), do: :ok
 

@@ -26,6 +26,13 @@ defmodule GlaPlus.Scenario do
   and may use `GlaPlus.Model.choose/1`. Private functions can be replaced
   too. Every replacement is listed among the result's assumptions.
 
+  `app_env: [my_app: [key: value]]` is the application environment that
+  `Application.get_env/2,3`, `fetch_env/2` and `fetch_env!/2` read, on
+  every node. The environment of the VM that runs the check is not read. A
+  key that is not listed has no value: `get_env` gives its default, and the
+  result has a line for it among the assumptions; `fetch_env!` stops the
+  check.
+
   A client exits with reason `:normal` when its function returns, as a
   process does: its links and monitors are told and its ETS tables are
   deleted. List a client in `keep_alive` if it stands for a process that
@@ -129,6 +136,8 @@ defmodule GlaPlus.Scenario do
             ebin: [],
             # %{{Mod, :fun, arity} => {StubMod, :fun}}
             stubs: %{},
+            # the application environment: [{app, [{key, value}]}]
+            app_env: [],
             servers: [],
             # gen_statem processes: [name: {Module, init_arg}]
             statems: [],
@@ -261,6 +270,7 @@ defmodule GlaPlus.Scenario do
           modules: [module()],
           ebin: [Path.t()],
           stubs: %{optional({module(), atom(), arity()}) => {module(), atom()}},
+          app_env: [{atom(), [{atom(), term()}]}],
           servers: [{name(), {module(), arg()}}],
           statems: [{name(), {module(), arg()}}],
           clients: [{name(), {module(), atom(), [arg()]}}],
@@ -784,6 +794,8 @@ defmodule GlaPlus.Scenario do
              (is_list(s.extra_steps_in) and Enum.all?(s.extra_steps_in, &is_atom/1)),
            do: raise(ArgumentError, "extra_steps_in: expects :all or a list of process names")
 
+    check_app_env!(s.app_env)
+
     unless s.floats in [nil, :fractions],
       do: raise(ArgumentError, "floats: is nil or :fractions, got #{inspect(s.floats)}")
 
@@ -859,6 +871,32 @@ defmodule GlaPlus.Scenario do
     call_taken: 2,
     call_answered: 2
   }
+
+  defp check_app_env!(app_env) do
+    pairs? = fn list ->
+      is_list(list) and Enum.all?(list, &match?({name, _} when is_atom(name), &1)) and
+        length(Enum.uniq_by(list, &elem(&1, 0))) == length(list)
+    end
+
+    unless pairs?.(app_env) and Enum.all?(app_env, fn {_, env} -> pairs?.(env) end) do
+      raise ArgumentError,
+            "app_env: expects [app: [key: value]], each application and key once, got #{inspect(app_env)}"
+    end
+
+    unless constant?(app_env),
+      do:
+        raise(
+          ArgumentError,
+          "app_env: a value cannot have a pid, a reference, a port or a function in it, got #{inspect(app_env)}"
+        )
+  end
+
+  defp constant?([h | t]), do: constant?(h) and constant?(t)
+  defp constant?(t) when is_tuple(t), do: constant?(Tuple.to_list(t))
+  defp constant?(m) when is_map(m), do: constant?(:maps.to_list(m))
+
+  defp constant?(t),
+    do: not (is_pid(t) or is_reference(t) or is_port(t) or is_function(t))
 
   defp check_law_names!(s) do
     for {_kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s) do

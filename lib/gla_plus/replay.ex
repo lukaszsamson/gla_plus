@@ -177,6 +177,11 @@ defmodule GlaPlus.Replay do
       raise ArgumentError, "replay is for scenarios without stubs"
     end
 
+    if scenario.app_env != [] do
+      raise ArgumentError,
+            "replay is for scenarios without app_env: (the script does not set an application environment)"
+    end
+
     if scenario.nodes == [],
       do: one_node(result, scenario, expect),
       else: nodes(result, scenario, expect)

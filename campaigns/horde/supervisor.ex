@@ -97,8 +97,7 @@ defmodule HC.Sup do
       {HC.Worker, :start_and_tell},
       {HC.WarmCrdt, :start_link},
       {HC.WarmSup, :start_link},
-      {Horde.ProcessesSupervisor, :start_link},
-      {HC.Sup, :signal_shutdown}
+      {Horde.ProcessesSupervisor, :start_link}
     ]
 
   def members, do: for(n <- [:left, :right], do: {:sup, n})
@@ -116,12 +115,13 @@ defmodule HC.Sup do
     {:"sup.Crdt", {Horde.DynamicSupervisorImpl, :on_diffs, [:sup]}, entries}
   end
 
-  # what Horde.DynamicSupervisor.init/1 gives its Horde.ProcessesSupervisor, without
-  # shutdown: and type:, which go on to GenServer.start_link/3 and mean nothing there
-  # (gaps/start_option.exs)
+  # what Horde.DynamicSupervisor.init/1 gives its Horde.ProcessesSupervisor (shutdown: and
+  # type: go on to GenServer.start_link/3 and mean nothing there)
   def processes do
     [
+      shutdown: :infinity,
       root_name: :sup,
+      type: :supervisor,
       name: :"sup.ProcessesSupervisor",
       extra_arguments: [],
       strategy: :one_for_one,
@@ -273,8 +273,7 @@ defmodule HC.Sup do
         start: {Horde.ProcessesSupervisor, :start_link, [processes()]},
         type: :supervisor
       },
-      # Horde.SignalShutdown.child_spec/1 names GenServer.start_link/2 (gaps/genserver_child.exs)
-      %{id: Horde.SignalShutdown, start: {__MODULE__, :signal_shutdown, [[:sup]]}}
+      {Horde.SignalShutdown, signal_to: [:sup]}
     ]
 
     {:ok, _} =
@@ -284,8 +283,6 @@ defmodule HC.Sup do
         name: :"sup.Supervisor"
       )
   end
-
-  def signal_shutdown(to), do: GenServer.start_link(Horde.SignalShutdown, to)
 
   def stop_first(bob) do
     ready(bob)

@@ -9776,3 +9776,103 @@ To a fixed depth, since the whole does not end:
 An exchange in the phase "unlock" with an end in the other list is rare in
 them. What makes them large is cuts and reports in all orders (`gn`, `gnLost`,
 `frame`, `gnEx`: no field can go).
+
+## Step 209: a worker that had returned before its node stopped, and four operations
+
+What the Horde campaign needed of the kernel (`campaigns/horde/gaps`).
+
+**A returned worker was a crash.** A worker of `:erpc` ends with its answer as
+the reason, `{Ref, return, Value}`. `NoCrash` takes that for no crash if the
+process is in `sys.rpcw` (`RpcExit`), and a node stop took every process of the
+node out of that set. So a call that had returned became a crash when the node
+of its worker stopped later. Now the stop takes out only the workers that it
+ends itself (`gla_ended`); these have the reason `$nodedown`, which is no crash
+either (`Downed`). A worker that runs when its node stops is therefore as
+before, and its caller has `{:erpc, :noconnection}`.
+
+Each was run in the model and on two real nodes, with the same result:
+
+| what ran on the node that stops | before | now |
+|---|---|---|
+| `:erpc.call/4` that returned, raised, threw, exited | `NoCrash` | pass |
+| `:erpc.multicall/4`, `send_request/4` and `receive_response/1` | `NoCrash` | pass |
+| `:rpc.call/4`, `multicall/4`, `async_call/4` (the same workers) | `NoCrash` | pass |
+| `:erpc.call/5` on its own node, with a time limit | `NoCrash` | pass |
+| a worker that returned, and the node started again | `NoCrash` | pass |
+| a worker that still runs | pass | pass |
+| a worker that was killed before the stop | `NoCrash` | `NoCrash` |
+| `:erpc.cast/4`, a `Task.Supervisor.async_nolink/4` | pass | pass |
+
+On the real nodes a monitor of the worker has `{Ref, :return, :yes}` as its
+reason before the stop: the end that the model has.
+
+The same pattern elsewhere. `NoCrash` and `SuccessTerminal` read the reason of a
+process (`status`), which a stop leaves alone for one that had ended, the
+scenario's `expect_exit:`, and `sys.rpcw`; no other set that a stop clears. So
+casts, tasks and processes that were spawned are not affected: they end with a
+reason of their own. `Node.spawn` in a scenario with a node stop stops the check,
+as before. No law reads the reason of a process that the scenario does not name.
+The replay had a fault of the same kind: its own `NoCrash` counted a returned
+worker among the crashes of the nodes, so it said `REPRODUCED` for the false
+alarm itself (`a crash of spawned1`). It leaves such a worker out now, as
+`RpcExit` does.
+
+A linked task is another matter. `Task.Supervisor.async/4` links the caller to a
+task on the other node, and when the node stops after the answer and before the
+news of the task's end has arrived, the caller ends with `:noconnection`. The
+model has that run, and it was left as it is.
+
+**Start options.** `gen:start` looks for `timeout`, `spawn_opt`, `debug` and
+`hibernate_after` with `lists:keyfind/3` and passes over everything else, tuples
+or not (`gen.erl` of 28 and 29 is the same file, that of 27 has the same
+functions); none raises. `GenServer` takes `name` out with `Keyword.pop/2`
+before, which raises if there is a name beside something that is no pair. The
+model does the same (`GlaStartOpt` in `GlaTerm.tla`); `debug`,
+`hibernate_after` and the case that raises stop the check and are named. Found
+on the way: a `name:` among the options of `:gen_server.start_link/3` was given
+to the process. On the BEAM it is nobody's (`GlaNoNames`).
+
+**`{GenServer, :start_link, args}` as the start of a child.** `supervisor`
+calls `apply(M, F, Args)`, and only exported functions of the scenario's modules
+were candidates. The start functions of GenServer, `:gen_server` and
+`:gen_statem` are now, under the same rule: the name has to be written next to
+the module somewhere in the scenario's code.
+
+**The application environment.** There was no option for it, only stubs. `app_env:
+[app: [key: value]]` gives it. A key that is not listed has its default, and the
+result names the call, the application and the key among its assumptions.
+`fetch_env!/2` of such a key stops the check: on the BEAM it raises, but in a
+scenario it is nearly always a value that was forgotten. A replay and `mix
+gla.diff` refuse a scenario with `app_env:`, since they do not set it.
+
+**`phash2`.** The hash of a term is the same on every node and release, so that
+of a term which is written out at the call is computed when translating. That of a
+term of the run stays unsupported: the model would have to compute the BEAM's
+hash of atoms, tuples, maps and binaries (32-bit arithmetic with xor and shifts,
+TLC's integers are 32 bits with a sign), "any bucket" would make false
+counterexamples and a fixed one is wrong. All of merkle_map, libring and
+`Horde.UniformDistribution` hash terms of the run, so the campaign keeps its
+stubs for them.
+
+**Bitstrings that are not whole bytes** stay unsupported. A binary is a sequence
+of bytes in the model, and matching, building, comparing, `byte_size/1` and
+the order of terms count in bytes. A length in bits would go through all of
+them.
+
+**The Horde campaign** without the stub of `Application.get_env/3` and the three
+detours (`campaigns/horde/README.md`): the 13 scenarios that reach one of them,
+on OTP 28, gave the same results.
+
+Tests: `test/step209_returned_then_stop_test.exs`,
+`test/step209_start_and_env_test.exs`.
+
+Not covered: two nodes with different application environments, and `gen_statem`
+with an option other than those tried. That `phash2` gives the same on the
+releases checked is its documentation, and the test compares with the release
+it runs on.
+
+Validation: the new files and the 16 others that use `:erpc`, `:rpc` or
+`Node.spawn` in the full tier on OTP 28, 381 passed; the new files on OTP 27 and
+29, 39 passed on each. `PARTS=4 scripts/check.sh`: 669 passed.
+`scripts/compare_checks.sh` against `a841b10` (default list): 104 checks, 0
+different. The matrix was not run.

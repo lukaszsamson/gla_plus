@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A worker of `:erpc` or `:rpc` that had returned was reported as crashed
+  (`NoCrash`) once its node stopped. It is not any more. A worker that still
+  runs when its node stops is as before: the caller gets `:noconnection`. The
+  replay of a `NoCrash` counterexample does not name such a worker among the
+  crashes either.
+- `app_env:` of a scenario is the application environment that
+  `Application.get_env/2,3`, `fetch_env/2`, `fetch_env!/2` and
+  `:application.get_env/2,3` read. They stopped the check before. A key that
+  is not listed has its default, and the result says so in its assumptions.
+- Start options that OTP passes over (`shutdown: 5`) no longer stop the check,
+  and the message for `debug` and `hibernate_after` names the option. A `name:`
+  among the options of `:gen_server.start_link/3,4` or
+  `:gen_statem.start_link/3,4` is no name, as on the BEAM; the model gave it to
+  the process.
+- A child whose start is `{GenServer, :start_link, [Mod, arg]}` (or another
+  start function of GenServer, `:gen_server`, `:gen_statem`), under a
+  Supervisor or a DynamicSupervisor.
+- `:erlang.phash2/1,2` of a term that is written out at the call. That of a term
+  of the run still stops the check, with a message that says why.
 - `:ets.whereis/1`: the reference of a named table, which the other ETS
   functions take, or `:undefined`. `:erlang.module_loaded/1`: `true` for the
   modules of the scenario and of the libraries the model has; for another

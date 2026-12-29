@@ -4267,7 +4267,14 @@ defmodule GlaReplay.Main do
 
         true ->
           IO.puts("OUTCOME MATCHED: the processes end as in the last state of the model")
-          claim(c.claim, c, s, ends)
+          # (the reason of an :erpc worker that has returned is its answer
+          # and no crash, as RpcExit of the model has it)
+          answered =
+            for {name, _} <- c.ends,
+                match?({:exit, {:"$erpc_reply", _}}, ended(name, s)),
+                do: name
+
+          claim(c.claim, c, s, Map.drop(ends, answered))
       end
 
     IO.puts(level)

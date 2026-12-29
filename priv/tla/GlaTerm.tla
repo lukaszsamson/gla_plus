@@ -120,6 +120,25 @@ GlaViaText(t) ==
                     THEN SubSeq(gla_m, 8, Len(gla_m)) ELSE gla_m
        IN  "a :via name of the module " \o gla_s
            \o ": only Registry is modelled as the module of a :via name (a name of :global can be written {:global, name})"
+\* An option of a start (GenServer: with a name among them or not): "" if
+\* the model has it or OTP passes over it, else why the check stops.
+GlaStartOpt(o, gla_elixir, gla_named) ==
+  LET gla_key  == IF IsTuple(o) /\ Len(o.t) > 0 /\ IsAtom(o.t[1]) THEN o.t[1].a ELSE ""
+      gla_pair == IsTup(o, 2)
+      gla_no(gla_x) == "GenServer.start with the option " \o gla_x \o " is not modelled (name, timeout, a spawn_opt without link and monitor, and options that OTP ignores are)"
+  IN IF gla_elixir /\ gla_named /\ ~gla_pair THEN gla_no("name beside one that is no pair")
+     ELSE IF gla_elixir /\ gla_key = "name" /\ ~gla_pair THEN gla_no("name that is no pair")
+     ELSE IF gla_key \in {"debug", "hibernate_after"} THEN gla_no(gla_key)
+     ELSE IF gla_key = "timeout" /\ ~gla_pair THEN gla_no("timeout that is no pair")
+     ELSE IF gla_key = "spawn_opt"
+             /\ ~(/\ gla_pair /\ IsList(o.t[2])
+                  /\ \A j \in 1..Len(o.t[2].l) :
+                       LET so == o.t[2].l[j]
+                       IN  IsTuple(so) /\ Len(so.t) = 2 /\ so.t[1] # TAtom("monitor"))
+     THEN gla_no("spawn_opt with this value")
+     ELSE ""
+GlaNoNames(gla_opts) ==
+  IF IsList(gla_opts) THEN TList(SelectSeq(gla_opts.l, LAMBDA o : ~(IsTup(o, 2) /\ o.t[1] = TAtom("name")))) ELSE gla_opts
 TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_trace")
                   THEN t.t[2] ELSE TAtom("error")
 (* The model's own stops are not Erlang errors: no try catches them. *)

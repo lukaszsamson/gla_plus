@@ -40,7 +40,6 @@ points.
 
 | in the place of | is | left out |
 | --- | --- | --- |
-| `Application.get_env/3` | the default | configuration |
 | `:telemetry.execute/3` | `:ok` | handlers |
 | `:rand.uniform/1` | the node and a counter | two equal ids |
 | `System.monotonic_time/1` | a counter for each process, 1000 higher on `right` | the other order: of two concurrent writes that of `right` always wins |
@@ -90,6 +89,13 @@ The limit was 200 s for each search on 28 and 100 s on 29. "s" is the time of bo
 times are those of a shared laptop, four threads, and rough. The column 28 was run with GLA+ 1062b94,
 29 with step 207 (9cd6615). The searches that finish were repeated on 28 with step 207: the same
 results, and the same numbers of states but for `sup_lost`, which stops at the first counterexample.
+
+With step 209 the stub of `Application.get_env/3` and three detours are gone: `lookup/2` asks for the
+name before the node stops in `reg_down`, `Horde.ProcessesSupervisor` gets `shutdown:` and `type:`, and
+`Horde.SignalShutdown.child_spec/1` is used as it is. `reg_down`, `reg_start_one`, `reg_start_two` and
+all `sup_*` were run again on 28 (200 s for each search): the same results, and the same numbers of states
+but for `reg_down` (2078 for 2038: one more `:erpc` call) and `sup_lost` (2536, the first
+counterexample). There is no configuration (no `app_env:`), so delta_crdt has its default.
 
 ### Mutants
 
@@ -243,15 +249,12 @@ Each has a scenario in `gaps/`: `mix gla.check campaigns/horde/gaps/NAME.exs`.
 
 | gap | what Horde does | instead |
 | --- | --- | --- |
-| `get_env` | `Application.get_env/3` for a default, `delta_crdt.ex:74` | stub |
-| `phash2` | `:erlang.phash2/2` into more than one bucket: merkle_map, libring | stub, `HC.Place` |
+| `phash2` | the hash of a term of the run (`:erlang.phash2/1,2`): merkle_map, libring | stub, `HC.Place` |
 | `bits` | a bitstring that is not whole bytes, matched bit by bit: `merkle_tree_impl.ex` | stub |
-| `start_option` | an option for `GenServer.start_link/3` that OTP ignores (`:shutdown`, `:type`), `processes_supervisor.ex`, `start_link/1` | not passed on |
-| `genserver_child` | a child whose start is `{GenServer, :start_link, _}`, `signal_shutdown.ex`, `child_spec/1` | a function between |
-| `erpc_then_stop` | `:erpc.call/4`, and its node stops later: the worker, which has ended with the answer, then counts as crashed | `count/1` for `lookup/2` in `reg_down` |
 
-The last one is a false alarm: `Node.stop` takes the worker out of `sys.rpcw`, by which `NoCrash`
-knows it. Names made of strings, and functions called through `apply/3`, have to be
+Closed by step 209 (`docs/STEP41.md`), and removed from `gaps/`: `erpc_then_stop` (a false alarm:
+an `:erpc` worker that had returned counted as crashed once its node stopped), `get_env`,
+`start_option` and `genserver_child`. Names made of strings, and functions called through `apply/3`, have to be
 declared (`atoms/0` and `callbacks/0` in `registry.ex` and `supervisor.ex`); that is not a gap.
 
 ## Not covered

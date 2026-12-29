@@ -98,6 +98,7 @@ defmodule GlaPlus.Emit do
         ets_steps: scenario.ets_steps,
         yield_after: scenario.yield_after,
         floats: scenario.floats,
+        app_env: scenario.app_env,
         task_stream: scenario.task_stream,
         async_signals: scenario.async_signals,
         distributed: scenario.nodes != [],
@@ -108,7 +109,7 @@ defmodule GlaPlus.Emit do
         # the names of functions that computed calls mean)
         # (and in what a law is given: the function it is to call)
         named:
-          {scenario.servers, scenario.statems, scenario.clients,
+          {scenario.servers, scenario.statems, scenario.clients, scenario.app_env,
            for({_, _, _, args} <- GlaPlus.Scenario.elixir_props(scenario), do: args)}
       )
     end

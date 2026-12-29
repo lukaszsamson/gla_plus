@@ -235,6 +235,28 @@ of overhead.
   results, an unexpected client crash or a trial timeout can cause this.
 - **3** means the command could not run, for example a missing file.
 
+### Checking option lists
+
+Run `mix gla.diff --options list` for the supported entry points.
+For example, `mix gla.diff --options :counters.new` tries defaults,
+valid options, invalid elements and duplicate options in both orders.
+`mix gla.diff --options :counters.new --case 4` isolates the duplicate
+`[:atomics, :atomics]`. The entire sweep is `mix gla.diff --options all`.
+
+These generated calls use literal options. Each case returns a small
+observation, such as a table's type, protection and key position, or
+the caught error kind and reason. A timer start checks acceptance of
+the options, without waiting for delivery. These are deterministic
+observations. The model must give exactly the value returned by one
+fresh BEAM per case. A missing or extra outcome gives status 1.
+
+A single search can cover multiple cases. It chooses the case first and
+includes its number in the result. If the search stops, the command splits
+the batch until it isolates the problem. An unsupported case or incomplete
+search gives status 2 when no other case differs. It contributes no match.
+A command error gives status 3. Use `--timeout` for the BEAM trial limit.
+The option sweep is separate from the test tiers.
+
 ## Reusing an exhaustive pass
 
 `mix gla.check scenario.exs --cache` still loads and translates the scenario.

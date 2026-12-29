@@ -26,6 +26,31 @@ defmodule GlaPlus.Diff do
     end
   end
 
+  # One exhaustive search for a disjoint choice of deterministic calls.
+  # Each call still gets its own fresh BEAM with the same compiled code.
+  def run_cases(s, ids, timeout) do
+    with {:ok, s, beams, ends} <- peer(&model(&1, s, :options)) do
+      %{clients: [client: {mod, :run, []}]} = s
+      groups = Enum.group_by(ends, fn %{client: {id, _}} -> id end, fn %{client: {_, v}} -> v end)
+
+      if Enum.sort(Map.keys(groups)) == Enum.sort(ids) do
+        {:ok,
+         for id <- ids do
+           trial = %{s | clients: [client: {mod, :probe, [id]}]}
+           values = Map.fetch!(groups, id)
+
+           case peer(&call(&1, :trial, [trial, beams, 1, :returns], timeout)) do
+             {:ok, %{client: value}} when values === [value] -> :same
+             {:ok, %{client: value}} -> {:different, value, Enum.sort(values)}
+             {:incomplete, _} = failure -> failure
+           end
+         end}
+      else
+        {:incomplete, "the exhaustive search did not return exactly the requested case ids"}
+      end
+    end
+  end
+
   defp sample(s, beams, ends, trials, timeout, mode) do
     Enum.reduce_while(1..trials, MapSet.new(), fn i, seen ->
       case peer(&call(&1, :trial, [s, beams, i, mode], timeout)) do
@@ -74,7 +99,7 @@ defmodule GlaPlus.Diff do
 
   @doc false
   def prepare(path, mode \\ :returns) do
-    s = Scenario.load(path)
+    s = if is_struct(path, Scenario), do: path, else: Scenario.load(path)
 
     cond do
       s.nodes != [] ->
@@ -158,6 +183,9 @@ defmodule GlaPlus.Diff do
           end
 
         {:ok, outcomes}
+
+      %{kind: :unsupported, reason: why} when mode == :options ->
+        {:incomplete, "UNSUPPORTED  #{why}"}
 
       result ->
         {:incomplete, "no exhaustive set of client outcomes\n" <> Check.format(result)}

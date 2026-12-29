@@ -103,10 +103,41 @@ defmodule GlaPlus.Diff.Options do
   defp batch(target, group, timeout) do
     ids = Enum.map(group, &elem(&1, 1))
     name = "options_#{String.replace(target, ~r/[:.]/, "_")}_#{hd(ids)}_#{List.last(ids)}"
-    path = Path.join([TLC.work_dir(), "diff", System.pid(), "#{name}.ex"])
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, source(target, group, ids))
 
+    path =
+      Path.join([
+        TLC.work_dir(),
+        "diff",
+        "#{System.pid()}-#{System.unique_integer([:positive])}.ex"
+      ])
+
+    File.mkdir_p!(Path.dirname(path))
+
+    result =
+      try do
+        File.write!(path, source(target, group, ids))
+        compare(path, name, ids, timeout)
+      after
+        File.rm(path)
+      end
+
+    case result do
+      {:ok, results} ->
+        results
+
+      {:unexpected, extra} ->
+        throw({:unexpected_cases, target, ids, extra})
+
+      {:incomplete, _} = reason when length(group) == 1 ->
+        [reason]
+
+      {:incomplete, _} ->
+        {left, right} = Enum.split(group, div(length(group), 2))
+        batch(target, left, timeout) ++ batch(target, right, timeout)
+    end
+  end
+
+  defp compare(path, name, ids, timeout) do
     s =
       Scenario.new(%{
         name: name,
@@ -117,17 +148,7 @@ defmodule GlaPlus.Diff.Options do
         bounds: %{max_int: 100_000, max_spawns: 2, max_stack: 30, max_call_timeouts: 1}
       })
 
-    case Diff.run_cases(s, ids, timeout) do
-      {:ok, results} ->
-        results
-
-      {:incomplete, _} = reason when length(group) == 1 ->
-        [reason]
-
-      {:incomplete, _} ->
-        {left, right} = Enum.split(group, div(length(group), 2))
-        batch(target, left, timeout) ++ batch(target, right, timeout)
-    end
+    Diff.run_cases(s, ids, timeout)
   end
 
   defp source(target, group, ids) do
@@ -221,7 +242,13 @@ defmodule GlaPlus.Diff.Options do
     do: "is_reference(:erlang.monitor(:process, self(), #{o}))"
 
   defp expression(t, o) when t in [":erlang.spawn_opt", "Process.spawn"],
-    do: "is_pid(#{t}(fn -> :ok end, #{o}))"
+    do: """
+    case #{t}(fn -> :ok end, #{o}) do
+      pid when is_pid(pid) -> :spawned
+      {pid, ref} when is_pid(pid) and is_reference(ref) -> :monitored
+      other -> {:unexpected, other}
+    end
+    """
 
   defp expression("Process.monitor", o), do: "is_reference(Process.monitor(self(), #{o}))"
 

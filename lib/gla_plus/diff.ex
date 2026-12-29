@@ -33,20 +33,26 @@ defmodule GlaPlus.Diff do
       %{clients: [client: {mod, :run, []}]} = s
       groups = Enum.group_by(ends, fn %{client: {id, _}} -> id end, fn %{client: {_, v}} -> v end)
 
-      if Enum.sort(Map.keys(groups)) == Enum.sort(ids) do
-        {:ok,
-         for id <- ids do
-           trial = %{s | clients: [client: {mod, :probe, [id]}]}
-           values = Map.fetch!(groups, id)
+      # A complete search that lost a branch is a difference. Rechecking
+      # the branch alone could hide exactly that failure.
+      case Map.keys(groups) -- ids do
+        [] ->
+          results =
+            for id <- ids do
+              trial = %{s | clients: [client: {mod, :probe, [id]}]}
+              values = Map.get(groups, id, [])
 
-           case peer(&call(&1, :trial, [trial, beams, 1, :returns], timeout)) do
-             {:ok, %{client: value}} when values === [value] -> :same
-             {:ok, %{client: value}} -> {:different, value, Enum.sort(values)}
-             {:incomplete, _} = failure -> failure
-           end
-         end}
-      else
-        {:incomplete, "the exhaustive search did not return exactly the requested case ids"}
+              case peer(&call(&1, :trial, [trial, beams, 1, :returns], timeout)) do
+                {:ok, %{client: value}} when values === [value] -> :same
+                {:ok, %{client: value}} -> {:different, value, Enum.sort(values)}
+                {:incomplete, _} = failure -> failure
+              end
+            end
+
+          {:ok, results}
+
+        extra ->
+          {:unexpected, Enum.sort(extra)}
       end
     end
   end

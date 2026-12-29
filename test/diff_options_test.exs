@@ -72,6 +72,30 @@ defmodule GlaPlus.DiffOptionsTest do
 
   @tag :full
   @tag :tlc
+  @tag :tmp_dir
+  test "a missing case in a finished search stays a difference", %{tmp_dir: dir} do
+    file = Path.join(dir, "missing.ex")
+
+    File.write!(file, """
+    defmodule Fix.MissingOption do
+      def run, do: {1, probe(1)}
+      def probe(_), do: :same_value
+    end
+    """)
+
+    s =
+      GlaPlus.Scenario.new(%{
+        name: "missing_option",
+        files: [file],
+        clients: [client: {Fix.MissingOption, :run, []}]
+      })
+
+    assert {:ok, [:same, {:different, :same_value, []}]} =
+             GlaPlus.Diff.run_cases(s, [1, 2], 5000)
+  end
+
+  @tag :full
+  @tag :tlc
   test "an unsupported option is not a match" do
     assert catch_exit(Diff.run(~w(--options :atomics.new --case 3))) == {:shutdown, 2}
     assert_received {:mix_shell, :error, [out]}

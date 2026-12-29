@@ -177,6 +177,13 @@ defmodule Mix.Tasks.Gla.Diff do
       counts.incomplete > 0 -> 2
       true -> 0
     end
+  catch
+    {:unexpected_cases, t, ids, extra} ->
+      Mix.shell().error(
+        "DIFFERENT #{t} for cases #{show(ids)}. Unexpected model case ids #{show(extra)}"
+      )
+
+      1
   end
 
   defp show(value), do: inspect(value, structs: false, charlists: :as_lists)

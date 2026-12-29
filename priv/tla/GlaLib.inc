@@ -882,10 +882,10 @@ EtsSafeFixtable(self, t, flag, h) ==
                   ELSE [f EXCEPT ![self] = n - 1]
          IN  OkH(True, SetTab(h, t, [tab EXCEPT !.fixed = g])))
 
-\* update_counter(Tab, Key, UpdateOp | [UpdateOp] [, Default]) with UpdateOp
-\* Incr | {Pos, Incr} | {Pos, Incr, Threshold, SetValue}: the new values.
+\* update_counter(Tab, Key, Incr | Op | [Op] [, Default]). Only a scalar
+\* increment may omit the position. Every element of a list must be a tuple.
 \* Nothing changes when one of the operations fails.
-CounterOp(op) == IsInt(op) \/ (IsTuple(op) /\ Len(op.t) \in {2, 4} /\ \A i \in 1..Len(op.t) : IsInt(op.t[i]))
+CounterTuple(op) == IsTuple(op) /\ Len(op.t) \in {2, 4} /\ \A i \in 1..Len(op.t) : IsInt(op.t[i])
 CounterPos(tab, op) == IF IsInt(op) THEN tab.keypos + 1 ELSE op.t[1].i
 CounterNew(o, tab, op) ==
   LET incr == IF IsInt(op) THEN op.i ELSE op.t[2].i
@@ -907,7 +907,7 @@ EtsUpdateCounter4(self, t, k, up, default, h) ==
     LET ops == ObjSeq(up)
         hit == SelectSeq(tab.objs, LAMBDA o : KeyMatches(tab, o, k))
         o0  == IF hit # <<>> THEN hit[1] ELSE TTup([default.t EXCEPT ![tab.keypos] = k])
-    IN  IF ~Keyed(tab) \/ ~(\A i \in 1..Len(ops) : CounterOp(ops[i])) THEN BadArg
+    IN  IF ~Keyed(tab) \/ ~(IsInt(up) \/ (\A i \in 1..Len(ops) : CounterTuple(ops[i]))) THEN BadArg
         ELSE IF default # NoDefault /\ ~IsTuple(default) THEN BadArg
         ELSE IF (hit = <<>> \/ (default # NoDefault /\ GlaCounterDefaultRow)) /\ ~IsObj(tab, default) THEN BadArg
         ELSE LET r == CounterRun(o0, tab, ops, <<>>)

@@ -48,6 +48,34 @@ defmodule Campaign.LocalPubSub do
     receive do: ({:seen, seen} -> {drain([]), seen})
   end
 
+  defp exercise(:death) do
+    parent = self()
+    :ok = PubSub.subscribe(Bus, "room")
+
+    peer =
+      spawn(fn ->
+        :ok = PubSub.subscribe(Bus, "room")
+        :ok = PubSub.subscribe(Bus, "room")
+        :ok = PubSub.subscribe(Bus, "private")
+        send(parent, :ready)
+        receive do: (:never -> :ok)
+      end)
+
+    receive do: (:ready -> :ok)
+    3 = length(Registry.lookup(Bus, "room"))
+    [{^peer, nil}] = Registry.lookup(Bus, "private")
+
+    ref = Process.monitor(peer)
+    Process.exit(peer, :kill)
+    receive do: ({:DOWN, ^ref, :process, ^peer, :killed} -> :ok)
+
+    await_cleanup(peer)
+    [{^parent, nil}] = Registry.lookup(Bus, "room")
+    [] = Registry.lookup(Bus, "private")
+    :ok = PubSub.local_broadcast(Bus, "room", :survived)
+    drain([])
+  end
+
   defp exercise(order) when order in [:inflight, :remove_first, :dispatch_first] do
     :ok = PubSub.subscribe(Bus, "room", sender: {__MODULE__, :hold})
     parent = self()
@@ -74,6 +102,15 @@ defmodule Campaign.LocalPubSub do
     if order == :remove_first, do: send(publisher, :go)
     if order == :dispatch_first, do: send(publisher, :release)
     finish(publisher)
+  end
+
+  # DOWN and the partition's EXIT go to different processes. The partition
+  # takes the pid's keys before deleting the topic entries. Once the keys
+  # disappear, wait for the handler to finish before checking both topics.
+  defp await_cleanup(peer) do
+    keys = Registry.keys(Bus, peer)
+    :ok = GenServer.call(Bus.PIDPartition0, :sync)
+    if keys != [], do: await_cleanup(peer)
   end
 
   # A single publisher sends both the payload and :done.

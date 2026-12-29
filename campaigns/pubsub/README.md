@@ -24,6 +24,13 @@ its bounds and produce exactly the outcomes checked on the BEAM.
   for the excluded pid must be skipped, even when the caller supplied
   someone else's pid. Removing the caller's registrations still lets
   the peer receive the next broadcast.
+* `death` kills a subscriber with two entries on a shared topic and one
+  on a private topic. After the monitor fires, the driver waits until
+  `Registry.keys/2` sees no keys for the dead pid. The partition takes the
+  keys before removing the topic entries, so the driver also synchronizes
+  with the partition's internal `:sync` call to let that handler finish.
+  Both topic lookups must be clear of the dead pid. The surviving subscriber
+  must receive the next broadcast exactly once.
 * `inflight` races unsubscribe against local broadcast. A custom
   sender pauses before sending until the subscriber has returned from
   unsubscribe and checked that the topic is empty. The publisher sends
@@ -36,6 +43,5 @@ A negative control requires a counterexample to the claim that unsubscribe
 prevents an in-flight delivery. A sender that already received an entry
 can still use it. This illustrates a limit on client assumptions.
 
-Tested on Elixir 1.20.5 / OTP 28. This exercise covers explicit unsubscribe,
-local dispatch and one Registry partition. It leaves out subscriber crashes,
-supervision, distributed broadcasts and adapter behavior.
+Tested on Elixir 1.20.5 / OTP 28. This exercise uses one Registry partition.
+It leaves out supervision, distributed broadcasts and adapter behavior.

@@ -13,6 +13,7 @@ file = Path.join(__DIR__, "client.ex")
 Code.require_file(file)
 
 for {mode, controls} <- [
+      death: [death: [:survived]],
       duplicates: [duplicates: [:first, :first, :kept]],
       from: [from: {[:from_peer, :from_peer], [:from_parent, :after_remove]}],
       inflight: [remove_first: [], dispatch_first: [:pending]]
@@ -42,6 +43,7 @@ for {mode, controls} <- [
     shared_ets: true,
     clients: [c1: {LocalPubSub, :run, [mode]}],
     keep_alive: [:c1],
+    expect_exit: if(mode == :death, do: [spawned3: :killed], else: []),
     clock: :quiet,
     observe: {LocalPubSub, :observed},
     checks: [:no_stray_messages],

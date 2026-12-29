@@ -12,6 +12,7 @@ defmodule Handoff.Echo do
   @impl true
   def init(owner) do
     send(owner, {:started, self()})
+
     receive do
       :continue -> super(owner)
     after
@@ -29,16 +30,23 @@ end
 defmodule Handoff do
   import ExUnit.Assertions
 
-  @ip {127,0,0,1}
+  @ip {127, 0, 0, 1}
   @wait 5_000
   @read_timeout 500
 
   def run(order) do
-    {:ok, server} = ThousandIsland.start_link(
-      port: 0, transport_options: [ip: @ip],
-      num_acceptors: 1, num_connections: 1, max_connections_retry_count: 0,
-      handler_module: Handoff.Echo, handler_options: self(), read_timeout: @read_timeout
-    )
+    {:ok, server} =
+      ThousandIsland.start_link(
+        port: 0,
+        transport_options: [ip: @ip],
+        num_acceptors: 1,
+        num_connections: 1,
+        max_connections_retry_count: 0,
+        handler_module: Handoff.Echo,
+        handler_options: self(),
+        read_timeout: @read_timeout
+      )
+
     try do
       socket = connect(server)
       assert_receive {:started, handler}, @wait
@@ -96,4 +104,3 @@ end
 
 Handoff.run(:after_ready)
 Handoff.run(:during_init)
-

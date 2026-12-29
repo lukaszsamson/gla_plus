@@ -188,7 +188,7 @@ defmodule GlaPlus.Prelude do
     do: sys_request(name, reason, timeout, {:sys, :terminate, [name, reason, timeout]})
 
   defp sys_request(name, reason, timeout, mfa) do
-    case GenServer.whereis(name) do
+    case if(via_name(name), do: sys_where(name, mfa), else: GenServer.whereis(name)) do
       nil ->
         exit({:noproc, mfa})
 
@@ -1099,7 +1099,7 @@ defmodule GlaPlus.Prelude do
   monitor's reference; the reply arrives as a message for
   `wait_response/2`, `receive_response/2` or `check_response/2`.
 
-  A server that is not a pid or a local name stops the check.
+  A server that is not a pid, a local name or a `:via` name stops the check.
   """
   def gs_send_request(server, request) when is_pid(server), do: gs_request(server, request)
 
@@ -1116,7 +1116,7 @@ defmodule GlaPlus.Prelude do
     end
   end
 
-  def gs_send_request(_server, _request), do: __MODULE__.unsupported(:send_request_server)
+  def gs_send_request(server, request), do: via_send_request(server, request)
 
   defp gs_request(pid, request) do
     ref = :erlang.monitor(:process, pid)
@@ -1471,4 +1471,196 @@ defmodule GlaPlus.Prelude do
       {false, :fetch!} -> __MODULE__.unsupported(:app_env)
     end
   end
+
+  # ---- names {:via, module, name}
+  #
+  # What gen.erl, gen_server.erl, gen_statem.erl and GenServer do with a
+  # name of a module of the scenario: they call its functions, and so does
+  # this, in the same process and in the same order. (Names of Registry are
+  # the kernel's. The compiler puts a call of one of these next to every use
+  # of a name that can be such a tuple; the table is in docs/STEP41.md, step
+  # 213.)
+
+  @doc false
+  # (the compiler answers it: true, or the check stops because the scenario
+  # has no such function of `mod`, which `use` calls)
+  def via_known(_mod, _function, _use), do: :erlang.nif_error(:model_only)
+
+  @doc false
+  # (the start of a server whose name was looked up: the kernel's operation)
+  def via_spawn(_mod, _arg, _opts, _link), do: :erlang.nif_error(:model_only)
+  @doc false
+  def via_spawn(_mod, _arg, _opts, _link, _name), do: :erlang.nif_error(:model_only)
+
+  @doc false
+  # (a call of a pid whose exit reason names what the caller called)
+  def via_call_pid(_pid, _request, _timeout, _mfa), do: :erlang.nif_error(:model_only)
+
+  defp via_name({:via, mod, _}) when mod != Registry, do: true
+  defp via_name(_), do: false
+
+  @doc "`GenServer.whereis/1` of a `:via` name."
+  def via_whereis({:via, mod, name}) do
+    __MODULE__.via_known(mod, :"whereis_name/1", :"a lookup")
+
+    case mod.whereis_name(name) do
+      pid when is_pid(pid) -> pid
+      :undefined -> nil
+    end
+  end
+
+  # sys:terminate/2,3: the callback runs inside gen:call/4, so what it exits
+  # with is what the call exits with
+  defp sys_where({:via, _, _} = name, mfa) do
+    GenServer.whereis(name)
+  catch
+    :exit, reason -> exit({reason, mfa})
+  end
+
+  @doc """
+  A call of a `:via` name. `mfa` is the call as its exit reason has it.
+  `GenServer` asks `whereis/1` first, outside of its `try`; the other two
+  ask inside `gen:call/4`: `gen_server` has a `catch` around it, which takes
+  errors and throws too, `gen_statem` catches exits.
+  """
+  def via_call(server, request, timeout, {api, _, _} = mfa) do
+    cond do
+      # (the kernel says what a timeout that is none does)
+      not via_timeout(api, timeout) ->
+        __MODULE__.via_call_pid(server, request, timeout, mfa)
+
+      api == GenServer ->
+        case via_whereis(server) do
+          nil -> exit({:noproc, mfa})
+          pid -> __MODULE__.via_call_pid(pid, request, timeout, mfa)
+        end
+
+      true ->
+        case via_where(server, :"a call") do
+          {:ok, pid} when is_pid(pid) -> via_erl_call(pid, request, timeout, mfa)
+          {:ok, :undefined} -> exit({:noproc, mfa})
+          {:ok, other} -> via_failed(api, :error, {:case_clause, other}, mfa)
+          {kind, reason} -> via_failed(api, kind, reason, mfa)
+        end
+    end
+  end
+
+  defp via_timeout(:gen_statem, {kind, time}) when kind in [:clean_timeout, :dirty_timeout],
+    do: via_timeout(:gen_server, time)
+
+  defp via_timeout(_, time), do: time == :infinity or (is_integer(time) and time >= 0)
+
+  defp via_where({:via, mod, name}, use) do
+    __MODULE__.via_known(mod, :"whereis_name/1", use)
+
+    try do
+      {:ok, mod.whereis_name(name)}
+    catch
+      kind, reason -> {kind, reason}
+    end
+  end
+
+  # (gen:do_for_proc/2: "a nodedown not yet detected by global, pretend that
+  # it was")
+  defp via_erl_call(pid, request, timeout, mfa) do
+    __MODULE__.via_call_pid(pid, request, timeout, mfa)
+  catch
+    :exit, {{:nodedown, site}, ^mfa} when site == node(pid) -> exit({:noproc, mfa})
+  end
+
+  defp via_failed(_, :exit, reason, mfa), do: exit({reason, mfa})
+  # (the stack trace is empty in the model)
+  defp via_failed(:gen_server, :error, reason, mfa), do: exit({{reason, []}, mfa})
+  defp via_failed(:gen_server, :throw, {:ok, value}, _mfa), do: value
+  defp via_failed(:gen_server, :throw, {:EXIT, reason}, mfa), do: exit({reason, mfa})
+  defp via_failed(:gen_server, :throw, value, _mfa), do: :erlang.error({:case_clause, value})
+  defp via_failed(:gen_statem, :error, reason, _mfa), do: :erlang.error(reason)
+  defp via_failed(:gen_statem, :throw, value, _mfa), do: throw(value)
+
+  @doc "A cast to a `:via` name: whatever the module's `send/2` does, it is `:ok`."
+  def via_cast({:via, mod, name}, request) do
+    __MODULE__.via_known(mod, :"send/2", :"a cast")
+
+    try do
+      mod.send(name, {:"$gen_cast", request})
+      :ok
+    catch
+      _, _ -> :ok
+    end
+  end
+
+  # gen:send_request/3: an exit becomes the message of a monitor
+  defp via_send_request({:via, mod, _} = server, request) when mod != Registry do
+    case via_where(server, :":gen_server.send_request") do
+      {:ok, pid} when is_pid(pid) -> gs_request(pid, request)
+      {:ok, :undefined} -> via_no_request(server, :noproc)
+      {:ok, other} -> :erlang.error({:case_clause, other})
+      {:exit, reason} -> via_no_request(server, reason)
+      {:error, reason} -> :erlang.error(reason)
+      {:throw, value} -> throw(value)
+    end
+  end
+
+  defp via_send_request(_server, _request), do: __MODULE__.unsupported(:send_request_server)
+
+  defp via_no_request(server, reason) do
+    ref = :erlang.make_ref()
+    send(self(), {:DOWN, ref, :process, server, reason})
+    ref
+  end
+
+  @doc """
+  A start with a `:via` name among GenServer's options (`via_start/4`) or as
+  the first argument of `:gen_server` and `:gen_statem` (`via_start/5`):
+  `gen:start/6` asks for the name in the caller, and starts no process if
+  the answer is anything but `:undefined`.
+  """
+  def via_start(mod, arg, opts, link) do
+    {:name, {:via, reg, name}} = :lists.keyfind(:name, 1, opts)
+
+    case via_free(reg, name) do
+      :undefined ->
+        opts = :lists.keyreplace(:name, 1, opts, {:name, {:"$gla_via", reg, name}})
+        __MODULE__.via_spawn(mod, arg, opts, link)
+
+      pid ->
+        {:error, {:already_started, pid}}
+    end
+  end
+
+  def via_start(mod, arg, opts, link, {:via, reg, name}) do
+    case via_free(reg, name) do
+      :undefined -> __MODULE__.via_spawn(mod, arg, opts, link, {:"$gla_via", reg, name})
+      pid -> {:error, {:already_started, pid}}
+    end
+  end
+
+  # (all three are asked for here, where the caller's code can be named)
+  defp via_free(reg, name) do
+    __MODULE__.via_known(reg, :"whereis_name/1", :"a start")
+    __MODULE__.via_known(reg, :"register_name/2", :"a start")
+    __MODULE__.via_known(reg, :"unregister_name/1", :"a start whose init/1 fails")
+    reg.whereis_name(name)
+  end
+
+  @doc """
+  What the new process does before `init/1` (`gen:init_it/7`): it registers
+  itself, or finds out who was first. A `gen_statem` (`statem`) then asks for
+  its own name and wants to be the answer (`gen:get_proc_name/1`).
+  """
+  def via_register(reg, name, statem) do
+    case reg.register_name(name, self()) do
+      :yes -> if statem, do: via_own(reg, name), else: :yes
+      :no -> {:taken, reg.whereis_name(name)}
+    end
+  end
+
+  defp via_own(reg, name) do
+    if reg.whereis_name(name) == self(),
+      do: :yes,
+      else: exit({:process_not_registered_via, reg})
+  end
+
+  @doc "`gen:unregister_name/1`, after an `init/1` that gives no server."
+  def via_unregister(reg, name), do: reg.unregister_name(name)
 end

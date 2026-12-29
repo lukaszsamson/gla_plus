@@ -107,24 +107,40 @@ AtomIs(x, s) == Is(x, "a") /\ x.a = s
 (* model's integer range is not an Erlang error: it must stop the check.   *)
 Unsupported(id) == TTup(<<TAtom("$gla_unsupported"), TInt(id)>>)
 IsUnsupported(r) == Is(r, "t") /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported")
-(* {:via, Module, Name}: of a module other than Registry the check stops,  *)
-(* as Module's own functions say who has the name. (So it does for a name  *)
-(* of Registry that is neither {registry, key} nor {registry, key, value}.) *)
+(* {:via, Module, Name}: Module's own functions say who has the name. If   *)
+(* they are code of the scenario they are called (GlaViaAsk, and the via_  *)
+(* functions of GlaPlus.Prelude); what gets to the kernel stops the check. *)
+(* (So does a name of Registry that is neither {registry, key} nor         *)
+(* {registry, key, value}.) gla_f: the function asked, gla_use: for what.  *)
 GlaViaOther(t) == Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("via")
                   /\ ~(t.t[2] = TAtom("Elixir.Registry") /\ Is(t.t[3], "t") /\ Len(t.t[3].t) \in {2, 3})
-GlaViaText(t) ==
+GlaViaAsk(t) == Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("via") /\ t.t[2] # TAtom("Elixir.Registry")
+GlaViaText(t, gla_f, gla_use) ==
   IF t.t[2] = TAtom("Elixir.Registry")
   THEN "a {:via, Registry, _} name that is neither {registry, key} nor {registry, key, value} is not modelled"
   ELSE LET gla_m == IF Is(t.t[2], "a") THEN t.t[2].a ELSE "that is not an atom"
            gla_s == IF Len(gla_m) > 7 /\ SubSeq(gla_m, 1, 7) = "Elixir."
                     THEN SubSeq(gla_m, 8, Len(gla_m)) ELSE gla_m
        IN  "a :via name of the module " \o gla_s
-           \o ": only Registry is modelled as the module of a :via name (a name of :global can be written {:global, name})"
+           \o ": only Registry and modules of the scenario are modelled there, and the scenario has no "
+           \o gla_s \o "." \o gla_f \o ", which " \o gla_use
+           \o " calls (a name of :global can be written {:global, name})"
+\* gla_have: the callbacks of the scenario's modules, <<module, function>>
+GlaViaKnown(m, gla_f, gla_use, gla_have) ==
+  IF <<m, gla_f>> \in gla_have THEN Ok(True)
+  ELSE Err(TTup(<<TAtom("$gla_unsupported"), TAtom(GlaViaText(TTup(<<TAtom("via"), m, m>>), gla_f.a, gla_use.a))>>))
+\* The name of a server that the start has looked up already: the new process
+\* registers it with Module's function before init/1 (GlaNaming).
+GlaViaName(t) == Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_via")
 \* The first tuple of a list with the atom k in front, as lists:keyfind/3
 \* finds it (whatever its size), or 0.
 GlaFirstOpt(gla_opts, k) ==
   LET S == {i \in 1..Len(gla_opts) : IsTuple(gla_opts[i]) /\ Len(gla_opts[i].t) > 0 /\ gla_opts[i].t[1] = TAtom(k)}
   IN  IF S = {} THEN 0 ELSE CHOOSE i \in S : \A j \in S : i <= j
+GlaViaOpt(gla_opts) ==
+  /\ IsList(gla_opts)
+  /\ LET i == GlaFirstOpt(gla_opts.l, "name")
+     IN i # 0 /\ Len(gla_opts.l[i].t) = 2 /\ GlaViaAsk(gla_opts.l[i].t[2])
 \* An option of spawn_opt: of a start: "" if the process starts and the
 \* model has nothing to add, "badarg" if every release refuses it, else why
 \* the check stops (docs/STEP41.md, step 210, has the table of the BEAM).
@@ -1012,6 +1028,9 @@ GlaOSendOpts(to, msg, opts, k, env, h, loc) ==
                        IF x = "gla_choice" THEN TAtom("ok") ELSE env[x]], h |-> h, loc |-> loc]
 OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> val,
                                       k |-> k, env |-> env, h |-> h, loc |-> loc]
+\* the outcome of a process whose name is not, or no longer, registered: its
+\* end is that of a server without a name
+GlaNameGone(o) == [x \in DOMAIN o \cup {"gla_nameless"} |-> IF x = "gla_nameless" THEN TRUE ELSE o[x]]
 (* A nondeterministic choice among the elements of the list opts. *)
 OChoose(opts, k, env, h, loc)   == [tag |-> "choose", opts |-> opts,
                                     k |-> k, env |-> env, h |-> h, loc |-> loc]

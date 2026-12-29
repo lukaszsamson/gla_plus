@@ -1694,7 +1694,7 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF IsTup(g2[1], 2) /\ Elem(g2[1], 1) # TAtom("global") /\ RemoteAddress(p, g2[1])
          THEN SysOk(g2[1], sys, mb)
          ELSE IF GlobalName(g2[1]) THEN LET q == ServerAt(p, g2[1]) IN SysOk(IF q = NoProc THEN TAtom("nil") ELSE TPid(q), sys, mb)
-         ELSE IF GlaViaOther(g2[1]) THEN SysUnsup(GlaViaText(g2[1]))
+         ELSE IF GlaViaOther(g2[1]) THEN SysUnsup(GlaViaText(g2[1], "whereis_name/1", "a lookup"))
          ELSE IF ViaBad(g2[1], RgkView, {x \in Procs : Alive(x)}) THEN SysBad
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE TAtom("nil"), sys, mb)
     [] op = "alive" ->
@@ -1794,10 +1794,10 @@ SysCall(p, op, g2, mb, loc) ==
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
          \* (nobody can have it: {error, {already_started, undefined}})
          ELSE IF nm = TAtom("undefined") THEN SysUnsup("GenServer.start with the name :undefined is not modelled")
-         ELSE IF GlaViaOther(nm) THEN SysUnsup(GlaViaText(nm))
-         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5])
+         ELSE IF GlaViaOther(nm) THEN SysUnsup(GlaViaText(nm, "whereis_name/1", "a start"))
+         ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5]) /\ ~GlaViaName(g2[5])
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name}, {global, Name} or {:via, Registry, _} is not modelled")
-         ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm)
+         ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm) /\ ~GlaViaName(nm)
          THEN SysUnsup("GenServer.start with a name other than an atom, {:global, _} or {:via, Registry, _} is not modelled")
          ELSE IF ViaReg(nm) /\ ~\E e \in RgkView : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
          THEN SysUnsup("a {:via, Registry, _} name for a registry that is not started, or is not unique")
@@ -1831,7 +1831,7 @@ SysCall(p, op, g2, mb, loc) ==
                                                       owner |-> k.owner, n |-> RgNext(Elem(via, 1))]},
                                       !.links = @ \cup {{q, k.owner}}]
                           \* (with nodes the new process registers itself, step by step)
-                          ELSE IF GlobalName(nm) /\ GlaNodes # {} THEN sysA
+                          ELSE IF (GlobalName(nm) /\ GlaNodes # {}) \/ GlaViaName(nm) THEN sysA
                           ELSE IF GlobalName(nm) THEN GnWrite(sysA, p, Elem(nm, 2), q, GnDefault)
                           ELSE Named(sysA, nm, q, p)
               \* (val: the time the start waits for init/1, or none)
@@ -1844,8 +1844,11 @@ SysCall(p, op, g2, mb, loc) ==
                                                              ELSE TAtom("nil")>>)>>)>>>>
                              ELSE <<>>,
                      !.born = q, !.hold = TRUE,
-                     !.bfr = [pc |-> IF GlobalName(nm) /\ GlaNodes # {} THEN "gla_naming" ELSE "gla_started",
-                              env |-> IF GlobalName(nm) /\ GlaNodes # {} THEN [m |-> g2[1], a |-> g2[2], n |-> Elem(nm, 2)]
+                     !.bfr = [pc |-> IF GlobalName(nm) /\ GlaNodes # {} THEN "gla_naming"
+                                     ELSE IF GlaViaName(nm) THEN "gla_via" ELSE "gla_started",
+                              env |-> IF GlaViaName(nm) THEN [m |-> g2[1], a |-> g2[2], v |-> Elem(nm, 2), n |-> Elem(nm, 3),
+                                                              s |-> Bool(g2[1] \in StartSmMods)]
+                                      ELSE IF GlobalName(nm) /\ GlaNodes # {} THEN [m |-> g2[1], a |-> g2[2], n |-> Elem(nm, 2)]
                                       ELSE [m |-> g2[1], a |-> g2[2]],
                               wait |-> [w |-> FALSE],
                               ctx |-> [k |-> IF g2[1] \in StartSmMods THEN "sminit" ELSE "init",
@@ -2532,14 +2535,23 @@ ExtraOk(x) == \/ IsTagged(x, 2, "continue") \/ x = TAtom("infinity") \/ x = TAto
 (* (gla_taken). When init/1 gives no server or raises, it calls            *)
 (* global:unregister_name/1 before it tells the starter or ends (the       *)
 (* segments gla_unname, gla_unnamed, which goes on with the outcome o).    *)
+(* So does one with a name {:via, Module, Name}, by Module's functions,     *)
+(* which run through return frames: gla_via, gla_via_named, and at a       *)
+(* failed init/1 gla_via_unname, gla_via_unnamed (GlaNameGone: the name is *)
+(* dealt with). An exception in Module's functions is none of init/1: it   *)
+(* ends the process, whatever its class, and nothing is unregistered.      *)
+GlaViaPhase(ctx) == LET s == StackOf(ctx) IN s # <<>> /\ s[Len(s)].k \in {"gla_via_named", "gla_via_unnamed"}
 GlaNaming(p, ctx) ==
-  /\ GlaNodes # {} /\ ctx.k \in {"init", "sminit"} /\ "name" \in DOMAIN ctx /\ GlobalName(ctx.name)
-  /\ frame[p].pc \notin {"gla_taken", "gla_unnamed"}
+  /\ ctx.k \in {"init", "sminit"} /\ "name" \in DOMAIN ctx
+  /\ \/ GlaNodes # {} /\ GlobalName(ctx.name) /\ frame[p].pc \notin {"gla_taken", "gla_unnamed"}
+     \/ GlaViaName(ctx.name) /\ ~GlaViaPhase(ctx)
 GlaInitOk(v, ctx) ==
   IF ctx.k = "init" THEN IsTagged(v, 2, "ok") \/ (IsTagged(v, 3, "ok") /\ ExtraOk(Elem(v, 3)))
   ELSE IsTagged(v, 3, "ok") \/ IsTagged(v, 4, "ok")
 GlaUnname(p, o, mb, ctx, lst) ==
-  Local(p, mb, [pc |-> "gla_unname", env |-> [n |-> Elem(ctx.name, 2), o |-> o], wait |-> NoWait,
+  Local(p, mb, [pc |-> IF GlaViaName(ctx.name) THEN "gla_via_unname" ELSE "gla_unname",
+                env |-> IF GlaViaName(ctx.name) THEN [v |-> Elem(ctx.name, 2), n |-> Elem(ctx.name, 3), o |-> o]
+                        ELSE [n |-> Elem(ctx.name, 2), o |-> o], wait |-> NoWait,
                 ctx |-> WithStack(ctx, <<>>)], st[p], lst)
 
 DieA(p, reason, arg, mb, ctx, lst) ==
@@ -2550,7 +2562,7 @@ DieA(p, reason, arg, mb, ctx, lst) ==
   \* an error in the init/1 of a gen_statem: start gives {error, Reason}
   \* with the reason as it was raised (a gen_server's has the stack
   \* trace, which is what the death of the process says)
-  ELSE IF ctx.k = "sminit" /\ arg # reason /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
+  ELSE IF ctx.k = "sminit" /\ ~GlaViaPhase(ctx) /\ arg # reason /\ "starter" \in DOMAIN ctx /\ Alive(ctx.starter)
           /\ ctx.sref \notin sys.late
   THEN IF Len(mb[ctx.starter]) >= MaxMailbox THEN Halt(<<"overflow", "mailbox", ctx.starter>>, lst)
        ELSE DoExit(p, reason,
@@ -2883,7 +2895,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          \* gen_server and gen_statem take a value thrown by a callback as
          \* its return value
          ELSE IF "class" \in DOMAIN o /\ o.class = TAtom("throw")
-                 /\ ctx.k \in ServerKinds \cup {"init", "term", "statem", "sminit"}
+                 /\ ctx.k \in ServerKinds \cup {"init", "term", "statem", "sminit"} /\ ~GlaViaPhase(ctx)
          THEN Return(p, o.raw, mb, ctx, lst)
          ELSE IF "class" \in DOMAIN o THEN DieA(p, o.reason, RawReason(o.raw), mb, ctx, lst)
          ELSE DoExit(p, o.reason, mb, lst)
@@ -2973,7 +2985,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
                                             far |-> FarNode(p, o.to)]]]
                   /\ last'  = lst
                   /\ UNCHANGED <<status, st, result, halt>>
-             ELSE IF GlaViaOther(o.to) THEN Halt(<<"unsupported", GlaViaText(o.to)>>, lst)
+             ELSE IF GlaViaOther(o.to) THEN Halt(<<"unsupported", GlaViaText(o.to, "whereis_name/1", "a call")>>, lst)
              \* (a via name of a registry that is not there: ArgumentError)
              ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
@@ -3004,7 +3016,7 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          IF Cardinality(Between(p, MailTo(p, o))) > MaxMailbox THEN Halt(<<"overflow", "mailbox", MailTo(p, o)>>, lst)
          ELSE Local(p, mb, Continue(o, ctx), st[p], lst)
     [] o.tag = "cast" /\ GlaCastDest(o.to) /\ ~WaitMail(p, o) ->
-         IF GlaViaOther(o.to) THEN Halt(<<"unsupported", GlaViaText(o.to)>>, lst)
+         IF GlaViaOther(o.to) THEN Halt(<<"unsupported", GlaViaText(o.to, "send/2", "a cast")>>, lst)
          \* (a via name of a registry that is not there: cast catches it)
          ELSE IF ViaBad(o.to, RgkView, {x \in Procs : Alive(x)})
          THEN Local(p, mb, Continue(o, ctx), st[p], lst)
@@ -3410,7 +3422,8 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   ELSE
   \* These are used throughout the action. Bind their values once rather
   \* than rebuilding the context and trace record at each field lookup.
-  \E o \in {gla_s.o}, ctx \in {WithStack(ctx0, gla_s.stk)} :
+  \E o \in {gla_s.o}, ctx \in {WithStack(IF "gla_nameless" \in DOMAIN gla_s.o /\ "name" \in DOMAIN ctx0
+                                      THEN [x \in DOMAIN ctx0 \ {"name"} |-> ctx0[x]] ELSE ctx0, gla_s.stk)} :
   \E lst \in {[lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]} :
   /\ BatchProbe(o)
   /\ GlaInLine(p, o)
@@ -3443,7 +3456,7 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
                           /\ (o.tag = "ret" \/ (o.tag = "exit" /\ "class" \in DOMAIN o /\ o.class = TAtom("throw")))
                   THEN LET gla_v == IF o.tag = "ret" THEN o.val ELSE o.raw
                        IN  FarSent(sys, p, SmFirst(p, gla_v, ctx, SmResult(p, gla_v, ctx, mb)))
-                  ELSE IF halt' # <<>> \/ ~status'[p].alive \/ frame'[p].pc = "gla_unname" THEN sys
+                  ELSE IF halt' # <<>> \/ ~status'[p].alive \/ frame'[p].pc \in {"gla_unname", "gla_via_unname"} THEN sys
                   \* (a call to another node: its monitor and its request)
                   ELSE IF o.tag = "call" /\ frame'[p].wait.w /\ "far" \in DOMAIN frame'[p].wait
                   THEN FarCall(p, o, mb)

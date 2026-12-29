@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Names `{:via, module, name}` with a module of the scenario: its
+  `whereis_name/1`, `register_name/2`, `unregister_name/1` and `send/2` are called
+  as on the BEAM, by calls, casts, stops, `:sys`, `send_request/2`,
+  `GenServer.whereis/1` and starts of `GenServer`, `:gen_server`, `:gen_statem`,
+  `Agent` and supervisors. They stopped the check before. With a module that is
+  not the scenario's, or lacks the function, the check still stops and names both.
 - `spawn_opt:` of a start (`GenServer`, `:gen_server`, `:gen_statem`, `Agent`,
   supervisors) is read option by option. One that the BEAM refuses
   (`[bogus: 1]`, `[priority: :bad]`, `[link: true]`) raises `ArgumentError` in

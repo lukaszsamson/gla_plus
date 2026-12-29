@@ -1,11 +1,11 @@
 defmodule GlaPlus.Step206ViaTest do
   @moduledoc """
-  A name `{:via, module, name}` with a module other than `Registry` stops
-  the check as unsupported and says which module, wherever the kernel
-  resolves a name. Before, the name was nobody's: a call exited with `:noproc` and a
-  cast was lost, without a word. On the BEAM the module is asked, and
-  each program here has another answer than that. Names of `Registry` are
-  as before. (Fixture `test/fixtures/via_names.ex`.)
+  A name `{:via, module, name}` with a module other than `Registry`. Of a
+  module of the scenario the functions are called, as on the BEAM (step 213,
+  `test/step213_via_modules_test.exs`); before, the check stopped, and before
+  step 206 the name was nobody's. With any other module (`:global`,
+  `PartitionSupervisor`) the check stops as unsupported and says which.
+  Names of `Registry` are as before. (Fixture `test/fixtures/via_names.ex`.)
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, ModelBatch}
@@ -65,16 +65,16 @@ defmodule GlaPlus.Step206ViaTest do
   for {fun, answer} <- uses do
     unless fun in [:call, :cast, :whereis, :start_link], do: @tag(:full)
 
-    test "#{fun} with a name of another module stops the check" do
+    test "#{fun} with a name of a module of the scenario: the BEAM's answer" do
       assert beam(unquote(fun)) == unquote(Macro.escape(answer))
-      {r, _} = run(unquote(fun))
-      assert r.kind == :unsupported, Check.format(r)
-      assert r.reason =~ "a :via name of the module Fix.Via.Names: only Registry", r.reason
+      {r, results} = run(unquote(fun))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [unquote(Macro.escape(answer))]
     end
   end
 
   @tag :full
-  test "so it does with :global and PartitionSupervisor as the module" do
+  test "with :global and PartitionSupervisor as the module the check stops" do
     for {fun, module} <- [global: "global", partitions: "PartitionSupervisor"] do
       assert beam(fun) == if(fun == :global, do: 1, else: :not_started)
       {r, _} = run(fun)

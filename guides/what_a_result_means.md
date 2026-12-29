@@ -496,11 +496,15 @@ one process with the same `:duplicate` key twice, and, in a `:duplicate`
 registry with `partitions:` above 1, `lookup/2` and `dispatch/3` of a key
 that several processes have: their order depends on the partition each
 pid is hashed to.
-A name `{:via, module, name}` is modelled for `Registry` only. With another
-module (`PartitionSupervisor`, `:global`, one of your own) the check stops where
-the name is used (a start, a call, a cast, a stop, `GenServer.whereis/1`), and
-says which module: its `whereis_name/1`, `register_name/2` and `send/2` are not
-called there. Write the lookup out in the
+A name `{:via, module, name}` is modelled for `Registry` and for the modules
+of the scenario (`files:`, `modules:`). Of those the functions
+`whereis_name/1`, `register_name/2`, `unregister_name/1` and `send/2` run as the
+code they are, in the process and at the point at which OTP calls them: a new
+server registers itself before its `init/1`, and takes the name away only if
+`init/1` gives no server. So a name of a `PartitionSupervisor` needs
+`modules: [PartitionSupervisor]`. With another module, with `:global`, or with one
+that lacks the function that is needed, the check stops where the name is used,
+and says which module and which function. Or write the lookup out in the
 client (`GenServer.call(PartitionSupervisor.whereis_name({sup, key}), request)`),
 or use `{:global, name}` for a name of `:global`.
 `persistent_term`, `counters` and `atomics` are kernel state.

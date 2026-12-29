@@ -19,6 +19,9 @@ defmodule GlaPlus.Emit do
   @started_segments ~w(gla_spawned gla_started gla_naming gla_naming_done gla_taken gla_unname
                        gla_unnamed gla_resolver)
 
+  # ... under a name {:via, module, name} with a module of the scenario
+  @via_segments ~w(gla_via gla_via_named gla_via_unname gla_via_unnamed)
+
   @doc "Returns `{tla_text, %Compiler{}}`."
   def code(scenario, opts \\ []) do
     Compiler.with_inputs(fn -> emit_code(scenario, opts) end)
@@ -264,7 +267,7 @@ defmodule GlaPlus.Emit do
       IF e.gla_choice = TAtom("pending") THEN OSys("gn_done", <<>>, "gla_unnamed", e, h, "")
       ELSE [x \\in DOMAIN e.o \\cup {"h"} |-> IF x = "h" THEN h ELSE e.o[x]]
 
-    #{step(compiled.segments ++ @started_segments)}
+    #{via_started(compiled.via)}#{step(compiled.segments ++ @started_segments ++ if(compiled.via, do: @via_segments, else: []))}
 
     RecvMatch(self, pc, e, m, h) ==
       #{recv_cases(compiled.receives)}
@@ -319,6 +322,26 @@ defmodule GlaPlus.Emit do
         else: []
 
     {text, %{compiled | assumptions: compiled.assumptions ++ late}}
+  end
+
+  # A server with such a name registers it itself, before init/1, with the
+  # functions of the module (GlaNaming in the kernel; GlaPlus.Prelude has
+  # what they are called for).
+  defp via_started(nil), do: ""
+
+  defp via_started(via) do
+    """
+    gla_via(self, e, r, h) ==
+      Push(#{via.register}(self, e.v, e.n, e.s, h), "gla_via_named", [m |-> e.m, a |-> e.a])
+    gla_via_named(self, e, r, h) ==
+      IF r = TAtom("yes") THEN gla_started(self, e, r, h)
+      ELSE GlaNameGone(ORet(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), Elem(r, 2)>>)>>), h, ""))
+    gla_via_unname(self, e, r, h) ==
+      Push(#{via.unregister}(self, e.v, e.n, h), "gla_via_unnamed", [o |-> e.o])
+    gla_via_unnamed(self, e, r, h) ==
+      GlaNameGone([x \\in DOMAIN e.o \\cup {"h"} |-> IF x = "h" THEN h ELSE e.o[x]])
+
+    """
   end
 
   # Whether the code can use :global: it has one of its operations, or the

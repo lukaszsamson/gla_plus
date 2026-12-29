@@ -10024,3 +10024,121 @@ The two failures on OTP 27, neither in a file the batch changed:
   changed, not explained; OTP 27 only so far.
 
 The matrix was not run again.
+
+## Step 213: names `{:via, module, name}` of the scenario's modules
+
+Since step 206 such a name stopped the check unless the module was `Registry`.
+Now the module's own functions are called, if they are code of the scenario.
+
+**What the BEAM does.** Read in `gen.erl`, `gen_server.erl`, `gen_statem.erl`,
+`proc_lib.erl`, `sys.erl` and Elixir's `GenServer`, then run on OTP 27.3.4.21
+(Elixir 1.19.7), 28.5.0.11 (1.20.5) and 29.2.1 (1.21.0-rc.0) with a module that
+does what it is told and writes down who called it: 423 rows, the same on all
+three.
+
+Lookups. All of them call `whereis_name/1`, once, in the calling process; none
+asks whether the pid it gets is alive. What the caller gets:
+
+| | a pid | `:undefined` | another value | an error | an exit | a throw |
+|---|---|---|---|---|---|---|
+| `GenServer.whereis` | the pid | `nil` | error `case_clause` | the error | the exit | the throw |
+| `GenServer.call`, `stop` | goes on | exit `{:noproc, mfa}` | error `case_clause` | the error | the exit, bare | the throw |
+| `:gen_server.call` | goes on | exit `{:noproc, mfa}` | exit `{{{:case_clause, v}, stack}, mfa}` | exit `{{reason, stack}, mfa}` | exit `{reason, mfa}` | `{:ok, v}` is the reply `v`, else error `case_clause` |
+| `:gen_statem.call`, `:sys.*` | goes on | exit `{:noproc, mfa}` | error `case_clause` | the error | exit `{reason, mfa}` | the throw |
+| `:gen_server.stop`, `:gen_statem.stop` | goes on | exit `:noproc` | error `case_clause` | the error | the exit, bare | the throw |
+| `:gen_server.send_request` | goes on | the answer is `{:error, {:noproc, name}}` | error `case_clause` | the error | the answer is `{:error, {reason, name}}` | the throw |
+
+`GenServer.call/3` refuses a bad timeout before it asks. With a pid of a node
+that is not connected `GenServer.call` exits with `{:nodedown, node}`, as for any
+pid, and `:gen_server.call` with `:noproc`.
+
+Casts (`GenServer`, `:gen_server`, `:gen_statem`) call `send/2` in the caller, not
+`whereis_name/1`, and are `:ok` whatever it does.
+
+Starts (`GenServer`, `:gen_server`, `:gen_statem`, `Agent`, `Supervisor`,
+`DynamicSupervisor`; with and without a link), in this order:
+
+| where | what | then |
+|---|---|---|
+| the caller | `whereis_name(name)` | `:undefined`: a process is started. **Anything else**, also a dead pid or `:what`: `{:error, {:already_started, it}}`, no process. An exception is the caller's |
+| the new process | `register_name(name, self())` | `:yes`: goes on. `:no`: `whereis_name(name)` again, `{:error, {:already_started, it}}` (it can be `:undefined`), the process ends `:normal`. Another value, or an exception: the process ends with it, `{:error, reason}`; nothing is unregistered |
+| the new process, `gen_statem` only | `whereis_name(name)` | not `self()`: `{:error, {:process_not_registered_via, module}}`; `init/1` does not run, the name **stays** in the table |
+| the new process | `init/1` | a server: `{:ok, pid}` |
+| the new process, if `init/1` gives none (`:ignore`, `{:stop, _}`, `{:error, _}`, a bad value, an exception) | `unregister_name(name)`, before the starter is told | its value is ignored; an exception takes the place of the reason of `init/1` |
+
+Nothing is called when a server ends later: a table that does not watch its
+processes keeps the dead pid, and a new start gets `:already_started` with it.
+
+A callback that is missing is an error `undef` on the BEAM, with the effect of an
+error in the tables (a cast is `:ok`); the check stops.
+
+**In the model.** The compiler puts `IF the name is such a tuple` before the
+kernel's operation, and there calls a function of `GlaPlus.Prelude` that does the
+above, in the calling process, with steps between as in any other code. The new
+process runs `register_name/2` and `unregister_name/1` before and after its
+`init/1` (segments `gla_via`, `gla_via_unname`, as those of `:global` in step 155).
+Only where the scenario has such a module: the code generated for the program is
+the same as before in all others (the table of atoms has one more, `$gla_via`). `{:via, Registry, _}` is the kernel's, as it was.
+
+| operation | |
+|---|---|
+| `GenServer.whereis`, `call`, `stop`, `cast`; `:gen_server` and `:gen_statem` `call`, `cast`, `stop` | modelled |
+| `:gen_server.send_request/2`, `:sys.*` | modelled |
+| starts of the six above, also as children of a supervisor | modelled |
+| `PartitionSupervisor` as the module | with `modules: [PartitionSupervisor]` |
+| `:global` as the module; a module that is not the scenario's; one without the callback | the check stops and names module and function. For a start `whereis_name/1`, `register_name/2` and `unregister_name/1` all have to be there |
+
+**Limits.**
+
+- The stack trace in an exit reason is empty in the model, as elsewhere.
+- A stub (`stubs:`) for one of the four functions is not used by these calls.
+- The replay of a trace on real nodes was not tried with such names.
+- Between nodes the names were tried by hand only: a module that asks the other
+  node by `:erpc`, and the two answers for a node that is not connected, which real
+  nodes give too on all three releases.
+
+Races with a table in ETS, and with one in a server (whose callbacks are calls):
+the model's outcomes are exactly those that the BEAM gives with waits that lead
+to each.
+
+- Two starts: one of them has the name, the other gets
+  `{:already_started, pid}`. With a table that looks first and writes later both
+  can start, and either has the name.
+- A call and the end of the server: the answer, `:noproc`, or `:normal` for a call
+  that arrives while the server ends.
+- A start whose `init/1` gives `:ignore`, and another start: the second starts; or
+  it gets `{:already_started, pid}` with a pid that is dead by then; or
+  `{:already_started, :undefined}`, when the name was given up between the `:no`
+  and the second `whereis_name/1`.
+
+Tests: `test/step213_via_modules_test.exs`, every outcome next to the BEAM's. Two
+of the eight checks of its fast tier fail when the name is not unregistered after
+an `init/1` that gives no server. In `test/step206_via_test.exs` the 18 uses of a
+name of `Fix.Via.Names` had `:unsupported` as the expectation, and have the BEAM's
+answer now; nothing else there changed.
+
+Validation (`main` at `0b85838` as the tree before; the load of the machine was
+100 to 400 all the time). The new file and that of step 206 in the full tier:
+285 passed on each of the three pairs. With the 12 other files that use a `:via`
+name: 485 passed on OTP 28.
+
+`PARTS=4 scripts/check.sh`: 681 passed, 6 failed, each a test in real time (step
+77 `repeat_state`, four of `replay_launcher_test.exs`, step 205
+`resources_released on the BEAM`). Run on `main` under the same load those six
+fail too, and one more of `replay_launcher_test.exs`. The gate was not seen green.
+
+`scripts/compare_checks.sh` stops at the first failed test, and on both trees
+peer nodes did not start in time. So a copy of it was used that goes on:
+
+- the default list: 104 checks, 0 different, none only before or after (17 tests
+  failed before and 11 now, all with a time out in `:peer.start_it/2`);
+- the 20 files with `:via`, `Registry` or `GenServer.whereis`, full tier: 211
+  checks, 29 different, one only after. 18 are the uses of `Fix.Via.Names`,
+  `:unsupported` before and a pass now. `via_global` and `via_partitions` are
+  `:unsupported` as before, with the new text. The other nine, and the one only
+  after, are `behaviour_fixes_machine`: a test of step 194 failed before its check
+  in the tree before (a timer on the BEAM), and the checks after it have a number
+  one lower; each of the ten equals its counterpart. Failed tests: 5 before and 4
+  now, peers that did not start and real timers.
+
+The matrix was not run.

@@ -596,7 +596,11 @@ defmodule GlaPlus.Compiler do
             # the program has a closure with effects (compiled as process code)
             effect_closures: false,
             # the program starts processes (spawn)
-            spawns: false
+            spawns: false,
+            # where a server can be started with a name {:via, module, name}
+            # of the scenario: the operators of via_register/3 and
+            # via_unregister/2 of GlaPlus.Prelude
+            via: nil
 
   @doc """
   Whether a call node whose target is decided when it runs is translated:
@@ -690,6 +694,100 @@ defmodule GlaPlus.Compiler do
     Process.get(:gla_mods)
     |> MapSet.union(MapSet.new([:erlang, :ets] ++ @library ++ known ++ starts))
     |> Enum.sort()
+  end
+
+  # The functions OTP calls of the module of a name {:via, module, name}.
+  @via_callbacks [whereis_name: 1, register_name: 2, unregister_name: 1, send: 2]
+
+  # The modules of the scenario that can be such a module (Registry and
+  # :global are models of their own).
+  defp via_mods do
+    case Process.get(:gla_via_mods) do
+      nil ->
+        mods =
+          for m <- Enum.sort(Process.get(:gla_user_mods, MapSet.new())),
+              m not in [Registry, :global],
+              set = exports(m),
+              set != nil,
+              {:whereis_name, 1} in set or {:register_name, 2} in set,
+              do: m
+
+        Process.put(:gla_via_mods, mods)
+        mods
+
+      mods ->
+        mods
+    end
+  end
+
+  # An operation on a server that can have a name {:via, module, name} with a
+  # module of the scenario: where `test` says that the value `of` is one,
+  # the function `fun` of GlaPlus.Prelude with the arguments `args`, which
+  # calls the module's functions; otherwise `plain`, the kernel's operation.
+  # Only `plain` in a scenario without such a module, and where the code
+  # shows that the name is none.
+  defp via_or(fun, args, {test, {name, name_fv} = of}, ctx, k, plain) do
+    none? =
+      via_mods() == [] or ctx.mode == :guard or Map.get(ctx, :noframes, false) or
+        (MapSet.size(name_fv) == 0 and not String.contains?(name, ~s|TAtom("via")|))
+
+    if none? do
+      plain.(args, k)
+    else
+      assume(
+        "a name {:via, module, name} with a module of the scenario: the module's functions run as the code they are, in the process and at the point at which OTP calls them"
+      )
+
+      here = Process.get(:gla_loc)
+      at = Enum.find_index(args, &(&1 == of))
+
+      # (a module or a name written out stays as it is: the code of a start
+      # looks at it)
+      {short, long} = Enum.split_with(args, fn {code, _} -> code =~ ~r/^\w+\("[^"]*"\)$/ end)
+
+      with_names(long, [], fn named ->
+        names = Map.new(Enum.zip(long, named) ++ Enum.zip(short, short))
+        args = Enum.map(args, &Map.fetch!(names, &1))
+        {of, of_fv} = Enum.at(args, at)
+        k = reify(k)
+        mfa = {GlaPlus.Prelude, fun, length(args)}
+
+        {asked, afv} =
+          if ctx.mode == :code do
+            proc = proc_operator(mfa, ctx)
+
+            push_call(
+              {"#{proc.name}(#{Enum.join(["self"] ++ Enum.map(args, &elem(&1, 0)) ++ [heap()], ", ")})",
+               fvs(args)},
+              ctx,
+              k,
+              "the use of a :via name"
+            )
+          else
+            inline(GlaPlus.Prelude, fun, length(args), args, ctx, k)
+          end
+
+        Process.put(:gla_loc, here)
+        {code, fv} = plain.(args, k)
+
+        {"IF #{test}(#{of})\nTHEN #{asked}\nELSE #{code}",
+         fv |> MapSet.union(afv) |> MapSet.union(of_fv)}
+      end)
+    end
+  end
+
+  # What a process started with such a name runs before init/1, and when
+  # init/1 gives no server (see gla_via in Emit).
+  defp via_started(ctx) do
+    if Process.get(:gla_via_ops) == nil do
+      Process.put(:gla_via_ops, %{})
+      op = fn fun, arity -> proc_operator({GlaPlus.Prelude, fun, arity}, ctx).name end
+
+      Process.put(:gla_via_ops, %{
+        register: op.(:via_register, 3),
+        unregister: op.(:via_unregister, 2)
+      })
+    end
   end
 
   defp supported_other?(mod, fun, arity) do
@@ -806,6 +904,8 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_hof_dynamic, Keyword.get(opts, :hof_dynamic, false))
     Process.put(:gla_effect_closures, false)
     Process.put(:gla_spawns, false)
+    Process.delete(:gla_via_ops)
+    Process.delete(:gla_via_mods)
     for {{:gla_dyn_effect, _, _, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
     Process.delete(:gla_named)
     Process.delete(:gla_named_starts)
@@ -922,6 +1022,7 @@ defmodule GlaPlus.Compiler do
          timer_sites: Enum.sort(st.timer_sites),
          effect_closures: Process.get(:gla_effect_closures, false),
          spawns: Process.get(:gla_spawns, false),
+         via: Process.get(:gla_via_ops),
          deferred_reply: Process.get(:gla_deferred_reply, false)
        }}
     after
@@ -4332,6 +4433,10 @@ defmodule GlaPlus.Compiler do
       |> Enum.filter(
         &(match?({:ok, _}, fun_def(&1, fun, arity)) and {&1, fun, arity} not in ctx.stack)
       )
+      # (what the prelude asks of the module of a :via name)
+      |> Enum.filter(
+        &(ctx.mod != GlaPlus.Prelude or {fun, arity} not in @via_callbacks or &1 in via_mods())
+      )
       |> Enum.sort()
 
     if candidates == [] do
@@ -4605,6 +4710,9 @@ defmodule GlaPlus.Compiler do
              @starts ++
              [
                {GlaPlus.Prelude, :multi_send, 2},
+               {GlaPlus.Prelude, :via_call_pid, 4},
+               {GlaPlus.Prelude, :via_spawn, 4},
+               {GlaPlus.Prelude, :via_spawn, 5},
                {GenServer, :call, 2},
                {GenServer, :call, 3},
                {GenServer, :cast, 2},
@@ -5324,16 +5432,44 @@ defmodule GlaPlus.Compiler do
       # only where no step can be made, as in a guard, is it read with
       # the rest.)
       {mod, fun, arity} == {GenServer, :whereis, 1} and ctx.mode not in [:fun, :guard] ->
+        via_or(:via_whereis, vs, {"GlaViaAsk", hd(vs)}, ctx, k, fn vs, k ->
+          effect(
+            "OSys",
+            [{"\"whereis_g\"", no_fv()}, {"<<" <> codes(vs) <> ">>", fvs(vs)}],
+            ctx,
+            k,
+            :choice
+          )
+        end)
+
+      {mod, fun, arity} == {GenServer, :whereis, 1} ->
+        via_or(:via_whereis, vs, {"GlaViaAsk", hd(vs)}, ctx, k, fn vs, k ->
+          bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
+        end)
+
+      # is this a function of a module of the scenario (names by :via)?
+      {mod, fun, arity} == {GlaPlus.Prelude, :via_known, 3} ->
+        have =
+          for m <- via_mods(),
+              {f, a} <- @via_callbacks,
+              {f, a} in exports(m),
+              do: "<<#{str_atom(m)}, TAtom(\"#{f}/#{a}\")>>"
+
+        bif("GlaViaKnown", vs ++ [{"{#{Enum.join(have, ", ")}}", no_fv()}], ctx, k)
+
+      {mod, fun} == {GlaPlus.Prelude, :via_spawn} ->
+        via_started(ctx)
+
         effect(
           "OSys",
-          [{"\"whereis_g\"", no_fv()}, {"<<" <> codes(vs) <> ">>", fvs(vs)}],
+          [{"\"start\"", no_fv()}, {"<<" <> codes(vs) <> ">>", fvs(vs)}],
           ctx,
           k,
           :choice
         )
 
-      {mod, fun, arity} == {GenServer, :whereis, 1} ->
-        bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
+      {mod, fun, arity} == {GlaPlus.Prelude, :via_call_pid, 4} ->
+        effect("OCallT", vs, ctx, k, :result)
 
       # process_info(self(), :links): supervisor.erl asks, to know whether
       # the EXIT message of a child that is gone is still to come
@@ -5594,14 +5730,17 @@ defmodule GlaPlus.Compiler do
         )
 
         args = [m, arg, opts, {"TAtom(\"#{link}\")", no_fv()}] ++ name
+        named = if name == [], do: {"GlaViaOpt", opts}, else: {"GlaViaAsk", hd(name)}
 
-        effect(
-          "OSys",
-          [{"\"start\"", no_fv()}, {"<<" <> codes(args) <> ">>", fvs(args)}],
-          ctx,
-          k,
-          :choice
-        )
+        via_or(:via_start, args, named, ctx, k, fn args, k ->
+          effect(
+            "OSys",
+            [{"\"start\"", no_fv()}, {"<<" <> codes(args) <> ">>", fvs(args)}],
+            ctx,
+            k,
+            :choice
+          )
+        end)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :call and arity in [2, 3] ->
         assume(
@@ -5619,10 +5758,14 @@ defmodule GlaPlus.Compiler do
         mfa =
           {"TTup(<<#{str_atom(mod)}, TAtom(\"call\"), TList(<<#{codes(shown)}>>)>>)", fvs(shown)}
 
-        effect("OCallT", [to, req, tmo, mfa], ctx, k, :result)
+        via_or(:via_call, [to, req, tmo, mfa], {"GlaViaAsk", to}, ctx, k, fn args, k ->
+          effect("OCallT", args, ctx, k, :result)
+        end)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :cast and arity == 2 ->
-        effect("OCast", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
+        via_or(:via_cast, vs, {"GlaViaAsk", hd(vs)}, ctx, k, fn vs, k ->
+          effect("OCast", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
+        end)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :reply and arity == 2 ->
         Process.put(:gla_deferred_reply, true)

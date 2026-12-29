@@ -3,14 +3,14 @@ defmodule GlaPlus.TLCFollowUpTest do
 
   alias Fix.Laws.{Client, Counter, Props}
   alias GlaPlus.{Check, Comparison, Profile, Scenario}
-  alias GlaPlus.TLC.{FollowUp, Output}
+  alias GlaPlus.TLC.{FollowUp, Inputs, Output}
 
   @moduletag :tlc
   @moduletag :full
   @moduletag timeout: 180_000
 
   setup do
-    old = for key <- ~w(GLA_SHARE_TLC GLA_FAST_FP), do: {key, System.get_env(key)}
+    old = for key <- ~w(GLA_SHARE_TLC GLA_FAST_FP GLA_NODE_STEPS), do: {key, System.get_env(key)}
 
     on_exit(fn ->
       for {key, value} <- old do
@@ -116,6 +116,49 @@ defmodule GlaPlus.TLCFollowUpTest do
     first = counter(%{name: "follow_unchecked"})
     second = counter(%{name: "follow_invariant", invariants: [{Props, :never_one}]})
     assert [%{kind: :pass}, %{kind: :counterexample}] = compare_inputs([first, second], 2)
+  end
+
+  test "a changed invariant and a translation refusal separate compatible runs in order" do
+    inputs = fn prefix, invariants ->
+      for n <- [2, 1] do
+        counter(%{
+          name: "follow_#{prefix}_#{n}",
+          clients: [alice: {Client, :set, [{:pid, :counter}, n]}],
+          invariants: invariants
+        })
+      end
+    end
+
+    refused = counter(%{name: "follow_missing", clients: [alice: {Fix.MissingInput, :run, []}]})
+    checked = [{Props, :never_one}]
+
+    scenarios =
+      inputs.("before", checked) ++
+        inputs.("unchecked", []) ++
+        [refused] ++ inputs.("after", checked)
+
+    results = compare_inputs(scenarios, 3)
+
+    assert Enum.map(results, & &1.kind) ==
+             [:pass, :counterexample, :pass, :pass, :unsupported, :pass, :counterexample]
+
+    assert Enum.map(results, & &1.terminals) == [[2], [1], [2], [1], nil, [2], [1]]
+  end
+
+  test "a repeated name, a different source or an ineligible check starts a new group" do
+    System.put_env("GLA_SHARE_TLC", "1")
+    a = counter(%{name: "a1"})
+    b = counter(%{name: "b2"})
+    c = counter(%{name: "c3", workers: 2})
+    d = counter(%{name: "d4", files: ["test/fixtures/cover.ex"]})
+    e = %{d | name: "e5"}
+
+    assert Inputs.groups([a, b, a, c, d, e, a]) == [[a, b], [a], [c], [d, e], [a]]
+
+    System.put_env("GLA_NODE_STEPS", "1")
+    reduced = counter(%{name: "nodes", nodes: [here: [:counter, :alice], there: [:bob]]})
+    assert Scenario.node_steps?(reduced)
+    assert Inputs.groups([a, reduced, b]) == [[a], [reduced], [b]]
   end
 
   defp compare_inputs(scenarios, launches) do

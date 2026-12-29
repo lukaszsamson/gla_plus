@@ -10001,3 +10001,26 @@ options or use a timer's or a `Registry`'s, 538 passed. `PARTS=4 scripts/check.s
 678 passed. `scripts/compare_checks.sh` against `b6e6eba` (default list): 104
 checks, 0 different. No expectation of an older test changed. The matrix was not
 run.
+
+## Step 210 and the merge of `codex/tlc-throughput`: validation
+
+Merged at `616fb44`. Before the merge, full-tier `compare_checks.sh` of the
+branch against `b6e6eba`: 600 checks, 36 different (generated programs, the
+path of the temporary directory in the trace), none only before or only
+after; TLC 920 s before, 892 s now. `PARTS=4 scripts/check.sh`: 670 passed.
+
+`scripts/matrix.sh` on `616fb44`, alone: 2,431 passed and 2 failed on
+OTP 27, 2,435 passed on OTP 28 and on OTP 29, in 792, 793 and 799 s.
+
+The two failures on OTP 27, neither in a file the batch changed:
+
+- Step 46, "registry_down: one outcome, the BEAM's". The assertion did not
+  say which half failed, the BEAM's outcome missing from the model's two or
+  the model not having two. It says so now (`e79a961`). 6 of 6 runs of the
+  file on OTP 27 pass. Not explained.
+- Step 155, "both sides of a cut can have the name": the run of
+  `Fix.GlobalRaces.Held` that is meant to give both the name for certain
+  gave `{:yes, :no}`. Real nodes only; the model has both ends. Not
+  changed, not explained; OTP 27 only so far.
+
+The matrix was not run again.

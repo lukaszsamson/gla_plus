@@ -245,7 +245,14 @@ of overhead.
   results, an unexpected client crash or a trial timeout can cause this.
 - **3** means the command could not run, for example a missing file.
 
-### Checking option lists
+### Checking arguments and option lists
+
+Run `mix gla.diff --arguments list` for the argument checks. For example,
+`mix gla.diff --arguments :erlang.element` starts with a valid tuple
+lookup and varies one argument at a time, including out-of-range positions
+and non-tuples. Use `--case 2` to repeat just the zero-index call or
+`mix gla.diff --arguments all` for the entire sweep. In the printed
+arguments, `:self` and `:ref` stand for the caller and a fresh reference.
 
 Run `mix gla.diff --options list` for the supported entry points.
 For example, `mix gla.diff --options :counters.new` tries defaults,
@@ -265,7 +272,7 @@ includes its number in the result. If the search stops, the command splits
 the batch until it isolates the problem. An unsupported case or incomplete
 search gives status 2 when no other case differs. It contributes no match.
 A command error gives status 3. Use `--timeout` for the BEAM trial limit.
-The option sweep is separate from the test tiers.
+Both sweeps are separate from the test tiers.
 
 ## Reusing an exhaustive pass
 

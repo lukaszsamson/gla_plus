@@ -4,10 +4,11 @@ defmodule Mix.Tasks.Gla.Diff do
       mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources]
 
       mix gla.diff --options TARGET [--case N] [--timeout SECONDS]
+      mix gla.diff --arguments TARGET [--case N] [--timeout SECONDS]
 
-  With `--options`, compare generated option lists on a built-in API
-  instead of loading a scenario. Use `--options list` for the targets or
-  `--options all` for every target. Each case is deterministic and runs
+  With `--options` or `--arguments`, compare generated option lists or
+  argument values on a built-in API. Each mode accepts `list` for its
+  target names or `all` for every target. Each case is deterministic and runs
   once on a fresh VM. A difference in either direction gives status 1.
   Unsupported cases and incomplete searches give 2 unless another case
   differs. Use `--case N` to run a single numbered case of one target.
@@ -64,6 +65,7 @@ defmodule Mix.Tasks.Gla.Diff do
       OptionParser.parse(args,
         strict: [
           options: :string,
+          arguments: :string,
           case: :integer,
           trials: :integer,
           timeout: :integer,
@@ -75,11 +77,14 @@ defmodule Mix.Tasks.Gla.Diff do
 
     timeout = Keyword.get(opts, :timeout, 5)
 
+    target = opts[:options] || opts[:arguments]
+    catalog = if opts[:arguments], do: GlaPlus.Diff.Arguments, else: GlaPlus.Diff.Options
+
     valid =
-      if opts[:options] do
-        paths == [] and
+      if target do
+        paths == [] and length(Keyword.take(opts, [:arguments, :options])) == 1 and
           not Enum.any?([:exits, :mailboxes, :resources, :trials], &Keyword.has_key?(opts, &1)) and
-          (is_nil(opts[:case]) or (opts[:case] > 0 and opts[:options] not in ["all", "list"]))
+          (is_nil(opts[:case]) or (opts[:case] > 0 and target not in ["all", "list"]))
       else
         Enum.count([:exits, :mailboxes, :resources], &opts[&1]) <= 1 and length(paths) == 1 and
           Keyword.get(opts, :trials, 10) > 0 and is_nil(opts[:case])
@@ -87,21 +92,21 @@ defmodule Mix.Tasks.Gla.Diff do
 
     unless valid and invalid == [] and timeout in 1..4_294_967 do
       raise ArgumentError,
-            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources] or mix gla.diff --options TARGET [--case N] [--timeout SECONDS]"
+            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources] or mix gla.diff (--options | --arguments) TARGET [--case N] [--timeout SECONDS]"
     end
 
     Mix.Task.run("compile")
 
-    case opts[:options] do
+    case target do
       nil ->
         scenario(hd(paths), opts, timeout)
 
       "list" ->
-        Mix.shell().info(Enum.join(GlaPlus.Diff.Options.targets(), "\n"))
+        Mix.shell().info(Enum.join(catalog.targets(), "\n"))
         0
 
       target ->
-        options(target, opts[:case], timeout)
+        probes(catalog, target, opts[:case], timeout)
     end
   rescue
     e -> cannot_run(Exception.message(e))
@@ -151,10 +156,10 @@ defmodule Mix.Tasks.Gla.Diff do
     end
   end
 
-  defp options(target, index, timeout) do
+  defp probes(catalog, target, index, timeout) do
     counts =
-      GlaPlus.Diff.Options.run(target, index, timeout * 1000, fn t, id, opts, result ->
-        label = "#{t} --case #{id} #{show(opts)}"
+      GlaPlus.Diff.Probes.run(catalog, target, index, timeout * 1000, fn t, id, args, result ->
+        label = "#{t} --case #{id} #{show(args)}"
 
         case result do
           :same ->

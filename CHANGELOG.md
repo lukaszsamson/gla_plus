@@ -101,6 +101,8 @@
   the messages left after all clients return. `--resources` compares
   direct monitors, links and counts of owned ETS tables. Mailboxes and
   resources require a closed group of clients in `keep_alive`.
+- `mix gla.diff --arguments TARGET` checks valid, boundary and invalid
+  argument values against the BEAM. Use `--arguments list` to see the calls.
 - `mix gla.diff --options TARGET` checks generated option lists against
   the BEAM, including duplicate keys and invalid elements. Use
   `--options list` for the supported APIs and `--case N` to rerun one case.

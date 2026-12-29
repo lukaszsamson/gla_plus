@@ -9893,3 +9893,111 @@ matrix was not run again.
 Seen once under a load of 26, not in the matrix: step 155, "two nodes can
 stay connected without exchanging names", gave `{:ok, [:c]}` on real nodes
 (3 of 3 reruns pass). Not changed.
+
+## Step 210: the options of a start, one by one
+
+Reported: the kernel took every pair in a `spawn_opt:` for one that changes
+nothing, so `spawn_opt: [bogus: 1]`, which no BEAM starts, was an exhaustive
+pass; and of `[timeout: :infinity, timeout: 0]` it took the 0, and a server
+whose `init/1` takes time was killed (`NoCrash`). Both were so.
+
+**What the BEAM does.** Run on OTP 27.3.4.21, 28.5.0.11 and 29.2.1, with
+`GenServer.start/3` and `start_link/3`, `:gen_server.start/3`, `start_link/3,4`,
+`:gen_statem.start/3`, `start_link/3` and `Agent.start_link/2`: the same for all of them,
+and on all three releases but for one row. `gen.erl` of 28 and 29 is the same
+file. "raises" is an error `badarg` in the process that calls start
+(`ArgumentError` for a `rescue`), no exit and no `{:error, _}`, and no process
+is left. For a child of a DynamicSupervisor `start_child/2` gives
+`{:error, {:badarg, stack}}`; a Supervisor does not start, with
+`{:failed_to_start_child, id, {:EXIT, {:badarg, stack}}}`.
+
+| in `spawn_opt:` | the BEAM | the model |
+|---|---|---|
+| `priority:` `:low`, `:normal`, `:high`, `:max` | starts | starts |
+| `fullsweep_after:`, `min_heap_size:`, `min_bin_vheap_size:` an integer from 0 | starts | starts |
+| `max_heap_size:` 0, or a map with `size: 0` (other keys are passed over) | starts | starts |
+| `max_heap_size:` another size | starts, can be killed later; from 1 to 232 raises | stops |
+| `message_queue_data: :on_heap` | starts | starts |
+| `message_queue_data: :off_heap` | starts | starts with `async_signals: :all`, else stops |
+| `async_dist:` a boolean | starts | starts |
+| `:link` with a `start_link` | starts | starts |
+| `:link` with a `start` | starts, linked to the caller | stops |
+| `link: []`, `link: [:priority]` | **27: raises; 28 and 29: starts, linked** | stops |
+| `scheduler:` an integer (in no documentation) | starts | stops |
+| `:monitor`, `monitor:` anything | raises (`proc_lib`) | raises |
+| `{:monitor}`, `{:monitor, a, b}` | raises a `case_clause` | stops |
+| any of these with another value; any other key, atom, tuple or term | raises | raises |
+| no list, or an improper one | raises | raises |
+| an option twice | all are checked, the last counts | the same |
+
+That there is no other option was tried too: every atom of the VM (4,098 to
+6,204) alone and as the key of 13 values.
+
+A name that is taken is found first: `{:error, {:already_started, pid}}`
+whatever the `spawn_opt:`. The model has that order.
+
+**Why "changes nothing" is right, or not.**
+
+- `priority`: which process the scheduler takes. The model has every order of
+  steps, so with any priority the BEAM's runs are among them. A property that
+  something happens at last rests on the assumption that a process that can run
+  does run, and a process of priority `:high` or `:max` that never waits can
+  break that for the others.
+- `fullsweep_after`, the two `min_` sizes: when memory is collected and how much
+  there is. The model has neither, for any process.
+- `max_heap_size`: the BEAM can kill the process at any allocation. 0 is no limit.
+- `message_queue_data: :off_heap`: with many senders a message can overtake one
+  of another sender that was sent before it (`campaigns/local_order`). Without
+  `async_signals: :all` the model has a message in the mailbox when it is sent.
+- `async_dist`: whether a process waits when the buffer to another node is full.
+  A send in the model never waits, and one that waits is a later step.
+
+**Several options with one key.** Of `timeout`, `spawn_opt`, `debug` and
+`hibernate_after` the first tuple in the list counts (`lists:keyfind/3`), also
+one that is no pair, which raises in `gen`; those after it are not looked at.
+Of `name` the first counts too, and `GenServer` takes all of them out. The
+kernel's `CHOOSE i \in names : TRUE` gave the first with TLC, but did not say so.
+The places where the model reads a list of options:
+
+| where | several | was |
+|---|---|---|
+| `GenServer`, `:gen_server`, `:gen_statem`: `timeout` | the first | **wrong** |
+| ... `spawn_opt` | the first | **wrong**: each was read by itself, none refused |
+| ... `name` | the first | right |
+| ... `debug`, `hibernate_after` | stop the check | right |
+| `Agent`, `DynamicSupervisor`, `Task.Supervisor`, `Supervisor` | the first: Elixir's own source (`Keyword`), then the row above | right |
+| `Registry.start_link/1` (the model) | the first | stopped the check |
+| `Task.async_stream` | the first (`Keyword.get`, as in Elixir) | right by reading |
+| `:erlang.send_after/4`, `start_timer/4`: `abs` | the last | **wrong**: `true` if one is; and any other option passed, which raises on the BEAM |
+| `cancel_timer/2`: `info`, `async` | the last | right |
+| `:ets.new/2` | the last; `:set` and `:protected` undo nothing | right |
+| `:ets.setopts/2` | raises | right |
+| `:counters.new/2` | raises | right |
+| `:atomics.new/2`: `signed` | the last; the model stops at any `false` | right |
+| `unique_integer/1`, `Process.send/3`, `demonitor/2` | flags, twice is once | right by reading |
+| `monitor/3`, `alias/1`, `monitor_nodes/2`, `spawn_opt/2,4`, `inspect/2`, `String.split/3`, `:binary.split/3` | only the lists that are written out in the code, else the check stops | right by reading |
+| the idle timeout of a GenServer with `abs` (OTP 28) | the last | right by reading |
+| a gen_statem timeout with options | the check stops | right by reading |
+
+Found on the way: `name: :undefined` started a process with that name. The BEAM
+gives `{:error, {:already_started, :undefined}}`; the check stops there now.
+A `{:name}` or `{:name, a, b}` among the options of `:gen_server.start_link/3`
+stopped the check, and is passed over now as on the BEAM.
+
+Not covered: a size above what TLC's integers hold; `+hmqd`, `+hmax` and the
+other flags of `erl` that change a default; `start_monitor`, which the model
+does not have.
+
+Tests: `test/step210_start_options_test.exs`. With the kernel of `b6e6eba` (every
+row in a check of its own, and without the two rows for a child of a
+Supervisor) 96 of 159 fail: 50 exhaustive passes with the wrong outcome, two
+false counterexamples (both `[timeout: :infinity, timeout: 0]`) and 44 that
+stopped the check, 41 of them where the BEAM's outcome is simple and three with
+a less exact message.
+
+Validation: the new file and that of step 209 in the full tier, 183 passed on OTP
+27, and on OTP 29; on OTP 28 with the 26 other files that start with one of these
+options or use a timer's or a `Registry`'s, 538 passed. `PARTS=4 scripts/check.sh`:
+678 passed. `scripts/compare_checks.sh` against `b6e6eba` (default list): 104
+checks, 0 different. No expectation of an older test changed. The matrix was not
+run.

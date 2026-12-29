@@ -193,7 +193,10 @@ specifications (shared between processes with `shared_ets: true`),
 `persistent_term`, `counters`, `atomics`, group leaders
 (`group_leader/0,2`; the one a run starts with can be read and handed
 on, not written to). Processes started during a run: `spawn`,
-`GenServer.start_link`, `:gen_statem.start_link`. A start with
+`GenServer.start_link`, `:gen_statem.start_link`, with the options `name`,
+`timeout` and `spawn_opt` (what has an effect that the model lacks, such
+as `max_heap_size`, stops the check, and so do `debug` and
+`hibernate_after`). A start with
 `timeout:` and `GenServer.stop/3` with a finite timeout: with
 `clock: :quiet` the timeout happens when its time has come; without a
 clock it may happen at any moment while the caller waits (a start's

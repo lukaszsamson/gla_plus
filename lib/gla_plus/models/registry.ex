@@ -96,7 +96,8 @@ defmodule GlaPlus.Models.Registry do
     end
 
     # (listeners, compressed: they change what a registry does)
-    if Keyword.keys(opts) -- [:keys, :name, :meta, :partitions] != [],
+    # (an option that is there twice is the first one)
+    if Enum.uniq(Keyword.keys(opts)) -- [:keys, :name, :meta, :partitions] != [],
       do: K.unsupported(:registry_options)
 
     case Process.whereis(name) do

@@ -120,25 +120,81 @@ GlaViaText(t) ==
                     THEN SubSeq(gla_m, 8, Len(gla_m)) ELSE gla_m
        IN  "a :via name of the module " \o gla_s
            \o ": only Registry is modelled as the module of a :via name (a name of :global can be written {:global, name})"
-\* An option of a start (GenServer: with a name among them or not): "" if
-\* the model has it or OTP passes over it, else why the check stops.
-GlaStartOpt(o, gla_elixir, gla_named) ==
-  LET gla_key  == IF IsTuple(o) /\ Len(o.t) > 0 /\ IsAtom(o.t[1]) THEN o.t[1].a ELSE ""
-      gla_pair == IsTup(o, 2)
-      gla_no(gla_x) == "GenServer.start with the option " \o gla_x \o " is not modelled (name, timeout, a spawn_opt without link and monitor, and options that OTP ignores are)"
-  IN IF gla_elixir /\ gla_named /\ ~gla_pair THEN gla_no("name beside one that is no pair")
-     ELSE IF gla_elixir /\ gla_key = "name" /\ ~gla_pair THEN gla_no("name that is no pair")
-     ELSE IF gla_key \in {"debug", "hibernate_after"} THEN gla_no(gla_key)
-     ELSE IF gla_key = "timeout" /\ ~gla_pair THEN gla_no("timeout that is no pair")
-     ELSE IF gla_key = "spawn_opt"
-             /\ ~(/\ gla_pair /\ IsList(o.t[2])
-                  /\ \A j \in 1..Len(o.t[2].l) :
-                       LET so == o.t[2].l[j]
-                       IN  IsTuple(so) /\ Len(so.t) = 2 /\ so.t[1] # TAtom("monitor"))
-     THEN gla_no("spawn_opt with this value")
+\* The first tuple of a list with the atom k in front, as lists:keyfind/3
+\* finds it (whatever its size), or 0.
+GlaFirstOpt(gla_opts, k) ==
+  LET S == {i \in 1..Len(gla_opts) : IsTuple(gla_opts[i]) /\ Len(gla_opts[i].t) > 0 /\ gla_opts[i].t[1] = TAtom(k)}
+  IN  IF S = {} THEN 0 ELSE CHOOSE i \in S : \A j \in S : i <= j
+\* An option of spawn_opt: of a start: "" if the process starts and the
+\* model has nothing to add, "badarg" if every release refuses it, else why
+\* the check stops (docs/STEP41.md, step 210, has the table of the BEAM).
+\* gla_linked: the start links anyway. gla_mail: a message can arrive after
+\* a later one of another process (async_signals: :all).
+GlaSpawnOpt(o, gla_linked, gla_mail) ==
+  LET gla_key == IF IsTuple(o) /\ Len(o.t) > 0 /\ IsAtom(o.t[1]) THEN o.t[1].a ELSE ""
+      v == o.t[2]
+      gla_when(gla_ok) == IF gla_ok THEN "" ELSE "badarg"
+      gla_size(x) == IsInt(x) /\ x.i >= 0
+      gla_flag(k) == HasKey(v, TAtom(k)) => IsBool(MapGet(v, TAtom(k)))
+  IN IF o = TAtom("link")
+     THEN IF gla_linked THEN "" ELSE "spawn_opt: [:link] of a start without a link"
+     ELSE IF o = TAtom("monitor") THEN "badarg"
+     \* (proc_lib looks for the option monitor itself)
+     ELSE IF gla_key = "monitor" THEN IF IsTup(o, 2) THEN "badarg" ELSE "spawn_opt: a monitor that is no pair"
+     ELSE IF ~IsTup(o, 2) THEN "badarg"
+     ELSE CASE gla_key = "priority" ->
+                 gla_when(v \in {TAtom("low"), TAtom("normal"), TAtom("high"), TAtom("max")})
+            [] gla_key \in {"fullsweep_after", "min_heap_size", "min_bin_vheap_size"} -> gla_when(gla_size(v))
+            [] gla_key = "async_dist" -> gla_when(IsBool(v))
+            [] gla_key = "message_queue_data" ->
+                 IF v = TAtom("off_heap") /\ ~gla_mail
+                 THEN "spawn_opt: [message_queue_data: :off_heap] (messages of different senders can overtake each other: async_signals: :all has that)"
+                 ELSE gla_when(v \in {TAtom("on_heap"), TAtom("off_heap")})
+            \* (0: no limit. With another one the BEAM can kill the process.)
+            [] gla_key = "max_heap_size" ->
+                 IF IsMap(v) /\ ~(/\ HasKey(v, TAtom("size")) /\ gla_size(MapGet(v, TAtom("size")))
+                                  /\ gla_flag("kill") /\ gla_flag("error_logger") /\ gla_flag("include_shared_binaries"))
+                 THEN "badarg"
+                 ELSE IF ~IsMap(v) /\ ~gla_size(v) THEN "badarg"
+                 ELSE IF (IF IsMap(v) THEN MapGet(v, TAtom("size")) ELSE v) = TInt(0) THEN ""
+                 ELSE "spawn_opt: [max_heap_size: size] with a size other than 0"
+            \* ({link, [priority]}, {link, []}: OTP 28)
+            [] gla_key = "link" ->
+                 IF IsList(v) /\ \A i \in 1..Len(v.l) : v.l[i] = TAtom("priority")
+                 THEN "spawn_opt: [link: options]" ELSE "badarg"
+            [] gla_key = "scheduler" -> "spawn_opt: [scheduler: id]"
+            [] OTHER -> "badarg"
+GlaSpawnOpts(gla_opts) ==
+  LET i == GlaFirstOpt(gla_opts, "spawn_opt") IN IF i = 0 THEN TList(<<>>) ELSE gla_opts[i].t[2]
+\* spawn_opt: with something that erlang:spawn_opt/4 or proc_lib refuses
+GlaSpawnBad(gla_opts, gla_linked, gla_mail) ==
+  LET gla_so == GlaSpawnOpts(gla_opts)
+  IN  ~IsList(gla_so) \/ \E i \in 1..Len(gla_so.l) : GlaSpawnOpt(gla_so.l[i], gla_linked, gla_mail) = "badarg"
+\* The options of a start: "" if the model has them (or OTP passes over
+\* them), else why the check stops. Of several timeouts and spawn_opts the
+\* first counts; GenServer (gla_elixir) takes every name out, which raises
+\* if there is something that is no pair.
+GlaStartOpts(gla_opts, gla_elixir, gla_linked, gla_mail) ==
+  LET n == Len(gla_opts)
+      gla_at(k) == GlaFirstOpt(gla_opts, k)
+      gla_odd(k) == gla_at(k) # 0 /\ ~IsTup(gla_opts[gla_at(k)], 2)
+      gla_no(gla_x) == "GenServer.start with the option " \o gla_x \o " is not modelled (name, timeout, a spawn_opt that changes nothing the model has, and options that OTP ignores are)"
+      gla_names == {i \in 1..n : IsTuple(gla_opts[i]) /\ Len(gla_opts[i].t) > 0 /\ gla_opts[i].t[1] = TAtom("name")}
+      gla_so == GlaSpawnOpts(gla_opts)
+      gla_stops == IF ~IsList(gla_so) THEN {}
+                   ELSE {i \in 1..Len(gla_so.l) : GlaSpawnOpt(gla_so.l[i], gla_linked, gla_mail) \notin {"", "badarg"}}
+  IN IF gla_elixir /\ \E i \in gla_names : ~IsTup(gla_opts[i], 2) THEN gla_no("name that is no pair")
+     ELSE IF gla_elixir /\ gla_names # {} /\ \E i \in 1..n : ~IsTup(gla_opts[i], 2)
+     THEN gla_no("name beside one that is no pair")
+     ELSE IF gla_at("debug") # 0 THEN gla_no("debug")
+     ELSE IF gla_at("hibernate_after") # 0 THEN gla_no("hibernate_after")
+     ELSE IF gla_odd("timeout") THEN gla_no("timeout that is no pair")
+     ELSE IF gla_odd("spawn_opt") THEN gla_no("spawn_opt that is no pair")
+     ELSE IF gla_stops # {}
+     THEN gla_no(GlaSpawnOpt(gla_so.l[CHOOSE i \in gla_stops : \A j \in gla_stops : i <= j], gla_linked, gla_mail))
      ELSE ""
 GlaNoNames(gla_opts) ==
-  IF IsList(gla_opts) THEN TList(SelectSeq(gla_opts.l, LAMBDA o : ~(IsTup(o, 2) /\ o.t[1] = TAtom("name")))) ELSE gla_opts
+  IF IsList(gla_opts) THEN TList(SelectSeq(gla_opts.l, LAMBDA o : ~(IsTuple(o) /\ Len(o.t) > 0 /\ o.t[1] = TAtom("name")))) ELSE gla_opts
 TraceClass(t)  == IF Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_trace")
                   THEN t.t[2] ELSE TAtom("error")
 (* The model's own stops are not Erlang errors: no try catches them. *)

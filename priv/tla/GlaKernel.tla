@@ -1156,8 +1156,10 @@ PgNext(s, q) ==
   IN [seen |-> PgMerge(old.seen, PgLocal(s, q), {q}), pending |-> [n \in PgFar(s, q) |-> from(n)]]
 
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
-TimerAbs(g2) == Len(g2) = 4 /\ IsList(g2[4]) /\ \E i \in 1..Len(g2[4].l) :
-                  g2[4].l[i] = TTup(<<TAtom("abs"), True>>)
+\* (of several the last counts, anything else in the list is a badarg)
+TimerOptsOk(g2) == Len(g2) = 4 => /\ IsList(g2[4])
+                                  /\ \A i \in 1..Len(g2[4].l) : IsTagged(g2[4].l[i], 2, "abs") /\ IsBool(Elem(g2[4].l[i], 2))
+TimerAbs(g2) == Len(g2) = 4 /\ g2[4].l # <<>> /\ Elem(g2[4].l[Len(g2[4].l)], 2) = True
 \* On a new connection every name server has the notification of the
 \* old one's end in its mailbox, before anything that comes over the
 \* new one: the locks of the holders it lost are gone by then.
@@ -1612,7 +1614,7 @@ SysCall(p, op, g2, mb, loc) ==
                       /\ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>)))])
     [] op = "make_ref" -> OneRef(SysOk(TRef(p, refc[p]), sys, mb))
     [] op \in {"send_after", "start_timer"} ->    \* (time, dest, msg) or (time, dest, msg, opts)
-         IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) THEN SysBad
+         IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) \/ ~TimerOptsOk(g2) THEN SysBad
          ELSE IF IsPid(g2[2]) /\ Remote(p, PidOf(g2[2])) THEN SysBad
          ELSE IF g2[1].i < 0 /\ ~TimerAbs(g2) THEN SysBad
          ELSE IF IsPid(g2[2]) /\ ~Alive(PidOf(g2[2])) THEN OneRef(SysOk(TRef(p, refc[p]), sys, mb))
@@ -1765,15 +1767,19 @@ SysCall(p, op, g2, mb, loc) ==
     [] op = "start" ->           \* GenServer.start_link(Module, Arg, Opts), GenServer.start
          \* Only {local, Name} loses its tag. Keep the registry and key together.
          LET opts  == IF IsList(g2[3]) THEN g2[3].l ELSE <<>>
-             names == {i \in 1..Len(opts) : IsTagged(opts[i], 2, "name")}
+             \* (of several names, times and spawn_opts the first counts)
+             gla_name == GlaFirstOpt(opts, "name")
              nm    == IF Len(g2) = 5 THEN (IF IsTagged(g2[5], 2, "local") THEN Elem(g2[5], 2) ELSE g2[5])
-                      ELSE IF names = {} THEN TAtom("$none")
+                      ELSE IF gla_name = 0 THEN TAtom("$none")
                       \* (name: nil is no name: GenServer drops it)
-                      ELSE IF Elem(opts[CHOOSE i \in names : TRUE], 2) = TAtom("nil") THEN TAtom("$none")
-                      ELSE Elem(opts[CHOOSE i \in names : TRUE], 2)
-             tmos  == {i \in 1..Len(opts) : IsTagged(opts[i], 2, "timeout")
-                                             /\ Elem(opts[i], 2) # TAtom("infinity")}
-             tmo   == IF tmos = {} THEN NoneT ELSE Elem(opts[CHOOSE i \in tmos : TRUE], 2)
+                      ELSE IF Elem(opts[gla_name], 2) = TAtom("nil") THEN TAtom("$none")
+                      ELSE Elem(opts[gla_name], 2)
+             gla_time == GlaFirstOpt(opts, "timeout")
+             tmo   == IF gla_time = 0 THEN NoneT
+                      ELSE IF Elem(opts[gla_time], 2) = TAtom("infinity") THEN NoneT
+                      ELSE Elem(opts[gla_time], 2)
+             gla_linked == g2[4] = TAtom("link")
+             gla_stop == GlaStartOpts(opts, Len(g2) = 4, gla_linked, GlaMailTravels)
          IN
          IF ~IsAtom(g2[1]) THEN SysBad
          ELSE IF g2[1] \notin StartMods \cup StartSmMods
@@ -1782,14 +1788,12 @@ SysCall(p, op, g2, mb, loc) ==
          \* lists:keyfind/3 and passes over everything else, a name in the
          \* options of :gen_server too (GlaNoNames). GenServer looks for name,
          \* and then takes a list of pairs only.
-         \* (spawn_opt with settings of the memory of the process, which
-         \* the model does not have: link and monitor are not among them)
          ELSE IF ~IsList(g2[3]) THEN SysUnsup("GenServer.start with options that are not a list")
-         ELSE IF \E i \in 1..Len(opts) : GlaStartOpt(opts[i], Len(g2) = 4, names # {}) # ""
-         THEN SysUnsup(LET i == CHOOSE i \in 1..Len(opts) : GlaStartOpt(opts[i], Len(g2) = 4, names # {}) # ""
-                       IN  GlaStartOpt(opts[i], Len(g2) = 4, names # {}))
-         ELSE IF tmos # {} /\ ~(IsInt(tmo) /\ tmo.i >= 0)
+         ELSE IF gla_stop # "" THEN SysUnsup(gla_stop)
+         ELSE IF tmo # NoneT /\ ~(IsInt(tmo) /\ tmo.i >= 0)
          THEN SysUnsup("GenServer.start with a timeout that is neither a time nor infinity")
+         \* (nobody can have it: {error, {already_started, undefined}})
+         ELSE IF nm = TAtom("undefined") THEN SysUnsup("GenServer.start with the name :undefined is not modelled")
          ELSE IF GlaViaOther(nm) THEN SysUnsup(GlaViaText(nm))
          ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5])
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name}, {global, Name} or {:via, Registry, _} is not modelled")
@@ -1801,6 +1805,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF nm # TAtom("$none") /\ ServerAt(p, nm) # NoProc /\ (GlobalName(nm) \/ Alive(ServerAt(p, nm)))
          THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(ServerAt(p, nm))>>)>>),
                     sys, mb)
+         \* (after the look for the name: gen:start/6)
+         ELSE IF GlaSpawnBad(opts, gla_linked, GlaMailTravels) THEN SysBad
          ELSE IF FreeSpares = {} THEN [kind |-> "full"]
          ELSE LET q == FirstSpare
                   sysA == [sys EXCEPT !.dyn[q] = g2[1],

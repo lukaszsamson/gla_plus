@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `spawn_opt:` of a start (`GenServer`, `:gen_server`, `:gen_statem`, `Agent`,
+  supervisors) is read option by option. One that the BEAM refuses
+  (`[bogus: 1]`, `[priority: :bad]`, `[link: true]`) raises `ArgumentError` in
+  the caller; before, the start succeeded and a check could pass wrongly. Those
+  with an effect that the model lacks stop the check and are named:
+  `max_heap_size` other than 0, `message_queue_data: :off_heap` without
+  `async_signals: :all`, `:link` of a start without a link, `link: options`,
+  `scheduler`.
+- Of several `timeout:` or `spawn_opt:` options of a start the first counts, as
+  on the BEAM. `[timeout: :infinity, timeout: 0]` was a start with the time 0
+  and gave a false counterexample.
+- `Process.send_after/4`, `:erlang.send_after/4` and `start_timer/4` raise for an
+  option other than `abs: boolean`, and of several the last counts.
+- A start with `name: :undefined` stops the check.
 - A worker of `:erpc` or `:rpc` that had returned was reported as crashed
   (`NoCrash`) once its node stopped. It is not any more. A worker that still
   runs when its node stops is as before: the caller gets `:noconnection`. The

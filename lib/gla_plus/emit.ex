@@ -193,7 +193,7 @@ defmodule GlaPlus.Emit do
     StaticName(q) ==
     #{Enum.map_join(scenario.registered, "", fn n -> "  IF q = #{n} THEN TAtom(#{Compiler.str(to_string(n))}) ELSE\n" end)}  Nil
 
-    #{order_definitions(names, compiled, Keyword.keys(scenario.nodes) ++ Enum.flat_map(all_modules(scenario), &Compiler.module_atoms(&1, scenario.ebin)))}
+    #{order_definitions(names, compiled, scenario)}
 
     \\* Closures with effects run as process code: those that have effects
     \\* of their own, and those that call a captured closure that has.
@@ -460,7 +460,11 @@ defmodule GlaPlus.Emit do
     """
   end
 
-  defp order_definitions(names, compiled, module_atoms) do
+  defp order_definitions(names, compiled, scenario) do
+    module_atoms =
+      Keyword.keys(scenario.nodes) ++
+        Enum.flat_map(all_modules(scenario), &Compiler.module_atoms(&1, scenario.ebin))
+
     static =
       (Path.wildcard(Path.join(GlaPlus.RunDir.priv(), "tla/*")) |> Enum.map(&File.read!/1)) ++
         [Enum.join(compiled.defs, "\n")]
@@ -496,6 +500,93 @@ defmodule GlaPlus.Emit do
       |> Enum.uniq()
       |> Enum.sort()
 
+    # Compute the reverse index only for programs that build atoms from
+    # bytes. If a call is missed, the compact table still has an exact
+    # inverse, just slower. Custom TLA+ can refer to either table directly.
+    tables =
+      if scenario.props || scenario.refines != [] ||
+           Enum.any?(compiled.defs, &(&1 =~ ~r/(?:List|Bin)To(?:Existing)?Atom/)) do
+        atom_tables(atoms)
+      else
+        compact_atoms(atoms)
+      end
+
+    pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
+
+    # '$1', '$2', ... are match specification variables
+    ms_arms =
+      for a <- atoms, [_, n] <- [Regex.run(~r/^\$(\d+)$/, Atom.to_string(a))] do
+        # ('$0' is a variable too: the numbers start at 1, 0 is "no variable")
+        "s = #{Compiler.str(Atom.to_string(a))} -> #{String.to_integer(n) + 1}"
+      end
+
+    """
+    #{tables}
+    PidRank(p) ==
+      CASE #{Enum.join(pid_arms ++ ["OTHER -> 0"], "\n    [] ")}
+
+    MsVar(s) ==
+      #{ranked(ms_arms, "0")}
+    \\* is s a function of n arguments in a match specification of this OTP?
+    GlaMsFun(s, n) ==
+      #{ranked(match_spec_functions(atoms), "FALSE")}
+    GlaCounterDefaultRow == #{if counter_default_row?(), do: "TRUE", else: "FALSE"}
+    """
+  end
+
+  # Most programs only compare atoms. Keep every rank but look up
+  # the bytes of a printable ASCII name one character at a time, only
+  # when needed. For other names keep the UTF-8 bytes from the compiler.
+  # The usual printed spelling is the name with a colon. Use inspect/1
+  # itself for aliases, quoted atoms and all the exceptions.
+  defp compact_atoms(atoms) do
+    names = Enum.map(atoms, &Atom.to_string/1)
+    ranks = for {s, i} <- Enum.with_index(names, 1), do: "(#{Compiler.str(s)} :> #{i})"
+
+    alphabet = for s <- names, <<c <- s>>, c in 32..126, uniq: true, do: c
+    chars = for c <- alphabet, do: "(#{Compiler.str(<<c>>)} :> #{c})"
+
+    raw =
+      for s <- names, not ascii_name?(s), do: "(#{Compiler.str(s)} :> #{Compiler.bytes(s)})"
+
+    other =
+      for atom <- atoms,
+          s = Atom.to_string(atom),
+          printed = inspect(atom),
+          printed != ":" <> s,
+          do: "(#{Compiler.str(s)} :> #{Compiler.bytes(printed)})"
+
+    """
+    GlaRanks == #{combine(ranks)}
+    GlaAtomNames == DOMAIN GlaRanks
+    GlaChars == #{combine(chars)}
+    GlaRaw == #{combine(raw)}
+    GlaPrinted == #{combine(other)}
+
+    AtomRank(s) ==
+      IF s \\in GlaAtomNames THEN GlaRanks[s]
+      ELSE Assert(FALSE, "GLA_UNSUPPORTED order of an atom the compiler did not see")
+
+    AtomBytes(s) ==
+      IF s \\notin GlaAtomNames THEN Assert(FALSE, "GLA_UNSUPPORTED the name of an atom the compiler did not see")
+      ELSE IF s \\in DOMAIN GlaRaw THEN GlaRaw[s]
+      ELSE [glaI \\in 1..Len(s) |-> GlaChars[SubSeq(s, glaI, glaI)]]
+
+    AtomInsp(s) ==
+      IF s \\in DOMAIN GlaPrinted THEN GlaPrinted[s] ELSE <<58>> \\o AtomBytes(s)
+
+    IsAtomName(bs) == \\E glaS \\in GlaAtomNames : AtomBytes(glaS) = bs
+
+    BytesAtom(bs) ==
+      IF IsAtomName(bs) THEN CHOOSE glaS \\in GlaAtomNames : AtomBytes(glaS) = bs
+      ELSE Assert(FALSE, "GLA_UNSUPPORTED an atom made from a string that names no atom of the program")
+    """
+  end
+
+  defp ascii_name?(<<c, rest::binary>>) when c in 32..126, do: ascii_name?(rest)
+  defp ascii_name?(s), do: s == ""
+
+  defp atom_tables(atoms) do
     # A CASE over all atoms makes TLC interpret hundreds of comparisons
     # per lookup. Give it constant functions to evaluate once instead.
     # Write the byte sequence once. Most printed names are the same
@@ -517,14 +608,6 @@ defmodule GlaPlus.Emit do
       end
 
     by_bytes = for atom <- atoms, do: "GlaReverseAtom(#{Compiler.str(Atom.to_string(atom))})"
-    pid_arms = names |> Enum.with_index(1) |> Enum.map(fn {n, i} -> "p = #{n} -> #{i}" end)
-
-    # '$1', '$2', ... are match specification variables
-    ms_arms =
-      for a <- atoms, [_, n] <- [Regex.run(~r/^\$(\d+)$/, Atom.to_string(a))] do
-        # ('$0' is a variable too: the numbers start at 1, 0 is "no variable")
-        "s = #{Compiler.str(Atom.to_string(a))} -> #{String.to_integer(n) + 1}"
-      end
 
     """
     GlaColonAtom(i, b) == <<i, b, <<58>> \\o b>>
@@ -539,9 +622,6 @@ defmodule GlaPlus.Emit do
       IF s \\in GlaAtomNames THEN GlaAtoms[s][1]
       ELSE Assert(FALSE, "GLA_UNSUPPORTED order of an atom the compiler did not see")
 
-    PidRank(p) ==
-      CASE #{Enum.join(pid_arms ++ ["OTHER -> 0"], "\n    [] ")}
-
     AtomBytes(s) ==
       IF s \\in GlaAtomNames THEN GlaAtoms[s][2]
       ELSE Assert(FALSE, "GLA_UNSUPPORTED the name of an atom the compiler did not see")
@@ -555,13 +635,6 @@ defmodule GlaPlus.Emit do
     BytesAtom(bs) ==
       IF IsAtomName(bs) THEN GlaAtomsByBytes[bs]
       ELSE Assert(FALSE, "GLA_UNSUPPORTED an atom made from a string that names no atom of the program")
-
-    MsVar(s) ==
-      #{ranked(ms_arms, "0")}
-    \\* is s a function of n arguments in a match specification of this OTP?
-    GlaMsFun(s, n) ==
-      #{ranked(match_spec_functions(atoms), "FALSE")}
-    GlaCounterDefaultRow == #{if counter_default_row?(), do: "TRUE", else: "FALSE"}
     """
   end
 

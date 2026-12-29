@@ -1,7 +1,7 @@
 defmodule GlaPlus.CheckRecorder do
   @moduledoc """
   An ExUnit formatter that writes down the result of every
-  `GlaPlus.Check.run/1` and `run/2` in a test run, and the comparison
+  `GlaPlus.Check.run/1`, `run/2` and `run_many/1` in a test run, and the comparison
   of two such records. For changes to the kernel or to how TLC runs,
   scripts/compare_checks.sh runs the same tests in two checkouts
   and compares the results.
@@ -22,11 +22,18 @@ defmodule GlaPlus.CheckRecorder do
     :erlang.trace(:all, true, [:call, {:tracer, tracer}])
     # (a pattern for a module that is not loaded matches nothing)
     Code.ensure_loaded!(GlaPlus.Check)
-    # run/1 delegates to run/2 where it exists. Trace just the callee.
-    arity = if function_exported?(GlaPlus.Check, :run, 2), do: 2, else: 1
+    # All paths, including an independently retried group, report each
+    # finished result exactly once here. Older trees only have run/1 or run/2.
+    if function_exported?(GlaPlus.Check, :run_many, 1) do
+      1 = :erlang.trace_pattern({GlaPlus.Check, :log_timing, 3}, true, [:local])
+    else
+      arity = if function_exported?(GlaPlus.Check, :run, 2), do: 2, else: 1
 
-    1 =
-      :erlang.trace_pattern({GlaPlus.Check, :run, arity}, [{:_, [], [{:return_trace}]}], [:local])
+      1 =
+        :erlang.trace_pattern({GlaPlus.Check, :run, arity}, [{:_, [], [{:return_trace}]}], [
+          :local
+        ])
+    end
 
     {:ok, tracer}
   end
@@ -58,6 +65,9 @@ defmodule GlaPlus.CheckRecorder do
   # (one check open per process)
   defp collect(parent, results, open \\ %{}) do
     receive do
+      {:trace, _, :call, {GlaPlus.Check, :log_timing, [scenario, result, _]}} ->
+        collect(parent, [{scenario.name, result} | results], open)
+
       {:trace, pid, :call, {GlaPlus.Check, :run, [scenario | _]}} ->
         collect(parent, results, Map.put(open, pid, Map.get(scenario, :name)))
 

@@ -36,9 +36,11 @@ defmodule GlaPlus.Step136HandoffTest do
         {Fix.Handoff, :handed_on}
       )
 
-    for mode <- [:ok, :drop, :duplicate] do
-      r =
-        Check.run(%{
+    modes = [:ok, :drop, :duplicate]
+
+    scenarios =
+      for mode <- modes do
+        %{
           name: "handoff_#{mode}",
           files: ["test/fixtures/handoff.ex"],
           servers: [
@@ -52,8 +54,13 @@ defmodule GlaPlus.Step136HandoffTest do
           ],
           finally: [law],
           cover_finally: [{Fix.Handoff, :handed_some}]
-        })
+        }
+      end
 
+    results = Check.run_many(scenarios)
+    assert length(results) == length(modes)
+
+    for {mode, r} <- Enum.zip(modes, results) do
       IO.puts("handoff #{mode}: #{r.kind}, #{r.stats[:distinct]} states")
 
       if mode == :ok do

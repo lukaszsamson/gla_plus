@@ -140,22 +140,29 @@ defmodule GlaPlus.Step137LinearizableTest do
   @tag timeout: 240_000
   @tag :full
   test "two clients compete for a counter, a registry key or one pool slot" do
-    for mode <- [:registry, :pool, :leaky, :split, :atomic] do
-      {runner, initial} =
-        if mode == :registry,
-          do: {{Fix.Linearizable, :registry, []}, nil},
-          else: {{Fix.Linearizable, :run, [mode]}, 0}
+    modes = [:registry, :pool, :leaky, :split, :atomic]
 
-      r =
-        Check.run(%{
+    [registry | counters] =
+      for mode <- modes do
+        {runner, initial} =
+          if mode == :registry,
+            do: {{Fix.Linearizable, :registry, []}, nil},
+            else: {{Fix.Linearizable, :run, [mode]}, 0}
+
+        %{
           name: "linearizable_#{mode}",
           files: ["test/fixtures/linearizable.ex"],
           clients: [runner: runner],
           finally: [
             Laws.linearizable({Fix.Linearizable, :history}, initial, {Fix.Linearizable, :step})
           ]
-        })
+        }
+      end
 
+    results = [Check.run(registry) | Check.run_many(counters)]
+    assert length(results) == length(modes)
+
+    for {mode, r} <- Enum.zip(modes, results) do
       if mode in [:registry, :pool, :atomic] do
         assert r.kind == :pass and r.exhaustive, Check.format(r)
       else

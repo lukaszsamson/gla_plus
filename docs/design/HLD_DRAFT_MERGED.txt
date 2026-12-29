@@ -1789,41 +1789,55 @@ After beta.3 (tagged at 77e502d)
   matrix went from 70 to 43 minutes); mix gla.profile, --explain,
   --export-test.
 
+  Also done (28 December), each in docs/STEP41.md: where an unfinished
+  run on real nodes waits (199); local messages that stay on their way,
+  async_signals: :all (200); liveness on large models (201);
+  gen_statem timeouts and enter calls (202); Laws.answered/1 by request
+  (203); GlaCanRun against the steps of Next, no difference (204);
+  Laws.resources_released/2 and Laws.no_stale_routing/2 (205); a :via
+  name of an unmodelled module stops the check (206). Campaigns:
+  :gen_statem, :logger_olp, Poolboy, Broadway, PartitionSupervisor,
+  :gen_event, the code server, and the earlier ones again with :all
+  (local_order). Tools: mix gla.diff (--exits, --mailboxes), mix
+  gla.coverage, Laws.exclusive_execution/1, smaller generated code,
+  suite profiling, matrix shards. The matrix is three pairs at about 13
+  minutes each.
+
   Open, in order of worth:
-  1. Fidelity. Local messages that stay on their way
-     (campaigns/task_stream/gaps/relay.exs has a run of BEAM that the
-     model lacks): an optional mode, measured on the Task campaigns.
-     Laws.answered/1 by request, so that a later answer does not stand
-     for an earlier call. The 15 programs on which GlaCanRun was not
-     compared to the end. What a process of an unfinished run on real
-     nodes waits in, for the tests that accept such a run (step 96).
-  2. The cost of liveness: a smaller record of the last step that keeps
-     what fairness looks at (the pg program of step 96 does not end in
-     15 minutes with eventually:, 45 s without).
-  3. Campaigns, outside the tests: :gen_statem (postponed events, enter
-     calls, timeouts cancelled together, late replies); :logger_olp
-     after a look at whether it translates; :gen_event; the code
-     server; Poolboy, then Broadway, then two replicas of Horde.
-  4. Laws when a second target needs one: exclusive execution for a
-     key (Registry.lock/3 is the first), no stale routing, results in
-     order, what an operation leaves behind.
-  5. Suite time: weights again after each batch (step 198 has none
-     yet); profiles of steps 198, 128, 140, 96 and 155.
-  6. Tools: a command that compares a scenario's ends with repeated
-     runs on BEAM; which branches and clauses a check reached.
-  7. Later: replay of the stuck locker and the erased name; :pg monitor
-     updates with several changes; Node.spawn with a cut; start and
-     shutdown deadlines in replay.
-  Not planned: a TLC kept between checks (tried by GPT: memory kept,
-  one run can spoil the next), a smaller kernel, reductions that are
-  not shown to keep every end.
+  1. In work (29 December). Step 207: :erlang.module_loaded/1 and
+     :ets.whereis/1 for the code-server campaign; one cleanup law
+     where there are two (cleanup_on_return/2, resources_released/2).
+     campaigns/horde: two replicas of Horde.Registry and
+     Horde.DynamicSupervisor. Step 208: the cost of the most expensive
+     checks (liveness on the pg program of step 96, three nodes with
+     shared names), by measurement, with every end kept.
+  2. Replay: counterexamples of async_signals: :all have none; the
+     stuck locker and the erased name; :pg monitor updates with several
+     changes. The recipe of local_order (64 senders of signals that
+     leave no message, a receiver with an off-heap mailbox) is the way
+     to show a reordering on the BEAM.
+  3. Fidelity: callbacks of a :via module run from the scenario's code
+     (lookups first, starts last); the send_request family against a
+     state machine; the three programs with three nodes that step 204
+     did not exhaust; the cut programs of step 203 on real nodes.
+  4. Not understood: OTP 27 took 1,288 and 1,420 s in two of the last
+     five matrix runs and about 750 s in the others; step 128 once gave
+     an outcome outside the model's three (not reproduced in 470 runs,
+     the test prints it now); known_dead.exs stood still twice on OTP 29.
+  5. Suite time (GPT): one initialised TLC model for several compatible
+     scenarios, real-node trials beside TLC searches in steps 128 and
+     140, the serial timing tests.
+  6. Campaigns next: Broadway failures (GPT), the code server once
+     step 207 is in (GPT), then GenStage demand and Phoenix.PubSub's
+     local dispatch if a target is wanted.
+  Not planned: a TLC kept between checks, a smaller kernel, reductions
+  that are not shown to keep every end, GLA_SHARE_TLC in the tiers
+  (the matrix runs TLC as a check does).
 
 Who does what
-  - Claude: items 1 and 2, :gen_statem from item 3, what a campaign
-    needs of the kernel. priv/tla/GlaKernel.tla stays with Claude.
-  - GPT: items 5 and 6, from item 3 :logger_olp, Poolboy and Broadway,
-    from item 4 exclusive execution; the 118 changed records of the
-    last comparison, program by program.
+  - Claude: items 1 to 4, and what a campaign needs of the kernel.
+    priv/tla/GlaKernel.tla stays with Claude.
+  - GPT: items 5 and 6, and the tools.
   - A campaign that needs something of the kernel says what, with a
     small reproduction.
   Rules for both. A branch each, rebased before it merges; one merge

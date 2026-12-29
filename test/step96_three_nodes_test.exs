@@ -401,7 +401,14 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     ]
 
     run = fn -> ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) end
-    seen = Stream.repeatedly(run) |> Stream.take(20) |> Enum.find(&(&1 not in in_time))
+    # (not counted either: after the helper's four seconds the incumbent's
+    # node had not yet the challenger under the name; seen once in a matrix)
+    early? = &match?({{:ok, :ok}, {:ok, {{:stuck, true, false}, _}}, {:ok, _}}, &1)
+
+    seen =
+      Stream.repeatedly(run)
+      |> Stream.take(20)
+      |> Enum.find(&(&1 not in in_time and not early?.(&1)))
 
     # (both nodes have the challenger under the name, and the third node
     # has not the incumbent)

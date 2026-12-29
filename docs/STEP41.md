@@ -9876,3 +9876,20 @@ Validation: the new files and the 16 others that use `:erpc`, `:rpc` or
 29, 39 passed on each. `PARTS=4 scripts/check.sh`: 669 passed.
 `scripts/compare_checks.sh` against `a841b10` (default list): 104 checks, 0
 different. The matrix was not run.
+
+## Steps 207 to 209 and the Horde campaign: validation
+
+`scripts/matrix.sh` on `6941db8`, alone: 2,266 passed on OTP 27, 2,267 and
+one failed on OTP 28, 2,268 on OTP 29, in 861, 881 and 827 s.
+
+The failure was step 96, "real nodes: the challenger can replace the name
+without a conflict": the helper looked after its four seconds and the
+incumbent's node had not yet the challenger under the name
+(`{:stuck, true, false}`, and the third node still had the incumbent). The
+test waits for the first run that is neither in time nor this one; what it
+asserts of the stuck run is unchanged. The test passes on OTP 28; the
+matrix was not run again.
+
+Seen once under a load of 26, not in the matrix: step 155, "two nodes can
+stay connected without exchanging names", gave `{:ok, [:c]}` on real nodes
+(3 of 3 reruns pass). Not changed.

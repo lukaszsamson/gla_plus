@@ -3537,6 +3537,16 @@ Init ==
   /\ halt   = <<>>
   /\ last   = [act |-> "init"]
 
+\* What the VIEW has for sys. While the lockers of an exchange give their
+\* locks back (phase "unlock") only this is read of its two lists of nodes:
+\* which third nodes are in each (GnExLocks, and a cut takes one out,
+\* GnExCut), and which nodes are in one of them (who waits for the lock).
+\* Which of the two has an end of the exchange makes no difference then
+\* (docs/STEP41.md, step 208). The state keeps the lists: a replay reads them.
+GnExSeen(ex) == [ex EXCEPT !.ga = (@ \ ex.edge) \cup ((ex.ga \cup ex.gb) \cap ex.edge), !.gb = @ \ ex.edge]
+GlaSeenOf(gla_sys) == IF gla_sys.gnEx.phase = "unlock" THEN [gla_sys EXCEPT !.gnEx = GnExSeen(@)] ELSE gla_sys
+GlaSysSeen == GlaSeenOf(sys)
+
 \* TLC fingerprints this tuple for every successor. Only an exact match
 \* with the default gets a 0. No function or record can itself be 0, so
 \* each slot can be decoded independently. Keep last out as before.
@@ -3546,7 +3556,7 @@ view == <<IF GlaStaticLocal /\ status = GlaAllUp THEN 0 ELSE status,
           IF result = NoValues THEN 0 ELSE result,
           IF GlaStaticLocal /\ refc = GlaNoRefs THEN 0 ELSE refc,
           IF heap = EmptyHeaps THEN 0 ELSE heap,
-          IF GlaStaticLocal /\ sys = SysInit THEN 0 ELSE sys,
+          IF GlaStaticLocal /\ sys = SysInit THEN 0 ELSE GlaSysSeen,
           halt, pgNet, lifecycle, gla_turn, gla_doze, gla_far>>
 
 (* Run the next segment of a process that is neither idle nor waiting. *)

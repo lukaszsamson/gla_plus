@@ -3,6 +3,10 @@ defmodule GlaPlus.Step208CheaperChecksTest do
   What a check does less of since step 208 (docs/STEP41.md), and controls that
   the tests notice one that does too little.
 
+    * an exchange of names that all have applied: two states that differ only
+      in which list has an end of the exchange are one for the VIEW
+      (`GnExSeen`). The states with and without that are the same, up to that
+      difference;
     * `eventually:` of many states: which conditions of fairness a step meets
       is worked out once for each step (`GlaAnswered` in priv/tla/GlaLive.inc).
   """
@@ -27,6 +31,53 @@ defmodule GlaPlus.Step208CheaperChecksTest do
     end
 
     to
+  end
+
+  # Every state of the model as the VIEW has it, with whether the run has ended
+  # there, and how many states TLC kept.
+  defp states(dir, name, view) do
+    to =
+      copy(dir, name, [
+        {"GlaKernel.tla", "THEN 0 ELSE GlaSysSeen,", "THEN 0 ELSE #{view},"},
+        {"MC.tla", "\nGlaMinInt == ",
+         "\nGlaSeen == PrintT(\"GLA_SEEN\" \\o ToString(<<Ended, status, st, frame, mbox, result, refc, heap, halt, pgNet, GlaSysSeen>>))\nGlaMinInt == "}
+      ])
+
+    [head, _] = to |> Path.join("MC.cfg") |> File.read!() |> String.split("INVARIANTS\n")
+    File.write!(Path.join(to, "MC.cfg"), head <> "INVARIANTS\n  GlaSeen\n")
+    {:finished, out} = TLC.run(to, timeout: 200)
+    assert out =~ "No error has been found", String.slice(out, -2000, 2000)
+    lines = for "\"GLA_SEEN" <> state <- String.split(out, "\n"), do: state
+    {length(lines), MapSet.new(lines)}
+  end
+
+  test "an exchange that all have applied: the same states, without those that differ in nothing" do
+    r =
+      Check.run(%{
+        name: "cheaper_cut",
+        files: ["test/fixtures/global_races.ex", "test/fixtures/counter.ex"],
+        nodes: [a: [:alice], b: [:bob], c: [:carol]],
+        servers: [bob: {Fix.Counter, 0}, carol: {Fix.Counter, 0}],
+        clients: [alice: {Fix.GlobalRaces, :tells_third, [{:pid, :bob}, {:pid, :carol}]}],
+        connect_all: true,
+        checks: []
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    {fewer, now} = states(r.dir, "now", "GlaSysSeen")
+    {more, before} = states(r.dir, "before", "sys")
+    assert MapSet.equal?(now, before)
+    assert fewer < more
+
+    # control: a VIEW without the lists loses states that a run can be in
+    {_, wrong} =
+      states(
+        r.dir,
+        "wrong",
+        "(IF sys.gnEx.phase = \"unlock\" THEN [sys EXCEPT !.gnEx.ga = {}, !.gnEx.gb = {}] ELSE sys)"
+      )
+
+    assert MapSet.size(MapSet.difference(before, wrong)) > 0
   end
 
   test "what a step meets is worked out for that step" do

@@ -52,7 +52,7 @@
 \*     true and nothing changes.)
 \* The conditions are named by what they are for, <<kind, process, process>>.
 \* ===========================================================================
-GlaKey == <<frame, mbox, sys, status, st, result, refc, heap, halt, pgNet, lifecycle,
+GlaKey == <<frame, mbox, GlaSysSeen, status, st, result, refc, heap, halt, pgNet, lifecycle,
             gla_turn, gla_doze, gla_far, GlaCallsSeen>>
 GlaHere == <<GlaKey, gla_open>>
 GlaLiveView == <<view, gla_open, GlaCallsSeen>>

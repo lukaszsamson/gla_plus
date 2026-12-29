@@ -2240,7 +2240,8 @@ defmodule GlaPlus.Check do
     File.write!(Path.join(dir, "GlaAlong.tla"), """
     ------------------------------ MODULE GlaAlong ------------------------------
     EXTENDS MC, TLC, Integers, Sequences
-    #{Enum.map_join(texts, "\n", fn {n, text} -> "GlaAt#{n} ==\n" <> text end)}
+    GlaIsSys(gla_sys) == GlaSysSeen = GlaSeenOf(gla_sys)
+    #{Enum.map_join(texts, "\n", fn {n, text} -> "GlaAt#{n} ==\n" <> seen(text) end)}
     GlaOnIt == #{Enum.map_join(texts, " \\/ ", fn {n, _} -> "GlaAt#{n}" end)}
     GlaGoesOn == GlaOnIt'
     =============================================================================
@@ -2250,6 +2251,14 @@ defmodule GlaPlus.Check do
     File.write!(Path.join(dir, "along_#{i}.cfg"), cfg)
     one = tlc(dir, "along_#{i}.cfg", scenario, "GlaAlong.tla")
     if match?({:property, _}, one.outcome), do: {i, one}
+  end
+
+  # A run can come back to a state in another shape that the VIEW takes for the
+  # same one (GlaSeenOf in GlaKernel.tla).
+  defp seen(text) do
+    Regex.replace(~r/^\/\\ sys = ((?:(?!^\/\\ ).*\n?)*)/m, text, fn _, sys ->
+      "/\\ GlaIsSys(" <> String.trim_trailing(sys) <> ")\n"
+    end)
   end
 
   # The text of a state without some of its variables.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `:ets.update_counter/3,4` now rejects integers inside an update list.
+  A scalar increment is still valid. Previously, a mixed list could change
+  an existing row or insert the default where the BEAM raises `:badarg`.
 - `spawn_opt:` of a start (`GenServer`, `:gen_server`, `:gen_statem`, `Agent`,
   supervisors) is read option by option. One that the BEAM refuses
   (`[bogus: 1]`, `[priority: :bad]`, `[link: true]`) raises `ArgumentError` in
@@ -113,8 +116,9 @@
 - `scripts/matrix.sh --shard 1/2` and `--shard 2/2` split one test tier
   across two hosts. Run both shards on the same revision and version pair.
 - `GlaPlus.Check.run_many/1` checks scenarios in order. With `GLA_SHARE_TLC=1`,
-  compatible inputs or a follow-up search of the same program can reuse
-  TLC initialization. Each search has its own queue, fingerprints and trace.
+  consecutive compatible inputs and their follow-up searches can reuse
+  TLC initialization. An incompatible input ends the current group.
+  Each search has its own queue, fingerprints and trace.
 - `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations
   use different keys, for example worker pids on loan from a pool.
 - A counterexample of `eventually:` without an end is the same one in every

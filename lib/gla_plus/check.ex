@@ -731,6 +731,9 @@ defmodule GlaPlus.Check do
     }
   end
 
+  # Inputs already owns the JVM for the entire group.
+  defp check(%{input: _} = model, options), do: run_checks(model, options)
+
   defp check(%{share: true} = model, options) do
     TLC.with_follow_up(model.dir, fn -> run_checks(model, options) end)
   end
@@ -765,7 +768,7 @@ defmodule GlaPlus.Check do
     result =
       if observation(scenario) && result.kind == :counterexample &&
            not Scenario.random?(scenario),
-         do: add_terminals(result, dir, compiled, scenario),
+         do: add_terminals(result, model),
          else: result
 
     result =
@@ -2751,7 +2754,9 @@ defmodule GlaPlus.Check do
 
   defp one_outcome(result, _model, _trace?), do: result
 
-  defp outcome_trace(%{dir: dir, scenario: scenario, constants: constants, extends: extends}) do
+  defp outcome_trace(
+         %{dir: dir, scenario: scenario, constants: constants, extends: extends} = model
+       ) do
     main = File.read!(Path.join(dir, "MC.out"))
     [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
 
@@ -2775,13 +2780,18 @@ defmodule GlaPlus.Check do
       )
     )
 
-    witness = tlc(dir, "witness.cfg", scenario)
+    witness = follow_up(model, "witness.cfg")
 
     if match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: []
   end
 
-  defp add_terminals(result, dir, compiled, scenario) do
-    out = tlc(dir, "outcomes.cfg", scenario)
+  defp follow_up(model, config) do
+    input = if model.share, do: model[:input]
+    tlc(model.dir, config, model.scenario, "MC.tla", input)
+  end
+
+  defp add_terminals(result, %{dir: dir, compiled: compiled, scenario: scenario} = model) do
+    out = follow_up(model, "outcomes.cfg")
 
     case out.outcome do
       :no_error ->

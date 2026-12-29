@@ -93,7 +93,9 @@ With the same option it can also share initialization across up to eight
 distinctly named scenarios at a time. They must use the same sources
 and generate the same program and TLC configuration except for the
 initial process arguments. An incompatible scenario ends the current
-group. Later consecutive scenarios can still share. Each search starts
+group. Later consecutive scenarios can still share. A terminal or witness
+search can use the current input's JVM. Before moving to the next input,
+TLC restores the original invariants and clears the witness. Each search starts
 with fresh coverage probes, queue, fingerprint set, trace and timeout.
 The original model files remain runnable in each scenario's directory.
 The JVM closes at the end of the group.
@@ -256,9 +258,9 @@ and non-tuples. Use `--case 2` to repeat just the zero-index call or
 arguments, `:self` and `:ref` stand for the caller and a fresh reference.
 
 For example, `mix gla.diff --arguments :ets.update_counter --case 14`
-checks whether a mixed list of tuples and integers inserts a default row
-before raising. The probe compares both the result and the row after the
-call. Storage probes create a fresh table, counter or atomic array for
+checks that a mixed list of tuples and integers raises `:badarg` and
+leaves the key absent. The probe compares both the result and the row
+after the call. Storage probes create a fresh table, counter or atomic array for
 each case.
 
 Run `mix gla.diff --options list` for the supported entry points.

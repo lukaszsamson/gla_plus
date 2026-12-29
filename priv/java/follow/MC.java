@@ -38,40 +38,54 @@ final class FollowUp {
         tlc.process();
 
         Path tmp = Path.of(args[0]);
+        Path request = tmp.resolve("ready");
+        FastTool tool = (FastTool) TLCGlobals.mainChecker.tool;
+        // The input number advances only on a primary search. A follow-up
+        // belongs to the current input and has its own search directory.
+        String[] names = tool.getInvNames().clone();
+        Action[] actions = tool.getInvariants().clone();
+        int current = 1;
         for (int i = 2; ; i++) {
-            Path request = tmp.resolve("follow" + i);
             while (!Files.exists(request)) Thread.sleep(5);
             List<String> lines = Files.readAllLines(request);
+            Files.delete(request);
             long start = System.currentTimeMillis();
-            FastTool tool = (FastTool) TLCGlobals.mainChecker.tool;
-            boolean input = lines.get(0).equals("input");
+            boolean input = lines.get(0).equals("input " + (current + 1));
             if (input) {
+                current++;
                 if (tool.getInitStateSpec().size() != 1)
                     throw new IllegalStateException("expected a single Init");
-                String name = "GlaInput" + i;
+                String name = "GlaInput" + current;
                 OpDefNode op = tool.getSpecProcessor().getRootModule().getOpDef(name);
                 Action init = new Action(op.getBody(), Context.Empty, op);
                 tool.getInitStateSpec().setElementAt(init, 0);
                 if (tool.getInitStateSpec().elementAt(0) != init)
                     throw new IllegalStateException("TLC did not install " + name);
-                System.out.println("GLA input " + i);
+                System.out.println("GLA input " + current);
             } else {
-                select(tool, lines.subList(1, lines.size()));
+                if (!lines.get(0).equals("follow " + current))
+                    throw new IllegalStateException("follow-up for a different input");
+                select(tool, lines.subList(2, lines.size()), names, actions);
             }
             Path meta = Files.createDirectory(tmp.resolve("states" + i));
             TLCGlobals.mainChecker = new ModelChecker(tool, meta.toString(), new NoopStateWriter(),
-                    input || lines.get(0).equals("TRUE"), null, new FPSetConfiguration(), start);
+                    input || lines.get(1).equals("TRUE"), null, new FPSetConfiguration(), start);
             TLCGlobals.mainChecker.modelCheck();
+            // The follow-up selects a subset of invariants for this BFS
+            // only. Restore both arrays before acknowledging the request.
+            if (!input) {
+                System.arraycopy(names, 0, tool.getInvNames(), 0, names.length);
+                System.arraycopy(actions, 0, tool.getInvariants(), 0, actions.length);
+                MC.resetWitness();
+            }
             System.out.println("Finished in " + (System.currentTimeMillis() - start) + "ms");
-            if (!input) return;
         }
     }
 
-    private static void select(FastTool tool, List<String> names) {
+    private static void select(FastTool tool, List<String> names, String[] all, Action[] checked) {
         String[] selected = tool.getInvNames();
         Action[] actions = tool.getInvariants();
-        List<String> original = Arrays.asList(selected.clone());
-        Action[] checked = actions.clone();
+        List<String> original = Arrays.asList(all);
         if (!names.get(0).equals("GlaNoHalt") || names.size() > selected.length)
             throw new IllegalArgumentException("incompatible invariants");
 
@@ -93,6 +107,10 @@ final class FollowUp {
 
 public final class MC {
     private static IValue first;
+
+    static void resetWitness() {
+        first = null;
+    }
 
     // GlaSharedWitness is used only in the second BFS. The caller also
     // checks this first observation against the original before using its trace.

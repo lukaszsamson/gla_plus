@@ -59,9 +59,7 @@ defmodule GlaPlus.TLC.Inputs do
 
       TLC.with_follow_up(dir, fn ->
         for {model, i} <- Enum.with_index(models, 1) do
-          # A follow-up changes the active invariants. Always run it
-          # independently when the JVM may need another input.
-          check.(Map.merge(model, %{share: false, input: {dir, i}}))
+          check.(Map.put(model, :input, {dir, i}))
         end
       end)
     after

@@ -112,6 +112,50 @@ defmodule GlaPlus.TLCFollowUpTest do
     assert last.kind == :pass and last.terminals == [0]
   end
 
+  test "consecutive inputs restore the failed invariant and forget earlier witnesses" do
+    failures =
+      for {n, i} <- Enum.with_index([1, 1, 2]) do
+        counter(%{
+          name: "follow_repeat_#{i}",
+          clients: [alice: {Client, :set, [{:pid, :counter}, n]}],
+          invariants: [{Props, :never_one}]
+        })
+      end
+
+    witnesses =
+      for n <- [0, 1] do
+        counter(%{
+          name: "follow_race_#{n}",
+          servers: [counter: {Counter, n}],
+          checks: [:one_outcome]
+        })
+      end
+
+    scenarios = failures ++ witnesses
+    System.delete_env("GLA_SHARE_TLC")
+    stock = Enum.map(scenarios, &Check.run/1)
+
+    parse = fn result, config ->
+      result.dir
+      |> Path.join(config <> ".out")
+      |> File.read!()
+      |> Output.parse()
+      |> Map.delete(:raw)
+    end
+
+    second = fn [a, b, _, c, d] ->
+      [parse.(a, "outcomes"), parse.(b, "outcomes"), parse.(c, "witness"), parse.(d, "witness")]
+    end
+
+    expected = second.(stock)
+    System.put_env("GLA_SHARE_TLC", "1")
+    {shared, times} = Profile.measure(fn -> Check.run_many(scenarios) end)
+    assert Enum.map(shared, &Comparison.facts/1) == Enum.map(stock, &Comparison.facts/1)
+    assert second.(shared) == expected
+    assert Enum.map(shared, &Enum.sort(&1.terminals)) == [[1], [1], [2], [1, 2], [2, 3]]
+    assert for({{:tlc, cfg, :launch}, _} <- times, do: cfg) == ["MC.cfg", "MC.cfg"]
+  end
+
   test "a change of invariant requires a separate initialization" do
     first = counter(%{name: "follow_unchecked"})
     second = counter(%{name: "follow_invariant", invariants: [{Props, :never_one}]})

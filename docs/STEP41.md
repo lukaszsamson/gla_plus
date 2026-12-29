@@ -9597,3 +9597,182 @@ as `cleanup_on_return/2` does. The pinned difference in
 `test/step207_code_server_ops_test.exs` became a test that both laws fail
 for that program; no other expectation changed (35 passed: steps 205, 207
 and the cleanup laws, full tier, OTP 28).
+
+## Step 208: what the most expensive checks spend, and two things less
+
+The aim was fewer states or seconds in the most expensive checks, with the
+same verdicts and ends. Two changes were kept. The large three-node programs
+of step 204 that do not come to an end gain nothing.
+
+The benchmark: ten checks, one TLC worker, each with a limit of 900 s, and three
+more to a fixed depth (below). Before is `1062b94`. `live_pg`, `live_line` and
+`live_five` are two `:pg` programs of step 96 and a GenServer with five callers
+and a ticker, with `eventually:`. Verdict, property and the set of ends are equal in
+all ten (`-`: the check collects no ends). Seconds are those of TLC, all runs of
+the check, once. The machine had other jobs (load 5 to 20), which came and went:
+differences of up to 30 % between checks with equal states are that. CPU seconds of
+repeated runs are below.
+
+| program | result | states, generated, before | after | depth | ends | s before | after |
+|---|---|---|---|---|---|---|---|
+| `live_line` | pass | 41,342, 202,107 | the same | 31 | - | 89 | 37 |
+| `live_five` | pass | 12,674, 45,405 | the same | 21 | - | 26 | 13 |
+| `live_pg` | pass | 170,734, 848,673 | the same | 39 | - | 387 | 193 |
+| `three_nodes_pg` | pass | 146,464, 749,063 | the same | 39 | 1 | 49 | 63 |
+| `three_nodes_pg_line` | pass | 41,216, 201,927 | the same | 31 | 1 | 14 | 16 |
+| `global_races_told` | pass | 52,968, 268,774 | 46,688, 237,008 | 37 | 1 | 10 | 11 |
+| `global_races_before_links_third` | one_outcome | 159,780, 755,778 | 140,940, 667,044 | 45 | 2 | 30 | 33 |
+| `global_races_before_watches_third` | one_outcome | 252,690, 1,425,680 | 222,546, 1,256,268 | 45 | 2 | 54 | 50 |
+| `three_nodes_global_heal` | Deadlock | 100,311, 294,092 | the same | 33 | - | 19 | 15 |
+| `three_nodes_global_pair_wait` | Deadlock | 381,801, 1,296,811 | the same | 29 | - | 66 | 49 |
+
+Where the time goes (`mix gla.profile`): starting the JVM, parsing and
+initialising take 1 to 2 s of each run of TLC, the search all the rest of these
+ten. In the test files of steps 127, 128 and 140 it is the other way round:
+89, 87 and 60 checks with about 1.5 s each, nearly all of it the start.
+Nothing here makes those faster. In the search of `live_line` before, 61 % of
+the samples were in the evaluation of the fairness formula, most of that
+comparing states. In a safety check (`three_nodes_pg`, `before_links_third`)
+52 to 60 % is the next-state relation, spread over it, and 15 to 32 % the
+fingerprints of the VIEW.
+
+### Kept: what a step meets is worked out once (`GlaLive.inc`)
+
+TLC asks each of the 13 + 4n + n^2 conditions of fairness of each step, and
+before that whether the step changed the state, each time by comparing all of
+it. Now the first condition that is asked of a step works out the set of
+conditions the step does not meet, and the others look it up in register 6.
+They know the step by `gla_no`, a new variable that is not in the VIEW.
+
+Why nothing else changes: the formula has the same conditions with the same
+meaning. `[]<><<A>>_GlaHere` becomes `[]<><<A and GlaHere changed>>_gla_no`, and
+`gla_no` is different after each step. The answer in register 6 is used only
+if it has both numbers of the step: the register is emptied when TLC begins
+with a state, and the steps of one state are numbered one by one from its own
+number, so two of them never have the same. That the note is of the
+state in question is still compared in full once for each state (`GlaKnown`).
+
+`gla_no` cannot be a count over the whole run. That was the first version,
+and the tests of step 201 and a comparison of 162 checks found nothing. But when an invariant fails, TLC works out the last step of the
+trace again and looks for an equal state with all variables, does not find
+it, and the check ended with "Failed to recover the initial state" in place of
+a trace. The number now follows from the state and the order of its steps only.
+
+The new fields have names that no state has. TLC orders the fields of records
+by where it first reads a name. With `no` and `from` the fingerprints of all
+states moved, and in nine counterexamples of step 203 TLC showed another of the
+wrong runs (each tree the same one every time; other seeds of the fingerprint,
+`-fp 1` to `-fp 5`, do that to the tree before as well, tried on one of them).
+
+Controls (`test/step208_cheaper_checks_test.exs`): each condition of each step is
+asked in the old way and in the new one, and they agree (by hand also on
+`live_line`, 202,107 steps, `live_five` and step 203's `cut`). The answer of a
+state's first step given for all its steps differs, and makes a right program
+fail; numbers that go on over the run lose the trace. The files of steps 192, 198 (`leads_to`) and 203 with every
+check forced to go on with the VIEW: 66 passed, before and after.
+
+CPU seconds of `live.cfg` alone, each run twice:
+
+| program | before | after |
+|---|---|---|
+| `:pg`, three nodes (170,734 states) | 420, 398 | 157, 148 |
+| a GenServer, five callers, a ticker (12,674) | 25.9, 25.4 | 11.6, 12.2 |
+| `pg_line` (41,342) | 93 (once) | 35.5, 34.2 |
+
+(The two `:pg` programs with the first version of the number; with the kept one
+`:pg` takes 158 and 155 and `pg_line` 34.2 and 34.3.)
+The safety check of `pg_line` takes 18 to 20 s; of what is left 4 to 5 s are the predicate.
+
+### Kept: an exchange of names that all have applied (`GnExSeen`)
+
+When every node has applied an exchange, the two ends only delete their locks.
+The exchange then has two lists of nodes, `ga` and `gb`. Whether an end is in
+the first or in the second depended on the cuts before, and made states
+differ. The VIEW now puts the ends that are in either into the first.
+
+Why no end and no law can change: in the phase "unlock" `todo`, `dec`, `ops`,
+`adda` and `addb` are empty, and the readers of the lists are these. (1) Who
+waits for a lock reads `ga \cup gb`, which is the same. (2) `GnExLocks` asks
+of a link between an end and a third node whether that node is in the end's list:
+third nodes are left where they are; for the link between the ends it is true
+without the lists. (3) `GnExCut` takes a third node out of one list: that
+gives the same with the ends in either place. (4) `GnUnlock` ends the exchange
+and drops both. The other operators that read them (`GnLateCut`, `GnUntold`,
+`GnExDropSide`, `GnApplyAt`) do nothing in this phase. So two states that the
+VIEW takes for one have the same steps, to states that it takes for one again.
+Laws and views of a scenario do not get the exchange. The state keeps the
+lists, since a replay reads them.
+
+A counterexample of the large liveness check can come back to a state with the
+ends in the other list; the second walk along it (`GlaAlong`) compares states
+as the VIEW does. No program that needs this was found.
+
+CPU seconds, three runs of each, before and after in turn:
+
+| program | before | after |
+|---|---|---|
+| `told` | 14.5, 14.2, 12.0 | 13.1, 12.5, 11.1 |
+| `before_watches_third` | 56.5, 54.3, 49.2 | 50.2, 46.9, 45.1 |
+| `three_nodes_pg` (no such exchange) | 58.7, 61.1, 54.6 | 65.6, 59.9, 54.4 |
+
+So 12 % fewer states and about 10 % less time where two nodes of three lose each
+other, and nothing elsewhere.
+
+Controls: the states of a program, as the VIEW has them, are the same with and
+without the change, and fewer are kept; a VIEW without the lists loses
+some of them.
+
+### The comparison
+
+`GLA_TIER=full scripts/compare_checks.sh` against `9cd6615`, the default list and
+the files of steps 183 to 188, 192, 198, 203: 717 checks, 49 different, none in verdict,
+property or ends, 0 only before, 0 only after. TLC 1,264 s before, 1,174 s now.
+
+- 4 in the counts only, the reduction: `told` 52,968 to 46,688 states,
+  `before_exits_third` 52,988 to 46,708, `before_links_third` 159,780 to 140,940,
+  `before_watches_third` 252,690 to 222,546. The depths are equal.
+- 36 generated programs in the path of the temporary directory only.
+- 9 of step 203 (the check by views) in the trace, by the names of the fields.
+  The names were changed after this run, and the files of steps 192, 198
+  (`leads_to`), 201 and 203 compared once more: 133 checks, 2 different, in the trace
+  only, and 3 only before and 3 only after, which have a random name. One is
+  step 201's check with four workers, where the run that is shown changes from
+  time to time. The other is step 203's `cut`: another wrong run of the same
+  length. Not traced to its cause; the old and the new condition agree on
+  each of its steps, and the numbers of its states are equal.
+
+No test's number, expectation or tag changed.
+
+### Tried and not kept
+
+| idea | result |
+|---|---|
+| the number of the state before in place of a full comparison, on top of the kept change | is part of it: 33 to 35.5 s against 36.5 to 39 s |
+| leave out conditions that cannot occur in the program (ticks, locks, names) | 32.5, 34.8 s against 33.8, 32.9 s: noise |
+| ask only the signals that left `sys.doomed` | 33.0, 33.3 s against 33.8, 32.9 s: noise, and wrong if one of two equal messages moves up |
+| `ga` and `gb` in the phase "apply" as well, when both ends have applied | `told` 45,468 against 46,688 (2.6 %); with `GlaGlobal` more operators read them; not worth the argument |
+| the names of started processes by their node, not by the order of the start | `pg_line` 30,192 against 41,216: a symmetry, and pids, their order and the ends would change |
+| forget the `:pg` view of a node whose client has finished | `pg_line` 36,640 against 41,216 (an estimate from the states' text); the scope goes on answering and sends its groups over a new connection, so what may go depends on the steps to come; no argument was found |
+| the record `sys` as a tuple in the VIEW | `told` 11.7, 11.8 s against 11.4, 11.3 s; `three_nodes_pg` 55.6 against 54.8 s: slower |
+| a field of the state that only keeps states apart (each left out in turn, on the states of `pg_line`, `told`, `before_links_third`, `global_heal`) | none: a field either merges nothing or is read by a later step |
+
+### Validation
+
+On `9cd6615`, Elixir 1.20.5 and OTP 28: the files of steps 192, 198, 201, 203, 204, 96, 155
+and 208 with `--include full`, 163 passed; those of 192, 198 (`leads_to`) and 203 with every
+check forced to go on with the VIEW, 66 passed; `PARTS=4 scripts/check.sh`: 663 passed.
+The matrix was not run.
+
+### The programs that do not come to an end
+
+To a fixed depth, since the whole does not end:
+
+| program | depth | states before | after |
+|---|---|---|---|
+| `both3` | 22 | 873,874 | 872,986 |
+| `global_pair_*` | 28 | 379,171 | 379,171 |
+| `global_heal` | 36 | 1,177,760 | 1,176,959 |
+
+An exchange in the phase "unlock" with an end in the other list is rare in
+them. What makes them large is cuts and reports in all orders (`gn`, `gnLost`,
+`frame`, `gnEx`: no field can go).

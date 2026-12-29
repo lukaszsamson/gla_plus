@@ -38,6 +38,10 @@
   call for a gen_statem (`{:call, from}`; it was an `:info`) and for a
   GenServer (`handle_call/3`; the check stopped). A reply to it still stops
   the check, and so does the end of the server while it handles one.
+- `eventually:` and `leads_to:` take less than half the time they took in
+  scenarios with many states: which conditions of fairness a step meets is
+  worked out once for each step. Checks in which a node of three loses another
+  one while they exchange `:global` names have up to 12 % fewer states.
 - `eventually:` and `leads_to:` cost less in scenarios with many states: from
   2,000 states on the check goes on with the states of a check without them,
   and in a second run of TLC finds the whole trace. The three-node `:pg`

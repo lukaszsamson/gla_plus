@@ -10142,3 +10142,64 @@ peer nodes did not start in time. So a copy of it was used that goes on:
   now, peers that did not start and real timers.
 
 The matrix was not run.
+## Step 212: a worker that nobody owns
+
+`Laws.no_orphan_workers/3`, from the findings about Horde: a child that runs and is in
+no supervisor's record, so that nobody lists, stops or restarts it; and the
+other way round, a record whose process is dead. `Laws.covers_workers/2` is its cover.
+
+Decided:
+
+- **Owner**: an instance, as the other laws of `GlaPlus.Laws.Distributed` name them, or a
+  name that is registered during the run, since supervisors mostly are. A misspelt
+  name owns nothing, so the law fails as soon as a worker runs.
+- **Record**: `{Mod, :fun}` of the view and the instance, that returns pids, or
+  `:supervisor`: the state of OTP's `supervisor` or of `DynamicSupervisor`, and of the
+  supervisors among their children.
+- **Worker**: every process started during the run but the owners. The model does not say
+  who started a process, and a law that asked would need a variable. The other way of being
+  wrong is loud: a helper that `keep:` forgets is reported.
+- **Grace**: as an invariant the law asks only when every living owner is at rest (between
+  two callbacks, an empty mailbox, no message, exit or `DOWN` on its way, no linked or
+  monitored process whose end is still to be told). `grace: :none` asks always.
+  `resources_released/2` has the end of a marked operation for this; an owner has no mark.
+- **Eventually**: not built. For owners that copy their records `finally:` says what the runs
+  come to that end. For a run that does not end, `eventually:` with this law is no use: it is true
+  at the start. `leads_to:` would need an entry for each worker ("this one is an
+  orphan" leads to "it is known or has ended"), since "some worker is an orphan" can stay
+  true while each of them is found in time. The workers have no names before the run, so
+  it needs entries by the place in `view.started` up to `max_spawns`, and a timer of the copy that
+  is fair and has no budget: a run that a timer's budget cuts off is no counterexample.
+
+No variable, hence no states: the same 179 with and without the law. What the view has
+for it (`registered`, `states`, `tables`, who is busy) is in `priv/tla/GlaOwners.inc`, pasted
+for a scenario with the law only. The kernel is unchanged. The reason names the process
+and the step in which it was started or ended; the model works that out only where the law is
+false. Without the condition about news on its way, a correct server fails (the state
+between the end of a child and its `EXIT`).
+
+A property function that raises inside a call within another one was reported as "calls
+deeper than the bound max_stack". It is reported with what it raised now; the verdict is
+`:unsupported` as before.
+
+| program | invariant | at the end | BEAM |
+|---|---|---|---|
+| a server with a correct record | pass | pass | nothing |
+| the record goes before a start that says `:ignore` | orphan | orphan | alive, not listed |
+| the record of a child that ended stays | dead child | dead child | listed, dead |
+| the correct one, `grace: :none` | orphan (the window) | | |
+| `DynamicSupervisor`; under a `Supervisor`; `simple_one_for_one`; one on each of two nodes | pass | pass | |
+| `DynamicSupervisor` with `delete_child/2` replaced | dead child | | not run |
+
+Replay on real nodes does not ask the law: the states and tables of processes started during
+the run are not read there. It says so.
+
+Tests: `test/step212_orphans_test.exs`.
+
+Validation: format and compile without warnings. The new file with those of step 205 and of
+the cleanup laws, full tier, OTP 28: 37 of 38 passed; one real-node test of step 205 took
+longer than its 60 s with other work on the machine (load above 100), and passed alone in
+22 s. The new file on 1.19.7/27.3.4.21 and on 1.21.0-rc.0/29.2.1: 16 passed on each.
+`PARTS=4 scripts/check.sh`: 688 passed. `scripts/compare_checks.sh` against `0b85838`
+(default list): 104 checks, 0 different. No expectation of an older test changed. The matrix
+was not run.

@@ -79,6 +79,9 @@ defmodule GlaPlus.Laws do
     * `exclusive_execution/1`: no two active operations use the same key;
     * `resources_released/2`: a completed operation left no monitor, timer,
       process, late reply, ... behind (`covers_operation/1`: one completed);
+    * `no_orphan_workers/3`: every living process that the run started is
+      some owner's child, and no owner has a child that is dead
+      (`covers_workers/2`: an owner had one);
     * `no_stale_routing/2`: a request that began after a handoff does not go
       to the old owner;
     * `no_resurrection/2`: a withdrawn version is absent at the moment asked;
@@ -605,6 +608,111 @@ defmodule GlaPlus.Laws do
     keep = Keyword.get(opts, :keep)
     {GlaPlus.Operation, :released, [names, allow, keep && function!(keep)]}
   end
+
+  @doc """
+  Every worker has an owner that knows it, and no owner has a dead child.
+
+      # OTP's supervisors: Supervisor, DynamicSupervisor, Task.Supervisor, ...
+      finally: [Laws.no_orphan_workers(:supervisor, nil: :sup)],
+      cover: [one_ran: Laws.covers_workers(:supervisor, nil: :sup)]
+
+      # a server of your own, that keeps its children in its state
+      invariants: [Laws.no_orphan_workers({MyProps, :children}, nil: :pool)]
+
+      def children(view, pool), do: Map.keys(view.state[pool].children)
+
+  An **owner** is a process that starts others and has a record of them, by
+  which it lists, restarts and stops them. `instances` names the owners: a
+  process of the scenario, or a name that a process has registered during the
+  run (`[nil: MyApp.Sup]`, with `nodes:` on the node it is listed under). An
+  instance that is neither is only an argument of your function.
+
+  `children` says where the record is. `:supervisor` reads the state of an
+  OTP supervisor, and of each supervisor among its children, and so on. `{Mod,
+  :function}`, called with the view and the instance, returns the pids of the
+  children (or names of processes of the scenario). Return what the owner
+  *acts* on: if `terminate_child` looks in one table and `which_children` in
+  another, it is the first that decides whether a child can be stopped.
+
+  A **worker** is every process that was started during the run, by anybody,
+  but for the owners. `keep: {Mod, :function}`, called with the view, returns
+  the pids of those that need no owner (a registry, a helper). A process that is
+  forgotten there is reported. Clients and servers of the scenario are no
+  workers.
+
+  The law, for all owners together:
+
+    * a living worker is the child of at least one owner. One that is not is an
+      **orphan**: nobody lists it, restarts it or stops it;
+    * the children of each owner are alive. A **dead child** is a record that
+      was never removed. (A child that waits for its restart is none.)
+
+  When it is asked:
+
+    * in `finally:`, at the end of a run, when everybody has read their
+      messages;
+    * in `invariants:`, in every state in which all living owners are at rest: a
+      server between two callbacks, with an empty mailbox, and no message, exit
+      or `DOWN` on its way to it. So an owner that has started a child and has not
+      recorded it yet, or has not heard yet that one has ended, breaks nothing.
+      `grace: :none` asks in every state, and fails in that window;
+    * with `nodes:` not while two nodes of the owners that are up have no link;
+      `when: :always` asks then too.
+
+  The reason of a counterexample names the processes and the steps in which
+  they were started or ended.
+
+  With this law the view has three more fields: `registered`, `%{name => pid}`
+  of the names registered during the run; `states`, `%{pid => state}` of every
+  living server; and `tables`, `%{table => rows}` of the ETS tables, by name or,
+  without one, by reference. With `nodes:` the names of processes and tables are
+  `{name, node}`.
+
+  What it cannot see:
+
+    * who started a process. A worker is an orphan until some owner has it,
+      also if none of them ever knew of it (use `keep:`), and it is nobody's
+      orphan if the wrong owner has it, or two have it (`exclusive_execution/1`
+      with the children of all owners);
+    * that an owner can do what its record promises: it reads the record, and
+      stops no child;
+    * a child that is told to end, whose record is already gone, and that lives
+      for some steps more is an orphan in `invariants:`. Use `finally:` for such
+      an owner;
+    * a child that a helper starts and tells the owner about later: the owner is
+      at rest meanwhile. An owner that is no server is at rest in every
+      `receive` without `after`, also in one for the answer to a start;
+    * that owners which copy their records to each other agree **after** the copy:
+      a copy that waits for a timer has not been made, and all are at rest.
+      `finally:` is about the ends that the scenario brings about, after the
+      copies that it drives. It says nothing about a run that never ends;
+    * no worker at all, or an owner that is never at rest, passes: use
+      `covers_workers/2`.
+  """
+  @spec no_orphan_workers(:supervisor | {module(), atom()}, instances(), keyword()) ::
+          GlaPlus.Scenario.law()
+  def no_orphan_workers(children, instances, opts \\ []) do
+    mode = mode!(opts, [:when, :keep, :grace])
+    grace = Keyword.get(opts, :grace, :busy)
+    keep = Keyword.get(opts, :keep)
+
+    unless grace in [:busy, :none] do
+      raise ArgumentError,
+            "no_orphan_workers: grace: is :busy (nothing is asked while an owner is) or :none, got #{inspect(grace)}"
+    end
+
+    {Distributed, :no_orphan_workers,
+     [children!(children), instances!(instances), keep && function!(keep), grace, mode]}
+  end
+
+  @doc """
+  For `cover:`, a state in which an owner has a living child that was started
+  during the run, so that `no_orphan_workers/3` does not pass because nobody
+  started one. The arguments are those of that law.
+  """
+  @spec covers_workers(:supervisor | {module(), atom()}, instances()) :: GlaPlus.Scenario.law()
+  def covers_workers(children, instances),
+    do: {Distributed, :covers_workers, [children!(children), instances!(instances)]}
 
   @doc """
   A request that began after its key had changed hands does not go to the old
@@ -1334,6 +1442,9 @@ defmodule GlaPlus.Laws do
   defp function!(other),
     do:
       raise(ArgumentError, "a law takes a function as {Module, :function}, got #{inspect(other)}")
+
+  defp children!(:supervisor), do: :supervisor
+  defp children!(other), do: function!(other)
 
   defp operations!(_law, :all), do: :all
   defp operations!(_law, [_ | _] = names), do: names

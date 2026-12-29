@@ -420,7 +420,9 @@ defmodule GlaPlus.Scenario do
   `:cover` and `:cover_finally`: the entries of `cover:` and
   `cover_finally:`, in the order of `covers/1`; `:leads_from` and then
   `:leads_to`: the two predicates of an entry of `leads_to:`; `:owners`:
-  the function that `GlaPlus.Laws.no_stale_routing/2` is given). The function is called with the view and then
+  the function that `GlaPlus.Laws.no_stale_routing/2` is given; `:told`: what
+  `GlaPlus.Laws.no_orphan_workers/3` found, asked for the reason of a
+  counterexample only). The function is called with the view and then
   `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
@@ -434,6 +436,7 @@ defmodule GlaPlus.Scenario do
              | :leads_from
              | :leads_to
              | :owners
+             | :told
              | :observe, module(), atom(), [arg()]}
           ]
   def elixir_props(%__MODULE__{} = s) do
@@ -451,10 +454,20 @@ defmodule GlaPlus.Scenario do
       for(law <- s.eventually, do: prop(:eventually, law)) ++
       Enum.flat_map(s.leads_to, fn {p, q} -> [prop(:leads_from, p), prop(:leads_to, q)] end) ++
       owners_props(s) ++
+      told_props(s) ++
       case s.observe do
         law when is_tuple(law) -> [prop(:observe, law)]
         _ -> []
       end
+  end
+
+  # (one for each entry of the law, with the same arguments)
+  defp told_props(s) do
+    for(
+      {GlaPlus.Laws.Distributed, :no_orphan_workers, args} <- s.invariants ++ s.finally,
+      do: {:told, GlaPlus.Laws.Distributed, :orphans, args}
+    )
+    |> Enum.uniq()
   end
 
   # (one function: the model notes what it returned in the states before)
@@ -867,6 +880,8 @@ defmodule GlaPlus.Scenario do
     fenced_in_order: 1,
     answered_agrees: 3,
     covers_unanswered: 4,
+    no_orphan_workers: 5,
+    covers_workers: 2,
     # (the two halves of answered/1)
     call_taken: 2,
     call_answered: 2
@@ -899,7 +914,7 @@ defmodule GlaPlus.Scenario do
     do: not (is_pid(t) or is_reference(t) or is_port(t) or is_function(t))
 
   defp check_law_names!(s) do
-    for {_kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s) do
+    for {kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s), kind != :told do
       case Map.get(@laws, fun) do
         arity when arity == length(args) ->
           :ok
@@ -947,6 +962,10 @@ defmodule GlaPlus.Scenario do
         {:quiescent_mailboxes, [names]} ->
           for name <- names, do: law_process!(s, fun, name)
 
+        # (the name of an owner can be one that is registered during the run)
+        {fun, [_children, instances | _]} when fun in [:no_orphan_workers, :covers_workers] ->
+          for {node, _owner} <- instances, do: law_owner_node!(s, fun, node)
+
         {:ends_linked, [nodes]} ->
           for node <- List.wrap(nodes), do: law_node!(s, fun, node)
 
@@ -987,6 +1006,9 @@ defmodule GlaPlus.Scenario do
         :ok
     end
   end
+
+  defp law_owner_node!(%{nodes: []}, _fun, nil), do: :ok
+  defp law_owner_node!(s, fun, node), do: law_node!(s, fun, node)
 
   defp law_process!(s, fun, name) do
     known = Keyword.keys(s.servers) ++ Keyword.keys(s.statems) ++ Keyword.keys(s.clients)

@@ -10,7 +10,8 @@ defmodule GlaPlus.Laws.Distributed do
   `fenced_writes/1`, `fenced_in_order/1`, `no_resurrection/2`, `monotonic_reads/1`,
   `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
   `causal_delivery/1`, `read_your_writes/1`, `eventually_recovered/2`,
-  `cleanup_on_return/2`, `resources_in_use/2`, `answered_agrees/3`), the two predicates of `GlaPlus.Laws.answered/1`
+  `cleanup_on_return/2`, `resources_in_use/2`, `answered_agrees/3`,
+  `no_orphan_workers/3`, `covers_workers/2`), the two predicates of `GlaPlus.Laws.answered/1`
   (`call_taken/3`, `call_answered/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -581,6 +582,178 @@ defmodule GlaPlus.Laws.Distributed do
 
     in_use == present and resources?(view, name, rest, present)
   end
+
+  @doc """
+  Every living process that was started during the run is a child of one
+  of the owners, an owner itself or one of `keep`, and no owner has a child
+  that is dead (`GlaPlus.Laws.no_orphan_workers/3`).
+  """
+  @spec no_orphan_workers(view(), term(), instances(), term(), :busy | :none, mode()) :: boolean()
+  def no_orphan_workers(view, children, instances, keep, grace, mode),
+    do: orphans(view, children, instances, keep, grace, mode) == []
+
+  @doc false
+  # What no_orphan_workers/6 finds: {:orphan, worker} and {:dead_child,
+  # owner, child}. The model prints it for the reason of a counterexample.
+  def orphans(view, children, instances, keep, grace, mode) do
+    seen = up(view, instances)
+
+    if applies?(view, seen, mode) do
+      {owners, rows} = owned(view, children, seen, [], [])
+
+      if grace == :busy and any_member?(owners, view.gla_busy) do
+        []
+      else
+        known = owners ++ child_pids(rows) ++ kept_pids(view, keep)
+        dead_children(view, rows) ++ unknown(view.started, known)
+      end
+    else
+      []
+    end
+  end
+
+  @doc "For `cover:`: an owner has a living child that was started during the run (`GlaPlus.Laws.covers_workers/2`)."
+  @spec covers_workers(view(), term(), instances()) :: boolean()
+  def covers_workers(view, children, instances) do
+    {_owners, rows} = owned(view, children, up(view, instances), [], [])
+    any_started?(view.started, child_pids(rows))
+  end
+
+  # {the owners' pids, [{owner, child}]}
+  defp owned(_view, _children, [], owners, rows), do: {owners, rows}
+
+  defp owned(view, children, [{node, instance} | rest], owners, rows) do
+    pid = owner_pid(view, node, instance)
+    mine = if is_pid(pid), do: [pid], else: []
+
+    {owners, rows} =
+      if children == :supervisor do
+        supervised(view, mine, owners, rows)
+      else
+        {mod, fun} = children
+        found = child_list(view, children, instance, apply(mod, fun, [view, instance]))
+        {mine ++ owners, rows_of(instance, found) ++ rows}
+      end
+
+    owned(view, children, rest, owners, rows)
+  end
+
+  # a process of the scenario, or a name that was registered during the run
+  # (on the node the instance is listed under, or as {name, node})
+  defp owner_pid(view, node, instance) do
+    case view.pids do
+      %{^instance => pid} ->
+        pid
+
+      _ ->
+        registered = view.registered
+
+        case registered do
+          %{^instance => pid} -> pid
+          %{{^instance, ^node} => pid} -> pid
+          _ -> instance
+        end
+    end
+  end
+
+  # Supervisors, and the supervisors among their children.
+  defp supervised(_view, [], owners, rows), do: {owners, rows}
+
+  defp supervised(view, [pid | rest], owners, rows) do
+    if :lists.member(pid, owners) do
+      supervised(view, rest, owners, rows)
+    else
+      found = sup_children(Map.get(view.states, pid), pid)
+      below = for child <- found, supervisor?(Map.get(view.states, child)), do: child
+      supervised(view, below ++ rest, [pid | owners], rows_of(pid, found) ++ rows)
+    end
+  end
+
+  defp supervisor?(%{__struct__: DynamicSupervisor}), do: true
+
+  defp supervisor?(state) when is_tuple(state),
+    do: tuple_size(state) >= 10 and elem(state, 0) == :state and strategy?(elem(state, 2))
+
+  defp supervisor?(_state), do: false
+
+  defp strategy?(strategy),
+    do: :lists.member(strategy, [:one_for_one, :one_for_all, :rest_for_one, :simple_one_for_one])
+
+  # (nil: not started, still in init/1, or dead)
+  defp sup_children(nil, _owner), do: []
+
+  defp sup_children(%{__struct__: DynamicSupervisor, children: children}, _owner),
+    do: running(Map.to_list(children))
+
+  defp sup_children(state, owner) do
+    cond do
+      not supervisor?(state) -> :erlang.error({:not_a_supervisor, owner})
+      elem(state, 2) == :simple_one_for_one -> only_pids(Map.keys(elem(elem(state, 4), 1)))
+      true -> only_pids(records(Map.values(elem(elem(state, 3), 1))))
+    end
+  end
+
+  # (a child that waits for its restart is kept under its old pid)
+  defp running([]), do: []
+  defp running([{_pid, {:restarting, _child}} | rest]), do: running(rest)
+  defp running([{pid, _child} | rest]), do: [pid | running(rest)]
+
+  # (a child without a process has :undefined, or {:restarting, pid})
+  defp only_pids([]), do: []
+  defp only_pids([one | rest]) when is_pid(one), do: [one | only_pids(rest)]
+  defp only_pids([_one | rest]), do: only_pids(rest)
+
+  defp records([]), do: []
+  defp records([child | rest]), do: [elem(child, 1) | records(rest)]
+
+  defp child_list(view, fun, instance, list) when is_list(list),
+    do: pids_of(view, fun, instance, list)
+
+  defp child_list(_view, fun, instance, other),
+    do: :erlang.error({:not_a_list, fun, instance, other})
+
+  defp pids_of(_view, _fun, _instance, []), do: []
+
+  defp pids_of(view, fun, instance, [one | rest]) do
+    pid = pid_of(view, one)
+    if not is_pid(pid), do: :erlang.error({:not_a_process, fun, instance, one})
+    [pid | pids_of(view, fun, instance, rest)]
+  end
+
+  defp kept_pids(_view, nil), do: []
+
+  defp kept_pids(view, {mod, fun} = keep),
+    do: child_list(view, keep, nil, apply(mod, fun, [view]))
+
+  defp rows_of(_owner, []), do: []
+  defp rows_of(owner, [pid | rest]), do: [{owner, pid} | rows_of(owner, rest)]
+
+  defp child_pids([]), do: []
+  defp child_pids([{_owner, pid} | rest]), do: [pid | child_pids(rest)]
+
+  defp dead_children(_view, []), do: []
+
+  defp dead_children(view, [{owner, pid} | rest]) do
+    if alive?(view, pid),
+      do: dead_children(view, rest),
+      else: [{:dead_child, owner, pid} | dead_children(view, rest)]
+  end
+
+  defp unknown([], _known), do: []
+
+  defp unknown([{pid, alive} | rest], known) do
+    if alive and not :lists.member(pid, known),
+      do: [{:orphan, pid} | unknown(rest, known)],
+      else: unknown(rest, known)
+  end
+
+  defp any_started?([], _pids), do: false
+
+  defp any_started?([{pid, alive} | rest], pids),
+    do: (alive and :lists.member(pid, pids)) or any_started?(rest, pids)
+
+  defp any_member?([], _all), do: false
+  defp any_member?([one | rest], all), do: :lists.member(one, all) or any_member?(rest, all)
 
   ## the instances that are looked at
 

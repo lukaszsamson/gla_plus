@@ -62,6 +62,13 @@
   late message behind. The reason names the operation, what it left and the
   step that made it. `GlaPlus.Operation` marks an operation in the program;
   `Laws.covers_operation/1` is a cover for its end.
+- `Laws.no_orphan_workers/3`: every living process that was started during the run
+  is the child of an owner (a supervisor of OTP, or a server that keeps a record
+  of what it starts), and no owner has a child that is dead. The reason names the
+  processes and the steps in which they were started or ended.
+  `Laws.covers_workers/2` is a cover for a child that ran.
+- A property function that raises in a call within another one is reported with
+  what it raised, not as calls deeper than `max_stack`.
 - `Laws.cleanup_on_return/2` checks a kept client's monitors and timers
   or all workers started during a run. Use `Laws.resources_in_use/2`
   in `cover:` to require acquisition.

@@ -466,6 +466,8 @@ receives the view.
 | `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See "What must follow". |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 | `Laws.resources_released(names, opts)` | (`invariants:` or `finally:`) an operation that is over left nothing it made: monitors, aliases, timers, links, processes, ETS tables, names, late messages. See "What an operation leaves". |
+| `Laws.no_orphan_workers(children, instances, opts)` | (`finally:` or `invariants:`) every living process that was started during the run is the child of an owner, and no owner has a child that is dead. The owners are `instances`; `children` is `:supervisor` (OTP's supervisors and those below them) or `{Module, :function}`, called with the view and the instance, that returns pids. See "Who owns a worker". |
+| `Laws.covers_workers(children, instances)` | (`cover:`) a state in which an owner has a living child that was started during the run. |
 | `Laws.no_stale_routing(owners, opts)` | (`invariants:`) a request that began after its key had changed hands does not go to the old owner. `owners` returns `[{key, pid}]`. See "What an operation leaves". |
 | `Laws.covers_operation(name)` | (`cover:`) a state in which a living process has completed the operation `name`. |
 
@@ -540,6 +542,37 @@ that exits and leaves nothing. It counts only the processes the client started
 itself (not those of another client, or of its own children). Use `cleanup_on_return/2` for a client that has to come
 back and a run that has to be clean then, `resources_released/2` for what
 one operation leaves.
+
+### Who owns a worker
+
+A supervisor, or a server of your own that starts processes, stops what is in
+its record and nothing else. A child whose record was lost runs until its node
+stops; a record whose process is dead stands for a child that does not run.
+
+```elixir
+%{...,
+  finally: [Laws.no_orphan_workers({MyProps, :children}, left: :pool, right: :pool)],
+  cover: [one_ran: Laws.covers_workers({MyProps, :children}, left: :pool, right: :pool)]}
+
+# where the record is: here an ETS table without a name, kept in the state
+def children(view, name) do
+  for {{^name, _node}, pid} <- view.registered,
+      {_id, child} <- view.tables[view.states[pid].table],
+      do: child
+end
+```
+
+An owner is a process of the scenario or a name that is registered during the
+run. A worker is every other process that was started during the run; `keep:
+{Module, :function}` returns the pids of those that need no owner. With this law
+the view also has `registered` (`%{name => pid}`), `states` (`%{pid => state}`)
+and `tables` (`%{table => rows}`); with `nodes:` the names are `{name, node}`.
+
+In `invariants:` the law asks when all owners are at rest, between two
+callbacks with nothing on its way to them. So the moment between the start of a child and
+its record breaks nothing (`grace: :none` asks then too). Owners that copy
+their records to each other are right after the copy: use `finally:` and let the
+scenario drive the copy.
 
 To compare two recovery paths, run each scenario with the same
 `observe:` function. Include the logical inputs and repaired state in
@@ -737,6 +770,11 @@ the old tag violates cancellation. For the corresponding program see
   it, `{:done, value}` without a reference of the operation, a `:global`
   lock or a process flag are not seen. A process that has ended has
   nothing left but the processes it started: use `keep_alive:`.
+- **`no_orphan_workers` reads records.** It does not know who started a
+  process, and tries to stop no child: have `children` return what the owner
+  looks at when it stops one. Two owners of one worker are no violation. In
+  `invariants:` a child whose record goes before it has ended is an orphan for
+  some steps, and so is one that a helper starts and reports later.
 - **`no_stale_routing` knows the owners that `owners` returned.** One
   that was never in a state's list is never an old one. A request that a
   helper process sends is not the operation's.

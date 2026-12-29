@@ -534,6 +534,12 @@ defmodule GlaPlus.Replay.Nodes do
           "the model has not said whether the run has ended in its last state, which the function may ask for"
         )
 
+      %{module: GlaPlus.Laws.Distributed, function: :no_orphan_workers} ->
+        not_asked(
+          property,
+          "it looks at the states, names and tables of processes started during the run, which are not read there"
+        )
+
       %{kind: kind, module: m, function: f, args: args} when kind in [:always, :finally] ->
         {:law, {m, f, args}}
 

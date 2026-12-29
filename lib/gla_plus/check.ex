@@ -1128,6 +1128,7 @@ defmodule GlaPlus.Check do
                 else: "the function is false in a state that is reached"
               ) <>
                 GlaPlus.Operation.Reason.text(prop, out) <>
+                orphans_text(prop, out) <>
                 if(args == [],
                   do: "",
                   else: "; it was given #{inspect(args)}" <> seen(out.trace, scenario)
@@ -1554,6 +1555,38 @@ defmodule GlaPlus.Check do
     end
   end
 
+  # What Laws.no_orphan_workers/3 found, as the model printed it, and the step
+  # in which each of those processes was started or ended.
+  defp orphans_text({_kind, GlaPlus.Laws.Distributed, :no_orphan_workers, _args}, out) do
+    # (two workers can each find such a state, and the trace is of one: when
+    # they do not say the same, it is not known)
+    case out.raw |> Output.printed("GLA_ORPHANS") |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+      [{:rec, %{"l" => found}}] -> ": " <> Enum.map_join(found, "; ", &orphan_text(&1, out.trace))
+      _ -> ""
+    end
+  end
+
+  defp orphans_text(_prop, _out), do: ""
+
+  defp orphan_text({:rec, %{"t" => [_orphan, {:rec, %{"p" => pid}}]}}, trace) do
+    "#{Value.pid(pid)}#{since_step(trace, pid, true, "started")} is alive and no owner has it as a child"
+  end
+
+  defp orphan_text({:rec, %{"t" => [_dead, owner, {:rec, %{"p" => pid}}]}}, trace) do
+    "#{short(owner)} has the child #{Value.pid(pid)}, which is dead#{since_step(trace, pid, false, "it ended")}"
+  end
+
+  defp since_step(trace, pid, alive?, how) do
+    trace
+    |> Enum.reverse()
+    |> Enum.take_while(&(Value.get(Value.get(&1.vars["status"], pid), "alive") == alive?))
+    |> List.last()
+    |> case do
+      nil -> ""
+      %{n: n} -> " (#{how} in step #{n - 1})"
+    end
+  end
+
   # What the view had in the last state of the trace, for the reason of a
   # law with arguments: `result` of the clients (and of what has ended),
   # `state` of the servers. (No trace: the law is false in the initial
@@ -1721,7 +1754,8 @@ defmodule GlaPlus.Check do
               [:gla_operation, :gla_left, :gla_completed, :gla_stale, :lost, :names, :tables] ++
                 GlaPlus.Operation.kinds(),
             else: []
-          )
+          ) ++
+          if(owners?(scenario), do: [:registered, :states, :tables, :gla_busy], else: [])
   end
 
   # Only project these resources for clients selected by a cleanup law.
@@ -1750,6 +1784,24 @@ defmodule GlaPlus.Check do
     do: Enum.any?(Scenario.elixir_props(scenario), &(elem(&1, 1) == GlaPlus.Operation))
 
   defp routes?(scenario), do: owners_index(scenario) != nil
+
+  # Whether the view has what a law of owners and their workers looks at
+  # (priv/tla/GlaOwners.inc).
+  defp owners?(scenario) do
+    Enum.any?(
+      Scenario.elixir_props(scenario),
+      &match?(
+        {_, GlaPlus.Laws.Distributed, law, _} when law in [:no_orphan_workers, :covers_workers],
+        &1
+      )
+    )
+  end
+
+  defp owners_text(scenario) do
+    if owners?(scenario),
+      do: File.read!(Path.join(RunDir.priv(), "tla/GlaOwners.inc")),
+      else: ""
+  end
 
   # (the function that says who owns what, among the functions of the view)
   defp owners_index(scenario) do
@@ -1958,9 +2010,24 @@ defmodule GlaPlus.Check do
               else: []
             ) ++
             if(routes?(scenario),
-              do: [gla_stale: "GlaStaleSeen", names: "GlaRouteNames", tables: "GlaRouteTables"],
+              do: [gla_stale: "GlaStaleSeen", names: "GlaRouteNames"],
               else: []
-            )
+            ) ++
+            cond do
+              owners?(scenario) ->
+                [
+                  registered: "GlaOwnerNames",
+                  states: "GlaOwnerStates",
+                  gla_busy: "GlaOwnerBusy",
+                  tables: "GlaOwnerTables"
+                ]
+
+              routes?(scenario) ->
+                [tables: "GlaRouteTables"]
+
+              true ->
+                []
+            end
 
         owed_text(scenario) <>
           """
@@ -1968,10 +2035,12 @@ defmodule GlaPlus.Check do
           GlaStateOf(p) == IF st[p] = NoneT THEN TAtom("nil") ELSE st[p]
           GlaStarted == LET gla_ix == SelectSeq([i \\in 1..Len(Spares) |-> i], LAMBDA i : ~Unborn(Spares[i])) IN TList([j \\in 1..Len(gla_ix) |-> TTup(<<TPid(Spares[gla_ix[j]]), GlaBool(Alive(Spares[gla_ix[j]]))>>)])
           GlaMessage(m) == CASE m.k = "info" -> m.msg [] m.k = "cast" -> TTup(<<TAtom("cast"), m.req>>) [] m.k = "call" -> TTup(<<TAtom("call"), m.req>>) [] m.k \\in {"reply", "event"} -> AsTerm(m) [] OTHER -> TAtom("system")
-          #{marks_text(scenario)}GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
+          #{marks_text(scenario)}#{owners_text(scenario)}GlaView == TMap([glaK \\in {#{Enum.map_join(Keyword.keys(fields), ", ", &atom/1)}} |-> CASE #{Enum.map_join(fields, " [] ", fn {k, v} -> "glaK = #{atom(k)} -> #{v}" end)}])
           """ <>
           (props
            |> Enum.with_index(1)
+           # (a law refers to its :told, which has to come first)
+           |> Enum.sort_by(&(elem(elem(&1, 0), 0) != :told))
            |> Enum.map_join("", fn
              {{kind, _mod, _fun, _args}, i} when kind in [:cover, :cover_finally] ->
                cover_text(kind, i)
@@ -1985,7 +2054,11 @@ defmodule GlaPlus.Check do
              {{:leads_to, _mod, _fun, _args}, i} ->
                cover_text(:cover, i) <> leads_to_text(i - 1)
 
-             {{kind, mod, _fun, _args}, i} ->
+             # (asked where the law is false, and nowhere else)
+             {{:told, _mod, _fun, _args}, i} ->
+               pv_def(i)
+
+             {{kind, mod, fun, args}, i} ->
                at =
                  if kind in [:always, :map, :owners],
                    do: "halt # <<>>",
@@ -2013,10 +2086,16 @@ defmodule GlaPlus.Check do
                    do:
                      " \\/ ~PrintT(<<\"GLA_MARKED\", <<gla_ops, GlaOpLeft#{if routes?(scenario), do: ", GlaStaleSeen"}>>>>)"
 
+               # (and one of owners whom it found: the next function of the view)
+               found =
+                 if kind in [:always, :finally] and fun == :no_orphan_workers,
+                   do:
+                     " \\/ ~PrintT(<<\"GLA_ORPHANS\", GlaPV#{1 + Enum.find_index(props, &(&1 == {:told, mod, :orphans, args}))}.val>>)"
+
                pv_def(i) <>
                  """
                  GlaPropOk#{i} == #{at} \\/ #{good} \\/ ~PrintT(<<"GLA_PROP", GlaPV#{i}>>)
-                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")#{told}#{ended}
+                 GlaElixir#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val = TAtom("true")#{told}#{found}#{ended}
                  """
            end))
       end
@@ -2115,12 +2194,13 @@ defmodule GlaPlus.Check do
   # as Via5 does for Step in GlaKernel.
   # (Settle: a helper the compiler wrote as process code called through a
   # return frame returns into the function here, as it does in a step of
-  # a process; without it the helper's value was taken for the function's)
+  # a process; without it the helper's value was taken for the function's.
+  # One that raises does not return, and is reported as what it raised)
   defp pv_def(i) do
     """
     GlaPV#{i} == LET gla_p == CHOOSE p \\in Procs : TRUE
                      gla_s == Settle(gla_p, Via2(GlaProp#{i}, gla_p, GlaView), <<>>)
-                 IN IF gla_s.stk = <<>> THEN gla_s.o ELSE [tag |-> "frames"]
+                 IN IF gla_s.stk = <<>> \\/ gla_s.o.tag = "exit" THEN gla_s.o ELSE [tag |-> "frames"]
     """
   end
 
@@ -2634,6 +2714,9 @@ defmodule GlaPlus.Check do
       props
       |> Enum.with_index(1)
       |> Enum.flat_map(fn
+        {{:told, _, _, _}, _} ->
+          []
+
         {{kind, _, _, _}, i}
         when kind in [
                :observe,

@@ -96,12 +96,15 @@ GlaConditions ==
 \* at: the state. open: gla_open after it. away, loops: the conditions with a
 \* step to another state, and to this one. said: `last` after each loop.
 \* to: each step to another state, its conditions and where it leads.
-GlaNoSteps == [no |-> 0, at |-> <<>>, open |-> <<>>, away |-> {}, loops |-> {}, said |-> {}, to |-> <<>>]
-GlaNoAnswer == [from |-> 1, to |-> 0, moves |-> FALSE, unmet |-> {}] \* (of no step)
+GlaNoSteps == [gla_of |-> 0, at |-> <<>>, open |-> <<>>, away |-> {}, loops |-> {}, said |-> {}, to |-> <<>>]
+\* (The new names are in no state on purpose: TLC orders the fields of all records
+\* by where it first reads a name, and the fingerprints of the states and which
+\* of several wrong runs it finds first follow from that.)
+GlaNoAnswer == [gla_from |-> 1, gla_to |-> 0, gla_moves |-> FALSE, gla_unmet |-> {}] \* (of no step)
 \* A new note: once for each state, before its steps. Register 6: what the last
 \* step that was asked about meets. Register 7: the number of the last step.
 GlaNoteBegins ==
-  /\ \E gla_at \in {GlaHere} : TLCSet(5, [GlaNoSteps EXCEPT !.at = gla_at, !.no = gla_no, !.open = GlaOpenNext])
+  /\ \E gla_at \in {GlaHere} : TLCSet(5, [GlaNoSteps EXCEPT !.at = gla_at, !.gla_of = gla_no, !.open = GlaOpenNext])
   /\ TLCSet(6, GlaNoAnswer) /\ TLCSet(7, gla_no)
 \* Notes one step. (Sets of one element: TLC works them out once. The step
 \* that changes nothing in a run that is over is none.)
@@ -130,12 +133,12 @@ GlaUnmet ==
   UNION {(g.away \ g.loops) \ UNION {g.to[n][1] : n \in {n \in 1..Len(g.to) : g.to[n][2] = gla_key}}
          : g \in {TLCGet(5)}, gla_key \in {GlaKey'}}
 GlaAnswered ==
-  \/ TLCGet(6).to = gla_no' /\ TLCGet(6).from = gla_no
-  \/ /\ TLCGet(5).no = gla_no \/ Assert(FALSE, "GLA_NOTE is of another state")
-     /\ TLCSet(6, IF GlaHere' = GlaHere THEN [from |-> gla_no, to |-> gla_no', moves |-> FALSE, unmet |-> GlaConditions]
-                  ELSE [from |-> gla_no, to |-> gla_no', moves |-> TRUE, unmet |-> GlaUnmet])
-GlaMoves(gla_any) == GlaAnswered /\ TLCGet(6).moves
-GlaMet(i) == GlaAnswered /\ i \notin TLCGet(6).unmet
+  \/ TLCGet(6).gla_to = gla_no' /\ TLCGet(6).gla_from = gla_no
+  \/ /\ TLCGet(5).gla_of = gla_no \/ Assert(FALSE, "GLA_NOTE is of another state")
+     /\ TLCSet(6, IF GlaHere' = GlaHere THEN [gla_from |-> gla_no, gla_to |-> gla_no', gla_moves |-> FALSE, gla_unmet |-> GlaConditions]
+                  ELSE [gla_from |-> gla_no, gla_to |-> gla_no', gla_moves |-> TRUE, gla_unmet |-> GlaUnmet])
+GlaMoves(gla_any) == GlaAnswered /\ TLCGet(6).gla_moves
+GlaMet(i) == GlaAnswered /\ i \notin TLCGet(6).gla_unmet
 GlaLiveFair(gla_any) ==
   \/ []<>GlaStays(0)
   \/ /\ []<><<GlaMoves(0)>>_gla_no

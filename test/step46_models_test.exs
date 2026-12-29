@@ -57,8 +57,12 @@ defmodule GlaPlus.Step46ModelsTest do
       # hears of the end by a message of its own, so the entry is still
       # there in some runs, on the BEAM about 1 in 130; step 40)
       case unquote(fun == :registry_down) do
-        true -> assert expected in results and length(results) == 2
-        false -> assert results == [expected]
+        true ->
+          assert expected in results and length(results) == 2,
+                 "the BEAM gave #{inspect(expected)}, the model has #{inspect(results)}"
+
+        false ->
+          assert results == [expected]
       end
     end
   end

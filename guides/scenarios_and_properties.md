@@ -533,6 +533,14 @@ Here `Task.shutdown/2` can return while its helper is still exiting, so
 the example checks workers at the end. See `test/cleanup_laws_test.exs`
 for the race and the BEAM control.
 
+`resources_released/2` with a mark around the whole client function is not
+the same law. It says nothing of a client that was killed, and passes for one
+that exits and leaves nothing. It counts only the processes the client started
+itself (not those of another client, or of its own children), and no timer for a
+name that nobody has. Use `cleanup_on_return/2` for a client that has to come
+back and a run that has to be clean then, `resources_released/2` for what
+one operation leaves.
+
 To compare two recovery paths, run each scenario with the same
 `observe:` function. Include the logical inputs and repaired state in
 the observation. For example, return the acknowledged operations and

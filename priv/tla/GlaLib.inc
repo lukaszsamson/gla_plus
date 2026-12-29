@@ -417,6 +417,13 @@ WhereisG(x, h) == IF IsPid(x) THEN Ok(x)
                   ELSE IF GlaViaOther(x) THEN Err(TTup(<<TAtom("$gla_unsupported"), TAtom(GlaViaText(x))>>))
                   ELSE IF ViaBad(x, h.rgk, h.alive) THEN BadArg
                   ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(TAtom("nil"))
+\* erlang:module_loaded/1: the modules in the model are loaded, of others it
+\* is not known.
+ModuleLoaded(x, gla_mods) ==
+  IF ~IsAtom(x) THEN BadArg
+  ELSE IF x \in gla_mods THEN Ok(True)
+  ELSE Err(TTup(<<TAtom("$gla_unsupported"),
+                  TAtom("erlang:module_loaded/1 of " \o x.a \o ", which is neither a module of the scenario nor of a library the model has: whether it is loaded is not known")>>))
 \* Process.whereis/1 (none = nil) and erlang:whereis/1 (undefined): atoms only
 WhereisA(x, none, h) == IF ~IsAtom(x) THEN BadArg
                         ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(none)
@@ -1000,6 +1007,11 @@ EtsInfo1(self, t, h) ==
   LET items == <<"owner", "size", "type", "protection", "keypos", "named_table", "name", "id", "heir">>
   IN  GlaInfo(self, t, TRUE, h, LAMBDA tab :
         TList([i \in 1..Len(items) |-> TTup(<<TAtom(items[i]), EtsInfoItem(tab, t, TAtom(items[i]))>>)]))
+\* whereis(Name): the reference of the table that has the name (the other
+\* operations take it as they take the name, TabKey), or undefined. A look at
+\* the name, like info/2.
+EtsWhereis(self, name, h) ==
+  IF ~IsAtom(name) THEN BadArg ELSE GlaInfo(self, name, FALSE, h, LAMBDA tab : tab.id)
 
 \* ---- match specifications --------------------------------------------------
 RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _, _), MsEvalSeq(_, _, _, _, _),

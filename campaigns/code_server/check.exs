@@ -1,6 +1,9 @@
 alias Campaign.Loader
 
-for {action, blocker} <- [ensure: ":erlang.module_loaded/1", start: ":ets.whereis/1"] do
+for {action, blocker} <- [
+      ensure: "erlang:module_loaded/1 of gla_loader_sample",
+      start: ":erlang.pre_loaded/0"
+    ] do
   result =
     GlaPlus.Check.run(%{
       name: "code_server_#{action}",

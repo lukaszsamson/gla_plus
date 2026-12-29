@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `:ets.whereis/1`: the reference of a named table, which the other ETS
+  functions take, or `:undefined`. `:erlang.module_loaded/1`: `true` for the
+  modules of the scenario and of the libraries the model has; for another
+  module the check stops and names it.
 - A name `{:via, module, name}` with a module other than `Registry` stops the
   check as unsupported and says which module, in a call, a cast, a stop,
   `GenServer.whereis/1` and a start. Before, the name was nobody's without a

@@ -256,7 +256,8 @@ defmodule GlaPlus.Compiler do
     {:give_away, 3} => "EtsGiveAway",
     {:setopts, 2} => "EtsSetopts",
     {:info, 2} => "EtsInfo2",
-    {:info, 1} => "EtsInfo1"
+    {:info, 1} => "EtsInfo1",
+    {:whereis, 1} => "EtsWhereis"
   }
 
   # Library modules without effects: translated from their own Core Erlang
@@ -665,6 +666,21 @@ defmodule GlaPlus.Compiler do
     {:erlang, :spawn, 4}
   ]
 
+  # The modules whose code is in the model: the scenario's, the libraries
+  # that are translated, and those with calls that the compiler knows.
+  defp modelled_mods do
+    known =
+      for calls <- [@intrinsics, @prelude, @pdict],
+          {mod, _, _} <- Map.keys(calls),
+          do: mod
+
+    starts = for {mod, _, _} <- @starts, do: mod
+
+    Process.get(:gla_mods)
+    |> MapSet.union(MapSet.new([:erlang, :ets] ++ @library ++ known ++ starts))
+    |> Enum.sort()
+  end
+
   defp supported_other?(mod, fun, arity) do
     (mod == :erlang and is_map_key(@bifs, {fun, arity})) or
       is_map_key(@intrinsics, {mod, fun, arity}) or
@@ -720,6 +736,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} in [
         {Process, :send, 3},
         {Code, :ensure_loaded, 1},
+        {:erlang, :module_loaded, 1},
         {:erlang, :send, 3},
         {:erlang, :garbage_collect, 0},
         {:erlang, :garbage_collect, 1}
@@ -5341,7 +5358,7 @@ defmodule GlaPlus.Compiler do
         end
 
         vs =
-          if fun == :new or {fun, arity} == {:select, 1} do
+          if fun in [:new, :whereis] or {fun, arity} == {:select, 1} do
             vs
           else
             [{table, fv} | rest] = vs
@@ -5463,6 +5480,15 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} == {Code, :ensure_loaded, 1} ->
         assume("Code.ensure_loaded/1 finds every module it is asked for")
         kf.({"TTup(<<TAtom(\"module\"), #{elem(hd(vs), 0)}>>)", fvs(vs)})
+
+      # erlang:module_loaded/1: there is no load state in the model
+      {mod, fun, arity} == {:erlang, :module_loaded, 1} ->
+        assume(
+          "erlang:module_loaded/1 is true for every module of the scenario and of the libraries the model has (another module stops the check)"
+        )
+
+        mods = Enum.map_join(modelled_mods(), ", ", &str_atom/1)
+        bif("ModuleLoaded", vs ++ [{"{#{mods}}", no_fv()}], ctx, k)
 
       {mod, fun, arity} == {GlaPlus.Prelude, :multi_send, 2} ->
         effect("OMultiSend", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})

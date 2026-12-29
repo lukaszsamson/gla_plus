@@ -781,9 +781,17 @@ defmodule GlaPlus.Laws do
   Use `quiescent_mailboxes/1` separately to check for late messages.
   Use covers to require acquisition and the return paths of interest.
 
-  `resources_released/2` asks the same of one marked operation, with more
-  kinds of resources (links, tables, names, late messages), and counts only
-  what the process itself made. This law needs no mark in the program.
+  `resources_released/2` is about one marked operation and has more kinds of
+  resources (links, tables, names, late messages). This law needs no mark in
+  the program. It is not that law with the whole client function as the
+  operation:
+
+  | | this law | `resources_released/2` |
+  |---|---|---|
+  | a client that exits or is killed | broken | what it left, if anything, of an operation that is over |
+  | living processes | all started in the run, by anybody | those that the process started itself |
+  | a pending timer for a name that nobody has | counts | does not |
+  | a monitor still on its way to another node | does not count yet | counts |
   """
   @spec cleanup_on_return(atom(), [resource()]) :: GlaPlus.Scenario.law()
   def cleanup_on_return(name, resources), do: resource_law!(:cleanup_on_return, name, resources)

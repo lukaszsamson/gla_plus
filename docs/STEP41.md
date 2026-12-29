@@ -9516,3 +9516,72 @@ failed, in 751, 778 and 771 s.
 
 Open: `Laws.cleanup_on_return/2` and `resources_released/2` ask nearly the
 same thing and only point to each other.
+
+## Step 207: two operations of the code server, and two cleanup laws
+
+**`:ets.whereis/1`.** The model has a named table under its name and keeps the
+table's reference beside it (`:ets.info(t, :id)`); every operation already takes
+either (`TabKey`). `whereis/1` gives that reference, or `:undefined`, and is
+`badarg` for what is no atom (`EtsWhereis` in `GlaLib.inc`). The reference of a
+table that was deleted is not that of the next one with its name. With
+`shared_ets` the look at the name is a use, as `:ets.info/2` is; without it the
+table of another process stops the check.
+
+**`:erlang.module_loaded/1`.** The model has no load state, and none was added:
+`true` for the modules of the scenario and of the libraries the model has (the
+result lists that as an assumption), `badarg` for what is no atom, and for
+another module the check stops and names it (`ModuleLoaded`). A stub can give
+another answer, as `campaigns/code_server/queue.exs` does.
+
+| function | model and BEAM |
+|---|---|
+| the start of `code_server:init/3`: rows by reference and by name | the same |
+| `select/3` with its continuation, `first`, `next`, `give_away/3` by reference | the same; the new owner is told the name |
+| no table, one without a name, a deleted one, its old reference | the same (`:undefined`, `badarg`) |
+| the table of a server that ends meanwhile | the model has the row, `badarg` and `:undefined`; 200 runs gave nothing else |
+| `module_loaded/1` of four modules; of what is no atom | the same |
+
+The probes of `campaigns/code_server`: `:code.ensure_loaded/1` of the sample
+still stops at `module_loaded/1`, now since the sample is no module of the
+scenario. The startup gets past `whereis/1` and stops four lines later at
+`:erlang.pre_loaded/0`. With that stubbed the next one is
+`:init.fetch_loaded/0`, then `:filename.append/2`. None of them is modelled.
+
+**`cleanup_on_return/2` stays a law of its own.** The question was whether it
+is `resources_released/2` for the whole client function. Both were run, as
+`invariants:` and as `finally:`, on the same programs with a mark around the
+client's function (those of step 205 with their own marks):
+
+| program | `cleanup_on_return` | `resources_released` |
+|---|---|---|
+| the task race of `test/cleanup_laws_test.exs`, broken and fixed, each resource | the same verdicts | |
+| a monitor and a timer that another client has on it | pass | pass |
+| `ask`, `deadline`, `helper`, `hire` of step 205 | the same verdicts | |
+| `every` of step 205, mended | broken: two monitors made outside the operations | pass |
+| a process that another client started | broken | pass |
+| a process that a child of the client started | broken | pass |
+| the client exits | broken | pass |
+| the client is killed | broken | pass |
+| a timer for a name nobody has | broken | pass |
+
+So four things differ: whether the client has to come back, whose processes
+count, whether a timer needs a living receiver (on the BEAM
+`Process.read_timer/1` finds this one), and a monitor on its way to another
+node, which counts for `resources_released/2` only (the same verdict in the
+one program tried, found earlier). Folding them would need an option for
+each. It would also not take the view's two fields away: `resources_in_use/2`
+asks what a client has while it runs, and `gla_left` is empty until the
+operation is over. The code is unchanged; the guide and the docs of the law say
+what differs, and four of the programs are tests.
+
+Tests: `test/step207_code_server_ops_test.exs`.
+
+Not covered: `:ets.whereis/1` with `nodes:` has no test of its own, nor has
+the replay of it. Whether a module of a library is loaded at that moment on the
+BEAM is not compared: one that nobody has used yet is not.
+
+Validation: the new tests, `test/cleanup_laws_test.exs` and
+`test/step205_laws_test.exs` in the full tier, 36 passed on each of the three
+pairs. `PARTS=4 scripts/check.sh`: 661 passed. `scripts/compare_checks.sh`
+against `1062b94` (default list): 104 checks, 0 different. The matrix was not
+run.

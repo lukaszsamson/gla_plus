@@ -32,10 +32,18 @@ used by the probe are specific to this implementation.
 
 The second command checks the two entry points separately using the
 installed `:code` and `:code_server` modules. It expects two unsupported
-operations on this version. The caller hits `:erlang.module_loaded/1`
-in `code.erl:573`. Server startup hits `:ets.whereis/1` in
-`code_server.erl:94`. Startup runs only in the generated model.
-Neither probe reaches the loading queue.
+operations on this version. The caller stops in `code.erl:573`, where
+`:erlang.module_loaded/1` asks about the sample: the model has no load state
+and answers only for the modules in it. Server startup now gets past
+`:ets.whereis/1` in `code_server.erl:94` and stops at `:erlang.pre_loaded/0`
+in line 98. Startup runs only in the generated model. Neither probe reaches
+the loading queue.
+
+With stubs, tried once: startup with `pre_loaded/0` stubbed stops at
+`:init.fetch_loaded/0` (line 99), with that stubbed too at
+`:filename.append/2` (line 106). With `module_loaded/1` stubbed to `false` the
+caller goes on to `:persistent_term.get(:code_server)`, which raises as no
+server has been started.
 
 ## Checking the queue separately
 

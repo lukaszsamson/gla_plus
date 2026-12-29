@@ -17,7 +17,7 @@ import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.Value;
 import util.SimpleFilenameToStream;
 
-// Pinned TLC 1.7.4. One model, one worker, at most one more search.
+// Pinned TLC 1.7.4. One model, one worker, fresh checker per search.
 // Keep the initialized Tool (SANY, definitions, constants and actions).
 // The queue, fingerprint set, trace and counters belong to a new checker.
 final class FollowUp {
@@ -38,17 +38,33 @@ final class FollowUp {
         tlc.process();
 
         Path tmp = Path.of(args[0]);
-        Path request = tmp.resolve("follow");
-        while (!Files.exists(request)) Thread.sleep(5);
-        List<String> lines = Files.readAllLines(request);
-        long start = System.currentTimeMillis();
-        FastTool tool = (FastTool) TLCGlobals.mainChecker.tool;
-        select(tool, lines.subList(1, lines.size()));
-        Path meta = Files.createDirectory(tmp.resolve("states"));
-        TLCGlobals.mainChecker = new ModelChecker(tool, meta.toString(), new NoopStateWriter(),
-                lines.get(0).equals("TRUE"), null, new FPSetConfiguration(), start);
-        TLCGlobals.mainChecker.modelCheck();
-        System.out.println("Finished in " + (System.currentTimeMillis() - start) + "ms");
+        for (int i = 2; ; i++) {
+            Path request = tmp.resolve("follow" + i);
+            while (!Files.exists(request)) Thread.sleep(5);
+            List<String> lines = Files.readAllLines(request);
+            long start = System.currentTimeMillis();
+            FastTool tool = (FastTool) TLCGlobals.mainChecker.tool;
+            boolean input = lines.get(0).equals("input");
+            if (input) {
+                if (tool.getInitStateSpec().size() != 1)
+                    throw new IllegalStateException("expected a single Init");
+                String name = "GlaInput" + i;
+                OpDefNode op = tool.getSpecProcessor().getRootModule().getOpDef(name);
+                Action init = new Action(op.getBody(), Context.Empty, op);
+                tool.getInitStateSpec().setElementAt(init, 0);
+                if (tool.getInitStateSpec().elementAt(0) != init)
+                    throw new IllegalStateException("TLC did not install " + name);
+                System.out.println("GLA input " + i);
+            } else {
+                select(tool, lines.subList(1, lines.size()));
+            }
+            Path meta = Files.createDirectory(tmp.resolve("states" + i));
+            TLCGlobals.mainChecker = new ModelChecker(tool, meta.toString(), new NoopStateWriter(),
+                    input || lines.get(0).equals("TRUE"), null, new FPSetConfiguration(), start);
+            TLCGlobals.mainChecker.modelCheck();
+            System.out.println("Finished in " + (System.currentTimeMillis() - start) + "ms");
+            if (!input) return;
+        }
     }
 
     private static void select(FastTool tool, List<String> names) {

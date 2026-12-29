@@ -23,7 +23,7 @@ defmodule GlaPlus.Check do
   """
 
   alias GlaPlus.{Compiler, Emit, Loader, RunDir, Scenario, TLC}
-  alias GlaPlus.TLC.{FollowUp, Output, Value}
+  alias GlaPlus.TLC.{FollowUp, Inputs, Output, Value}
 
   defstruct kind: nil,
             property: nil,
@@ -264,13 +264,55 @@ defmodule GlaPlus.Check do
             :no_unexpected_messages not in scenario.checks
       })
 
+    finish(scenario, result, System.monotonic_time(:millisecond) - started)
+  end
+
+  @doc """
+  Check a list of scenarios in order. With `GLA_SHARE_TLC=1`, compatible
+  groups of up to eight named scenarios can share initialization. Each
+  search still has its own queue, fingerprints, timeout and trace.
+  """
+  @spec run_many([Scenario.t() | map()]) :: [t()]
+  def run_many(scenarios) do
+    scenarios |> Enum.chunk_every(8) |> Enum.flat_map(&run_group/1)
+  end
+
+  defp run_group([single]), do: [run(single)]
+
+  defp run_group(group) do
+    scenarios = Enum.map(group, &Scenario.new/1)
+
+    if Inputs.compatible?(scenarios) do
+      built =
+        for scenario <- scenarios do
+          :timer.tc(fn -> build(scenario, trace_ets: false) end)
+        end
+
+      models = Enum.map(built, &elem(&1, 1))
+      results = Inputs.run(models, &run_input/1)
+
+      Enum.zip_with([scenarios, built, results], fn [scenario, {build_us, _}, {check_us, result}] ->
+        finish(scenario, result, div(build_us + check_us, 1000))
+      end)
+    else
+      Enum.map(scenarios, &run/1)
+    end
+  end
+
+  defp run_input(%__MODULE__{} = result), do: {0, result}
+
+  defp run_input(model) do
+    :timer.tc(fn -> check(model, %{cache: false, one_outcome_trace: true}) end)
+  end
+
+  defp finish(scenario, result, elapsed) do
     # (a result made before TLC ran says nothing of what was reached)
     result =
       if result.cover == [] and Scenario.covers(scenario) != [],
         do: %{result | cover: cover_entries(scenario, fn _i -> :not_known end)},
         else: result
 
-    log_timing(scenario, result, System.monotonic_time(:millisecond) - started)
+    log_timing(scenario, result, elapsed)
     result
   end
 
@@ -716,7 +758,8 @@ defmodule GlaPlus.Check do
           {Output.parse(raw), true}
 
         :miss ->
-          {tlc(dir, "MC.cfg", scenario) |> many_states(dir, scenario), false}
+          {tlc(dir, "MC.cfg", scenario, "MC.tla", model[:input]) |> many_states(dir, scenario),
+           false}
       end
 
     result = classify(result, out, compiled, dir, scenario) |> covered(out, scenario)
@@ -808,11 +851,12 @@ defmodule GlaPlus.Check do
   defp tla_files(%{props: props}),
     do: Enum.uniq([props | Path.wildcard(Path.join(Path.dirname(props), "*.tla"))])
 
-  defp tlc(dir, config, scenario, module \\ "MC.tla") do
+  defp tlc(dir, config, scenario, module \\ "MC.tla", input \\ nil) do
     t = System.monotonic_time(:millisecond)
 
     out =
       case TLC.run(dir,
+             input: input,
              config: config,
              module: module,
              timeout: scenario.timeout,

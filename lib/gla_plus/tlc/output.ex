@@ -30,7 +30,8 @@ defmodule GlaPlus.TLC.Output do
     }
   end
 
-  defp outcome(raw) do
+  @doc false
+  def outcome(raw) do
     cond do
       Regex.match?(~r/^(?:Error:|.*Exception in thread).*StackOverflowError/m, raw) ->
         {:error, "TLC ran out of stack while evaluating an expression"}

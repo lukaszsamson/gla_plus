@@ -65,9 +65,9 @@
   `mix gla.profile --suite FILE` to total the phases and count JVM launches.
 - `scripts/matrix.sh --shard 1/2` and `--shard 2/2` split one test tier
   across two hosts. Run both shards on the same revision and version pair.
-- The full tier can reuse an initialized TLC model for a second search
-  of the same program. Each search has its own queue, fingerprints and
-  trace. See the results guide for the limits of `GLA_SHARE_TLC`.
+- `GlaPlus.Check.run_many/1` checks scenarios in order. With `GLA_SHARE_TLC=1`,
+  compatible inputs or a follow-up search of the same program can reuse
+  TLC initialization. Each search has its own queue, fingerprints and trace.
 - `GlaPlus.Laws.exclusive_execution/1` checks that concurrent operations
   use different keys, for example worker pids on loan from a pool.
 - A counterexample of `eventually:` without an end is the same one in every

@@ -2178,12 +2178,12 @@ defmodule GlaPlus.Check do
       text = """
       ------------------------------ MODULE GlaLive ------------------------------
       EXTENDS MC
-      VARIABLE gla_open
+      VARIABLES gla_open, gla_no
       GlaOpenNext == #{Enum.map_join(open, " @@ ", fn {i, _, was} -> "#{i} :> (#{was} /\\ ~GlaHolds#{holds[i]})" end)}
       GlaCallsSeen == <<#{calls}>>
       GlaLiveStep == #{if calls?(scenario), do: "GlaOwedStep", else: "Next"}
       #{File.read!(Path.join(RunDir.priv(), "tla/GlaLive.inc"))}
-      GlaLiveInit == GlaCoverInit /\\ TLCSet(5, GlaNoSteps) /\\ gla_open = (#{Enum.map_join(open, " @@ ", fn {i, first, _} -> "#{i} :> #{first}" end)})
+      GlaLiveInit == GlaCoverInit /\\ TLCSet(5, GlaNoSteps) /\\ TLCSet(6, GlaNoAnswer) /\\ gla_no = 0 /\\ gla_open = (#{Enum.map_join(open, " @@ ", fn {i, first, _} -> "#{i} :> #{first}" end)})
       #{Enum.map_join(open, "\n", fn {i, _, _} -> "GlaLive#{i} == GlaLiveFair(0) => ([]<>~GlaOpen(#{i}) \\/ <>[]GlaCutOff)" end)}
       =============================================================================
       """
@@ -2234,7 +2234,8 @@ defmodule GlaPlus.Check do
   # What could be done instead is asked in each of them as always (GlaFair).
   defp along({i, _name, config}, out, dir, scenario) do
     texts =
-      for {n, text} <- Output.state_texts(out.raw), do: {n, without(text, ~w(last gla_open))}
+      for {n, text} <- Output.state_texts(out.raw),
+          do: {n, without(text, ~w(last gla_open gla_no))}
 
     File.write!(Path.join(dir, "GlaAlong.tla"), """
     ------------------------------ MODULE GlaAlong ------------------------------

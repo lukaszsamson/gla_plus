@@ -2,7 +2,8 @@
 \* GlaLive: `eventually:` and `leads_to:` of a program with many states (step
 \* 201). Pasted into GlaLive.tla, which extends MC and is read only by the
 \* checks of its own configs. It comes after
-\*   VARIABLE gla_open   for each entry: what it asks for is still to come
+\*   VARIABLES gla_open, for each entry: what it asks for is still to come
+\*             gla_no    a number that tells the steps of a state apart (below)
 \*   GlaOpenNext         gla_open with what the predicates say of this state
 \*   GlaCallsSeen        what a predicate reads of `last` (GlaCallOf) and of
 \*                       gla_owed (GlaOwed.inc), or <<>>
@@ -25,6 +26,15 @@
 \* (With a tableau it comes back to states it has done. So the formulas here
 \* are []<> and <>[] of states and steps only, and gla_open has the history.)
 \* GlaKnown stops the check if the note is not of the state in question.
+\*
+\* TLC asks each of the 13 + 4n + n^2 conditions of each step. What the step
+\* meets is worked out for the first of them (step 208). The others know the step
+\* by gla_no: a step has the number of its state and one more for each step noted
+\* so far, so no two steps of one note have the same, and none has the number
+\* of the state it leaves. gla_no is not in the VIEW and no action reads it. It
+\* must not depend on the order in which TLC came to the states: TLC works
+\* out the last step of a trace again and looks for an equal state, gla_no too.
+\* TLC asks GlaStays, so GlaKnown, of each state before it asks of its steps.
 \*
 \* What is fair is what GlaFair says of the states with `last`, said of the
 \* views. Let i be a condition of GlaFair, s a view, and a loop a step from s
@@ -86,30 +96,47 @@ GlaConditions ==
 \* at: the state. open: gla_open after it. away, loops: the conditions with a
 \* step to another state, and to this one. said: `last` after each loop.
 \* to: each step to another state, its conditions and where it leads.
-GlaNoSteps == [at |-> <<>>, open |-> <<>>, away |-> {}, loops |-> {}, said |-> {}, to |-> <<>>]
+GlaNoSteps == [no |-> 0, at |-> <<>>, open |-> <<>>, away |-> {}, loops |-> {}, said |-> {}, to |-> <<>>]
+GlaNoAnswer == [from |-> 1, to |-> 0, moves |-> FALSE, unmet |-> {}] \* (of no step)
+\* A new note: once for each state, before its steps. Register 6: what the last
+\* step that was asked about meets. Register 7: the number of the last step.
+GlaNoteBegins ==
+  /\ \E gla_at \in {GlaHere} : TLCSet(5, [GlaNoSteps EXCEPT !.at = gla_at, !.no = gla_no, !.open = GlaOpenNext])
+  /\ TLCSet(6, GlaNoAnswer) /\ TLCSet(7, gla_no)
 \* Notes one step. (Sets of one element: TLC works them out once. The step
 \* that changes nothing in a run that is over is none.)
 GlaNote ==
-  \E gla_at \in {GlaHere} : \E gla_to \in {GlaKey'} :
-  \E g \in {IF TLCGet(5).at = gla_at THEN TLCGet(5) ELSE [GlaNoSteps EXCEPT !.at = gla_at, !.open = GlaOpenNext]} :
-  \E gla_loop \in {gla_to = gla_at[1] /\ g.open = gla_open} :
-    IF halt # <<>> \/ (gla_to = gla_at[1] /\ Terminal /\ Settled) THEN TLCSet(5, g)
+  \E g \in {TLCGet(5)} : \E gla_to \in {GlaKey'} :
+  \E gla_loop \in {gla_to = g.at[1] /\ g.open = gla_open} :
+    IF halt # <<>> \/ (gla_to = g.at[1] /\ Terminal /\ Settled) THEN TRUE
     ELSE \E gla_what \in {GlaStepOf(0)} :
            TLCSet(5, IF gla_loop THEN [g EXCEPT !.loops = @ \cup gla_what, !.said = @ \cup {last'}]
                      ELSE [g EXCEPT !.away = @ \cup gla_what, !.to = Append(@, <<gla_what, gla_to>>)])
-GlaLiveNext == GlaLiveStep /\ GlaNote /\ gla_open' = TLCGet(5).open
+GlaLiveNext ==
+  /\ GlaNoteBegins /\ GlaLiveStep /\ GlaNote /\ gla_open' = TLCGet(5).open
+  /\ TLCSet(7, TLCGet(7) + 1) /\ gla_no' = TLCGet(7)
 
 GlaKnown == TLCGet(5).at = GlaHere \/ Assert(FALSE, "GLA_NOTE is of another state")
 GlaOpen(i) == GlaKnown /\ TLCGet(5).open[i]
 GlaStays(gla_any) ==
   /\ GlaKnown
   /\ \E g \in {TLCGet(5)} : g.away = {} \/ (Cardinality(g.said) > 1 /\ g.away \subseteq g.loops)
-\* (asked of a step: the note must be of the state it leaves, as in GlaStays)
-GlaMet(i) ==
-  GlaKnown /\ \E g \in {TLCGet(5)} :
-    \/ i \notin g.away \/ i \in g.loops
-    \/ \E n \in 1..Len(g.to) : i \in g.to[n][1] /\ g.to[n][2] = GlaKey'
+\* The conditions that the step from this state to the next does not meet: all
+\* of them if it changes nothing. Worked out for the first condition that is
+\* asked of a step and kept in register 6 for the others. (The note must be of
+\* the state the step leaves, as in GlaStays.)
+GlaUnmet ==
+  \* (one element: TLC works out the key once)
+  UNION {(g.away \ g.loops) \ UNION {g.to[n][1] : n \in {n \in 1..Len(g.to) : g.to[n][2] = gla_key}}
+         : g \in {TLCGet(5)}, gla_key \in {GlaKey'}}
+GlaAnswered ==
+  \/ TLCGet(6).to = gla_no' /\ TLCGet(6).from = gla_no
+  \/ /\ TLCGet(5).no = gla_no \/ Assert(FALSE, "GLA_NOTE is of another state")
+     /\ TLCSet(6, IF GlaHere' = GlaHere THEN [from |-> gla_no, to |-> gla_no', moves |-> FALSE, unmet |-> GlaConditions]
+                  ELSE [from |-> gla_no, to |-> gla_no', moves |-> TRUE, unmet |-> GlaUnmet])
+GlaMoves(gla_any) == GlaAnswered /\ TLCGet(6).moves
+GlaMet(i) == GlaAnswered /\ i \notin TLCGet(6).unmet
 GlaLiveFair(gla_any) ==
   \/ []<>GlaStays(0)
-  \/ /\ []<><<TRUE>>_GlaHere
-     /\ \A i \in GlaConditions : []<><<GlaMet(i)>>_GlaHere
+  \/ /\ []<><<GlaMoves(0)>>_gla_no
+     /\ \A i \in GlaConditions : []<><<GlaMet(i)>>_gla_no

@@ -91,6 +91,8 @@ defmodule GlaPlus.NotedSteps do
          IN gla_can \\subseteq noted /\\ noted \\ gla_idle \\subseteq gla_can
       \\/ ~PrintT(<<"GLA_DIFFERS", "state", GlaCanAll(0), TLCGet(5).away, TLCGet(5).loops, last>>)
     GlaSameAlways == <>[]GlaSameState
+    \\* (all but gla_no, the number of a state, which would make every one new)
+    GlaSameView == <<GlaHere, sys, last>>
     =============================================================================
     """)
 
@@ -102,6 +104,7 @@ defmodule GlaPlus.NotedSteps do
         """
         INIT GlaLiveInit
         NEXT GlaLiveNext
+        VIEW GlaSameView
         CHECK_DEADLOCK FALSE
         ACTION_CONSTRAINT GlaSameStep
         PROPERTIES

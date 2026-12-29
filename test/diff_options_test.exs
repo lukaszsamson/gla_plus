@@ -116,6 +116,13 @@ defmodule GlaPlus.DiffOptionsTest do
 
   @tag :full
   @tag :tlc
+  test "MFA spawn accepts duplicate monitors and rejects malformed options" do
+    assert :ok = Diff.run(~w(--options :erlang.spawn_opt/4))
+    assert_received {:mix_shell, :info, ["13 matched, 0 different, 0 incomplete"]}
+  end
+
+  @tag :full
+  @tag :tlc
   test "an unsupported option is not a match" do
     assert catch_exit(Diff.run(~w(--options :atomics.new --case 3))) == {:shutdown, 2}
     assert_received {:mix_shell, :error, [out]}

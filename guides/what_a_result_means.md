@@ -269,6 +269,11 @@ valid options, invalid elements and duplicate options in both orders.
 `mix gla.diff --options :counters.new --case 4` isolates the duplicate
 `[:atomics, :atomics]`. The entire sweep is `mix gla.diff --options all`.
 
+The four-argument forms have their own targets. For example,
+`mix gla.diff --options :gen_server.start/4` checks the explicit
+registered name and link, and `mix gla.diff --options Process.spawn/4`
+checks the child's link and the tag of the monitor notification.
+
 These generated calls use literal options. Each case returns a small
 observation, such as a table's type, protection and key position, or
 the caught error kind and reason. A timer start checks acceptance of

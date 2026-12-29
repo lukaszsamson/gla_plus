@@ -5,6 +5,9 @@
 - `:ets.update_counter/3,4` now rejects integers inside an update list.
   A scalar increment is still valid. Previously, a mixed list could change
   an existing row or insert the default where the BEAM raises `:badarg`.
+- Direct `:erlang.spawn_opt` and `Process.spawn` calls with literal options
+  reject malformed entries and unknown keys in the caller. Repeating an
+  identical literal monitor requests a single notification.
 - `spawn_opt:` of a start (`GenServer`, `:gen_server`, `:gen_statem`, `Agent`,
   supervisors) is read option by option. One that the BEAM refuses
   (`[bogus: 1]`, `[priority: :bad]`, `[link: true]`) raises `ArgumentError` in

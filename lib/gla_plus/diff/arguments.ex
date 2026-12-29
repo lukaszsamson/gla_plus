@@ -1,6 +1,8 @@
 defmodule GlaPlus.Diff.Arguments do
   @moduledoc false
 
+  def helpers(_), do: ""
+
   # Keep a valid call first. Change one argument at a time, so that
   # exceptions from another invalid position cannot mask the result.
   @tuple {:a, :b}

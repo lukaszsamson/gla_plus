@@ -31,7 +31,7 @@ defmodule GlaPlus.Diff.Probes do
         rows
         |> Enum.chunk_every(12)
         |> Enum.reduce(counts, fn group, acc ->
-          results = batch(t, group, timeout)
+          results = batch(t, group, timeout, catalog.helpers(t))
 
           Enum.zip_reduce(group, results, acc, fn {{args, _}, id}, result, total ->
             report.(t, id, args, result)
@@ -44,7 +44,7 @@ defmodule GlaPlus.Diff.Probes do
 
   # An unsupported branch or a bound stops the entire search. Split only
   # that group. Never count an incomplete case as a successful comparison.
-  defp batch(target, group, timeout) do
+  defp batch(target, group, timeout, helpers) do
     ids = Enum.map(group, &elem(&1, 1))
 
     name =
@@ -61,7 +61,7 @@ defmodule GlaPlus.Diff.Probes do
 
     result =
       try do
-        File.write!(path, source(group, ids))
+        File.write!(path, source(group, ids, helpers))
         compare(path, name, ids, timeout)
       after
         File.rm(path)
@@ -79,7 +79,7 @@ defmodule GlaPlus.Diff.Probes do
 
       {:incomplete, _} ->
         {left, right} = Enum.split(group, div(length(group), 2))
-        batch(target, left, timeout) ++ batch(target, right, timeout)
+        batch(target, left, timeout, helpers) ++ batch(target, right, timeout, helpers)
     end
   end
 
@@ -97,7 +97,7 @@ defmodule GlaPlus.Diff.Probes do
     Diff.run_cases(s, ids, timeout)
   end
 
-  defp source(group, ids) do
+  defp source(group, ids, helpers) do
     clauses =
       for {{_, expression}, i} <- group do
         """
@@ -123,6 +123,7 @@ defmodule GlaPlus.Diff.Probes do
     end
 
     defmodule GlaPlus.OptionProbe do
+      #{helpers}
       def input(value), do: value
       def run do
         id = GlaPlus.Model.choose(#{inspect(ids, charlists: :as_lists)})

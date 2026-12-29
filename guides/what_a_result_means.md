@@ -217,6 +217,16 @@ runs that start workers, schedule message timers or lose a client.
 Use plain data for messages too. A client death before the snapshot
 makes the trial incomplete. Use `--exits` separately to study terminating clients.
 
+Use `--resources` to compare each normal return together with the
+client's links, the number of outgoing process monitors per target
+and the number of ETS tables it owns. The command waits for the same
+markers as `--mailboxes` before inspecting the parked clients. Both
+modes require all clients in `keep_alive`, without servers, workers
+or message timers. Monitor targets must be client pids. A registered
+name can change owners, so monitoring by name stops this comparison.
+It counts tables without comparing their contents or identity.
+A resource that disappeared before the snapshot is outside this check.
+
 Use a one-node scenario with an exhaustive search and no stubs,
 replacement `ebin` paths or disabled safety checks. Return plain data.
 The command cannot compare pids, references, ports or functions.

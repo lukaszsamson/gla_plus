@@ -98,8 +98,12 @@
 - `mix gla.diff SCENARIO.exs` compares client returns sampled on a single
   BEAM node with the full set of client returns in the bounded model.
   Add `--exits` to compare client exit reasons or `--mailboxes` to compare
-  the messages left after all clients return. The latter requires a
-  closed group of clients in `keep_alive`.
+  the messages left after all clients return. `--resources` compares
+  direct monitors, links and counts of owned ETS tables. Mailboxes and
+  resources require a closed group of clients in `keep_alive`.
+- `mix gla.diff --options TARGET` checks generated option lists against
+  the BEAM, including duplicate keys and invalid elements. Use
+  `--options list` for the supported APIs and `--case N` to rerun one case.
 - `mix gla.profile SCENARIO.exs` breaks down one check by phase and
   shows each TLC run, including retries and observation searches.
   Set `GLA_PHASES` to an absolute file path during a suite run and use

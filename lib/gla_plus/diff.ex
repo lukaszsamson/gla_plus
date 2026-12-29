@@ -117,11 +117,11 @@ defmodule GlaPlus.Diff do
       s.allow_crash or s.skip_generic != [] ->
         {:incomplete, "requires all generic safety checks"}
 
-      mode == :mailboxes and (s.servers != [] or s.statems != []) ->
-        {:incomplete, "--mailboxes requires a scenario with only clients"}
+      mode in [:mailboxes, :resources] and (s.servers != [] or s.statems != []) ->
+        {:incomplete, "--#{mode} requires a scenario with only clients"}
 
-      mode == :mailboxes and Keyword.keys(s.clients) -- s.keep_alive != [] ->
-        {:incomplete, "--mailboxes requires every client in keep_alive"}
+      mode in [:mailboxes, :resources] and Keyword.keys(s.clients) -- s.keep_alive != [] ->
+        {:incomplete, "--#{mode} requires every client in keep_alive"}
 
       mode != :exits and s.expect_exit != [] ->
         {:incomplete, "requires normal returns (use --exits with expect_exit)"}
@@ -158,27 +158,33 @@ defmodule GlaPlus.Diff do
     }
 
     projected =
-      if mode == :mailboxes do
+      if mode in [:mailboxes, :resources] do
+        {file, extra} =
+          if mode == :mailboxes,
+            do: {"GlaDiffMailboxes", []},
+            else: {"GlaDiffResources", ["GlaDiffDirectMonitors"]}
+
         %{
           projected
           | observe: true,
-            props: Path.join(RunDir.priv(), "diff/GlaDiffMailboxes.tla"),
-            invariants: ~w(GlaDiffNoWorkers GlaDiffNoTimers GlaDiffNoExits)
+            props: Path.join(RunDir.priv(), "diff/#{file}.tla"),
+            invariants: ~w(GlaDiffNoWorkers GlaDiffNoTimers GlaDiffNoExits) ++ extra
         }
       else
         projected
       end
 
-    elixir = mode != :mailboxes
+    elixir = mode not in [:mailboxes, :resources]
 
     case Check.run(projected) do
       %{kind: :pass, exhaustive: true, terminals: [_ | _] = ends, elixir_terminals: ^elixir} ->
         clients = Keyword.keys(s.clients)
+        projection = if mode == :resources, do: {:resources, clients}, else: mode
 
         outcomes =
           for results <- ends, into: MapSet.new() do
             for name <- clients, into: %{} do
-              {name, model_outcome(results, name, mode)}
+              {name, model_outcome(results, name, projection)}
             end
           end
 
@@ -192,6 +198,25 @@ defmodule GlaPlus.Diff do
     end
   catch
     {:incomplete, _} = failure -> failure
+  end
+
+  defp model_outcome(results, name, {:resources, clients}) do
+    [value, tables, edges] = Value.get(results, {:mv, Atom.to_string(name)})
+
+    entries =
+      for q <- clients do
+        [linked, count] = Value.get(edges, {:mv, Atom.to_string(q)})
+        {q, linked, count}
+      end
+
+    # Client names come from the scenario. Even :function is an ordinary
+    # name here. Only the return can contain an encoded model value.
+    %{
+      return: outcome(name, {:ok, Value.to_elixir(value)}, :resources, :model),
+      tables: tables,
+      links: Enum.sort(for {q, true, _} <- entries, do: q),
+      monitors: for({q, _, n} <- entries, n > 0, into: %{}, do: {q, n})
+    }
   end
 
   defp model_outcome(results, name, :mailboxes) do
@@ -240,8 +265,8 @@ defmodule GlaPlus.Diff do
         {name, outcome(name, result, mode, :beam)}
       end
 
-    if mode == :mailboxes do
-      {:ok, mailboxes(clients, ref, results)}
+    if mode in [:mailboxes, :resources] do
+      {:ok, snapshot(clients, ref, results, mode)}
     else
       {:ok, results}
     end
@@ -252,23 +277,68 @@ defmodule GlaPlus.Diff do
   # Wait for every return before sending any control messages. Each
   # client waits for a marker from each sender, so even delayed messages
   # precede that sender's marker. Nothing depends on a quiet period.
-  defp mailboxes(clients, ref, results) do
+  defp snapshot(clients, ref, results, mode) do
     senders = Enum.map(clients, &elem(&1, 1))
-    for pid <- senders, do: send(pid, {ref, :snapshot, senders})
+    for pid <- senders, do: send(pid, {ref, :snapshot, senders, mode})
 
     # A missing sender can leave every other client waiting for its
     # marker. Watch all the monitors while collecting each snapshot.
     monitors = Map.new(clients, fn {name, _, mon} -> {mon, name} end)
 
-    for {name, pid, _} <- clients, into: %{} do
-      receive do
-        {^ref, ^pid, :messages, messages} ->
-          observ = %{return: Map.fetch!(results, name), messages: messages}
-          {name, outcome(name, {:ok, observ}, :mailboxes, :beam)}
+    messages =
+      for {name, pid, _} <- clients, into: %{} do
+        receive do
+          {^ref, ^pid, :messages, messages} ->
+            {name, messages}
 
-        {:DOWN, mon, :process, _, _} when is_map_key(monitors, mon) ->
-          throw({:incomplete, "#{monitors[mon]} died before the mailbox snapshot"})
+          {:DOWN, mon, :process, _, _} when is_map_key(monitors, mon) ->
+            what = if mode == :mailboxes, do: "mailbox", else: "resource"
+            throw({:incomplete, "#{monitors[mon]} died before the #{what} snapshot"})
+        end
       end
+
+    if mode == :resources do
+      resources(clients, results)
+    else
+      for {name, pending} <- messages, into: %{} do
+        obs = %{return: Map.fetch!(results, name), messages: pending}
+        {name, outcome(name, {:ok, obs}, :mailboxes, :beam)}
+      end
+    end
+  end
+
+  # Wait for the last marker before reading any client. A later client
+  # can still be processing an earlier link or unlink from another one.
+  defp resources(clients, results) do
+    names = Map.new(clients, fn {name, pid, _} -> {pid, name} end)
+
+    lookup = fn pid ->
+      case Map.fetch(names, pid) do
+        {:ok, name} -> name
+        :error -> throw({:incomplete, "resource target is not a client pid"})
+      end
+    end
+
+    tables = Enum.frequencies_by(:ets.all(), &:ets.info(&1, :owner))
+
+    for {name, pid, _} <- clients, into: %{} do
+      info =
+        Process.info(pid, [:links, :monitors]) ||
+          throw({:incomplete, "#{name} died during the resource snapshot"})
+
+      monitors =
+        Enum.frequencies_by(info[:monitors], fn
+          {:process, target} when is_pid(target) -> lookup.(target)
+          _ -> throw({:incomplete, "only direct process monitors can be compared"})
+        end)
+
+      {name,
+       %{
+         return: Map.fetch!(results, name),
+         tables: Map.get(tables, pid, 0),
+         links: info[:links] |> Enum.map(lookup) |> Enum.sort(),
+         monitors: monitors
+       }}
     end
   end
 
@@ -349,10 +419,11 @@ defmodule GlaPlus.Diff do
 
   defp park(parent, ref) do
     receive do
-      {^ref, :snapshot, senders} ->
+      {^ref, :snapshot, senders, mode} ->
         for pid <- senders, do: send(pid, {ref, :marker, self()})
         for pid <- senders, do: receive(do: ({^ref, :marker, ^pid} -> :ok))
-        send(parent, {ref, self(), :messages, drain([])})
+        messages = if mode == :mailboxes, do: drain([]), else: []
+        send(parent, {ref, self(), :messages, messages})
         park(parent, ref)
 
       {^ref, :stop} ->

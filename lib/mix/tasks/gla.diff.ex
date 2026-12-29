@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Gla.Diff do
   @shortdoc "Compares sampled BEAM client outcomes with exhaustive model outcomes"
   @moduledoc """
-      mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes]
+      mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources]
 
       mix gla.diff --options TARGET [--case N] [--timeout SECONDS]
 
@@ -31,8 +31,13 @@ defmodule Mix.Tasks.Gla.Diff do
   clients-only scenario without additional processes or message
   timers, so all senders take part in the snapshot.
 
+  With `--resources`, compare each normal return, direct outgoing
+  monitor counts by client, links to clients and the number of ETS
+  tables owned by each client. The same restrictions as for mailboxes
+  apply. All monitors must be of client pids.
+
   Use plain data. Pids, ports, references and functions cannot
-  be compared across VMs. In either optional mode, literal data matching
+  be compared across VMs. In these modes, literal data matching
   the model's encodings (`:function`, `{:pid, name}`, `{:ref, name, n}`
   or `{:ets, name, n}` with a binary name) gives status 2. So does
   an exit reason shaped like `{reason, list}`, since the model
@@ -63,7 +68,8 @@ defmodule Mix.Tasks.Gla.Diff do
           trials: :integer,
           timeout: :integer,
           exits: :boolean,
-          mailboxes: :boolean
+          mailboxes: :boolean,
+          resources: :boolean
         ]
       )
 
@@ -71,16 +77,17 @@ defmodule Mix.Tasks.Gla.Diff do
 
     valid =
       if opts[:options] do
-        paths == [] and not Enum.any?([:exits, :mailboxes, :trials], &Keyword.has_key?(opts, &1)) and
+        paths == [] and
+          not Enum.any?([:exits, :mailboxes, :resources, :trials], &Keyword.has_key?(opts, &1)) and
           (is_nil(opts[:case]) or (opts[:case] > 0 and opts[:options] not in ["all", "list"]))
       else
-        !(opts[:exits] && opts[:mailboxes]) and length(paths) == 1 and
+        Enum.count([:exits, :mailboxes, :resources], &opts[&1]) <= 1 and length(paths) == 1 and
           Keyword.get(opts, :trials, 10) > 0 and is_nil(opts[:case])
       end
 
     unless valid and invalid == [] and timeout in 1..4_294_967 do
       raise ArgumentError,
-            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes] or mix gla.diff --options TARGET [--case N] [--timeout SECONDS]"
+            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources] or mix gla.diff --options TARGET [--case N] [--timeout SECONDS]"
     end
 
     Mix.Task.run("compile")
@@ -108,6 +115,7 @@ defmodule Mix.Tasks.Gla.Diff do
     {mode, what, label} =
       cond do
         opts[:exits] -> {:exits, "returns and exits", "outcomes"}
+        opts[:resources] -> {:resources, "returns and resources", "outcomes"}
         opts[:mailboxes] -> {:mailboxes, "returns and mailboxes", "outcomes"}
         true -> {:returns, "returns only", "returns"}
       end

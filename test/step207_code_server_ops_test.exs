@@ -91,8 +91,7 @@ defmodule GlaPlus.Step207CodeServerOpsTest do
     for {name, client, more, resource, kind} <- [
           {"a process of another client", :idle, [clients: [bob: :starts]], :workers, :processes},
           {"a process of a process", :grandchild, [], :workers, :processes},
-          {"a client that exits", :exits, [expect_exit: [owner: :boom]], :timers, :timers},
-          {"a timer for a name nobody has", {:free_name, [false]}, [], :timers, :timers}
+          {"a client that exits", :exits, [expect_exit: [owner: :boom]], :timers, :timers}
         ] do
       @tag :full
       test "#{name}" do
@@ -107,11 +106,22 @@ defmodule GlaPlus.Step207CodeServerOpsTest do
       end
     end
 
-    test "on the BEAM the timer for a name nobody has is there" do
+    # (a difference until this was mended: resources_released/2 took a timer
+    # for pending only if its receiver was a living process)
+    test "a timer for a name nobody has is left for both, as on the BEAM" do
       GlaPlus.Loader.compile_file("test/fixtures/two_cleanup_laws.ex")
       timer = Fix.TwoCleanupLaws.free_name(true)
       assert is_integer(Process.read_timer(timer))
       Process.cancel_timer(timer)
+
+      for {law, property} <- [
+            cleanup: "GlaPlus.Laws.Distributed.cleanup_on_return/3",
+            released: "GlaPlus.Laws.resources_released/2"
+          ] do
+        r = laws({{:free_name, [false]}, []}, [{law, :timers}])
+        assert r.kind == :counterexample, Check.format(r)
+        if law == :cleanup, do: assert(r.property == property)
+      end
     end
   end
 

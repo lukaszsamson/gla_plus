@@ -98,7 +98,7 @@ GlaOpLeftOf(p, e) ==
             \* way, and the monitor is in sys.mons)
             \cup {<<"monitors", d[2]>> : d \in {d \in sys.doomed : Len(d) = 7 /\ d[4] = "monitor" /\ d[3] = p /\ GlaOpNumber(e, RefOf(d[2])[2])}}
             \cup {<<"aliases", TRef(p, a.ref[2])>> : a \in {a \in sys.als : a.ref[1] = p /\ GlaOpNumber(e, a.ref[2])}}
-            \cup {<<"timers", TRef(p, t.ref[2])>> : t \in {t \in sys.timers : t.ref[1] = p /\ GlaOpNumber(e, t.ref[2]) /\ ~t.done /\ ~t.fly /\ LiveTimer(t)}}
+            \cup {<<"timers", TRef(p, t.ref[2])>> : t \in {t \in sys.timers : t.ref[1] = p /\ GlaOpNumber(e, t.ref[2]) /\ ~t.done /\ ~t.fly /\ ~t.gone /\ TimerHas(t)}}
             \cup {<<"tables", t>> : t \in {t \in DOMAIN heap[p].tabs :
                     LET gla_id == heap[p].tabs[t].id.e IN gla_id[1] = p /\ gla_id[2] >= e.gla_tab /\ gla_id[2] < e.gla_tabto}}
             \cup {<<"links", TPid(x[2])>> : x \in {x \in e.gla_made : x[1] = "links" /\ x[2] \in LinkedTo(p)}}

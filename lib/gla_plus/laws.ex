@@ -559,7 +559,7 @@ defmodule GlaPlus.Laws do
   | Kind | Still there |
   |---|---|
   | `:monitors`, `:aliases` | a monitor or an active alias of the process |
-  | `:timers` | a timer it started that has not fired, for a living process |
+  | `:timers` | a timer it started that has not fired and that `read_timer` still finds: not one for a pid whose process has ended, but one for a name, also a name that nobody has |
   | `:links` | a link it made |
   | `:processes` | a living process it started, itself: `spawn`, `start_link`. One that a supervisor started for it is the supervisor's |
   | `:tables` | an ETS table it created and still owns (not one it gave away) |
@@ -790,7 +790,6 @@ defmodule GlaPlus.Laws do
   |---|---|---|
   | a client that exits or is killed | broken | what it left, if anything, of an operation that is over |
   | living processes | all started in the run, by anybody | those that the process started itself |
-  | a pending timer for a name that nobody has | counts | does not |
   | a monitor still on its way to another node | does not count yet | counts |
   """
   @spec cleanup_on_return(atom(), [resource()]) :: GlaPlus.Scenario.law()

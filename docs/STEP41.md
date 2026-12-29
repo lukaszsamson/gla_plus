@@ -9585,3 +9585,15 @@ Validation: the new tests, `test/cleanup_laws_test.exs` and
 pairs. `PARTS=4 scripts/check.sh`: 661 passed. `scripts/compare_checks.sh`
 against `1062b94` (default list): 104 checks, 0 different. The matrix was not
 run.
+
+### After step 207: a timer for a name nobody has
+
+One of the differences that step 207 found between the two cleanup laws was
+a fault of `resources_released/2`: it took a timer for pending only if its
+receiver was a living process (`LiveTimer`), so a `Process.send_after/3` to a
+name that nobody has was not a leftover, while `read_timer` on the BEAM
+finds it. It now uses the test of `read_timer` (`TimerHas`, not cancelled),
+as `cleanup_on_return/2` does. The pinned difference in
+`test/step207_code_server_ops_test.exs` became a test that both laws fail
+for that program; no other expectation changed (35 passed: steps 205, 207
+and the cleanup laws, full tier, OTP 28).

@@ -96,6 +96,26 @@ defmodule GlaPlus.DiffOptionsTest do
 
   @tag :full
   @tag :tlc
+  test "named and MFA starts compare registration, links and Agent state" do
+    for target <- ~w(:gen_server.start/4 :gen_statem.start_link/4 Agent.start_link/4) do
+      assert :ok = Diff.run(["--options", target, "--case", "7"])
+      assert_received {:mix_shell, :info, ["MATCHED " <> result]}
+      assert result == "#{target} --case 7 [name: :first, name: :second]"
+    end
+  end
+
+  @tag :full
+  @tag :tlc
+  test "MFA spawn compares the link and the actual monitor tag" do
+    for target <- ~w(:erlang.spawn_opt/4 Process.spawn/4) do
+      assert :ok = Diff.run(["--options", target, "--case", "9"])
+      assert_received {:mix_shell, :info, ["MATCHED " <> result]}
+      assert result == "#{target} --case 9 [{:monitor, [tag: :job]}, :link]"
+    end
+  end
+
+  @tag :full
+  @tag :tlc
   test "an unsupported option is not a match" do
     assert catch_exit(Diff.run(~w(--options :atomics.new --case 3))) == {:shutdown, 2}
     assert_received {:mix_shell, :error, [out]}

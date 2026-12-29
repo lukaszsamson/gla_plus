@@ -1,0 +1,13 @@
+# scenario, mutant: fixed_* passes, every other one must give a counterexample
+reg_conflict no_conflict_exit
+reg_conflict conflict_untold
+reg_cut no_conflict_exit
+reg_handover_slow unregister_kept
+reg_death dead_kept
+reg_down lookup_dead
+reg_foreign fixed_unregister
+sup_terminate_remote terminated_kept
+sup_terminate_local terminated_kept
+sup_pid_rows fixed_pid_row
+sup_down no_takeover
+sup_down double_takeover

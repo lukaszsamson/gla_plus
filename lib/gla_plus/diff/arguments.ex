@@ -1,7 +1,7 @@
 defmodule GlaPlus.Diff.Arguments do
   @moduledoc false
 
-  def helpers(_), do: ""
+  alias GlaPlus.Diff.Storage
 
   # Keep a valid call first. Change one argument at a time, so that
   # exceptions from another invalid position cannot mask the result.
@@ -31,9 +31,12 @@ defmodule GlaPlus.Diff.Arguments do
     {":erlang.cancel_timer", [:ref], [[:self, :bad, 0, {}]]}
   ]
 
-  def targets, do: Enum.map(@calls, &elem(&1, 0))
+  @names Enum.map(@calls, &elem(&1, 0))
 
-  def probes(target) do
+  def targets, do: @names ++ Storage.targets()
+  def helpers(_), do: ""
+
+  def probes(target) when target in @names do
     {^target, args, variants} = List.keyfind(@calls, target, 0)
 
     changed =
@@ -46,6 +49,8 @@ defmodule GlaPlus.Diff.Arguments do
       {row, "#{target}(#{call})"}
     end
   end
+
+  def probes(target), do: Storage.cases(target)
 
   # Call across the module boundary to keep invalid literals from being
   # folded into a raise before the model or the VM executes the BIF.

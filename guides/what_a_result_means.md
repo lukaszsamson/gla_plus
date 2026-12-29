@@ -255,6 +255,12 @@ and non-tuples. Use `--case 2` to repeat just the zero-index call or
 `mix gla.diff --arguments all` for the entire sweep. In the printed
 arguments, `:self` and `:ref` stand for the caller and a fresh reference.
 
+For example, `mix gla.diff --arguments :ets.update_counter --case 14`
+checks whether a mixed list of tuples and integers inserts a default row
+before raising. The probe compares both the result and the row after the
+call. Storage probes create a fresh table, counter or atomic array for
+each case.
+
 Run `mix gla.diff --options list` for the supported entry points.
 For example, `mix gla.diff --options :counters.new` tries defaults,
 valid options, invalid elements and duplicate options in both orders.

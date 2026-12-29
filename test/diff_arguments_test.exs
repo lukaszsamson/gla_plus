@@ -25,6 +25,7 @@ defmodule GlaPlus.DiffArgumentsTest do
     assert :ok = Diff.run(~w(--arguments list))
     assert_received {:mix_shell, :info, [out]}
     assert out =~ ":erlang.binary_part"
+    assert out =~ ":ets.update_counter"
 
     for args <- [
           ~w(--arguments :unknown),
@@ -43,5 +44,13 @@ defmodule GlaPlus.DiffArgumentsTest do
   test "tuple position boundaries and invalid tuples agree with the BEAM" do
     assert :ok = Diff.run(~w(--arguments :erlang.element))
     assert_received {:mix_shell, :info, ["9 matched, 0 different, 0 incomplete"]}
+  end
+
+  @tag :full
+  @tag :tlc
+  test "an invalid counter update leaves the absent row absent" do
+    assert :ok = Diff.run(~w(--arguments :ets.update_counter --case 14))
+    assert_received {:mix_shell, :info, ["MATCHED " <> result]}
+    assert result =~ ":ets.update_counter --case 14 [:table, :missing, [{2, 1}, 1]"
   end
 end

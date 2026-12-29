@@ -34,20 +34,26 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   defp outcomes(r), do: Enum.uniq(for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob}))
 
+  # Keep timeouts and sleeps separate from TLC. In the other examples
+  # all the nodes need is the fixture already compiled in setup_all.
+  defp compare(scenario, trials) do
+    if scenario[:clock] do
+      {Check.run(scenario), trials.()}
+    else
+      ModelCase.with_peers(fn -> Check.run(scenario) end, trials)
+    end
+  end
+
   defp same(dir, left, right, {a, b}, opts \\ []) do
-    r = Check.run(Map.merge(scenario(left, right), Map.new(opts)))
+    {r, real} =
+      compare(Map.merge(scenario(left, right), Map.new(opts)), fn ->
+        TwoNodes.run(dir, Fix.DistributedCalls, left, right, Keyword.take(opts, [:auto_connect]))
+      end)
+
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     expected = {{:ok, a}, {:ok, b}}
     assert outcomes(r) == [expected]
-
-    assert TwoNodes.run(
-             dir,
-             Fix.DistributedCalls,
-             left,
-             right,
-             Keyword.take(opts, [:auto_connect])
-           ) ==
-             expected
+    assert real == expected
   end
 
   for {function, expected} <- [
@@ -80,11 +86,15 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   @tag :full
   test "halting the destination before or after the spawn reports noconnection", %{dir: dir} do
-    r = Check.run(scenario(:stopped, :park))
+    {r, real} =
+      compare(scenario(:stopped, :park), fn ->
+        TwoNodes.run(dir, Fix.DistributedCalls, :stopped, :park)
+      end)
+
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     expected = {{:ok, :noconnection}, {:exit, :"$nodedown"}}
     assert outcomes(r) == [expected]
-    assert TwoNodes.run(dir, Fix.DistributedCalls, :stopped, :park) == expected
+    assert real == expected
   end
 
   @tag :full
@@ -160,13 +170,13 @@ defmodule GlaPlus.Step140DistributedCallsTest do
       bob: {Fix.DistributedCalls, :idle, [{:pid, :alice}]}
     ]
 
-    r =
-      Check.run(
-        Map.merge(
-          %{s | clients: clients, name: s.name <> "_" <> Enum.join(extra, "_")},
-          Map.new(Keyword.delete(opts, :vacuous))
-        )
+    scenario =
+      Map.merge(
+        %{s | clients: clients, name: s.name <> "_" <> Enum.join(extra, "_")},
+        Map.new(Keyword.delete(opts, :vacuous))
       )
+
+    {r, real} = compare(scenario, fn -> on_nodes(dir, left, extra) end)
 
     # (where a process ends with the worker's reason in every run, no run
     # is without an abnormal exit: there is no pass, and the outcomes are
@@ -180,16 +190,13 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
     assert outcomes(r) == [{{:ok, expected}, {:ok, :ok}}]
 
-    same_on_nodes(dir, left, extra, expected)
+    assert Enum.uniq(real) == [{{:ok, expected}, {:ok, :ok}}]
   end
 
-  defp same_on_nodes(dir, left, extra, expected) do
-    real =
-      ModelCase.peer_trials(3, fn ->
-        TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
-      end)
-
-    assert Enum.uniq(real) == [{{:ok, expected}, {:ok, :ok}}]
+  defp on_nodes(dir, left, extra) do
+    ModelCase.peer_trials(3, fn ->
+      TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
+    end)
   end
 
   defp wrap(left, extra), do: :"#{left}_#{Enum.join(extra, "_")}"
@@ -336,22 +343,24 @@ defmodule GlaPlus.Step140DistributedCallsTest do
         bob: {Fix.DistributedCalls, right, [{:pid, :alice}]}
       ]
 
-      r =
-        Check.run(
-          Map.merge(%{s | clients: clients, name: "distributed_calls_interrupted_#{how}"}, %{
-            bounds: %{max_spawns: 2},
-            expect_exit: if(how in [:kill], do: [spawned1: :killed], else: []),
-            checks: [:one_outcome]
-          })
-        )
+      scenario =
+        Map.merge(%{s | clients: clients, name: "distributed_calls_interrupted_#{how}"}, %{
+          bounds: %{max_spawns: 2},
+          expect_exit: if(how in [:kill], do: [spawned1: :killed], else: []),
+          checks: [:one_outcome]
+        })
+
+      {r, real} =
+        compare(scenario, fn ->
+          TwoNodes.run(dir, Fix.DistributedCalls.Wrap, :"interrupted_#{how}", right)
+        end)
 
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       bob = if how in [:stop], do: {:exit, :"$nodedown"}, else: {:ok, :ok}
       expected = {{:ok, {{[], [:right]}, :none}}, bob}
       assert outcomes(r) == [expected]
 
-      assert TwoNodes.run(dir, Fix.DistributedCalls.Wrap, :"interrupted_#{how}", right) ==
-               expected
+      assert real == expected
     end
   end
 
@@ -501,7 +510,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
       assert outcomes(r) == [{{:ok, :badarg}, {:ok, :ok}}]
       key = wrap(:invalid, extra)
       assert Enum.any?(r.cover, &(&1.name == key and &1.status == :reached))
-      same_on_nodes(dir, :invalid, extra, :badarg)
+      assert Enum.uniq(on_nodes(dir, :invalid, extra)) == [{{:ok, :badarg}, {:ok, :ok}}]
     end
   end
 end

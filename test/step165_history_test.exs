@@ -57,17 +57,19 @@ defmodule GlaPlus.Step165HistoryTest do
   @tag :tlc
   @tag timeout: 180_000
   test "a feed serving a published batch and six ways it can go wrong" do
-    for {mode, failure} <- [
-          ok: nil,
-          extra: "demand_respected/2",
-          late: "no_events_after_cancel/2",
-          stale: "read_your_writes/2",
-          lost: "delivery_accounted_for/4",
-          offline: "eventually_recovered/3",
-          reversed: "causal_delivery/2"
-        ] do
-      r =
-        Check.run(%{
+    cases = [
+      ok: nil,
+      extra: "demand_respected/2",
+      late: "no_events_after_cancel/2",
+      stale: "read_your_writes/2",
+      lost: "delivery_accounted_for/4",
+      offline: "eventually_recovered/3",
+      reversed: "causal_delivery/2"
+    ]
+
+    scenarios =
+      for {mode, _} <- cases do
+        %{
           name: "history165_#{mode}",
           files: ["test/fixtures/history165.ex"],
           nodes: [left: [:alice], right: [:bob]],
@@ -80,8 +82,13 @@ defmodule GlaPlus.Step165HistoryTest do
             Laws.causal_delivery({H, :deliveries}),
             Laws.eventually_recovered({H, :probes}, 1)
           ]
-        })
+        }
+      end
 
+    results = Check.run_many(scenarios)
+    assert length(results) == length(cases)
+
+    for {{_, failure}, r} <- Enum.zip(cases, results) do
       if failure do
         assert r.kind == :counterexample and
                  r.property == "GlaPlus.Laws.Distributed." <> failure,

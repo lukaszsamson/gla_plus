@@ -78,6 +78,56 @@ defmodule GlaPlus.TLCFollowUpTest do
     assert Enum.sort(shared.terminals) == [1, 2]
   end
 
+  test "an input does not inherit reached covers or observations from a previous input" do
+    scenarios =
+      for {n, i} <- Enum.with_index([0, 1, 0]) do
+        %{
+          name: "follow_cover_#{i}",
+          files: ["test/fixtures/cover.ex"],
+          servers: [counter: {Fix.Cover.Counter, n}],
+          clients: [alice: {Fix.Cover, :bump, [{:pid, :counter}]}],
+          observe: {Fix.Cover, :bumped},
+          cover: [busy: {Fix.Cover, :busy}],
+          cover_finally: [two: {Fix.Cover, :over, [1]}]
+        }
+      end
+
+    results = compare_inputs(scenarios, 1)
+    assert Enum.map(results, & &1.kind) == [:not_covered, :pass, :not_covered]
+  end
+
+  test "a violation between two passing searches has its own trace and terminal set" do
+    scenarios =
+      for n <- [2, 1, 0] do
+        counter(%{
+          name: "follow_value_#{n}",
+          clients: [alice: {Client, :set, [{:pid, :counter}, n]}],
+          invariants: [{Props, :never_one}]
+        })
+      end
+
+    [first, failed, last] = compare_inputs(scenarios, 1)
+    assert first.kind == :pass and first.terminals == [2]
+    assert failed.kind == :counterexample and failed.trace != [] and failed.terminals == [1]
+    assert last.kind == :pass and last.terminals == [0]
+  end
+
+  test "a change of invariant requires a separate initialization" do
+    first = counter(%{name: "follow_unchecked"})
+    second = counter(%{name: "follow_invariant", invariants: [{Props, :never_one}]})
+    assert [%{kind: :pass}, %{kind: :counterexample}] = compare_inputs([first, second], 2)
+  end
+
+  defp compare_inputs(scenarios, launches) do
+    System.delete_env("GLA_SHARE_TLC")
+    stock = Enum.map(scenarios, &Check.run/1)
+    System.put_env("GLA_SHARE_TLC", "1")
+    {shared, times} = Profile.measure(fn -> Check.run_many(scenarios) end)
+    assert Enum.map(shared, &Comparison.facts/1) == Enum.map(stock, &Comparison.facts/1)
+    assert Enum.count(times, &(elem(&1, 0) == {:tlc, "MC.cfg", :launch})) == launches
+    shared
+  end
+
   @tag :tmp_dir
   test "a different view, transition or temporal property requires another launch", %{
     tmp_dir: dir

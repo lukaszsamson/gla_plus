@@ -84,16 +84,25 @@ counterexamples can agree. Neither command uses the result cache.
 ### Sharing one model between searches
 
 With `GLA_SHARE_TLC=1`, a check can reuse the JVM and the analyzed model
-for a second search. This applies when collecting terminal observations
-after a failure or finding a witness for `:one_outcome`. Each search
-gets its own queue, fingerprint set, trace and timeout. Both searches
-still appear in the timings. The JVM closes at the end of the check.
+when collecting terminal observations after a failure or finding a
+witness for `:one_outcome`. These follow-up searches require a model
+without coverage probes.
 
-This experimental option applies to single-worker exhaustive checks
-on Unix with the pinned TLC 1.7.4 and `javac` next to `java`. Custom TLA+,
-coverage, liveness and `GLA_FAST_FP=1` use separate launches. The helper
-compiles once per BEAM VM, so it pays off most in batches. It is off
-unless set, also in GLA+'s own test tiers.
+`GlaPlus.Check.run_many([first, second])` returns the results in order.
+With the same option it can also share initialization across up to eight
+distinctly named scenarios at a time. They must use the same sources
+and generate the same program and TLC configuration except for the
+initial process arguments. Each search starts with fresh coverage
+probes, queue, fingerprint set, trace and timeout. The original model
+files remain runnable in each scenario's directory. The JVM closes at
+the end of the group.
+
+Sharing is experimental and off by default, including in GLA+'s test
+tiers. It requires a single worker, exhaustive search on Unix, the
+pinned TLC 1.7.4 and `javac` next to `java`. Custom TLA+, liveness and
+`GLA_FAST_FP=1` use separate launches. Incompatible groups, including
+those with node restarts or `node_steps: :together`, run independently.
+The helper compiles once per BEAM VM.
 
 ### Reusing fingerprints in a long search
 

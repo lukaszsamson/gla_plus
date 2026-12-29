@@ -197,7 +197,7 @@ end
 defmodule GlaPlus.FairSteps.Recorder do
   @moduledoc """
   An ExUnit formatter that adds the scenarios of a test run to the file
-  GLA_SCENARIOS, those of `GlaPlus.Check.run/2` and of `prepare!/1`: `{key,
+  GLA_SCENARIOS, those of `GlaPlus.Check.run/2`, `run_many/1` and `prepare!/1`: `{key,
   scenario}`, one for each model (scripts/fair_steps.exs).
   """
   use GenServer
@@ -209,6 +209,7 @@ defmodule GlaPlus.FairSteps.Recorder do
     Code.ensure_loaded!(Check)
     :erlang.trace(:all, true, [:call, {:tracer, tracer}])
     1 = :erlang.trace_pattern({Check, :run, 2}, true, [:local])
+    1 = :erlang.trace_pattern({Check, :run_many, 1}, true, [:local])
     1 = :erlang.trace_pattern({Check, :prepare!, 1}, true, [:local])
     {:ok, tracer}
   end
@@ -237,8 +238,14 @@ defmodule GlaPlus.FairSteps.Recorder do
 
   defp collect(seen) do
     receive do
-      {:trace, _, :call, {Check, _, [scenario | _]}} -> collect(add(seen, scenario))
-      {:done, to} -> send(to, {:scenarios, for({key, {_, s}} <- seen, do: {key, s})})
+      {:trace, _, :call, {Check, :run_many, [scenarios]}} ->
+        collect(Enum.reduce(scenarios, seen, &add(&2, &1)))
+
+      {:trace, _, :call, {Check, _, [scenario | _]}} ->
+        collect(add(seen, scenario))
+
+      {:done, to} ->
+        send(to, {:scenarios, for({key, {_, s}} <- seen, do: {key, s})})
     end
   end
 

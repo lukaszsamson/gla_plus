@@ -55,13 +55,17 @@ defmodule GlaPlus.TLC do
 
   alias GlaPlus.TLC.FollowUp
 
-  # Only the original check and its optional second BFS share the port.
+  # One bounded group of inputs, or one check with its optional second BFS.
   # Closing it also ends a JVM waiting for a request that never came.
   @doc false
   def with_follow_up(dir, fun) do
     Process.put({FollowUp, dir}, :start)
     fun.()
   after
+    close_follow_up(dir)
+  end
+
+  defp close_follow_up(dir) do
     case Process.delete({FollowUp, dir}) do
       {port, tmp, _main} ->
         forget(port)
@@ -278,12 +282,15 @@ defmodule GlaPlus.TLC do
     timeout = Keyword.get(opts, :timeout, 300)
 
     result =
-      case Process.get({FollowUp, dir}) do
-        :start when config == "MC.cfg" ->
+      case {opts[:input], Process.get({FollowUp, dir})} do
+        {{group, i}, _} when config == "MC.cfg" ->
+          shared_input(group, i, opts, timeout) || launch(dir, config, opts, timeout, false)
+
+        {nil, :start} when config == "MC.cfg" ->
           Process.delete({FollowUp, dir})
           launch(dir, config, opts, timeout, true)
 
-        {port, tmp, main} when config in ["outcomes.cfg", "witness.cfg"] ->
+        {nil, {port, tmp, main}} when config in ["outcomes.cfg", "witness.cfg"] ->
           follow(port, tmp, main, dir, config, timeout) ||
             launch(dir, config, opts, timeout, false)
 
@@ -296,21 +303,58 @@ defmodule GlaPlus.TLC do
     result
   end
 
+  # A JVM that failed to start, exited early, or lost its place cannot
+  # serve the rest of the group. Use the original files from then on.
+  defp shared_input(group, i, opts, timeout) do
+    result =
+      case Process.get({FollowUp, group}) do
+        :start when i == 1 -> launch(group, "MC.cfg", opts, timeout, true)
+        {port, tmp, _} -> request(port, tmp, "MC.cfg", i, "input", timeout)
+        _ -> nil
+      end
+
+    case result do
+      {:timeout, _} ->
+        close_follow_up(group)
+        result
+
+      {:finished, raw} ->
+        if (i == 1 or String.starts_with?(raw, "GLA input #{i}\n")) and
+             not match?({:error, _}, GlaPlus.TLC.Output.outcome(raw)) do
+          result
+        else
+          close_follow_up(group)
+          nil
+        end
+
+      nil ->
+        close_follow_up(group)
+        nil
+    end
+  end
+
   defp follow(port, tmp, main, dir, config, timeout) do
-    with request when is_binary(request) <- FollowUp.request(dir, config),
-         {:os_pid, os_pid} <- Port.info(port, :os_pid) do
+    with data when is_binary(data) <- FollowUp.request(dir, config),
+         {status, raw} <- request(port, tmp, config, 2, data, timeout),
+         true <- status == :timeout or FollowUp.valid?(config, main, raw) do
+      {status, raw}
+    else
+      _ -> nil
+    end
+  end
+
+  defp request(port, tmp, config, i, data, timeout) do
+    if info = Port.info(port, :os_pid) do
+      {:os_pid, os_pid} = info
       GlaPlus.Profile.phase({:tlc, config, :initial})
-      File.write!(Path.join(tmp, "request"), request)
-      File.rename!(Path.join(tmp, "request"), Path.join(tmp, "follow"))
+      File.write!(Path.join(tmp, "request"), data)
+      File.rename!(Path.join(tmp, "request"), Path.join(tmp, "follow#{i}"))
       deadline = System.monotonic_time(:millisecond) + timeout * 1000
 
       case collect(port, os_pid, deadline, []) do
-        {out, :timeout} -> {:timeout, out}
-        {out, :finished} -> if FollowUp.valid?(config, main, out), do: {:finished, out}
+        {out, code} when code in [:timeout, :finished] -> {code, out}
         _ -> nil
       end
-    else
-      _ -> nil
     end
   end
 

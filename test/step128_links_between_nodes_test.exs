@@ -13,7 +13,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   have to show it.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -114,9 +114,18 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
   # the same outcomes with and without the option, the nodes' among them
   defp same(dir, funs, outcomes, opts \\ []) do
+    {_, seen} =
+      ModelCase.with_peers(
+        fn -> both_models(funs, opts, outcomes) end,
+        fn -> real(dir, funs, Keyword.take(opts, [:auto_connect])) end
+      )
+
+    among(seen, outcomes)
+  end
+
+  defp both_models(funs, opts, outcomes) do
     assert model(funs, opts) == outcomes
     assert model(funs, opts ++ @async) == outcomes
-    among(real(dir, funs), outcomes)
   end
 
   # ---- unlink/1 and the exit signal, in the two orders
@@ -136,11 +145,16 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   test "a link made again is ended by the exit signal of the first one", %{dir: dir} do
     funs = [:relinks, :passes, :ends_behind]
 
-    same(dir, funs, [
+    outcomes = [
       {{:none, :noproc}, :passed, :told},
       {{:none, :shutdown}, :passed, :told},
       {{:shutdown, :noproc}, :passed, :told}
-    ])
+    ]
+
+    # Keep this three-node trial separate from TLC: under load it once
+    # showed a result the model did not have (step 206).
+    both_models(funs, [], outcomes)
+    among(real(dir, funs), outcomes)
   end
 
   # ---- the link between the nodes goes
@@ -182,9 +196,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
           {[:apart_links, :idles], [{:noconnection, :idle}]},
           {[:apart_unlinks, :idles], [{:noconnection, :idle}, {:none, :idle}]}
         ] do
-      assert model(funs, never) == outcomes
-      assert model(funs, never ++ @async) == outcomes
-      among(real(dir, funs, never), outcomes)
+      same(dir, funs, outcomes, never)
     end
   end
 
@@ -267,9 +279,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
           {[:stops_kills, :watched_worker], [{:noconnection, gone}, {:shutdown, gone}],
            [expect_exit: [spawned1: :noconnection, spawned2: :noconnection]]}
         ] do
-      assert model(funs, opts) == outcomes
-      assert model(funs, opts ++ @async) == outcomes
-      among(real(dir, funs), outcomes)
+      same(dir, funs, outcomes, opts)
     end
   end
 

@@ -41,10 +41,21 @@ defmodule GlaPlus.ModelCase do
   Overlap independent trials on fresh pairs of nodes. Let all the pairs
   stop before raising an error from any one of them.
   """
-  def peer_trials(count, run) do
-    1..count
-    |> Task.async_stream(
-      fn _ ->
+  def peer_trials(count, run), do: parallel(List.duplicate(run, count))
+
+  @doc """
+  Search the model while the peers run the fixture compiled in setup_all.
+  Wait for both, including peer cleanup, before propagating a failure.
+  """
+  def with_peers(check, trials) do
+    [result, seen] = parallel([check, trials])
+    {result, seen}
+  end
+
+  defp parallel(runs) do
+    Task.async_stream(
+      runs,
+      fn run ->
         try do
           {:ok, run.()}
         catch

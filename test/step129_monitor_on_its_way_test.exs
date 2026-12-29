@@ -11,7 +11,7 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
   is one outcome the nodes have to show it.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -80,10 +80,19 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
 
   # the same outcomes with and without async_signals, the nodes' among them
   defp same(dir, funs, outcomes) do
-    name = Enum.join(funs, "_")
-    assert ends(check(name, funs, []), length(funs)) == outcomes
-    assert ends(check(name <> "_async", funs, async_signals: true), length(funs)) == outcomes
-    assert Enum.uniq(real(dir, funs)) -- outcomes == []
+    {_, seen} =
+      ModelCase.with_peers(
+        fn ->
+          name = Enum.join(funs, "_")
+          assert ends(check(name, funs, []), length(funs)) == outcomes
+
+          assert ends(check(name <> "_async", funs, async_signals: true), length(funs)) ==
+                   outcomes
+        end,
+        fn -> real(dir, funs) end
+      )
+
+    assert Enum.uniq(seen) -- outcomes == []
   end
 
   @tag :full

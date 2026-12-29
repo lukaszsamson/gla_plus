@@ -92,10 +92,11 @@ without coverage probes.
 With the same option it can also share initialization across up to eight
 distinctly named scenarios at a time. They must use the same sources
 and generate the same program and TLC configuration except for the
-initial process arguments. Each search starts with fresh coverage
-probes, queue, fingerprint set, trace and timeout. The original model
-files remain runnable in each scenario's directory. The JVM closes at
-the end of the group.
+initial process arguments. An incompatible scenario ends the current
+group. Later consecutive scenarios can still share. Each search starts
+with fresh coverage probes, queue, fingerprint set, trace and timeout.
+The original model files remain runnable in each scenario's directory.
+The JVM closes at the end of the group.
 
 Sharing is experimental and off by default, including in GLA+'s test
 tiers. It requires a single worker, exhaustive search on Unix, the

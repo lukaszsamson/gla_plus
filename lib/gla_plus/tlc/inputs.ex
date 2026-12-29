@@ -1,52 +1,78 @@
 defmodule GlaPlus.TLC.Inputs do
   @moduledoc false
 
-  alias GlaPlus.TLC
+  alias GlaPlus.{Scenario, TLC}
   alias GlaPlus.TLC.FollowUp
 
-  # Only the input frames vary. In particular a restart would read the
-  # first model's InitFrame again, after the initial state.
-  def compatible?([first | _] = scenarios) do
-    names = Enum.map(scenarios, & &1.name)
-    source = [:files, :modules, :stubs, :ebin]
-    inputs = Map.take(first, source)
+  # Build only consecutive scenarios from the same sources together.
+  # A repeated name would prune the earlier model's directory before
+  # its search runs. An ineligible scenario gets a group of its own.
+  def groups([]), do: []
 
-    Enum.uniq(names) == names and
-      Enum.all?(scenarios, &(eligible?(&1) and Map.take(&1, source) == inputs))
+  def groups(scenarios) do
+    Enum.chunk_while(
+      scenarios,
+      {nil, []},
+      fn scenario, {previous, group} ->
+        source = if eligible?(scenario), do: Map.take(scenario, [:files, :modules, :stubs, :ebin])
+
+        if group == [] or
+             (source != nil and source == previous and
+                not Enum.any?(group, &(&1.name == scenario.name))) do
+          {:cont, {source, [scenario | group]}}
+        else
+          {:cont, Enum.reverse(group), {source, [scenario]}}
+        end
+      end,
+      fn {_, group} -> {:cont, Enum.reverse(group), nil} end
+    )
   end
 
+  # A restart reads InitFrame again. A reduced search can require a
+  # retry with the steps apart, including when GLA_NODE_STEPS is set.
   defp eligible?(s) do
     s.restart == [] and s.eventually == [] and s.leads_to == [] and
-      s.node_steps == :apart and FollowUp.enabled?(s)
+      s.node_steps == :apart and not Scenario.node_steps?(s) and FollowUp.enabled?(s)
   end
 
-  def run([first | _] = models, check) do
-    # A compilation refusal has no run directory. Keep its result in place.
-    if files = Enum.all?(models, &is_binary(&1.dir)) && combine(models) do
-      dir = Path.join(first.dir, "inputs")
-      File.mkdir!(dir)
+  def run([], _check), do: []
+  def run([single], check), do: [check.(single)]
 
-      try do
-        for {name, bytes} <- files, do: File.write!(Path.join(dir, name), bytes)
+  def run([first | rest] = models, check) do
+    # A compilation refusal has no run directory. Keep it in place.
+    case is_binary(first.dir) && combine(models) do
+      {count, files} ->
+        {group, remaining} = Enum.split(models, count)
+        shared(group, files, check) ++ run(remaining, check)
 
-        TLC.with_follow_up(dir, fn ->
-          for {model, i} <- Enum.with_index(models, 1) do
-            # A follow-up changes the active invariants. Always run it
-            # independently when the JVM may need another input.
-            check.(Map.merge(model, %{share: false, input: {dir, i}}))
-          end
-        end)
-      after
-        File.rm_rf!(dir)
-      end
-    else
-      Enum.map(models, check)
+      _ ->
+        [check.(first) | run(rest, check)]
+    end
+  end
+
+  defp shared([first | _] = models, files, check) do
+    dir = Path.join(first.dir, "inputs")
+    File.mkdir!(dir)
+
+    try do
+      for {name, bytes} <- files, do: File.write!(Path.join(dir, name), bytes)
+
+      TLC.with_follow_up(dir, fn ->
+        for {model, i} <- Enum.with_index(models, 1) do
+          # A follow-up changes the active invariants. Always run it
+          # independently when the JVM may need another input.
+          check.(Map.merge(model, %{share: false, input: {dir, i}}))
+        end
+      end)
+    after
+      File.rm_rf!(dir)
     end
   end
 
   # Keep the original standalone files in every scenario directory. Use
   # a private copy for the shared JVM. Compare the emitted program, not
   # the names of the scenario, files or entry points.
+  # Stop at the first mismatch. Its model can start the next group.
   defp combine([first | rest]) do
     files = read(first.dir)
     code = files["GlaCode.tla"]
@@ -61,23 +87,20 @@ defmodule GlaPlus.TLC.Inputs do
 
       extra =
         Enum.reduce_while(Enum.with_index(rest, 2), [], fn {model, i}, ops ->
-          {code, modules} = Map.pop(read(model.dir), "GlaCode.tla")
-
-          with ^other <- modules,
+          with true <- is_binary(model.dir),
+               {code, ^other} <- Map.pop(read(model.dir), "GlaCode.tla"),
                {^common, frame} <- split(code) do
             op =
               "GlaInputFrame#{i}(p) ==\n#{frame}\nGlaInput#{i} == GlaInitWith(GlaInputFrame#{i})#{suffix}\n"
 
             {:cont, [op | ops]}
           else
-            _ -> {:halt, nil}
+            _ -> {:halt, ops}
           end
         end)
 
-      joined = extra && append(root, extra)
-
-      if joined do
-        %{files | "GlaKernel.tla" => kernel, "MC.tla" => joined}
+      if joined = extra != [] && append(root, extra) do
+        {1 + length(extra), %{files | "GlaKernel.tla" => kernel, "MC.tla" => joined}}
       end
     else
       _ -> nil

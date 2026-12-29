@@ -269,34 +269,32 @@ defmodule GlaPlus.Check do
 
   @doc """
   Check a list of scenarios in order. With `GLA_SHARE_TLC=1`, compatible
-  groups of up to eight named scenarios can share initialization. Each
-  search still has its own queue, fingerprints, timeout and trace.
+  consecutive groups of up to eight named scenarios can share initialization.
+  Each search still has its own queue, fingerprints, timeout and trace.
   """
   @spec run_many([Scenario.t() | map()]) :: [t()]
   def run_many(scenarios) do
-    scenarios |> Enum.chunk_every(8) |> Enum.flat_map(&run_group/1)
+    scenarios
+    |> Enum.chunk_every(8)
+    |> Enum.flat_map(fn batch ->
+      batch |> Enum.map(&Scenario.new/1) |> Inputs.groups() |> Enum.flat_map(&run_group/1)
+    end)
   end
 
   defp run_group([single]), do: [run(single)]
 
-  defp run_group(group) do
-    scenarios = Enum.map(group, &Scenario.new/1)
+  defp run_group(scenarios) do
+    built =
+      for scenario <- scenarios do
+        :timer.tc(fn -> build(scenario, trace_ets: false) end)
+      end
 
-    if Inputs.compatible?(scenarios) do
-      built =
-        for scenario <- scenarios do
-          :timer.tc(fn -> build(scenario, trace_ets: false) end)
-        end
+    models = Enum.map(built, &elem(&1, 1))
+    results = Inputs.run(models, &run_input/1)
 
-      models = Enum.map(built, &elem(&1, 1))
-      results = Inputs.run(models, &run_input/1)
-
-      Enum.zip_with([scenarios, built, results], fn [scenario, {build_us, _}, {check_us, result}] ->
-        finish(scenario, result, div(build_us + check_us, 1000))
-      end)
-    else
-      Enum.map(scenarios, &run/1)
-    end
+    Enum.zip_with([scenarios, built, results], fn [scenario, {build_us, _}, {check_us, result}] ->
+      finish(scenario, result, div(build_us + check_us, 1000))
+    end)
   end
 
   defp run_input(%__MODULE__{} = result), do: {0, result}

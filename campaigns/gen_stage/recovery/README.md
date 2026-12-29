@@ -74,5 +74,13 @@ zero to GenStage. Consequently `take_from_buffer_or_handle_demand/2` has
 zero jobs to pull from the buffer. The newly emitted job 2 goes directly
 to the waiting consumer. The next ask drains job 1.
 
-Tested on Elixir 1.20.5 / OTP 28. No disconnect, overflow, stale tag,
-external broker or concurrent producer is involved.
+The automatic case reproduced in 25 trials per order on OTP 27, 28 and
+29 with GenStage 1.3.2 and on OTP 28 with
+[upstream 6591314](https://github.com/elixir-lang/gen_stage/tree/6591314f2f9c20bb237fda9b784442a8976bd34c).
+The bounded checks ran on Elixir 1.20.5 / OTP 28. No disconnect,
+overflow, stale tag, external broker or concurrent producer is involved.
+
+[GenStage issue 311](https://github.com/elixir-lang/gen_stage/issues/311)
+covered a related reconnect problem. Here only part of the owed work
+has reached the buffer when demand resumes. The fully buffered control
+still drains in order.

@@ -42,3 +42,11 @@ overtaking.
 The campaign uses the installed GenStage, its default demand dispatcher
 and a temporary subscription on one node. It uses `GenServer.stop/1` for
 teardown after observations. It excludes stage failure and shutdown races.
+
+## After cancellation
+
+- [Demand recovery](recovery/README.md) shows a buffered job overtaken
+  by a later one when a replacement asks for one event.
+- [Delivery across a consumer swap](delivery/README.md) checks job
+  identities across the old and new subscriptions, including a stale
+  request and a deliberately duplicated input as controls.

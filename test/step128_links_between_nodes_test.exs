@@ -157,6 +157,14 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     among(real(dir, funs), outcomes)
   end
 
+  @tag :full
+  test "an exit dropped between unlink and relink cannot end the new link", %{dir: dir} do
+    same(dir, [:relinks_after_down, :passes, :ends_behind], [
+      {{:none, :noproc}, :passed, :told},
+      {{:shutdown, :noproc}, :passed, :told}
+    ])
+  end
+
   # ---- the link between the nodes goes
 
   @tag :full

@@ -11020,5 +11020,17 @@ The comparisons of steps 215, 216 and 217 are in their sections.
 - A private function as `init/1`, in `apply/3` with the arguments in a variable,
   or given to `Task` or `Agent` stops the check where the BEAM gives `:undef`.
 - The lag of `Node.stop/1` is an assumption, not a step.
-- Older: step 92's `:upstream` search does not end in 300 s; step 128's outcome
-  outside the model.
+- Older: step 92’s `:upstream` search does not end in 300 s.
+- The unexpected result of step 128 was never recorded. It remains
+  unexplained. The extra three-node control below tests one ordering that
+  earlier trials did not show.
+
+### Step 128 follow-up
+
+When Alice unlinks and links again, the old exit can arrive before the
+unlink, between the two calls or after the new link. In the middle case
+Alice drops the exit and hears `:noproc` for the new link. The control
+`relinks_after_down` keeps the link down until Alice receives a DOWN for
+a fresh monitor of the dead worker. That puts the old exit before the
+new link. The control allows both `{:shutdown, :noproc}` and
+`{:none, :noproc}`. The original race still checks all three outcomes.

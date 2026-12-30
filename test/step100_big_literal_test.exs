@@ -7,7 +7,8 @@ defmodule GlaPlus.Step100BigLiteralTest do
 
   The literal is now a stop: code that does not evaluate it runs as
   before, and where it is evaluated the check ends as inconclusive, never
-  with a value.
+  with a value. A comparison with the literal itself is decided without its
+  value (step 217, test/step217_big_literals_test.exs).
   """
   use ExUnit.Case, async: false
   alias GlaPlus.Fuzz
@@ -30,8 +31,12 @@ defmodule GlaPlus.Step100BigLiteralTest do
     assert Fuzz.compare([~S|{limit(:small), under?(3, :small)}|], helpers: @helpers) == [:same]
   end
 
+  test "a pattern that is such a literal does not match an integer of the model" do
+    assert Fuzz.compare([~S|kind(3)|], helpers: @helpers) == [:same]
+  end
+
   test "a literal that is evaluated stops the check" do
-    for statement <- [~S|limit(:big)|, ~S|under?(3, :big)|, ~S|limit(:low)|, ~S|kind(3)|] do
+    for statement <- [~S|limit(:big)|, ~S|under?(3, :big)|, ~S|limit(:low)|] do
       assert [result] = Fuzz.compare([statement], helpers: @helpers)
       refute result == :same, statement
       refute match?({:different, _, model} when is_integer(model) or is_atom(model), result)

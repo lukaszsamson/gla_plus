@@ -342,27 +342,27 @@ end
 
 ```
 COUNTEREXAMPLE  Example.LedgerLaws.at_most_once/1: the function is false in a state that is reached
-    1 [ledger  ] returns {:ok, []}    (examples/retry/ledger.ex:4)
-    2 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:22)
-    3 [ledger  ] has the name when a monitor of #PID<ledger> arrives, and is monitored
-    4 [ledger  ] receives a mail signal
-    5 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10]}    (examples/retry/ledger.ex:7)
-    6 [network ] disconnect(:bank)    (examples/retry/ledger.ex:31)
-    7 [payer   ] receives a down signal
-    8 [payer   ] the monitor of its call says that the server or the link is gone:, the call exits with {{:nodedown, :bank}, {GenServer, :call, [#PID<ledger>, {:add, 10}, 5000]}}
-    9 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:24)
-   10 ["noproc"] the nodes reconnect
-   11 [ledger  ] has the name when a monitor of #PID<ledger> arrives, and is monitored
-   12 [ledger  ] receives a mail signal
-   13 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10, 10]}    (examples/retry/ledger.ex:7)
+    1 [ledger    ] returns {:ok, []}    (examples/retry/ledger.ex:4)
+    2 [payer     ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:22)
+    3 [ledger    ] has the name when a monitor of #PID<ledger> arrives, and is monitored
+    4 [ledger    ] receives a mail signal
+    5 [ledger    ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10]}    (examples/retry/ledger.ex:7)
+    6 [network   ] disconnect(:bank)    (examples/retry/ledger.ex:31)
+    7 [payer     ] receives a down signal
+    8 [payer     ] the monitor of its call says that the server or the link is gone, the call exits with {{:nodedown, :bank}, {GenServer, :call, [#PID<ledger>, {:add, 10}, 5000]}}
+    9 [payer     ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:24)
+   10 [no process] the nodes reconnect
+   11 [ledger    ] has the name when a monitor of #PID<ledger> arrives, and is monitored
+   12 [ledger    ] receives a mail signal
+   13 [ledger    ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10, 10]}    (examples/retry/ledger.ex:7)
 states: 2294 generated, 672 distinct, depth 14
 ```
 
-The ledger had added the entry when the link went (step 5; "receives a
-mail signal" is a message from the other node that arrives, and
-`["noproc"]` marks a step that no process takes); the reply
-was lost with the link, the payer was told `nodedown` and asked again
-over a new link. `retry_with_id.exs` sends `{:add, :r1, 10}`, which the ledger
+The ledger added the entry in step 5. The link went down before the
+reply arrived, so the payer received `nodedown` and tried again. In step
+10 the nodes reconnect. The label `[no process]` marks a step without
+an acting process. In step 13 the ledger adds the same entry again.
+`retry_with_id.exs` sends `{:add, :r1, 10}`, which the ledger
 adds once for the id `:r1`:
 
     mix gla.check examples/retry/retry_with_id.exs

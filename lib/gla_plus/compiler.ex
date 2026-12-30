@@ -3398,10 +3398,38 @@ defmodule GlaPlus.Compiler do
 
   # erts_parse_spawn_opts accepts :link, :monitor and pairs. Keep
   # recognized options with effects we cannot model as unsupported.
-  @spawn_keys ~w(link monitor priority async_dist message_queue_data min_heap_size
-                 max_heap_size min_bin_vheap_size fullsweep_after scheduler)a
-  defp invalid_spawn_option?({key, _}), do: key not in @spawn_keys
+  defp invalid_spawn_option?({:priority, v}), do: v not in [:low, :normal, :high, :max]
+  defp invalid_spawn_option?({:async_dist, v}), do: not is_boolean(v)
+  defp invalid_spawn_option?({:message_queue_data, v}), do: v not in [:on_heap, :off_heap]
+
+  defp invalid_spawn_option?({:max_heap_size, opts}) when is_map(opts) do
+    invalid_spawn_size?(Map.get(opts, :size)) or
+      Enum.any?([:kill, :error_logger, :include_shared_binaries], fn key ->
+        not is_boolean(Map.get(opts, key, true))
+      end)
+  end
+
+  defp invalid_spawn_option?({key, v})
+       when key in [
+              :scheduler,
+              :fullsweep_after,
+              :min_heap_size,
+              :min_bin_vheap_size,
+              :max_heap_size
+            ],
+       do: invalid_spawn_size?(v)
+
+  # Priority links are version dependent. Only reject shapes invalid
+  # on every supported OTP release. Monitor tags are read separately.
+  defp invalid_spawn_option?({:link, opts}), do: not priority_link?(opts)
+  defp invalid_spawn_option?({:monitor, opts}), do: not is_list(opts)
   defp invalid_spawn_option?(option), do: option not in [:link, :monitor]
+
+  defp invalid_spawn_size?(v), do: not is_integer(v) or v < 0
+
+  defp priority_link?([]), do: true
+  defp priority_link?([:priority | rest]), do: priority_link?(rest)
+  defp priority_link?(_), do: false
 
   defp spawn_options([fun, opts] = args) do
     # A repeated literal monitor sets the same flag again. Never drop a
@@ -7287,6 +7315,7 @@ defmodule GlaPlus.Compiler do
   def str(s) do
     "\"" <>
       (s
+       |> GlaPlus.TLC.Value.encode_string()
        |> String.replace("\\", "\\\\")
        |> String.replace("\"", "\\\"")
        # (written as TLA+ escapes: two atoms whose names differ by a

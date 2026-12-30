@@ -300,6 +300,10 @@ defmodule GlaPlus.TLC do
           launch(dir, config, opts, timeout, false)
       end
 
+    # collect/5 kills a timed-out JVM. Drop its session immediately, also
+    # when the timed-out request was a follow-up between grouped inputs.
+    if match?({:timeout, _}, result), do: close_follow_up(session)
+
     GlaPlus.Profile.phase(:result)
     File.write!(Path.join(dir, Path.rootname(config) <> ".out"), elem(result, 1))
     result
@@ -317,7 +321,6 @@ defmodule GlaPlus.TLC do
 
     case result do
       {:timeout, _} ->
-        close_follow_up(group)
         result
 
       {:finished, raw} ->
@@ -460,6 +463,19 @@ defmodule GlaPlus.TLC do
   # Compile once per VM, then put the classes in each run's private directory.
   defp classpath(dir, config, tmp, opts, share) do
     jar = jar!()
+    separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
+
+    # Java splits classpath entries even inside a quoted argument. Both
+    # java and javac run in dir, so use relative paths for files under
+    # tmp. A project-local jar can contain the separator as well.
+    jar =
+      if String.contains?(jar, separator) do
+        copy = Path.join(tmp, "tla2tools.jar")
+        File.cp!(jar, copy)
+        Path.relative_to(copy, Path.expand(dir))
+      else
+        jar
+      end
 
     if share or
          (System.get_env("GLA_FAST_FP") == "1" and is_nil(opts[:simulate]) and
@@ -473,10 +489,10 @@ defmodule GlaPlus.TLC do
       source = if share, do: @follow_source, else: @fp_source
 
       for {file, bytes} <-
-            once({:classes, source}, fn -> compile_helper(jar, classes, source) end),
+            once({:classes, source}, fn -> compile_helper(jar, classes, source, dir) end),
           do: File.write!(Path.join(classes, file), bytes)
 
-      Enum.join([jar, classes], if(match?({:win32, _}, :os.type()), do: ";", else: ":"))
+      Enum.join([jar, Path.relative_to(classes, Path.expand(dir))], separator)
     else
       jar
     end
@@ -486,7 +502,7 @@ defmodule GlaPlus.TLC do
       reraise error, __STACKTRACE__
   end
 
-  defp compile_helper(jar, classes, code) do
+  defp compile_helper(jar, classes, code, dir) do
     compiler =
       Path.join(
         Path.dirname(java!()),
@@ -500,7 +516,7 @@ defmodule GlaPlus.TLC do
     File.write!(source, code)
     args = ["--release", "11", "-proc:none", "-cp", jar, "-d", classes, source]
 
-    case cmd(compiler, args, stderr_to_stdout: true) do
+    case cmd(compiler, args, cd: dir, stderr_to_stdout: true) do
       {_, 0} ->
         for file <- File.ls!(classes), do: {file, File.read!(Path.join(classes, file))}
 

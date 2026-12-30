@@ -40,8 +40,8 @@ defmodule GlaPlus.Check do
             # the observations are Elixir terms (an Elixir function made
             # them), not values of TLA+
             elixir_terminals: false,
-            # false when the run was cut short somewhere without that being
-            # an error: what lies beyond was not explored
+            # Default for callers constructing a pass. run_checks/2 starts
+            # with false until TLC finishes the search.
             exhaustive: true,
             # :exhaustive, or {:random, runs: n, depth: d, seed: s}: how the
             # runs were searched (a counterexample of a random search is a
@@ -85,15 +85,19 @@ defmodule GlaPlus.Check do
       the finished runs ended with; `elixir_terminals` says that they are
       Elixir terms (an Elixir function observed them), not TLA+ values
       (also when the counterexample is a deadlock: the ends of the runs
-      that do finish). A list has all of them, an empty one says that no
-      run finished. `nil` when the scenario does not ask for them, or
-      when they are not known: `terminals_reason` then says why
+      that do finish). A list covers the runs explored within `limits`.
+      An empty list means no such run finished. `nil` when the scenario
+      does not ask for them or they are unknown. In the latter case,
+      `terminals_reason` says why.
     * `terminals_reason` - why the ends that the scenario asks for are
       not known: the search that collects them did not get to its end (a
       time limit, a bound), or there was none (a random search, a check
       that stopped before). `nil` when they are, or are not asked for
-    * `exhaustive` - `false` when the run was cut short somewhere without
-      that being an error: what lies beyond was not explored
+    * `exhaustive` - `true` only after a complete search without cuts.
+      A separate search for terminal observations after a violation
+      does not complete the original search.
+    * `limits` - what restricted the search, including any cuts in the
+      search for terminal observations
     * `assumptions` - what the model assumed about the code it ran
     * `stats` - states, depth and times
     * `cover` - for each entry of `cover:` and then of `cover_finally:`,
@@ -220,16 +224,16 @@ defmodule GlaPlus.Check do
   @steps_apart ["GlaNodeStepsOk", "GlaNodeLinksOk", "GlaDozeOk", "GlaFarOk"]
 
   defp generic(scenario) do
+    # The other invariants supply evidence for the verdict, even when a
+    # scenario asks to skip them. A halt can hide an unsupported branch.
+    skip = Enum.filter(scenario.skip_generic, &(&1 in ["NoCrash", "NoWaitCycle"]))
+    skip = if scenario.allow_crash, do: ["NoCrash" | skip], else: skip
+
     if Scenario.random?(scenario) do
-      # A random search: no terminal observations (the probe would print
-      # one at every step of a finished run, which stutters until the
-      # depth), and the probe of a successful end always, for vacuity.
-      ["GlaSimNormalize"] ++
-        ((@generic -- ["GlaTerminalProbe"]) --
-           ((scenario.skip_generic -- ["GlaSuccessProbe"]) ++
-              if(scenario.allow_crash, do: ["NoCrash"], else: [])))
+      # Simulation does not collect observations from finished runs.
+      ["GlaSimNormalize" | @generic -- ["GlaTerminalProbe" | skip]]
     else
-      @generic -- (scenario.skip_generic ++ if(scenario.allow_crash, do: ["NoCrash"], else: []))
+      @generic -- skip
     end
   end
 
@@ -457,7 +461,7 @@ defmodule GlaPlus.Check do
     GlaPlus.Profile.phase(:compile)
 
     compiled_mods =
-      Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+      Loader.compile_files(scenario.files) |> Enum.map(&elem(&1, 0))
 
     opts =
       if opts[:branches],
@@ -661,8 +665,7 @@ defmodule GlaPlus.Check do
 
     share =
       not is_nil(observation(scenario)) and FollowUp.enabled?(scenario) and
-        marked_indices(scenario) == [] and "GlaNoHalt" in generic(scenario) and
-        "GlaTerminalProbe" in generic(scenario)
+        marked_indices(scenario) == []
 
     dir =
       RunDir.prepare(
@@ -745,6 +748,7 @@ defmodule GlaPlus.Check do
 
     result = %__MODULE__{
       dir: dir,
+      exhaustive: false,
       assumptions: assumptions(scenario, compiled),
       search: scenario.search
     }
@@ -772,7 +776,7 @@ defmodule GlaPlus.Check do
          else: result
 
     result =
-      one_outcome(result, model, options.one_outcome_trace)
+      one_outcome(result, model, out.raw, options.one_outcome_trace)
       |> not_covered(never_held(out, scenario))
       |> ends_not_known(scenario)
 
@@ -1214,18 +1218,9 @@ defmodule GlaPlus.Check do
       :no_error ->
         # A pass only counts if a successful run exists at all. The run
         # that checked the properties says when it has seen one
-        # (GlaSuccessProbe). It has been in every state, so when it has
-        # not said so there is none; a run of its own looks for one only
-        # when the scenario took that probe out.
+        # (GlaSuccessProbe).
         lines = String.split(out.raw, ~r/\r?\n/)
         reached = ~s("GLA_SUCCESS_REACHED") in lines
-
-        probe =
-          cond do
-            reached -> %Output{outcome: {:invariant, "GlaNotSuccess"}}
-            "GlaSuccessProbe" in generic(scenario) -> %Output{outcome: :no_error}
-            true -> tlc(dir, "probe.cfg", scenario)
-          end
 
         # (of leads_to: the second predicate, where the first was true)
         seen = &(~s("GLA_COVER_#{&1}") in lines)
@@ -1240,46 +1235,25 @@ defmodule GlaPlus.Check do
         # asked of the ends of runs still needs an end.)
         endless = temporal(scenario) != [] and not asks_ends?(scenario)
 
-        if unseen == [] and (probe.outcome == {:invariant, "GlaNotSuccess"} or endless) do
-          cut = ~s("GLA_TIMER_CUT") in lines
-          batch = ~s("GLA_ETS_BATCH") in lines
-          calls = ~s("GLA_CALL_CUT") in lines
+        result = %{
+          result
+          | terminals: if(observation(scenario), do: out.terminals),
+            limits: search_limits(lines, scenario)
+        }
 
-          %{
-            result
-            | kind: :pass,
-              terminals: if(observation(scenario), do: out.terminals),
-              exhaustive: not cut and not batch and not calls,
-              limits:
-                if(cut,
-                  do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
-                  else: []
-                ) ++
-                  if(batch,
-                    do: [
-                      "several uses of shared tables ran as one step (inside a closure a library function calls): what other processes could do between them was not explored"
-                    ],
-                    else: []
-                  ) ++
-                  if(calls,
-                    do: [
-                      "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
-                    ],
-                    else: []
-                  )
-          }
+        if unseen == [] and (reached or endless) do
+          %{result | kind: :pass, exhaustive: result.limits == []}
         else
           # The observations are still real; only "pass" is withheld.
           %{
             result
             | kind: :inconclusive,
-              terminals: if(observation(scenario), do: out.terminals),
               reason:
                 if(unseen == [],
                   do:
-                    "vacuous: no run reaches a successful terminal state (probe: #{inspect(probe.outcome)})" <>
+                    "vacuous: no run reaches a successful terminal state" <>
                       unnamed_exit(scenario, out),
-                  else: cut_before(unseen, lines, scenario)
+                  else: cut_before(unseen, result.limits, scenario)
                 )
           }
         end
@@ -1294,21 +1268,9 @@ defmodule GlaPlus.Check do
 
   # No run is a counterexample of `eventually:`, and none makes the
   # predicate true either: each is cut off by a budget before it does.
-  defp cut_before(unseen, lines, scenario) do
+  defp cut_before(unseen, limits, scenario) do
     names =
       Enum.map_join(unseen, ", ", &prop_name(Enum.at(Scenario.elixir_props(scenario), &1 - 1)))
-
-    why =
-      if(~s("GLA_TIMER_CUT") in lines,
-        do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
-        else: []
-      ) ++
-        if(~s("GLA_CALL_CUT") in lines,
-          do: [
-            "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
-          ],
-          else: []
-        )
 
     key =
       if Enum.any?(unseen, &(&1 in eventually_indices(scenario))),
@@ -1316,7 +1278,7 @@ defmodule GlaPlus.Check do
         else: "leads_to:"
 
     "#{key} no run makes #{names} true within the bounds" <>
-      if(why == [], do: "", else: " (#{Enum.join(why, "; ")})")
+      if(limits == [], do: "", else: " (#{Enum.join(limits, "; ")})")
   end
 
   # Which entry of `eventually:` or `leads_to:` a violated temporal property
@@ -1544,7 +1506,7 @@ defmodule GlaPlus.Check do
     generic = generic(scenario)
 
     cond do
-      observation(scenario) && "GlaTerminalProbe" in generic && out.terminals == [] ->
+      observation(scenario) && out.terminals == [] ->
         ""
 
       "NoCrash" in generic ->
@@ -1647,10 +1609,6 @@ defmodule GlaPlus.Check do
     lines = String.split(out.raw, ~r/\r?\n/)
 
     if ~s("GLA_SUCCESS_REACHED") in lines do
-      cut = ~s("GLA_TIMER_CUT") in lines
-      batch = ~s("GLA_ETS_BATCH") in lines
-      calls = ~s("GLA_CALL_CUT") in lines
-
       %{
         result
         | kind: :no_violation_found,
@@ -1659,19 +1617,7 @@ defmodule GlaPlus.Check do
             [
               "a random search sees only the runs it made: a violation in any other run is not excluded"
             ] ++
-              if(cut, do: [timer_text(scenario, scenario.bounds.max_timer_fires)], else: []) ++
-              if(batch,
-                do: [
-                  "several uses of shared tables ran as one step (inside a closure a library function calls): what other processes could do between them was not explored"
-                ],
-                else: []
-              ) ++
-              if(calls,
-                do: [
-                  "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
-                ],
-                else: []
-              ) ++
+              search_limits(lines, scenario) ++
               if(observation(scenario),
                 do: ["terminal observations are not collected by a random search"],
                 else: []
@@ -1692,6 +1638,27 @@ defmodule GlaPlus.Check do
             "vacuous: none of the #{random_text(scenario)} reached a successful terminal state (a larger depth: may let the runs finish)"
       }
     end
+  end
+
+  # Both the main search and the search for observations after a
+  # counterexample can finish normally while leaving runs unexplored.
+  defp search_limits(lines, scenario) do
+    if(~s("GLA_TIMER_CUT") in lines,
+      do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
+      else: []
+    ) ++
+      if(~s("GLA_ETS_BATCH") in lines,
+        do: [
+          "several uses of shared tables ran as one step (inside a closure a library function calls): what other processes could do between them was not explored"
+        ],
+        else: []
+      ) ++
+      if(~s("GLA_CALL_CUT") in lines,
+        do: [
+          "the budget of call timeouts (max_call_timeouts: #{scenario.bounds.max_call_timeouts}) was used up while a call with a timeout was waiting"
+        ],
+        else: []
+      )
   end
 
   defp timer_text(%{bounds: %{max_timer_fires: 0}}, _fired),
@@ -2454,13 +2421,12 @@ defmodule GlaPlus.Check do
   defp covered(result, out, scenario) do
     lines = String.split(out.raw, ~r/\r?\n/)
     complete = out.outcome == :no_error and not Scenario.random?(scenario)
-    cut = Enum.any?(~w(GLA_TIMER_CUT GLA_ETS_BATCH GLA_CALL_CUT), &(~s("#{&1}") in lines))
 
     cover =
       cover_entries(scenario, fn i ->
         cond do
           ~s("GLA_COVER_#{i}") in lines -> :reached
-          complete and cut -> :not_reached_within_bounds
+          complete and result.limits != [] -> :not_reached_within_bounds
           complete -> :not_reached
           true -> :not_known
         end
@@ -2814,9 +2780,9 @@ defmodule GlaPlus.Check do
   # :one_outcome: every finished run ends with the same observation. A
   # pass with more than one is a counterexample; its trace is a run that
   # ends with another observation than the first that was printed.
-  defp one_outcome(%{kind: :pass, terminals: [_, _ | _]} = result, model, trace?) do
+  defp one_outcome(%{kind: :pass, terminals: [_, _ | _]} = result, model, raw, trace?) do
     if :one_outcome in model.scenario.checks do
-      trace = if trace?, do: outcome_trace(model), else: []
+      trace = if trace?, do: outcome_trace(model, raw), else: []
       reason = "the finished runs end with #{length(result.terminals)} different observations"
 
       detail =
@@ -2835,13 +2801,15 @@ defmodule GlaPlus.Check do
     end
   end
 
-  defp one_outcome(result, _model, _trace?), do: result
+  defp one_outcome(result, _model, _raw, _trace?), do: result
 
   defp outcome_trace(
-         %{dir: dir, scenario: scenario, constants: constants, extends: extends} = model
+         %{dir: dir, scenario: scenario, constants: constants, extends: extends} = model,
+         raw
        ) do
-    main = File.read!(Path.join(dir, "MC.out"))
-    [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
+    # The observations may come from the liveness retry, after GlaSmall
+    # stopped the original search before it saw any finished runs.
+    [{_, first} | _] = Output.printed(raw, "GLA_TERMINAL")
 
     File.write!(
       Path.join(dir, "MC.tla"),
@@ -2878,7 +2846,8 @@ defmodule GlaPlus.Check do
 
     case out.outcome do
       :no_error ->
-        %{result | terminals: out.terminals}
+        limits = search_limits(String.split(out.raw, ~r/\r?\n/), scenario)
+        %{result | terminals: out.terminals, limits: limits}
 
       # (further on than the counterexample: see run/1)
       {:invariant, inv} when inv in @steps_apart ->
@@ -3167,7 +3136,7 @@ defmodule GlaPlus.Check do
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
 
   defp describe_in("fardown", _),
-    do: "the monitor of its call says that the server or the link is gone:"
+    do: "the monitor of its call says that the server or the link is gone"
 
   defp describe_in("fartimeout", _), do: "its call to another node times out:"
   defp describe_in("started", {:rec, m}), do: "the start returned #{short(m["val"])}"
@@ -3349,6 +3318,11 @@ defmodule GlaPlus.Check do
   defp target({:rec, %{"p" => p}}), do: Value.pid(p)
   defp target(other), do: Value.term(other)
 
+  # NoProc is a TLA+ string. A process actually named noproc is a model
+  # value and its name has no quotes.
+  defp process_label(~s("noproc")), do: "no process"
+  defp process_label(name), do: name
+
   @doc "Human-readable report."
   @spec format(t()) :: String.t()
   def format(%__MODULE__{} = r) do
@@ -3407,11 +3381,11 @@ defmodule GlaPlus.Check do
 
     head = if r.stats[:cache_hit], do: head <> "\n  cache hit (reused TLC output)", else: head
 
-    width = r.trace |> Enum.map(&String.length(&1.proc)) |> Enum.max(fn -> 0 end)
+    width = r.trace |> Enum.map(&String.length(process_label(&1.proc))) |> Enum.max(fn -> 0 end)
 
     steps =
       Enum.map(r.trace, fn s ->
-        "  #{String.pad_leading(to_string(s.n - 1), 3)} [#{String.pad_trailing(s.proc, width)}] #{s.text}" <>
+        "  #{String.pad_leading(to_string(s.n - 1), 3)} [#{String.pad_trailing(process_label(s.proc), width)}] #{s.text}" <>
           if(s.loc in [nil, ""], do: "", else: "    (#{s.loc})")
       end)
 
@@ -3442,6 +3416,8 @@ defmodule GlaPlus.Check do
               ", ",
               if(r.elixir_terminals, do: &inspect/1, else: &Value.plain/1)
             ),
+        r.terminals && r.kind != :pass && r.limits != [] &&
+          "terminal observations are not exhaustive: " <> Enum.join(r.limits, "; "),
         r.terminals_reason &&
           "terminal observations: NOT KNOWN (#{r.terminals_reason})",
         r.stats[:distinct] &&
@@ -3536,6 +3512,7 @@ defmodule GlaPlus.Check do
             {Atom.to_string(k), v}
         end),
       exhaustive: result.exhaustive,
+      limits: result.limits,
       cover:
         Enum.map(result.cover, fn c ->
           %{name: to_string(c.name), at: Atom.to_string(c.at), status: Atom.to_string(c.status)}

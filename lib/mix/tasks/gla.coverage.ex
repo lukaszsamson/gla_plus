@@ -27,10 +27,18 @@ defmodule Mix.Tasks.Gla.Coverage do
 
   @impl true
   def run(args) do
+    if report(args).incomplete, do: exit({:shutdown, 2}), else: :ok
+  end
+
+  defp report(args) do
     {opts, paths, invalid} = OptionParser.parse(args, strict: [workers: :string])
 
     if paths == [] or invalid != [],
-      do: error("usage: mix gla.coverage SCENARIO.exs [SCENARIO.exs ...] [--workers N]")
+      do:
+        raise(
+          ArgumentError,
+          "usage: mix gla.coverage SCENARIO.exs [SCENARIO.exs ...] [--workers N]"
+        )
 
     Mix.Task.run("compile")
     Mix.shell().info("Branch coverage only. Skipping properties and observations.")
@@ -48,9 +56,11 @@ defmodule Mix.Tasks.Gla.Coverage do
       end
 
     Mix.shell().info(Coverage.format(report))
-    if report.incomplete, do: exit({:shutdown, 2}), else: :ok
+    report
   rescue
     e -> error(Exception.message(e))
+  catch
+    kind, reason -> error(Exception.format(kind, reason, __STACKTRACE__))
   end
 
   defp load(path, workers) do
@@ -63,7 +73,7 @@ defmodule Mix.Tasks.Gla.Coverage do
   defp workers(value) do
     case Integer.parse(value) do
       {n, ""} when n > 0 -> n
-      _ -> error("--workers must be a positive integer or auto")
+      _ -> raise ArgumentError, "--workers must be a positive integer or auto"
     end
   end
 

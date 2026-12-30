@@ -2,7 +2,7 @@ defmodule GlaPlus.TLCFollowUpTest do
   use ExUnit.Case, async: false
 
   alias Fix.Laws.{Client, Counter, Props}
-  alias GlaPlus.{Check, Comparison, Profile, Scenario}
+  alias GlaPlus.{Check, Comparison, Profile, Scenario, TLC}
   alias GlaPlus.TLC.{FollowUp, Inputs, Output}
 
   @moduletag :tlc
@@ -10,7 +10,9 @@ defmodule GlaPlus.TLCFollowUpTest do
   @moduletag timeout: 180_000
 
   setup do
-    old = for key <- ~w(GLA_SHARE_TLC GLA_FAST_FP GLA_NODE_STEPS), do: {key, System.get_env(key)}
+    old =
+      for key <- ~w(GLA_SHARE_TLC GLA_FAST_FP GLA_NODE_STEPS GLA_TLA2TOOLS),
+          do: {key, System.get_env(key)}
 
     on_exit(fn ->
       for {key, value} <- old do
@@ -62,6 +64,47 @@ defmodule GlaPlus.TLCFollowUpTest do
     assert Map.delete(Output.parse(second), :raw) == Map.delete(Output.parse(before), :raw)
     assert Path.wildcard(Path.join(shared.dir, "states_*")) == []
     shared
+  end
+
+  test "a timed-out follow-up immediately releases the shared input session" do
+    System.put_env("GLA_SHARE_TLC", "1")
+    dir = Check.prepare!(counter(%{name: "follow_timeout"}))
+
+    TLC.with_follow_up(dir, fn ->
+      assert {:finished, _} = TLC.run(dir, input: {dir, 1})
+      assert [_] = Path.wildcard(Path.join(dir, "states_*"))
+
+      assert {:timeout, _} =
+               TLC.run(dir, input: {dir, 1}, config: "outcomes.cfg", timeout: 0)
+
+      # Still inside the group. The next input should use its own model.
+      assert Path.wildcard(Path.join(dir, "states_*")) == []
+      refute Process.get({FollowUp, dir})
+      assert {:finished, raw} = TLC.run(dir, input: {dir, 2})
+      assert Output.outcome(raw) == :no_error
+      assert raw =~ "Semantic processing of module MC"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "the helper loads when the working directory contains a classpath separator", %{
+    tmp_dir: tmp
+  } do
+    System.put_env("GLA_SHARE_TLC", "1")
+    model = Check.prepare!(counter(%{name: "follow_path"}))
+    dir = Path.join(tmp, "project:one")
+    File.cp_r!(model, dir)
+    jar = Path.join(dir, "tla2tools.jar")
+    File.cp!(TLC.jar!(), jar)
+    System.put_env("GLA_TLA2TOOLS", jar)
+
+    TLC.with_follow_up(dir, fn ->
+      assert {:finished, raw} = TLC.run(dir)
+      assert Output.outcome(raw) == :no_error, raw
+      assert {:finished, second} = TLC.run(dir, config: "outcomes.cfg")
+      assert Output.outcome(second) == :no_error, second
+      refute second =~ "Semantic processing of module MC"
+    end)
   end
 
   test "a witness has the same first observation, failing trace and state counts" do

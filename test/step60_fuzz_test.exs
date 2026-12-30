@@ -24,6 +24,15 @@ defmodule GlaPlus.Step60FuzzTest do
     {:ok, regressions: ModelBatch.new()}
   end
 
+  # ExUnit prints the captured log on failure, including when a generator
+  # raises before the comparison assertion.
+  defp seed(default) do
+    require Logger
+    seed = env("GLA_FUZZ_SEED", default)
+    Logger.info("GLA_FUZZ_SEED=#{seed}")
+    seed
+  end
+
   defp env(name, default), do: String.to_integer(System.get_env(name) || default)
 
   test "a seed replays a varied sample, including the prefix of a longer run" do
@@ -39,7 +48,7 @@ defmodule GlaPlus.Step60FuzzTest do
 
   test "generated calls of library functions: the BEAM's result, statement by statement" do
     programs = env("GLA_FUZZ_PROGRAMS", "3")
-    seed = env("GLA_FUZZ_SEED", "20261129")
+    seed = seed("20261129")
 
     results =
       StreamData.list_of(Fuzz.statement(), length: 25)
@@ -76,7 +85,7 @@ defmodule GlaPlus.Step60FuzzTest do
   @tag :full
   test "generated protocols between processes: the BEAM's one outcome and no other" do
     statements = env("GLA_FUZZ_PROTOCOLS", "12")
-    seed = env("GLA_FUZZ_SEED", "20261129")
+    seed = seed("20261129")
 
     results =
       Fuzz.Proc.statement()
@@ -94,7 +103,7 @@ defmodule GlaPlus.Step60FuzzTest do
   @tag :full
   test "generated protocols with async_signals: the BEAM's outcome is one of the model's" do
     statements = env("GLA_FUZZ_PROTOCOLS", "8")
-    seed = env("GLA_FUZZ_SEED", "20261130")
+    seed = seed("20261130")
 
     results =
       Fuzz.Proc.statement()

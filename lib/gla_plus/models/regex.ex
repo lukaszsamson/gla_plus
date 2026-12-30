@@ -44,6 +44,10 @@ defmodule GlaPlus.Models.Regex do
     offset = offset(options)
     {what, type} = capture(options)
 
+    # :re validates capture numbers even when the subject does not match.
+    if is_list(what) and :lists.any(fn x -> is_integer(x) and x < 0 end, what),
+      do: :erlang.error(:badarg)
+
     if offset < 0 or offset > byte_size(subject), do: Prelude.unsupported(:regex_offset)
 
     found =
@@ -952,6 +956,16 @@ defmodule GlaPlus.Models.Regex do
 
   # After a {: what is a count in one version of PCRE and text in
   # another ({,3}, { 2 }), or a count that is refused ({3,2}, {70000}).
+  # PCRE2 allows spaces and tabs around each number. Probe the linked
+  # matcher, since a system PCRE can differ from the one bundled with OTP.
+  if match?({:match, _}, :re.run("aa", "a{\t2}")) do
+    defp count_space(<<c, rest::binary>>) when c == 32 or c == ?\t, do: count_space(rest)
+    defp count_space(rest), do: rest
+    defp count_like?(<<?\t, _::binary>>), do: true
+  else
+    defp count_space(rest), do: rest
+  end
+
   defp count_like?(<<c, _::binary>>), do: (c >= ?0 and c <= ?9) or c == ?, or c == 32
   defp count_like?(_), do: false
 
@@ -980,7 +994,7 @@ defmodule GlaPlus.Models.Regex do
   defp not_again(rest), do: rest
 
   defp p_count(bin) do
-    case p_int(bin, nil) do
+    case p_int(count_space(bin), nil) do
       {nil, _} ->
         nil
 
@@ -991,7 +1005,7 @@ defmodule GlaPlus.Models.Regex do
         {min, min, rest}
 
       {min, "," <> rest} ->
-        case p_int(rest, nil) do
+        case p_int(count_space(rest), nil) do
           {nil, "}" <> rest} -> {min, :inf, rest}
           {max, "}" <> rest} when max >= min and max <= 65535 -> {min, max, rest}
           _ -> nil
@@ -1006,5 +1020,5 @@ defmodule GlaPlus.Models.Regex do
     p_int(rest, if(acc == nil, do: c - ?0, else: acc * 10 + c - ?0))
   end
 
-  defp p_int(rest, acc), do: {acc, rest}
+  defp p_int(rest, acc), do: {acc, count_space(rest)}
 end

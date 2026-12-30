@@ -480,7 +480,7 @@ defmodule GlaPlus.Replay do
     same? =
       Enum.all?(expect, fn
         {c, {:state, _} = e} -> Map.get(states, c) == e
-        {c, e} -> Map.get(ended, c, :waiting) == e
+        {c, e} -> is_pid(pids[c]) and Map.get(ended, c, :waiting) == e
       end)
 
     IO.puts(if same?, do: "REPRODUCED", else: "NOT REPRODUCED")

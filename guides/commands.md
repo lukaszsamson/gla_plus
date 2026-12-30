@@ -14,8 +14,8 @@ text of each task.
 |---|---|
 | `--replay` | For a counterexample, also write `replay.exs` into the run directory ([replay](what_a_result_means.md#a-counterexample)). |
 | `--exhaustive` | A pass counts only if every state within the bounds was explored; otherwise the status is 2. |
-| `--timeout SECONDS` | The time TLC may take, for each run of TLC. |
-| `--workers N` | TLC worker threads; `auto` for one for each core. |
+| `--timeout SECONDS` | Positive integer seconds per TLC search. |
+| `--workers N` | A positive worker count or `auto` for one thread per core. |
 | `--random RUNS` | Random search instead of an exhaustive one; with `--depth D` (default 100) and `--seed S`. |
 | `--shorter` | For a random counterexample, look for a [shorter one](what_a_result_means.md#looking-for-a-shorter-random-counterexample). |
 | `--explain` | Suggest what to try after a check that stopped early or left something unexplored. |
@@ -45,12 +45,12 @@ run directly with `elixir`.
 
 | Command | What it shows |
 |---|---|
-| `mix gla.coverage SCENARIO.exs [...] [--workers N]` | Which clauses and branches the [scenarios reach](what_a_result_means.md#which-branches-did-the-model-reach). |
+| `mix gla.coverage SCENARIO.exs [...] [--workers N]` | Which clauses and branches the [scenarios reach](what_a_result_means.md#which-branches-did-the-model-reach). Status 0 for complete coverage data, 2 for incomplete data and 3 for a command error. |
 | `mix gla.compare BEFORE.exs AFTER.exs` | What differs between two checks: verdict, trace, states, coverage. Status 0 same, 1 different, 2 unsupported or inconclusive, 3 could not run. |
 | `mix gla.bench SCENARIO.exs [--repeat N]` | Times of repeated checks (3 by default). |
-| `mix gla.profile SCENARIO.exs` | Where one check spends its time. `mix gla.profile --suite PHASES.tsv ...` sums the files that `GLA_PHASES` wrote. |
-| `mix gla.diff SCENARIO.exs [--trials N] [--timeout S] [--exits \| --mailboxes \| --resources]` | Whether what real clients returned is [among the model's outcomes](what_a_result_means.md#sampling-real-client-returns-and-exits). |
-| `mix gla.diff --options TARGET` / `--arguments TARGET` `[--case N]` | Generated option lists or arguments of a [built-in function](what_a_result_means.md#checking-arguments-and-option-lists), model against BEAM. `list` as the target prints the targets, `all` runs every one. |
+| `mix gla.profile SCENARIO.exs` | Where one check spends its time, with the same status as `gla.check`. [Summarize recorded runs](what_a_result_means.md#timing-and-comparing-checks) with `mix gla.profile --suite PHASES.tsv ...`. |
+| `mix gla.diff SCENARIO.exs [--trials N] [--timeout S] [--exits \| --mailboxes \| --resources]` | Compare [sampled client outcomes](what_a_result_means.md#sampling-real-client-returns-and-exits) with the model. Status 0 for agreement, 1 for a difference, 2 for an incomplete comparison and 3 for a command error. |
+| `mix gla.diff --options TARGET` / `--arguments TARGET` `[--case N] [--timeout S]` | Generated option lists or arguments of a [built-in function](what_a_result_means.md#checking-arguments-and-option-lists), model against BEAM. `list` as the target prints the targets, `all` runs every one. |
 
 ## Looking at code
 

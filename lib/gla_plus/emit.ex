@@ -503,6 +503,7 @@ defmodule GlaPlus.Emit do
         &(&1
           |> String.replace("\\\"", "\"")
           |> String.replace("\\\\", "\\")
+          |> GlaPlus.TLC.Value.decode_string()
           |> String.to_atom())
       )
       |> Kernel.++(compiled.atoms)
@@ -539,7 +540,7 @@ defmodule GlaPlus.Emit do
 
     # '$1', '$2', ... are match specification variables
     ms_arms =
-      for a <- atoms, [_, n] <- [Regex.run(~r/^\$(\d+)$/, Atom.to_string(a))] do
+      for a <- atoms, [_, n] <- [Regex.run(~r/\A\$(0|[1-9][0-9]*)\z/, Atom.to_string(a))] do
         # ('$0' is a variable too: the numbers start at 1, 0 is "no variable")
         "s = #{Compiler.str(Atom.to_string(a))} -> #{String.to_integer(n) + 1}"
       end
@@ -607,6 +608,7 @@ defmodule GlaPlus.Emit do
     """
   end
 
+  defp ascii_name?("~u" <> _), do: false
   defp ascii_name?(<<c, rest::binary>>) when c in 32..126, do: ascii_name?(rest)
   defp ascii_name?(s), do: s == ""
 

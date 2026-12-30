@@ -107,9 +107,10 @@ defmodule GlaPlus.Scenario do
   `{:pid, name}` in arguments stands for that process's pid. Names listed in
   `registered` can also be reached as atoms. `properties` are temporal
   formulas (for refinement checks). `allow_crash: true` drops the generic
-  NoCrash invariant, for scenarios where an exit is an expected outcome;
-  `skip_generic` drops other generic invariants by name. `observe: true` requires the
-  property module to define `TerminalObs`.
+  NoCrash invariant for scenarios where an exit is an expected outcome.
+  `skip_generic` can drop `"NoCrash"` or `"NoWaitCycle"` by name. Internal
+  probes remain enabled. `observe: true` requires the property module to
+  define `TerminalObs`.
 
   `cover:` and `cover_finally:` name what the runs must reach: Elixir
   functions of the view (`t:cover_entry/0`) of which some reachable

@@ -8,6 +8,30 @@ defmodule GlaPlus.TLC.Value do
   `{:fun, [{key, value}]}`.
   """
 
+  # TLC's string lexer stops at Latin-1. Escape wide characters in
+  # place so diagnostics keep their prefixes. Escape a literal introducer
+  # too, even if what follows it already looks like a character code.
+  @doc false
+  def encode_string(s) do
+    Regex.replace(~r/~(?=u)|[^\x00-\xFF]/u, s, fn <<c::utf8>> ->
+      "~u" <> String.pad_leading(Integer.to_string(c, 16), 6, "0")
+    end)
+  end
+
+  @doc false
+  def decode_string(s) do
+    if :binary.match(s, "~u") == :nomatch do
+      s
+    else
+      Regex.replace(~r/~u([0-9A-F]{6})/, s, fn text, hex ->
+        case Integer.parse(hex, 16) do
+          {c, ""} when c in 0..0x10FFFF and c not in 0xD800..0xDFFF -> <<c::utf8>>
+          _ -> text
+        end
+      end)
+    end
+  end
+
   def parse(text) do
     {value, _rest} = text |> tokens() |> value()
     value
@@ -92,7 +116,8 @@ defmodule GlaPlus.TLC.Value do
   defp value(["TRUE" | rest]), do: {true, rest}
   defp value(["FALSE" | rest]), do: {false, rest}
 
-  defp value([<<?", _::binary>> = s | rest]), do: {s |> unquoted() |> unescape(), rest}
+  defp value([<<?", _::binary>> = s | rest]),
+    do: {s |> unquoted() |> unescape() |> decode_string(), rest}
 
   defp value([tok | rest]) do
     case Integer.parse(tok) do

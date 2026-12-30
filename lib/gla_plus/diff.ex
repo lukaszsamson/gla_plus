@@ -29,31 +29,46 @@ defmodule GlaPlus.Diff do
   # One exhaustive search for a disjoint choice of deterministic calls.
   # Each call still gets its own fresh BEAM with the same compiled code.
   def run_cases(s, ids, timeout) do
-    with {:ok, s, beams, ends} <- peer(&model(&1, s, :options)) do
+    with {:ok, s, beams, ends} <-
+           peer(&model(&1, s, if(length(ids) == 1, do: :single_probe, else: :options))) do
       %{clients: [client: {mod, :run, []}]} = s
-      groups = Enum.group_by(ends, fn %{client: {id, _}} -> id end, fn %{client: {_, v}} -> v end)
+      compare_cases(s, mod, ids, beams, ends, timeout)
+    end
+  end
 
-      # A complete search that lost a branch is a difference. Rechecking
-      # the branch alone could hide exactly that failure.
-      case Map.keys(groups) -- ids do
-        [] ->
-          results =
-            for id <- ids do
-              trial = %{s | clients: [client: {mod, :probe, [id]}]}
-              values = Map.get(groups, id, [])
+  # Only an isolated deterministic probe has this contract. A scenario
+  # can have both a failing schedule and a normal return on the BEAM.
+  defp compare_cases(s, mod, [id], beams, {:counterexample, _} = failure, timeout) do
+    trial = %{s | clients: [client: {mod, :probe, [id]}]}
 
-              case peer(&call(&1, :trial, [trial, beams, 1, :returns], timeout)) do
-                {:ok, %{client: value}} when values === [value] -> :same
-                {:ok, %{client: value}} -> {:different, value, Enum.sort(values)}
-                {:incomplete, _} = failure -> failure
-              end
+    with {:ok, %{client: value}} <- peer(&call(&1, :trial, [trial, beams, 1, :returns], timeout)) do
+      {:ok, [{:different, value, failure}]}
+    end
+  end
+
+  defp compare_cases(s, mod, ids, beams, ends, timeout) do
+    groups = Enum.group_by(ends, fn %{client: {id, _}} -> id end, fn %{client: {_, v}} -> v end)
+
+    # A complete search that lost a branch is a difference. Rechecking
+    # the branch alone could hide exactly that failure.
+    case Map.keys(groups) -- ids do
+      [] ->
+        results =
+          for id <- ids do
+            trial = %{s | clients: [client: {mod, :probe, [id]}]}
+            values = Map.get(groups, id, [])
+
+            case peer(&call(&1, :trial, [trial, beams, 1, :returns], timeout)) do
+              {:ok, %{client: value}} when values === [value] -> :same
+              {:ok, %{client: value}} -> {:different, value, Enum.sort(values)}
+              {:incomplete, _} = failure -> failure
             end
+          end
 
-          {:ok, results}
+        {:ok, results}
 
-        extra ->
-          {:unexpected, Enum.sort(extra)}
-      end
+      extra ->
+        {:unexpected, Enum.sort(extra)}
     end
   end
 
@@ -120,6 +135,12 @@ defmodule GlaPlus.Diff do
       s.app_env != [] ->
         {:incomplete, "cannot compare a scenario with app_env:"}
 
+      map_size(s.timer_budgets) > 0 ->
+        {:incomplete, "BEAM trials cannot enforce timer_budgets:"}
+
+      later_registration?(s) ->
+        {:incomplete, "a later server is registered after an earlier init/1 in BEAM trials"}
+
       s.allow_crash or s.skip_generic != [] ->
         {:incomplete, "requires all generic safety checks"}
 
@@ -139,8 +160,16 @@ defmodule GlaPlus.Diff do
         {:incomplete, "requires search: :exhaustive"}
 
       true ->
-        {:ok, s, Enum.flat_map(s.files, &Loader.compile_file/1)}
+        {:ok, s, Loader.compile_files(s.files)}
     end
+  end
+
+  # All client names and the first server name exist before its init/1.
+  # The model also installs every later server name up front.
+  defp later_registration?(s) do
+    (s.servers ++ s.statems)
+    |> Enum.drop(1)
+    |> Enum.any?(fn {name, _} -> name in s.registered end)
   end
 
   # Measure the set of joint outcomes, even if a property of the original
@@ -196,7 +225,11 @@ defmodule GlaPlus.Diff do
 
         {:ok, outcomes}
 
-      %{kind: :unsupported, reason: why} when mode == :options ->
+      %{kind: :counterexample, property: property}
+      when mode == :single_probe and property in ["NoCrash", "Deadlock", "NoWaitCycle"] ->
+        {:ok, {:counterexample, property}}
+
+      %{kind: :unsupported, reason: why} when mode in [:options, :single_probe] ->
         {:incomplete, "UNSUPPORTED  #{why}"}
 
       result ->

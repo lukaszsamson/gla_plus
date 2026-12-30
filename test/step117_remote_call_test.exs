@@ -207,6 +207,10 @@ defmodule GlaPlus.Step117RemoteCallTest do
       assert Enum.count(texts, &(&1 =~ "handle_call({:add, 10})")) == 2
       assert Enum.any?(texts, &(&1 =~ "disconnect(:bank)"))
       assert Enum.any?(texts, &(&1 =~ "the call exits with {{:nodedown, :bank}"))
+
+      reconnect = Enum.find(r.trace, &(&1.text == "the nodes reconnect"))
+      assert reconnect.proc == ~s("noproc")
+      assert Check.format(r) =~ "[no process] the nodes reconnect"
     end
 
     test "with a request id the ledger adds it once: a pass" do

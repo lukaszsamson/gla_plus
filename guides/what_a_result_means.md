@@ -20,6 +20,12 @@ inconclusive. The status is 3 when the check could not be run at all
 (wrong options, a project that does not compile, no such scenario
 file). All switches are in [Commands and environment](commands.md).
 
+A counterexample can include observations from a separate search for
+finished runs. Check `result.limits` or the `limits` field in
+`manifest.json` before using that list. A timer or call budget can
+leave out other outcomes. A completed search for observations does
+not make the original search exhaustive.
+
 Use `mix gla.check scenario.exs --explain` for suggestions when a check
 stops early or leaves work unexplored. For example, when a timer is
 pending with `max_timer_fires: 0`, the command suggests trying
@@ -72,6 +78,19 @@ The total includes loading the scenario, retries and processing the
 result, but excludes compiling the Mix project. The command uses no
 pass cache and exits like `mix gla.check` without options.
 
+To measure several checks together, use a fresh path for each run.
+
+```sh
+GLA_PHASES="$PWD/phases.tsv" mix gla.check examples/counter/repaired.exs
+mix gla.profile --suite phases.tsv
+```
+
+The second command reads the file without running TLC. It sums seconds
+by test partition and configuration. Parallel searches overlap, so their
+sum can exceed elapsed time. Each call that reuses a JVM counts as
+`shared`. A `fallback` includes the shared attempt and the new JVM.
+The file is append-only. Passing several files adds their totals.
+
 `mix gla.compare examples/counter/lost_update.exs examples/counter/repaired.exs`
 checks both scenarios and shows fields that differ, including coverage
 and state counts. For a trace it reports the first differing step. For
@@ -100,7 +119,9 @@ search can use the current input's JVM. Before moving to the next input,
 TLC restores the original invariants and clears the witness. Each search starts
 with fresh coverage probes, queue, fingerprint set, trace and timeout.
 The original model files remain runnable in each scenario's directory.
-The JVM closes at the end of the group.
+The JVM closes at the end of the group. A timeout ends the session
+immediately, including when it happens during a follow-up search.
+Later inputs can still run in separate JVMs.
 
 Sharing is experimental and off by default, including in GLA+'s test
 tiers. It requires a single worker, exhaustive search on Unix, the
@@ -178,7 +199,8 @@ after a violation. Run `mix gla.check` for the verdict.
   supplied scenarios and their bounds.
 - Status 2 means incomplete coverage, for example after a timeout or
   an unsupported operation. Alternatives without a hit say `unknown`.
-- Status 3 means the command could not run.
+- Status 3 means the command could not run, for example if compilation
+  fails or evaluating the scenario raises, throws or exits.
 
 ## Sampling real client returns and exits
 
@@ -195,10 +217,18 @@ Run trusted code only. The scenario and its files are loaded in a fresh
 VM. Each trial starts another unnamed VM and uses the same compiled
 files. This isolates process names and tables. Files and other external
 resources remain shared. The command starts clients waiting, then starts
-GenServers and state machines in scenario order before releasing the
+GenServers followed by state machines in list order before releasing the
 clients. The first client released rotates on each trial. A server can
 take a client or earlier server pid as input. Applications from the
 project are on the code path and are not started automatically.
+
+Two setup differences make a comparison incomplete before trials start.
+
+- The model registers all names before the first `init/1`. The real trial
+  registers each server as it starts. Only clients and the first server
+  or state machine in startup order can appear in `registered:`.
+- A nonempty `timer_budgets:` can exclude a firing that the BEAM allows.
+  The trial has no way to enforce those limits.
 
 The default comparison requires normal client returns. For a scenario with
 `expect_exit: [alice: :shutdown]`, add `--exits` to compare each client's
@@ -287,7 +317,12 @@ A single search can cover multiple cases. It chooses the case first and
 includes its number in the result. If the search stops, the command splits
 the batch until it isolates the problem. An unsupported case or incomplete
 search gives status 2 when no other case differs. It contributes no match.
-A command error gives status 3. Use `--timeout` for the BEAM trial limit.
+If the isolated model probe deadlocks or crashes and the BEAM probe
+returns, that is a difference. An ordinary scenario can have both a
+failing schedule and a successful one, so this rule only applies to
+deterministic probes. A command error stops the sweep with status 3,
+or status 1 if it already reported a difference.
+Use `--timeout` for the BEAM trial limit.
 Both sweeps are separate from the test tiers.
 
 ## Reusing an exhaustive pass
@@ -297,6 +332,11 @@ For an identical check it can skip TLC and read the earlier output into
 the new run directory. The report says `cache hit`. The library option is
 `GlaPlus.Check.run(scenario, cache: true)`. Omit the option for a fresh run,
 as the test and release commands do.
+
+The in-memory compiler cache is separate. List files in compilation
+order in `files:`, with macro providers before callers. Changing an
+earlier file recompiles the later ones even when their own text is
+unchanged. The loader keeps one source revision per path.
 
 Only exhaustive passes requiring a single TLC run are stored. The key
 includes the scenario, bounds, inputs, translated modules, generated files,

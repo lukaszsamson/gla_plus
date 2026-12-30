@@ -115,13 +115,13 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `cover_finally` | The same for the ends of runs: some run must end in a state that makes it true. |
 | `eventually` | `[{Module, :function}]` (or `{Module, :function, args}`): predicates of the view that must be true at some state of every fair run, also of one that never ends. See [What must happen in the end](#what-must-happen-in-the-end). |
 | `leads_to` | `[{{Module, :p}, {Module, :q}}]` (each maybe with `args`): in every fair run, a state in which `p` is true is followed by one in which `q` is, or is one. See [What must follow](#what-must-follow). |
-| `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. When the search that collects them does not get to its end, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
+| `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. A list covers the runs explored within `limits`, including when a separate search collected it after a counterexample. If that search stops early, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
 | `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. What the name servers of `:global` keep while they work (the fields of `sys` whose names begin with `gn`) is no part of what a property can rely on: it is cleared as soon as no step reads it, and a release can change when. |
 | `properties` | Temporal formulas of that module. |
 | `allow_crash` | Drops the generic `NoCrash`. |
-| `skip_generic` | Drops generic checks by name. |
+| `skip_generic` | Accepts `"NoCrash"` and `"NoWaitCycle"`. Other names are ignored. |
 | `timeout`, `translate_timeout`, `workers` | Seconds for TLC, seconds for the translation, TLC worker threads. |
 | `search` | `:exhaustive` (the default): every run within the bounds. `{:random, runs: N, depth: D, seed: S}`: TLC's simulation mode, N runs of at most D steps each, every step chosen at random among those that can be taken (defaults 1000 runs, depth 100, a seed chosen and printed; the same seed makes the same runs with `workers: 1`). For a scenario whose exhaustive search does not end. A violation it finds is a counterexample like any other; finding none is `NO VIOLATION FOUND`, which is not a pass (see [What a result means](what_a_result_means.md)). Refused (`ArgumentError`) with `checks: [:one_outcome]`, `eventually`, `properties` and `refines`; no terminal observations are collected, and the steps of a node are taken apart (`node_steps`). `mix gla.check --random N [--depth D] [--seed S]` sets it. |
 

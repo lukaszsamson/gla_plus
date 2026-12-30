@@ -256,6 +256,47 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   end
 
   describe "a wrong copy of the kernel loses an end" do
+    # Once the missing name has been looked up, the DOWN travels behind
+    # what the carrier already sent. Prioritising the send puts it ahead
+    # in every run unless GlaFarOk catches this particular DOWN.
+    @tag :full
+    test "a send cannot overtake the noproc of a remote name monitor" do
+      funs = [:sends, :idle, :watches_name]
+      {_, good} = both("carrier", funs)
+      assert {good.kind, good.property} == {:counterexample, "one_outcome"}
+      assert again?(good)
+      assert ends(good, :carol) == oks([:message, :noproc])
+
+      bad =
+        wrong("carrier", funs, {~S|\E d \in sys'.doomed : Len(d) = 6 /\ ~IsPid(d[6])|, "FALSE"})
+
+      assert bad.kind == :pass and bad.exhaustive, Check.format(bad)
+      assert ends(bad, :carol) == oks([:message])
+    end
+
+    # No cut occurs here. GlaFarLook must leave the read until after
+    # the connection is made in some runs, with no retry to save it.
+    @tag :full
+    test "a look cannot go ahead of a send that connects the two nodes" do
+      funs = [:sends, :idle, :looks]
+      opts = [links: []]
+      {_, good} = both("dial", funs, opts)
+      assert {good.kind, good.property} == {:counterexample, "one_outcome"}
+      refute again?(good)
+      assert ends(good, :carol) == oks([0, 1])
+
+      bad =
+        wrong(
+          "dial",
+          funs,
+          {~S|/\ \A gla_n \in GlaNodes : Linked(sys, NodeAt(p), gla_n)|, "/\\ TRUE"},
+          opts
+        )
+
+      assert bad.kind == :pass and bad.exhaustive, Check.format(bad)
+      assert ends(bad, :carol) == oks([0])
+    end
+
     @never_again {"GlaFarOk == ~gla_far.bad", "GlaFarOk == TRUE"}
 
     test "with GlaFarOk always true: the message sent behind the cut" do

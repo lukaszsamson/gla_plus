@@ -52,6 +52,16 @@ defmodule Fix.FewerDeliveries do
 
   def cuts(a, _b), do: Node.disconnect(node(a))
 
+  # ---- the node that returns noproc also sends an ordinary message
+  def watches_name(a, _b) do
+    ref = Process.monitor({:missing, node(a)})
+
+    receive do
+      {:DOWN, ^ref, _, _, :noproc} -> :noproc
+      {:m, 1} -> :message
+    end
+  end
+
   # ---- a timer of no time and a message from another node
   def ticks(_a, _b) do
     Process.send_after(self(), :tick, 0)

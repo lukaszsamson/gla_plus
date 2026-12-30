@@ -336,7 +336,10 @@ as the test and release commands do.
 The in-memory compiler cache is separate. List files in compilation
 order in `files:`, with macro providers before callers. Changing an
 earlier file recompiles the later ones even when their own text is
-unchanged. The loader keeps one source revision per path.
+unchanged. The loader keeps one source revision per path. A file that
+declares `@external_resource` and every file after it are recompiled on
+each check, even when the resource is missing. Declare any files your
+code reads at compile time.
 
 Only exhaustive passes requiring a single TLC run are stored. The key
 includes the scenario, bounds, inputs, translated modules, generated files,

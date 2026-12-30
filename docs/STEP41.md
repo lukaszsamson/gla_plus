@@ -10848,8 +10848,14 @@ came. The same with `async_signals:` (the `DOWN` for a process that was gone,
   definition. Beside processes that never rest it stands still, on one node
   too. That counterexample stays, and its reason and an assumption say so. To
   excuse such runs would make passes that say nothing.
-- Cost: more states where a timer meets something on its way (small checks:
-  `cuts` 81 to 125, `after_death` 28 to 41); none elsewhere.
+- Cost: more states where a timer meets something on its way (`cuts` 81 to
+  125, `after_death` 28 to 41, two nodes that talk 515 to 547).
+  `compare_checks.sh` with the full tier against `90c1491`: 600 checks, 14
+  different once the temporary directory in the paths is left out. 5 have more
+  states (140 to 164, 60 to 72, 25 to 26, and the two below), 9 have more transitions into the same states.
+  The verdict changed in 2: step 127's controls `timer` and `due` with a wrong
+  kernel, which lost a run because a timer waited, and lose none now. TLC took
+  1,006 s before and 915 s after, which is noise.
 
 **ASTRA 1, the VIEW.** `last` is not in the VIEW, so a check that reads it can
 miss a step to a state that was reached before in another way.

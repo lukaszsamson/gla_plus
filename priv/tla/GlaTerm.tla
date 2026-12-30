@@ -811,6 +811,13 @@ BifFDiv(a, b) == IF ~IsNum(a) \/ ~IsNum(b) \/ NumN(b) = 0 THEN Err(TAtom("badari
                  ELSE FltOp(a, b, NumN(a) * NumD(b), NumD(a) * NumN(b))
 BifIsFloat(a)  == Ok(Bool(IsFlt(a)))
 BifIsNumber(a) == Ok(Bool(IsNum(a)))
+\* Comparisons with an integer literal that TLC cannot represent (the
+\* compiler's big_compare/2, step 217). Every number of the model is nearer to
+\* zero, and a number is before all other terms. gla_up: the literal is
+\* positive. (The value is looked at in GlaIsBig as well: one that is such a
+\* literal itself has to stop the check.)
+GlaBelowBig(gla_v, gla_up) == IsNum(gla_v) /\ gla_up
+GlaIsBig(gla_v) == IsNum(gla_v) /\ FALSE
 BifFloat(a) == IF IsFlt(a) THEN Ok(a) ELSE IF IsInt(a) THEN Flt(a.i, 1) ELSE Err(TAtom("badarg"))
 \* trunc towards zero, floor, ceil; round: halves away from zero
 BifTrunc(a) == IF IsInt(a) THEN Ok(a) ELSE IF ~IsFlt(a) THEN Err(TAtom("badarg"))

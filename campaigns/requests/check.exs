@@ -28,7 +28,6 @@ for mode <- [:wait, :abandon, :check, :down, :leak, :missing, :partial, :race] d
     name: "requests_#{mode}",
     files: [file],
     modules: [:gen_server, :gen],
-    stubs: %{{:gen, :timeout_value, 1} => {Requests, :timeout_value}},
     clients: [c1: {Requests, :run, [mode]}],
     keep_alive: [:c1],
     finally: [Laws.result_in(:c1, Enum.map(allowed, &{:ok, &1}))],

@@ -2937,7 +2937,7 @@ defmodule GlaPlus.Compiler do
         {kc, kfv}
 
       op in @total ->
-        {bind_value(r, "#{op}(#{codes(vs)})", kc),
+        {bind_value(r, big_compare(op, vs) || "#{op}(#{codes(vs)})", kc),
          kfv |> MapSet.delete(r) |> MapSet.union(fvs(vs))}
 
       true ->
@@ -2948,8 +2948,57 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # An integer literal that TLC cannot represent (`lit/1`) is in no value of the
+  # model: a value beyond the integer bound stops the check where it is made.
+  # So a comparison with one needs the other side only (docs/STEP41.md, step
+  # 217). Nil for any other comparison. (Both sides such literals: the other
+  # side is evaluated, and stops the check.)
+  @mirrored %{"BifLt" => "BifGt", "BifGt" => "BifLt", "BifLe" => "BifGe", "BifGe" => "BifLe"}
+
+  defp big_compare(op, [{a, _}, {b, _}]) do
+    case {big_literal(a), big_literal(b)} do
+      {_, n} when is_integer(n) -> big_compare(op, a, n, b)
+      {n, _} when is_integer(n) -> big_compare(Map.get(@mirrored, op, op), b, n, a)
+      _ -> nil
+    end
+  end
+
+  defp big_compare(_, _), do: nil
+
+  # (x compared with n, and the literal n as code)
+  defp big_compare(op, x, n, code) do
+    below = "GlaBelowBig(#{x}, #{if n > 0, do: "TRUE", else: "FALSE"})"
+
+    case op do
+      op when op in ["BifLt", "BifLe"] -> "Ok(Bool(#{below}))"
+      op when op in ["BifGt", "BifGe"] -> "Ok(Bool(~#{below}))"
+      op when op in ["BifEq", "BifEqExact"] -> "Ok(Bool(GlaIsBig(#{x})))"
+      op when op in ["BifNe", "BifNeExact"] -> "Ok(Bool(~GlaIsBig(#{x})))"
+      "BifMin" -> "Ok(IF #{below} THEN #{x} ELSE #{code})"
+      "BifMax" -> "Ok(IF #{below} THEN #{code} ELSE #{x})"
+      _ -> nil
+    end
+  end
+
+  @big_literal ~r/^Assert\(FALSE, "GLA_OVERFLOW the integer (-?\d+) exceeds TLC's range"\)$/
+  defp big_literal(code) do
+    case String.starts_with?(code, "Assert(") && Regex.run(@big_literal, code) do
+      [_, n] -> String.to_integer(n)
+      _ -> nil
+    end
+  end
+
+  defp big_inside?(n) when is_integer(n), do: n not in -2_147_483_647..2_147_483_647
+  defp big_inside?([h | t]), do: big_inside?(h) or big_inside?(t)
+  defp big_inside?(t) when is_tuple(t), do: big_inside?(Tuple.to_list(t))
+  defp big_inside?(m) when is_map(m), do: big_inside?(:maps.to_list(m))
+  defp big_inside?(_), do: false
+
+  # (a big literal keeps its text: big_compare/2 has to see it)
   defp simple?({code, fv}),
-    do: code =~ ~r/^\w+(\.v)?$/ or (MapSet.size(fv) == 0 and byte_size(code) <= 40)
+    do:
+      code =~ ~r/^\w+(\.v)?$/ or (MapSet.size(fv) == 0 and byte_size(code) <= 40) or
+        big_literal(code) != nil
 
   # Binds Core Erlang variables to values; LET only when the value is not
   # already a name or a short literal.
@@ -3116,8 +3165,14 @@ defmodule GlaPlus.Compiler do
 
       :literal ->
         case lit(:cerl.concrete(pat)) do
-          {:ok, code} -> {["(#{v} = #{code})"], [], env}
-          :error -> throw({:gla_unsupported, "literal pattern"})
+          {:ok, code} ->
+            # (no value has an integer that TLC cannot represent)
+            if big_inside?(:cerl.concrete(pat)),
+              do: {["GlaIsBig(#{v})"], [], env},
+              else: {["(#{v} = #{code})"], [], env}
+
+          :error ->
+            throw({:gla_unsupported, "literal pattern"})
         end
 
       :tuple ->

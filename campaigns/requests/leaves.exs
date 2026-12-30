@@ -32,7 +32,6 @@ for {mode, left?} <- cases, System.argv() == [] or to_string(mode) in System.arg
     name: "request_leaves_#{mode}",
     files: files,
     modules: [:gen_server, :gen],
-    stubs: %{{:gen, :timeout_value, 1} => {Requests, :timeout_value}},
     clients: [c1: {RequestLeaves, :run, [mode]}],
     keep_alive: [:c1],
     # The process that has the server answer is started in the operation, and

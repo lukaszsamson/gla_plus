@@ -28,10 +28,10 @@ model keeps the client alive to check its mailbox and monitors.
   left in the BEAM mailbox and the model must refute `no_stray_messages`.
 
 The scenario includes `:gen_server` and `:gen` in `modules:` to follow
-the installed OTP collection code. The guard in `:gen.timeout_value/1`
-uses 4294967295, outside TLC's integer range. The only stub accepts
-exactly the two timeouts used here, zero and infinity. This leaves
-validation of other timeouts and absolute deadlines outside the check.
+the installed OTP collection code. Nothing is stubbed. (Until step 217 the
+guard of `:gen.timeout_value/1` stopped the check: it compares the timeout with
+4294967295, outside TLC's integer range.) The cases use zero and infinity only.
+`test/step217_big_literals_test.exs` has finite and absolute ones.
 
 ## What a caller that stops waiting has left
 

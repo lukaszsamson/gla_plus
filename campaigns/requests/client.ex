@@ -19,11 +19,6 @@ defmodule Campaign.Requests do
     for from <- waiting, do: GenServer.reply(from, :released)
   end
 
-  # The guard in gen:timeout_value/1 compares with 4294967295. Only
-  # these two inputs are used. Leave all receives and cleanup to OTP.
-  def timeout_value(0), do: 0
-  def timeout_value(:infinity), do: :infinity
-
   # A lookup failure also produces a labelled response. A live request
   # must survive the removal of the failed one from the collection.
   def run(:missing) do

@@ -1256,9 +1256,6 @@ GlaMsHits(objs, ms, gla_done) ==
 GlaRows(hits) == [i \in 1..Len(hits) |-> hits[i][1]]
 \* ERTS can finish a full batch without a continuation when it looked
 \* up specific keys. A map pattern can also match maps with extra keys.
-\* Not modelled: a scan of a hash table ends with its batch as well when
-\* the last row is in the last bucket. The model has a continuation then,
-\* and select/1 of either gives '$end_of_table'.
 RECURSIVE GlaMsBound(_)
 GlaMsBound(k) ==
   IF IsAtom(k) THEN k.a # "_" /\ MsVar(k.a) = 0
@@ -1273,16 +1270,46 @@ GlaBoundKeys(tab, ms) ==
       /\ \A k \in keys : GlaMsBound(k)
       \* An ordered_set scans a range unless all the keys agree.
       /\ tab.type # "ordered_set" \/ \A k \in keys : TermEqv(k, CHOOSE x \in keys : TRUE)
+\* A scan of a hash table ends with a full batch if a matching key
+\* occupies the last bucket. Otherwise it gives a continuation that
+\* returns EndOfTable. Do not guess the hash of an atom in the VM.
+\* Keep the constraints from earlier scans of this table: no key in
+\* "none" is in the last bucket, and at least one key in each set in
+\* "some" is. This also covers a batch split over calls of select/1.
+GlaHashBatch(tab, t, rows, more, done, h) ==
+  LET keys == {KeyOf(tab, rows[i]) : i \in 1..Len(rows)}
+      known == IF "gla_bucket" \in DOMAIN tab THEN tab.gla_bucket ELSE [none |-> {}, some |-> {}]
+      gla_absent == known.none \cup keys
+  IN IF keys \subseteq known.none THEN OkH(more, h)
+     ELSE IF \E ks \in known.some : ks \subseteq gla_absent THEN OkH(done, h)
+     ELSE [ok |-> TRUE, v |-> more, h |-> h, gla_end |-> done, table |-> t,
+           missed |-> [known EXCEPT !.none = gla_absent],
+           found |-> [known EXCEPT !.some = @ \cup {keys}]]
 GlaSelectBatch(tab, t, ms, n, gla_out, hits, h) ==
-  LET gla_vals(k) == TList([i \in 1..k |-> hits[i][2]])
-      gla_rest == SubSeq(hits, n + 1, Len(hits))
+  LET vals == TList([i \in 1..(IF n < Len(hits) THEN n ELSE Len(hits)) |-> hits[i][2]])
+      done == TTup(<<vals, EndOfTable>>)
+      gla_handed == gla_out \o GlaRows(SubSeq(hits, 1, n))
+      rest == GlaRows(SubSeq(hits, n + 1, Len(hits)))
+      cont == TTup(<<GlaSelectTag(tab.id), t, tab.id, TList(ms), TInt(n)>> \o
+                   IF tab.type = "ordered_set" THEN <<KeyOf(tab, hits[n][1])>>
+                   ELSE <<TList(gla_handed), TList(rest)>>)
+      more == TTup(<<vals, cont>>)
   IN  IF hits = <<>> THEN OkH(EndOfTable, h)
       ELSE IF Len(hits) < n \/ (Len(hits) = n /\ GlaBoundKeys(tab, ms))
-      THEN OkH(TTup(<<gla_vals(Len(hits)), EndOfTable>>), h)
-      ELSE OkH(TTup(<<gla_vals(n),
-             TTup(<<GlaSelectTag(tab.id), t, tab.id, TList(ms), TInt(n)>> \o
-                  IF tab.type = "ordered_set" THEN <<KeyOf(tab, hits[n][1])>>
-                  ELSE <<TList(gla_out \o GlaRows(SubSeq(hits, 1, n))), TList(GlaRows(gla_rest))>>)>>), h)
+      THEN OkH(done, h)
+      ELSE IF Len(hits) = n /\ tab.type # "ordered_set"
+      THEN GlaHashBatch(tab, t, gla_handed, more, done, h)
+      ELSE OkH(more, h)
+
+\* The choice of result and what is learned about the table are atomic.
+GlaSelectStep(r, k, env, h, loc) ==
+  LET gla_resume(v, hp) == OYield(k, ("gla_choice" :> v) @@ env, hp, loc)
+      gla_remember(gla_facts) == SetTab(h, r.table, ("gla_bucket" :> gla_facts) @@ h.tabs[r.table])
+  IN IF "gla_end" \notin DOMAIN r THEN gla_resume(r.v, h)
+     ELSE [tag |-> "batch", loc |-> loc, h |-> h,
+           options |-> {gla_resume(r.v, gla_remember(r.missed)), gla_resume(r.gla_end, gla_remember(r.found))}]
+GlaPlainBatch(r) == IF "gla_end" \in DOMAIN r THEN Err(Unsupported(-218)) ELSE r
+
 \* the rows found now that were not handed out: a row of a set that was
 \* replaced stays where it was
 GlaNotOut(tab, gla_out, rows) ==

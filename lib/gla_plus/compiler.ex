@@ -5542,6 +5542,10 @@ defmodule GlaPlus.Compiler do
       is_map_key(Process.get(:gla_yield_after, %{}), mfa) ->
         true
 
+      # A full hash batch may finish with either of two results.
+      mfa in [{:ets, :select, 1}, {:ets, :select, 3}] and Process.get(:gla_ets_steps) == false ->
+        true
+
       # A named table reserves its name even without shared_ets.
       mfa in [{:ets, :new, 2}, {:ets, :delete, 1}] and Process.get(:gla_ets_steps) == false ->
         true
@@ -6137,6 +6141,12 @@ defmodule GlaPlus.Compiler do
             "; set tables are traversed in key order; select/1 goes on after the last key of an ordered_set, and for the other types stops the check when rows it had not handed out have changed since the batch before"
         )
 
+        if fun == :select and arity in [1, 3] do
+          assume(
+            "ETS: a full final batch of an unbound hash scan can give a continuation or :\"$end_of_table\". The model assumes an unknown, fixed bucket layout per table"
+          )
+        end
+
         if {fun, arity} == {:info, 1} do
           assume(
             "ets:info/1 lists owner, size, type, protection, keypos, named_table, name, id and heir"
@@ -6349,7 +6359,16 @@ defmodule GlaPlus.Compiler do
     r = fresh("x")
     rv = {"#{r}.v", MapSet.new([r])}
     call = "#{op}(#{codes(vs)}, #{heap()})"
-    {kc, kfv} = with_heap("#{r}.h", fn -> kf.(rv) end)
+    batch = op in ["EtsSelect1", "EtsSelect3"]
+    call = if batch and ctx.mode != :code, do: "GlaPlainBatch(#{call})", else: call
+
+    {kc, kfv} =
+      with_heap("#{r}.h", fn ->
+        if batch and ctx.mode == :code,
+          do: effect("GlaSelectStep", [{r, MapSet.new([r])}], ctx, k, :choice),
+          else: kf.(rv)
+      end)
+
     {ec, efv} = propagate(ctx, r, op)
 
     {bind_result(r, call, kc, ec),

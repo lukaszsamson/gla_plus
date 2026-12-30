@@ -19,6 +19,44 @@ defmodule GlaPlus.ReplayResultsTest do
     assert not_reproduced(path) =~ "alice: {:exit, :boom}"
   end
 
+  @tag :full
+  test "a kept client killed after returning ends with the exit" do
+    scenario = %{
+      name: "replay_kept_client",
+      clock: :quiet,
+      files: @files,
+      clients: [
+        alice: {@fix, :ready, [{:pid, :bob}]},
+        bob: {@fix, :stop, [{:pid, :alice}, :kill]},
+        carol: {@fix, :value, [:alive]}
+      ],
+      keep_alive: [:alice, :carol],
+      expect_exit: [alice: :killed],
+      finally: [{@fix, :never, []}]
+    }
+
+    {result, scenario} = replay_case(__MODULE__, scenario)
+
+    assert Enum.any?(result.trace, &(&1.proc == "alice" and &1.text =~ "returns :returned")),
+           GlaPlus.Check.format(result)
+
+    path = Path.join(result.dir, "kept.exs")
+
+    File.write!(
+      path,
+      Replay.script(result, scenario,
+        alice: {:exit, :killed},
+        bob: {:ok, true},
+        carol: {:ok, :alive}
+      )
+    )
+
+    assert reproduced(path) =~ "alice: {:exit, :killed}"
+
+    File.write!(path, Replay.script(result, scenario, alice: {:ok, :returned}))
+    assert not_reproduced(path) =~ "alice: {:exit, :killed}"
+  end
+
   # Replay independent results together to pay for TLC and the peers
   # just once. The individual NoCrash verdicts are checked below.
   test "returned and raised values, including the kernel's marker atoms" do

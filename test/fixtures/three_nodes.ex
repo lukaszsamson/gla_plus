@@ -2,6 +2,9 @@
 # nodes a, b and c, given the pids of the two others in the order of the
 # nodes (a: b and c, b: a and c, c: a and b).
 defmodule Fix.ThreeNodes do
+  # (for real nodes only: test/fixtures/late_nodedown.ex)
+  @compile {:no_warn_undefined, Fix.LateNodedown}
+
   # ---- messages around the ring a -> b -> c -> a
   def ring_a(b, _c) do
     send(b, {:hop, [:a]})
@@ -465,31 +468,29 @@ defmodule Fix.ThreeNodes do
 
   # for real nodes: as Fix.Plan.late_partition_challenger/1
   def late_challenger(a, c) do
-    late_nodedown(a)
+    keeper = late_nodedown(a, c)
     me = self()
     helper = spawn(fn -> let_go(me, a, 0) end)
     result = global_challenger(a, c)
     send(helper, :finished)
-    receive do: ({:late, how} -> {how, result})
+    how = receive do: ({:late, how} -> how)
+    if Fix.LateNodedown.hit?(keeper), do: {how, result}, else: {:missed, :nodedown}
   end
 
   # (the same, and nobody lets the challenger go)
   def kept_challenger(a, c) do
-    late_nodedown(a)
-    global_challenger(a, c)
+    keeper = late_nodedown(a, c)
+    result = global_challenger(a, c)
+    if Fix.LateNodedown.hit?(keeper), do: result, else: {:missed, :nodedown}
   end
 
-  defp late_nodedown(a) do
-    await_name()
-    me = self()
-
-    spawn(fn ->
-      for _ <- 1..300_000, do: Process.monitor(a)
-      send(me, :monitors)
-      receive do: (:never -> :ok)
-    end)
-
-    receive do: (:monitors -> :ok)
+  # (when the incumbent's registration is over, of which the challenger is
+  # still to hear)
+  defp late_nodedown(a, c) do
+    receive do: (:registered -> :ok)
+    keeper = Fix.LateNodedown.hold(node(a), node(c))
+    send(self(), :registered)
+    keeper
   end
 
   # The challenger is stuck when it waits for the conflict and both nodes
@@ -523,10 +524,6 @@ defmodule Fix.ThreeNodes do
   catch
     # (the link went meanwhile)
     :error, {:erpc, _} -> false
-  end
-
-  defp await_name do
-    if :global.whereis_name(:team) == :undefined, do: await_name()
   end
 
   def global_witness(a, _) do

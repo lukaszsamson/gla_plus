@@ -483,14 +483,21 @@ defmodule GlaPlus.Step155GlobalRacesTest do
   # has both.
   @tag :full
   test "a report can come before the server's own nodedown", %{dir: dir} do
-    run = fn ->
-      RealRuns.three(dir, @mod, [:report_cuts, :report_passes, :report_first],
-        connect_all: true,
-        await: [:c]
-      )
+    # (this shows an order that real nodes give by themselves, so nothing is
+    # held: on a machine that is too fast for few monitors there are more)
+    run = fn n ->
+      third =
+        cond do
+          n <= 4 -> :report_first
+          n <= 10 -> :report_first_1m
+          true -> :report_first_3m
+        end
+
+      funs = [:report_cuts, :report_passes, third]
+      elem(RealRuns.three(dir, @mod, funs, connect_all: true, await: [:c]), 2)
     end
 
-    RealRuns.shows(fn -> elem(run.(), 2) end, {:ok, :report}, [{:ok, :nodedown}], 30)
+    RealRuns.shows(run, {:ok, :report}, [{:ok, :nodedown}], 20)
   end
 
   describe "what is not modelled stops the check" do

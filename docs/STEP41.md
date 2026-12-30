@@ -10416,6 +10416,7 @@ run. The replays (`priv/replay`) have limits of their own, not looked at under l
 `lib/` was not changed. `GlaPlus.NodeRestarts.start_peer/1` leaves `:peer` its 15 s;
 a `wait_boot:` of a minute there would make `two/5` and `three/4` almost unnecessary,
 and would help the users of `TwoNodes` too.
+(A later commit gave it that minute.)
 
 `PARTS=4 scripts/check.sh` at the end: 679 passed in 381 s (load 11 to 32). The same
 at a load of 200 to 300, before the last changes: 662 passed, 17 failed, all for
@@ -10438,3 +10439,60 @@ runs passed, and no run on real nodes had to be made again. The five:
   times on each OTP.
 
 `PARTS=4 scripts/check.sh` after it: 683 passed, 0 failed, 323 s (load 6 to 13).
+
+### A nodedown that is late on every machine
+
+The runs that need the name server to hear of a nodedown late (step 83, the three
+`late_...`; step 96, two tests) had 300,000 monitors over the connection, whose DOWNs
+come before the nodedown. That is a race between the DOWNs and the registrar. On a
+quiet machine step 83 once missed it in 10 of 10 runs: `stuck` was not seen, and the
+test failed. 20 runs each on OTP 28, the runs with the wanted order (`report` is the
+test of step 155, "a report can come before the server's own nodedown"):
+
+| what delays the nodedown | machine | step 83, partition | step 96, late | step 155, report | s per run |
+|---|---|---|---|---|---|
+| 300,000 monitors | quiet, load 3 to 5 | 18 | 12 | 15 | 1 to 2 |
+| 1,000,000 | quiet, load 4 to 5 | 19 | 20 | 20 | 3 to 5 |
+| 3,000,000 | quiet, load 4 to 7 | 20 | 20 | 17 | 9 to 10 |
+| 300,000 monitors | `check.sh` beside it, load 11 to 16 | 18 | 15 | 17 | 2 to 3 |
+| 1,000,000 | the same, load 14 to 16 | 20 | 18 | 19 | 4 to 6 |
+| 3,000,000 | the same, load 9 to 16 | 18 | 19 | 19 | 13 to 14 |
+| held | quiet, load 4 to 5 | 20 | 20 | | 1.7 to 1.8 |
+| held | `check.sh` beside it, load 5 to 14 | 20 | 20 | | 1.8 to 1.9 |
+
+More monitors do not make it certain: in a traced miss with 1,000,000 the nodedown came
+18 ms after the DOWN of the name, and the registrar asked 23 ms after it. So the nodedown is
+held (`test/fixtures/late_nodedown.ex`): another process hears of nodes in the name
+server's place, and gives it the nodedown when it has got the registrar's `get_known`.
+The registrar is stopped for that moment, so that what the new connection brings comes
+after the nodedown, as it always does. With three nodes the third one's report of the lost
+connection makes the name server forget the node too; that name server is suspended
+for the same time. The fixture says whether the registrar had asked; a run in which
+it had not is made again and counted. The assertions are the same as before. Held, the two
+other challengers of step 83 gave `stuck` in 20 of 20 as well, and all four in 20 of 20
+on OTP 27 and 29.
+
+The hold only fixes an order that real nodes give by themselves, as the monitors show.
+The test of step 155 is about such an order, so nothing is held there: it takes 300,000
+monitors for the first 4 tries, 1,000,000 for the next 6 and 3,000,000 for the last 10.
+Step 92's `Fix.HlTwo` (`:upstream`, 60,000 monitors, one of 3 runs had to show it) uses
+the hold too: 20 of 20 for each of its two functions on OTP 28. Steps 124, 126 and
+128 use many monitors as well, but want only that each run is one of the model's.
+
+The tests themselves, as `mix test` runs, one after the other on a quiet machine (load 3 to
+8), no run with a nodedown that was not held:
+
+| tests | OTP 28 | OTP 27 | OTP 29 |
+|---|---|---|---|
+| step 83, the three `late_...` (6 s) | 20 of 20 | 5 of 5 | 5 of 5 |
+| step 96, the two late challengers (34 s) | 20 of 20 | 5 of 5 | 5 of 5 |
+| step 155, the report (2 to 5 s) | 5 of 5 | 5 of 5 | 5 of 5 |
+| step 92, the two on real nodes with `Fix.HlTwo` | 3 of 3 | | |
+
+Step 92 has a test that fails, with this change and without it: "a third node
+disconnecting from the owner can start a second child" (the model only, `:upstream`) finds
+its counterexample, but the ends of the runs are not known (`terminals` is nil) after 310 s.
+It was not looked into.
+
+`PARTS=4 scripts/check.sh` twice in a row after it: 708 passed, 0 failed, 306 s and 301 s
+(load 5 to 8).

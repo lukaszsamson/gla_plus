@@ -123,10 +123,10 @@ defmodule Fix.HlThree do
   end
 end
 
-# Make the interval between a monitor DOWN and nodedown long enough
-# for a second Highlander to ask global for its list of known nodes.
+# The second Highlander asks global for its list of known nodes between the
+# DOWN of the first one's name and the nodedown.
 defmodule Fix.HlTwo do
-  @compile {:no_warn_undefined, Highlander}
+  @compile {:no_warn_undefined, [Highlander, Fix.LateNodedown]}
   @child %{id: :one, start: {Fix.HlChild, :start_link, [false]}}
 
   @named %{id: :one, start: {__MODULE__, :start_named, []}}
@@ -161,19 +161,16 @@ defmodule Fix.HlTwo do
     :ok = GenServer.stop(warm)
     receive do: (:ready -> :ok)
 
-    # dist.c cleans up pid monitors, then name monitors, then sends
-    # nodedown. Keep the name monitors off the caller's mailbox.
-    spawn(fn ->
-      for _ <- 1..60_000, do: Process.monitor({:holder, node(a)})
-      send(a, :cut)
-      receive do: (:stop -> :ok)
-    end)
-
+    # The name server hears of the nodedown when the registrar of the new
+    # Highlander has asked for the nodes (test/fixtures/late_nodedown.ex).
+    keeper = Fix.LateNodedown.hold(node(a))
+    send(a, :cut)
     Fix.HlClient.await_alone()
     started = GenServer.start(Highlander, child)
     reconnected = node(a) in Node.list()
     true = Node.connect(node(a))
     send(a, :connected)
+    true = Fix.LateNodedown.hit?(keeper)
 
     case started do
       {:ok, _} ->

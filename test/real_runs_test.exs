@@ -63,6 +63,10 @@ defmodule GlaPlus.RealRunsTest do
     end
   end
 
+  test "shows/4 tells a run with an argument the number of the try" do
+    assert RealRuns.shows(&min(&1, 3), 3, [1, 2]) == [3, 2, 1]
+  end
+
   test "no run is not one of the model's" do
     assert_raise FunctionClauseError, fn -> apply(RealRuns, :among, [[], [:a]]) end
   end

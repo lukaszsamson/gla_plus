@@ -42,7 +42,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
         "gla_three_nodes_#{System.pid()}_#{System.unique_integer([:positive])}"
       )
 
-    :ok = ThreeNodes.compile(dir, [])
+    :ok = ThreeNodes.compile(dir, ["test/fixtures/late_nodedown.ex"])
     :ok = ModelCase.write_fixture(dir, "test/fixtures/three_nodes.ex")
     on_exit(fn -> File.rm_rf!(dir) end)
     {:ok, dir: dir, waits: ModelBatch.new()}
@@ -352,7 +352,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # incumbent's node and the conflict the challenger waits for never
   # comes (as with two nodes, test/step81_plan_test.exs): the check ends
   # with a run that waits for ever. Real nodes show it when that
-  # nodedown is late (late_challenger/2 makes it so, in most runs, and
+  # nodedown is late (late_challenger/2 makes it so, and
   # lets the challenger go when it is stuck). All the ends of the runs
   # that finish are too many states (more than four million after 25
   # minutes): a random search finds the one that real nodes have.
@@ -426,7 +426,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     waits: table
   } do
     funs = [:global_incumbent, :late_challenger, :global_witness]
-    run = fn -> RealRuns.three(dir, Fix.ThreeNodes, funs, @slow) end
+    held = fn -> RealRuns.three(dir, Fix.ThreeNodes, funs, @slow) end
+    run = fn -> RealRuns.counted(held, "a nodedown after the registrar's question", 3) end
 
     # (stuck: the challenger waits for the conflict and both nodes have it
     # under the name. It is let go then, and the third node has not the
@@ -464,7 +465,8 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
     {wait, seen} =
       Enum.reduce_while(1..8, {nil, []}, fn _, {_, seen} ->
-        run = RealRuns.three(dir, Fix.ThreeNodes, funs, opts)
+        held = fn -> RealRuns.three(dir, Fix.ThreeNodes, funs, opts) end
+        run = RealRuns.counted(held, "a nodedown after the registrar's question", 3)
 
         with {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} <- run,
              {{:receive, _}, {:receive, _}} = wait <-

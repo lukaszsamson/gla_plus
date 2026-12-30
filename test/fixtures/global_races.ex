@@ -566,7 +566,8 @@ defmodule Fix.GlobalRaces do
   # ---- for real nodes: which of the two the name server of the third
   # node gets first, the nodedown of the first node or the report of the
   # same cut that the second node passes on. The many monitors make the
-  # nodedown late.
+  # nodedown late: how many it takes is up to the machine, so there are
+  # three functions, and the test goes from one to the next.
   def report_cuts(_b, c) do
     receive do: (:armed -> :ok)
     true = Node.disconnect(node(c))
@@ -575,12 +576,16 @@ defmodule Fix.GlobalRaces do
 
   def report_passes(_a, _c), do: :ok
 
-  def report_first(a, _b) do
+  def report_first(a, _b), do: report_first_of(a, 300_000)
+  def report_first_1m(a, _b), do: report_first_of(a, 1_000_000)
+  def report_first_3m(a, _b), do: report_first_of(a, 3_000_000)
+
+  defp report_first_of(a, monitors) do
     me = self()
     gone = node(a)
 
     spawn(fn ->
-      for _ <- 1..300_000, do: Process.monitor(a)
+      for _ <- 1..monitors, do: Process.monitor(a)
       send(me, :monitors)
       receive do: (:never -> :ok)
     end)

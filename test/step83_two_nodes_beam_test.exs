@@ -26,7 +26,7 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
 
   setup_all do
     dir = Path.join(System.tmp_dir!(), "gla_two_nodes_#{System.unique_integer([:positive])}")
-    :ok = TwoNodes.compile(dir, ["test/fixtures/plan.ex"])
+    :ok = TwoNodes.compile(dir, ["test/fixtures/plan.ex", "test/fixtures/late_nodedown.ex"])
     on_exit(fn -> File.rm_rf!(dir) end)
     {:ok, dir: dir}
   end
@@ -117,10 +117,11 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
 
   # The deadlock that the model has for the three name conflicts (here
   # and in test/step81_plan_test.exs), on real nodes: the challenger's
-  # name server hears of the nodedown late (Fix.Plan.late/3). The
-  # registration goes to the owner's node, both nodes have the
-  # challenger under the name, and nobody is told of a conflict. A run
-  # in which the nodedown was in time ends as usual.
+  # name server hears of the nodedown late (Fix.LateNodedown holds it back
+  # until the registrar has asked for the nodes, and says if it did not get
+  # to that). The registration goes to the owner's node, both nodes have the
+  # challenger under the name, and nobody is told of a conflict. The
+  # conflict can come all the same: such a run ends as usual.
   for {owner, challenger, usual, let_go} <- [
         {:partition_owner, :late_partition_challenger, "name_conflict", {:yes, false}},
         {:default_owner, :late_default_challenger, "default_resolver", {:yes, false}},
@@ -132,7 +133,8 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
       stuck = {{:ok, :ok}, {:ok, {:stuck, unquote(let_go)}}}
       in_time = {{:ok, :ok}, {:ok, {:finished, {:yes, true}}}}
       opts = [where: true, limit_ms: 60_000]
-      run = fn -> RealRuns.two(dir, Fix.Plan, unquote(owner), unquote(challenger), opts) end
+      held = fn -> RealRuns.two(dir, Fix.Plan, unquote(owner), unquote(challenger), opts) end
+      run = fn -> RealRuns.counted(held, "a nodedown after the registrar's question", 3) end
       # (a run that does not finish, after a minute, is none of the model's:
       # the helper lets go of one that waits for the conflict)
       seen = RealRuns.shows(run, stuck, &(not match?({:not_finished, _, _}, &1)), 10)

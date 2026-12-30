@@ -404,7 +404,8 @@ defmodule GlaPlus.Step92HighlanderTest do
       :ok =
         GlaPlus.TwoNodes.compile(dir, [
           "test/fixtures/highlander.ex",
-          "test/fixtures/highlander_run.ex"
+          "test/fixtures/highlander_run.ex",
+          "test/fixtures/late_nodedown.ex"
         ])
 
       for _ <- 1..3, do: GlaPlus.TwoNodes.run(dir, Fix.HlTwo, left, right)

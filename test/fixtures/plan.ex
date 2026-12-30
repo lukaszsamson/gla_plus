@@ -1,4 +1,7 @@
 defmodule Fix.Plan do
+  # (for real nodes only: test/fixtures/late_nodedown.ex)
+  @compile {:no_warn_undefined, Fix.LateNodedown}
+
   def node_client(other) do
     Process.register(self(), :worker)
     table = :ets.new(:items, [:named_table])
@@ -240,13 +243,11 @@ defmodule Fix.Plan do
     if :global.whereis_name(:team) != :undefined, do: await_name_removal()
   end
 
-  # For real nodes: the three challengers with the nodedown of the
-  # owner's node late. Its connection ends with a DOWN for each monitor
-  # over it, in the order of the monitors, and then a nodedown: with a
-  # few hundred thousand monitors made after the name server's own, the name
-  # is gone some milliseconds before the name server hears that the node
-  # is. A challenger that waits for the conflict while both nodes have its
-  # own process under the name is let go: no conflict is to come.
+  # For real nodes: the three challengers when their name server hears late
+  # that the owner's node is gone: after the owner's name went and after
+  # the registrar has asked for the nodes (Fix.LateNodedown). A challenger
+  # that waits for the conflict while both nodes have its own process under
+  # the name is let go: no conflict is to come.
   def late_partition_challenger(owner) do
     late(owner, &partition_challenger/1, fn me, _ -> send(me, {:global_name_conflict, :team}) end)
   end
@@ -262,21 +263,17 @@ defmodule Fix.Plan do
   end
 
   defp late(owner, challenger, let_go) do
-    await_name()
+    # (when the owner's registration is over, of which the challenger is
+    # still to hear)
+    receive do: (:registered -> :ok)
     me = self()
-
-    spawn(fn ->
-      for _ <- 1..300_000, do: Process.monitor(owner)
-      send(me, :monitors)
-      receive do: (:never -> :ok)
-    end)
-
-    receive do: (:monitors -> :ok)
-
+    keeper = Fix.LateNodedown.hold(node(owner))
+    send(me, :registered)
     helper = spawn(fn -> let_go(me, owner, let_go, 0) end)
     result = challenger.(owner)
     send(helper, :finished)
-    receive do: ({:late, how} -> {how, result})
+    how = receive do: ({:late, how} -> how)
+    if Fix.LateNodedown.hit?(keeper), do: {how, result}, else: {:missed, :nodedown}
   end
 
   # (for a second, since a message can be there that the challenger has
@@ -318,10 +315,6 @@ defmodule Fix.Plan do
   catch
     # (the link went meanwhile)
     :error, {:erpc, _} -> nil
-  end
-
-  defp await_name do
-    if :global.whereis_name(:team) == :undefined, do: await_name()
   end
 
   def lock_disconnect_race(client) do

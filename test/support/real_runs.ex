@@ -117,12 +117,13 @@ defmodule GlaPlus.RealRuns do
   @doc """
   Calls `run` until it gives `wanted`, at most `tries` times. Each result
   before it has to be allowed: one of a list, or one for which a function
-  is true. Returns all the results.
+  is true. Returns all the results. A `run` with one argument is given the
+  number of the try, from 1 on: a delay that is to be long enough can grow.
   """
   def shows(run, wanted, allowed, tries \\ @tries) do
     seen =
-      Enum.reduce_while(1..tries, [], fn _, seen ->
-        result = run.()
+      Enum.reduce_while(1..tries, [], fn n, seen ->
+        result = if is_function(run, 1), do: run.(n), else: run.()
 
         cond do
           result == wanted ->

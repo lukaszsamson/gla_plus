@@ -45,6 +45,23 @@ defmodule GlaPlus.LibraryEdgesTest do
              [:same, :same, :same]
   end
 
+  # OTP 29 sends another request to the scope, and leave/3 reads a table first.
+  test "join and leave of a pg scope that is not there raise what this release raises" do
+    calls =
+      for op <- [:join, :leave], pids <- ["self()", "[self()]", "[self(), self()]", "[]"] do
+        "p = #{pids}; r = try do :pg.#{op}(:gla_absent, {:g, 1}, p) catch k, r -> {k, r} end; " <>
+          ~S"""
+          case r do
+            {k, {why, {m, f, [s, {what, g, p2}, t]}}} -> {k, why, m, f, s, what, g, p2 == p, t}
+            {k, {why, {m, f, [s, {what, [{g, p2, l}]}, t]}}} -> {k, why, m, f, s, what, g, p2 == List.wrap(p), l, t}
+            r -> r
+          end
+          """
+      end
+
+    assert Fuzz.compare(calls) == List.duplicate(:same, length(calls))
+  end
+
   test "negative capture indices are invalid even without a match" do
     calls = [
       ~S|Regex.run(~r/a/, "a", capture: [-1])|,

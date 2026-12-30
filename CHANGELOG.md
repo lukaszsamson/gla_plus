@@ -77,6 +77,8 @@
   OTP 28 and later can transfer a table to an heir without gift data.
   Corrected match variables, bound-key select continuations, regex capture
   validation and repetition counts containing tabs.
+- `:pg.join/3` with a scope that is not there exits with the request that
+  the running release sends: OTP 29 has another one than 27 and 28.
 - Replay keeps the scheduling point when an operation raises and the
   caller handles the exception. Replay now indexes signals in flight.
 - `mix gla.diff` reports incompatible startup order and timer budgets as

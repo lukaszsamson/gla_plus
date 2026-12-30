@@ -2089,8 +2089,12 @@ SysCall(p, op, g2, mb, loc) ==
                        TTup(<<TAtom("noproc"),
                               TTup(<<TAtom("gen_server"), TAtom("call"),
                                      TList(<<g2[1],
-                                             TTup(<<TAtom(IF op = "pg_join" THEN "join_local" ELSE "leave_local"),
-                                                    g2[2], g2[3]>>),
+                                             \* (OTP 29 asks data_publisher; leave does not get here then)
+                                             IF GlaOtp >= 29
+                                             THEN TTup(<<TAtom("update"),
+                                                         TList(<<TTup(<<g2[2], IF IsPid(g2[3]) THEN TList(<<g2[3]>>) ELSE g2[3], Nil>>)>>)>>)
+                                             ELSE TTup(<<TAtom(IF op = "pg_join" THEN "join_local" ELSE "leave_local"),
+                                                         g2[2], g2[3]>>),
                                              TAtom("infinity")>>)>>)>>))
          ELSE IF scope = NoProc THEN SysBad
          ELSE IF op \in {"pg_members", "pg_local"}

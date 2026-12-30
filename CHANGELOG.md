@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Two lookups of a name are two steps however the code is reached: through
+  `&Mod.fun/1` and `&Process.whereis/1` given to `Task`, `Agent`, `Stream` or
+  `Enum`, closures in terms, in the process dictionary, in tables, returned by
+  functions, called by recursive functions. Such code could run as one step, and
+  a check could pass, "exhaustive", without a race that the BEAM has. A lookup
+  that still has to share a step makes the result not exhaustive. Captures in
+  constant maps, recursive functions that capture themselves and
+  `Task.async_stream` with a capture are translated.
+- `Process.info(self(), :links)` is a step of its own.
+- A private function is not found from outside its module: a remote call,
+  `apply/3`, `&Mod.fun/1` and `spawn/3` give `:undef`, and a private callback
+  (`handle_continue/2`, `terminate/2`, ...) is no callback. They ran before.
+- `Function.capture/3` and `&mod.fun/1` with the module in a variable give the
+  function. Before, they gave a tuple that was no function.
+- The name of an Erlang named fun (`fun G(N) -> G(N - 1) end`) is the fun, not
+  the function of the module with that name.
+- `<<rest::binary-unit(16)>>` matches, and builds from, a multiple of the unit
+  only. `function_exported?/3` raises for arguments of the wrong type.
 - A call, stop, `:sys.terminate/2,3` or `GenServer.whereis/1` with a term that
   names no server (`{:ok, pid}`, `"x"`, `{pid, node()}`) raises as on the BEAM.
   It was `:noproc` or `nil`, and a check could pass on that. For the stops,

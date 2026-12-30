@@ -65,9 +65,8 @@ is modelled since (below, the wider generators).
 | `send_after` to a pid that is gone; a timer whose process ended | no timer: `cancel_timer` is `false` | a timer |
 | with `async_signals`: `exit(p, :kill)`, then `alive?(p)`; two signals | `false`; the first one | both orders |
 
-`whereis` is a step where the code can be cut into steps. Inside a
-closure or a recursive function it is still read together with what
-follows.
+`whereis` is a step where the code can be cut into steps. (Closures and
+recursive functions were not, at this point; see step 79 and step 215.)
 
 With `async_signals`, a process whose exit signal to another process
 has not arrived yet waits for it. That keeps the order between the two
@@ -305,7 +304,11 @@ a step of their own only in code that had another effect. A recursive
 function, a closure or the function of a loop whose only effect was the
 lookup was read in one step, so two lookups in it always agreed: of
 three outcomes of a process that gives its name up meanwhile, the model
-had two. The lookups now count as effects (step 79).
+had two. The lookups now count as effects (step 79). That was not yet
+everywhere: a function that was named instead of written (`&Mod.fun/1`,
+`&Process.whereis/1`), or a closure that reached its call through a term
+or another function, could still run in one step. Step 215 has the rule
+that holds now and its limits.
 
 ## Follow-up
 
@@ -10637,3 +10640,183 @@ use an operation of this step, and these three, full tier on OTP 28: 2,272 passe
 `PARTS=4 scripts/check.sh`: 727 passed. `scripts/compare_checks.sh` against `90f5605`:
 104 checks, 3 different, all only in the line numbers of `prelude.ex` in the trace and
 the states. The whole matrix was not run.
+
+## Step 215: what is a step, and what a call from outside finds
+
+From two reviews (OPUS 2A3, 2A4, 2A9, 2A12, 2A14; ASTRA 3, 13, 16). All
+of them held. The BEAM sides below gave the same on Elixir 1.19.7 / OTP
+27.3.4.21, 1.20.5 / 28.5.0.11 and 1.21.0-rc.0 / 29.2.1.
+
+### Two lookups in one step (OPUS 2A3)
+
+One process has the names a and b in turn, never both. Code that looks
+both up can find it under both on the BEAM, because it moves between the
+two lookups. 199 ways to write the two lookups were run on the BEAM (all
+of them find it under both) and on the model. Before, the model found it
+in 141, was an "exhaustive" pass without it in 44, and stopped or gave a
+false counterexample in 14. Now it finds it in 192; 7 stop the check, each
+for something else in it (`Regex.replace` within the integer bound, a
+protocol of the scenario, an `Enumerable` struct, `:gb_trees`,
+`MapSet.filter`, `String.replace` with a function).
+
+| How the lookup is reached | before | now |
+|---|---|---|
+| `fn n -> Process.whereis(n) end` at the call, a local capture at the call, `apply/2,3`, `spawn/3`, `Task.async(m, f, a)`, comprehensions, plain recursion, inside `try` | both outcomes | both |
+| `&Mod.fun/1`, `&Process.whereis/1` inside a function given to `Task.async`, `Agent.get`, `Agent.update`, `Agent.get_and_update` | one step | both |
+| the same given to `Enum.filter`, `split_with`, `take_while`, `Stream.map`, `get_in`, `Map.new` inside a `fn` | one step | both |
+| a closure bound before and used in the function of a task | one step | both |
+| a closure in a tuple, an improper list, the key of a map; from the process dictionary; from a private table | one step in a recursive function | both |
+| a capture in a map that is a constant (`%{f: &M.f/1}`, a module attribute) | unsupported | both |
+| a capture of a function that takes a function (`&Enum.map/2`, `&M.looks/1`), a list of captures | one step | both |
+| a function that returns a function that returns the capture | one step | both |
+| a recursive function called with `apply/3` or `m.f(...)`, m a variable | one step | both |
+| `Stream.repeatedly`, `resource`, `unfold`, a stream made from a closure that another function was given | one step | both |
+| the function given to `Enum.sort`, `Map.update`, `Map.merge/3` inside another closure | one step | both |
+| a function that captures itself (`&M.looks/1` in `looks/1`), `try` with recursion inside a closure, `Task.async_stream` with a capture | unsupported | both |
+| `&m.fun/1`, m a variable | false counterexample (2A12) | both |
+
+The rule. Code is cut into steps if it has something that ends a step,
+in itself or in anything it can reach. Something that ends a step: what
+others can see or change (sends, calls, monitors, links, starts, names,
+`Process.info/2`, `:persistent_term`, `GlaPlus.Model.choose/1`, with `shared_ets` the uses
+of tables). What code can reach is now:
+
+1. what it calls, and what the functions it names call: local captures,
+   `&Mod.fun/1` alone or inside a constant tuple, list or map,
+   `Function.capture/3`, a computed module or name;
+2. what it is given. Code that calls a closure it did not write (from an
+   argument, a captured variable, a term, a result), however far down, is
+   compiled in both forms in a program that has closures with effects. At
+   the call the arguments decide: does one of them hold such a closure,
+   at any depth of tuples, lists (improper too), maps (keys too) and
+   captured variables?
+3. what it reads. Code that calls a closure and reads the process
+   dictionary or a table can get one that nothing at the call shows: it
+   always runs in steps, in such a program.
+
+A closure that is a name is a closure like any other: compiled in both
+forms, with a body that is the call.
+
+Where no step can be made (a closure that an operator of the model calls
+in one go), a lookup is read together with what surrounds it, and the
+pass says that it is not exhaustive, as for several uses of a shared
+table. None of the forms gets there. That the message appears was tried
+with a compiler in which the lookups are no effects.
+
+### The links of the caller, and other reads (OPUS 2A9)
+
+`Process.info(self(), :links)` was read together with the next read: a
+linked process that ends in between was not seen. It is a step now. On
+the BEAM two such reads differ in 807 of 2,000 tries (a process that ends
+at some moment while its links are read in pairs), through
+`Enum.map` in 904, in a recursive function in 765. Two
+`:erlang.process_info/2` written one after the other in one function
+never differed (0 of 20,000): the model has that outcome too.
+
+| Read | a step before | now |
+|---|---|---|
+| `Process.whereis/1`, `:erlang.whereis/1`, `GenServer.whereis/1` | not everywhere (above) | yes |
+| `Process.info(pid, :registered_name)` | only beside another effect | yes |
+| `Process.info(self(), :links)` | no | yes |
+| `Process.info(self(), :trap_exit)` | no | no need: only the process itself changes it |
+| `Process.info/2` with `:links` of another process, `:monitors`, `:monitored_by`, `:messages`, `:message_queue_len`, `:status`; `Process.registered/0` | unsupported | unsupported |
+| `Process.alive?/1`, `:erlang.is_process_alive/1`, `Node.list/0,1`, `:global.whereis_name/1`, `Registry.lookup/2`, `:persistent_term.get` | yes | yes |
+| `:ets` reads, `:ets.info`, `:ets.whereis` | yes, with `shared_ets` | yes, with `shared_ets` |
+| `Application.get_env` | constant: `put_env` is unsupported | the same |
+| the clock | time passes only between steps: two readings in one step are equal | the same |
+
+The last row is a limit: code that depends on two readings in a row being
+different is not explored.
+
+### Private functions (OPUS 2A4, ASTRA 3)
+
+A call from outside a module finds its exported functions only. The model
+took any function.
+
+| Private function reached by | BEAM | before | now |
+|---|---|---|---|
+| `Mod.f(x)`, `apply(Mod, :f, [x])`, `(&Mod.f/1).(x)`, `m.f(x)`, `Enum.map(l, &Mod.f/1)` | `UndefinedFunctionError`, after the arguments | ran | as the BEAM |
+| `spawn/3`, `spawn_link/3`, `spawn_monitor/3` | the process ends with `:undef` | ran | as the BEAM |
+| `handle_continue/2` | the server ends with `:undef` | ran | as the BEAM |
+| `handle_call/3`, `handle_cast/2` | the server ends with `:undef` | ran | as the BEAM |
+| `handle_info/2` | the message is logged and dropped | ran | as the BEAM |
+| `terminate/2`, `terminate/3` of a `:gen_statem` | not called | ran | as the BEAM |
+| `init/1` | `{:error, {:undef, _}}` | ran | unsupported |
+| `Task.async(Mod, :f, [x])`, `Agent.get(a, Mod, :f, [])`, `apply/3` with the arguments in a variable | `:undef` | unsupported | unsupported |
+
+A function that is nowhere in the module still stops the check.
+
+### Captures from values, named funs (OPUS 2A12, 2A14)
+
+`Function.capture/3` and `&m.fun/1` gave a tuple: `is_function/1` was
+false, a comparison with `&Mod.fun/1` false, a call a `BadFunctionError`.
+Now it is the function, chosen by the values among those of the scenario
+(as for a computed call), equal to the capture that is written out;
+`badarg` for what is no module, name or arity. A module or function that
+is not among them stops the check there.
+
+Erlang's `fun G(N) -> G(N - 1) end` called the module's function of the
+same name, or stopped the check if there was none. Inside the fun the
+name is now the fun.
+
+### Units and `function_exported?/3` (ASTRA 13, 16)
+
+`<<r::binary-unit(16)>>` matches only a multiple of 16 bits, and building
+with one is `badarg` otherwise. The unit was dropped where the segment
+takes the whole rest. `function_exported?/3` with a name, module or arity
+of the wrong type raises `ArgumentError`; it was `false`.
+
+### Cost and tests
+
+`compare_checks.sh` against `90c1491`, the default list: 104 checks, no
+verdict changed, 7,003 distinct states on both sides. With
+`GLA_TIER=full`: 600 checks, no verdict changed, 1,372,313 distinct states
+before and 1,372,550 now. 53 results differ:
+
+- 36 in the directory of the run only (`grown_*`, `fuzz_race_*`);
+- 9 in the numbers of generated names only (`three_nodes_global_*`,
+  `pg_mon_watch_late`): there is more generated code before them;
+- 8 in the counts of states, `node_steps_110_beside`, `doze`, `linked` and
+  `linked_watched`, each with the steps apart and together: their code reads
+  its links, now in a step (`linked` apart 212 -> 256, `doze` apart
+  82 -> 118).
+
+The generated code of the 600 checks is 10% larger in all, the median
+check's 0.4%, that of tasks, supervisors and `:global` up to 69%: they call
+functions they are given, in two forms now. TLC reads it all: the 13 checks
+of steps 38 and 40, measured twice in turn, took 21.5 and 20.9 s before,
+24.6 and 24.3 s now, with the same states. The times of the two long runs
+cannot be compared, the machine had other work.
+
+One expectation changed. Step 110's `doze` (a sleep after a read of the
+links) had a first run in which `GlaDozeOk` failed, and was done again with
+the steps apart. The read of the links is no longer in the step of the
+sleep, so the steps stay together; both ends are found as before.
+
+`GlaDozeOk` is still needed. Without `shared_ets` a look at the name of a
+table is no step: `:ets.new/2` that finds the name taken, and then a sleep,
+beside a process of the node that deletes its table. The new scenario
+`doze_name` of step 110 has that: `GlaDozeOk` fails, and the check done
+apart finds both ends.
+
+After the rebase onto `34e9451` (step 214, `codex/tools-round`) the default
+list against that commit: 104 checks, 3 different, in the numbers of
+generated names only; 7,003 distinct states on both sides, TLC 112.9 s
+before and 114.3 s now.
+
+Tests: `test/step215_lookup_step_test.exs` (77; 60 fail on `90c1491`, the
+other 17 are the forms that were right) and `test/step215_calls_test.exs`
+(45; 43 fail there, a few of them, as `public_terminate` and `exported`,
+only because they share a search with cases that were wrong). Each has its
+BEAM side in the test.
+
+Not done: `init/1` that is private, and a private function given to
+`Task` or `Agent` as module, name and arguments, stop the check where the
+BEAM has `:undef`; so does the capture of a function that is not there.
+
+Open, older than this step: the same look at a taken name is a gap without
+`shared_ets`. Two attempts at `:ets.new(:t, [:named_table])` in a row, beside
+a process that has the name and gives it up: "taken, then new" is not found,
+in a pass that says it is exhaustive. With `shared_ets: true` it is found. On
+the BEAM, beside a process that makes and deletes the table all the time:
+1,897 of 200,000. The rule is in `GlaLib.inc` (`EtsNew`).

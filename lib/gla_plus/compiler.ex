@@ -1107,7 +1107,7 @@ defmodule GlaPlus.Compiler do
   """
   def start_mods(modules) do
     Enum.filter(start_candidates(modules ++ @otp_process), fn m ->
-      match?({:ok, _}, fun_def(m, :init, 1)) and fun_def(m, :callback_mode, 0) == :error
+      match?({:ok, _}, public_def(m, :init, 1)) and public_def(m, :callback_mode, 0) == :error
     end)
   end
 
@@ -1117,7 +1117,8 @@ defmodule GlaPlus.Compiler do
   """
   def start_statem_mods(modules) do
     Enum.filter(start_candidates(modules), fn m ->
-      match?({:ok, _}, fun_def(m, :init, 1)) and match?({:ok, _}, fun_def(m, :callback_mode, 0))
+      match?({:ok, _}, public_def(m, :init, 1)) and
+        match?({:ok, _}, public_def(m, :callback_mode, 0))
     end)
   end
 
@@ -1164,7 +1165,7 @@ defmodule GlaPlus.Compiler do
     args = List.duplicate(nil, arity)
     name = fresh("S")
 
-    case fun_def(mod, fun, length(args)) do
+    case public_def(mod, fun, length(args)) do
       {:ok, def} ->
         params = for _ <- args, do: fresh("x")
         env = bind_params(:cerl.fun_vars(def), params)
@@ -1179,7 +1180,7 @@ defmodule GlaPlus.Compiler do
         {name, params}
 
       :error ->
-        {body, _} = unsup("#{inspect(mod)}.#{fun}/#{length(args)} is not defined", ctx(mod, nil))
+        {body, _} = unsup(not_there(mod, fun, length(args)), ctx(mod, nil))
         add_segment(name, [], "r", body, "#{inspect(mod)}.#{fun}/#{length(args)}")
         {name, []}
     end
@@ -1198,7 +1199,7 @@ defmodule GlaPlus.Compiler do
     params = for _ <- 1..arity//1, do: fresh("x")
 
     body =
-      case fun_def(mod, fun, arity) do
+      case public_def(mod, fun, arity) do
         {:ok, def} ->
           if default_callback?(def),
             do: throw({:gla_default, {name, params, default_body(fun, params)}})
@@ -1225,7 +1226,7 @@ defmodule GlaPlus.Compiler do
           ~s|ORaise(TAtom("error"), TAtom("undef"), h, "")|
 
         :error ->
-          {body, _} = unsup("#{inspect(mod)}.#{fun}/#{arity} is not defined", ctx(mod, nil))
+          {body, _} = unsup(not_there(mod, fun, arity), ctx(mod, nil))
           body
       end
 
@@ -1293,9 +1294,13 @@ defmodule GlaPlus.Compiler do
   defp improper([h | t]), do: [h, t]
   defp improper([]), do: []
 
-  @doc "Whether a module defines a callback itself (`:user`), has the default of `use GenServer` (`:default`) or none."
+  @doc """
+  Whether a module defines a callback itself (`:user`), has the default of
+  `use GenServer` (`:default`) or none. (One that is not exported is none:
+  OTP calls callbacks from outside.)
+  """
   def callback_kind(mod, fun, arity) do
-    case fun_def(mod, fun, arity) do
+    case public_def(mod, fun, arity) do
       {:ok, def} -> if default_callback?(def), do: :default, else: :user
       :error -> :none
     end
@@ -1490,6 +1495,26 @@ defmodule GlaPlus.Compiler do
       end
 
     Map.fetch(defs, {fun, arity})
+  end
+
+  # The function as a call from outside its module finds it: exported.
+  defp public_def(mod, fun, arity) do
+    set = exports(mod)
+    if set == nil or {fun, arity} in set, do: fun_def(mod, fun, arity), else: :error
+  end
+
+  defp not_there(mod, fun, arity) do
+    "#{inspect(mod)}.#{fun}/#{arity} is not " <>
+      if(match?({:ok, _}, fun_def(mod, fun, arity)), do: "exported", else: "defined")
+  end
+
+  # A function of the scenario's modules that is there and not exported: a
+  # remote call of it is the error undef. (Of one that is nowhere, the
+  # check stops.)
+  defp private?({mod, fun, arity} = mfa) do
+    MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), mod) and
+      stub(mod, fun, arity) == nil and match?({:ok, _}, fun_def(mod, fun, arity)) and
+      public_def(mod, fun, arity) == :error and not is_map_key(@prelude, mfa)
   end
 
   # Source location of the node being compiled, as a TLA+ string literal.
@@ -3525,6 +3550,14 @@ defmodule GlaPlus.Compiler do
     mfa = if lit?, do: {:cerl.concrete(m), :cerl.concrete(f), length(args)}
 
     cond do
+      # Mod.fun(...) and what stands for it (apply/3, &Mod.fun/1, spawn/3),
+      # with a function that only the module itself can call
+      lit? and private?(mfa) ->
+        comp_list(args, env, ctx, fn vs ->
+          {code, fv} = on_err(ctx, {"TAtom(\"undef\")", no_fv()})
+          {code, MapSet.union(fv, fvs(vs))}
+        end)
+
       mfa in @erpc_mfa and stub(elem(mfa, 0), elem(mfa, 1), length(args)) == nil ->
         comp(erpc_fun(mfa, args), env, ctx, k)
 
@@ -3712,7 +3745,7 @@ defmodule GlaPlus.Compiler do
              true <- :cerl.is_literal(hm) and :cerl.is_literal(hf),
              {:ok, elems} <- list_elements(list),
              target = {:cerl.concrete(hm), :cerl.concrete(hf), length(elems)},
-             {:ok, _} <- fun_def(elem(target, 0), elem(target, 1), elem(target, 2)) do
+             {:ok, _} <- public_def(elem(target, 0), elem(target, 1), elem(target, 2)) do
           assume(
             "proc_lib:hibernate/3 continues in the function it names with the caller's stack gone; that the process sleeps until a message arrives is not modelled"
           )
@@ -4513,7 +4546,11 @@ defmodule GlaPlus.Compiler do
                                                                                          {else_code,
                                                                                           fv} ->
             Process.put(:gla_loc, here)
-            {code, cfv} = inline_one_of(length(candidates), mod, fun, arity, vs, ctx, k)
+
+            {code, cfv} =
+              if private?({mod, fun, arity}),
+                do: on_err(ctx, {"TAtom(\"undef\")", no_fv()}),
+                else: inline_one_of(length(candidates), mod, fun, arity, vs, ctx, k)
 
             {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",
              MapSet.union(fv, cfv)}

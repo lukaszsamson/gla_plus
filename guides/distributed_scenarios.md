@@ -8,7 +8,8 @@ start again when the scenario's code says so.
 
 The models of two and three nodes are younger than the single-node
 model. Each feature below was compared with real `:peer` nodes (see
-"How the model was compared with real nodes"), but fewer programs have
+[How the model was compared with real
+nodes](#how-the-model-was-compared-with-real-nodes)), but fewer programs have
 run through them. A pass is a bounded check of the scenario under the
 assumptions the result lists, as on one node.
 
@@ -114,7 +115,7 @@ COUNTEREXAMPLE  Example.HolderLaws.at_most_one/1: the function is false in a sta
     5 [operator] disconnect(:left)    (examples/single_holder/holder.ex:26)
     6 [beta    ] nodes()    (examples/single_holder/holder.ex:20)
     7 [beta    ] returns {:ok, {:recheck, true}}    (examples/single_holder/holder.ex:13)
-states: 2084 generated, 558 distinct, depth 8
+states: 3567 generated, 927 distinct, depth 8
 ```
 
 While the nodes are apart each instance sees only its own node and
@@ -127,7 +128,7 @@ same scenario with the second law only, checked when a run has ended
 
 ```
 PASS  (exhaustive for this scenario and these bounds)
-states: 35396 generated, 4368 distinct, depth 17
+states: 170697 generated, 19496 distinct, depth 22
 ```
 
 Every run, whatever the order of the disconnect, the connect, the two
@@ -148,10 +149,11 @@ COUNTEREXAMPLE  Example.HolderLaws.exactly_one/1: the function is false for a ru
    11 [beta    ] handle_info({:nodeup, :left}), returns {:noreply, {:keep, true}}    (examples/single_holder/holder.ex:18)
 ```
 
-(The numbers of states are those of one run on Elixir 1.21 and OTP 28;
-they can differ elsewhere.) `test/examples_distributed_test.exs` in the
+(The numbers of states are those of one run on Elixir 1.20 and OTP 28;
+they can differ between versions. The output also has the time taken and
+the run directory, left out here.) `test/examples_distributed_test.exs` in the
 repository runs the three files. With `--replay` the two counterexamples
-are written as scripts that show them on two real nodes ("Replay", below).
+are written as scripts that show them on two real nodes ([Replay on real nodes](#replay-on-real-nodes), below).
 
 ## Placing processes: `nodes:`
 
@@ -174,7 +176,7 @@ What the model has between nodes:
   receiver arrive in the order they were sent; a message can be on its
   way when the link goes, and is then lost.
 - `GenServer.call` and `GenServer.cast` to a server on another node
-  ("A call to another node", below).
+  ([A call to another node](#a-call-to-another-node), below).
 - `GenServer.multi_call` and `:gen_server.multi_call` to a registered name.
   `GenServer.abcast` sends a cast to each listed node.
 - `:erpc.call`, `:erpc.cast`, `:erpc.multicall` and asynchronous
@@ -210,8 +212,8 @@ What the model has between nodes:
   between the nodes goes, `:noproc` for a process that is gone). The
   exit signal of a process that ends is on its way like a `DOWN`, and
   is `:noconnection` when the link goes first. What `Process.link/1`
-  and `Process.unlink/1` tell the other end is on its way too ("Links
-  between processes of two nodes", below).
+  and `Process.unlink/1` tell the other end is on its way too ([Links
+  between processes of two nodes](#links-between-processes-of-two-nodes), below).
 - `Process.exit/2` to a process of another node: a signal on its way,
   in its place among the messages of its sender, and lost when the link
   between the nodes goes first. `:kill` ends a process that traps exits
@@ -342,20 +344,23 @@ end
 COUNTEREXAMPLE  Example.LedgerLaws.at_most_once/1: the function is false in a state that is reached
     1 [ledger  ] returns {:ok, []}    (examples/retry/ledger.ex:4)
     2 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:22)
-    3 [ledger  ] receives a mail signal
-    4 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10]}    (examples/retry/ledger.ex:7)
-    5 [network ] disconnect(:bank)    (examples/retry/ledger.ex:31)
-    6 [payer   ] receives a down signal
-    7 [payer   ] the monitor of its call says that the server or the link is gone:, the call exits with {{:nodedown, :bank}, {GenServer, :call, [#PID<ledger>, {:add, 10}, 5000]}}
-    8 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:24)
-    9 ["noproc"] the nodes reconnect
-   10 [ledger  ] receives a mail signal
-   11 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10, 10]}    (examples/retry/ledger.ex:7)
-states: 524 generated, 180 distinct, depth 12
+    3 [ledger  ] has the name when a monitor of #PID<ledger> arrives, and is monitored
+    4 [ledger  ] receives a mail signal
+    5 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10]}    (examples/retry/ledger.ex:7)
+    6 [network ] disconnect(:bank)    (examples/retry/ledger.ex:31)
+    7 [payer   ] receives a down signal
+    8 [payer   ] the monitor of its call says that the server or the link is gone:, the call exits with {{:nodedown, :bank}, {GenServer, :call, [#PID<ledger>, {:add, 10}, 5000]}}
+    9 [payer   ] calls ledger with {:add, 10}    (examples/retry/ledger.ex:24)
+   10 ["noproc"] the nodes reconnect
+   11 [ledger  ] has the name when a monitor of #PID<ledger> arrives, and is monitored
+   12 [ledger  ] receives a mail signal
+   13 [ledger  ] handle_call({:add, 10}) from payer, returns {:reply, :ok, [10, 10]}    (examples/retry/ledger.ex:7)
+states: 2294 generated, 672 distinct, depth 14
 ```
 
-The ledger had added the entry when the link went (step 4; "receives a
-mail signal" is a message from the other node that arrives); the reply
+The ledger had added the entry when the link went (step 5; "receives a
+mail signal" is a message from the other node that arrives, and
+`["noproc"]` marks a step that no process takes); the reply
 was lost with the link, the payer was told `nodedown` and asked again
 over a new link. `retry_with_id.exs` sends `{:add, :r1, 10}`, which the ledger
 adds once for the id `:r1`:
@@ -364,7 +369,7 @@ adds once for the id `:r1`:
 
 ```
 PASS  (exhaustive for this scenario and these bounds)
-states: 719 generated, 207 distinct, depth 15
+states: 4256 generated, 1033 distinct, depth 22
 ```
 
 Both are bounded checks of this scenario (one payment, one disconnect,
@@ -384,10 +389,10 @@ It gives the same two results, with the same trace
 may conclude: `GlaPlus.Laws.answered_agrees/3` holds a caller to what
 it was answered and to nothing when it was told `nodedown` or timed
 out, so a caller that takes `nodedown` for "not done" has a
-counterexample (the run of steps 4 to 7 above), and
+counterexample (the run of steps 5 to 8 above), and
 `GlaPlus.Laws.covers_unanswered/4` in `cover:` says that a `nodedown`
-was seen both with the request handled and with it lost. See "Laws on
-several nodes" in the guide "Scenarios and properties".
+was seen both with the request handled and with it lost. See
+[Laws on several nodes](scenarios_and_properties.md#laws-on-several-nodes).
 
 A call to `{name, node}` has two look-ups of the name, as on the BEAM:
 the server's node looks it up when the call's monitor arrives and again
@@ -643,7 +648,7 @@ Use `GlaPlus.Laws.clean_handoff/3` in `finally:` to compare accepted ids
 with completed jobs and confirmed takeovers. The example in
 `test/fixtures/remote_stop.ex` uses that check with two children.
 Replay on real nodes follows the stop of a process of another node (see
-"Replay on real nodes"). A stop inside one node, such as `GenServer.stop`
+[Replay on real nodes](#replay-on-real-nodes)). A stop inside one node, such as `GenServer.stop`
 of a process of the caller's own node in a scenario with `nodes:`, gets
 no script.
 
@@ -826,7 +831,8 @@ On two nodes, `:global` needs an initial link and `auto_connect: true`.
 After a partition each node can register the same name. When the nodes
 find each other the name servers resolve the conflict. A disconnect
 while a resolver runs and a conflict between two processes of one node
-are unsupported. The guide "Scenarios and properties" has the details.
+are unsupported. [The environment](scenarios_and_properties.md#the-environment)
+in the guide "Scenarios and properties" has the details.
 
 On either topology a node stop while names or locks are held, or a
 use of `:global` after a node has stopped, is unsupported.
@@ -1373,7 +1379,8 @@ process of another node (over a link that is there) and asks for
 then on and arrives at any moment as before. The states in between are not visited, and the
 result lists this among its assumptions.
 
-It is opt-in; the default is `:apart`. Its soundness, that the runs
+It is opt-in; the default is `:apart`. The environment variable
+`GLA_NODE_STEPS=1` asks for it in every scenario, and `=0` turns it off. Its soundness, that the runs
 and what they end with are the same, rests on an argument written in
 `priv/tla/GlaKernel.tla` (at `GlaAlone` and `GlaFirst`) and on tests
 that compare the two settings (`test/step105_node_steps_test.exs`,
@@ -1402,9 +1409,9 @@ turn that stop into a pass.
 
 The option is ignored, and the steps stay apart, for a scenario with a
 property of every state (`invariants:`, `props:`, `refines:`, `cover:`,
-`properties:`, a check by name that is not about the end of a run),
-with `async_signals`, `lifecycle`, `replay:`, `registry: :source`, or a
-clock that is not `:quiet`. When a run reaches a `:global` name or
+`properties:`, `eventually:`, `leads_to:`, a check by name that is not
+about the end of a run), with `async_signals`, `lifecycle`, `replay:`,
+`registry: :source`, a random search, or a clock that is not `:quiet`. When a run reaches a `:global` name or
 lock, a link between processes of two nodes, a node that stops, a call
 or stop request to another node, or a sleep begun first whose step
 would have come to something else, the check falls back. It runs
@@ -1443,8 +1450,8 @@ three-node tests run both ways compare the ends of runs
 
 The repository's tests run the same programs in the model and on real
 nodes started with `:peer` (`GlaPlus.TwoNodes` and
-`GlaPlus.ThreeNodes`, which are part of the library: see "Comparing
-with real nodes" in "Scenarios and properties"), usually three times
+`GlaPlus.ThreeNodes`, which are part of the library: see [Comparing
+with real nodes](scenarios_and_properties.md#comparing-with-real-nodes)), usually three times
 each, and
 require that what the nodes show is one of the model's outcomes; most
 programs have one outcome in the model, which makes this an equality.

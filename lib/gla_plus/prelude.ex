@@ -432,7 +432,76 @@ defmodule GlaPlus.Prelude do
   def spawn_opt(fun, [:monitor]), do: __MODULE__.spawn_any(fun, :monitor)
   def spawn_opt(fun, [:link, :monitor]), do: __MODULE__.spawn_link_monitor(fun)
   def spawn_opt(fun, [:monitor, :link]), do: __MODULE__.spawn_link_monitor(fun)
-  def spawn_opt(_fun, _opts), do: __MODULE__.unsupported(:spawn_opt)
+
+  def spawn_opt(_fun, opts) do
+    validate_spawn_options(opts)
+    __MODULE__.unsupported(:spawn_opt)
+  end
+
+  # Used on the BEAM for literal options, and in the model for computed
+  # ones. Validate the entire list before refusing an unmodelled effect.
+  @doc false
+  def validate_spawn_options(opts) do
+    if valid_spawn_options?(opts), do: :ok, else: :erlang.error(:badarg)
+  end
+
+  @doc false
+  def valid_spawn_options?(opts), do: spawn_options(opts, 0, 0)
+
+  # ERTS checks each option and compares the *last* heap sizes afterwards.
+  # The configured minimum may be greater than the smallest possible heap.
+  @smallest_heap hd(:erlang.system_info(:heap_sizes))
+  @priority_signals String.to_integer(System.otp_release()) >= 28
+
+  defp spawn_options([], min, max),
+    do: max == 0 or (max >= min and max >= @smallest_heap)
+
+  defp spawn_options([{:min_heap_size, n} | rest], _, max) when is_integer(n) and n >= 0,
+    do: spawn_options(rest, n, max)
+
+  defp spawn_options([{:max_heap_size, %{size: n} = opts} | rest], min, _)
+       when is_integer(n) and n >= 0 do
+    is_boolean(Map.get(opts, :kill, true)) and
+      is_boolean(Map.get(opts, :error_logger, true)) and
+      is_boolean(Map.get(opts, :include_shared_binaries, true)) and
+      spawn_options(rest, min, n)
+  end
+
+  defp spawn_options([{:max_heap_size, n} | rest], min, _) when is_integer(n) and n >= 0,
+    do: spawn_options(rest, min, n)
+
+  defp spawn_options([option | rest], min, max),
+    do: spawn_option(option) and spawn_options(rest, min, max)
+
+  defp spawn_options(_, _, _), do: false
+
+  defp spawn_option({:priority, v}), do: v in [:low, :normal, :high, :max]
+  defp spawn_option({:async_dist, v}), do: is_boolean(v)
+  defp spawn_option({:message_queue_data, v}), do: v in [:on_heap, :off_heap]
+
+  # ERTS_MAX_NO_OF_SCHEDULERS. Whether a smaller positive id is available
+  # depends on the VM. Never use the checker's scheduler count for this.
+  defp spawn_option({:scheduler, n}), do: is_integer(n) and n >= 0 and n <= 1024
+
+  defp spawn_option({key, n}) when key in [:fullsweep_after, :min_bin_vheap_size],
+    do: is_integer(n) and n >= 0
+
+  defp spawn_option({:link, opts}), do: @priority_signals and signal_options(opts, :link)
+  defp spawn_option({:monitor, opts}), do: signal_options(opts, :monitor)
+  defp spawn_option(option), do: option in [:link, :monitor]
+
+  defp signal_options([], _), do: true
+
+  defp signal_options([:priority | rest], kind),
+    do: @priority_signals and signal_options(rest, kind)
+
+  defp signal_options([{:tag, _} | rest], :monitor), do: signal_options(rest, :monitor)
+
+  defp signal_options([{:alias, mode} | rest], :monitor),
+    do:
+      mode in [:explicit_unalias, :demonitor, :reply_demonitor] and signal_options(rest, :monitor)
+
+  defp signal_options(_, _), do: false
 
   @doc false
   def spawn_link_monitor(_fun), do: :erlang.nif_error(:model_only)

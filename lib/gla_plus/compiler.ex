@@ -3396,50 +3396,37 @@ defmodule GlaPlus.Compiler do
 
   @spawn_monitor_unread "spawn_opt with a monitor option whose list is not written out in the call"
 
-  # erts_parse_spawn_opts accepts :link, :monitor and pairs. Keep
-  # recognized options with effects we cannot model as unsupported.
-  defp invalid_spawn_option?({:priority, v}), do: v not in [:low, :normal, :high, :max]
-  defp invalid_spawn_option?({:async_dist, v}), do: not is_boolean(v)
-  defp invalid_spawn_option?({:message_queue_data, v}), do: v not in [:on_heap, :off_heap]
+  # These BIF options require a small integer. A literal can be too
+  # large even to emit in TLC. Every integer in the model is small.
+  @first_bignum Integer.pow(2, 59)
+  defp oversized_spawn_option?({:max_heap_size, %{size: size}}),
+    do: oversized_spawn_option?({:max_heap_size, size})
 
-  defp invalid_spawn_option?({:max_heap_size, opts}) when is_map(opts) do
-    invalid_spawn_size?(Map.get(opts, :size)) or
-      Enum.any?([:kill, :error_logger, :include_shared_binaries], fn key ->
-        not is_boolean(Map.get(opts, key, true))
-      end)
+  defp oversized_spawn_option?({key, n})
+       when key in [:min_heap_size, :max_heap_size, :min_bin_vheap_size, :fullsweep_after],
+       do: is_integer(n) and n >= @first_bignum
+
+  defp oversized_spawn_option?(_), do: false
+
+  # ERTS rounds a requested minimum up to a supported heap size. With
+  # literal limits we can check the interval without assuming VM settings.
+  defp incompatible_heap_sizes?(opts) do
+    latest = Enum.reverse(opts)
+    max = List.keyfind(latest, :max_heap_size, 0, {:max_heap_size, 0}) |> elem(1)
+    max = if is_map(max), do: max.size, else: max
+    min = List.keyfind(latest, :min_heap_size, 0, {:min_heap_size, 0}) |> elem(1)
+    max > 0 and not Enum.any?(:erlang.system_info(:heap_sizes), &(&1 >= min and &1 <= max))
   end
-
-  defp invalid_spawn_option?({key, v})
-       when key in [
-              :scheduler,
-              :fullsweep_after,
-              :min_heap_size,
-              :min_bin_vheap_size,
-              :max_heap_size
-            ],
-       do: invalid_spawn_size?(v)
-
-  # Priority links are version dependent. Only reject shapes invalid
-  # on every supported OTP release. Monitor tags are read separately.
-  defp invalid_spawn_option?({:link, opts}), do: not priority_link?(opts)
-  defp invalid_spawn_option?({:monitor, opts}), do: not is_list(opts)
-  defp invalid_spawn_option?(option), do: option not in [:link, :monitor]
-
-  defp invalid_spawn_size?(v), do: not is_integer(v) or v < 0
-
-  defp priority_link?([]), do: true
-  defp priority_link?([:priority | rest]), do: priority_link?(rest)
-  defp priority_link?(_), do: false
 
   defp spawn_options([fun, opts] = args) do
     # A repeated literal monitor sets the same flag again. Never drop a
     # computed tag, whose evaluation may have an effect.
-    with {:ok, elems} <- list_elements(opts),
-         true <- Enum.all?(elems, &:cerl.is_literal/1) do
-      values = Enum.map(elems, &:cerl.concrete/1)
+    if :cerl.is_literal(opts) do
+      values = :cerl.concrete(opts)
 
       cond do
-        Enum.any?(values, &invalid_spawn_option?/1) ->
+        not GlaPlus.Prelude.valid_spawn_options?(values) or
+          Enum.any?(values, &oversized_spawn_option?/1) or incompatible_heap_sizes?(values) ->
           {:badarg, fun}
 
         Enum.all?(values, &(&1 in [:link, :monitor] or match?({:monitor, _}, &1))) and
@@ -3451,7 +3438,7 @@ defmodule GlaPlus.Compiler do
           spawn_monitor_opts(args)
       end
     else
-      _ -> spawn_monitor_opts(args)
+      spawn_monitor_opts(args)
     end
   end
 
@@ -3660,7 +3647,18 @@ defmodule GlaPlus.Compiler do
             comp(:cerl.c_seq(fun, error), env, ctx, k)
 
           {:unsupported, what} ->
-            unsup(what, ctx)
+            # A computed monitor list may itself be malformed. In that case
+            # the caller raises before any child or monitor is created.
+            [fun, opts] = args
+
+            check =
+              :cerl.c_call(
+                :cerl.c_atom(GlaPlus.Prelude),
+                :cerl.c_atom(:validate_spawn_options),
+                [opts]
+              )
+
+            comp(:cerl.c_seq(fun, check), env, ctx, big(fn _ -> unsup(what, ctx) end))
         end
 
       lit? and mfa in @app_env and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->

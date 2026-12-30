@@ -10496,3 +10496,57 @@ It was not looked into.
 
 `PARTS=4 scripts/check.sh` twice in a row after it: 708 passed, 0 failed, 306 s and 301 s
 (load 5 to 8).
+
+## Steps 211 to 213 and the merge of `codex/pools-next`: validation
+
+Merged in this order: step 213 (`f71fe67`), GPT's `codex/pools-next`
+(`508679d`), step 212 (`a3357c3`, `439812a`), step 211 (`89ce579`,
+`82ba279`, `98e7479`) with `1fbd90d` (a node has 60 s to boot).
+
+Before each merge, on a quiet machine:
+
+- Step 213: `PARTS=4 scripts/check.sh` 687 passed; the new file and step
+  206 in full, 285 passed; `compare_checks.sh` against `0b85838`, 104
+  checks, 0 different.
+- `codex/pools-next` on step 213: `check.sh` 694 passed; its own tests and
+  steps 60, 93, 136, 137, 145, 210, 213 in full, 509 passed; full-tier
+  `compare_checks.sh` against `f71fe67`: 600 checks, 36 different (the
+  generated programs `grown_*` and `fuzz_race_*`, trace and states only),
+  none only before or only after. A read-only review found nothing against
+  the merge; what it found for later is in the list below.
+- Step 212 on that: its tests and step 205's in full, 33 passed.
+- Step 211 on all of it: `check.sh` 708 passed, twice in a row.
+
+`scripts/matrix.sh` on `98e7479`, alone: 2,742 passed on OTP 27, 2,744 on
+OTP 28, 2,743 and 1 failed on OTP 29, in 945, 930 and 895 s.
+
+The failure on OTP 29, step 126 "does not wait for the dead process's
+last message": `ThreeNodes.run/4` raised before the functions ran, "the
+nodes have the links [[:b, :c], [:a, :c], [:a]], not [[:b, :c], [:a, :c],
+[:a, :b]]". A link that was made was gone when the harness looked; that
+`:global` ended it as an overlap while the mesh formed is a reading, not
+traced. `ce7c7b5`: the harness connects and syncs up to five times, 200
+ms apart, before the functions start, and raises as before if the links
+are still not the ones asked for. Steps 126, 96 and 155 after it: 77
+passed on each of the three pairs. The matrix was not run again.
+
+Open:
+
+- Step 92, "a third node disconnecting from the owner can start a second
+  child" (`:upstream`, in no gate) fails: the counterexample is found, the
+  search that collects the ends does not finish within 300 s, so
+  `terminals` is nil. It fails the same way at `e0443fe` and at `0b85838`,
+  so it is older than this batch; where it started is not known.
+- Step 96 `news_a_sends`, once on OTP 28 while the machine had no local
+  ports left: all three processes waited. The model lets a connection
+  that `send/2` asks for succeed whenever the node can be reached; one
+  that fails for want of a port is outside it. The test does not accept
+  the run.
+- Step 128, the outcome outside the model: 0 of 400 more runs.
+- From the review of `codex/pools-next`: `mix gla.diff` says INCOMPLETE
+  (status 2) where the model deadlocks or crashes and the BEAM returns;
+  an exception in the middle of a sweep gives status 3 after a DIFFERENT;
+  a direct spawn option with a known key and a bad value is unsupported
+  where a start's `spawn_opt:` gives badarg (step 210); a follow-up search
+  that times out leaves its session open with `GLA_SHARE_TLC=1`; step 60
+  does not print its seed when it fails.

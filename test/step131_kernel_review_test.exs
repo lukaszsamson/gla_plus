@@ -23,7 +23,7 @@ defmodule GlaPlus.Step131KernelReviewTest do
      functions run on two real nodes (`GlaPlus.TwoNodes`).
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -160,7 +160,7 @@ defmodule GlaPlus.Step131KernelReviewTest do
 
         seen =
           for _ <- 1..@trials,
-              do: TwoNodes.run(dir, Fix.KernelReview131.Reply, :asks, :"serves_#{unquote(how)}")
+              do: RealRuns.two(dir, Fix.KernelReview131.Reply, :asks, :"serves_#{unquote(how)}")
 
         assert Enum.uniq(seen) == outcomes
       end
@@ -194,7 +194,7 @@ defmodule GlaPlus.Step131KernelReviewTest do
 
       for _ <- 1..@trials do
         assert {{:ok, caller}, {:ok, :served}} =
-                 TwoNodes.run(dir, Fix.KernelReview131.Reply, :asks, :serves_signals)
+                 RealRuns.two(dir, Fix.KernelReview131.Reply, :asks, :serves_signals)
 
         assert caller in [{:ok, :bye}, {:exit, :killed}]
       end
@@ -254,7 +254,7 @@ defmodule GlaPlus.Step131KernelReviewTest do
 
       for _ <- 1..@trials do
         assert {{:ok, seen}, {:ok, :ok}} =
-                 TwoNodes.run(dir, Fix.KernelReview131.Reply, :signals_itself, :idle)
+                 RealRuns.two(dir, Fix.KernelReview131.Reply, :signals_itself, :idle)
 
         assert seen in model
       end

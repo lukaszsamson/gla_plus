@@ -5,7 +5,7 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
   `rest_for_one`, `simple_one_for_one`. Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ModelBatch}
+  alias GlaPlus.{Check, Loader, ModelBatch, RealRuns}
   alias Fix.SupMore, as: D
 
   @moduletag :tlc
@@ -31,12 +31,14 @@ defmodule GlaPlus.Step44SupervisorSurfaceTest do
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(D, fun, [])}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(D, fun, [])}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-      {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
+      end
+    end)
   end
 
   cases = [

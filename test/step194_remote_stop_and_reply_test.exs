@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step194RemoteStopAndReplyTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag :full
@@ -12,7 +12,7 @@ defmodule GlaPlus.Step194RemoteStopAndReplyTest do
   } do
     :ok = TwoNodes.compile(dir, [@fixture])
     expected = {{:ok, :bye}, {:ok, :normal}}
-    assert TwoNodes.run(dir, Fix.RemoteStopAndReply, :ask, :serve) == expected
+    assert RealRuns.two(dir, Fix.RemoteStopAndReply, :ask, :serve) == expected
 
     r =
       Check.run(%{

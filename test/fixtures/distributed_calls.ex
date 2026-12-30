@@ -114,7 +114,7 @@ defmodule Fix.DistributedCalls do
       fn ->
         if node() == here, do: :yes, else: receive(do: (:never -> :ok))
       end,
-      100
+      1000
     )
   end
 
@@ -141,7 +141,7 @@ defmodule Fix.DistributedCalls do
 
   def local_worker(_) do
     me = self()
-    :erpc.call(node(), fn -> self() == me end, 100)
+    :erpc.call(node(), fn -> self() == me end, 5000)
   end
 
   def fail(bob) do
@@ -278,12 +278,14 @@ defmodule Fix.DistributedCalls do
       end
 
     ref = Process.monitor(child)
+    # (long where it is to go: a busy machine takes its time)
+    wait = if how in [:local, :multicall_local, :cast], do: 300, else: 5000
 
     result =
       receive do
         {:DOWN, ^ref, _, _, _} -> :gone
       after
-        300 -> :alive
+        wait -> :alive
       end
 
     Process.demonitor(ref, [:flush])
@@ -300,7 +302,7 @@ defmodule Fix.DistributedCalls do
     receive do
       {:DOWN, ^ref, _, _, _} -> :gone
     after
-      300 -> :alive
+      5000 -> :alive
     end
   end
 
@@ -309,7 +311,7 @@ defmodule Fix.DistributedCalls do
     {:ok, pid} =
       :erpc.call(node(bob), fn -> GenServer.start_link(Fix.DistributedCalls.Server, :ok) end)
 
-    Process.sleep(100)
+    Process.sleep(1000)
     GenServer.call(pid, :where)
   end
 
@@ -408,14 +410,14 @@ defmodule Fix.DistributedCalls do
   def leftover(bob) do
     receive do: ({:ready, _} -> :ok)
     {:ok, _} = GenServer.start(Fix.DistributedCalls.Server, :leaving, name: :worker)
-    result = GenServer.multi_call([node(), node(bob)], :worker, :part, 100)
+    result = GenServer.multi_call([node(), node(bob)], :worker, :part, 1000)
     {result, stray(), stray()}
   end
 
   # (without the timeout the reply's monitor is flushed)
   def no_leftover(_bob) do
     {:ok, _} = GenServer.start(Fix.DistributedCalls.Server, :leaving, name: :worker)
-    result = GenServer.multi_call([node()], :worker, :part, 100)
+    result = GenServer.multi_call([node()], :worker, :part, 1000)
     Process.sleep(50)
     {result, stray()}
   end
@@ -449,7 +451,7 @@ defmodule Fix.DistributedCalls do
         fn ->
           if node() == there, do: receive(do: (:go -> :went)), else: send(me, {:worker, self()})
         end,
-        100
+        1000
       )
 
     {result, stray(), stray()}
@@ -515,7 +517,7 @@ defmodule Fix.DistributedCalls do
       :erpc.multicall(
         [here, node(bob)],
         fn -> if node() == here, do: :yes, else: receive(do: (:never -> :ok)) end,
-        100
+        1000
       )
 
     {first, second}
@@ -544,8 +546,22 @@ defmodule Fix.DistributedCalls do
     receive do: ({:ready, _} -> :ok)
     result = GenServer.multi_call([node(bob)], :late, :defer, 50)
     true = Node.disconnect(node(bob))
-    Process.sleep(300)
+    await_link()
     {result, Node.list() != [], stray()}
+  end
+
+  # (the model's nodes have these names, real nodes do not)
+  defp model?, do: node() in [:left, :right]
+
+  # For the link that a late answer makes again: 300 ms on the model's
+  # clock, which are over when nothing else can happen. Real nodes are
+  # looked at until it is there, for two seconds at most.
+  defp await_link(looks \\ 200) do
+    cond do
+      model?() -> Process.sleep(300)
+      Node.list() != [] or looks == 0 -> :ok
+      true -> Process.sleep(10) && await_link(looks - 1)
+    end
   end
 
   # ---- module, function and arguments of an :erpc call are the caller's

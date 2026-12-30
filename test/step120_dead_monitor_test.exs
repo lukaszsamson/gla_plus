@@ -7,7 +7,7 @@ defmodule GlaPlus.Step120DeadMonitorTest do
   `GlaPlus.TwoNodes`).
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -48,8 +48,8 @@ defmodule GlaPlus.Step120DeadMonitorTest do
     {r, Enum.sort(Enum.uniq(for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})))}
   end
 
-  defp real(dir, left, right),
-    do: for(_ <- 1..@trials, do: TwoNodes.run(dir, Fix.LateLookup, left, right))
+  defp real(dir, left, right, trials \\ @trials),
+    do: for(_ <- 1..trials, do: RealRuns.two(dir, Fix.LateLookup, left, right))
 
   defp both(bob), do: Enum.sort(for why <- [:noproc, :noconnection], do: {{:ok, why}, bob})
 
@@ -92,8 +92,9 @@ defmodule GlaPlus.Step120DeadMonitorTest do
     {_, outcomes} = two("asks_cut", :watches_dead_asks_cut, :sends_dead_pongs)
     assert outcomes == both({:ok, :sent})
 
-    seen = real(dir, :watches_dead_asks_cut, :sends_dead_pongs)
-    assert Enum.uniq(seen) == [{{:ok, :noproc}, {:ok, :sent}}]
+    RealRuns.among(real(dir, :watches_dead_asks_cut, :sends_dead_pongs), outcomes)
+    run = fn -> hd(real(dir, :watches_dead_asks_cut, :sends_dead_pongs, 1)) end
+    RealRuns.shows(run, {{:ok, :noproc}, {:ok, :sent}}, outcomes)
   end
 
   @tag :full

@@ -3,8 +3,9 @@ defmodule Fix.RemoteStop.Server do
 
   def init(owner), do: {:ok, owner}
 
+  # (this and the end take 800 ms each, and the stop has 1200)
   def handle_info(:work, :slow) do
-    Process.sleep(80)
+    Process.sleep(800)
     {:noreply, :slow}
   end
 
@@ -15,14 +16,28 @@ defmodule Fix.RemoteStop.Server do
 
   # ends with the reason a stop asks for, before it gets to that request
   def handle_info(:die, :mute) do
-    # (long enough for the stop request to be in the mailbox on a busy
-    # machine: after it the caller would find nobody, noproc)
-    Process.sleep(400)
+    # (the stop request has to be in the mailbox: after the end the caller
+    # would find nobody, noproc)
+    await_request()
     {:stop, :shutdown, :mute}
   end
 
+  # (400 ms on the model's clock: the request is there when time passes)
+  defp await_request do
+    cond do
+      node() in [:left, :right] -> Process.sleep(400)
+      Process.info(self(), :message_queue_len) == {:message_queue_len, 0} -> await_again()
+      true -> :ok
+    end
+  end
+
+  defp await_again do
+    Process.sleep(5)
+    await_request()
+  end
+
   def terminate(_, :mute), do: :ok
-  def terminate(:shutdown, :slow), do: Process.sleep(80)
+  def terminate(:shutdown, :slow), do: Process.sleep(800)
 
   def terminate(:shutdown, {:cut, alice}) do
     Node.disconnect(node(alice))
@@ -102,7 +117,7 @@ defmodule Fix.RemoteStop do
   def shared_timeout(_bob) do
     worker = receive do: ({:ready, pid} -> pid)
     send(worker, :work)
-    GenServer.stop(worker, :shutdown, 120)
+    GenServer.stop(worker, :shutdown, 1200)
   catch
     :exit, {:timeout, {GenServer, :stop, _}} -> :timeout
   end
@@ -215,8 +230,22 @@ defmodule Fix.RemoteStop do
       end
 
     true = Node.disconnect(node(bob))
-    Process.sleep(300)
+    await_link()
     {result, Node.list() != []}
+  end
+
+  # (the model's nodes have these names, real nodes do not)
+  defp model?, do: node() in [:left, :right]
+
+  # For the link that a late answer makes again: 300 ms on the model's
+  # clock, which are over when nothing else can happen. Real nodes are
+  # looked at until it is there, for two seconds at most.
+  defp await_link(looks \\ 200) do
+    cond do
+      model?() -> Process.sleep(300)
+      Node.list() != [] or looks == 0 -> :ok
+      true -> Process.sleep(10) && await_link(looks - 1)
+    end
   end
 
   def idle(_alice), do: :ok
@@ -343,7 +372,21 @@ defmodule Fix.RemoteStop.State do
       end
 
     true = Node.disconnect(node(bob))
-    Process.sleep(300)
+    await_link()
     {r, Node.list() != []}
+  end
+
+  # (the model's nodes have these names, real nodes do not)
+  defp model?, do: node() in [:left, :right]
+
+  # For the link that a late answer makes again: 300 ms on the model's
+  # clock, which are over when nothing else can happen. Real nodes are
+  # looked at until it is there, for two seconds at most.
+  defp await_link(looks \\ 200) do
+    cond do
+      model?() -> Process.sleep(300)
+      Node.list() != [] or looks == 0 -> :ok
+      true -> Process.sleep(10) && await_link(looks - 1)
+    end
   end
 end

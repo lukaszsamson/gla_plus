@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step148LinkSignalsTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, Replay, Scenario, ThreeNodes}
+  alias GlaPlus.{Check, ModelCase, RealRuns, Replay, Scenario, ThreeNodes}
 
   @moduletag :tlc
   @moduletag timeout: 300_000
@@ -217,7 +217,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
 
       opts = %{
         clock: :quiet,
-        bounds: %{max_spawns: 1, max_int: 200, max_call_timeouts: 1},
+        bounds: %{max_spawns: 1, max_int: 5000, max_call_timeouts: 1},
         expect_exit: [spawned1: :killed, spawned1: :refused, spawned1: :crashed]
       }
 
@@ -252,7 +252,7 @@ defmodule GlaPlus.Step148LinkSignalsTest do
     real =
       for _ <- 1..5 do
         {{:ok, value}, {:ok, _}, _} =
-          ThreeNodes.run(dir, @fix, [:relink_a, :notify_b, :worker_c], await: [:a, :b])
+          RealRuns.three(dir, @fix, [:relink_a, :notify_b, :worker_c], await: [:a, :b])
 
         value
       end

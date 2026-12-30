@@ -3,7 +3,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   Distributed calls compared with the same program on two peers.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelBatch, ModelCase, TwoNodes}
+  alias GlaPlus.{Check, ModelBatch, ModelCase, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 300_000
@@ -47,7 +47,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   defp same(dir, left, right, {a, b}, opts \\ []) do
     {r, real} =
       compare(Map.merge(scenario(left, right), Map.new(opts)), fn ->
-        TwoNodes.run(dir, Fix.DistributedCalls, left, right, Keyword.take(opts, [:auto_connect]))
+        RealRuns.two(dir, Fix.DistributedCalls, left, right, Keyword.take(opts, [:auto_connect]))
       end)
 
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -80,7 +80,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   test "a multicall keeps a completed result when the other worker times out", %{dir: dir} do
     same(dir, :deadline, :idle, {[ok: :yes, error: {:erpc, :timeout}], :ok},
       clock: :quiet,
-      bounds: %{max_int: 100}
+      bounds: %{max_int: 1000}
     )
   end
 
@@ -88,7 +88,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   test "halting the destination before or after the spawn reports noconnection", %{dir: dir} do
     {r, real} =
       compare(scenario(:stopped, :park), fn ->
-        TwoNodes.run(dir, Fix.DistributedCalls, :stopped, :park)
+        RealRuns.two(dir, Fix.DistributedCalls, :stopped, :park)
       end)
 
     assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -120,7 +120,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   @tag :full
   test "a finite local call starts a worker", %{dir: dir} do
-    same(dir, :local_worker, :idle, {false, :ok}, clock: :quiet, bounds: %{max_int: 100})
+    same(dir, :local_worker, :idle, {false, :ok}, clock: :quiet, bounds: %{max_int: 5000})
   end
 
   @tag :full
@@ -195,7 +195,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
   defp on_nodes(dir, left, extra) do
     ModelCase.peer_trials(3, fn ->
-      TwoNodes.run(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
+      RealRuns.two(dir, Fix.DistributedCalls.Wrap, wrap(left, extra), :idle)
     end)
   end
 
@@ -239,7 +239,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
     expected = {{:ok, :gone}, {:ok, :ok}}
     assert outcomes(r) == [expected]
-    assert TwoNodes.run(dir, Fix.DistributedCalls, :linked_server, :idle) == expected
+    assert RealRuns.two(dir, Fix.DistributedCalls, :linked_server, :idle) == expected
   end
 
   @tag :full
@@ -250,7 +250,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
 
     assert {{:exit, {reason, {GenServer, :call, [_, :where, 5000]}}}, {:ok, :ok}} =
-             TwoNodes.run(dir, Fix.DistributedCalls, :use_linked_server, :idle)
+             RealRuns.two(dir, Fix.DistributedCalls, :use_linked_server, :idle)
 
     assert reason == :noproc or match?({ref, :return, {:ok, _}} when is_reference(ref), reason)
   end
@@ -293,7 +293,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
       :serve,
       {{{[left: :bye], [:right]}, {:tagged, :left, :normal}, :none}, :ok},
       clock: :quiet,
-      bounds: %{max_spawns: 2, max_int: 200, max_timer_fires: 1},
+      bounds: %{max_spawns: 2, max_int: 2000, max_timer_fires: 1},
       checks: [:one_outcome]
     )
   end
@@ -302,7 +302,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
   test "a multi_call that does not time out flushes the monitor of a reply", %{dir: dir} do
     same(dir, :no_leftover, :idle, {{{[left: :bye], []}, :none}, :ok},
       clock: :quiet,
-      bounds: %{max_spawns: 1, max_int: 200, max_timer_fires: 1}
+      bounds: %{max_spawns: 1, max_int: 2000, max_timer_fires: 1}
     )
   end
 
@@ -314,7 +314,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
       :idle,
       {{[error: {:erpc, :timeout}, error: {:erpc, :timeout}], :none}, :ok},
       clock: :quiet,
-      bounds: %{max_spawns: 2, max_int: 200}
+      bounds: %{max_spawns: 2, max_int: 2000}
     )
 
     same(
@@ -324,7 +324,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
       {{[ok: {:worker, {:pid, 1}}, error: {:erpc, :timeout}], {:other, {:worker, {:pid, 1}}},
         :none}, :ok},
       clock: :quiet,
-      bounds: %{max_spawns: 2, max_int: 200},
+      bounds: %{max_spawns: 2, max_int: 2000},
       checks: [:one_outcome]
     )
   end
@@ -352,7 +352,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
       {r, real} =
         compare(scenario, fn ->
-          TwoNodes.run(dir, Fix.DistributedCalls.Wrap, :"interrupted_#{how}", right)
+          RealRuns.two(dir, Fix.DistributedCalls.Wrap, :"interrupted_#{how}", right)
         end)
 
       assert r.kind == :pass and r.exhaustive, Check.format(r)
@@ -382,15 +382,11 @@ defmodule GlaPlus.Step140DistributedCallsTest do
 
     model = outcomes(r)
 
-    real =
-      ModelCase.peer_trials(3, fn ->
-        TwoNodes.run(dir, Fix.DistributedCalls, :cut_by_server, :serve)
-      end)
-
-    assert Enum.all?(real, &(&1 in model)), inspect({real, model})
+    run = fn -> RealRuns.two(dir, Fix.DistributedCalls, :cut_by_server, :serve) end
+    RealRuns.among(ModelCase.peer_trials(3, run), model)
     # (the monitor's noconnection is the node's own, and comes before a
     # reply that needs a new link)
-    assert {{:ok, {{[], [:right]}, false}}, {:ok, :ok}} in real
+    RealRuns.shows(run, {{:ok, {{[], [:right]}, false}}, {:ok, :ok}}, model)
   end
 
   @tag :full
@@ -418,7 +414,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
 
     assert {{:error, {:badmatch, {[], [:right]}}}, {:ok, :ok}} =
-             TwoNodes.run(dir, Fix.DistributedCalls, :all_answer, :serve)
+             RealRuns.two(dir, Fix.DistributedCalls, :all_answer, :serve)
   end
 
   @tag :full
@@ -428,7 +424,7 @@ defmodule GlaPlus.Step140DistributedCallsTest do
     assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
 
     assert {{:error, {:badmatch, [ok: :yes, error: {:erpc, :timeout}]}}, {:ok, :ok}} =
-             TwoNodes.run(dir, Fix.DistributedCalls, :everyone_in_time, :idle)
+             RealRuns.two(dir, Fix.DistributedCalls, :everyone_in_time, :idle)
   end
 
   # ---- a reply to an alias that is closed

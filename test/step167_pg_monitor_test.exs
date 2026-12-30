@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step167PgMonitorTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, RealRuns, TwoNodes}
   alias Fix.PgMonitor
   @moduletag :tlc
   @moduletag timeout: 180_000
@@ -76,7 +76,7 @@ defmodule GlaPlus.Step167PgMonitorTest do
 
   # what `n` runs on two nodes show
   defp real(dir, left, right, n) do
-    for _ <- 1..n, uniq: true, do: TwoNodes.run(dir, PgMonitor, left, right)
+    for _ <- 1..n, uniq: true, do: RealRuns.two(dir, PgMonitor, left, right)
   end
 
   test "a remote member joins and leaves", %{dir: dir} do

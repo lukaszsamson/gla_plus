@@ -5,7 +5,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
   including a supervisor stopping its children in reverse start order.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 300_000
@@ -40,7 +40,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     expected = {{:ok, a}, {:ok, b}}
     assert outcomes(r) == [expected]
 
-    assert TwoNodes.run(dir, Fix.RemoteStop, left, right, Keyword.take(opts, [:auto_connect])) ==
+    assert RealRuns.two(dir, Fix.RemoteStop, left, right, Keyword.take(opts, [:auto_connect])) ==
              expected
   end
 
@@ -76,16 +76,16 @@ defmodule GlaPlus.Step138RemoteStopTest do
              {{:ok, :before_reply}, {:ok, :shutdown}}
            ]
 
-    assert TwoNodes.run(dir, Fix.RemoteStop, :lost, :cut) in outcomes
+    assert RealRuns.two(dir, Fix.RemoteStop, :lost, :cut) in outcomes
   end
 
-  # (a stop within 120 ms, on real nodes too)
+  # (a stop within 1200 ms, on real nodes too)
   @tag :full
   @tag timing: :full
   test "waiting for the acknowledgement and the exit share one timeout", %{dir: dir} do
     same(dir, :shared_timeout, :slow, {:timeout, :shutdown},
       clock: :quiet,
-      bounds: %{max_int: 200}
+      bounds: %{max_int: 2000}
     )
   end
 
@@ -151,7 +151,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     expected = {{:ok, {:timeout, true}}, {:ok, :ok}}
     assert outcomes(r) == [expected]
-    assert TwoNodes.run(dir, Fix.RemoteStop.State, :ask, :serve) == expected
+    assert RealRuns.two(dir, Fix.RemoteStop.State, :ask, :serve) == expected
   end
 
   @tag :full
@@ -194,7 +194,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
 
     assert outcomes(r) == [{{:ok, [:job]}, {:ok, [:job]}}]
 
-    assert TwoNodes.run(dir, Tree, :stop, :serve) == {{:ok, [:job]}, {:ok, [:job]}}
+    assert RealRuns.two(dir, Tree, :stop, :serve) == {{:ok, [:job]}, {:ok, [:job]}}
   end
 
   @tag :full
@@ -204,7 +204,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     assert r.kind == :counterexample and r.property == "GlaPlus.Laws.Distributed.clean_handoff/4",
            Check.format(r)
 
-    assert TwoNodes.run(dir, Fix.RemoteStop.Tree, :stop, :brutal) == {{:ok, [:job]}, {:ok, []}}
+    assert RealRuns.two(dir, Fix.RemoteStop.Tree, :stop, :brutal) == {{:ok, [:job]}, {:ok, []}}
   end
 
   @tag :full
@@ -217,7 +217,7 @@ defmodule GlaPlus.Step138RemoteStopTest do
     r = tree(:forward, :drain)
     assert r.kind == :pass and r.exhaustive, Check.format(r)
 
-    assert TwoNodes.run(dir, Fix.RemoteStop.Tree, :drain, :forward) ==
+    assert RealRuns.two(dir, Fix.RemoteStop.Tree, :drain, :forward) ==
              {{:ok, {[:job], [:job]}}, {:exit, :"$nodedown"}}
   end
 end

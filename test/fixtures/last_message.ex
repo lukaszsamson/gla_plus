@@ -334,6 +334,13 @@ defmodule Fix.LastMessage do
     :told
   end
 
+  defp await_mail do
+    if Process.info(self(), :message_queue_len) == {:message_queue_len, 0} do
+      Process.sleep(1)
+      await_mail()
+    end
+  end
+
   # The same on one node: the worker tells its watchers one after the
   # other, first the one that tells alice; on a real node `crowd`
   # monitors are between the two.
@@ -364,7 +371,8 @@ defmodule Fix.LastMessage do
     send(w, :stop)
     receive do: (:over -> :ok)
     was = Process.demonitor(ref, [:info])
-    if crowd > 0, do: Process.sleep(200)
+    # (it was there no more: its message is, or it comes)
+    if crowd > 0 and not was, do: await_mail()
     {was, receive(do: ({:DOWN, ^ref, _, _, _} -> :down), after: (0 -> :none))}
   end
 

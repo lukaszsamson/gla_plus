@@ -4,7 +4,7 @@ defmodule GlaPlus.Step22SharedEtsTest do
   its transfer message, heirs, and races between two uses of a table.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, RealRuns}
   alias GlaPlus.TLC.Value
 
   @moduletag :tlc
@@ -47,27 +47,30 @@ defmodule GlaPlus.Step22SharedEtsTest do
   end
 
   defp beam(funs) do
-    for _ <- 1..20, uniq: true do
-      parent = self()
+    # (the named tables of one run are gone before the next)
+    for _ <- 1..20, uniq: true, do: RealRuns.alone(fn -> beam_once(funs) end)
+  end
 
-      pids =
-        for {name, fun} <- funs do
-          {name,
-           spawn(fn ->
-             receive do
-               {:go, peers} -> send(parent, {name, fun.(peers)})
-             end
-           end)}
-        end
+  defp beam_once(funs) do
+    parent = self()
 
-      for {_, pid} <- pids, do: send(pid, {:go, Map.new(pids)})
+    pids =
+      for {name, fun} <- funs do
+        {name,
+         spawn(fn ->
+           receive do
+             {:go, peers} -> send(parent, {name, fun.(peers)})
+           end
+         end)}
+      end
 
-      for {name, _} <- funs do
-        receive do
-          {^name, r} -> r
-        after
-          2000 -> :timeout
-        end
+    for {_, pid} <- pids, do: send(pid, {:go, Map.new(pids)})
+
+    for {name, _} <- funs do
+      receive do
+        {^name, r} -> r
+      after
+        20_000 -> :timeout
       end
     end
   end

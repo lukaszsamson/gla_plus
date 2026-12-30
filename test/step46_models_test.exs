@@ -6,7 +6,7 @@ defmodule GlaPlus.Step46ModelsTest do
   the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ModelBatch}
+  alias GlaPlus.{Check, Loader, ModelBatch, RealRuns, TwoNodes}
   alias Fix.Mod, as: D
 
   @moduletag :tlc
@@ -32,12 +32,14 @@ defmodule GlaPlus.Step46ModelsTest do
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(D, fun, [])}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(D, fun, [])}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-      {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
+      end
+    end)
   end
 
   cases = [:registry, :registry_down, :duplicate, :via_name, :via_noproc, :global_lock]
@@ -55,7 +57,12 @@ defmodule GlaPlus.Step46ModelsTest do
 
       # (a lookup right after the DOWN of the key's owner: the registry
       # hears of the end by a message of its own, so the entry is still
-      # there in some runs, on the BEAM about 1 in 130; step 40)
+      # there in some runs, on the BEAM about 1 in 130; step 40. The entry
+      # has the pid of a process that has ended, which is compared by its
+      # place: step 211)
+      expected = TwoNodes.norm(expected)
+      results = Enum.map(results, &TwoNodes.norm/1)
+
       case unquote(fun == :registry_down) do
         true ->
           assert expected in results and length(results) == 2,

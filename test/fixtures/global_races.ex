@@ -21,6 +21,12 @@ defmodule Fix.GlobalRaces do
     view.result.alice != {:ok, :yes} or view.result.bob != {:ok, :yes}
   end
 
+  # (a property that a run with these three results breaks: a search that
+  # finds it shows that the model has the run)
+  def not_end(view, alice, bob, carol) do
+    view.result != %{alice: {:ok, alice}, bob: {:ok, bob}, carol: {:ok, carol}}
+  end
+
   def first2(b) do
     true = Node.disconnect(node(b))
     r = :global.register_name(:n, self())
@@ -172,25 +178,49 @@ defmodule Fix.GlobalRaces do
   end
 
   # for real nodes: the first node's name server is stopped the moment it
-  # has given the lock, what the registrar writes waits in its mailbox
+  # has given the lock, what the registrar writes waits in its mailbox.
+  # The lock can come and go unseen: the second node then has the name and
+  # says so, and the run is {:missed, _} (GlaPlus.RealRuns.counted/3).
   def asked_held(b) do
     me = self()
     server = Process.whereis(:global_name_server)
     holder = spawn(fn -> hold_when_locked(server, me) end)
     send(b, :armed)
-    receive do: (:held -> :ok)
-    there = asked(b)
-    send(holder, :release)
-    there
+
+    receive do
+      :held ->
+        there = asked(b)
+        send(holder, :release)
+        there
+
+      :go ->
+        send(holder, :release)
+        {:missed, :lock}
+    end
   end
 
-  defp hold_when_locked(server, tell) do
+  # (`:release` before the lock was seen: it is not looked for any more)
+  defp hold_when_locked(process, tell) do
     if :ets.member(:global_locks, :global) do
-      true = :erlang.suspend_process(server)
+      true = :erlang.suspend_process(process)
       send(tell, :held)
-      receive do: (:release -> :erlang.resume_process(server))
+      receive do: (:release -> :erlang.resume_process(process))
     else
-      hold_when_locked(server, tell)
+      receive do
+        :release -> :ok
+      after
+        0 -> hold_when_locked(process, tell)
+      end
+    end
+  end
+
+  # (for real nodes: until `fun` is true, for half a minute at most, which
+  # is longer than the harness waits; then false)
+  defp until(fun, tries \\ 3_000) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(10) && until(fun, tries - 1)
     end
   end
 
@@ -257,29 +287,62 @@ defmodule Fix.GlobalRaces do
   def nothing(_), do: :ok
   def links(view), do: view.links
 
-  # for real nodes: the second cut comes when the second node has locked
+  # for real nodes: the second cut comes when the second node has locked.
+  # What the first is connected to when the link is there again (or when
+  # it has not come for some seconds). The lock can come and go unseen:
+  # the names are exchanged then, which the second node sees, and the run
+  # is {:missed, _}.
   def cuts_when_locked(b) do
     receive do: (:armed -> :ok)
     true = Node.disconnect(node(b))
     Process.sleep(200)
     true = Node.connect(node(b))
-    receive do: (:held -> :ok)
-    true = Node.disconnect(node(b))
-    gone = Node.list()
-    Process.sleep(2_000)
-    {gone, Node.list()}
+
+    receive do
+      :missed ->
+        {:missed, :lock}
+
+      :held ->
+        :ok = :net_kernel.monitor_nodes(true)
+        true = Node.disconnect(node(b))
+        receive do: ({:nodedown, _} -> :ok)
+
+        receive do
+          {:nodeup, _} -> :ok
+        after
+          10_000 -> :ok
+        end
+
+        Node.list()
+    end
   end
 
   def holds_lock(a) do
     me = self()
     server = Process.whereis(:global_name_server)
+    :ok = :net_kernel.monitor_nodes(true)
     holder = spawn(fn -> hold_when_locked(server, me) end)
     send(a, :armed)
-    receive do: (:held -> :ok)
-    send(a, :held)
-    Process.sleep(500)
-    send(holder, :release)
-    :ok
+    receive do: ({:nodedown, _} -> :ok)
+    receive do: ({:nodeup, _} -> :ok)
+    # (a call to the server waits while it is held)
+    spawn(fn ->
+      synced = fn -> :gen_server.call(:global_name_server, :get_synced, :infinity) end
+      if until(fn -> node(a) in synced.() end), do: send(me, :exchanged)
+    end)
+
+    receive do
+      :held ->
+        send(a, :held)
+        Process.sleep(500)
+        send(holder, :release)
+        :ok
+
+      :exchanged ->
+        send(holder, :release)
+        send(a, :missed)
+        :ok
+    end
   end
 
   # ---- a name of the second node is replaced by the first, and a cut
@@ -309,6 +372,8 @@ defmodule Fix.GlobalRaces do
 
   # for real nodes: the first node's registrar is stopped between the
   # lock and the request, until the second node has forgotten the lock
+  # (which that node says of itself: a message to the first would connect
+  # them)
   def replaces_held(b) do
     receive do: (:registered -> :ok)
     me = self()
@@ -319,31 +384,53 @@ defmodule Fix.GlobalRaces do
     true = Node.disconnect(node(b))
     Process.sleep(500)
     send(holder, :release)
-    Process.sleep(2_000)
     :ok
   end
 
-  # (what the node has under the name when it is connected again)
+  # What the node has under the name when it is connected again, one owner
+  # after the other, until it is the first node (the names are exchanged
+  # some hundred milliseconds after the nodeup). {:missed, _}: the
+  # request came before the cut, or the lock was still there when the
+  # nodes were connected again.
   def replaced_held(a) do
     :ok = :net_kernel.monitor_nodes(true)
     :yes = :global.register_name(:n, self())
     send(a, :registered)
     receive do: ({:nodedown, _} -> :ok)
     before = owner()
+    me = self()
+
+    # (the lock is gone before the nodes are connected again: seen by a
+    # process that looks until one of the two has happened)
+    spawn(fn -> send(me, {:unlocked, unlocked_first?(node(a))}) end)
     receive do: ({:nodeup, _} -> :ok)
-    # (for a second: the names are exchanged 200 ms after the nodeup, or
-    # 500 ms after it when the request was not in time; a number of looks
-    # is shorter than that on a fast machine)
-    until = System.monotonic_time(:millisecond) + 1_000
-    {before == node(), Enum.uniq(owners_until(until, [])) -- [node()]}
+    owners = owners_until(node(a), [])
+    unlocked = receive do: ({:unlocked, first} -> first)
+
+    cond do
+      before != node() -> {:missed, :registrar}
+      not unlocked -> {:missed, :lock}
+      true -> owners -- [node()]
+    end
   end
 
-  defp owners_until(until, seen) do
-    if System.monotonic_time(:millisecond) > until do
-      Enum.reverse(seen)
-    else
-      Process.sleep(1)
-      owners_until(until, [owner() | seen])
+  defp unlocked_first?(other) do
+    cond do
+      not :ets.member(:global_locks, :global) -> true
+      other in Node.list() -> false
+      true -> unlocked_first?(other)
+    end
+  end
+
+  # (without a limit: the harness has one, and says where it waited)
+  defp owners_until(last, seen) do
+    case owner() do
+      ^last ->
+        Enum.reverse([last | seen])
+
+      owner ->
+        Process.sleep(1)
+        owners_until(last, if(owner in Enum.take(seen, 1), do: seen, else: [owner | seen]))
     end
   end
 
@@ -364,6 +451,15 @@ defmodule Fix.GlobalRaces do
   # after the first node has acted. Each of the two then removes the
   # other and ignores the other's request to disconnect: the connection
   # stays, no names are exchanged over it, and sync/0 does not return.
+  # rejoins/2 is the program without the slow name servers, whose ends the
+  # model has.
+  def rejoins(b, _c) do
+    true = Node.disconnect(node(b))
+    true = Node.connect(node(b))
+    synced = :global.sync()
+    {synced, Enum.sort(Node.list())}
+  end
+
   def held_rejoin(b, c) do
     receive do: (:held -> :ok)
     true = Node.disconnect(node(b))
@@ -378,14 +474,22 @@ defmodule Fix.GlobalRaces do
     me = self()
     spawn(fn -> send(me, {:synced, :global.sync()}) end)
 
-    synced =
-      receive do
-        {:synced, r} -> r
-      after
-        1_500 -> :sync_waits
-      end
+    synced_or_waits(b)
+  end
 
-    {synced, Enum.sort(Node.list())}
+  # (it waits if it has not returned for five seconds in which nothing
+  # but the second node was connected; else it is waited for)
+  defp synced_or_waits(b) do
+    before = Node.list()
+
+    receive do
+      {:synced, r} -> {r, Enum.sort(Node.list())}
+    after
+      5_000 ->
+        if before == [node(b)] and Node.list() == before,
+          do: {:sync_waits, before},
+          else: synced_or_waits(b)
+    end
   end
 
   def holds_later(a, _c) do
@@ -396,7 +500,14 @@ defmodule Fix.GlobalRaces do
   def holds_reports(a, _b) do
     :ok = :sys.suspend(:global_name_server)
     send(a, :held)
-    receive do: (:release -> :ok)
+
+    # (the request can be lost with the connection)
+    receive do
+      :release -> :ok
+    after
+      3_000 -> :ok
+    end
+
     :sys.resume(:global_name_server)
   end
 
@@ -462,8 +573,6 @@ defmodule Fix.GlobalRaces do
     receive do
       {:trace, _, :receive, {:nodedown, ^gone, _}} -> :nodedown
       {:trace, _, :receive, {:lost_connection, ^gone, _, _, _}} -> :report
-    after
-      10_000 -> :neither
     end
   end
 end
@@ -482,16 +591,25 @@ defmodule Fix.GlobalRaces.Sm do
 end
 
 defmodule Fix.GlobalRaces.Held do
-  import Fix.GlobalRaces, only: [first2: 1, second2: 1]
+  import Fix.GlobalRaces, only: [second2: 1]
 
   # first2 and second2, and the names are exchanged only when both have
   # registered: until then the process of :global that does it (its locker)
   # is suspended on both nodes. (Only on real nodes.)
+  #
+  # The first registers when its name server has forgotten the second node.
+  # Before that (its nodedown is handled late) the registration goes to the
+  # second node as well, which has the name then and refuses its own: the
+  # model's other end, {:yes, :no}. With 300,000 monitors that make the
+  # nodedown late, real nodes gave it in most runs, on OTP 27, 28 and 29.
   def first2_held(b) do
     receive do: (:held -> :ok)
     locker = :global.get_locker()
     true = :erlang.suspend_process(locker)
-    r = first2(b)
+    true = Node.disconnect(node(b))
+    forgotten(node(b))
+    r = :global.register_name(:n, self())
+    send(b, :go)
     receive do: (:registered -> :ok)
     true = :erlang.resume_process(locker)
     r
@@ -501,28 +619,17 @@ defmodule Fix.GlobalRaces.Held do
     locker = :global.get_locker()
     true = :erlang.suspend_process(locker)
     send(a, :held)
-    receive do: (:go -> :ok)
-    others_gone(node(a), 200)
-    send(self(), :go)
     r = second2(a)
     send(a, :registered)
     true = :erlang.resume_process(locker)
     r
   end
 
-  # The node that runs the test is a third one with :global. It is told to
-  # leave both sides of the cut; while it has not left this side, it has
-  # the first side's name and refuses this registration (seen once in a
-  # long run, {:yes, :no}; the cause is read from the code of :global, not
-  # shown by a run). At most two seconds.
-  defp others_gone(_a, 0), do: :ok
-
-  defp others_gone(a, n) do
-    if Node.list() -- [a] == [] do
-      :ok
-    else
-      Process.sleep(10)
-      others_gone(a, n - 1)
+  # (without a limit: the harness has one, and says where it waited)
+  defp forgotten(other) do
+    if other in :gen_server.call(:global_name_server, :get_known, :infinity) do
+      Process.sleep(1)
+      forgotten(other)
     end
   end
 end

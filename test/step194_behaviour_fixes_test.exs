@@ -7,7 +7,7 @@ defmodule GlaPlus.Step194BehaviourFixesTest do
   BEAM too.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, TwoNodes}
+  alias GlaPlus.{Check, Loader, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -53,7 +53,8 @@ defmodule GlaPlus.Step194BehaviourFixesTest do
   end
 
   defp same(fun, args, expected, runs \\ 1) do
-    assert beam(fun, args, runs) == [ok: expected]
+    # (two times that a test orders can be 10 ms apart)
+    RealRuns.on_time([ok: expected], 5, fn -> beam(fun, args, runs) end)
     assert model(fun, args) == [ok: expected]
   end
 
@@ -237,7 +238,7 @@ defmodule GlaPlus.Step194BehaviourFixesTest do
 
         assert is_list(r.terminals), Check.format(r)
         assert Enum.uniq(for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})) == [expected]
-        assert TwoNodes.run(dir, @fix, ask, :serves) == expected
+        assert RealRuns.two(dir, @fix, ask, :serves) == expected
       end
     end
   end

@@ -27,7 +27,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
   One node is as before: a counter for the run.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 900_000
@@ -80,7 +80,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
     assert outcomes(two("counts", :counts, :counts_later, nil)) == [expected]
 
     for _ <- 1..@trials do
-      assert TwoNodes.run(dir, Fix.NodeIdentity, :counts, :counts_later) == expected
+      assert RealRuns.two(dir, Fix.NodeIdentity, :counts, :counts_later) == expected
     end
   end
 
@@ -93,7 +93,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
     assert outcomes(two("restarts", :restarts, :makes, :makes_again)) == [expected]
 
     for _ <- 1..@trials do
-      assert TwoNodes.run(dir, Fix.NodeIdentity, :restarts, :makes,
+      assert RealRuns.two(dir, Fix.NodeIdentity, :restarts, :makes,
                restart: [right: :makes_again]
              ) ==
                expected
@@ -120,7 +120,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
       end
 
       for _ <- 1..@trials do
-        assert TwoNodes.run(dir, Fix.NodeIdentity, :tracks, :old_server,
+        assert RealRuns.two(dir, Fix.NodeIdentity, :tracks, :old_server,
                  restart: [right: :new_server]
                ) == {{:ok, :stale}, @gone, {:ok, :said}}
       end
@@ -132,7 +132,7 @@ defmodule GlaPlus.Step103NodeIdentityTest do
 
       assert r.kind == :pass, Check.format(r)
 
-      assert TwoNodes.run(dir, Fix.NodeIdentity, :tracks_and_forgets, :old_server,
+      assert RealRuns.two(dir, Fix.NodeIdentity, :tracks_and_forgets, :old_server,
                restart: [right: :new_server]
              ) == {{:ok, :peer}, @gone, {:ok, :said}}
     end

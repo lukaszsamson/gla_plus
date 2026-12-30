@@ -63,13 +63,13 @@ defmodule Fix.R7 do
 
   # a timer for a name that is registered before the timer is due
   def timer_to_name do
-    Process.send_after(:r7_late, :hi, 20)
+    Process.send_after(:r7_late, :hi, 300)
     Process.register(self(), :r7_late)
 
     receive do
       :hi -> :got
     after
-      200 -> :lost
+      5000 -> :lost
     end
   end
 

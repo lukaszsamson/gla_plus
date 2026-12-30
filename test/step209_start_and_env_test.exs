@@ -3,7 +3,7 @@ defmodule GlaPlus.Step209StartAndEnvTest do
   # a child, app_env:, phash2 of constants (test/fixtures/start_and_env.ex):
   # the model gives what the BEAM gives for the same function, or stops.
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelBatch, Replay, Scenario}
+  alias GlaPlus.{Check, ModelBatch, RealRuns, Replay, Scenario}
   alias Fix.StartAndEnv, as: Fix
   @compile {:no_warn_undefined, [Fix]}
 
@@ -38,9 +38,11 @@ defmodule GlaPlus.Step209StartAndEnvTest do
       ModelBatch.single(Map.merge(@scenario, Map.new(extra)), Fix, fun, extra[:expect_exit] || [])
 
   defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix, fun, [])}) end)
-    assert_receive {:DOWN, ^ref, :process, ^pid, {:value, value}}, 5_000
-    value
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix, fun, [])}) end)
+      assert_receive {:DOWN, ^ref, :process, ^pid, {:value, value}}, 5_000
+      value
+    end)
   end
 
   cases = [

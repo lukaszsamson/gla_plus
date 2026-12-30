@@ -12,7 +12,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
   model has one outcome the nodes have to show it.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -68,7 +68,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
   defp real(dir, left, right, bob) do
     for _ <- 1..@trials do
-      {{:ok, a}, {:ok, ^bob}} = TwoNodes.run(dir, Fix.DownOnItsWay, left, right)
+      {{:ok, a}, {:ok, ^bob}} = RealRuns.two(dir, Fix.DownOnItsWay, left, right)
       a
     end
   end
@@ -115,7 +115,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
 
     seen =
       for _ <- 1..@trials,
-          do: ThreeNodes.run(dir, Fix.DownOnItsWay, [:a_told, :b_passes, :c_tells])
+          do: RealRuns.three(dir, Fix.DownOnItsWay, [:a_told, :b_passes, :c_tells])
 
     among(seen, outcomes)
   end
@@ -150,7 +150,7 @@ defmodule GlaPlus.Step124DownOnItsWayTest do
     outcomes = Enum.sort(Enum.uniq(for t <- r.terminals, do: t.alice))
     assert outcomes == [{:ok, :noconnection}, {:ok, @bye}]
 
-    seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.DownOnItsWay, :stops, :tells)
+    seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.DownOnItsWay, :stops, :tells)
     among(for({a, _} <- seen, do: a), outcomes)
   end
 

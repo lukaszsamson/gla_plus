@@ -39,7 +39,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
   node that stops, and `lifecycle` stop the check.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -140,7 +140,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
 
         seen =
           for _ <- 1..@trials do
-            TwoNodes.run(
+            RealRuns.two(
               dir,
               Fix.NodeRestart,
               unquote(left),
@@ -173,7 +173,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
 
         seen =
           for _ <- 1..@trials do
-            ThreeNodes.run(dir, Fix.NodeRestart3, unquote(funs), restart(:b, again))
+            RealRuns.three(dir, Fix.NodeRestart3, unquote(funs), restart(:b, again))
           end
 
         assert Enum.uniq(seen) == [expected]
@@ -190,13 +190,13 @@ defmodule GlaPlus.Step99NodeRestartTest do
              [{{:ok, :answered}, {:ok, :ok}}, {{:ok, :noconnection}, {:ok, :ok}}]
 
     for _ <- 1..@trials do
-      assert ThreeNodes.run(dir, Fix.NodeRestart3, funs) in outcomes
+      assert RealRuns.three(dir, Fix.NodeRestart3, funs) in outcomes
     end
   end
 
   describe "a client that keeps the pid of a server whose node starts again" do
     @law [
-      bounds: %{max_int: 1000},
+      bounds: %{max_int: 3000},
       clock: :quiet,
       finally: [{Fix.NodeRestart, :answered}],
       checks: []
@@ -220,7 +220,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
         assert Enum.any?(lines, &(&1 =~ part)), "no line has #{part}:\n" <> text
       end
 
-      assert TwoNodes.run(dir, Fix.NodeRestart, :keeps_pid, :serves,
+      assert RealRuns.two(dir, Fix.NodeRestart, :keeps_pid, :serves,
                restart: [right: :serves_again]
              ) ==
                {{:ok, :no_answer}, @gone, {:ok, :nobody_asked}}
@@ -231,7 +231,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
       r = Check.run(two("keeps_name", :keeps_name, :serves, :serves_again, @law))
       assert r.kind == :pass, Check.format(r)
 
-      assert TwoNodes.run(dir, Fix.NodeRestart, :keeps_name, :serves,
+      assert RealRuns.two(dir, Fix.NodeRestart, :keeps_name, :serves,
                restart: [right: :serves_again]
              ) ==
                {{:ok, :answered}, @gone, {:ok, :served}}
@@ -259,7 +259,7 @@ defmodule GlaPlus.Step99NodeRestartTest do
 
     assert for(t <- r.terminals, do: {t.alice, t.bob, t.bob2, t.bob3}) == [expected]
 
-    assert TwoNodes.run(dir, Fix.NodeRestart, :cycles, :keeps,
+    assert RealRuns.two(dir, Fix.NodeRestart, :cycles, :keeps,
              restart: [right: :fresh_then_waits, right: :fresh_then_ends]
            ) == expected
   end

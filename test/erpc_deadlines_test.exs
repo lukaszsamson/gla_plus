@@ -1,6 +1,6 @@
 defmodule GlaPlus.ErpcDeadlinesTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 180_000
@@ -35,7 +35,7 @@ defmodule GlaPlus.ErpcDeadlinesTest do
   end
 
   test "a literal deadline is not a time on the model clock", %{dir: dir} do
-    assert TwoNodes.run(dir, Fix.ErpcDeadlines, :literal, :idle) == {{:ok, :badarg}, {:ok, :ok}}
+    assert RealRuns.two(dir, Fix.ErpcDeadlines, :literal, :idle) == {{:ok, :badarg}, {:ok, :ok}}
     refused(scenario(:literal))
   end
 
@@ -68,7 +68,7 @@ defmodule GlaPlus.ErpcDeadlinesTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     expected = {:ok, List.duplicate(:badarg, 4)}
     assert [%{alice: ^expected}] = r.terminals
-    assert TwoNodes.run(dir, Fix.ErpcDeadlines, :invalid, :idle) == {expected, {:ok, :ok}}
+    assert RealRuns.two(dir, Fix.ErpcDeadlines, :invalid, :idle) == {expected, {:ok, :ok}}
   end
 
   defp refused(s) do

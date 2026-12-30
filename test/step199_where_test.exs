@@ -2,16 +2,16 @@ defmodule GlaPlus.Step199WhereTest do
   @moduledoc """
   Where the processes of a run on real nodes wait when the harness gives
   up: `where: true` of `GlaPlus.TwoNodes.run/5` and
-  `GlaPlus.ThreeNodes.run/3`, with a short `limit_ms:`. (With the
+  `GlaPlus.ThreeNodes.run/3`, with a short `limit_ms:` first. (With the
   default limit, and for a deadlock of the model:
   test/step96_three_nodes_test.exs.)
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{ThreeNodes, TwoNodes}
+  alias GlaPlus.{RealRuns, ThreeNodes, TwoNodes}
 
   @fixture "test/fixtures/node_waits.ex"
   @mod Fix.NodeWaits
-  @opts [where: true, limit_ms: 300]
+  @opts [where: true]
 
   setup_all do
     dir =
@@ -29,18 +29,34 @@ defmodule GlaPlus.Step199WhereTest do
   test "rejects invalid wait options before starting the peers", %{dir: dir} do
     for limit <- [-100, -1, 0.1, :infinity] do
       assert_raise ArgumentError, ~r/limit_ms/, fn ->
-        TwoNodes.run(dir, @mod, :done, :done, limit_ms: limit)
+        RealRuns.two(dir, @mod, :done, :done, limit_ms: limit)
       end
     end
 
     assert_raise ArgumentError, ~r/where/, fn ->
-      ThreeNodes.run(dir, @mod, [:done, :done, :done], where: :yes)
+      RealRuns.three(dir, @mod, [:done, :done, :done], where: :yes)
     end
   end
 
+  # What the harness says of a run in which processes wait for ever. On a
+  # busy machine one may not be at its wait, or not done, when a short time
+  # is over: the run is made again with more of it. `there?` says of a run
+  # that every process got to where it was to get.
+  defp waits(run, there?) do
+    Enum.find([run.(300), run.(3_000)], there?) || run.(20_000)
+  end
+
+  defp two(dir, left, right, opts \\ @opts),
+    do: &RealRuns.two(dir, @mod, left, right, [limit_ms: &1] ++ opts)
+
+  defp at_receive?(frames), do: match?([{@mod, :in_receive, 1, _} | _], frames)
+
+  defp in_sync?(frames),
+    do: is_list(frames) and Enum.any?(frames, &match?({@mod, :in_sync, 1, _}, &1))
+
   test "a live process without stack frames is not reported as dead", %{dir: dir} do
-    assert TwoNodes.run(dir, @mod, :done, :no_frames, @opts) ==
-             {:not_finished, {{:ok, :done}, :none}, %{right: :unavailable}}
+    ended = {:not_finished, {{:ok, :done}, :none}, %{right: :unavailable}}
+    assert waits(two(dir, :done, :no_frames), &(&1 == ended)) == ended
   end
 
   defp source(line), do: @fixture |> File.read!() |> String.split("\n") |> Enum.at(line - 1)
@@ -55,8 +71,12 @@ defmodule GlaPlus.Step199WhereTest do
   end
 
   test "two nodes: a call and a receive, told apart", %{dir: dir} do
+    there? = fn {:not_finished, _, where} ->
+      in_sync?(where[:left]) and at_receive?(where[:right])
+    end
+
     assert {:not_finished, {:none, :none}, %{left: left, right: right} = where} =
-             TwoNodes.run(dir, @mod, :in_sync, :in_receive, @opts)
+             waits(two(dir, :in_sync, :in_receive), there?)
 
     assert map_size(where) == 2
     assert_in_sync(left)
@@ -65,23 +85,26 @@ defmodule GlaPlus.Step199WhereTest do
   end
 
   test "only the processes without a result; [] for one that was killed", %{dir: dir} do
-    assert TwoNodes.run(dir, @mod, :done, :killed, @opts) ==
-             {:not_finished, {{:ok, :done}, :none}, %{right: []}}
+    ended = {:not_finished, {{:ok, :done}, :none}, %{right: []}}
+    assert waits(two(dir, :done, :killed), &(&1 == ended)) == ended
   end
 
   test "without the option, and when all finish, the result is as before", %{dir: dir} do
-    assert TwoNodes.run(dir, @mod, :done, :in_receive, limit_ms: 300) ==
-             {:not_finished, {{:ok, :done}, :none}}
+    ended = {:not_finished, {{:ok, :done}, :none}}
+    assert waits(two(dir, :done, :in_receive, []), &(&1 == ended)) == ended
 
-    assert TwoNodes.run(dir, @mod, :done, :done, where: true) == {{:ok, :done}, {:ok, :done}}
+    assert RealRuns.two(dir, @mod, :done, :done, where: true) == {{:ok, :done}, {:ok, :done}}
   end
 
   test "the process of a node that was started again", %{dir: dir} do
     # (a limit for a node's stop and start: they are done between two looks)
     opts = [restart: [right: :in_sync]] ++ @opts
 
+    there? =
+      &(match?({:not_finished, {{:ok, :done}, _, _}, _}, &1) and in_sync?(elem(&1, 2)[:right]))
+
     assert {:not_finished, {{:ok, :done}, {:exit, :"$nodedown"}, :none}, %{right: frames} = where} =
-             TwoNodes.run(dir, @mod, :restarts, :in_receive, opts)
+             waits(two(dir, :restarts, :in_receive, opts), there?)
 
     assert map_size(where) == 1
     assert_in_sync(frames)
@@ -89,16 +112,21 @@ defmodule GlaPlus.Step199WhereTest do
 
   test "three nodes; one that is not awaited is left out", %{dir: dir} do
     funs = [:in_receive, :in_sync, :done]
+    three = fn opts -> &RealRuns.three(dir, @mod, funs, [limit_ms: &1] ++ opts ++ @opts) end
+
+    there? = fn {:not_finished, results, where} ->
+      elem(results, 2) == {:ok, :done} and in_sync?(where[:b])
+    end
 
     assert {:not_finished, {:none, :none, {:ok, :done}}, %{a: a, b: b} = where} =
-             ThreeNodes.run(dir, @mod, funs, @opts)
+             waits(three.([]), &(there?.(&1) and at_receive?(elem(&1, 2)[:a])))
 
     assert map_size(where) == 2
     assert [{@mod, :in_receive, 1, _} | _] = a
     assert_in_sync(b)
 
     assert {:not_finished, {:not_awaited, :none, {:ok, :done}}, %{b: b} = where} =
-             ThreeNodes.run(dir, @mod, funs, [await: [:b, :c]] ++ @opts)
+             waits(three.(await: [:b, :c]), there?)
 
     assert map_size(where) == 1
     assert_in_sync(b)

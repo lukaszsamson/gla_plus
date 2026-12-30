@@ -26,12 +26,14 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   A stop request to a remote process that never answers gives a deadlock.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelBatch, ModelCase, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelBatch, ModelCase, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
   @trials 3
   @line [{:a, :b}, {:b, :c}]
+  # (a slow machine is not a deadlock: only a run that waits this long is)
+  @slow [connect_all: true, where: true, limit_ms: 60_000]
 
   setup_all do
     dir =
@@ -68,7 +70,10 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # while TLC searches, still one fresh cluster at a time.
   defp compare(dir, name, funs, opts) do
     check = Task.async(fn -> Check.run(scenario(name, funs, opts)) end)
-    seen = for _ <- 1..@trials, do: ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts)
+
+    seen =
+      for _ <- 1..@trials, do: RealRuns.three(dir, Fix.ThreeNodes, funs, [where: true] ++ opts)
+
     r = Task.await(check, :infinity)
 
     assert r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"},
@@ -126,7 +131,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
       {results, seen} = compare(dir, unquote(name), unquote(funs), opts)
       assert results == [wrapped]
-      assert Enum.uniq(seen) == [wrapped]
+      RealRuns.among(seen, results)
     end
   end
 
@@ -153,7 +158,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
              {{:ok, {true, false}}, {:ok, :ok}, {:ok, :ok}}
            ]
 
-    for result <- seen, do: assert(result in results)
+    RealRuns.among(seen, results)
   end
 
   @tag :full
@@ -165,7 +170,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     no = {:ok, :no}
     assert Enum.sort(Enum.uniq(results)) == [{no, no, yes}, {no, yes, no}, {yes, no, no}]
 
-    for result <- seen, do: assert(result in results)
+    RealRuns.among(seen, results)
   end
 
   @tag :full
@@ -186,18 +191,25 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
 
     # the links that three real nodes have left are one of these ends
-    for _ <- 1..@trials do
-      assert {{:ok, a}, {:ok, b}, {:ok, c}} =
-               ThreeNodes.run(
-                 dir,
-                 Fix.ThreeNodes,
-                 [:global_cut_links, :links_after, :links_after],
-                 connect_all: true
-               )
+    for _ <- 1..@trials, do: assert(links_left(dir, 5) in [[], [{:a, :c}], [{:b, :c}]])
+  end
 
-      links = for {n, seen} <- [a: a, b: b, c: c], m <- seen, n < m, do: {n, m}
-      assert Enum.uniq(links) in [[], [{:a, :c}], [{:b, :c}]]
-      assert Enum.all?(links, fn {n, m} -> n in Keyword.fetch!([a: a, b: b, c: c], m) end)
+  # Each node says what it is connected to when that has not changed for a
+  # second. If the two ends of a link differ, one of them has not been told
+  # yet: the nodes were not done, and the run is made again.
+  defp links_left(dir, tries) do
+    funs = [:global_cut_links, :links_after, :third_links_after]
+
+    assert {{:ok, a}, {:ok, b}, {:ok, c}} =
+             RealRuns.three(dir, Fix.ThreeNodes, funs, connect_all: true, where: true)
+
+    seen = [a: a, b: b, c: c]
+    links = for {n, to} <- seen, m <- to, do: {n, m}
+
+    cond do
+      Enum.all?(links, fn {n, m} -> n in seen[m] end) -> for({n, m} <- links, n < m, do: {n, m})
+      tries > 1 -> links_left(dir, tries - 1)
+      true -> flunk("the nodes do not agree on their links: #{inspect(seen)}")
     end
   end
 
@@ -227,7 +239,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
              {{:ok, true}, {:ok, :ok}, {:ok, :b}}
            ]
 
-    for result <- seen, do: assert(result in results)
+    RealRuns.among(seen, results)
   end
 
   # Does a random search find a run that ends with these results? (Each
@@ -327,7 +339,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
   # comes (as with two nodes, test/step81_plan_test.exs): the check ends
   # with a run that waits for ever. Real nodes show it when that
   # nodedown is late (late_challenger/2 makes it so, in most runs, and
-  # lets the challenger go after four seconds). All the ends of the runs
+  # lets the challenger go when it is stuck). All the ends of the runs
   # that finish are too many states (more than four million after 25
   # minutes): a random search finds the one that real nodes have.
   # (68,673 states and the searches; two nodes, untagged, in step 81)
@@ -359,7 +371,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
     seen =
       for _ <- 1..@trials,
-          do: ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true, where: true)
+          do: RealRuns.three(dir, Fix.ThreeNodes, funs, @slow)
 
     waits = Task.await(search, :infinity)
     assert model_wait(r) in waits
@@ -368,83 +380,88 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     assert one < two
     for line <- [one, two], do: assert(source(line) =~ ":ok = :global.sync()")
 
-    # (under load one run in some dozens ends with the third node not yet
-    # told: that end must then be one the check has as well)
-    for result <- seen do
-      case result do
-        {{:ok, :ok}, {:ok, true}, {:ok, true}} ->
-          :ok
+    for result <- Enum.uniq(seen), do: assert_heals(result, waits)
+  end
 
-        {{:ok, :ok}, {:ok, true}, {:ok, false}} ->
-          assert ends_with?("global_heal_late", funs, [:ok, true, false])
+  # A run of real nodes that heal is one of the model's. Under load one in
+  # some dozens ends with the third node not yet told. In one that does not
+  # finish the two processes wait where a deadlock of the model has them,
+  # at the same lines.
+  defp assert_heals(result, waits) do
+    case result do
+      {{:ok, :ok}, {:ok, true}, {:ok, true}} ->
+        :ok
 
-        # (once in six runs of the matrix, before the harness said where:
-        # the two processes must wait where a deadlock of the model has
-        # them, at the same lines)
-        {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} ->
-          assert {real_wait(bob, :global_challenger), real_wait(carol, :global_witness)} in waits
+      {{:ok, a}, {:ok, b}, {:ok, c}} ->
+        funs = [:global_incumbent, :global_challenger, :global_witness]
 
-        other ->
-          flunk("real nodes ended with #{inspect(other)}")
-      end
+        assert ends_with?("global_heal_other", funs, [a, b, c]),
+               "not in the model: #{inspect(result)}"
+
+      {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} ->
+        assert {real_wait(bob, :global_challenger), real_wait(carol, :global_witness)} in waits
+
+      other ->
+        flunk("real nodes ended with #{inspect(other)}")
     end
   end
 
   @tag :full
-  test "real nodes: the challenger can replace the name without a conflict", %{dir: dir} do
+  test "real nodes: the challenger can replace the name without a conflict", %{
+    dir: dir,
+    waits: table
+  } do
     funs = [:global_incumbent, :late_challenger, :global_witness]
-    # (the conflict came; under load the third node may not yet be told,
-    # the end that the test before this one allows as well)
-    in_time = [
-      {{:ok, :ok}, {:ok, {:finished, true}}, {:ok, true}},
-      {{:ok, :ok}, {:ok, {:finished, true}}, {:ok, false}}
-    ]
+    run = fn -> RealRuns.three(dir, Fix.ThreeNodes, funs, @slow) end
 
-    run = fn -> ThreeNodes.run(dir, Fix.ThreeNodes, funs, connect_all: true) end
-    # (not counted either: after the helper's four seconds the incumbent's
-    # node had not yet the challenger under the name; seen once in a matrix)
-    # (only that run: the third node had the incumbent too. Another one fails
-    # the assertion below and is printed by it.)
-    early? = &(&1 == {{:ok, :ok}, {:ok, {{:stuck, true, false}, true}}, {:ok, true}})
+    # (stuck: the challenger waits for the conflict and both nodes have it
+    # under the name. It is let go then, and the third node has not the
+    # incumbent)
+    stuck = {{:ok, :ok}, {:ok, {:stuck, false}}, {:ok, false}}
+    seen = RealRuns.shows(run, stuck, fn _ -> true end)
 
-    seen =
-      Stream.repeatedly(run)
-      |> Stream.take(20)
-      |> Enum.find(&(&1 not in in_time and not early?.(&1)))
-
-    # (both nodes have the challenger under the name, and the third node
-    # has not the incumbent)
-    assert seen == {{:ok, :ok}, {:ok, {{:stuck, true, true}, false}}, {:ok, false}}
+    # (the conflict came, or the run waits elsewhere: as without the helper)
+    for other <- Enum.uniq(seen) -- [stuck] do
+      case other do
+        {alice, {:ok, {:finished, bob}}, carol} -> assert_heals({alice, {:ok, bob}, carol}, [])
+        _ -> assert_heals(other, model_waits(table, heal(), 3))
+      end
+    end
   end
 
-  # The same run, looked at before the helper lets the challenger go
-  # (after four seconds): it waits in the receive for the conflict, one
-  # of the model's deadlocks. This is what the test above does with a run
-  # of real nodes that does not finish, which it seldom has.
+  defp heal, do: [:global_incumbent, :global_challenger, :global_witness]
+
+  # The same run, and nobody lets the challenger go: it waits in the
+  # receive for the conflict, one of the model's deadlocks. This is what
+  # the test "the winner of a name conflict ..." does with a run of real
+  # nodes that does not finish, which it seldom has.
   @tag :full
   test "real nodes: the challenger waits where a deadlock of the model has it", %{
     dir: dir,
     waits: table
   } do
-    funs = [:global_incumbent, :late_challenger, :global_witness]
-    opts = [connect_all: true, where: true, limit_ms: 2_500]
-    original = [:global_incumbent, :global_challenger, :global_witness]
-    search = Task.async(fn -> model_waits(table, original, 3) end)
+    funs = [:global_incumbent, :kept_challenger, :global_witness]
+    search = Task.async(fn -> model_waits(table, heal(), 3) end)
 
-    # (in some runs the conflict comes; under load the helper may not have
-    # made its monitors yet)
-    wait =
-      Enum.find_value(1..20, fn _ ->
-        with {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} <-
-               ThreeNodes.run(dir, Fix.ThreeNodes, funs, opts),
-             {kind, _} = bob when kind != :elsewhere <- real_wait(bob, :global_challenger) do
-          {bob, real_wait(carol, :global_witness)}
-        else
-          _ -> nil
+    # (a run in which the conflict comes finishes. One in which the
+    # challenger is not yet at one of its waits when the harness gives up
+    # was given too little time: the next has more)
+    {wait, seen} =
+      Enum.reduce_while(1..20, {nil, []}, fn n, {_, seen} ->
+        opts = [connect_all: true, where: true, limit_ms: min(2_000 + n * 500, 20_000)]
+        run = RealRuns.three(dir, Fix.ThreeNodes, funs, opts)
+
+        wait =
+          with {:not_finished, {{:ok, :ok}, :none, :none}, %{b: bob, c: carol}} <- run,
+               do: {real_wait(bob, :global_challenger), real_wait(carol, :global_witness)}
+
+        case wait do
+          {{:receive, _}, {:receive, _}} -> {:halt, {wait, seen}}
+          _ -> {:cont, {nil, [run | seen]}}
         end
       end)
 
-    assert {{:receive, _}, {:receive, _}} = wait
+    assert wait, "no run waits for the conflict: #{inspect(seen, limit: :infinity)}"
     assert wait in Task.await(search, :infinity)
   end
 
@@ -511,13 +528,29 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     end
   end
 
+  # Every run is one of the model's: an end that one of the searches above
+  # finds, or the wait in sync/0. One of the usual ends is there.
   test "three nodes show the usual ends of a rejoin", %{dir: dir} do
-    for _ <- 1..@trials do
-      assert {a, {:ok, :ok}, {:ok, :ok}} =
-               ThreeNodes.run(dir, Fix.ThreeNodes, @rejoin, connect_all: true)
+    run = fn ->
+      case RealRuns.three(dir, Fix.ThreeNodes, @rejoin, connect_all: true, where: true) do
+        {a, {:ok, :ok}, {:ok, :ok}} ->
+          a
 
-      assert a in @usual
+        {:not_finished, {:none, {:ok, :ok}, {:ok, :ok}}, %{a: frames}} = run ->
+          with {:sync, _} <- real_wait(frames, :global_rejoin),
+               do: :waits_in_sync,
+               else: (_ -> run)
+
+        other ->
+          other
+      end
     end
+
+    seen = for _ <- 1..@trials, do: run.()
+    RealRuns.among(seen, @usual ++ @rare ++ [:waits_in_sync])
+
+    if Enum.all?(seen, &(&1 not in @usual)),
+      do: RealRuns.shows(fn -> run.() in @usual end, true, [false])
   end
 
   @tag :full
@@ -533,7 +566,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
 
     for _ <- 1..@trials do
       assert {:not_awaited, bob, carol} =
-               ThreeNodes.run(dir, Fix.ThreeNodes, funs, await: [:b, :c])
+               RealRuns.three(dir, Fix.ThreeNodes, funs, await: [:b, :c])
 
       assert {bob, carol} == hd(ends)
     end
@@ -580,7 +613,7 @@ defmodule GlaPlus.Step96ThreeNodesTest do
     # (three real nodes: the caller has no result when the harness gives
     # up, after about 30 s; the two others have theirs)
     assert {:not_finished, {:none, {:ok, :ok}, {:ok, :ok}}, %{a: alice} = where} =
-             ThreeNodes.run(dir, Fix.ThreeNodes, [:stops, :idle, :idle], where: true)
+             RealRuns.three(dir, Fix.ThreeNodes, [:stops, :idle, :idle], where: true)
 
     # (in the call of GenServer.stop/1; the function of the test made it
     # as its last act and has no frame)

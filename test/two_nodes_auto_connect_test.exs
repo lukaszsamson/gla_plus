@@ -1,7 +1,7 @@
 defmodule GlaPlus.TwoNodesAutoConnectTest do
   # `auto_connect:` of GlaPlus.TwoNodes on real nodes.
   use ExUnit.Case, async: false
-  alias GlaPlus.TwoNodes
+  alias GlaPlus.{RealRuns, TwoNodes}
 
   setup_all do
     dir = Path.join(System.tmp_dir!(), "gla_auto_#{System.unique_integer([:positive])}")
@@ -11,12 +11,12 @@ defmodule GlaPlus.TwoNodesAutoConnectTest do
   end
 
   test "by default a send makes the link again", %{dir: dir} do
-    assert TwoNodes.run(dir, Fix.AutoConnect, :cuts, :waits) ==
+    assert RealRuns.two(dir, Fix.AutoConnect, :cuts, :waits) ==
              {{:ok, {[:right], [:right]}}, {:ok, :hi}}
   end
 
   test "auto_connect: false: only Node.connect/1 does", %{dir: dir} do
-    assert TwoNodes.run(dir, Fix.AutoConnect, :cuts, :waits, auto_connect: false) ==
+    assert RealRuns.two(dir, Fix.AutoConnect, :cuts, :waits, auto_connect: false) ==
              {{:ok, {[], [:right]}}, {:ok, :nothing}}
   end
 end

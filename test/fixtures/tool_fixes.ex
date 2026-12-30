@@ -110,6 +110,10 @@ defmodule Fix.ToolFixes do
     end
   end
 
+  # (for a message that is to come: it is waited for, and the harness has
+  # the limit)
+  def gets(_other), do: receive(do: (:ping -> :ping))
+
   def boxed(other) do
     Process.register(self(), :tool_box)
     hears(other)

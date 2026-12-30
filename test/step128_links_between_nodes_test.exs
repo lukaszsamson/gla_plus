@@ -13,7 +13,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
   have to show it.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -86,8 +86,8 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     for _ <- 1..@trials do
       seen =
         case funs do
-          [a, b] -> TwoNodes.run(dir, Fix.LinksBetweenNodes, a, b, [where: true] ++ opts)
-          _ -> ThreeNodes.run(dir, Fix.LinksBetweenNodes, funs, [where: true] ++ opts)
+          [a, b] -> RealRuns.two(dir, Fix.LinksBetweenNodes, a, b, [where: true] ++ opts)
+          _ -> RealRuns.three(dir, Fix.LinksBetweenNodes, funs, [where: true] ++ opts)
         end
 
       case seen do

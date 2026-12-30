@@ -11,7 +11,7 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
   is one outcome the nodes have to show it.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -70,8 +70,8 @@ defmodule GlaPlus.Step129MonitorOnItsWayTest do
     for _ <- 1..@trials do
       seen =
         case funs do
-          [a, b] -> TwoNodes.run(dir, Fix.MonitorOnItsWay, a, b, [])
-          _ -> ThreeNodes.run(dir, Fix.MonitorOnItsWay, funs, [])
+          [a, b] -> RealRuns.two(dir, Fix.MonitorOnItsWay, a, b, [])
+          _ -> RealRuns.three(dir, Fix.MonitorOnItsWay, funs, [])
         end
 
       List.to_tuple(for {:ok, v} <- Tuple.to_list(seen), do: v)

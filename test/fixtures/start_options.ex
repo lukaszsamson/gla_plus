@@ -149,7 +149,7 @@ defmodule Fix.StartOptions do
     receive do
       :late -> :came
     after
-      50 ->
+      500 ->
         Process.cancel_timer(ref)
         :not_yet
     end
@@ -171,7 +171,7 @@ defmodule Fix.StartOptions do
       receive do
         {:cancel_timer, ^ref, _} -> true
       after
-        50 -> false
+        500 -> false
       end
 
     {is_integer(left), told}

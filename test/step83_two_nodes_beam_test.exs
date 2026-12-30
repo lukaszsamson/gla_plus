@@ -9,12 +9,20 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
   sides: which pids are the same one is compared, not who they are.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
 
   @trials 5
+  # the name conflicts, which the model does not always finish
+  @conflicts %{
+    "name_conflict" => {:partition_owner, :partition_challenger, []},
+    "default_resolver" =>
+      {:default_owner, :default_challenger,
+       [expect_exit: [spawned1: :killed], bounds: %{max_spawns: 1}]},
+    "custom_resolver" => {:custom_owner, :custom_challenger, [clock: :quiet]}
+  }
 
   setup_all do
     dir = Path.join(System.tmp_dir!(), "gla_two_nodes_#{System.unique_integer([:positive])}")
@@ -39,7 +47,7 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     # conflict comes: "late", below. The ends are those of the runs that
     # finish.)
     verdict =
-      if name in ~w(name_conflict default_resolver custom_resolver),
+      if is_map_key(@conflicts, name),
         do: r.kind == :counterexample and r.property == "Deadlock",
         else: r.kind == :pass and r.exhaustive
 
@@ -60,11 +68,8 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
         {"lock_refused", :lock_owner, :lock_client, []},
         {"lock_reconnect", :lock_owner, :reconnect_lock, []},
         {"names", :global_owner, :global_client, []},
-        {"name_conflict", :partition_owner, :partition_challenger, []},
-        {"default_resolver", :default_owner, :default_challenger,
-         [expect_exit: [spawned1: :killed], bounds: %{max_spawns: 1}]},
-        {"custom_resolver", :custom_owner, :custom_challenger, [clock: :quiet]},
         {"lost_reply", :lock_disconnect_race, :lock_reply_race, []}
+        | for({name, {left, right, opts}} <- @conflicts, do: {name, left, right, opts})
       ] do
     if name not in ["lock_refused"], do: @tag(:full)
 
@@ -74,11 +79,26 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
 
       seen =
         ModelCase.peer_trials(@trials, fn ->
-          TwoNodes.run(dir, Fix.Plan, unquote(left), unquote(right))
+          RealRuns.two(dir, Fix.Plan, unquote(left), unquote(right), where: true)
         end)
 
-      assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
+      seen =
+        if is_map_key(@conflicts, unquote(name)), do: Enum.reject(seen, &stuck?/1), else: seen
+
+      assert seen != [], "none of #{@trials} runs finished"
+      RealRuns.among(seen, outcomes)
     end
+  end
+
+  # (the deadlock of the model, which in_model/4 has asserted: both wait in
+  # their receive, the challenger for the conflict)
+  defp stuck?(run) do
+    match?(
+      {:not_finished, {:none, :none},
+       %{left: [{Fix.Plan, :partition_owner, 2, _} | _], right: [{Fix.Plan, fun, 1, _} | _]}}
+      when fun in [:partition_challenger, :default_challenger, :custom_challenger],
+      run
+    )
   end
 
   # The deadlock that the model has for the three name conflicts (here
@@ -87,20 +107,26 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
   # registration goes to the owner's node, both nodes have the
   # challenger under the name, and nobody is told of a conflict. A run
   # in which the nodedown was in time ends as usual.
-  for {owner, challenger, let_go} <- [
-        {:partition_owner, :late_partition_challenger, {:yes, false}},
-        {:default_owner, :late_default_challenger, {:yes, false}},
-        {:custom_owner, :late_custom_challenger, {:yes, true}}
+  for {owner, challenger, usual, let_go} <- [
+        {:partition_owner, :late_partition_challenger, "name_conflict", {:yes, false}},
+        {:default_owner, :late_default_challenger, "default_resolver", {:yes, false}},
+        {:custom_owner, :late_custom_challenger, "custom_resolver", {:yes, true}}
       ] do
     if owner != :partition_owner, do: @tag(:full)
 
     test "#{challenger}: a registration can replace the name without a conflict", %{dir: dir} do
-      stuck = {{:ok, :ok}, {:ok, {{:stuck, true, true}, unquote(let_go)}}}
+      stuck = {{:ok, :ok}, {:ok, {:stuck, unquote(let_go)}}}
       in_time = {{:ok, :ok}, {:ok, {:finished, {:yes, true}}}}
+      opts = [where: true, limit_ms: 60_000]
+      run = fn -> RealRuns.two(dir, Fix.Plan, unquote(owner), unquote(challenger), opts) end
+      seen = RealRuns.shows(run, stuck, fn _ -> true end)
 
-      run = fn -> TwoNodes.run(dir, Fix.Plan, unquote(owner), unquote(challenger)) end
-      seen = Stream.repeatedly(run) |> Stream.take(20) |> Enum.find(&(&1 != in_time))
-      assert seen == stuck
+      # (any other run ends as one of the model without the late nodedown)
+      for other <- Enum.uniq(seen) -- [stuck, in_time] do
+        assert {alice, {:ok, {:finished, bob}}} = other
+        {left, right, more} = @conflicts[unquote(usual)]
+        assert {alice, {:ok, bob}} in in_model(unquote(usual), left, right, more)
+      end
     end
   end
 end

@@ -5,7 +5,7 @@ defmodule GlaPlus.Step37StartTest do
   with runs on the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ModelBatch}
+  alias GlaPlus.{Check, Loader, ModelBatch, RealRuns}
   alias GlaPlus.TLC.Value
   alias Fix.Start, as: S
 
@@ -59,12 +59,14 @@ defmodule GlaPlus.Step37StartTest do
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun, args \\ []) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(S, fun, args)}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(S, fun, args)}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-      {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
+      end
+    end)
   end
 
   # pids differ between the BEAM and the model

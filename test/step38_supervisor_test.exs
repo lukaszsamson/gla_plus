@@ -5,7 +5,7 @@ defmodule GlaPlus.Step38SupervisorTest do
   GenServer started during the run. Results are compared with the BEAM.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ModelBatch}
+  alias GlaPlus.{Check, Loader, ModelBatch, RealRuns}
   alias Fix.Sup, as: S
 
   @moduletag :tlc
@@ -33,12 +33,14 @@ defmodule GlaPlus.Step38SupervisorTest do
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(S, fun, [])}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(S, fun, [])}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-      {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
+      end
+    end)
   end
 
   cases = [

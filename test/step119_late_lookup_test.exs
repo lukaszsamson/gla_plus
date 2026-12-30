@@ -23,7 +23,7 @@ defmodule GlaPlus.Step119LateLookupTest do
   timeout).
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -124,7 +124,7 @@ defmodule GlaPlus.Step119LateLookupTest do
           # the relay; with no link between a and c it waits for one
           seen =
             for _ <- 1..@trials,
-                do: ThreeNodes.run(dir, Fix.LateLookup, unquote(funs), opts)
+                do: RealRuns.three(dir, Fix.LateLookup, unquote(funs), opts)
 
           assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
         end
@@ -149,7 +149,7 @@ defmodule GlaPlus.Step119LateLookupTest do
                ])
 
       for opts <- [[], [links: @line]] do
-        seen = for _ <- 1..@trials, do: ThreeNodes.run(dir, Fix.LateLookup, funs, opts)
+        seen = for _ <- 1..@trials, do: RealRuns.three(dir, Fix.LateLookup, funs, opts)
         assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
       end
     end
@@ -203,7 +203,7 @@ defmodule GlaPlus.Step119LateLookupTest do
 
         seen =
           for _ <- 1..@trials,
-              do: TwoNodes.run(dir, Fix.LateLookup, unquote(left), unquote(right))
+              do: RealRuns.two(dir, Fix.LateLookup, unquote(left), unquote(right))
 
         assert Enum.uniq(seen) == outcomes
       end
@@ -216,7 +216,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       # (bob has returned, or the stop was first)
       assert outcomes == [{down, {:exit, :"$nodedown"}}, {down, {:ok, :boxed}}]
 
-      seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.LateLookup, :watches_halt, :boxes)
+      seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.LateLookup, :watches_halt, :boxes)
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
@@ -234,7 +234,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert outcomes == Enum.sort(for l <- [[], [2], [1, 2]], do: {{:ok, :sent}, {:ok, l}})
 
       seen =
-        for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.LateLookup, :sends_now, :takes_name_now)
+        for _ <- 1..@trials, do: RealRuns.two(dir, Fix.LateLookup, :sends_now, :takes_name_now)
 
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
@@ -252,7 +252,7 @@ defmodule GlaPlus.Step119LateLookupTest do
 
       seen =
         for _ <- 1..@trials,
-            do: TwoNodes.run(dir, Fix.LateLookup, :watches_nobody_cut, :boxes)
+            do: RealRuns.two(dir, Fix.LateLookup, :watches_nobody_cut, :boxes)
 
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
@@ -278,7 +278,7 @@ defmodule GlaPlus.Step119LateLookupTest do
                  moved.({:exit, :timeout}, {0, 100})
                ])
 
-      seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.LateLookup, :asks_moving, :moves)
+      seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.LateLookup, :asks_moving, :moves)
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
 
@@ -312,7 +312,7 @@ defmodule GlaPlus.Step119LateLookupTest do
       assert outcomes == all
 
       seen =
-        for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.LateLookup, :asks_restarted, :restarts)
+        for _ <- 1..@trials, do: RealRuns.two(dir, Fix.LateLookup, :asks_restarted, :restarts)
 
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end

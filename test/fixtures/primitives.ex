@@ -196,7 +196,7 @@ defmodule Fix.Prim do
   end
 
   def timer_order do
-    Process.send_after(self(), :second, 20)
+    Process.send_after(self(), :second, 500)
     Process.send_after(self(), :first, 10)
     a = receive(do: (m -> m))
     b = receive(do: (m -> m))

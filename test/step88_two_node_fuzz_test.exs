@@ -13,7 +13,7 @@ defmodule GlaPlus.Step88TwoNodeFuzzTest do
       GLA_FUZZ_NODES=40 GLA_FUZZ_SEED=7 mix test test/step88_two_node_fuzz_test.exs
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelCase, TwoNodes}
+  alias GlaPlus.{Check, ModelCase, RealRuns, TwoNodes}
   alias GlaPlus.Fuzz.TwoNode
 
   @moduletag :tlc
@@ -48,7 +48,7 @@ defmodule GlaPlus.Step88TwoNodeFuzzTest do
         if r.kind == :pass or {r.kind, r.property} == {:counterexample, "one_outcome"} do
           outcomes = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
           :ok = ModelCase.write_fixture(dir, file)
-          seen = Enum.uniq(for _ <- 1..@trials, do: TwoNodes.run(dir, mod, :left, :right))
+          seen = Enum.uniq(for _ <- 1..@trials, do: RealRuns.two(dir, mod, :left, :right))
 
           case seen -- outcomes do
             [] -> {:same, length(outcomes)}

@@ -3,7 +3,7 @@ defmodule GlaPlus.Step209ReturnedThenStopTest do
   # crashed (test/fixtures/returned_then_stop.ex); each program is run on two
   # real nodes as well.
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
   import GlaPlus.ReplayRuns, only: [start_searches: 1, replay_script: 2, elixir: 1]
 
   @moduletag :tlc
@@ -42,7 +42,7 @@ defmodule GlaPlus.Step209ReturnedThenStopTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     expected = {{:ok, value}, {:exit, :"$nodedown"}}
     assert Enum.uniq(for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})) == [expected]
-    assert TwoNodes.run(dir, @fix, left, right) == expected
+    assert RealRuns.two(dir, @fix, left, right) == expected
   end
 
   test "the reason of the worker is its answer, and no crash when its node stops", %{dir: dir} do
@@ -77,7 +77,7 @@ defmodule GlaPlus.Step209ReturnedThenStopTest do
     r = Check.run(scenario(:killed, :park))
     assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
 
-    assert {{:ok, {:exit, {:signal, :killed}}}, _} = TwoNodes.run(dir, @fix, :killed, :park)
+    assert {{:ok, {:exit, {:signal, :killed}}}, _} = RealRuns.two(dir, @fix, :killed, :park)
   end
 
   @tag :full
@@ -88,7 +88,7 @@ defmodule GlaPlus.Step209ReturnedThenStopTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert Enum.uniq(for t <- r.terminals, do: t.alice) == [{:ok, {:yes, :yes}}]
 
-    assert TwoNodes.run(dir, @fix, :again, :park, restart: [right: :idle]) ==
+    assert RealRuns.two(dir, @fix, :again, :park, restart: [right: :idle]) ==
              {{:ok, {:yes, :yes}}, {:exit, :"$nodedown"}, {:ok, :ok}}
   end
 

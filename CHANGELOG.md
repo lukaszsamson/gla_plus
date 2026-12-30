@@ -14,6 +14,9 @@
 - Direct `:erlang.spawn_opt` and `Process.spawn` calls with literal options
   reject malformed entries and unknown keys in the caller. Repeating an
   identical literal monitor requests a single notification.
+- Tests only: those that run real nodes or the BEAM compare with the model's
+  outcomes, wait for conditions instead of fixed times, and do not depend on the
+  case before (`test/support/real_runs.ex`, step 211 of `docs/STEP41.md`).
 - `spawn_opt:` of a start (`GenServer`, `:gen_server`, `:gen_statem`, `Agent`,
   supervisors) is read option by option. One that the BEAM refuses
   (`[bogus: 1]`, `[priority: :bad]`, `[link: true]`) raises `ArgumentError` in

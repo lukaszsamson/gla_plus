@@ -134,7 +134,7 @@ defmodule Fix.NodeRestart do
         send(from, {:pong, self()})
         :served
     after
-      600 -> :nobody_asked
+      3000 -> :nobody_asked
     end
   end
 
@@ -187,7 +187,7 @@ defmodule Fix.NodeRestart do
     receive do
       {:pong, _} -> :answered
     after
-      300 -> :no_answer
+      2000 -> :no_answer
     end
   end
 

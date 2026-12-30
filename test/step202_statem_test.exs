@@ -7,7 +7,7 @@ defmodule GlaPlus.Step202StatemTest do
   too). Each program is run on the BEAM and in the model.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader}
+  alias GlaPlus.{Check, Loader, RealRuns}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -54,7 +54,8 @@ defmodule GlaPlus.Step202StatemTest do
   end
 
   defp same(fun, args, expected) do
-    assert beam(fun, args) == expected
+    # (times that the plans order are 100 ms apart)
+    RealRuns.on_time(expected, 50, fn -> beam(fun, args) end)
     r = check(fun, args)
     assert is_list(r.terminals), Check.format(r)
     assert r.terminals |> Enum.map(& &1.alice) |> Enum.uniq() == [ok: expected]

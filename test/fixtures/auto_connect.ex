@@ -6,17 +6,27 @@ defmodule Fix.AutoConnect do
   def cuts(other) do
     true = Node.disconnect(node(other))
     send(other, :hi)
-    Process.sleep(500)
-    after_send = Node.list()
+    after_send = links(200)
     true = Node.connect(node(other))
+    send(other, :over)
     {after_send, Node.list()}
   end
 
+  # (when there is one, or two seconds later)
+  defp links(looks) do
+    if Node.list() == [] and looks > 0 do
+      Process.sleep(10)
+      links(looks - 1)
+    else
+      Node.list()
+    end
+  end
+
+  # (the second message is sent when the nodes are connected in any case)
   def waits(_other) do
     receive do
       :hi -> :hi
-    after
-      2_000 -> :nothing
+      :over -> :nothing
     end
   end
 end

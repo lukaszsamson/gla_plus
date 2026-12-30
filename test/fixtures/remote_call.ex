@@ -192,8 +192,8 @@ defmodule Fix.RemoteCall do
   # ---- the call gives up, and the reply that comes later is dropped
   def asks_late(bob) do
     server = server()
-    first = call(server, {:later, 100}, 10)
-    Process.sleep(300)
+    first = call(server, {:later, 1000}, 10)
+    Process.sleep(1300)
 
     stray =
       receive do
@@ -296,7 +296,7 @@ defmodule Fix.RemoteCall do
 
     second =
       try do
-        :gen_statem.call({:nobody, node(gate)}, :inc, 1000)
+        :gen_statem.call({:nobody, node(gate)}, :inc, 5000)
       catch
         :exit, reason -> {:exit, reason}
       end

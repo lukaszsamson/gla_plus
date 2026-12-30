@@ -1,6 +1,6 @@
 defmodule GlaPlus.Step166OtpCallsTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 180_000
@@ -54,7 +54,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       expected = {{:ok, unquote(Macro.escape(expected))}, {:ok, :ok}}
       assert Enum.uniq(for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})) == [expected]
-      assert TwoNodes.run(dir, Fix.OtpCalls, unquote(function), :idle) == expected
+      assert RealRuns.two(dir, Fix.OtpCalls, unquote(function), :idle) == expected
     end
   end
 
@@ -77,7 +77,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
     r = Check.run(scenario(:abcast, :receive_cast))
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert [%{alice: {:ok, :abcast}, bob: {:ok, :hi}}] = r.terminals
-    assert TwoNodes.run(dir, Fix.OtpCalls, :abcast, :receive_cast) == {{:ok, :abcast}, {:ok, :hi}}
+    assert RealRuns.two(dir, Fix.OtpCalls, :abcast, :receive_cast) == {{:ok, :abcast}, {:ok, :hi}}
   end
 
   # what OTP takes and what it refuses late: the model has the outcomes
@@ -114,7 +114,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
         assert Enum.sort(ends) == expected, Check.format(r)
 
         for _ <- 1..2 do
-          assert TwoNodes.run(dir, Fix.OtpCalls, unquote(function), other) in expected
+          assert RealRuns.two(dir, Fix.OtpCalls, unquote(function), other) in expected
         end
       end
     end
@@ -153,7 +153,7 @@ defmodule GlaPlus.Step166OtpCallsTest do
                  do: {{:ok, :ok}, {:ok, order}}
                )
 
-      assert TwoNodes.run(dir, Fix.OtpCalls, :spawn_then_send, :two_messages) in ends
+      assert RealRuns.two(dir, Fix.OtpCalls, :spawn_then_send, :two_messages) in ends
     end
   end
 

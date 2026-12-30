@@ -22,7 +22,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     * What the model does not have stops the check.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -82,7 +82,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
   # the model checks the same three functions.
   defp compare(dir, name, funs, opts, trials) do
     check = Task.async(fn -> three(name, funs, opts) end)
-    seen = for _ <- 1..trials, do: ThreeNodes.run(dir, @mod, funs, connect_all: true)
+    seen = for _ <- 1..trials, do: RealRuns.three(dir, @mod, funs, connect_all: true)
     {Task.await(check, :infinity), seen}
   end
 
@@ -90,6 +90,32 @@ defmodule GlaPlus.Step155GlobalRacesTest do
   defp ends(r) do
     assert is_list(r.terminals), Check.format(r)
     r.terminals |> Enum.map(&TwoNodes.norm/1) |> Enum.uniq() |> Enum.sort()
+  end
+
+  # what two real nodes gave, as an end of the model
+  defp pair(dir, mod \\ @mod, fa, fb) do
+    case RealRuns.two(dir, mod, fa, fb, where: true) do
+      {:not_finished, _, _} = run -> run
+      {a, b} -> %{alice: a, bob: b}
+    end
+  end
+
+  # Does the model have the end with these results? (For programs with too
+  # many states for all their ends: a random search for this one. Each
+  # stops at the first run that has it, or that waits for ever.)
+  defp has_end?(name, funs, results) do
+    Enum.any?(1..10, fn seed ->
+      r =
+        three(name, funs,
+          checks: [],
+          expect_exit: [spawned1: :killed],
+          finally: [{@mod, :not_end, results}],
+          search: {:random, runs: 20_000, depth: 250, seed: seed}
+        )
+
+      assert r.kind in [:counterexample, :no_violation_found], Check.format(r)
+      r.kind == :counterexample and r.property =~ "not_end"
+    end)
   end
 
   describe "a registration and the exchange of names over a new connection" do
@@ -116,16 +142,11 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert ends(together) == ends(r)
 
       # (mostly both; under load real nodes showed `{:yes, :no}` as well)
-      for _ <- 1..5 do
-        {a, b} = TwoNodes.run(dir, @mod, :first2, :second2)
-        assert %{alice: a, bob: b} in ends(r)
-      end
+      RealRuns.among(for(_ <- 1..5, do: pair(dir, :first2, :second2)), ends(r))
 
-      # (and for certain when the exchange comes after both)
-      for _ <- 1..3 do
-        assert TwoNodes.run(dir, Fix.GlobalRaces.Held, :first2_held, :second2_held) ==
-                 {{:ok, :yes}, {:ok, :yes}}
-      end
+      # (and here the exchange comes after both)
+      held = fn -> pair(dir, Fix.GlobalRaces.Held, :first2_held, :second2_held) end
+      RealRuns.shows(held, %{alice: {:ok, :yes}, bob: {:ok, :yes}}, ends(r))
     end
 
     # The second node registers its own process. The resolver of the
@@ -146,16 +167,39 @@ defmodule GlaPlus.Step155GlobalRacesTest do
              ]
 
       # The watcher must have reported the death and the runner must be
-      # gone. A live process still waiting at the deadline fails the test.
-      trial = fn _ ->
-        TwoNodes.run(dir, @mod, :waits2, :answers2, where: true, limit_ms: 5_000)
-      end
-
+      # gone. A process that still waits fails the test.
+      trial = fn _ -> exchanged(dir, [5_000, 20_000, 60_000]) end
       trials = Task.async_stream(1..3, trial, max_concurrency: 3, timeout: :infinity)
+      seen = for {:ok, run} <- trials, do: run
+      RealRuns.among(seen, ends(r))
 
-      for result <- Enum.to_list(trials) do
-        assert {:ok, {:not_finished, {{:ok, first}, :none}, %{right: []}}} = result
-        assert first in for(e <- ends(r), e.bob == {:exit, :killed}, do: elem(e.alice, 1))
+      # (the other end of the model: the second node had the name in time)
+      if Enum.all?(seen, &(&1.bob == {:ok, :no})) do
+        RealRuns.shows(
+          fn -> exchanged(dir, [5_000, 20_000, 60_000]).bob end,
+          {:exit, :killed},
+          [{:ok, :no}]
+        )
+      end
+    end
+
+    # A run in which the second process is killed never has its result: the
+    # harness waits until its limit, and says that the process is gone. The
+    # first has its result long before, but on a slow machine: then the run
+    # is made again with a longer limit.
+    defp exchanged(dir, [limit | more]) do
+      case RealRuns.two(dir, @mod, :waits2, :answers2, where: true, limit_ms: limit) do
+        {:not_finished, {{:ok, _} = first, :none}, %{right: []}} ->
+          %{alice: first, bob: {:exit, :killed}}
+
+        {:not_finished, {:none, _}, _} when more != [] ->
+          exchanged(dir, more)
+
+        {:not_finished, _, _} = run ->
+          run
+
+        {a, b} ->
+          %{alice: a, bob: b}
       end
     end
 
@@ -181,17 +225,34 @@ defmodule GlaPlus.Step155GlobalRacesTest do
 
       # (most runs; in one where the first name is known to the second
       # node in time, the second registration is refused)
-      seen = for _ <- 1..3, do: ThreeNodes.run(dir, @mod, funs, connect_all: true)
+      both = {{:ok, :yes}, {:ok, :yes}, {:ok, :ok}}
+      run = fn -> RealRuns.three(dir, @mod, funs, connect_all: true, where: true) end
+      seen = for(_ <- 1..2, do: run.()) ++ RealRuns.shows(run, both, fn _ -> true end)
 
-      for run <- seen do
-        assert run in [
-                 {{:ok, :yes}, {:ok, :yes}, {:ok, :ok}},
-                 {{:ok, :yes}, {:ok, :no}, {:ok, :ok}},
-                 {{:ok, :no}, {:ok, :yes}, {:ok, :ok}}
-               ]
+      for other <- Enum.uniq(seen), other != both do
+        case other do
+          {{:ok, a}, {:ok, b}, {:ok, c}} ->
+            assert has_end?("both3_other", funs, [a, b, c]), "not in the model: #{inspect(other)}"
+
+          # (the message to the second node was lost with the connection,
+          # the run of the model that does not finish)
+          {:not_finished, {{:ok, :yes}, :none, {:ok, :ok}}, %{b: [{@mod, :second2, 1, _} | _]}} ->
+            assert_waits_for_message(funs)
+        end
       end
+    end
 
-      assert {{:ok, :yes}, {:ok, :yes}, {:ok, :ok}} in seen
+    defp assert_waits_for_message(funs) do
+      r =
+        three("both3_waits", funs,
+          checks: [],
+          expect_exit: [spawned1: :killed],
+          finally: [{@mod, :not_end, [:no_such_end, :ok, :ok]}],
+          search: {:random, runs: 20_000, depth: 250, seed: 1}
+        )
+
+      assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+      assert List.last(for %{proc: "bob"} = step <- r.trace, do: step.text) == "waits in receive"
     end
   end
 
@@ -267,10 +328,16 @@ defmodule GlaPlus.Step155GlobalRacesTest do
 
         # (on a loaded machine the write can be there before the name
         # server is stopped: the other of the two ends)
-        run = fn -> TwoNodes.run(dir, @mod, :asked_held, :"#{how}_held") end
-        both = {{:ok, true}, {:ok, :ok}}
-        seen = Stream.repeatedly(run) |> Stream.take(10) |> Enum.find(&(&1 != both))
-        assert seen == {{:ok, false}, {:ok, :ok}}
+        run = fn ->
+          held = fn -> RealRuns.two(dir, @mod, :asked_held, :"#{how}_held", where: true) end
+
+          case RealRuns.counted(held, "the lock of the first node") do
+            {:not_finished, _, _} = run -> run
+            {a, b} -> %{alice: a, bob: b}
+          end
+        end
+
+        RealRuns.shows(run, %{alice: {:ok, false}, bob: {:ok, :ok}}, ends(r))
       end
     end
 
@@ -284,10 +351,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                %{alice: {:ok, {:theirs, true}}, bob: {:ok, {:mine, true}}}
              ]
 
-      for _ <- 1..5 do
-        {a, b} = TwoNodes.run(dir, @mod, :races, :races)
-        assert %{alice: a, bob: b} in ends(r)
-      end
+      RealRuns.among(for(_ <- 1..5, do: pair(dir, :races, :races)), ends(r))
     end
 
     @tag :full
@@ -301,10 +365,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
                %{alice: {:ok, {true, false}}, bob: refused}
              ]
 
-      for _ <- 1..3 do
-        {a, b} = TwoNodes.run(dir, @mod, :looks, :refuses)
-        assert %{alice: a, bob: b} in ends(r)
-      end
+      RealRuns.among(for(_ <- 1..3, do: pair(dir, :looks, :refuses)), ends(r))
     end
 
     # as "both sides of a cut can have the name", with starts
@@ -326,27 +387,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
              ]
 
       # (mostly both; real nodes showed `:killed` as well)
-      for _ <- 1..3 do
-        {a, b} = TwoNodes.run(dir, @mod, :starts_apart, :starts_too)
-        assert %{alice: a, bob: b} in ends(r)
-      end
-    end
-  end
-
-  # The helper of the second node looks for global's lock until it sees it.
-  # Under load the lock can come and go unseen (once in the matrix, on OTP
-  # 27): both processes then wait for the helper's message, each in its own
-  # receive and not in a call of :global. Such a run did not get to the cut
-  # that the test is about and is made again; any other end is returned.
-  defp locked_cut(dir, tries) do
-    case TwoNodes.run(dir, @mod, :cuts_when_locked, :holds_lock, where: true) do
-      {:not_finished, {:none, :none},
-       %{left: [{@mod, :cuts_when_locked, 1, _} | _], right: [{@mod, :holds_lock, 1, _} | _]}}
-      when tries > 0 ->
-        locked_cut(dir, tries - 1)
-
-      other ->
-        other
+      RealRuns.among(for(_ <- 1..3, do: pair(dir, :starts_apart, :starts_too)), ends(r))
     end
   end
 
@@ -360,9 +401,18 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
       assert Enum.sort(r.terminals) == [[], [{:left, :right}]]
 
-      for _ <- 1..3 do
-        assert locked_cut(dir, 5) == {{:ok, {[], [:right]}}, {:ok, :ok}}
+      run = fn ->
+        cut = fn -> RealRuns.two(dir, @mod, :cuts_when_locked, :holds_lock, where: true) end
+
+        case RealRuns.counted(cut, "the lock of the exchange") do
+          {{:ok, linked}, {:ok, :ok}} -> for n <- linked, do: {:left, n}
+          other -> other
+        end
       end
+
+      seen = for _ <- 1..2, do: run.()
+      RealRuns.among(seen, r.terminals)
+      RealRuns.shows(run, [{:left, :right}], r.terminals)
     end
 
     # The node drops a name it is given without the lock, and what it
@@ -374,32 +424,22 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
       assert %{alice: {:ok, true}, bob: {:ok, {:none, [:left]}}} in ends(r)
 
-      # (a slow second node looks only when the exchange of names is done)
-      late = {{:ok, :ok}, {:ok, {true, [:left]}}}
-      run = fn -> TwoNodes.run(dir, @mod, :replaces_held, :replaced_held) end
+      # (a slow second node looks only when the exchange of names is done:
+      # it sees the new owner and not that there was none before)
+      run = fn ->
+        held = fn -> RealRuns.two(dir, @mod, :replaces_held, :replaced_held, where: true) end
+        RealRuns.counted(held, "a replacement that comes after the cut")
+      end
 
-      # (a run in which the registrar was not stopped in time has the new
-      # owner before the cut, and is not the case of this test)
-      missed? = &match?({{:ok, :ok}, {:ok, {false, _}}}, &1)
-
-      seen =
-        Stream.repeatedly(run) |> Stream.take(10) |> Enum.find(&(&1 != late and not missed?.(&1)))
-
-      assert seen == {{:ok, :ok}, {:ok, {true, [:none, :left]}}}
+      RealRuns.shows(run, {{:ok, :ok}, {:ok, [:none, :left]}}, [{{:ok, :ok}, {:ok, [:left]}}])
     end
   end
 
   describe "slow name servers on real nodes" do
     # (The name servers are suspended for some hundred milliseconds. A
-    # run in which the nodes get too little time does not finish and is
-    # not counted.)
-    defp held(dir, funs) do
-      for _ <- 1..5,
-          {{:ok, first}, {:ok, :ok}, {:ok, :ok}} <-
-            [ThreeNodes.run(dir, @mod, funs, connect_all: true)],
-          do: first
-    end
-
+    # run in which that was not the wrong moment ends like one of the same
+    # program without it.)
+    #
     # Each of the two removes the other and ignores the other's request
     # to disconnect: they stay connected, and sync/0 does not return.
     # The model has this as a process that waits in sync/0 for ever
@@ -407,9 +447,18 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     # wait in sync forever").
     @tag :full
     test "two nodes can stay connected without exchanging names", %{dir: dir} do
-      seen = held(dir, [:held_rejoin, :holds_later, :holds_reports])
-      assert {:sync_waits, [:b]} in seen
-      assert Enum.uniq(seen) -- [{:ok, []}, {:sync_waits, [:b]}] == []
+      funs = [:held_rejoin, :holds_later, :holds_reports]
+      run = fn -> elem(RealRuns.three(dir, @mod, funs, connect_all: true, where: true), 0) end
+      waits = {:ok, {:sync_waits, [:b]}}
+
+      seen = for(_ <- 1..2, do: run.()) ++ RealRuns.shows(run, waits, fn _ -> true end)
+
+      for other <- Enum.uniq(seen), other != waits do
+        assert {:ok, {:ok, _} = ended} = other
+
+        assert has_end?("rejoins", [:rejoins, :idle, :idle], [ended, :ok, :ok]),
+               "not in the model: #{inspect(ended)}"
+      end
     end
   end
 
@@ -419,15 +468,13 @@ defmodule GlaPlus.Step155GlobalRacesTest do
   @tag :full
   test "a report can come before the server's own nodedown", %{dir: dir} do
     run = fn ->
-      ThreeNodes.run(dir, @mod, [:report_cuts, :report_passes, :report_first],
+      RealRuns.three(dir, @mod, [:report_cuts, :report_passes, :report_first],
         connect_all: true,
         await: [:c]
       )
     end
 
-    seen = Stream.repeatedly(run) |> Stream.take(30) |> Stream.map(&elem(&1, 2))
-    first = Enum.find(seen, &(&1 != {:ok, :nodedown}))
-    assert first == {:ok, :report}
+    RealRuns.shows(fn -> elem(run.(), 2) end, {:ok, :report}, [{:ok, :nodedown}], 30)
   end
 
   describe "what is not modelled stops the check" do

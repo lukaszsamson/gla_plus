@@ -13,7 +13,7 @@ defmodule GlaPlus.Step126LastMessageTest do
   model has one outcome the nodes have to show it.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, ThreeNodes, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -84,14 +84,14 @@ defmodule GlaPlus.Step126LastMessageTest do
 
   defp real(dir, left, right) do
     for _ <- 1..@trials do
-      {{:ok, a}, {:ok, b}} = TwoNodes.run(dir, Fix.LastMessage, left, right)
+      {{:ok, a}, {:ok, b}} = RealRuns.two(dir, Fix.LastMessage, left, right)
       {a, b}
     end
   end
 
   defp real3(dir, funs) do
     for _ <- 1..@trials do
-      {{:ok, a}, {:ok, b}, {:ok, c}} = ThreeNodes.run(dir, Fix.LastMessage, funs)
+      {{:ok, a}, {:ok, b}, {:ok, c}} = RealRuns.three(dir, Fix.LastMessage, funs)
       {a, b, c}
     end
   end

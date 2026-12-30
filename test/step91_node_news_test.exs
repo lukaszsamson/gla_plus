@@ -15,7 +15,7 @@ defmodule GlaPlus.Step91NodeNewsTest do
   subscription of one process stop the check.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 900_000
@@ -67,7 +67,7 @@ defmodule GlaPlus.Step91NodeNewsTest do
 
       seen =
         for _ <- 1..@trials,
-            do: TwoNodes.run(dir, Fix.NodeNews, unquote(left), unquote(right))
+            do: RealRuns.two(dir, Fix.NodeNews, unquote(left), unquote(right))
 
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end

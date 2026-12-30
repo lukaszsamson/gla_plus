@@ -5,7 +5,7 @@ defmodule GlaPlus.Step53Review7Test do
   timer for a name). Each is run on the BEAM and in the model.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ModelBatch}
+  alias GlaPlus.{Check, Loader, ModelBatch, RealRuns}
   alias GlaPlus.TLC.Value
   alias Fix.R7, as: D
 
@@ -32,24 +32,14 @@ defmodule GlaPlus.Step53Review7Test do
 
   # what the function ends with on the BEAM, in a process of its own
   defp beam(fun) do
-    # (the registry of the case before this one is linked to a process that
-    # has ended, and ends a moment later: its name must be free)
-    registry_gone(200)
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(D, fun, [])}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(D, fun, [])}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-      {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
-    end
-  end
-
-  defp registry_gone(0), do: flunk("Fix.R7.Dup of another case is still there")
-
-  defp registry_gone(n) do
-    if Process.whereis(Fix.R7.Dup) do
-      Process.sleep(5)
-      registry_gone(n - 1)
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
+      end
+    end)
   end
 
   cases = [

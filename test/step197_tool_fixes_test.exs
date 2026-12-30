@@ -8,7 +8,7 @@ defmodule GlaPlus.Step197ToolFixesTest do
   """
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
-  alias GlaPlus.{Check, Diagnosis, Loader, Replay, Scenario, TLC, TwoNodes}
+  alias GlaPlus.{Check, Diagnosis, Loader, RealRuns, Replay, Scenario, TLC, TwoNodes}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -103,16 +103,16 @@ defmodule GlaPlus.Step197ToolFixesTest do
           {:cut_erlang, :hears, {:noconnect, :silence}},
           {:cut_value, :hears, {:noconnect, :silence}},
           {:cut_name, :boxed, {:noconnect, :silence}},
-          {:cut_connects, :hears, {:ok, :ping}},
-          {:cut_value_connects, :hears, {:ok, :ping}},
-          {:linked, :hears, {:ok, :ping}},
+          {:cut_connects, :gets, {:ok, :ping}},
+          {:cut_value_connects, :gets, {:ok, :ping}},
+          {:linked, :gets, {:ok, :ping}},
           {:own, :hears, {:ok, :silence}}
         ] do
       @tag :full
       test "#{left}: #{inspect(expected)}, as on real nodes", %{dir: dir} do
         {a, b} = unquote(Macro.escape(expected))
         outcome = {{:ok, a}, {:ok, b}}
-        assert TwoNodes.run(dir, @fix, unquote(left), unquote(right)) == outcome
+        assert RealRuns.two(dir, @fix, unquote(left), unquote(right)) == outcome
         assert two(unquote(left), unquote(right)) == [outcome]
       end
     end
@@ -122,7 +122,7 @@ defmodule GlaPlus.Step197ToolFixesTest do
       outcomes = two(:linked, :cuts)
       assert {{:ok, :noconnect}, {:ok, true}} in outcomes
       assert {{:ok, :ok}, {:ok, true}} in outcomes
-      seen = for _ <- 1..5, uniq: true, do: TwoNodes.run(dir, @fix, :linked, :cuts)
+      seen = for _ <- 1..5, uniq: true, do: RealRuns.two(dir, @fix, :linked, :cuts)
       assert seen -- outcomes == []
     end
   end

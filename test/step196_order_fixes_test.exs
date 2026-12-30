@@ -10,7 +10,7 @@ defmodule GlaPlus.Step196OrderFixesTest do
   what it shows has to be among the outcomes of the model.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 600_000
@@ -50,22 +50,22 @@ defmodule GlaPlus.Step196OrderFixesTest do
     Enum.sort(Enum.uniq(for t <- r.terminals, {:ok, x} = TwoNodes.norm(t.client), do: x))
   end
 
-  # (each run in a process of its own, whose tables are gone before the next)
+  # (each run in a process of its own; the names of its tables and those of
+  # the processes it started are free before the next)
   defp beam(fun) do
-    Enum.uniq(
-      for _ <- 1..@runs do
-        {pid, ref} =
-          spawn_monitor(fn -> exit({:result, apply(Fix.OrderFixes, fun, [])}) end)
+    Enum.uniq(for _ <- 1..@runs, do: RealRuns.alone(fn -> beam_once(fun) end))
+  end
 
-        receive do
-          {:DOWN, ^ref, _, ^pid, reason} ->
-            assert {:result, x} = reason
-            TwoNodes.norm(x)
-        after
-          5_000 -> flunk("#{fun} does not end")
-        end
-      end
-    )
+  defp beam_once(fun) do
+    {pid, ref} = spawn_monitor(fn -> exit({:result, apply(Fix.OrderFixes, fun, [])}) end)
+
+    receive do
+      {:DOWN, ^ref, _, ^pid, reason} ->
+        assert {:result, x} = reason
+        TwoNodes.norm(x)
+    after
+      5_000 -> flunk("#{fun} does not end")
+    end
   end
 
   # one outcome, the same one on both
@@ -173,7 +173,7 @@ defmodule GlaPlus.Step196OrderFixesTest do
 
     try do
       for _ <- 1..trials, uniq: true do
-        {{:ok, a}, {:ok, _}} = TwoNodes.run(dir, Fix.OrderFixes, left, right)
+        {{:ok, a}, {:ok, _}} = RealRuns.two(dir, Fix.OrderFixes, left, right)
         a
       end
     after

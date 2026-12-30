@@ -8,7 +8,7 @@ defmodule GlaPlus.Step206ViaTest do
   Names of `Registry` are as before. (Fixture `test/fixtures/via_names.ex`.)
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, ModelBatch}
+  alias GlaPlus.{Check, ModelBatch, RealRuns}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -32,12 +32,14 @@ defmodule GlaPlus.Step206ViaTest do
   defp run(fun), do: ModelBatch.single(@scenario, Fix.Via, fun, [])
 
   defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix.Via, fun, [])}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(Fix.Via, fun, [])}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-      {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+        {:DOWN, ^ref, :process, ^pid, reason} -> {:exit, reason}
+      end
+    end)
   end
 
   # each use, and what the BEAM answers

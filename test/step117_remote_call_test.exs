@@ -41,7 +41,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
   `max_int: 400` and one call timeout).
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Scenario, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, Scenario, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -93,7 +93,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
         {"reply_lost", :asks_cut, :serves, [], {{:exit, {:nodedown, :right}}, 1, :nothing}},
         {"asks_again", :asks_again, :serves, [], {{:exit, {:nodedown, :right}}, {:ok, 2}, 2}},
         {"late_reply", :asks_late, :serves,
-         [clock: :quiet, bounds: %{max_int: 400, max_call_timeouts: 1}],
+         [clock: :quiet, bounds: %{max_int: 2000, max_call_timeouts: 1}],
          {{:exit, :timeout}, :nothing, 1}},
         {"cast", :casts, :serves, [], {{:ok, 2}, 2}}
       ] do
@@ -107,7 +107,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
 
       seen =
         for _ <- 1..@trials,
-            do: TwoNodes.run(dir, Fix.RemoteCall, unquote(left), unquote(right))
+            do: RealRuns.two(dir, Fix.RemoteCall, unquote(left), unquote(right))
 
       assert Enum.uniq(seen) == outcomes
     end
@@ -119,7 +119,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
 
     assert outcomes == [{{:ok, {@nodedown, @nodedown, @nodedown}}, {:exit, :"$nodedown"}}]
 
-    seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.RemoteCall, :asks_halt, :serves)
+    seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.RemoteCall, :asks_halt, :serves)
     assert Enum.uniq(seen) == outcomes
   end
 
@@ -147,7 +147,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
 
       seen =
         for _ <- 1..@trials,
-            do: TwoNodes.run(dir, Fix.RemoteCall, unquote(left), unquote(right))
+            do: RealRuns.two(dir, Fix.RemoteCall, unquote(left), unquote(right))
 
       assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
     end
@@ -167,7 +167,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
                {{:ok, {{:exit, :timeout}, 1, :nothing}}, {:ok, :served}}
              ])
 
-    seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.RemoteCall, :asks_soon, :serves)
+    seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.RemoteCall, :asks_soon, :serves)
     assert Enum.uniq(seen) -- outcomes == [], "the model has #{inspect(outcomes)}"
   end
 
@@ -294,11 +294,11 @@ defmodule GlaPlus.Step117RemoteCallTest do
 
     assert outcomes == [
              {{:ok,
-               {1, {:exit, {:noproc, {:gen_statem, :call, [{:nobody, :right}, :inc, 1000]}}}}},
+               {1, {:exit, {:noproc, {:gen_statem, :call, [{:nobody, :right}, :inc, 5000]}}}}},
               {:ok, :served}}
            ]
 
-    seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.RemoteCall, :asks_gate, :serves_gate)
+    seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.RemoteCall, :asks_gate, :serves_gate)
     assert Enum.uniq(seen) == outcomes
   end
 
@@ -308,14 +308,14 @@ defmodule GlaPlus.Step117RemoteCallTest do
 
     assert outcomes == [
              {{:ok,
-               {1, {:exit, {:noproc, {:gen_statem, :call, [{:nobody, :right}, :inc, 1000]}}}}},
+               {1, {:exit, {:noproc, {:gen_statem, :call, [{:nobody, :right}, :inc, 5000]}}}}},
               {:ok, :served}}
            ]
 
     # (the lines of a result are lines: none says false)
     refute Check.format(r) =~ ~r/^false$/m
 
-    seen = for _ <- 1..@trials, do: TwoNodes.run(dir, Fix.RemoteCall, :asks_gate, :serves_door)
+    seen = for _ <- 1..@trials, do: RealRuns.two(dir, Fix.RemoteCall, :asks_gate, :serves_door)
     assert Enum.uniq(seen) == outcomes
   end
 
@@ -336,7 +336,7 @@ defmodule GlaPlus.Step117RemoteCallTest do
 
     for _ <- 1..@trials do
       assert {{:ok, {1, 2, third}}, {:ok, :served}} =
-               TwoNodes.run(dir, Fix.RemoteCall, :asks_twice, :serves_twice)
+               RealRuns.two(dir, Fix.RemoteCall, :asks_twice, :serves_twice)
 
       assert stray?.(third)
     end

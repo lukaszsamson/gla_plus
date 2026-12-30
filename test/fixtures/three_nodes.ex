@@ -350,9 +350,21 @@ defmodule Fix.ThreeNodes do
     links_after(nil, nil)
   end
 
-  def links_after(_, _) do
-    Process.sleep(1_000)
-    Enum.sort(Node.list())
+  # (when they have not changed for a second. The third node is told of
+  # the cut and leaves one of the two at least: it is not done before.
+  # The harness has the limit.)
+  def links_after(_, _), do: settled(Node.list(), 0)
+  def third_links_after(_, _), do: settled(Node.list(), 0, 1)
+
+  defp settled(links, quiet, most \\ 2) do
+    Process.sleep(50)
+    now = Node.list()
+
+    cond do
+      now != links or length(now) > most -> settled(now, 0, most)
+      quiet == 20 -> Enum.sort(now)
+      true -> settled(now, quiet + 1, most)
+    end
   end
 
   def separate(view), do: view.links == []
@@ -427,6 +439,21 @@ defmodule Fix.ThreeNodes do
 
   # for real nodes: as Fix.Plan.late_partition_challenger/1
   def late_challenger(a, c) do
+    late_nodedown(a)
+    me = self()
+    helper = spawn(fn -> let_go(me, a, 0) end)
+    result = global_challenger(a, c)
+    send(helper, :finished)
+    receive do: ({:late, how} -> {how, result})
+  end
+
+  # (the same, and nobody lets the challenger go)
+  def kept_challenger(a, c) do
+    late_nodedown(a)
+    global_challenger(a, c)
+  end
+
+  defp late_nodedown(a) do
     await_name()
     me = self()
 
@@ -437,24 +464,39 @@ defmodule Fix.ThreeNodes do
     end)
 
     receive do: (:monitors -> :ok)
+  end
 
-    helper =
-      spawn(fn ->
-        receive do
-          :finished -> send(me, {:late, :finished})
-        after
-          4_000 ->
-            here = :global.whereis_name(:team)
-            there = :erpc.call(node(a), :global, :whereis_name, [:team])
+  # The challenger is stuck when it waits for the conflict and both nodes
+  # have it under the name: nobody has a conflict to tell it of. (For a
+  # second, since a message can be there that it has not taken yet.)
+  defp let_go(me, a, times) do
+    receive do
+      :finished -> send(me, {:late, :finished})
+    after
+      50 ->
+        cond do
+          not stuck?(me, a) ->
+            let_go(me, a, 0)
+
+          times < 20 ->
+            let_go(me, a, times + 1)
+
+          true ->
             send(me, {:global_name_conflict, :team})
             receive do: (:finished -> :ok)
-            send(me, {:late, {:stuck, here == me, here == there}})
+            send(me, {:late, :stuck})
         end
-      end)
+    end
+  end
 
-    result = global_challenger(a, c)
-    send(helper, :finished)
-    receive do: ({:late, how} -> {how, result})
+  defp stuck?(me, a) do
+    Process.info(me, [:status, :current_function]) ==
+      [status: :waiting, current_function: {__MODULE__, :global_challenger, 2}] and
+      :global.whereis_name(:team) == me and
+      :erpc.call(node(a), :global, :whereis_name, [:team]) == me
+  catch
+    # (the link went meanwhile)
+    :error, {:erpc, _} -> false
   end
 
   defp await_name do

@@ -14,7 +14,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
       lookup could still show the key of a process long gone.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.Fuzz
+  alias GlaPlus.{Fuzz, RealRuns}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -59,7 +59,9 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
   """
 
   defp same(source, opts \\ []),
-    do: assert(Fuzz.Proc.compare([source], [helpers: @helpers] ++ opts) == [:same])
+    do: assert(compare(source, opts) == [:same])
+
+  defp compare(source, opts), do: Fuzz.Proc.compare([source], [helpers: @helpers] ++ opts)
 
   test "a receive with a time and no clause waits, and takes no message" do
     same("""
@@ -75,8 +77,8 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
 
   @tag :timing
   test "repeat_state: the enter call once more, the state timeout started again" do
-    same(
-      """
+    # (it is asked again after 60 ms, and the timeout has 100)
+    source = """
       isolated(fn ->
         {:ok, s} = :gen_statem.start_link(Rp, [], [])
         nap(60)
@@ -87,9 +89,9 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
         nap(300)
         :gen_statem.call(s, :get)
       end)
-      """,
-      timer_fires: 6
-    )
+    """
+
+    RealRuns.on_time([:same], 20, fn -> compare(source, timer_fires: 6) end)
   end
 
   @tag :full

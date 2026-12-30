@@ -8,7 +8,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
   real nodes with `GlaPlus.TwoNodes`).
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, TwoNodes}
+  alias GlaPlus.{Check, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 1_800_000
@@ -53,7 +53,7 @@ defmodule GlaPlus.Step122DownInTransitTest do
   end
 
   defp real(dir, left, right),
-    do: for(_ <- 1..@trials, do: TwoNodes.run(dir, Fix.DownInTransit, left, right))
+    do: for(_ <- 1..@trials, do: RealRuns.two(dir, Fix.DownInTransit, left, right))
 
   defp ends(whys, bob), do: Enum.sort(for why <- whys, do: {{:ok, why}, {:ok, bob}})
 

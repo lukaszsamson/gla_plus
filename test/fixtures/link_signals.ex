@@ -154,7 +154,9 @@ defmodule Fix.LinkSignals.Start do
   # exit signal of that child reaches the caller afterwards.
   def start(how) do
     Process.flag(:trap_exit, true)
-    result = GenServer.start_link(Fix.LinkSignals.Relinker, {self(), how}, timeout: 50)
+    # (only the start that hangs is to run out of time)
+    time = if how == :hang, do: 50, else: 5000
+    result = GenServer.start_link(Fix.LinkSignals.Relinker, {self(), how}, timeout: time)
 
     receive do
       {:EXIT, _, reason} -> {result, {:exit, reason}}

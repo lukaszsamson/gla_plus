@@ -245,8 +245,8 @@ defmodule Fix.Plan do
   # over it, in the order of the monitors, and then a nodedown: with a
   # few hundred thousand monitors made after the name server's own, the name
   # is gone some milliseconds before the name server hears that the node
-  # is. A challenger that is still waiting after four seconds is let go,
-  # with what the two nodes have under the name by then.
+  # is. A challenger that waits for the conflict while both nodes have its
+  # own process under the name is let go: no conflict is to come.
   def late_partition_challenger(owner) do
     late(owner, &partition_challenger/1, fn me, _ -> send(me, {:global_name_conflict, :team}) end)
   end
@@ -273,23 +273,51 @@ defmodule Fix.Plan do
 
     receive do: (:monitors -> :ok)
 
-    helper =
-      spawn(fn ->
-        receive do
-          :finished -> send(me, {:late, :finished})
-        after
-          4_000 ->
-            here = :global.whereis_name(:team)
-            there = :erpc.call(node(owner), :global, :whereis_name, [:team])
-            let_go.(me, here)
-            receive do: (:finished -> :ok)
-            send(me, {:late, {:stuck, node(here) == node(), here == there}})
-        end
-      end)
-
+    helper = spawn(fn -> let_go(me, owner, let_go, 0) end)
     result = challenger.(owner)
     send(helper, :finished)
     receive do: ({:late, how} -> {how, result})
+  end
+
+  # (for a second, since a message can be there that the challenger has
+  # not taken yet)
+  defp let_go(me, owner, let_go, times) do
+    receive do
+      :finished -> send(me, {:late, :finished})
+    after
+      50 ->
+        holder = stuck_with(me, owner)
+
+        cond do
+          holder == nil ->
+            let_go(me, owner, let_go, 0)
+
+          times < 20 ->
+            let_go(me, owner, let_go, times + 1)
+
+          true ->
+            let_go.(me, holder)
+            receive do: (:finished -> :ok)
+            send(me, {:late, :stuck})
+        end
+    end
+  end
+
+  # the process that both nodes have under the name, if it is of this node
+  # and the challenger waits for a conflict (in one of the functions above,
+  # which have one argument)
+  defp stuck_with(me, owner) do
+    with [status: :waiting, current_function: {__MODULE__, _, 1}] <-
+           Process.info(me, [:status, :current_function]),
+         here when is_pid(here) and node(here) == node() <- :global.whereis_name(:team),
+         ^here <- :erpc.call(node(owner), :global, :whereis_name, [:team]) do
+      here
+    else
+      _ -> nil
+    end
+  catch
+    # (the link went meanwhile)
+    :error, {:erpc, _} -> nil
   end
 
   defp await_name do

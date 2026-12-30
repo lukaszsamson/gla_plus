@@ -14,7 +14,7 @@ defmodule GlaPlus.Step94TranslationFixesTest do
   message ("Unknown operator: `gla_m'").
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Fuzz, TwoNodes}
+  alias GlaPlus.{Check, Fuzz, RealRuns, TwoNodes}
 
   @moduletag :tlc
   @moduletag timeout: 600_000
@@ -57,7 +57,7 @@ defmodule GlaPlus.Step94TranslationFixesTest do
 
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       outcomes = for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
-      assert [TwoNodes.run(dir, Fix.NodeValue, unquote(fun), unquote(fun))] == outcomes
+      assert [RealRuns.two(dir, Fix.NodeValue, unquote(fun), unquote(fun))] == outcomes
     end
   end
 end

@@ -10203,3 +10203,209 @@ longer than its 60 s with other work on the machine (load above 100), and passed
 `PARTS=4 scripts/check.sh`: 688 passed. `scripts/compare_checks.sh` against `0b85838`
 (default list): 104 checks, 0 different. No expectation of an older test changed. The matrix
 was not run.
+## Step 211: tests with real nodes do not depend on how fast the machine is
+
+Several tests that run real nodes failed now and then under load, each time a
+different one: steps 46, 53, 96, 128 and 155. This step went through every test
+that runs a fixture on the BEAM and compares, and removed the reasons they have
+in common. Only files under `test/` changed. No accepted outcome was added that
+the model does not have, and the model did not change.
+
+### Inventory
+
+Lines are those of `0b85838`. The classes: **(a)** the real outcome is one of the
+model's; **(b)** the real outcome is this one, for certain, where the program has
+others; **(c)** the outcome depends on a time that runs on the real machine;
+**(d)** it depends on what the test before left. An assertion that the real runs
+equal the one outcome that an exhaustive check has is (a). A line counts once,
+in the class of what could make it fail.
+
+| file: lines | class | what could go wrong |
+|---|---|---|
+| step 83: 101 (three tests) | c | the helper looks after 4 s, busy or not; an incumbent's node that is late was no `stuck` |
+| step 83: 77, the three name conflicts | b | the model's deadlock on real nodes was a failure |
+| step 96: 191 | c | the links are read after 1 s; the third node may not have been told |
+| step 96: 362 | c | a run that needs more than 20 s is taken for a deadlock |
+| step 96: 403 | c | as step 83: 101; one early outcome was passed over by its value |
+| step 96: 439 | c | looks after 2.5 s, before the helper's 4 s |
+| step 96: 517 | b | only the usual ends, though the file shows that the model has two more and a wait |
+| step 99: 143, 176, 223 | c | "no answer" is 300 ms, "nobody asked" 600 ms |
+| step 117: 110 (`asks_late`, `nobody`) | c | an answer that comes 100 ms after a time limit of 10 ms; 1 s for `:noproc` |
+| step 120: 95 | b | `:noproc` in every run; the model has `:noconnection` as well |
+| step 126: 226 | c | 200 ms for a DOWN that has been sent |
+| step 138: 43 (`shared_timeout`) | c | 40 ms between the end of the stop's time and that of the server; a late caller gets `:timeout_value` (steps 138, 149) |
+| step 138: 43 (`stop_dying`, both), `give_up_and_cut`, 154 | c | the stop request has to arrive within 400 ms; the link is looked at after 300 ms |
+| step 140: 50 (`erpc_one_late`, `deadline`, `local_worker`, `leftover`), 242, 253, 355, 431 | c | 100 ms for a node that is to answer in time, 300 ms for a process that is to be gone |
+| step 140: 387 | b | one of three runs had to be the interesting one |
+| step 148: 328 | c | 50 ms for every start, only one of which is to run out of time |
+| step 155: 126 | b | both names, for certain (see "Held" below) |
+| step 155: 151 | c | the result of the first process within 5 s |
+| step 155: 184 | b | one of three runs; and an outcome allowed by hand that the model does not show |
+| step 155: 270 | c | the lock can be missed: the run hangs |
+| step 155: 346, 364 | c | the lock can be missed, told apart by where the processes wait; links read after 2 s |
+| step 155: 379 | c | a look for one second; the runs that missed were told apart by their outcome |
+| step 155: 399 | c | runs that did not finish were left out; `sync/0` "waits" after 1.5 s; two ends allowed by hand |
+| step 155: 422 | c | `:neither` after 10 s |
+| step 197: 115 (three rows) | c | 2 s for a message that is to come |
+| step 199: 42, 59, 68, 73, 84, 94, 101 | c | every process is at its place after 300 ms |
+| auto_connect: 14, 19 | c | the link is looked at after 500 ms; the message waited for 2 s |
+| step 194: 56, step 202: 57 | c | the order of timers that are 10 to 100 ms apart, on this VM |
+| step 22: 81 to 116 | c, d | 2 s for an answer; the named table of the run before |
+| step 53: 68, step 55: 84, step 58: 65, step 210: 184 (one case or two each) | c | a timer of 10 or 20 ms against a few steps of the program; 50 ms for a message |
+| steps 37: 120, 137; 38: 57, 69; 39: 59; 41: 86, 94, 111, 119; 44: 53, 68; 46: 49; 53: 68, 81; 196: 73, 133; 206: 69 to 106; 209: 66 to 102 | d | the names of the case before: its processes are linked to one that has ended, and end a moment later |
+| `replay_launcher`: 13, 24, 38, 58, 72, 118 | c | 2 to 5 s in which a script has to start one or two VMs and get somewhere |
+| step 77: 32 (`repeat_state`) | c | a look 60 ms into a timeout of 100 ms |
+| every test without a `timeout:` (step 205, step 199) | c | ExUnit's 60 s |
+| `assert_receive` without a time in steps 26, 27, 197 (and 33, 35, 43, 47, 56) | c | 100 ms, ExUnit's default |
+| every run on two or three nodes, 31 files | c | a node that needs more than 15 s to boot (`:peer`'s limit) |
+| steps 88, 91, 94 (translation), 103, 119, 122, 124, 128, 129, 131 (kernel review), 166, 167, 194 (remote stop), 209 (returned), `erpc_abandon`, `erpc_deadlines`; the rest of 83, 96, 99, 117, 120, 126, 138, 140, 148, 155, 196, 197 | a | nothing found |
+| steps 1, 6, 13, 15 to 17, 25, 32, 36, 40, 42, 45, 48, 50 to 52, 57, 61, 191, 193, 195, 200, 207 | a | nothing found |
+| replays: steps 41, 49, 54, 106, 130, 131, 139, 141, 147, 148, 156, 169, 171, 174, 176, 182 to 184, 192, 197, 198, 200, 209, `examples_distributed`, `replay_*` | not classed | the scripts have limits of their own (`priv/replay`), which this step may not change |
+| `:upstream` files: steps 7, 10, 11, 23, 33 to 35, 43, 47, 56, 82, 86, 87, 90, 92, 94, 97, 98, 101, 102, 104, 109, 125, 153, 159, 163 | not changed | not part of the tiers |
+
+In the files that are not `:upstream`, 261 lines in 68 files compare with a real
+run (lines of helpers included, replays not): about 185 are (a), 6 (b), about 46
+(c), 24 (d). Beside them, (c) for `assert_receive`, the time of a test and the
+boot of a node, which are not lines of their own.
+(The count is by reading. Among the (c) are lines that never failed.)
+
+### What was done
+
+`test/support/real_runs.ex` (`GlaPlus.RealRuns`) has what the tests share:
+
+- `among/2`: every run is one of the model's outcomes; else all the runs are
+  printed with their counts.
+- `shows/4`: each run has to be allowed, and the wanted one is seen in at most 20.
+- `counted/3`: makes a run again if a process returned `{:missed, why}`. The
+  fixture says that it did not get to the moment the test is about. The outcome
+  is never what decides it.
+- `alone/1`: a case on this BEAM is over when the names of processes and tables
+  that it registered are free.
+- `on_time/3`: for programs whose timers are compared in order. A wrong result
+  is tried again only if a process on one of the schedulers, which does nothing
+  but sleep, was late by more than the margin meanwhile.
+- `two/5`, `three/4`: `TwoNodes.run/5` and `ThreeNodes.run/4`, made again (nine
+  times at most) when the harness could not start, connect or ask the nodes: one
+  does not boot in 15 s or ends, a call of the harness has no answer in 5 s, its
+  own `Node.connect/1` gives false. What a program does is a result and is
+  returned; a run that does not finish is not made again.
+
+`test/test_helper.exs` gives `assert_receive` 10 s and a test 10 minutes, where
+ExUnit has 100 ms and 60 s: both are there for what never comes. A script of
+`replay_launcher` that is to be stopped at a deadline is run again with a later
+one if it had not printed its lines by then.
+
+Fixed waits became conditions, in the fixtures, on real nodes only where the model
+runs the same function (its program did not change): a name server that has
+forgotten a node, a mailbox that is not empty, a link that is there, links that
+have not changed for a second, a challenger that waits for a conflict while both
+nodes have it under the name. Where a real time is the subject it is longer than
+before, or the harness has the limit.
+
+### Expectations that changed
+
+| test | before | after | why |
+|---|---|---|---|
+| step 155, "both sides of a cut can have the name" | `Held` gives `{:yes, :yes}` in 3 of 3 | each run is one of the model's ends, and `{:yes, :yes}` is seen; the first registers when its name server has forgotten the other node | the nodedown can be late |
+| step 155, "the exchange then ends the process ..." | 3 of 3 runs end with the kill | each run is one of the model's ends, the kill is seen | the model has `{:yes, :no}` too |
+| step 155, "the same on three nodes ..." | three ends by hand, both in one of 3 | both in one of 20; any other end is searched for in the model | the third end by hand, `{:no, :yes}`, was not found by ten searches |
+| step 155, "... is on one node before the other" | the first run of 10 that is not `both` | each run one of the model's; runs that missed the lock say so | |
+| step 155, "a cut during the exchange of names is mended" | `{[], [:right]}` in 3 of 3 | the links left are one of the model's two ends, `[:right]` is seen | the model has `[]`. `Node.list()` right after the disconnect is no longer compared |
+| step 155, "a replacement that comes too late ..." | `{true, [:none, :left]}`, others by pattern | `[:none, :left]` seen, `[:left]` allowed; a run that missed says so | |
+| step 155, "two nodes can stay connected ..." | `{:sync_waits, [:b]}` or `{:ok, []}`, unfinished runs dropped | the wait is seen; any other end is searched for in the model; an unfinished run fails | `{:ok, [:c]}` is an end of the model |
+| step 96, "three nodes show the usual ends of a rejoin" | the two usual ends | the four ends and the wait in `sync/0` that the file finds in the model; a usual one is seen | |
+| step 96, "the challenger can replace the name ..." | `{:stuck, true, true}` after 4 s, one run passed over | `:stuck` when it has waited for a second with both nodes having it under the name | the helper looked too early |
+| step 96, "the challenger waits where a deadlock ..." | looks after 2.5 s | no helper; looks later with each try | |
+| step 96, "the winner of a name conflict ..." | 20 s, `{true, false}` allowed by a search | 60 s, any end is searched for | |
+| step 96, the links after a cut | read after 1 s | read when they are stable; made again if two nodes disagree | |
+| step 83, the three `late_...` | as step 96 | as step 96 | |
+| step 83, the three name conflicts | every run finishes | the deadlock that the model has is allowed, at the same receive | |
+| step 120, "a round trip after the monitor ..." | `:noproc` in every run | one of the model's, `:noproc` seen | the model has `:noconnection` |
+| step 140, `cut_by_server` | one of 3 runs | one of 20 | |
+| step 46, `registry_down` | the BEAM's term equals one of the model's | the same with pids numbered on both sides | the entry of the ended process could never be equal |
+| step 138, one timeout for both waits | 80, 80 and 120 ms | 800, 800 and 1,200 ms, the same expectation | `{:error, :timeout_value}` once under load: `proc_lib:stop/3` with a negative rest of the time, which `clock: :quiet` leaves out |
+| steps 117, 140, 148 | `:noproc` with `1000`; `max_int:` | `5000`; larger | the times in the fixtures |
+
+Unchanged expectations with other times in the fixture: steps 53 (`timer_to_name`),
+55 (`timer_order`), 58 (`kill_task`), 77, 99, 126, 138, 140, 148, 197, 210 and
+auto_connect. The programs do the same with longer times or with a condition.
+
+### The four that were not explained
+
+All with nodes of their own for each run.
+
+1. **Step 155, `{:ok, [:c]}`** ("two nodes can stay connected without exchanging
+   names"). The program alone, 8 CPU hogs, load about 100: 1 of 150 on OTP 28 with
+   `+S 2:2` (also `{:ok, []}` 5, `{:ok, [:b]}` 1, the wait 143), 0 of 100 on OTP
+   27 with `+S 1:1` (`{:ok, []}` 21). A legal run that the model has: a random
+   search for the same program without the slow name servers finds it with the
+   first seed. The first node ends connected to the third only, because the name
+   servers cut the link to the second again to prevent overlapping partitions.
+   The list of allowed ends was too short.
+2. **Step 155, `Held` gave `{:yes, :no}`** on OTP 27. As it was, 0 of 700 under 8
+   hogs (300 with 12 schedulers, 200 with `+S 1:1`, 200 with `+S 2:2`). With 300,000
+   monitors that make the first node's nodedown late: 17 of 20 on OTP 27, 13 of 20
+   on OTP 28, 15 of 20 on OTP 29. In each of them the first name server still had
+   the second node among the known ones and the second node had the name before it
+   registered; without the monitors 20 of 20 gave `{:yes, :yes}` on each. A legal
+   run that the model has (the test asserts both ends). `Held` held back the
+   exchange of names, not the nodedown. It waits for that now.
+3. **Step 128, an outcome outside the three** ("a link made again ..."). Not
+   reproduced: 0 of 400 (100 each on OTP 27 with `+S 2:2` and `+S 1:1`, on OTP 28 and
+   29 with `+S 2:2`, load 100 to 270), after 0 of 780 in step 206. All 400 gave
+   `{:none, :shutdown}`. **No verdict.** The test prints the outcome if it comes again.
+4. **Step 46, `registry_down` on OTP 27.** The file on unchanged `0b85838`, OTP 27,
+   load 90 to 175: 3 of 20 runs failed, each with `{:already_started, pid}`. The
+   program alone 0 of 5,000 on OTP 27, 28 and 29; straight after the case `registry`
+   1 of 5,000 on 27 and 29. An artefact of the test: the `Registry` of the case
+   before is linked to a process that has ended and has not ended itself yet. The
+   same in step 53, where one name was waited for, and in eight other files.
+
+### A run that the model lacks
+
+`news_a_sends` of step 96, once on OTP 28: the first
+node cuts the link to the third and sends it a message, which connects them again.
+In one run none of the three processes finished, each waiting in the receive after
+that (`breaker_sends/2` for the nodeup, `watcher_hears/2`, `bystander/2`). In the
+same minutes the machine had no local ports left for some seconds at a time: nodes
+ended at the start with `register/listen error: eaddrnotavail` and the harness's
+`Node.connect/1` gave false. A connection that `send/2` asks for can fail, and the
+message is lost then. In the model it succeeds unless `auto_connect` is off; no
+assumption says so. That the connection failed in this very run is concluded, not
+seen. The outcome is **not** allowed by the test, which fails if it comes again.
+
+All other outcomes that were seen are in the model.
+
+### Runs under load
+
+A run is one file with `--include full`. The load is the machine's (12 cores): it
+had other work all the time, and memory was short (14 GB of swap in use).
+
+| what | load | runs | failed for an outcome | failed because the harness could not start or connect nodes |
+|---|---|---|---|---|
+| `0b85838`, 27 of the files once or twice, OTP 27, 28, 29 | 135 to 455, 8 hogs | 37 | 5 | 8 |
+| `0b85838`, steps 46 and 53 on OTP 27, 20 times each | 90 to 175 | 40 | 4 (step 46: 3, step 53: 1) | 0 |
+| changed, 24 files, a boot tried 4 times | up to 345, 8 hogs | 32 | 0 | 7 |
+| changed, 41 files, a boot tried 10 times | 130 to 475, 8 hogs | 65 | 0 | 12 |
+| changed, steps 46, 53, 96, 128, 155: 5 times on OTP 28, twice on 27 and 29 | 35 to 176, no hogs | 45 | 1 (`news_a_sends`) | 5, and the one before |
+
+The five outcomes that failed on `0b85838`: step 53 (`timer_to_name`, `:lost`), step
+138 twice (`:sys.get_state`, no link after 300 ms; `:timeout_value`), step 194 (idle
+timeout before the mark), step 202 (two timeouts in the other order).
+
+The last row in two parts: all six failures are of steps 96 (3) and 128 (3), started
+while the machine had no local ports left, when `two/5` and `three/4` did not yet know a
+failed connection. The 30 runs that ended after that was added (step 96: 6, step 128: 6)
+all passed; the shortage was over by then as well, so they do not show that it
+would be survived. Step 83 failed twice in the same minutes, and passed twice after.
+
+Not done: the 10, 5 and 5 runs of every file that were planned. The matrix was not
+run. The replays (`priv/replay`) have limits of their own, not looked at under load.
+
+`lib/` was not changed. `GlaPlus.NodeRestarts.start_peer/1` leaves `:peer` its 15 s;
+a `wait_boot:` of a minute there would make `two/5` and `three/4` almost unnecessary,
+and would help the users of `TwoNodes` too.
+
+`PARTS=4 scripts/check.sh` at the end: 679 passed in 381 s (load 11 to 32). The same
+at a load of 200 to 300, before the last changes: 662 passed, 17 failed, all for
+time (nodes that did not boot, ExUnit's 60 s, `replay_launcher`, step 77).

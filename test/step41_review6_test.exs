@@ -5,7 +5,7 @@ defmodule GlaPlus.Step41Review6Test do
   BEAM's result as its only outcome.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Loader, ModelBatch, Replay}
+  alias GlaPlus.{Check, Loader, ModelBatch, RealRuns, Replay}
   alias GlaPlus.TLC.Value
   alias Fix.R6
 
@@ -54,11 +54,13 @@ defmodule GlaPlus.Step41Review6Test do
   end
 
   defp beam(fun) do
-    {pid, ref} = spawn_monitor(fn -> exit({:value, apply(R6, fun, [])}) end)
+    RealRuns.alone(fn ->
+      {pid, ref} = spawn_monitor(fn -> exit({:value, apply(R6, fun, [])}) end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
-    end
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:value, v}} -> v
+      end
+    end)
   end
 
   cases = [

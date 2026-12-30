@@ -54,7 +54,7 @@ defmodule Fix.R8 do
     |> Task.async_stream(
       fn x -> if x == 1, do: receive(do: (:never -> :ok)), else: x end,
       max_concurrency: 1,
-      timeout: 10,
+      timeout: 1000,
       on_timeout: :kill_task
     )
     |> Enum.to_list()

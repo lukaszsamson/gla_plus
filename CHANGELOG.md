@@ -32,7 +32,8 @@
 - `GenServer.reply/2` and its OTP equivalents now leave `NoWaitCycle`
   enabled. The check follows delegated replies, including those sent
   after `{:noreply, state}`. It still reports a cycle when a helper holds
-  the tag but has no way to answer.
+  the tag but has no way to answer. A bare reference cannot answer a
+  call waiting for the full `[:alias | ref]` tag.
 - Creating a named ETS table, finding its name taken and deleting it are steps
   without `shared_ets` too, also for private tables. Before, a check could miss
   that another process claims the name in between.

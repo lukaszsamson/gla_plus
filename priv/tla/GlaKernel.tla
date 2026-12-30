@@ -561,7 +561,9 @@ IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
 \* made with gen:send_request (sys.atag has those references), which is
 \* how the reply then reads: {[alias | Ref], Reply}.
 IsTag(t)     == IsRef(t) \/ AliasTag(t) \/ MultiTag(t)
-TagRef(t)    == IF IsRef(t) THEN RefOf(t)
+\* A bare reference taken from [alias | Ref] is a different tag. Store
+\* it literally so TagTerm preserves it and it cannot satisfy that call.
+TagRef(t)    == IF IsRef(t) THEN (IF RefOf(t) \in sys.atag THEN <<t>> ELSE RefOf(t))
                 ELSE IF AliasTag(t) /\ RefOf(t.it) \in sys.atag THEN RefOf(t.it) ELSE <<t>>
 TagTerm(ref) == IF Len(ref) = 1 THEN ref[1] ELSE IF ref \in sys.atag THEN TImp(<<TAtom("alias")>>, TRef(ref[1], ref[2]))
                 ELSE TRef(ref[1], ref[2])

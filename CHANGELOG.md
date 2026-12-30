@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A call, stop, `:sys.terminate/2,3` or `GenServer.whereis/1` with a term that
+  names no server (`{:ok, pid}`, `"x"`, `{pid, node()}`) raises as on the BEAM.
+  It was `:noproc` or `nil`, and a check could pass on that. For the stops,
+  `:sys.terminate`, `GenServer.whereis/1` and `Process.send/3` with
+  `:noconnect`, a node that is not in `nodes:` is one that cannot be reached,
+  as it was for calls; so is `:nonode@nohost` when the scenario has nodes.
+- A call can be answered by a plain `send(pid, {tag, reply})`, also from a
+  process that received the `:"$gen_call"` message itself, or through the alias
+  in the tag. The check reported a deadlock before.
+- `GenServer.reply/2` to a `from` that has no pid in front returns `:ok`, as
+  OTP's does. A gen_statem's `{:reply, from, reply}` action with such a `from`
+  ends the machine. Both stopped the check or raised before.
+- A request of `:gen_server.send_request/2` ends with its answer,
+  `demonitor` or the server's end: a later reply is dropped.
+  `receive_response/2` leaves the program's own `{ref, :ok}` messages alone.
+- `:sys.terminate/3` gives up after its timeout on one node too, and a process
+  that stops itself gets `:calling_self`; it waited for ever.
+- `Process.demonitor(ref, [:info])` of a monitor of `{name, node}` is `false`
+  while there is no connection to that node. A reference that another node made
+  is a `:badarg` for `demonitor`, and no timer for `read_timer` and
+  `cancel_timer`.
+- `:"$none"` is an ordinary atom as a name, a state and a result.
 - Names `{:via, module, name}` with a module of the scenario: its
   `whereis_name/1`, `register_name/2`, `unregister_name/1` and `send/2` are called
   as on the BEAM, by calls, casts, stops, `:sys`, `send_request/2`,

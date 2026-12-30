@@ -10550,3 +10550,81 @@ Open:
   where a start's `spawn_opt:` gives badarg (step 210); a follow-up search
   that times out leaves its session open with `GLA_SHARE_TLC=1`; step 60
   does not print its seed when it fails.
+
+## Step 214: calls, replies, requests, stops, names and timers of two reviews
+
+Findings of the second round of reviews of `90c1491` (OPUS 2A1, 2A2, 2A8, 2A10,
+2A11, 2B3, 2B6; ASTRA 6, 8 to 12). Each was run in the model and on the BEAM, and
+held. The tests compute what the BEAM gives and compare all outcomes:
+`test/step214_calls_test.exs`, `step214_replies_test.exs`, `step214_nodes_test.exs`.
+
+**A term that names no server (2A1, 2A11).** 25 ways to use a server (`GenServer`,
+`:gen_server`, `:gen_statem`, `Agent`, `Supervisor`, `DynamicSupervisor`, `:sys`; calls,
+casts, stops) with 22 terms on one node and 25 on two. On the BEAM there are two rules,
+and the model had neither (`:noproc`, or nil):
+
+| term | `GenServer`, `Agent`, supervisors | `:gen_server.call` | `:gen_statem.call`, `:gen_*.stop`, `:sys.terminate` |
+|---|---|---|---|
+| `{:ok, pid}`, `"x"`, 1, `[]`, `%{}`, a ref, `{:s, 1}` | error `:function_clause` | exit `{{:function_clause, stack}, mfa}` | error `:function_clause` |
+| `{x, node()}`, `x` no atom | error `:function_clause` | as `x` | as `x` |
+| `{"x", other}`, a node without a name | error `:function_clause` | exit `:nodedown` | exit `:nodedown` |
+| `{"x", other}`, a node with a name | error `:function_clause` | exit `{{:badarg, stack}, mfa}` | error `:badarg` |
+| `{:s, unknown}` | call: `:nodedown`; whereis: the term; stop: `:nodedown`, on a node without a name error `:badarg` | exit `:nodedown` | exit `:nodedown` |
+
+`{:s, :nonode@nohost}` on a node with a name is a node that is not there, for monitors
+too. `Process.send/3` with `:noconnect` to a node that is not there is `:noconnect`.
+`:gen_server.send_request/2` still takes only a pid or a registered name and stops the
+check otherwise.
+
+**A call that is answered by hand (2A2, ASTRA 9).** A reply is the message `{tag, reply}`,
+whoever sends it. The model waited for a reply of `reply/2` or a return. It now takes a
+sent one as well, also through the alias in the tag of a call with a finite timeout, from
+a third process and from another node. What comes behind it stays in the mailbox; through
+the alias it is a race, with both outcomes.
+
+**`reply/2` to what is no pid (2B6).** 21 forms of `from`: `gen:reply/2` sends to
+whatever is in front, inside a catch, and to the alias in the tag whatever is in front of
+that. Only a term that is no pair is a `:function_clause`. In an action of a
+`:gen_statem` a `from` without a pid is `:bad_action_from_state_function`, which was
+unsupported. A `:"$gen_call"` message with such a `from` to a GenServer still stops the
+check when it is answered.
+
+**Requests (ASTRA 10, 11).** `send_request/2` makes its monitor with
+`alias: :demonitor`, as OTP does. So the alias ends with the answer, with `demonitor/1`,
+with the `DOWN` and with the timeout of `receive_response/2`, but not with that of
+`wait_response/2`. The timeout no longer deletes `{ref, :ok}`, which is what a stop
+that gave up has to delete.
+
+**Stops (2A8, 2B3).** `:sys.terminate/2,3` has its timeout on one node too (5 s without
+one). A stop of the caller itself exits with `:calling_self`: 13 forms. One differs
+between releases: `:gen_server.stop(self(), :calling_self, timeout)` takes the exit for
+the server's and waits for its end on OTP 28 and 29 (`:timeout`, or for ever), and exits
+with `:calling_self` on OTP 27. The model asks which OTP it runs on.
+
+**`demonitor(ref, [:info])` of a name (2A10).** `false` while there is no connection to
+the node, and the monitor is gone, with no `DOWN`. A monitor of a pid gives `true`. The
+documentation says `false` means that the monitor was not found, so a caller that takes
+it for "the DOWN message is in the mailbox" and waits for that waits for ever. The code
+(`demonitor` in `bif.c`: the entry of a node that is not connected is not found) is the
+same on OTP 27, 28 and 29. The model has the outcomes of a connection that is faster than
+`demonitor/2`, and of a `DOWN` that is, too; real nodes have not shown them.
+
+**References of another node (ASTRA 8).** `read_timer` and `cancel_timer` give `false`,
+also with `info: false`, and the timer goes on. `demonitor` is a `:badarg` (it was `true`).
+
+**Atoms (ASTRA 6, 12).** The kernel's mark for "nothing" was `:"$none"`. It is a record
+that no term is now (`NoneT`). Eight atoms with a dollar sign are tested as names, states,
+messages and results.
+
+Limits:
+
+- `Process.send/3` with `:noconnect` right after a plain send to the same unreachable node
+  is `:ok` on the BEAM while the attempt to connect goes on. In the model the attempt fails
+  at once, so it is `:noconnect`.
+- The tag in the `:system` message of a stop with a finite timeout is `[:alias | ref]` on
+  the BEAM and `ref` in the model. Only a process that is no OTP process and takes that
+  message apart can tell.
+- `NoWaitCycle` takes a server that has the call in its callback for the one that owes
+  the answer. A program in which it hands the tag to another process, and that one
+  answers by hand while the server calls the caller, can be reported wrongly. With
+  `GenServer.reply/2` in the program the check is off.

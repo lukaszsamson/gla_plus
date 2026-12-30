@@ -631,11 +631,6 @@ defmodule GlaPlus.Check do
 
   defp prepare(scenario, code, compiled, translate_ms) do
     GlaPlus.Profile.phase(:prepare)
-    # With deferred replies a wait-for cycle is not necessarily a deadlock.
-    scenario =
-      if compiled.deferred_reply,
-        do: %{scenario | skip_generic: Enum.uniq(["NoWaitCycle" | scenario.skip_generic])},
-        else: scenario
 
     names =
       Keyword.keys(scenario.servers) ++

@@ -29,9 +29,10 @@
 - A call can be answered by a plain `send(pid, {tag, reply})`, also from a
   process that received the `:"$gen_call"` message itself, or through the alias
   in the tag. The check reported a deadlock before.
-- Calls that wait for each other in a cycle are no counterexample of
-  `NoWaitCycle` when a process outside the cycle answers one of them. A cycle
-  is still reported if that process has the tag and never answers.
+- `GenServer.reply/2` and its OTP equivalents now leave `NoWaitCycle`
+  enabled. The check follows delegated replies, including those sent
+  after `{:noreply, state}`. It still reports a cycle when a helper holds
+  the tag but has no way to answer.
 - Creating a named ETS table, finding its name taken and deleting it are steps
   without `shared_ets` too, also for private tables. Before, a check could miss
   that another process claims the name in between.

@@ -154,11 +154,11 @@ defmodule GlaPlus.Step4ReviewRegressionsTest do
   end
 
   @tag :full
-  test "deferred replies switch the wait-for-cycle check off and say so" do
+  test "deferred replies keep the wait-for-cycle check on" do
     r = Check.run(GlaPlus.Scenario.load("scenarios/ping_pong_fixed.exs"))
     assert r.kind == :pass
-    assert Enum.any?(r.assumptions, &(&1 =~ "wait-for-cycle check is off"))
-    refute File.read!(Path.join(r.dir, "MC.cfg")) =~ "NoWaitCycle"
+    refute Enum.any?(r.assumptions, &(&1 =~ "wait-for-cycle check is off"))
+    assert File.read!(Path.join(r.dir, "MC.cfg")) =~ "NoWaitCycle"
 
     r = Check.run(GlaPlus.Scenario.load("scenarios/ping_pong.exs"))
     assert File.read!(Path.join(r.dir, "MC.cfg")) =~ "NoWaitCycle"

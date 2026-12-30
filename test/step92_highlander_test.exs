@@ -319,13 +319,14 @@ defmodule GlaPlus.Step92HighlanderTest do
         nodes: [left: [:lcli], right: [:rcli], third: [:third]],
         connect_all: true,
         bounds: %{max_spawns: 6},
-        observe: {@props, :alive},
-        finally: [@one]
+        # Check the shape of the failure at the very same end. Any
+        # other violation of @one trips the first law instead. Asking
+        # for all ends with observe: would start a second, full search.
+        finally: [{@props, :one_child_or_both_trees}, @one]
       )
 
     assert r.kind == :counterexample, Check.format(r)
-    assert r.property == "Fix.HlProps.one_child_at_the_end/1"
-    assert [true, true, true, true, true, true] in r.terminals
+    assert r.property == "Fix.HlProps.one_child_at_the_end/1", Check.format(r)
   end
 
   # The same on three real nodes that share their names: the cut by the

@@ -92,28 +92,36 @@ defmodule GlaPlus.Diff do
     end
   end
 
-  defp peer(fun) do
-    paths = Enum.flat_map(Enum.reverse(:code.get_path()), &[~c"-pa", &1])
-
-    {:ok, peer, _} =
-      :peer.start(%{
-        connection: :standard_io,
-        args: [~c"+S", ~c"2:2" | paths],
-        wait_boot: 30_000,
-        shutdown: :close
-      })
-
-    try do
-      {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir], 15_000)
-
-      fun.(peer)
-    after
-      :peer.stop(peer)
+  @doc false
+  def peer(fun, boot_timeout \\ 30_000, app_timeout \\ 15_000) do
+    with {:ok, peer, _} <- start_peer(boot_timeout) do
+      try do
+        with {:ok, _} <- call(peer, :application, :ensure_all_started, [:elixir], app_timeout) do
+          fun.(peer)
+        end
+      after
+        :peer.stop(peer)
+      end
     end
   end
 
-  defp call(peer, fun, args, timeout) do
-    :peer.call(peer, __MODULE__, fun, args, timeout)
+  defp start_peer(timeout) do
+    paths = Enum.flat_map(Enum.reverse(:code.get_path()), &[~c"-pa", &1])
+
+    :peer.start(%{
+      connection: :standard_io,
+      args: [~c"+S", ~c"2:2" | paths],
+      wait_boot: timeout,
+      shutdown: :close
+    })
+  catch
+    :exit, :timeout -> {:incomplete, "peer timed out after #{timeout} ms (boot)"}
+  end
+
+  defp call(peer, fun, args, timeout), do: call(peer, __MODULE__, fun, args, timeout)
+
+  defp call(peer, module, fun, args, timeout) do
+    :peer.call(peer, module, fun, args, timeout)
   catch
     :exit, {:timeout, _} -> {:incomplete, "peer timed out after #{timeout} ms (#{fun})"}
   end

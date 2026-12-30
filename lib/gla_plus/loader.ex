@@ -16,43 +16,40 @@ defmodule GlaPlus.Loader do
   def compile_file(path), do: compile_files([path])
 
   @doc false
-  def compile_files(paths) do
-    # files: is in compilation order. A caller can depend on any earlier
-    # file, including through a macro expanded by another macro.
-    {files, _} =
-      Enum.map_reduce(paths, <<>>, fn path, previous ->
-        key = {__MODULE__, :source, Path.expand(path)}
-        bytes = File.read!(path)
-        digest = :crypto.hash(:sha256, [previous, :erlang.term_to_binary(path), bytes])
-        {compile(path, key, digest, bytes), digest}
-      end)
+  @spec compile_files([Path.t()]) :: [{module(), binary()}]
+  def compile_files([]), do: []
 
-    List.flatten(files)
+  def compile_files(paths) do
+    # Keep a macro provider and its callers together. A cache hit can
+    # reload a module too. The compiler options and module names are
+    # shared by the VM. Carry the requester through apart/1 so a file
+    # can compile another file while holding the same lock.
+    requester = Process.get(@requester, self())
+
+    :global.trans(
+      {{__MODULE__, :compile}, requester},
+      fn ->
+        apart(fn ->
+          if requester != self(), do: Process.put(@requester, requester)
+          {files, _} = Enum.map_reduce(paths, <<>>, &compile/2)
+          List.flatten(files)
+        end)
+      end,
+      [node()]
+    )
   end
 
-  defp compile(path, key, digest, bytes) do
+  defp compile(path, previous) do
+    path = Path.expand(path)
+    key = {__MODULE__, :source, path}
+    bytes = File.read!(path)
+
+    digest =
+      if previous, do: :crypto.hash(:sha256, [previous, :erlang.term_to_binary(path), bytes])
+
     case :persistent_term.get(key, nil) do
-      {^digest, mods} ->
-        load(path, mods)
-
-      _ ->
-        # (one compilation at a time in the VM: two checks at once that
-        # compile one file would define its modules twice at once, and the
-        # compiler options set here are the VM's, not the caller's)
-        # ({resource, requester}: the requester is the caller, so a file
-        # that compiles another while it is compiled is not kept waiting)
-        requester = Process.get(@requester, self())
-
-        :global.trans(
-          {{__MODULE__, :compile}, requester},
-          fn ->
-            apart(fn ->
-              if requester != self(), do: Process.put(@requester, requester)
-              compile_once(path, key, digest, bytes)
-            end)
-          end,
-          [node()]
-        )
+      {^digest, mods} when is_binary(digest) -> {load(path, mods), digest}
+      _ -> compile_once(path, key, digest, bytes)
     end
   end
 
@@ -109,30 +106,38 @@ defmodule GlaPlus.Loader do
   end
 
   defp compile_once(path, key, digest, bytes) do
-    case :persistent_term.get(key, nil) do
-      {^digest, mods} ->
-        load(path, mods)
+    # `mix test` switches debug info off; extraction needs it.
+    previous = Code.get_compiler_option(:debug_info)
+    conflict = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:debug_info, true)
+    # an edited fixture legitimately redefines its modules
+    Code.put_compiler_option(:ignore_module_conflict, true)
 
-      _ ->
-        # `mix test` switches debug info off; extraction needs it.
-        previous = Code.get_compiler_option(:debug_info)
-        conflict = Code.get_compiler_option(:ignore_module_conflict)
-        Code.put_compiler_option(:debug_info, true)
-        # an edited fixture legitimately redefines its modules
-        Code.put_compiler_option(:ignore_module_conflict, true)
+    mods =
+      try do
+        Code.compile_string(bytes, path)
+      after
+        Code.put_compiler_option(:debug_info, previous)
+        Code.put_compiler_option(:ignore_module_conflict, conflict)
+      end
 
-        mods =
-          try do
-            Code.compile_string(bytes, Path.expand(path))
-          after
-            Code.put_compiler_option(:debug_info, previous)
-            Code.put_compiler_option(:ignore_module_conflict, conflict)
-          end
+    for {mod, bin} <- mods, do: :persistent_term.put({__MODULE__, :beam, mod}, bin)
 
-        :persistent_term.put(key, {digest, mods})
-        for {mod, bin} <- mods, do: :persistent_term.put({__MODULE__, :beam, mod}, bin)
-        mods
+    # A macro can read a resource at expansion time, even when the
+    # provider's own BEAM is unchanged. Neither a hash of the source
+    # nor a hash taken after compilation identifies what it read.
+    if is_nil(digest) or Enum.any?(mods, &external_resource?/1) do
+      :persistent_term.erase(key)
+      {mods, nil}
+    else
+      :persistent_term.put(key, {digest, mods})
+      {mods, digest}
     end
+  end
+
+  defp external_resource?({mod, bin}) do
+    {:ok, {^mod, [attributes: attrs]}} = :beam_lib.chunks(bin, [:attributes])
+    Keyword.has_key?(attrs, :external_resource)
   end
 
   @doc """

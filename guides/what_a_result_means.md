@@ -266,8 +266,10 @@ Use a one-node scenario with an exhaustive search and no stubs,
 replacement `ebin` paths or disabled safety checks. Return plain data.
 The command cannot compare pids, references, ports or functions.
 By default each trial gets five seconds after boot.
-Change that with `--timeout SECONDS`. Loading the scenario and compiling
-its files gets 30 seconds. The model uses the scenario's limits, with
+Change that with `--timeout SECONDS`. Each peer has 30 seconds to boot
+and 15 seconds to start Elixir. A timeout in either phase makes the
+comparison incomplete. Loading the scenario and compiling its files
+gets 30 seconds. The model uses the scenario's limits, with
 an overall deadline allowing for translation, two searches and 30 seconds
 of overhead.
 
@@ -336,7 +338,10 @@ as the test and release commands do.
 The in-memory compiler cache is separate. List files in compilation
 order in `files:`, with macro providers before callers. Changing an
 earlier file recompiles the later ones even when their own text is
-unchanged. The loader keeps one source revision per path.
+unchanged. The loader keeps one source revision per path. A file that
+declares `@external_resource` and every file after it are recompiled on
+each check, even when the resource is missing. Declare any files your
+code reads at compile time.
 
 Only exhaustive passes requiring a single TLC run are stored. The key
 includes the scenario, bounds, inputs, translated modules, generated files,

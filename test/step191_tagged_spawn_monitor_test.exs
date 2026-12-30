@@ -112,12 +112,19 @@ defmodule GlaPlus.Step191TaggedSpawnMonitorTest do
     assert beam(:expects_down, []) == [ok: :tagged]
   end
 
+  @tag :full
+  test "an unknown monitor option raises badarg in the caller" do
+    assert catch_error(apply(@fix, :with_unknown, [])) == :badarg
+    r = check(:with_unknown, [])
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+    assert Check.format(r) =~ ":badarg"
+  end
+
   @unread "a monitor option whose list is not written out in the call"
   # (the whole list a value: the message of any other option)
   @value "options other than link and monitor"
   for {fun, args, text} <- [
         {:with_alias, [], "the monitor option :alias (tag is the only one the model has)"},
-        {:with_unknown, [], "the monitor option :colour (tag is the only one the model has)"},
         {:list_is_a_value, [[tag: :mine]], @unread},
         {:options_are_a_value, [[monitor: [tag: :mine]]], @value},
         {:options_are_a_value, [[:link, monitor: [tag: :mine]]], @value},

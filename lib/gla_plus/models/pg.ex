@@ -66,11 +66,21 @@ defmodule GlaPlus.Models.Pg do
   end
 
   defp local(pids) when is_list(pids) do
-    Enum.each(pids, &local_pid/1)
+    local_pids(pids)
     pids
   end
 
   defp local(pid) when is_pid(pid), do: local_pid(pid)
+
+  # Like pg:ensure_local/1, check each head before rejecting an improper
+  # tail. Enum.each/2 would stop the translation on such a list.
+  defp local_pids([]), do: :ok
+
+  defp local_pids([pid | rest]) do
+    local_pid(pid)
+    local_pids(rest)
+  end
+
   defp local_pid(pid) when is_pid(pid) and node(pid) == node(), do: pid
   defp local_pid(other), do: :erlang.error({:nolocal, other})
 

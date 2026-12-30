@@ -864,7 +864,8 @@ EtsStep(self, t, k, h, fwd) ==
         pick == IF fwd THEN CHOOSE i \in past : \A j \in past : i <= j
                 ELSE CHOOSE i \in past : \A j \in past : i >= j
     IN  IF ~Keyed(tab) THEN Err(Unsupported(-20))
-        ELSE IF k = EndOfTable THEN BadArg
+        \* Hash tables treat a stored '$end_of_table' like any other key.
+        ELSE IF tab.type = "ordered_set" /\ k = EndOfTable THEN BadArg
         \* (a key that was deleted from a fixed set still has a next one
         \* on the BEAM: which, depends on its order of the keys)
         ELSE IF tab.type = "set" /\ ~HasKeyIn(tab, k)
@@ -912,7 +913,8 @@ CounterRun(o, tab, ops, acc) ==
            ELSE LET v == CounterNew(o, tab, Head(ops))
                 IN  IF v < MinInt \/ v > MaxInt THEN [ok |-> FALSE, over |-> TRUE, o |-> o, vals |-> acc]
                     ELSE CounterRun(TTup([o.t EXCEPT ![pos] = TInt(v)]), tab, Tail(ops), Append(acc, TInt(v)))
-NoDefault == TAtom("$gla_no_default")
+\* Internal markers have their own fields, disjoint from all BEAM terms.
+NoDefault == [gla_no_default |-> TRUE]
 EtsUpdateCounter4(self, t, k, up, default, h) ==
   WithTabW(self, t, h, LAMBDA tab :
     LET ops == ObjSeq(up)
@@ -988,7 +990,7 @@ EtsSetopts(self, t, opt, h) ==
 
 \* info(Tab, Item) for owner, size, type, protection, keypos, named_table;
 \* undefined for a table that does not exist. info(Tab) lists the same.
-NoneItem == TAtom("$gla_no_item")
+NoneItem == [gla_no_item |-> TRUE]
 EtsInfoItem(tab, t, item) ==
   CASE item = TAtom("owner") -> TPid(tab.owner)
     [] item = TAtom("size") -> TInt(Len(tab.objs))
@@ -1240,7 +1242,10 @@ EtsSelect2(self, t, ms, h) ==
 \* that were handed out and those that were not: when the latter are not what
 \* the specification finds now (but for what was handed out), the next batch
 \* depends on the BEAM's order of the rows, and the check stops.
-SelectEnd == TAtom("$gla_select_end")
+\* The continuation itself is a BEAM term. Use a reserved ETS reference
+\* for its tag: real table ids start at zero, and an ordinary reference
+\* has a different field. A tuple made from atoms cannot pass for one.
+GlaSelectTag(id) == [e |-> <<id.e[1], -1 - id.e[2]>>]
 \* the rows that a specification takes, each with its result
 RECURSIVE GlaMsHits(_, _, _)
 GlaMsHits(objs, ms, gla_done) ==
@@ -1272,7 +1277,7 @@ GlaSelectBatch(tab, t, ms, n, gla_out, hits, h) ==
       ELSE IF Len(hits) < n \/ (Len(hits) = n /\ GlaBoundKeys(tab, ms))
       THEN OkH(TTup(<<gla_vals(Len(hits)), EndOfTable>>), h)
       ELSE OkH(TTup(<<gla_vals(n),
-             TTup(<<SelectEnd, t, tab.id, TList(ms), TInt(n)>> \o
+             TTup(<<GlaSelectTag(tab.id), t, tab.id, TList(ms), TInt(n)>> \o
                   IF tab.type = "ordered_set" THEN <<KeyOf(tab, hits[n][1])>>
                   ELSE <<TList(gla_out \o GlaRows(SubSeq(hits, 1, n))), TList(GlaRows(gla_rest))>>)>>), h)
 \* the rows found now that were not handed out: a row of a set that was
@@ -1291,12 +1296,15 @@ EtsSelect3(self, t, ms, limit, h) ==
          IN  IF r.ok THEN GlaSelectBatch(tab, t, ms.l, limit.i, <<>>, r.v, h) ELSE r)
 EtsSelect1(self, cont, h) ==
   IF cont = EndOfTable THEN OkH(TAtom("$end_of_table"), h)
-  ELSE IF IsTuple(cont) /\ Len(cont.t) \in {6, 7} /\ Elem(cont, 1) = SelectEnd /\ IsList(Elem(cont, 4))
-          /\ IsInt(Elem(cont, 5)) /\ Elem(cont, 5).i > 0
+  ELSE IF IsTuple(cont) /\ Len(cont.t) \in {6, 7}
+          /\ Is(Elem(cont, 3), "e") /\ Elem(cont, 3).e[2] >= 0 /\ Elem(cont, 1) = GlaSelectTag(Elem(cont, 3))
+          /\ IsList(Elem(cont, 4)) /\ IsInt(Elem(cont, 5)) /\ Elem(cont, 5).i > 0
   THEN WithTab(self, Elem(cont, 2), h, LAMBDA tab :
          LET ms == Elem(cont, 4).l
              n == Elem(cont, 5).i
-         IN  IF tab.id # Elem(cont, 3) THEN BadArg
+         IN  IF tab.id # Elem(cont, 3) \/ ~MsSpecOk(ms) THEN BadArg
+             ELSE IF tab.type = "ordered_set" /\ Len(cont.t) # 6 THEN BadArg
+             ELSE IF tab.type # "ordered_set" /\ ~(Len(cont.t) = 7 /\ IsList(Elem(cont, 6)) /\ IsList(Elem(cont, 7))) THEN BadArg
              ELSE IF tab.type = "ordered_set"
              THEN LET r == GlaMsHits(SelectSeq(tab.objs, LAMBDA o : TermLess(Elem(cont, 6), KeyOf(tab, o))), ms, <<>>)
                   IN  IF r.ok THEN GlaSelectBatch(tab, Elem(cont, 2), ms, n, <<>>, r.v, h) ELSE r

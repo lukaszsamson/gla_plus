@@ -19,36 +19,88 @@ defmodule GlaPlus.ReplayResultsTest do
     assert not_reproduced(path) =~ "alice: {:exit, :boom}"
   end
 
-  defp script(name, fun, args, finally \\ []) do
+  # Replay independent results together to pay for TLC and the peers
+  # just once. The individual NoCrash verdicts are checked below.
+  test "returned and raised values, including the kernel's marker atoms" do
+    out =
+      replay_script(__MODULE__, %{
+        name: "replay_results",
+        files: @files,
+        nodes: [left: [:alice, :bob], right: [:carol, :dan, :eve]],
+        clients: [
+          alice: {@fix, :value, [:"$none"]},
+          bob: {@fix, :fail, [:"$none"]},
+          carol: {@fix, :fail, [:"$unborn"]},
+          dan: {@fix, :uncaught, []},
+          eve: {@fix, :rescued, []}
+        ],
+        expect_exit: [bob: :"$none", carol: :"$unborn", dan: {:badarg, []}],
+        finally: [{@fix, :never, []}],
+        bounds: %{max_spawns: 0}
+      })
+      |> reproduced()
+
+    assert out =~ ~s(alice: {:ok, :"$none"})
+    assert out =~ ~s(bob: {:exit, :"$none"})
+    assert out =~ ~s(carol: {:exit, :"$unborn"})
+    assert out =~ "dan: {:exit, {:badarg, []}}"
+    assert out =~ "eve: {:ok, :badarg}"
+  end
+
+  defp calls do
     replay_script(__MODULE__, %{
-      name: "replay_results_#{name}",
+      name: "replay_results_calls",
       files: @files,
       nodes: [left: [:alice], right: [:bob]],
-      clients: [alice: {@fix, fun, args}, bob: {@fix, :value, [:done]}],
-      finally: finally
+      clients: [alice: {@fix, :calls, [{:pid, :bob}]}, bob: {@fix, :value, [:done]}],
+      finally: [{@fix, :never, []}],
+      bounds: %{max_spawns: 0}
     })
   end
 
-  test "a returned sentinel atom is a completed result" do
-    path = script("none", :value, [:"$none"], [{@fix, :never, []}])
-    assert reproduced(path) =~ ~s(alice: {:ok, :"$none"})
+  test "caught pg and global errors let the caller reach its next effect" do
+    assert reproduced(calls()) =~ "alice: {:ok, :caught}"
   end
 
-  for {name, reason} <- [none: :"$none", unborn: :"$unborn"] do
-    test "an exit with #{inspect(reason)} is a crash" do
-      reason = unquote(reason)
-      path = script("exit_#{unquote(name)}", :fail, [reason])
-      assert reproduced(path) =~ "alice: {:exit, #{inspect(reason)}}"
+  @tag :full
+  test "a different exception or an unexpected valid registration fails the step" do
+    path = calls()
+
+    changed =
+      change_step(
+        path,
+        "wrong.exs",
+        ~r/pg_groups/,
+        "raises: {:error, :badarg}",
+        "raises: {:exit, :badarg}"
+      )
+
+    could_not(changed, ~r/pg_groups raised .*error.*badarg.*exit.*badarg/)
+
+    dir = changed_program(path, hd(@files), ":test, :bad_pid", ":test, self()")
+    could_not(path, ~r/about to do gn_register .*not send/, dir)
+  end
+
+  for {name, fun, args, reason} <- [
+        {:none, :fail, [:"$none"], :"$none"},
+        {:unborn, :fail, [:"$unborn"], :"$unborn"},
+        {:uncaught, :uncaught, [], {:badarg, []}},
+        {:no_scope, :no_scope, [], {:badarg, []}}
+      ] do
+    @tag :full
+    test "NoCrash reproduces the exit of #{name}" do
+      path =
+        replay_script(__MODULE__, %{
+          name: "replay_results_exit_#{unquote(name)}",
+          files: @files,
+          nodes: [left: [:alice], right: [:bob]],
+          clients: [alice: {@fix, unquote(fun), unquote(args)}, bob: {@fix, :value, [:done]}],
+          bounds: %{max_spawns: 0}
+        })
+
+      out = reproduced(path)
+      assert out =~ "alice: {:exit, #{inspect(unquote(Macro.escape(reason)))}}"
+      assert out =~ "NoCrash is false for what the nodes have: a crash of alice"
     end
-  end
-
-  test "an uncaught effect can end the process in the same step" do
-    path = script("uncaught", :uncaught, [])
-    assert reproduced(path) =~ "alice: {:exit, {:badarg, []}}"
-  end
-
-  test "a rescued effect stops before the next effect" do
-    path = script("rescued", :rescued, [], [{@fix, :never, []}])
-    assert reproduced(path) =~ "alice: {:ok, :badarg}"
   end
 end

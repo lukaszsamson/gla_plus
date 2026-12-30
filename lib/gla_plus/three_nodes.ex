@@ -146,26 +146,43 @@ defmodule GlaPlus.ThreeNodes do
       peer = Map.new(Enum.zip(@sides, started))
       names = Map.new(Enum.zip(Enum.map(started, &elem(&1, 1)), @sides))
 
-      for {x, y} <- links do
-        {px, _} = peer[x]
-        {_, ny} = peer[y]
-        true = :peer.call(px, Node, :connect, [ny])
-      end
-
-      if all do
-        for {p, _} <- started, do: :ok = :peer.call(p, :global, :sync, [])
-      end
-
-      linked =
-        for side <- @sides do
-          {p, _} = peer[side]
-          :peer.call(p, :erlang, :nodes, []) |> Enum.map(&names[&1]) |> Enum.sort()
-        end
-
       expected =
         for side <- @sides do
           Enum.sort(for {x, y} <- links, side in [x, y], do: if(x == side, do: y, else: x))
         end
+
+      # (while a mesh forms, :global can take a connection for an overlap and
+      # end it; the functions have not started, so the links are made again)
+      linked =
+        Enum.reduce_while(1..5, nil, fn try, _ ->
+          for {x, y} <- links do
+            {px, _} = peer[x]
+            {_, ny} = peer[y]
+            true = :peer.call(px, Node, :connect, [ny])
+          end
+
+          if all do
+            for {p, _} <- started, do: :ok = :peer.call(p, :global, :sync, [])
+          end
+
+          linked =
+            for side <- @sides do
+              {p, _} = peer[side]
+              :peer.call(p, :erlang, :nodes, []) |> Enum.map(&names[&1]) |> Enum.sort()
+            end
+
+          cond do
+            linked == expected ->
+              {:halt, linked}
+
+            try == 5 ->
+              {:halt, linked}
+
+            true ->
+              Process.sleep(200)
+              {:cont, linked}
+          end
+        end)
 
       if linked != expected,
         do: raise("the nodes have the links #{inspect(linked)}, not #{inspect(expected)}")

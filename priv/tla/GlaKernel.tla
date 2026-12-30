@@ -4118,6 +4118,8 @@ GlaMonSeq(S) ==
 GlaInherit(p) ==
   LET tabs == heap[p].tabs
   IN  GlaTabSeq(tabs, {t \in DOMAIN tabs : tabs[t].heir # <<>> /\ tabs[t].heir[1] # p /\ Alive(tabs[t].heir[1])})
+\* Only a transfer with gift data sends a message.
+GlaGifts(p, tabs) == SelectSeq(tabs, LAMBDA t : Len(heap[p].tabs[t].heir) = 2)
 GlaInheritMsg(p, t) ==
   Info(TTup(<<TAtom("ETS-TRANSFER"), t, TPid(p), heap[p].tabs[t].heir[2]>>))
 GlaInherited(p, gla_seq, own) ==
@@ -4138,13 +4140,14 @@ GlaInherited(p, gla_seq, own) ==
 (* behind what the dead process has sent it.                               *)
 GlaTabsGo(p) ==
   /\ halt = <<>> /\ GlaTabsFirst(p)
-  /\ LET gla_seq == GlaInherit(p)
+  /\ LET inherit == GlaInherit(p)
+         gla_seq == GlaGifts(p, inherit)
          mine(i) == {j \in 1..(i - 1) : heap[p].tabs[gla_seq[j]].heir[1] = heap[p].tabs[gla_seq[i]].heir[1]}
          to(i)   == heap[p].tabs[gla_seq[i]].heir[1]
      IN  /\ sys' = [sys EXCEPT !.doomed = @ \cup
                       {<<to(i), GlaInheritMsg(p, gla_seq[i]), p, "mail", SignalPos(p, to(i)) + Cardinality(mine(i))>> :
                          i \in 1..Len(gla_seq)}]
-         /\ heap' = GlaInherited(p, gla_seq, [heap[p] EXCEPT !.tabs = EmptyHeap.tabs])
+         /\ heap' = GlaInherited(p, inherit, [heap[p] EXCEPT !.tabs = EmptyHeap.tabs])
          /\ last' = [act |-> "bury", p |-> p, in |-> <<>>, out |-> <<"gla_tables", Cardinality(DOMAIN heap[p].tabs)>>, loc |-> ""]
          /\ UNCHANGED <<status, st, frame, mbox, result, refc, halt>>
 
@@ -4184,10 +4187,11 @@ GlaBuried(p) ==
          \* third monitor's message came before the second's.)
          before(m) == IF Remote(p, m.by) THEN 0
                       ELSE Cardinality({n \in ondown : n.by = m.by /\ n.ref[2] < m.ref[2]})
-         \* a table with a living heir goes to it, with a message; the
+         \* a table with a living heir goes to it; the
          \* others are deleted. In the order in which p got them.
          inherit  == GlaInherit(p)
-         moves    == [i \in 1..Len(inherit) |-> <<heap[p].tabs[inherit[i]].heir[1], GlaInheritMsg(p, inherit[i])>>]
+         gifts    == GlaGifts(p, inherit)
+         moves    == [i \in 1..Len(gifts) |-> <<heap[p].tabs[gifts[i]].heir[1], GlaInheritMsg(p, gifts[i])>>]
          \* (ERTS: the tables first, then the links, then the monitors)
          ended    == {m.ref : m \in {m \in sys.mons : m.of = p /\ (GlaAsyncSignals \/ ~Remote(p, m.by))}}
          \* (async_signals: :all: the alias ends when the DOWN message arrives, behind those, Reap)

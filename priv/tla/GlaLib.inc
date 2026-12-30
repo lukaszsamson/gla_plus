@@ -645,26 +645,27 @@ EtsProt(opts) == EtsLastOf(opts, {"public", "private"}, "protected")
 EtsKeypos(opts) ==
   LET S == {i \in 1..Len(opts) : IsTup(opts[i], 2) /\ Elem(opts[i], 1) = TAtom("keypos")}
   IN  IF S = {} THEN 1 ELSE IntOf(Elem(opts[CHOOSE i \in S : \A j \in S : j <= i], 2))
+\* OTP 28 added {heir, Pid}: transfer the table without sending a message.
+IsHeirOpt(o) == (IsTup(o, 3) \/ (GlaOtp >= 28 /\ IsTup(o, 2)))
+                /\ Elem(o, 1) = TAtom("heir") /\ IsPid(Elem(o, 2))
+HeirOpt(o) == IsHeirOpt(o) \/ o = TTup(<<TAtom("heir"), TAtom("none")>>)
 \* What ets:new/2 takes; anything else is badarg.
 EtsOptOk(o) ==
   \/ IsAtom(o) /\ o.a \in {"set", "ordered_set", "bag", "duplicate_bag", "public", "protected",
                            "private", "named_table", "compressed"}
   \/ IsTup(o, 2) /\ Elem(o, 1) = TAtom("keypos") /\ IsInt(Elem(o, 2)) /\ Elem(o, 2).i >= 1
-  \/ IsTup(o, 2) /\ Elem(o, 1) = TAtom("heir") /\ Elem(o, 2) = TAtom("none")
-  \/ IsTup(o, 3) /\ Elem(o, 1) = TAtom("heir") /\ IsPid(Elem(o, 2))
+  \/ HeirOpt(o)
   \/ IsTup(o, 2) /\ Elem(o, 1) \in {TAtom("read_concurrency"), TAtom("decentralized_counters")}
                  /\ IsBool(Elem(o, 2))
   \/ IsTup(o, 2) /\ Elem(o, 1) = TAtom("write_concurrency")
                  /\ (IsBool(Elem(o, 2)) \/ Elem(o, 2) = TAtom("auto"))
 
-\* {heir, Pid, Data} among the options (or as the argument of setopts)
-IsHeirOpt(o) == IsTup(o, 3) /\ Elem(o, 1) = TAtom("heir") /\ IsPid(Elem(o, 2))
-HeirOpt(o) == IsHeirOpt(o) \/ o = TTup(<<TAtom("heir"), TAtom("none")>>)
 EtsHeir(opts) ==
   LET S == {i \in 1..Len(opts) : HeirOpt(opts[i])}
   IN  IF S = {} THEN NoHeir
       ELSE LET o == opts[CHOOSE i \in S : \A j \in S : j <= i]
-           IN IF IsHeirOpt(o) THEN <<PidOf(Elem(o, 2)), Elem(o, 3)>> ELSE NoHeir
+           IN IF IsHeirOpt(o) THEN <<PidOf(Elem(o, 2))>> \o SubSeq(o.t, 3, Len(o.t))
+              ELSE NoHeir
 
 \* what monotonic_time reads with the scenario's clock
 ClockNow(h) == Ok(TInt(h.now))
@@ -958,7 +959,7 @@ EtsGiveAway(self, t, pid, data, h) ==
                       EXCEPT !.out = Append(@, <<PidOf(pid), Transfer(t, self, data)>>)]))
 
 \* setopts(Tab, Opt | [Opt]), each option once at most:
-\* {heir, Pid, Data} | {heir, none} | {protection, P}
+\* {heir, Pid, Data} | {heir, Pid} | {heir, none} | {protection, P}
 GlaProtOpt(o) == IsTup(o, 2) /\ Elem(o, 1) = TAtom("protection")
                  /\ Elem(o, 2) \in {TAtom("public"), TAtom("protected"), TAtom("private")}
 EtsSetopts(self, t, opt, h) ==

@@ -86,14 +86,14 @@ defmodule GlaPlus.Step188GlobalResolverNodeTest do
     {"gla_nokill(d) == GnKillOver(d, gla_lk) /\\ ", "gla_nokill(d) == FALSE /\\ "}
   ]
 
-  # A resolver has decided (carol is killed), c has not got the result, both
-  # servers have the nodedown to handle, and the nodes have been connected.
-  # (Not by the locker of an end that has applied the names late.)
+  # Carol's death witnesses the decision. In this two-node exchange each
+  # server puts its peer in gnKnown when it applies the names. CutLink leaves
+  # that pair there until GnNodedown removes it along with the pending
+  # nodedown. GnDown can already have removed the remote name by then.
   @decided """
-  GlaRule == ~(/\\ last.act = "connect" /\\ Len(last.in) < 2 /\\ GnPairs(GlaNodes) \\subseteq sys.gnDowns
-               /\\ \\E gla_p \\in Procs :
-                    /\\ ~status[gla_p].alive /\\ status[gla_p].reason = TAtom("killed")
-                    /\\ ~\\E gla_e \\in sys.gn : gla_e.site = NodeAt(gla_p) /\\ gla_e.pid # gla_p)
+  GlaRule == ~(/\\ last.act = "connect"
+               /\\ ~Alive(carol) /\\ status[carol].reason = TAtom("killed")
+               /\\ GnPairs(GlaNodes) \\subseteq sys.gnDowns /\\ sys.gnKnown = {})
   """
   @no_decision [{"GnDecided(ex, lk) == ex.on", "GnDecided(ex, lk) == FALSE /\\ ex.on"}]
 
@@ -136,6 +136,9 @@ defmodule GlaPlus.Step188GlobalResolverNodeTest do
     if rule do
       change(to, "MC.tla", [{"\nGlaMinInt == ", "\n" <> rule <> "GlaMinInt == "}])
       [head, _] = to |> Path.join("MC.cfg") |> File.read!() |> String.split("INVARIANTS\n")
+
+      # These rules inspect last, which the ordinary VIEW discards.
+      head = String.replace(head, ~r/^VIEW .*\n/m, "")
 
       File.write!(
         Path.join(to, "MC.cfg"),

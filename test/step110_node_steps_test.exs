@@ -230,10 +230,24 @@ defmodule GlaPlus.Step110NodeStepsTest do
   end
 
   @tag :full
-  test "a sleep whose step read what a process of its node changes: found, and checked apart" do
-    {apart, together} = both("doze", [:sleeps_beside, :idle, :idle])
+  test "a sleep after a read of what a process of its node changes: both ends" do
+    {_apart, together} = both("doze", [:sleeps_beside, :idle, :idle])
     assert ends(together, :alice) == [{:ok, false}, {:ok, true}]
-    # GlaDozeOk failed in the first run, where the link was made
+    # Until step 215 the read of the links was in the step that ends in the
+    # sleep: GlaDozeOk failed and the check was done apart. It is a step of
+    # its own now, and the sleep's step reads nothing that others change.
+    assert together?(together)
+  end
+
+  @tag :full
+  test "a sleep whose step read what a process of its node changes: found, and checked apart" do
+    {apart, together} =
+      both("doze_name", [:takes_beside, :gives_up, :idle],
+        nodes: [a: [:alice, :bob], b: [:carol]]
+      )
+
+    assert ends(together, :alice) == [{:ok, false}, {:ok, true}]
+    # GlaDozeOk failed in the first run, where the name was given up
     assert %{distinct: n, why: "GlaDozeOk"} = together.stats.node_steps_first
     assert n < apart.stats.distinct
     refute together?(together)

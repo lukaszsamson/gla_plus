@@ -211,10 +211,11 @@ defmodule GlaPlus.Emit do
     \\* {user, last, after} of Stream.transform, the funs of a %Stream{})
     RECURSIVE IsProcFun(_), HoldsProcFun(_)
     HoldsProcFun(v) ==
-      \\/ IsProcFun(v)
+      \\/ IsFun(v) /\\ (v.f[1] \\in EffFuns \\/ \\E i \\in 1..Len(v.f[3]) : HoldsProcFun(v.f[3][i]))
       \\/ IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : HoldsProcFun(v.t[i])
       \\/ IsList(v) /\\ \\E i \\in 1..Len(v.l) : HoldsProcFun(v.l[i])
-      \\/ IsMap(v) /\\ \\E k \\in DOMAIN v.m : HoldsProcFun(v.m[k])
+      \\/ IsImp(v) /\\ (HoldsProcFun(v.it) \\/ \\E i \\in 1..Len(v.il) : HoldsProcFun(v.il[i]))
+      \\/ IsMap(v) /\\ \\E k \\in DOMAIN v.m : HoldsProcFun(v.m[k]) \\/ HoldsProcFun(k)
     IsProcFun(f) ==
       IsFun(f) /\\ (f.f[1] \\in EffFuns \\/
                     (f.f[1] \\in WrapFuns /\\ \\E i \\in 1..Len(f.f[3]) : HoldsProcFun(f.f[3][i])))
@@ -225,6 +226,9 @@ defmodule GlaPlus.Emit do
     \\* A closure handed to a function that calls it for the elements of a
     \\* list: the elements can be such closures
     MayProcFun(f) == HoldsProcFun(f) \\/ (IsFun(f) /\\ f.f[1] \\in WrapFuns)
+    \\* A name or a link was read in code that is not cut into steps: for
+    \\* BatchProbe more than one use, whatever else the step does.
+    GlaUncut(r, h) == IF r.ok THEN OkH(r.v, [h EXCEPT !.uses = @ + 2]) ELSE r
 
     \\* Propagate a failed call inside a function or out of a process step.
     GlaError(r, h) == ErrC(ErrClass(r), r.v, ErrHeap(r, h))

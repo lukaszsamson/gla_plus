@@ -213,7 +213,7 @@ defmodule Fix.NodeSteps110 do
 
   # ---- the start of a sleep, beside a process of its own node that
   # links itself to the sleeper: what the code before the sleep reads of
-  # its links (in the step that ends in the sleep) is true in the runs
+  # its links (in a step of its own since step 215) is true in the runs
   # where the other was first.
   def sleeps_beside(_b, _c) do
     pid = links_itself(self(), :linked)
@@ -224,6 +224,33 @@ defmodule Fix.NodeSteps110 do
     receive do
       :linked -> linked
     end
+  end
+
+  # ---- the start of a sleep after an :ets.new/2 that finds the name taken.
+  # Without shared_ets that look at a name is no step of its own, and the
+  # process that has the name can give it up.
+  def takes_beside(b, _c) do
+    receive do
+      :go -> :ok
+    end
+
+    send(b, :went)
+    taken = taken?()
+    Process.sleep(10)
+    taken
+  end
+
+  defp taken? do
+    :ets.new(:gla_step110, [:named_table])
+    false
+  rescue
+    ArgumentError -> true
+  end
+
+  def gives_up(a, _c) do
+    :ets.new(:gla_step110, [:named_table])
+    send(a, :go)
+    :ets.delete(:gla_step110)
   end
 
   # ---- a sleep beside a server of its own node that is idle and is told

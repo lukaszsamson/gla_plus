@@ -994,8 +994,11 @@ defmodule GlaPlus.Compiler do
 
     # (and a stream made with a closure that has effects: Stream.map/2
     # with a send in its function. Enumerating it has effects too.)
-    if not tasks and lazy_effects?(modules, beam_dirs),
-      do: Process.put(:gla_task_stream, true)
+    if not tasks and lazy_effects?(modules, beam_dirs) do
+      Process.put(:gla_task_stream, true)
+      # (asked while a stream had none)
+      for {{:gla_effect_target, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+    end
 
     try do
       result = fun.()
@@ -1052,56 +1055,49 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  # Does a module of the scenario hand a closure with effects to a function
-  # of Stream?
+  # Can a stream have a closure with effects? A module of the scenario uses
+  # Stream, and one of them (it can be another: the closure is handed on)
+  # makes such a closure.
   defp lazy_effects?(modules, beam_dirs) do
-    Enum.any?(modules, fn mod ->
-      case Stream in module_atoms(mod, beam_dirs) and core_of(mod, beam_dirs) do
-        {:ok, core} ->
-          Enum.any?(:cerl.module_defs(core), fn {_, def} ->
-            body = :cerl.fun_body(def)
+    Enum.any?(modules, &(Stream in module_atoms(&1, beam_dirs))) and
+      Enum.any?(modules, fn mod ->
+        case core_of(mod, beam_dirs) do
+          {:ok, core} ->
+            Enum.any?(:cerl.module_defs(core), fn {_, def} ->
+              effect_closure_in?(:cerl.fun_body(def), mod)
+            end)
 
-            bound =
-              :cerl_trees.fold(
-                fn node, acc ->
-                  with :let <- :cerl.type(node),
-                       [v] <- :cerl.let_vars(node),
-                       :fun <- :cerl.type(:cerl.let_arg(node)) do
-                    Map.put(acc, :cerl.var_name(v), :cerl.let_arg(node))
-                  else
-                    _ -> acc
-                  end
-                end,
-                %{},
-                body
-              )
+          :error ->
+            false
+        end
+      end)
+  end
 
-            closure = fn arg ->
-              case :cerl.type(arg) do
-                :fun -> arg
-                :var -> bound[:cerl.var_name(arg)]
-                _ -> nil
-              end
-            end
+  defp effect_closure_in?(body, mod) do
+    :cerl_trees.fold(
+      fn node, acc ->
+        acc or
+          case :cerl.type(node) do
+            :fun ->
+              stepful?(:cerl.fun_body(node), mod)
 
-            :cerl_trees.fold(
-              fn node, acc ->
-                acc or
-                  (:cerl.type(node) == :call and :cerl.is_literal(:cerl.call_module(node)) and
-                     :cerl.concrete(:cerl.call_module(node)) == Stream and
-                     Enum.any?(:cerl.call_args(node), fn arg ->
-                       (f = closure.(arg)) != nil and stepful?(:cerl.fun_body(f), mod)
-                     end))
-              end,
-              false,
-              body
-            )
-          end)
+            :literal ->
+              Enum.any?(literal_funs(:cerl.concrete(node)), &stepful_target?/1)
 
-        _ ->
-          false
-      end
-    end)
+            # (&name/arity is bound to a variable before it is used)
+            :let ->
+              arg = :cerl.let_arg(node)
+
+              :cerl.is_c_fname(arg) and
+                stepful_target?({mod, :cerl.fname_id(arg), :cerl.fname_arity(arg)})
+
+            _ ->
+              false
+          end
+      end,
+      false,
+      body
+    )
   end
 
   @doc """
@@ -1772,7 +1768,7 @@ defmodule GlaPlus.Compiler do
                   k = reify(k)
                   {forced, ffv} = hof_call(mfa, vs, ctx, k)
                   Process.put(:gla_loc, here)
-                  {plain, pfv} = inline(ctx.mod, f, a, vs, Map.put(ctx, :nohof, true), k)
+                  {plain, pfv} = inline(ctx.mod, f, a, vs, nohof(ctx, mfa), k)
 
                   test =
                     Enum.map_join(at, " \\/ ", &"MayProcFun(#{elem(Enum.at(vs, &1), 0)})")
@@ -1851,7 +1847,7 @@ defmodule GlaPlus.Compiler do
         case {Map.fetch(env, :cerl.var_name(node)), :cerl.var_name(node)} do
           {{:ok, v}, _} -> kf.(v)
           # a local function used as a value: &name/arity
-          {:error, {f, a}} when is_atom(f) and is_integer(a) -> kf.(local_fun(ctx.mod, f, a, ctx))
+          {:error, {f, a}} when is_atom(f) and is_integer(a) -> kf.(local_fun(ctx.mod, f, a))
           {:error, name} -> unsup("reference to #{inspect(name)}", ctx)
         end
 
@@ -2611,7 +2607,7 @@ defmodule GlaPlus.Compiler do
     proc? =
       ctx.mode == :code and
         Enum.any?(defs, fn {_, fun} ->
-          stepful?(:cerl.fun_body(fun), ctx.mod) or applies_closure?(:cerl.fun_body(fun))
+          stepful?(:cerl.fun_body(fun), ctx.mod) or calls_closure?(:cerl.fun_body(fun), ctx.mod)
         end)
 
     lkid = if proc?, do: fresh("K")
@@ -3764,7 +3760,7 @@ defmodule GlaPlus.Compiler do
                     Process.put(:gla_loc, here)
                     {forced, ffv} = hof_call(mfa, vs, ctx, k)
                     Process.put(:gla_loc, here)
-                    {plain, pfv} = dispatch(mod, fun, vs, Map.put(ctx, :nohof, true), k)
+                    {plain, pfv} = dispatch(mod, fun, vs, nohof(ctx, mfa), k)
                     test = Enum.map_join(at, " \\/ ", &"MayProcFun(#{elem(Enum.at(vs, &1), 0)})")
                     {"IF #{test}\nTHEN #{forced}\nELSE #{plain}", MapSet.union(ffv, pfv)}
                   end)
@@ -4042,23 +4038,10 @@ defmodule GlaPlus.Compiler do
         []
 
       nil ->
-        if translated?(mod, fun, arity) and recursive?(mfa) and hof_fun?(mfa),
+        if translated?(mod, fun, arity) and recursive?(mfa) and calls_closure_target?(mfa),
           do: Enum.to_list(0..(arity - 1)//1),
           else: []
     end
-  end
-
-  # does the function, or one it calls directly, call a closure?
-  defp hof_fun?({mod, fun, arity} = mfa) do
-    applies = fn {m, f, a} ->
-      case fun_def(m, f, a) do
-        {:ok, def} -> applies_closure?(:cerl.fun_body(def))
-        :error -> false
-      end
-    end
-
-    is_map_key(@intrinsics, mfa) or applies.({mod, fun, arity}) or
-      Enum.any?(callees(mfa), applies)
   end
 
   defp hof_plan(mfa, args, env, %{mode: :code} = ctx) do
@@ -4087,44 +4070,45 @@ defmodule GlaPlus.Compiler do
   defp hof_plan_closures(mfa, args, env, ctx) do
     kinds =
       for i <- closure_positions(mfa), node = Enum.at(args, i) do
-        lit_fun =
-          if :cerl.is_literal(node) and is_function(:cerl.concrete(node)),
-            do: :cerl.concrete(node)
+        # A closure in a variable, or a term that can hold one: inside a
+        # function that already runs as process code for its closure, it
+        # is that closure. Elsewhere it is tested when the call happens,
+        # but only in a program that has closures with effects at all (the
+        # second compilation, see Emit): the test doubles the code of the
+        # call.
+        unknown = fn ->
+          cond do
+            Map.get(ctx, :hof) -> :force
+            # (in the branch for "it has none", it has none further in)
+            Map.get(ctx, :nohof) -> :none
+            Process.get(:gla_hof_dynamic) == true -> {:dynamic, i}
+            true -> :none
+          end
+        end
+
+        known = known_fun(node, env)
 
         cond do
-          (known = known_fun(node, env)) != nil and
-              stepful?(:cerl.fun_body(known), ctx.mod) ->
-            :force
+          known != nil ->
+            body = :cerl.fun_body(known)
 
-          known_fun(node, env) != nil and
-              not applies_closure?(:cerl.fun_body(known_fun(node, env))) ->
-            :none
-
-          lit_fun != nil ->
-            info = Function.info(lit_fun)
-
-            if info[:type] == :external and
-                 stepful_target?({info[:module], info[:name], info[:arity]}),
-               do: :force,
-               else: :none
-
-          # A closure in a variable: inside a function that already runs
-          # as process code for its closure, it is that closure. Elsewhere
-          # it is tested when the call happens, but only in a program that
-          # has closures with effects at all (the second compilation, see
-          # Emit): the test doubles the code of the call.
-          # (or one that only calls a closure it captured)
-          :cerl.type(node) in [:var, :fun] ->
             cond do
-              Map.get(ctx, :hof) -> :force
-              # (in the branch for "it has none", it has none further in)
-              Map.get(ctx, :nohof) -> :none
-              Process.get(:gla_hof_dynamic) == true -> {:dynamic, i}
+              stepful?(body, ctx.mod) -> :force
+              calls_closure?(body, ctx.mod) -> unknown.()
+              true -> :none
+            end
+
+          :cerl.is_literal(node) ->
+            funs = literal_funs(:cerl.concrete(node))
+
+            cond do
+              Enum.any?(funs, &stepful_target?/1) -> :force
+              Enum.any?(funs, &calls_closure_target?/1) -> unknown.()
               true -> :none
             end
 
           true ->
-            :none
+            unknown.()
         end
       end
 
@@ -4139,6 +4123,11 @@ defmodule GlaPlus.Compiler do
         :normal
     end
   end
+
+  # In the branch of a test that found no closure with effects among the
+  # arguments there is none further in either, if the function makes none
+  # and gets none from elsewhere.
+  defp nohof(ctx, mfa), do: if(stepful_target?(mfa), do: ctx, else: Map.put(ctx, :nohof, true))
 
   # The call as process code. Enum takes any enumerable: its list first.
   # (One operator per function, shared by every call: the call goes through
@@ -4801,7 +4790,10 @@ defmodule GlaPlus.Compiler do
                # a lookup of a name: the name can be given up before the next step
                {GenServer, :whereis, 1},
                {Process, :whereis, 1},
-               {:erlang, :whereis, 1}
+               {:erlang, :whereis, 1},
+               # ... and what process_info/2 tells (the items the model has)
+               {Process, :info, 2},
+               {:erlang, :process_info, 2}
              ]
 
   @doc "Whether a call ends the current step (a send, a call, a runtime operation)."
@@ -4862,50 +4854,110 @@ defmodule GlaPlus.Compiler do
 
   defp loop_shape(_mod, _fun, _args, _env, _ctx), do: nil
 
-  # Does this code call a closure held in a variable?
-  defp applies_closure?(body) do
-    :cerl_trees.fold(
-      fn node, acc ->
-        acc or
-          (:cerl.type(node) == :apply and
-             (:cerl.type(:cerl.apply_op(node)) != :var or
-                not match?(
-                  {f, a} when is_atom(f) and is_integer(a),
-                  :cerl.var_name(:cerl.apply_op(node))
-                )))
-      end,
-      false,
-      body
-    )
+  # The functions named in a literal (&Mod.fun/arity), wherever in it.
+  defp literal_funs(f) when is_function(f) do
+    info = Function.info(f)
+    if info[:type] == :external, do: [{info[:module], info[:name], info[:arity]}], else: []
   end
 
-  # Does the code call a function that calls a closure (itself or in a
-  # function it calls)? `&do_transform(enum, start, user, &1, &2, nil,
-  # after)`, which is what Stream.transform/4 returns, calls none itself
-  # and hands five on.
-  defp hands_closure_on?(body, mod) do
+  defp literal_funs(t) when is_tuple(t), do: t |> Tuple.to_list() |> literal_funs()
+  defp literal_funs([h | t]), do: literal_funs(h) ++ literal_funs(t)
+  defp literal_funs(m) when is_map(m), do: m |> :maps.to_list() |> literal_funs()
+  defp literal_funs(_), do: []
+
+  # Can this code call a closure that is not written in it: one it is
+  # given, one it captured, one it got from a function or out of a term?
+  # Itself, or in a function it calls however far down, or by handing one
+  # to a library function that calls it. What such a call does (does it
+  # end steps?) is known only when it happens, so the code is there as
+  # process code too, and the call decides (IsProcCall, MayProcFun).
+  defp calls_closure?(body, mod, seen \\ MapSet.new()) do
+    # `let f = fun ... in`: a closure written here. Its body is part of
+    # this code, so calling it says nothing more.
+    known =
+      :cerl_trees.fold(
+        fn node, acc ->
+          with :let <- :cerl.type(node),
+               [v] <- :cerl.let_vars(node),
+               :fun <- :cerl.type(:cerl.let_arg(node)) do
+            MapSet.put(acc, :cerl.var_name(v))
+          else
+            _ -> acc
+          end
+        end,
+        MapSet.new(),
+        body
+      )
+
+    # can this argument hold a closure that calls for more than a look at
+    # the code here?
+    given? = fn arg ->
+      case :cerl.type(arg) do
+        :fun ->
+          false
+
+        :var ->
+          case :cerl.var_name(arg) do
+            {f, a} when is_atom(f) and is_integer(a) -> calls_closure_target?({mod, f, a}, seen)
+            name -> not MapSet.member?(known, name)
+          end
+
+        :literal ->
+          Enum.any?(literal_funs(:cerl.concrete(arg)), &calls_closure_target?(&1, seen))
+
+        _ ->
+          true
+      end
+    end
+
     :cerl_trees.fold(
       fn node, acc ->
         acc or
           case :cerl.type(node) do
             :apply ->
               op = :cerl.apply_op(node)
-
-              with :var <- :cerl.type(op),
-                   {f, a} when is_atom(f) and is_integer(a) <- :cerl.var_name(op) do
-                translated?(mod, f, a) and hof_fun?({mod, f, a})
-              else
-                _ -> false
-              end
+              :cerl.type(op) == :fun or given?.(op)
 
             :call ->
               m = :cerl.call_module(node)
               f = :cerl.call_name(node)
-              a = length(:cerl.call_args(node))
+              args = :cerl.call_args(node)
 
-              :cerl.is_literal(m) and :cerl.is_literal(f) and
-                translated?(:cerl.concrete(m), :cerl.concrete(f), a) and
-                hof_fun?({:cerl.concrete(m), :cerl.concrete(f), a})
+              if :cerl.is_literal(m) and :cerl.is_literal(f) do
+                mfa = {:cerl.concrete(m), :cerl.concrete(f), length(args)}
+
+                case {mfa, @intrinsics[mfa]} do
+                  {{:erlang, :apply, 2}, _} ->
+                    given?.(hd(args))
+
+                  # (apply(erlang, apply, [F, Args]) is one of these)
+                  {{:erlang, :apply, 3}, _} ->
+                    [am, af, list] = args
+
+                    case {:cerl.is_literal(am) and :cerl.is_literal(af), list_elements(list)} do
+                      {true, {:ok, elems}} ->
+                        calls_closure_target?(
+                          {:cerl.concrete(am), :cerl.concrete(af), length(elems)},
+                          seen
+                        )
+
+                      _ ->
+                        true
+                    end
+
+                  # (Enum over a stream calls the closures of the stream)
+                  {{Enum, _, _}, {_, self?, _}} ->
+                    Process.get(:gla_lazy_enum) == true or (self? and Enum.any?(args, given?))
+
+                  {_, {_, self?, _}} ->
+                    self? and Enum.any?(args, given?)
+
+                  _ ->
+                    calls_closure_target?(mfa, seen)
+                end
+              else
+                true
+              end
 
             _ ->
               false
@@ -4916,13 +4968,125 @@ defmodule GlaPlus.Compiler do
     )
   end
 
-  # Does this code have something that ends a step: an effect, or with
-  # tables shared between processes a use of a table?
-  defp stepful?(body, mod) do
-    with_ets_steps(fn -> effectful?(body, mod, MapSet.new()) end)
+  defp calls_closure_target?(mfa, seen \\ MapSet.new()) do
+    key = {:gla_effect_target, :calls_closure, mfa}
+    reached(key, true, MapSet.size(seen) == 0, fn -> calls_closure_target1(mfa, seen) end)
   end
 
-  defp stepful_target?(mfa), do: with_ets_steps(fn -> effect_target?(mfa, MapSet.new()) end)
+  defp calls_closure_target1({mod, fun, arity}, seen) do
+    {mod, fun} = stub(mod, fun, arity) || {mod, fun}
+    mfa = {mod, fun, arity}
+
+    cond do
+      # (a protocol call for what the value is: the function of a stream)
+      mod == Enumerable or mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] ->
+        true
+
+      is_map_key(@intrinsics, mfa) ->
+        elem(@intrinsics[mfa], 1) or (mod == Enum and Process.get(:gla_lazy_enum) == true)
+
+      # (what starts a process with a closure does not call it)
+      sys_call?(mfa) or mfa in @erpc_mfa or mfa in @spawn3 or mfa in @starts ->
+        false
+
+      is_map_key(@prelude, mfa) ->
+        {pf, defaults} = @prelude[mfa]
+        calls_closure_in?({GlaPlus.Prelude, pf, arity + length(defaults)}, seen)
+
+      translated?(mod, fun, arity) ->
+        calls_closure_in?(mfa, seen)
+
+      true ->
+        false
+    end
+  end
+
+  defp calls_closure_in?({mod, fun, arity} = mfa, seen) do
+    case fun_def(mod, fun, arity) do
+      {:ok, def} -> calls_closure?(:cerl.fun_body(def), mod, MapSet.put(seen, mfa))
+      :error -> false
+    end
+  end
+
+  # Does this code read a place where a closure can have been put: the
+  # process dictionary, a table?
+  defp reads_store?(body, mod, seen \\ MapSet.new()) do
+    :cerl_trees.fold(
+      fn node, acc ->
+        acc or
+          case :cerl.type(node) do
+            :apply ->
+              case :cerl.type(:cerl.apply_op(node)) == :var and
+                     :cerl.var_name(:cerl.apply_op(node)) do
+                {f, a} when is_atom(f) and is_integer(a) -> store_target?({mod, f, a}, seen)
+                _ -> false
+              end
+
+            :call ->
+              m = :cerl.call_module(node)
+              f = :cerl.call_name(node)
+
+              :cerl.is_literal(m) and :cerl.is_literal(f) and
+                store_target?(
+                  {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))},
+                  seen
+                )
+
+            _ ->
+              false
+          end
+      end,
+      false,
+      body
+    )
+  end
+
+  defp store_target?({mod, fun, arity} = mfa, seen) do
+    cond do
+      mod == :ets or is_map_key(@pdict, mfa) or mfa in [{:erlang, :get, 0}, {Process, :get, 0}] ->
+        true
+
+      not translated?(mod, fun, arity) ->
+        false
+
+      true ->
+        reached(
+          {:gla_effect_target, :reads_store, mfa},
+          true,
+          MapSet.size(seen) == 0,
+          fn ->
+            case fun_def(mod, fun, arity) do
+              {:ok, def} -> reads_store?(:cerl.fun_body(def), mod, MapSet.put(seen, mfa))
+              :error -> false
+            end
+          end
+        )
+    end
+  end
+
+  # In a program that has closures with effects: code that calls a closure
+  # and reads a place where one can be. Nothing it is given or captured
+  # shows that closure.
+  defp stored_closure?(body, mod) do
+    Process.get(:gla_hof_dynamic) == true and calls_closure?(body, mod) and
+      reads_store?(body, mod)
+  end
+
+  defp stored_closure_target?(mfa) do
+    Process.get(:gla_hof_dynamic) == true and calls_closure_target?(mfa) and
+      store_target?(mfa, MapSet.new())
+  end
+
+  # Does this code have something that ends a step: an effect, or with
+  # tables shared between processes a use of a table? (Or can it call a
+  # closure that has, which nothing outside shows?)
+  defp stepful?(body, mod) do
+    with_ets_steps(fn -> effectful?(body, mod, MapSet.new()) end) or stored_closure?(body, mod)
+  end
+
+  defp stepful_target?(mfa) do
+    with_ets_steps(fn -> effect_target?(mfa, MapSet.new()) end) or stored_closure_target?(mfa)
+  end
 
   defp with_ets_steps(fun) do
     Process.put(:gla_ets_steps, Process.get(:gla_shared_ets) == true)
@@ -4962,6 +5126,21 @@ defmodule GlaPlus.Compiler do
 
                   dynamic_effect?(mod, am, af, arity, seen)
 
+                # Function.capture/3 and &mod.fun/1 with the module in a
+                # variable: as the call of what is captured
+                lit? and
+                    {:cerl.concrete(m), :cerl.concrete(f), length(args)} ==
+                      {:erlang, :make_fun, 3} ->
+                  [am, af, n] = args
+
+                  dynamic_effect?(
+                    mod,
+                    am,
+                    af,
+                    if(:cerl.is_literal(n), do: :cerl.concrete(n)),
+                    seen
+                  )
+
                 lit? ->
                   effect_target?({:cerl.concrete(m), :cerl.concrete(f), length(args)}, seen)
 
@@ -4978,18 +5157,19 @@ defmodule GlaPlus.Compiler do
                 _ -> false
               end
 
-            # A local capture such as &notify/1 can be the body of
-            # Enum.each. Core binds the function name to a variable
-            # instead of writing a fun whose body this fold would visit.
-            :let ->
-              arg = :cerl.let_arg(node)
-
-              if :cerl.is_c_fname(arg) do
-                {f, a} = :cerl.var_name(arg)
-                effect_target?({mod, f, a}, seen)
-              else
-                false
+            # A function that is not written here but named (&notify/1,
+            # &Mod.notify/1, &Process.whereis/1): it is there to be
+            # called, by this code or by what it is handed to. Core
+            # Erlang has the name of a local one as a variable and the
+            # other as a literal, alone or inside a tuple, list or map.
+            :var ->
+              case :cerl.var_name(node) do
+                {f, a} when is_atom(f) and is_integer(a) -> effect_target?({mod, f, a}, seen)
+                _ -> false
               end
+
+            :literal ->
+              Enum.any?(literal_funs(:cerl.concrete(node)), &effect_target?(&1, seen))
 
             :letrec ->
               match?({:ok, _}, receive_shape(node))
@@ -5493,12 +5673,11 @@ defmodule GlaPlus.Compiler do
           do: bif("ProcessNode", vs ++ [{heap(), no_fv()}], ctx, k),
           else: bif("NodeOf", vs, ctx, k)
 
-      # A lookup of a name is a step of its own where the code can be cut
-      # into steps: the process behind the name can end, or give the
-      # name up, before what the caller does next with the pid. (It counts
-      # as an effect, so a function with a lookup is cut into steps too;
-      # only where no step can be made, as in a guard, is it read with
-      # the rest.)
+      # A lookup of a name is a step of its own: the process behind the
+      # name can end, or give the name up, before what the caller does next
+      # with the pid. (It counts as an effect, so a function with a lookup
+      # is cut into steps too, however it is reached: effectful?. Where no
+      # step can be made the pass is not exhaustive: uncut_read.)
       {mod, fun, arity} == {GenServer, :whereis, 1} and ctx.mode not in [:fun, :guard] ->
         via_or(:via_whereis, vs, {"GlaViaAsk", hd(vs)}, ctx, k, fn vs, k ->
           effect(
@@ -5514,7 +5693,7 @@ defmodule GlaPlus.Compiler do
         via_or(:via_whereis, vs, {"GlaViaAsk", hd(vs)}, ctx, k, fn vs, k ->
           [{x, fv}] = vs
           found = {"WhereisG(GlaRefHere(#{x}, #{heap()}), #{heap()})", fv}
-          bif("GlaWhereis", vs ++ [{heap(), MapSet.new()}, found], ctx, k)
+          uncut_read("GlaWhereis", vs, ctx, k, [found])
         end)
 
       # is this a function of a module of the scenario (names by :via)?
@@ -5542,10 +5721,22 @@ defmodule GlaPlus.Compiler do
         effect("OCallT", vs, ctx, k, :result)
 
       # process_info(self(), :links): supervisor.erl asks, to know whether
-      # the EXIT message of a child that is gone is still to come
+      # the EXIT message of a child that is gone is still to come. The other
+      # end of a link can end or unlink before the caller does anything
+      # else: a step of its own, as whereis/1 is.
       {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
           elem(Enum.at(vs, 1), 0) == "TAtom(\"links\")" ->
-        bif("InfoLinks", [{"self", no_fv()}, hd(vs), {heap(), MapSet.new()}], ctx, k)
+        if ctx.mode in [:fun, :guard] do
+          uncut_read("InfoLinks", [{"self", no_fv()}, hd(vs)], ctx, k)
+        else
+          effect(
+            "OSys",
+            [{"\"gla_info_links\"", no_fv()}, {"<<" <> codes([hd(vs)]) <> ">>", fvs([hd(vs)])}],
+            ctx,
+            k,
+            :choice
+          )
+        end
 
       {mod, fun, arity} in [{Process, :info, 2}, {:erlang, :process_info, 2}] and
           elem(Enum.at(vs, 1), 0) == "TAtom(\"trap_exit\")" ->
@@ -5563,12 +5754,7 @@ defmodule GlaPlus.Compiler do
         # exit signal this process sent it before (as alive?/1 does). The
         # answer is a step of its own, as that of whereis/1.
         if ctx.mode in [:fun, :guard] do
-          bif(
-            "InfoRegName",
-            [hd(vs), {dead, MapSet.new()}, {none, MapSet.new()}, {heap(), MapSet.new()}],
-            ctx,
-            k
-          )
+          uncut_read("InfoRegName", [hd(vs), {dead, no_fv()}, {none, no_fv()}], ctx, k)
         else
           args = [hd(vs), {dead, no_fv()}, {none, no_fv()}]
 
@@ -5605,12 +5791,7 @@ defmodule GlaPlus.Compiler do
       {mod, fun, arity} in [{Process, :whereis, 1}, {:erlang, :whereis, 1}] ->
         none = if mod == Process, do: "nil", else: "undefined"
 
-        bif(
-          "WhereisA",
-          vs ++ [{"TAtom(\"#{none}\")", MapSet.new()}, {heap(), MapSet.new()}],
-          ctx,
-          k
-        )
+        uncut_read("WhereisA", vs ++ [{"TAtom(\"#{none}\")", no_fv()}], ctx, k)
 
       mod == Kernel and fun == :inspect and arity in [1, 2] ->
         assume(
@@ -5893,6 +6074,19 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # A read of something that other processes change, in code that cannot be
+  # cut into steps (a closure that an operator calls): it is read with what
+  # surrounds it, and a pass that met one says that it is not exhaustive
+  # (GlaUncut, BatchProbe).
+  # (`more`: what the operator takes after the heap)
+  defp uncut_read(op, vs, ctx, k, more \\ []) do
+    args = vs ++ [{heap(), no_fv()} | more]
+
+    if ctx.mode == :fun,
+      do: hbif("GlaUncut", [{"#{op}(#{codes(args)})", fvs(args)}], ctx, k, false),
+      else: bif(op, args, ctx, k)
+  end
+
   # An operator that may change the heap: it takes the current heap as its
   # last argument and returns OkH(value, heap) or Err(reason).
   defp hbif(op, vs, ctx, k, uses_tables \\ true) do
@@ -6045,8 +6239,7 @@ defmodule GlaPlus.Compiler do
     if stepful?(:cerl.fun_body(node), ctx.mod), do: effect_closure()
 
     proc =
-      if stepful?(:cerl.fun_body(node), ctx.mod) or applies_closure?(:cerl.fun_body(node)) or
-           hands_closure_on?(:cerl.fun_body(node), ctx.mod) do
+      if stepful?(:cerl.fun_body(node), ctx.mod) or calls_closure?(:cerl.fun_body(node), ctx.mod) do
         fn ->
           {pbody, _} =
             with_heap("h", fn -> comp(:cerl.fun_body(node), env2, proc_ctx(ctx), tail_k()) end)
@@ -6069,89 +6262,55 @@ defmodule GlaPlus.Compiler do
   end
 
   # &name/arity of a local function, as a closure that captures nothing.
-  defp local_fun(mod, f, a, ctx) do
-    params = for _ <- 1..a//1, do: fresh("x")
-    here = Process.get(:gla_loc)
-    args = Enum.map(params, &{&1, MapSet.new([&1])})
-    {body, _} = with_heap("h", fn -> inline(mod, f, a, args, %{ctx | mode: :fun}, fun_tail()) end)
-    Process.put(:gla_loc, here)
-
-    proc =
-      if stepful_target?({mod, f, a}) do
-        effect_closure()
-
-        fn ->
-          {pbody, _} =
-            with_heap("h", fn -> inline(mod, f, a, args, proc_ctx(ctx), tail_k()) end)
-
-          Process.put(:gla_loc, here)
-          pbody
-        end
-      end
-
-    # (&name/arity is one function of the module, wherever it is written)
-    key = {:local, mod, f, a}
-
-    id =
-      case Process.get(:gla_remote_funs)[key] do
-        nil ->
-          id = register_fun(a, params, body, "&#{f}/#{a}", proc, proc != nil)
-          Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, id))
-          id
-
-        id ->
-          id
-      end
-
-    {"TFun(#{id}, #{a}, <<>>)", no_fv()}
+  defp local_fun(mod, f, a) do
+    args = for i <- 1..a//1, do: :cerl.c_var(:"gla$arg#{i}")
+    call = :cerl.c_apply(:cerl.c_fname(f, a), args)
+    named_fun({:local, mod, f, a}, mod, "&#{f}/#{a}", args, call, nil, {mod, f, a})
   end
 
   # &Mod.name/arity, as a closure that captures nothing. The same reference
   # is the same value wherever it is written.
   defp remote_fun(mod, f, a, ctx) do
-    key = {mod, f, a}
+    args = for i <- 1..a//1, do: :cerl.c_var(:"gla$arg#{i}")
+    call = :cerl.c_call(:cerl.c_atom(mod), :cerl.c_atom(f), args)
+    what = "&#{inspect(mod)}.#{f}/#{a}"
+    named_fun({:remote, mod, f, a}, ctx.mod, what, args, call, {mod, f, a}, {mod, f, a})
+  end
 
+  # A function that is named and not written out: a closure whose body is
+  # the call. (Of its own, not of the place it is named at: the function
+  # can be the one it is named in.) As process code too where a call can
+  # end a step, as for `fn` (define_closure).
+  defp named_fun(key, mod, what, vars, call, mfa, target) do
     case Process.get(:gla_remote_funs)[key] do
       nil ->
-        params = for _ <- 1..a//1, do: fresh("x")
         here = Process.get(:gla_loc)
-        args = Enum.map(params, &{&1, MapSet.new([&1])})
+        params = for _ <- vars, do: fresh("x")
+        env = bind_params(vars, params)
 
-        {body, _} =
-          with_heap("h", fn -> dispatch(mod, f, args, %{ctx | mode: :fun}, fun_tail()) end)
+        body = fn mode, k ->
+          fn ->
+            {code, _} =
+              with_heap("h", fn ->
+                comp(call, env, %{mod: mod, stack: [], mode: mode, rec: false}, k.())
+              end)
 
-        Process.put(:gla_loc, here)
-
-        proc =
-          if stepful_target?(key) do
-            effect_closure()
-
-            fn ->
-              {pbody, _} =
-                with_heap("h", fn -> dispatch(mod, f, args, proc_ctx(ctx), tail_k()) end)
-
-              Process.put(:gla_loc, here)
-              pbody
-            end
+            Process.put(:gla_loc, here)
+            code
           end
+        end
+
+        eff = stepful_target?(target)
+        if eff, do: effect_closure()
+        proc = if eff or calls_closure_target?(target), do: body.(:code, &tail_k/0)
 
         id =
-          register_fun(
-            a,
-            params,
-            body,
-            "&#{inspect(mod)}.#{f}/#{a}",
-            proc,
-            proc != nil,
-            {mod, f, a}
-          )
+          register_fun(length(vars), params, body.(:fun, &fun_tail/0), what, proc, eff, mfa, key)
 
-        value = {"TFun(#{id}, #{a}, <<>>)", no_fv()}
-        Process.put(:gla_remote_funs, Map.put(Process.get(:gla_remote_funs), key, value))
-        value
+        {"TFun(#{id}, #{length(vars)}, <<>>)", no_fv()}
 
-      value ->
-        value
+      id ->
+        {"TFun(#{id}, #{length(vars)}, <<>>)", no_fv()}
     end
   end
 
@@ -6161,7 +6320,7 @@ defmodule GlaPlus.Compiler do
 
   # `eff`: the closure has effects of its own. One that is process code
   # only because it calls a closure it captured has effects when that one has.
-  defp register_fun(arity, params, body, what, proc, eff, mfa \\ nil, key \\ nil) do
+  defp register_fun(arity, params, body, what, proc, eff, mfa, key) do
     st = Process.get(:gla_state)
     id = length(st.funs) + 1
     op = "F#{id}"
@@ -6574,8 +6733,26 @@ defmodule GlaPlus.Compiler do
 
     cond do
       recursive?(mfa) and ctx.mode == :code and
-          (stepful_target?(mfa) or (Map.get(ctx, :hof) == true and hof_fun?(mfa))) ->
+          (stepful_target?(mfa) or (Map.get(ctx, :hof) == true and calls_closure_target?(mfa))) ->
         effect_loop(mfa, vs, ctx, k)
+
+      # It has no effect of its own and calls a closure: whether one with
+      # effects is among the arguments is asked here, for the calls that
+      # have not asked it (hof_plan): that of a computed target, that of a
+      # named function.
+      recursive?(mfa) and ctx.mode == :code and Process.get(:gla_hof_dynamic) == true and
+        vs != [] and not Map.get(ctx, :nohof, false) and not Map.get(ctx, :noframes, false) and
+          calls_closure_target?(mfa) ->
+        here = Process.get(:gla_loc)
+
+        with_names(vs, [], fn vs ->
+          k = reify(k)
+          {forced, ffv} = hof_call(mfa, vs, ctx, k)
+          Process.put(:gla_loc, here)
+          {plain, pfv} = hbif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k)
+          test = Enum.map_join(vs, " \\/ ", &"MayProcFun(#{elem(&1, 0)})")
+          {"IF #{test}\nTHEN #{forced}\nELSE #{plain}", MapSet.union(ffv, pfv)}
+        end)
 
       recursive?(mfa) ->
         hbif(rec_operator(mfa, ctx), [{"self", no_fv()} | vs], ctx, k)
@@ -7189,12 +7366,22 @@ defmodule GlaPlus.Compiler do
       else: :error
   end
 
+  defp unfold_literal(m) when is_map(m) do
+    if has_fun?(m) do
+      pairs =
+        for {k, v} <- :maps.to_list(m),
+            do: :cerl.c_map_pair(:cerl.abstract(k), :cerl.abstract(v))
+
+      # (cerl has no skeleton for a map: c_map/1 would make the literal again)
+      {:ok, {:c_map, [], :cerl.abstract(%{}), pairs, false}}
+    else
+      :error
+    end
+  end
+
   defp unfold_literal(_), do: :error
 
-  defp has_fun?(f) when is_function(f), do: :erlang.fun_info(f, :type) == {:type, :external}
-  defp has_fun?(t) when is_tuple(t), do: t |> Tuple.to_list() |> Enum.any?(&has_fun?/1)
-  defp has_fun?([h | t]), do: has_fun?(h) or has_fun?(t)
-  defp has_fun?(_), do: false
+  defp has_fun?(term), do: literal_funs(term) != []
 
   # Base.encode64 inlines a 4096-element tuple at every lookup. Give
   # large integer tables a constant operator so TLC evaluates each once.

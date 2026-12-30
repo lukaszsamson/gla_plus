@@ -1649,7 +1649,7 @@ defmodule GlaPlus.Check do
     ) ++
       if(~s("GLA_ETS_BATCH") in lines,
         do: [
-          "several uses of shared tables ran as one step (inside a closure a library function calls): what other processes could do between them was not explored"
+          "several uses of shared tables ran as one step (inside a closure a library function calls), or the step had a lookup of a name in such a closure: what other processes could do between them was not explored"
         ],
         else: []
       ) ++
@@ -3225,6 +3225,9 @@ defmodule GlaPlus.Check do
 
   defp describe_out(["sys", "gla_info_name", [pid | _]]),
     do: "process_info(#{short(pid, 40)}, :registered_name)"
+
+  defp describe_out(["sys", "gla_info_links", [pid | _]]),
+    do: "process_info(#{short(pid, 40)}, :links)"
 
   defp describe_out(["sys", op, args]),
     do: "#{op}(#{Enum.map_join(args, ", ", &short(&1, 40))})"

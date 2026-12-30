@@ -1740,6 +1740,11 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE SysOk(IF ~Alive(q) THEN g2[2]
                              ELSE IF dyn # {} THEN tag((CHOOSE e \in dyn : TRUE)[1])
                              ELSE IF StaticName(q) # Nil THEN tag(StaticName(q)) ELSE g2[3], sys, mb)
+    \* process_info(self(), links): see InfoLinks
+    [] op = "gla_info_links" ->
+         IF ~IsPid(g2[1]) THEN SysBad
+         ELSE IF PidOf(g2[1]) # p THEN SysUnsup("process_info(pid, :links) or (pid, :trap_exit) of a process other than the caller")
+         ELSE SysOk(TTup(<<TAtom("links"), TList(PidSeq(LinkedTo(p)))>>), sys, mb)
     [] op = "erpc" ->
          IF g2[3] = TAtom("spawn") /\ (GlaHalts \/ GlaCuts \/ GlaConnectAll \/ g2[1] \notin GlaNodes \/ Apart(p, g2[1]))
          THEN SysUnsup("Node.spawn requires a stable connection")

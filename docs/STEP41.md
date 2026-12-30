@@ -10629,8 +10629,8 @@ Limits:
   message apart can tell.
 - `NoWaitCycle` takes a server that has the call in its callback for the one that owes
   the answer. A program in which it hands the tag to another process, and that one
-  answers by hand while the server calls the caller, can be reported wrongly. With
-  `GenServer.reply/2` in the program the check is off.
+  answers by hand while the server calls the caller, can be reported wrongly (until
+  step 217). With `GenServer.reply/2` in the program the check is off.
 
 Validation. On the kernel before the step, 60 of the 152 tests of `step214_calls`, 156 of
 the 158 of `step214_replies` (cases share runs of TLC, and one that stops a check fails
@@ -10876,7 +10876,8 @@ Test-only rules of steps 187 and 188 read `last` under the VIEW as well. Step
 decision nobody connects the two before one of their servers is done", is
 broken when its answer is kept, on `90c1491` too. Either the rule is too
 strict or the `:global` model has a step too many. Not looked into; the test is
-as it was, and shows less than its name says.
+as it was, and shows less than its name says. (Settled in step 217: the
+rule was too strict.)
 
 **2A5, `no_orphan_workers`, `covers_workers`.** The last state of a dead owner
 still gave it children: orphans passed, and workers that ended with it were
@@ -10903,3 +10904,53 @@ of 6. The lag itself is not modelled.
 Limits: a worker with a loop of its own that takes its owner's `EXIT` and then
 some steps to end is an orphan in `invariants:` meanwhile; fairness of the
 `:global` exchange still depends on locks that are free only at moments.
+
+## Step 217. Wait cycles that somebody can answer, two controls, large integers
+
+**`NoWaitCycle`.** A server gives the tag of its call to a helper and calls the
+caller back; the helper's `send(pid, {tag, reply})` ends the cycle. The check
+had a counterexample there. The kernel reports a cycle at once only if no process
+outside it has a tag of its calls, or can get one (terms of frames, state,
+dictionary, tables, mailbox, messages, timers, `:persistent_term`, `Registry`).
+Any other cycle is an open question, and the search goes on. If it finds nothing
+else, a second search prints the steps from such states; the states with no way to
+an answer are deadlocks (a helper that keeps the tag and loops for ever), and a
+third search finds the run to the first.
+
+The first version (`74b65ab`) searched for an answer from the one state that
+failed, then searched all again without the states of that path.
+
+| Scenario | `74b65ab` | Now |
+|---|---|---|
+| helper answers | pass, 3 runs of TLC | pass, 2 |
+| ... beside a client of 5 steps | pass, 25 runs, 71 s | pass, 2 runs, 5 s |
+| ... its answer comes after another cycle is over | inconclusive, 120 s | pass, 2 runs, 86 s |
+| real deadlock beside three clients of 100 steps | inconclusive, 60 s | counterexample, 4 s |
+| helper waits for a timer that `max_timer_fires: 0` keeps | counterexample | inconclusive, says why |
+
+(One run each, on a machine that was busy.) Limits: the second search prints
+about 10 KB a step and gives up after 30,000 steps (inconclusive). A random
+search does not ask the second question. A tag that an outside process could
+read with `Process.info/2` or `:sys.get_state/1` from a process of the cycle is
+not looked for. The check is still off when the program has `GenServer.reply/2`.
+
+**Step 188's rule was too strict; the model was right.** In the run both servers
+have applied the names and told their lockers. The link goes, the `DOWN` takes
+the winner's row away before the `nodedown` is handled, and a locker that deletes
+its lock connects the nodes again (`resolved/5` sends `cancel`, the locker runs
+`delete_global_lock`, a `gen_server:multi_call`). The rule took "no row of
+the winner" for "has not applied". It now asks for `known` (`742df2b`). The
+mutant without the decision still breaks it, and a second rule shows that the
+step above is reached. On real nodes: `test/support/probes/global/applied_then_cut.exs`.
+
+**Step 127's controls `timer` and `due` are gone.** Since step 216 a timer, `:pg`
+and `Registry` wait for `Calm` only, which does not look at messages between nodes.
+So they commute with a send that goes first, and the mutated rule is equivalent.
+With both the guard `~GlaSettles({})` and the clause of `gla_far.bad` left out, 36
+generated programs and 24 grown ones had the ends of the steps apart. The guard
+stays in the kernel: it costs a second search at times, and loses nothing.
+
+**Integers outside TLC's range.** `:gen_server.receive_response/2` compares its
+timeout with 4294967295, and the check stopped there. A comparison with such a
+literal is now decided when the code is translated, since no integer of the model
+reaches it. Arithmetic with one still stops the check.

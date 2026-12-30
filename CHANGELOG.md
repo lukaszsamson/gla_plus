@@ -29,6 +29,12 @@
 - A call can be answered by a plain `send(pid, {tag, reply})`, also from a
   process that received the `:"$gen_call"` message itself, or through the alias
   in the tag. The check reported a deadlock before.
+- Calls that wait for each other in a cycle are no counterexample of
+  `NoWaitCycle` when a process outside the cycle answers one of them. A cycle
+  is still reported if that process has the tag and never answers.
+- A comparison with an integer literal outside TLC's range (`T =< 4294967295`)
+  works. `:gen_server.receive_response/2`, `:timer` and `:erpc` have such
+  guards. Arithmetic with one still stops the check.
 - `GenServer.reply/2` to a `from` that has no pid in front returns `:ok`, as
   OTP's does. A gen_statem's `{:reply, from, reply}` action with such a `from`
   ends the machine. Both stopped the check or raised before.

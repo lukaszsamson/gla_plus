@@ -247,6 +247,13 @@ defmodule Fix.ViaMods do
   # (GenServer.call/3 refuses a time before it asks for the name)
   defp op(:bad_time, name), do: GenServer.call(name, :get, -1)
 
+  def marker do
+    :gen_server.start({:"$gla_via", Odd, :it}, Server, {:ret, {:ok, 1}}, [])
+    :started
+  catch
+    :error, reason -> reason
+  end
+
   # ---- a start: what it returns, who was asked for what in which order,
   # what the table of names has then, and that no message is left
 

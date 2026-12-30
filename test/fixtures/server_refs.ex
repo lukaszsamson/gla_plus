@@ -72,6 +72,11 @@ defmodule Fix.ServerRefs do
     ]
   end
 
+  def down_name do
+    for op <- [:erl_stop, :sm_stop, :terminate_infinity],
+        do: out(nil, fn -> op(op, {:down, node()}) end)
+  end
+
   # What is given for a server. Those of the first list name none (or one
   # that is not there); the server is alive all the time.
   def refs do

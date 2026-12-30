@@ -143,7 +143,7 @@ GlaWhereis(x, h, gla_found) ==
   ELSE IF GlaNamedAt(x) /\ x.t[2] # h.site THEN Ok(x) ELSE gla_found
 \* The name of a server that the start has looked up already: the new process
 \* registers it with Module's function before init/1 (GlaNaming).
-GlaViaName(t) == Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_via")
+GlaViaName(t) == DOMAIN t = {"t", "gla_via"}
 \* The first tuple of a list with the atom k in front, as lists:keyfind/3
 \* finds it (whatever its size), or 0.
 GlaFirstOpt(gla_opts, k) ==
@@ -153,6 +153,13 @@ GlaViaOpt(gla_opts) ==
   /\ IsList(gla_opts)
   /\ LET i == GlaFirstOpt(gla_opts.l, "name")
      IN i # 0 /\ Len(gla_opts.l[i].t) = 2 /\ GlaViaAsk(gla_opts.l[i].t[2])
+\* Only via_spawn, after a successful lookup, may mark the name. An
+\* ordinary tuple supplied by the caller must never enter GlaNaming.
+GlaViaStart(gla_args) ==
+  LET gla_mark(x) == [t |-> x.t, gla_via |-> TRUE]
+  IN  IF Len(gla_args) = 5 THEN [gla_args EXCEPT ![5] = gla_mark(@)]
+      ELSE LET i == GlaFirstOpt(gla_args[3].l, "name")
+           IN [gla_args EXCEPT ![3].l[i].t[2] = gla_mark(@)]
 \* An option of spawn_opt: of a start: "" if the process starts and the
 \* model has nothing to add, "badarg" if every release refuses it, else why
 \* the check stops (docs/STEP41.md, step 210, has the table of the BEAM).

@@ -202,6 +202,14 @@ defmodule GlaPlus.Step213ViaModulesTest do
 
   # ---- what stops the check, and what it says
   @tag :full
+  test "a user tuple cannot mark a start as already looked up" do
+    assert beam(:marker, []) == :badarg
+    {r, _} = ModelBatch.run(nil, @scenario, Fix, [{:marker, :marker, []}], :marker)
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "with a name other than"
+  end
+
+  @tag :full
   test ":global stays the model's own, also as a module of the scenario" do
     group = [{:call, :unknown, [:call, :global]}]
     {r, _} = ModelBatch.run(nil, Map.put(@scenario, :modules, [:global]), Fix, group, :call)

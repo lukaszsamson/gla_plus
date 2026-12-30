@@ -31,6 +31,12 @@ defmodule GlaPlus.Step214CallsTest do
 
   defp beam(fun, args), do: Task.await(Task.async(Fix, fun, args), 10_000)
 
+  test "a server named :down on this node is a local reference" do
+    {r, results} = ModelBatch.run(nil, @scenario, Fix, [{:down, :down_name, []}], :down)
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert results == [beam(:down_name, [])]
+  end
+
   @fast [:whereis, :call, :erl_call, :cast, :stop, :erl_stop, :terminate, :sm_call]
   @slow ~w(whereis_closure erl_call_infinity sm_call_clean erl_cast sm_cast stop_time
            erl_stop_time sm_stop terminate_infinity get_state agent_get agent_update agent_cast

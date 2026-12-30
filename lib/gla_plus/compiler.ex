@@ -5893,7 +5893,7 @@ defmodule GlaPlus.Compiler do
 
         effect(
           "OSys",
-          [{"\"start\"", no_fv()}, {"<<" <> codes(vs) <> ">>", fvs(vs)}],
+          [{"\"start\"", no_fv()}, {"GlaViaStart(<<" <> codes(vs) <> ">>)", fvs(vs)}],
           ctx,
           k,
           :choice

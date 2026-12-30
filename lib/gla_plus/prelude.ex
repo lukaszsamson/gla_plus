@@ -46,7 +46,7 @@ defmodule GlaPlus.Prelude do
       {:down, site} ->
         exit({:nodedown, site})
 
-      server ->
+      {:ok, server} ->
         case GenServer.whereis(server) do
           nil -> exit(:noproc)
           pid -> proc_stop(pid, reason, timeout)
@@ -57,7 +57,7 @@ defmodule GlaPlus.Prelude do
   # The clauses of gen:do_for_proc/2 that GenServer.whereis/1 has not:
   # {X, node()} is X, whatever that is, and {_, Node} is a name of another
   # node, which only the monitor finds to be no name.
-  defp gen_server_ref({:global, _} = server), do: server
+  defp gen_server_ref({:global, _} = server), do: {:ok, server}
 
   defp gen_server_ref({server, site}) when site == node() and not is_atom(server),
     do: gen_server_ref(server)
@@ -70,7 +70,7 @@ defmodule GlaPlus.Prelude do
        when is_atom(site) and site != node() and not is_atom(server),
        do: :erlang.error(:badarg)
 
-  defp gen_server_ref(server), do: server
+  defp gen_server_ref(server), do: {:ok, server}
 
   # proc_lib:stop/3
   # A timeout leaves the request with the server, which stops when
@@ -226,7 +226,7 @@ defmodule GlaPlus.Prelude do
       {:down, site} ->
         exit({{:nodedown, site}, mfa})
 
-      name ->
+      {:ok, name} ->
         where = if via_name(name), do: sys_where(name, mfa), else: GenServer.whereis(name)
         sys_ask(where, reason, timeout, mfa)
     end
@@ -1674,7 +1674,6 @@ defmodule GlaPlus.Prelude do
 
     case via_free(reg, name) do
       :undefined ->
-        opts = :lists.keyreplace(:name, 1, opts, {:name, {:"$gla_via", reg, name}})
         __MODULE__.via_spawn(mod, arg, opts, link)
 
       pid ->
@@ -1684,7 +1683,7 @@ defmodule GlaPlus.Prelude do
 
   def via_start(mod, arg, opts, link, {:via, reg, name}) do
     case via_free(reg, name) do
-      :undefined -> __MODULE__.via_spawn(mod, arg, opts, link, {:"$gla_via", reg, name})
+      :undefined -> __MODULE__.via_spawn(mod, arg, opts, link, {:via, reg, name})
       pid -> {:error, {:already_started, pid}}
     end
   end

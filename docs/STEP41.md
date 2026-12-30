@@ -10969,3 +10969,56 @@ and ends, 2 to 60 states more in about 40 of them.
 timeout with 4294967295, and the check stopped there. A comparison with such a
 literal is now decided when the code is translated, since no integer of the model
 reaches it. Arithmetic with one still stops the check.
+
+## Steps 214 to 217 and the merges of the review round: validation
+
+The round answered two reviews of `90c1491`. Merged, in this order:
+`codex/tools-round` (`0f89538`), step 214, step 215, two fixes found by a review
+of those steps, `codex/tools-followups` (`33743fd`), step 216 with a fix of its
+view of TLA+ properties, three fixes after the first matrix, `codex/wait-cycle`,
+`codex/reduction-controls` and step 217.
+
+**First matrix, on `e0ed547`: 2, 1 and 3 failures.**
+
+- Step 183, the kill on real nodes, on all three pairs. A kept client that is
+  killed after it returned ends with that exit in the model's view; the script
+  expected that since `9c95d4b`, and the runtime still gave what it had returned
+  (`3bcdd9e`).
+- `library_edges_test`, a full select batch, on OTP 27. Whether `:ets.select/3`
+  ends a full batch over a hash table with `$end_of_table` depends on the bucket
+  of the last row; it can differ on any release, in under 1% of runs. The test
+  compares the rows and what follows (`98fd809`). The model always gives a
+  continuation there: a gap, not listed among a result's assumptions.
+- `replay_results_test`, twice, on OTP 29. `pg:join` of a scope that is not there
+  exits with `{:update, ...}` on OTP 29 and `{:join_local, ...}` before; the model
+  follows the running release (`61567ce`).
+
+The new test files of the two merged branches had run on OTP 28 only before the
+merge. New files run on all three pairs before a merge.
+
+**Second matrix, on `e351038`:**
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,322 | 0 | 1,043 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,324 | 0 | 1,075 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,324 | 0 | 1,065 s |
+
+The matrix on `98e7479` had 2,744 tests and took 930 s on OTP 28.
+
+**Comparisons.** `codex/tools-round` against `90f5605`, full tier: 600 checks, no
+verdict changed; 191 results that are no pass of a whole search have
+`exhaustive: false` now (121 counterexamples, 42 inconclusive, 28 unsupported).
+The comparisons of steps 215, 216 and 217 are in their sections.
+
+**Open.**
+
+- A single-node replay script still reports what a kept client returned when it
+  is killed later.
+- `NoWaitCycle` is off in a program that uses `GenServer.reply/2`; a random
+  search can miss a helper that holds a tag and never answers.
+- A private function as `init/1`, in `apply/3` with the arguments in a variable,
+  or given to `Task` or `Agent` stops the check where the BEAM gives `:undef`.
+- The lag of `Node.stop/1` is an assumption, not a step.
+- Older: step 92's `:upstream` search does not end in 300 s; step 128's outcome
+  outside the model.

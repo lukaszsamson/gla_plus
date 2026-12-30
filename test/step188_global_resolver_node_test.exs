@@ -95,6 +95,15 @@ defmodule GlaPlus.Step188GlobalResolverNodeTest do
                /\\ ~Alive(carol) /\\ status[carol].reason = TAtom("killed")
                /\\ GnPairs(GlaNodes) \\subseteq sys.gnDowns /\\ sys.gnKnown = {})
   """
+  # What the rule had until step 217 took for that as well: both servers have
+  # applied the names, their lockers have been told, and the connection goes
+  # while these still have to delete their locks. That connects, with both
+  # nodedowns unread (test/support/probes/global/applied_then_cut.exs).
+  @applied """
+  GlaRule == ~(/\\ last.act = "connect"
+               /\\ ~Alive(carol) /\\ status[carol].reason = TAtom("killed")
+               /\\ GnPairs(GlaNodes) \\subseteq sys.gnDowns /\\ GnPairs(GlaNodes) \\subseteq sys.gnKnown)
+  """
   @no_decision [{"GnDecided(ex, lk) == ex.on", "GnDecided(ex, lk) == FALSE /\\ ex.on"}]
 
   # The two are cut a second time, and a server still has the last message
@@ -187,6 +196,7 @@ defmodule GlaPlus.Step188GlobalResolverNodeTest do
     assert r.kind == :pass and r.exhaustive, Check.format(r)
     assert again(r.dir, "now", [], @decided) == :holds
     assert {:broken, "GlaRule"} = again(r.dir, "no_decision", @no_decision, @decided)
+    assert {:broken, "GlaRule"} = again(r.dir, "applied", [], @applied)
   end
 
   @tag :full

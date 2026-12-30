@@ -62,6 +62,15 @@ defmodule GlaPlus.DelegatedCallTest do
   end
 
   @tag :full
+  test "a runnable helper can keep the tag forever without answering" do
+    # The other choice succeeds, and the loop prevents TLC from finding
+    # a deadlock. Only the wait-cycle check detects this branch.
+    r = check(:strand, false, %{checks: []})
+    assert {r.kind, r.property} == {:counterexample, "NoWaitCycle"}, Check.format(r)
+    assert Enum.any?(r.trace, &(&1.proc == "spawned1" and &1.text =~ "false"))
+  end
+
+  @tag :full
   test "the follow-up does not excuse a different violation" do
     r = check(:later, false, %{finally: [{Fix, :never}]})
     assert r.kind == :counterexample and r.property =~ "never", Check.format(r)

@@ -33,6 +33,15 @@ defmodule Fix.DelegatedCall do
     if GlaPlus.Model.choose([true, false]), do: send(pid, {tag, :done})
   end
 
+  defp answer(:strand, pid, tag) do
+    if GlaPlus.Model.choose([true, false]) do
+      send(pid, {tag, :done})
+    else
+      Process.put(:waiting, {pid, tag})
+      loop()
+    end
+  end
+
   defp answer(:wrong_tag, pid, _), do: send(pid, {:other, :done})
   defp answer(:wrong_pid, _, tag), do: send(self(), {tag, :done})
 
@@ -40,5 +49,10 @@ defmodule Fix.DelegatedCall do
     receive do
       :go -> send(pid, {tag, :done})
     end
+  end
+
+  defp loop do
+    send(self(), :next)
+    receive do: (:next -> loop())
   end
 end

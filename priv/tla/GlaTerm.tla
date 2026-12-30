@@ -129,6 +129,18 @@ GlaViaText(t, gla_f, gla_use) ==
 GlaViaKnown(m, gla_f, gla_use, gla_have) ==
   IF <<m, gla_f>> \in gla_have THEN Ok(True)
   ELSE Err(TTup(<<TAtom("$gla_unsupported"), TAtom(GlaViaText(TTup(<<TAtom("via"), m, m>>), gla_f.a, gla_use.a))>>))
+\* What GenServer.whereis/1 and the cast functions have a clause for: anything
+\* else is a function_clause.
+GlaServerRef(t) == \/ IsPid(t) \/ IsAtom(t)
+                   \/ IsTup(t, 2) /\ IsAtom(t.t[1]) /\ (t.t[1] = TAtom("global") \/ IsAtom(t.t[2]))
+                   \/ IsTup(t, 3) /\ t.t[1] = TAtom("via")
+\* GenServer.whereis/1 inside code that is no step: gla_found is what has the
+\* name GlaRefHere(x, h). {Name, Node} of another node is the answer itself.
+GlaNamedAt(x) == IsTup(x, 2) /\ IsAtom(x.t[1]) /\ x.t[1] # TAtom("global") /\ IsAtom(x.t[2])
+GlaRefHere(x, h) == IF GlaNamedAt(x) /\ x.t[2] = h.site THEN x.t[1] ELSE x
+GlaWhereis(x, h, gla_found) ==
+  IF ~GlaServerRef(x) THEN Err(TAtom("function_clause"))
+  ELSE IF GlaNamedAt(x) /\ x.t[2] # h.site THEN Ok(x) ELSE gla_found
 \* The name of a server that the start has looked up already: the new process
 \* registers it with Module's function before init/1 (GlaNaming).
 GlaViaName(t) == Is(t, "t") /\ Len(t.t) = 3 /\ t.t[1] = TAtom("$gla_via")
@@ -1006,10 +1018,14 @@ AsOutcome(r, h, loc) == IF r.ok THEN ORet(r.v, r.h, loc)
                         ELSE ORaise(ErrClass(r), r.v, ErrHeap(r, h), loc)
 \* nothing but the end of a step: what follows is a step of its own
 OYield(k, env, h, loc)          == [tag |-> "yield", k |-> k, env |-> env, h |-> h, loc |-> loc]
+\* gen:do_for_proc/2: {X, node()} is X, whatever that is. (GenServer.whereis/1
+\* has no such clause.)
+RECURSIVE GlaGenTo(_, _)
+GlaGenTo(x, h) == IF IsTup(x, 2) /\ x.t[2] = h.site /\ ~IsAtom(x.t[1]) THEN GlaGenTo(x.t[1], h) ELSE x
 \* tmo: the call's timeout; mfa: what the exit reason of a failed call
 \* names, {Module, call, Args}
 OCallT(to, req, tmo, mfa, k, env, h, loc) ==
-  [tag |-> "call", to |-> to, req |-> req, tmo |-> tmo, mfa |-> mfa,
+  [tag |-> "call", to |-> IF IsTup(mfa, 3) /\ mfa.t[1] = TAtom("Elixir.GenServer") THEN to ELSE GlaGenTo(to, h), req |-> req, tmo |-> tmo, mfa |-> mfa,
    k |-> k, env |-> env, h |-> h, loc |-> loc]
 OCall(to, req, k, env, h, loc)  ==
   OCallT(to, req, TAtom("infinity"), TAtom("call"), k, env, h, loc)

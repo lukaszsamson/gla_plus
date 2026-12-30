@@ -38,15 +38,39 @@ defmodule GlaPlus.Prelude do
 
   @doc """
   `:gen_server.stop/1,3` and `:gen_statem.stop/1,3` (`gen:stop/3`): the
-  same without the wrapping of the exit reason, and without the check for
-  the caller stopping itself (which waits for ever, there as here).
+  same without the wrapping of the exit reason. A caller that stops
+  itself finds out in `sys:terminate/3`.
   """
   def gen_stop(server, reason, timeout) do
-    case GenServer.whereis(server) do
-      nil -> exit(:noproc)
-      pid -> proc_stop(pid, reason, timeout)
+    case gen_server_ref(server) do
+      {:down, site} ->
+        exit({:nodedown, site})
+
+      server ->
+        case GenServer.whereis(server) do
+          nil -> exit(:noproc)
+          pid -> proc_stop(pid, reason, timeout)
+        end
     end
   end
+
+  # The clauses of gen:do_for_proc/2 that GenServer.whereis/1 has not:
+  # {X, node()} is X, whatever that is, and {_, Node} is a name of another
+  # node, which only the monitor finds to be no name.
+  defp gen_server_ref({:global, _} = server), do: server
+
+  defp gen_server_ref({server, site}) when site == node() and not is_atom(server),
+    do: gen_server_ref(server)
+
+  defp gen_server_ref({_, site})
+       when is_atom(site) and site != node() and node() == :nonode@nohost,
+       do: {:down, site}
+
+  defp gen_server_ref({server, site})
+       when is_atom(site) and site != node() and not is_atom(server),
+       do: :erlang.error(:badarg)
+
+  defp gen_server_ref(server), do: server
 
   # proc_lib:stop/3
   # A timeout leaves the request with the server, which stops when
@@ -55,11 +79,18 @@ defmodule GlaPlus.Prelude do
     if not (timeout == :infinity or (is_integer(timeout) and timeout >= 0)),
       do: GlaPlus.Prelude.stop_timeout()
 
-    if is_pid(pid) and node(pid) == node() do
-      local_stop(pid, reason, timeout)
-    else
-      remote_stop(pid, reason, timeout)
+    cond do
+      pid == self() -> stop_self(pid, reason, timeout)
+      is_pid(pid) and node(pid) == node() -> local_stop(pid, reason, timeout)
+      true -> remote_stop(pid, reason, timeout)
     end
+  end
+
+  # (a monitor of the caller itself never says anything)
+  defp stop_self(pid, reason, timeout) do
+    if stop_waits(:calling_self, reason),
+      do: await_stop(Process.monitor(pid), reason, timeout, GlaPlus.Prelude.stop_time()),
+      else: exit({:calling_self, {:sys, :terminate, [pid, reason, timeout]}})
   end
 
   defp local_stop(pid, reason, timeout) do
@@ -179,7 +210,7 @@ defmodule GlaPlus.Prelude do
 
   @doc """
   `:sys.terminate/2,3`: the request, and its answer. It does not wait for
-  the process to be gone. On one node the call waits without a timeout.
+  the process to be gone. After a timeout the request stays with the server.
   """
   def sys_terminate(name, reason),
     do: sys_request(name, reason, 5000, {:sys, :terminate, [name, reason]})
@@ -188,9 +219,26 @@ defmodule GlaPlus.Prelude do
     do: sys_request(name, reason, timeout, {:sys, :terminate, [name, reason, timeout]})
 
   defp sys_request(name, reason, timeout, mfa) do
-    case if(via_name(name), do: sys_where(name, mfa), else: GenServer.whereis(name)) do
+    if not (timeout == :infinity or (is_integer(timeout) and timeout >= 0)),
+      do: :erlang.error(:function_clause)
+
+    case gen_server_ref(name) do
+      {:down, site} ->
+        exit({{:nodedown, site}, mfa})
+
+      name ->
+        where = if via_name(name), do: sys_where(name, mfa), else: GenServer.whereis(name)
+        sys_ask(where, reason, timeout, mfa)
+    end
+  end
+
+  defp sys_ask(server, reason, timeout, mfa) do
+    case server do
       nil ->
         exit({:noproc, mfa})
+
+      pid when pid == self() ->
+        exit({:calling_self, mfa})
 
       pid when is_pid(pid) and node(pid) == node() ->
         ref = Process.monitor(pid)
@@ -203,6 +251,10 @@ defmodule GlaPlus.Prelude do
 
           {:DOWN, ^ref, _, _, other} ->
             exit({other, mfa})
+        after
+          timeout ->
+            GlaPlus.Prelude.give_up_request(ref)
+            exit({:timeout, mfa})
         end
 
       server ->

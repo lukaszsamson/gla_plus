@@ -5512,7 +5512,9 @@ defmodule GlaPlus.Compiler do
 
       {mod, fun, arity} == {GenServer, :whereis, 1} ->
         via_or(:via_whereis, vs, {"GlaViaAsk", hd(vs)}, ctx, k, fn vs, k ->
-          bif("WhereisG", vs ++ [{heap(), MapSet.new()}], ctx, k)
+          [{x, fv}] = vs
+          found = {"WhereisG(GlaRefHere(#{x}, #{heap()}), #{heap()})", fv}
+          bif("GlaWhereis", vs ++ [{heap(), MapSet.new()}, found], ctx, k)
         end)
 
       # is this a function of a module of the scenario (names by :via)?

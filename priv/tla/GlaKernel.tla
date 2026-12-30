@@ -159,8 +159,9 @@ ManyNodes == Cardinality(GlaNodes) > 2
 \* {Name, Node} with a node that is none of the scenario's: nothing connects
 \* to it. ({global, Name} is a name of :global. A monitor of such an address
 \* is badarg on a node that has no name, GlaNodes = {}.)
+GlaUnnamed == IF GlaNodes = {} THEN {TAtom("nonode@nohost")} ELSE {}
 GlaNowhere(t) == /\ IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ IsAtom(Elem(t, 2)) /\ Elem(t, 1) # TAtom("global")
-                 /\ Elem(t, 2) \notin GlaNodes \cup {TAtom("nonode@nohost")}
+                 /\ Elem(t, 2) \notin GlaNodes \cup GlaUnnamed
 \* the node an address is on
 AddrNode(p, t) == IF IsPid(t) /\ PidOf(t) \in Procs THEN NodeAt(PidOf(t))
                   ELSE IF IsRef(t) /\ RefOf(t)[1] \in Procs THEN NodeAt(RefOf(t)[1])
@@ -176,7 +177,7 @@ Dial(s, a, b) == IF GlaNodes = {} \/ a = b \/ {a, b} \in s.conn \/ ~GlaAutoConne
 Apart(p, n) == GlaNodes # {} /\ (~GlaAutoConnect \/ n \in sys.down) /\ ~Linked(sys, NodeAt(p), n)
 \* p and q are processes of the two nodes of the link e
 Across(e, p, q) == p \in Procs /\ q \in Procs /\ NodeAt(p) # NodeAt(q) /\ {NodeAt(p), NodeAt(q)} = e
-LocalName(t) == IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes \cup {TAtom("nonode@nohost")}
+LocalName(t) == IF IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ Elem(t, 2) \in GlaNodes \cup GlaUnnamed
                 THEN Elem(t, 1) ELSE t
 \* registry: :source -- Elixir's own Registry runs in the model, and what
 \* the kernel has to know of a registry (for names by :via) it reads where
@@ -1693,7 +1694,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(IF NameTaken(p, g2[1]) THEN TPid(ResAt(p, g2[1])) ELSE g2[2], sys, mb)
     [] op = "whereis_g" ->
          IF IsPid(g2[1]) THEN SysOk(g2[1], sys, mb)
-         ELSE IF IsTup(g2[1], 2) /\ Elem(g2[1], 1) # TAtom("global") /\ RemoteAddress(p, g2[1])
+         ELSE IF ~GlaServerRef(g2[1]) THEN SysRaise(TAtom("error"), TAtom("function_clause"))
+         ELSE IF IsTup(g2[1], 2) /\ Elem(g2[1], 1) # TAtom("global") /\ (RemoteAddress(p, g2[1]) \/ GlaNowhere(g2[1]))
          THEN SysOk(g2[1], sys, mb)
          ELSE IF GlobalName(g2[1]) THEN LET q == ServerAt(p, g2[1]) IN SysOk(IF q = NoProc THEN TAtom("nil") ELSE TPid(q), sys, mb)
          ELSE IF GlaViaOther(g2[1]) THEN SysUnsup(GlaViaText(g2[1], "whereis_name/1", "a lookup"))
@@ -2126,6 +2128,8 @@ SysCall(p, op, g2, mb, loc) ==
                   ELSE SysOk(TAtom("ok"), [sys EXCEPT
                             !.atag = @ \cup {req.ref},
                             !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "mail")}], mb)
+             \* (to a node that is not there: the monitor says so)
+             ELSE IF GlaNowhere(dest) THEN SysOk(TAtom("ok"), sys, mb)
              ELSE IF ~IsPid(dest) THEN SysBad
              ELSE IF ~Alive(PidOf(dest)) THEN SysOk(TAtom("ok"), sys, mb)
              ELSE IF GlaLater(p, PidOf(dest))
@@ -2762,16 +2766,24 @@ Raise(p, o, class, reason, mb, ctx, lst) ==
 
 \* what the cast functions of GenServer, gen_server and gen_statem have a
 \* clause for (anything else is a function_clause)
-GlaCastDest(t) == \/ IsPid(t) \/ IsAtom(t) \/ GlobalName(t) \/ IsTagged(t, 3, "via")
-                  \/ IsTup(t, 2) /\ IsAtom(Elem(t, 1)) /\ IsAtom(Elem(t, 2))
+GlaCastDest(t) == GlaServerRef(t)
+\* What gen:call/4 does with a term that is none of these (do_for_proc/2;
+\* GlaGenTo has made X of {X, node()}): {_, Node} is a name of that node,
+\* which only the monitor finds to be no name.
+GlaGenBad(p, t) ==
+  IF GlaServerRef(t) THEN ""
+  ELSE IF ~(IsTup(t, 2) /\ IsAtom(Elem(t, 2))) THEN "function_clause"
+  ELSE IF Elem(t, 2) = NodeAt(p) THEN "function_clause"
+  ELSE IF GlaNodes = {} THEN "nodedown" ELSE "badarg"
 MailDest(p, o) == IF o.tag = "cast" THEN ServerAt(p, o.to) ELSE IF IsRef(o.to) THEN AliasOf(RefOf(o.to)) ELSE ResAt(p, o.to)
 \* to a name of another node: on its way to whoever has the name when it
 \* arrives (step 119; {:global, Name} is a name of :global for a cast)
 \* send/3 with noconnect to another node, and no link there or being made:
 \* nothing is sent, no link is made, and the call returns noconnect
 \* (erts_dsig_prepare in dist.c: a pending connection takes the signal)
-GlaNoLink(p, o) == /\ o.tag = "send" /\ "gla_nc" \in DOMAIN o /\ o.gla_nc /\ RemoteAddress(p, o.to)
-                   /\ {NodeAt(p), AddrNode(p, o.to)} \notin sys.conn \cup sys.connecting
+GlaNoLink(p, o) == /\ o.tag = "send" /\ "gla_nc" \in DOMAIN o /\ o.gla_nc
+                   /\ \/ GlaNowhere(o.to)
+                      \/ RemoteAddress(p, o.to) /\ {NodeAt(p), AddrNode(p, o.to)} \notin sys.conn \cup sys.connecting
 MailNamed(p, o) == /\ o.tag \in {"send", "cast"} /\ FarName(p, o.to) /\ ~(o.tag = "cast" /\ GlobalName(o.to))
                    /\ NameCarrier(sys, p, o.to) # NoProc
 MailTo(p, o) == IF MailNamed(p, o) THEN NameCarrier(sys, p, o.to) ELSE MailDest(p, o)
@@ -2968,10 +2980,17 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
          IN  \* (GenServer.call/3 has a guard for its timeout, and whereis/1
              \* a clause for each kind of name and no other)
              IF ex /\ (~(tmo = TAtom("infinity") \/ (IsInt(tmo) /\ tmo.i >= 0))
-                       \/ (~IsPid(o.to) /\ ~IsAtom(o.to) /\ ~IsTuple(o.to)))
+                       \/ ~GlaServerRef(o.to))
              THEN Raise(p, o, TAtom("error"), TAtom("function_clause"), mb, ctx, lst)
              ELSE IF ~(tmo = TAtom("infinity") \/ (IsInt(tmo) /\ tmo.i >= 0))
              THEN Halt(<<"unsupported", "a call with a timeout that is neither a time nor infinity">>, lst)
+             \* (gen_server:call/2,3 makes an exit of an error, gen_statem does not)
+             ELSE IF GlaGenBad(p, o.to) = "nodedown"
+             THEN Raise(p, o, TAtom("exit"), why(TTup(<<TAtom("nodedown"), Elem(o.to, 2)>>)), mb, ctx, lst)
+             ELSE IF GlaGenBad(p, o.to) # ""
+             THEN LET gla_bad == TAtom(GlaGenBad(p, o.to))
+                  IN IF sm THEN Raise(p, o, TAtom("error"), gla_bad, mb, ctx, lst)
+                     ELSE Raise(p, o, TAtom("exit"), why(TTup(<<gla_bad, Nil>>)), mb, ctx, lst)
              \* To another node (gen_statem:call is gen:call as well): the monitor and the request go out (FarCall,
              \* in Apply) and the caller waits. Nothing is known here of the
              \* server: a server that is gone is a DOWN message later.

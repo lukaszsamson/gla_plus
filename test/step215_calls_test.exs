@@ -70,6 +70,7 @@ defmodule GlaPlus.Step215CallsTest do
     :unit_head,
     :unit_built,
     :exported,
+    :exported_large_arity,
     :exported_wrong,
     :exported_in_fn,
     :terminate,

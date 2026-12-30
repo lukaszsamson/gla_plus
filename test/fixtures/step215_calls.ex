@@ -302,6 +302,15 @@ defmodule Fix.Step215Calls do
      function_exported?(m, nil, 0)}
   end
 
+  def exported_large_arity do
+    m = id(__MODULE__)
+
+    {function_exported?(__MODULE__, :pub, 4_294_967_297),
+     function_exported?(m, :pub, -4_294_967_295), function_exported?(m, id(:pub), 4_294_967_297),
+     function_exported?(__MODULE__, :pub, 65_537),
+     error(do: function_exported?(__MODULE__, :pub, 576_460_752_303_423_489))}
+  end
+
   def exported_wrong do
     m = id(__MODULE__)
 

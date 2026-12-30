@@ -4433,6 +4433,17 @@ defmodule GlaPlus.Compiler do
     wrong = fn node, right? -> :cerl.is_literal(node) and not right?.(:cerl.concrete(node)) end
     small = &(is_integer(&1) and &1 in -576_460_752_303_423_488..576_460_752_303_423_487)
 
+    # function_exported_3 (bif.c) narrows a small integer to a 32-bit
+    # int. Do this before either lookup, including when the function name
+    # is computed. No export can match an arity outside 0..255.
+    a =
+      if :cerl.is_literal(a) and small.(:cerl.concrete(a)) do
+        arity = Integer.mod(:cerl.concrete(a), 4_294_967_296)
+        :cerl.c_int(if arity <= 255, do: arity, else: -1)
+      else
+        a
+      end
+
     cond do
       wrong.(m, &is_atom/1) or wrong.(f, &is_atom/1) or wrong.(a, small) ->
         comp_list([m, f, a], env, ctx, fn _ -> on_err(ctx, {"TAtom(\"badarg\")", no_fv()}) end)

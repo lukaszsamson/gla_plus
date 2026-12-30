@@ -10941,7 +10941,11 @@ its lock connects the nodes again (`resolved/5` sends `cancel`, the locker runs
 `delete_global_lock`, a `gen_server:multi_call`). The rule took "no row of
 the winner" for "has not applied". It now asks for `known` (`742df2b`). The
 mutant without the decision still breaks it, and a second rule shows that the
-step above is reached. On real nodes: `test/support/probes/global/applied_then_cut.exs`.
+step above is reached. On real nodes (`test/support/probes/global/applied_then_cut.exs`)
+the row was gone before the `nodedown` was handled in all 60 runs, and a locker
+connected the nodes with both servers held in front of it in 15 of 20 runs on
+OTP 27, 15 of 20 on 28 and 11 of 20 on 29. In the others the locker waited for its
+own server, which was held.
 
 **Step 127's controls `timer` and `due` are gone.** Since step 216 a timer, `:pg`
 and `Registry` wait for `Calm` only, which does not look at messages between nodes.

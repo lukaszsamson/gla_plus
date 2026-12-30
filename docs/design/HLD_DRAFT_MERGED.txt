@@ -1689,8 +1689,8 @@ Task.Supervisor, the supervisor, Erlang modules).
 
 What that says: the parts translated from source held; the parts
 written by hand did not, and reading them (round 10) had found five of
-what a second reader with probes found fifty of. Item 2 of the plan
-below is the answer to that and moves to the top.
+what a second reader with probes found fifty of. The answer to that was
+step 75's generators for every part written by hand.
 
 Done of section 21's plan
   - item 4 in part: the stream reduces its input once. From source:
@@ -1698,165 +1698,79 @@ Done of section 21's plan
   - item 6 in part: view.started (the processes of the run, in order,
     with whether they are alive).
 
-Earlier plan
-  1. The owner's: file the Tracker report and the db_connection
-     questions.
-  2. Differential generators for every part written by hand, run in
-     CI with the seed of the day, as for GenServer and the requests of
-     a gen_statem: gen_statem with state functions, timeouts that fire,
-     state enter, terminate/3; Registry (register / unregister / a
-     process ending / lookup, keys, dispatch, update_value, via names);
-     :pg; timers and cancel. (Done: step 75 has six generators; the
-     three with time in them found the three things of step 77;
-     dispatch, via names and pg members that end are generated since
-     and found nothing.) The
-     probes of the two reviews are the seeds of the generators.
-  3. Registry from Elixir's source, next to the model. (Done:
-     registry: :source, step 78; one partition.)
-  4. A timer whose message is on its way (#16020). (Done, with
-     async_signals: STEP41.md.)
-  5. A start and a stop with a finite timeout. (Done: STEP41.md.)
-  6. The view and supervisor laws: lifecycle: true records starts,
-     creators and exits; permanent_children_alive and restart_intensity
-     check the final state of a live supervisor.
-  7. async_signals orders signals per sender and receiver and explores
-     monitor installation separately from the request.
-  8. Two connected nodes, node-local names and ETS, remote messages
-     and monitors, disconnect and reconnect. The two-node model now
-     propagates :pg membership and models :global lock acquisition
-     and rollback per node. Explicit lock requests reconnect to the peer.
-     Global name servers reconcile competing registrations after reconnect.
-  9. STEP41.md describes the KeyError, integer map, OTP 27 regex and
-     source-backed task stream follow-up.
-
-Current plan after step 187
+The plan (30 December 2026)
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
 What the tests are. GLA+'s tests check GLA+'s own machinery on small
-examples, in two tiers: fast (mix test, scripts/check.sh; about four
-minutes; TIER=smoke in half a minute) and full (scripts/matrix.sh; about
-20 minutes a pair) on three pairs: Elixir 1.19 on OTP 27, 1.20 on OTP
+examples, in two tiers: fast (mix test, scripts/check.sh) and full
+(scripts/matrix.sh) on three pairs: Elixir 1.19 on OTP 27, 1.20 on OTP
 28, 1.21 on OTP 29. Checks of other projects' code (scripts/upstream.sh),
 the generated campaigns (scripts/fuzz.sh) and the verification campaigns
-below are evidence gathered by choice. No push and no release waits for
-them, and none of them is a test.
+(campaigns/) are evidence gathered by choice. No push and no release
+waits for them, and none of them is a test.
 
-Done since beta.2 (docs/STEP41.md, steps 180 to 187)
-  - Laws on programs that race: seven examples with their repairs.
-  - Global names: what real name servers do around a cut was probed and
-    modelled (late resolved, the locker that never lets go, the erased
-    name, who connects again); every replay script of step 183 ends
-    REPRODUCED or is refused with a reason.
-  - A smoke tier; a replay launcher whose status 0 needs a verdict;
-    :erpc requests that were abandoned; absolute :erpc deadlines are
-    refused.
-  - Differential tests: model ends against BEAM ends in both directions.
-  - Diagnosis: --diagnose shows recorded dependencies, marks what it
-    cannot account for, and compares call and arrival orders.
-  Dropped: counterexample minimization that changes the scenario (it
-  gave another bug three times in review), and leaving subsystems out of
-  the emitted kernel.
+Done, through step 213 (docs/STEP41.md has each)
+  - beta.3 is tagged (77e502d). CHANGELOG.md, "Unreleased", has what
+    came after it: eventually: and leads_to: (experimental),
+    async_signals: :all, the laws on operations and owners, app_env:,
+    start options, {:via, module, name} for the scenario's modules,
+    mix gla.diff with option and argument sweeps.
+  - Fairness predicates compared with the steps of Next (step 204).
+  - Campaigns, listed with their findings in campaigns/README.md.
 
-Direction. The model is wide enough. What is built next is decided by
-what checks of real programs need, first of all Elixir's and OTP's own
-code. The depth of the :global model is frozen once the two points of
-item 1 are closed.
+In work
+  - The bug-fix round on the latest reviews: steps 214 to 216, and the
+    fixes to the mix tools and ETS.
 
-Before beta.3
-  1. Done (step 188). Global names, last corrections: the kill of the
-     default resolver comes from the node the resolver runs on, and the
-     three early connections were compared with real nodes and are gone
-     where real nodes do not have them. What still differs is listed at
-     the end of docs/STEP41.md, step 188. The depth of :global is frozen
-     here.
-  2. CHANGELOG, version and install text: done. docs/RELEASE.md on the
-     frozen candidate, then the tag.
+Open
+  From the end of docs/STEP41.md
+  - From the review of the pools branch: mix gla.diff says INCOMPLETE
+    where the model deadlocks or crashes and the BEAM returns; an
+    exception in the middle of a sweep gives status 3 after a DIFFERENT;
+    a direct spawn option with a known key and a bad value is
+    unsupported where a start's spawn_opt: gives badarg; a follow-up
+    search that times out leaves its session open with GLA_SHARE_TLC=1;
+    step 60 does not print its seed when it fails.
+  - Step 92, "a third node disconnecting from the owner can start a
+    second child" (:upstream, in no gate) fails: the search that collects
+    the ends does not finish within 300 s.
+  - Step 96 news_a_sends: a connection that send/2 asks for and that
+    fails for want of a port is outside the model.
 
-After beta.3 (tagged at 77e502d)
-  Done, each recorded in docs/STEP41.md: the cache, suite time, bench
-  and compare, shorter random counterexamples, diagnosis; campaigns on
-  Task streams, the parallel compiler and its module loading,
-  PartitionSupervisor, ExUnit, DynamicSupervisor, Registry, deadlines,
-  shutdown order; the tagged monitor (191); eventually: with fairness
-  (192, experimental); the review of 26 December (194 to 197 and the
-  follow-ups); Laws.live_workers/2 and Laws.result_in/2.
+  From the campaigns (each README's "not checked" section)
+  - Horde: faults while replicas start, three nodes, the hash ring and
+    quorum, restarted and nested children.
+  - local_order and task_stream: the sup_dies scenarios and some runs
+    with all ends did not finish.
+  - gen_statem, supervisor, dynamic_supervisor: several nodes, names,
+    code_change.
 
-  Also done (27 December): leads_to:, Laws.answered/1 and the
-  comparison of GlaCanRun with ENABLED (198); campaigns on supervisor,
-  Registry.lock/3, Task.Supervisor and request collections; partition
-  weights, peers booted together, batched generated programs (the
-  matrix went from 70 to 43 minutes); mix gla.profile, --explain,
-  --export-test.
+  Seen outside them
+  - A trace shows a step that no process takes as ["noproc"] (the retry
+    example of the distributed guide).
 
-  Also done (28 December), each in docs/STEP41.md: where an unfinished
-  run on real nodes waits (199); local messages that stay on their way,
-  async_signals: :all (200); liveness on large models (201);
-  gen_statem timeouts and enter calls (202); Laws.answered/1 by request
-  (203); GlaCanRun against the steps of Next, no difference (204);
-  Laws.resources_released/2 and Laws.no_stale_routing/2 (205); a :via
-  name of an unmodelled module stops the check (206). Campaigns:
-  :gen_statem, :logger_olp, Poolboy, Broadway, PartitionSupervisor,
-  :gen_event, the code server, and the earlier ones again with :all
-  (local_order). Tools: mix gla.diff (--exits, --mailboxes), mix
-  gla.coverage, Laws.exclusive_execution/1, smaller generated code,
-  suite profiling, matrix shards. The matrix is three pairs at about 13
-  minutes each.
+  Limits
+  - Three nodes with shared names: one exchange at a time; several former
+    exhaustive passes are searches for each end.
+  - Replay: none for async_signals: :all; no :pg monitors, no timer under
+    a second with steps before it fires, no remote Node.spawn, no late
+    registration; a kill before the VM reads the script exits 0 without a
+    verdict.
+  - TLC may report a different first violation with several workers. Use
+    one worker for differential testing.
 
-  Open, in order of worth:
-  1. In work (29 December). Step 207: :erlang.module_loaded/1 and
-     :ets.whereis/1 for the code-server campaign; one cleanup law
-     where there are two (cleanup_on_return/2, resources_released/2).
-     campaigns/horde: two replicas of Horde.Registry and
-     Horde.DynamicSupervisor. Step 208: the cost of the most expensive
-     checks (liveness on the pg program of step 96, three nodes with
-     shared names), by measurement, with every end kept.
-  2. Replay: counterexamples of async_signals: :all have none; the
-     stuck locker and the erased name; :pg monitor updates with several
-     changes. The recipe of local_order (64 senders of signals that
-     leave no message, a receiver with an off-heap mailbox) is the way
-     to show a reordering on the BEAM.
-  3. Fidelity: callbacks of a :via module run from the scenario's code
-     (lookups first, starts last); the send_request family against a
-     state machine; the three programs with three nodes that step 204
-     did not exhaust; the cut programs of step 203 on real nodes.
-  4. Not understood: OTP 27 took 1,288 and 1,420 s in two of the last
-     five matrix runs and about 750 s in the others; step 128 once gave
-     an outcome outside the model's three (not reproduced in 470 runs,
-     the test prints it now); known_dead.exs stood still twice on OTP 29.
-  5. Suite time (GPT): one initialised TLC model for several compatible
-     scenarios, real-node trials beside TLC searches in steps 128 and
-     140, the serial timing tests.
-  6. Campaigns next: Broadway failures (GPT), the code server once
-     step 207 is in (GPT), then GenStage demand and Phoenix.PubSub's
-     local dispatch if a target is wanted.
-  Not planned: a TLC kept between checks, a smaller kernel, reductions
-  that are not shown to keep every end, GLA_SHARE_TLC in the tiers
-  (the matrix runs TLC as a check does).
+Not understood
+  - Step 128 once gave an outcome outside the model's three; it did not
+    come again in 470 runs and then 400 more.
+  - Where the failure of step 92 above started: it fails the same way at
+    e0443fe and at 0b85838.
 
-Who does what
-  - Claude: items 1 to 4, and what a campaign needs of the kernel.
-    priv/tla/GlaKernel.tla stays with Claude.
-  - GPT: items 5 and 6, and the tools.
-  - A campaign that needs something of the kernel says what, with a
-    small reproduction.
-  Rules for both. A branch each, rebased before it merges; one merge
-  to main at a time, and nobody moves main for the other. Before a
-  merge: scripts/check.sh, and scripts/compare_checks.sh for anything
-  said to keep behaviour. The matrix once for a merged batch. No
+Rules for branches
+  A branch each, rebased before it merges; one merge to main at a time.
+  Before a merge: scripts/check.sh, and scripts/compare_checks.sh for
+  anything said to keep behaviour. The matrix once for a merged batch. No
   expectation or tag of an existing test changes without the commit
   message saying so. A change to modelled behaviour comes with a run on
   real nodes that confirms it. No test of another project's code in any
-  gate. Each reviews the other's branch before it merges.
-
-Remaining limits
-  - Three nodes with shared names: one exchange at a time; several
-    former exhaustive passes are searches for each end.
-  - Replay: no :pg monitors, no timer under a second with steps before
-    it fires, no remote Node.spawn, no late registration; a kill before
-    the VM reads the script exits 0 without a verdict.
-  - TLC may report a different first violation with several workers.
-    Use one worker for differential testing. The preferred-step
-    reduction remains experimental and off by default.
-  - Upstream: the Horde lookup miss is how Horde has worked since
-    0.9.0; at most a request for a line in its documentation.
+  gate. priv/tla/GlaKernel.tla has one owner at a time.

@@ -875,27 +875,19 @@ defmodule GlaPlus.Check do
       else: ""
   end
 
-  # (the property module and what it extends; the variables of a module that it
-  # has an INSTANCE of are that module's own. The comments do not count)
-  defp reads_last?(%{props: nil}), do: false
-  defp reads_last?(%{props: props}), do: reads_last?([props], [])
+  # Scan the same files TLC gets. EXTENDS can span lines, INSTANCE can
+  # rename operators, and comment delimiters can occur in strings. A hit
+  # in a comment or an unused module only costs extra states. Kernel and
+  # generated Gla* operators can also expose last (e.g. GlaFairVars).
+  # Exempt the module name itself: every property extends GlaKernel.
+  defp reads_last?(scenario) do
+    names = scenario.invariants ++ scenario.properties
 
-  defp reads_last?([], _seen), do: false
-
-  defp reads_last?([file | rest], seen) do
-    if file in seen or not File.exists?(file) do
-      reads_last?(rest, seen)
-    else
-      text = String.replace(File.read!(file), ~r/\(\*.*?\*\)|\\\*[^\n]*/s, "")
-
-      extended =
-        for [_, modules] <- Regex.scan(~r/^\s*EXTENDS\s+([\w\s,]+?)\s*$/m, text),
-            module <- String.split(modules, ~r/[\s,]+/, trim: true),
-            do: Path.join(Path.dirname(file), module <> ".tla")
-
-      text =~ ~r/\b(last|vars|[WS]F_\w*)/ or reads_last?(extended ++ rest, [file | seen])
-    end
+    Enum.any?(names, &(is_binary(&1) and mentions_last?(&1))) or
+      Enum.any?(tla_files(scenario), &mentions_last?(File.read!(&1)))
   end
+
+  defp mentions_last?(text), do: text =~ ~r/last|vars|[WS]F_|Gla(?!Kernel\b)/
 
   # The property module and every other TLA+ module next to it (it may
   # EXTEND or INSTANCE them).
@@ -2326,7 +2318,8 @@ defmodule GlaPlus.Check do
   defp by_views?(scenario) do
     temporal(scenario) != [] and not operations?(scenario) and scenario.properties == [] and
       scenario.refines == [] and
-      scenario.props == nil and :no_unexpected_messages not in scenario.checks
+      scenario.props == nil and not reads_last?(scenario) and
+      :no_unexpected_messages not in scenario.checks
   end
 
   defp by_views(scenario, constants) do

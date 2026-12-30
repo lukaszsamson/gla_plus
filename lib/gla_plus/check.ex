@@ -1200,7 +1200,7 @@ defmodule GlaPlus.Check do
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}
 
-          ["unsupported", id] when id in [-195, -196] ->
+          ["unsupported", id] when id in [-195, -196, -218] ->
             text =
               case id do
                 -195 ->
@@ -1208,6 +1208,9 @@ defmodule GlaPlus.Check do
 
                 -196 ->
                   ":ets.info/1 or the size from :ets.info/2 of a private table of another process: the owner's writes of a private table are not steps of their own"
+
+                -218 ->
+                  "a full select batch on a hash table inside code that cannot take a choice"
               end
 
             %{result | kind: :unsupported, reason: text, trace: render(out.trace)}

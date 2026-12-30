@@ -1,6 +1,18 @@
 defmodule Fix.ReplayResults do
   def fail(reason), do: exit(reason)
   def value(value), do: value
+
+  def ready(peer) do
+    send(peer, :ready)
+    :returned
+  end
+
+  def stop(peer, reason) do
+    receive do: (:ready -> :ok)
+    Process.sleep(1)
+    Process.exit(peer, reason)
+  end
+
   def never(_view), do: false
 
   def uncaught, do: Process.unregister(:absent)

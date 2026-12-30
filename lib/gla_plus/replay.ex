@@ -12,7 +12,8 @@ defmodule GlaPlus.Replay do
   of the same process. A trace that needs such a cut is not reproduced by
   this script, and the script says what it observed either way: it prints
   what every client ended with (a value, an exit, or "still waiting") and
-  compares that with what the caller expects.
+  compares that with what the caller expects. If a client in `keep_alive`
+  returns and then dies, its exit is what the script reports.
 
   All processes of the scenario exist before the first turn, as in the
   model, so the argument of a server can name (`{:pid, name}`) one that
@@ -417,10 +418,16 @@ defmodule GlaPlus.Replay do
     collect = fn collect, acc ->
       receive do
         {:done, name, value} -> collect.(collect, Map.put(acc, name, {:ok, value}))
-        # (a client that returned has said so before: {:done, ...} comes first)
+        # A normal client sends :done just before exiting. A kept client
+        # stays alive after :done, so a later exit replaces its result.
         {:DOWN, _, :process, pid, reason} ->
           name = Enum.find_value(pids, fn {n, p} -> p == pid && n end)
-          collect.(collect, Map.put_new(acc, name, {:exit, reason}))
+
+          if name in #{inspect(scenario.keep_alive, limit: :infinity)} do
+            collect.(collect, Map.put(acc, name, {:exit, reason}))
+          else
+            collect.(collect, Map.put_new(acc, name, {:exit, reason}))
+          end
         _ -> collect.(collect, acc)
       after
         0 -> acc

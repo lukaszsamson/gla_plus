@@ -2486,7 +2486,7 @@ Brief(o) ==
     [] o.tag = "choose" -> <<"choose", o.opts>>
     [] o.tag = "sys"   -> <<"sys", o.op, o.args>>
     [] o.tag = "recv"  -> <<"recv", o.after>>
-    [] o.tag = "yield" -> <<"yield">>
+    [] o.tag \in {"yield", "batch"} -> <<"yield">>
     [] OTHER           -> <<"unsupported", o.id>>
 
 Halt(h, lst) ==
@@ -3491,7 +3491,8 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   ELSE
   \* These are used throughout the action. Bind their values once rather
   \* than rebuilding the context and trace record at each field lookup.
-  \E o \in {gla_s.o}, ctx \in {WithStack(IF "gla_nameless" \in DOMAIN gla_s.o /\ "name" \in DOMAIN ctx0
+  \E o \in (IF gla_s.o.tag = "batch" THEN gla_s.o.options ELSE {gla_s.o}),
+     ctx \in {WithStack(IF "gla_nameless" \in DOMAIN gla_s.o /\ "name" \in DOMAIN ctx0
                                       THEN [x \in DOMAIN ctx0 \ {"name"} |-> ctx0[x]] ELSE ctx0, gla_s.stk)} :
   \E lst \in {[lst0 EXCEPT !.out = Brief(o), !.loc = o.loc]} :
   /\ BatchProbe(o)

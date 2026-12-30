@@ -897,6 +897,14 @@ defmodule GlaPlus.Check do
     do: Enum.uniq([props | Path.wildcard(Path.join(Path.dirname(props), "*.tla"))])
 
   defp tlc(dir, config, scenario, module \\ "MC.tla", input \\ nil) do
+    # State numbers used for the wait-cycle search must still be TLC's.
+    out =
+      run_tlc(dir, config, scenario, module, input) |> wait_cycle(dir, config, scenario, module)
+
+    if random_opts(scenario), do: %{out | trace: drop_stutters(out.trace)}, else: out
+  end
+
+  defp run_tlc(dir, config, scenario, module, input) do
     t = System.monotonic_time(:millisecond)
 
     out =
@@ -912,14 +920,132 @@ defmodule GlaPlus.Check do
         {:timeout, raw} -> %Output{outcome: :timeout, raw: raw, stats: Output.parse(raw).stats}
       end
 
-    out = if random_opts(scenario), do: %{out | trace: drop_stutters(out.trace)}, else: out
-
     Process.put(:gla_tlc_runs, [
       {Path.rootname(config), System.monotonic_time(:millisecond) - t}
       | Process.get(:gla_tlc_runs, [])
     ])
 
     out
+  end
+
+  # A delegated answer may need several steps. From the state that failed
+  # NoWaitCycle, let TLC try to reach a state where each cycle can be
+  # answered, keeping every participant and call reference unchanged.
+  # Only the states of that path are excused in the original search.
+  defp wait_cycle(%{outcome: {:invariant, "NoWaitCycle"}} = out, dir, config, scenario, module) do
+    cfg = File.read!(Path.join(dir, config))
+
+    if cfg =~ "\n  NoWaitCycle\n" and
+         File.read!(Path.join(dir, "GlaCode.tla")) =~ ~r/\b(?:OSend|GlaOSendOpts)\(/ do
+      [constants, _] = String.split(cfg, "\nINIT ", parts: 2)
+      [_, step] = Regex.run(~r/^NEXT (\w+)/m, cfg)
+
+      wait = %{
+        dir: dir,
+        module: Path.rootname(module),
+        step: step,
+        cfg: String.replace(cfg, "\n  NoWaitCycle\n", "\n  GlaWaitChecked\n"),
+        deadline: System.monotonic_time(:second) + scenario.timeout
+      }
+
+      File.write!(Path.join(dir, "wait.cfg"), """
+      #{constants}
+      INIT GlaWaitStart
+      NEXT GlaWaitStep
+      CHECK_DEADLOCK FALSE
+      INVARIANT GlaStillBlocked
+      """)
+
+      result = wait_path(out, wait, scenario, [])
+      # Diagnosis and replay read the trace of the search whose result we give.
+      File.write!(Path.join(dir, Path.rootname(config) <> ".out"), result.raw)
+      result
+    else
+      out
+    end
+  end
+
+  defp wait_cycle(out, _, _, _, _), do: out
+
+  defp wait_path(out, wait, scenario, known) do
+    with %{n: n, vars: vars} <- List.last(out.trace),
+         {^n, state} <- List.last(Output.state_texts(out.raw)) do
+      wait_path(out, wait, scenario, known, state, Map.keys(vars) |> Enum.sort())
+    else
+      _ -> %Output{outcome: {:error, "incomplete trace of a wait cycle"}, raw: out.raw}
+    end
+  end
+
+  defp wait_path(out, wait, scenario, known, state, names) do
+    File.write!(Path.join(wait.dir, "GlaWait.tla"), """
+    ------------------------------ MODULE GlaWait ------------------------------
+    EXTENDS #{wait.module}, TLC, Integers, Sequences
+    GlaWaitStart ==
+    /\\ TLCSet(2, FALSE)
+    #{state}
+    GlaWaiting ==
+      [p \\in {q \\in Procs : Calling(q) /\\ q \\in WaitReach(WaitsOn(q), Cardinality(Procs))}
+        |-> frame[p].wait]
+    GlaWaitStep == #{wait.step} /\\ GlaWaiting' = GlaWaiting
+    GlaStillBlocked == ~NoWaitCycle
+    =============================================================================
+    """)
+
+    # Even for a sampled check the search for an answer is exhaustive.
+    case wait_tlc(wait, %{scenario | search: :exhaustive}, "wait.cfg", "GlaWait.tla") do
+      %{outcome: {:invariant, "GlaStillBlocked"}} = path ->
+        states = for {_, text} <- Output.state_texts(path.raw), do: text
+        # Never turn a truncated state into a predicate that matches
+        # several states. A retry may only use complete, new states.
+        complete = fn text ->
+          keys = for [_, k] <- Regex.scan(~r/^\/\\ (\w+) = /m, text), do: k
+          Enum.sort(keys) == names
+        end
+
+        proved = Enum.uniq(Enum.drop(states, -1) ++ known)
+
+        if length(proved) > length(known) and Enum.all?(states, complete) do
+          retry_cycle(wait, scenario, proved)
+        else
+          %Output{outcome: {:error, "incomplete trace of a delegated reply"}, raw: path.raw}
+        end
+
+      %{outcome: :no_error} ->
+        out
+
+      other ->
+        other
+    end
+  end
+
+  defp retry_cycle(wait, scenario, proved) do
+    # Match the entire state. Neither another run with the same last
+    # operation nor a different choice made by the helper is exempt.
+    File.write!(Path.join(wait.dir, "GlaRetry.tla"), """
+    ------------------------------ MODULE GlaRetry ------------------------------
+    EXTENDS #{wait.module}, TLC, Integers, Sequences
+    #{Enum.map_join(Enum.with_index(proved), "\n", fn {s, i} -> "GlaAble#{i} ==\n" <> s end)}
+    GlaWaitChecked == NoWaitCycle \\/ #{Enum.map_join(0..(length(proved) - 1), " \\/ ", &"GlaAble#{&1}")}
+    =============================================================================
+    """)
+
+    File.write!(Path.join(wait.dir, "retry.cfg"), wait.cfg)
+
+    case wait_tlc(wait, scenario, "retry.cfg", "GlaRetry.tla") do
+      %{outcome: {:invariant, "GlaWaitChecked"}} = more ->
+        wait_path(%{more | outcome: {:invariant, "NoWaitCycle"}}, wait, scenario, proved)
+
+      other ->
+        other
+    end
+  end
+
+  defp wait_tlc(wait, scenario, config, module) do
+    left = wait.deadline - System.monotonic_time(:second)
+
+    if left > 0,
+      do: run_tlc(wait.dir, config, %{scenario | timeout: left}, module, nil),
+      else: %Output{outcome: :timeout, raw: ""}
   end
 
   # TLC's simulation mode (1.7.4) does not normalize the states of a run:

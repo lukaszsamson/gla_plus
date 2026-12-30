@@ -131,6 +131,19 @@ expected (`NoCrash`), no cycle of processes waiting for each other
 finished (reported as `Deadlock`), and that a finished run exists at
 all.
 
+A server may hand a call tag to a helper that replies with
+`send(caller, {tag, answer})` while the server calls back into the caller.
+`NoWaitCycle` checks the destination and tag of replies in transit and
+replies that can be sent in the next step. If a plain send may take more
+steps, TLC looks for a continuation that keeps the same calls waiting
+until an answer is possible. It then checks the original scenario again,
+allowing those exact states. A different choice by the helper, including
+abandoning the reply, is still checked. The extra searches share one
+additional scenario timeout. A timeout is inconclusive.
+
+Explicit `GenServer.reply/2` and its OTP equivalents still disable
+`NoWaitCycle`. TLC checks for deadlocks in either case.
+
 ## A property as an Elixir function
 
 A property is a function of one argument, the view of the model's

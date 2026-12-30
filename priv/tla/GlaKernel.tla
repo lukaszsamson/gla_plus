@@ -5910,6 +5910,13 @@ GlaCallOf(p) ==
      ELSE IF gla_mail("call") \/ gla_queued \/ (FarWait(p) /\ ~\E m \in sys.mons : m.ref = gla_w.ref) THEN TAtom("nil")
      ELSE IF Alive(gla_w.to) \/ GlaTookAndDied(gla_w.to, gla_w.ref) THEN gla_is("taken")
      ELSE TAtom("nil")
+\* A reply can have been sent by a third process, including by a plain
+\* send. The carrier of a named send need not be its recipient.
+GlaAnswerOnWay(p, ref) ==
+  \E d \in sys.doomed :
+    /\ d[4] = "mail"
+    /\ (IF Len(d) = 7 THEN ResAt(d[3], d[6]) ELSE d[1]) = p
+    /\ (IsReplyFor(d[2], ref) \/ GlaHandReply(d[2], ref))
 WaitsOn(p) ==
   IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      \* (a call whose timeout the budget still allows gets out by itself)
@@ -5917,15 +5924,24 @@ WaitsOn(p) ==
      \* (a call to another node gets out when the link goes)
      /\ ~FarWait(p)
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
-     \* (a gen_statem that has answered: the reply is on its way)
-     /\ GlaMailTravels => ~\E d \in Between(frame[p].wait.to, p) : d[4] = "mail" /\ ((d[2].k = "reply" /\ d[2].ref = frame[p].wait.ref) \/ GlaHandReply(d[2], frame[p].wait.ref))
+     /\ ~GlaAnswerOnWay(p, frame[p].wait.ref)
   THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)
 WaitReach(S, n) == IF n = 0 THEN S
                    ELSE WaitReach(S \cup UNION {WaitsOn(q) : q \in S}, n - 1)
+\* Only after finding an actual cycle, ask whether one of its callers
+\* can receive the right reply in one step. Use Next itself: a process
+\* holding the tag may be blocked, or about to send it to someone else.
+GlaCanAnswer(gla_cycle) ==
+  ENABLED (Next /\ \E q \in gla_cycle :
+             /\ Alive(q)' /\ Calling(q)' /\ frame'[q].wait.ref = frame[q].wait.ref
+             /\ (ReplyIdx(q)' > 0 \/ GlaAnswerOnWay(q, frame[q].wait.ref)'))
 \* A process that is not waiting for a call has no outgoing edge.
 \* Avoid walking the empty set once for every process in that case.
-NoWaitCycle == \A p \in Procs : (Alive(p) /\ Calling(p)) => p \notin WaitReach(WaitsOn(p), Cardinality(Procs))
+NoWaitCycle ==
+  \A p \in Procs : (Alive(p) /\ Calling(p)) =>
+    LET S == WaitReach(WaitsOn(p), Cardinality(Procs))
+    IN p \notin S \/ GlaCanAnswer(S)
 
 (* For the vacuity probe: this must be reachable, i.e. the invariant       *)
 (* GlaNotSuccess must be VIOLATED in a separate run.                       *)

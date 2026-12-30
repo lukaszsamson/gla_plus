@@ -1,0 +1,80 @@
+defmodule GlaPlus.DelegatedCallTest do
+  use ExUnit.Case, async: false
+  alias GlaPlus.Check
+  alias Fix.DelegatedCall, as: Fix
+  @moduletag :tlc
+  @file_ "test/fixtures/delegated_call.ex"
+
+  setup_all do
+    GlaPlus.Loader.compile_file(@file_)
+    :ok
+  end
+
+  defp check(mode, signals, opts \\ %{}) do
+    scenario = %{
+      name: "delegated_#{mode}_#{signals}",
+      files: [@file_],
+      servers: [srv1: {Fix, :ok}, srv2: {Fix, mode}],
+      clients: [alice: {Fix, :run, [{:pid, :srv1}, {:pid, :srv2}]}],
+      async_signals: signals,
+      checks: [:one_outcome],
+      bounds: %{max_spawns: 1, max_stack: 30}
+    }
+
+    Check.run(Map.merge(scenario, opts))
+  end
+
+  defp beam(mode) do
+    {:ok, a} = GenServer.start(Fix, :ok)
+    {:ok, b} = GenServer.start(Fix, mode)
+
+    try do
+      Task.await(Task.async(Fix, :run, [a, b]))
+    after
+      Process.exit(a, :kill)
+      Process.exit(b, :kill)
+    end
+  end
+
+  for {mode, signals} <- [plain: false, plain: :all, later: false, later: :all] do
+    @tag :full
+    test "a delegated #{mode} reply breaks the apparent cycle with async_signals: #{signals}" do
+      assert beam(unquote(mode)) == :done
+      r = check(unquote(mode), unquote(signals))
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert [%{alice: {:ok, :done}}] = r.terminals
+    end
+  end
+
+  @tag :full
+  test "a sampled run stays sampled after the search for an answer" do
+    r = check(:later, false, %{checks: [], search: {:random, runs: 16, depth: 60, seed: 7}})
+    assert r.kind == :no_violation_found, Check.format(r)
+    refute r.exhaustive
+    assert List.keymember?(r.stats.tlc_runs, "wait", 0)
+  end
+
+  @tag :full
+  test "a helper that could reply can also abandon the caller" do
+    r = check(:race, false)
+    assert {r.kind, r.property} == {:counterexample, "NoWaitCycle"}, Check.format(r)
+    assert Enum.any?(r.trace, &(&1.proc == "spawned1" and &1.text =~ "false"))
+  end
+
+  @tag :full
+  test "the follow-up does not excuse a different violation" do
+    r = check(:later, false, %{finally: [{Fix, :never}]})
+    assert r.kind == :counterexample and r.property =~ "never", Check.format(r)
+
+    assert {:invariant, "GlaElixir" <> _} =
+             r.dir |> Path.join("MC.out") |> File.read!() |> GlaPlus.TLC.Output.outcome()
+  end
+
+  for mode <- [:wrong_tag, :wrong_pid, :blocked] do
+    @tag :full
+    test "a #{mode} helper does not hide a cycle" do
+      r = check(unquote(mode), :all)
+      assert {r.kind, r.property} == {:counterexample, "NoWaitCycle"}, Check.format(r)
+    end
+  end
+end

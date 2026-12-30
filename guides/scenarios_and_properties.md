@@ -3,6 +3,12 @@
 A scenario is a map (in an `.exs` file for `mix gla.check`, or passed to
 `GlaPlus.Check.run/1`). Unknown keys and unknown bounds are errors.
 
+A *property* is what a check asks of the runs. A *law* is a property
+given as an Elixir function, which may take arguments so that several
+scenarios can use it; the ready-made ones are in `GlaPlus.Laws`. In a
+scenario file the paths in `files:`, `props:` and `refines:` are looked
+for next to that file first.
+
 ## Processes
 
 | Key | Meaning |
@@ -32,10 +38,10 @@ order they are started.
 
 | Key | Meaning |
 |---|---|
-| `stubs` | `%{{Mod, :fun, arity} => {StubMod, :fun}}`: replaces a function by one written for the model. Private functions too. See the guide "Stubs". |
+| `stubs` | `%{{Mod, :fun, arity} => {StubMod, :fun}}`: replaces a function by one written for the model. Private functions too. See the guide [Stubs](stubs.md). |
 | `app_env` | `[my_app: [key: value]]`: the application environment that `Application.get_env/2,3`, `fetch_env/2`, `fetch_env!/2` and `:application.get_env/2,3` read, on every node and during the whole run (`Application.put_env` stops the check). The environment of the VM that runs the check is not read. A key that is not listed has no value: `get_env` gives its default and `fetch_env` `:error`, and the result has a line for it among the assumptions; `fetch_env!` stops the check. Values are constants: no pid, reference, port or function. A scenario with `app_env` has no replay. |
 | `shared_ets` | `true`: ETS tables are used by processes other than their owner, and every use of a table that others can see is a step. Costs states. |
-| `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. A send to the peer can return while its implicit connection is still pending. Scopes of `:pg` on the two nodes exchange membership updates. `:global` locks and transactions can cover one or both nodes. `:net_kernel.monitor_nodes(true)` tells a process `{:nodedown, node}` and `{:nodeup, node}`. A counterexample can be replayed on real nodes (`--replay`). Three nodes (`[a: [...], b: [...], c: [...]]`): every two of them have a link that is there or not; `Node.disconnect/1` and `Node.connect/1` take and make the link between the caller's node and the one named. With `connect_all: true`, `:global` can change other links too. By default the nodes are those of `-connect_all false`: no node is connected because a third one knows it, none is disconnected to keep partitions from overlapping. Locks can span all three nodes. Names are local by default. See the guide "Distributed scenarios". |
+| `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. A send to the peer can return while its implicit connection is still pending. Scopes of `:pg` on the two nodes exchange membership updates. `:global` locks and transactions can cover one or both nodes. `:net_kernel.monitor_nodes(true)` tells a process `{:nodedown, node}` and `{:nodeup, node}`. A counterexample can be replayed on real nodes (`--replay`). Three nodes (`[a: [...], b: [...], c: [...]]`): every two of them have a link that is there or not; `Node.disconnect/1` and `Node.connect/1` take and make the link between the caller's node and the one named. With `connect_all: true`, `:global` can change other links too. By default the nodes are those of `-connect_all false`: no node is connected because a third one knows it, none is disconnected to keep partitions from overlapping. Locks can span all three nodes. Names are local by default. See the guide [Distributed scenarios](distributed_scenarios.md). |
 | `node_steps` | `:together` (with `nodes`): what a process does between two uses of a shared table is one step where no other process of its node can run before it has gone on, and a step that only the process or its node can tell (a new reference, a persistent term, a `:noreply` return, ...) goes before all others. So does the start of a sleep even beside a process of the node that can run (an idle server); what the step into the sleep read is looked at again afterwards. Fewer states, the same ends of runs; the states in between are not visited. Left apart by itself where a property looks at every state (`invariants`, `cover`, `props`, `refines`, `properties`), with `async_signals`, `lifecycle`, `replay`, `registry: :source` or a clock that is not `:quiet`; done again apart when a run has a `:global` name, a link between two nodes, a node that stops, or a sleep begun first whose step would have come to something else later. Default `:apart`. |
 | `ets_steps` | `:owner`: a write of an ETS table by its owner ends a step when the table has an heir (insert, delete, update, `new`, `setopts`, `give_away`). By default such a write is no step, because no other process sees the table; a callback that writes two rows is then one step, and a process that is killed is never killed between the two rows. The heir is who can tell, so tables without an heir get no steps (they are gone with their owner). Costs states. With `shared_ets` the tables others can see have these steps already. |
 | `yield_after` | `[{Mod, :fun, arity}, ...]`: the return of each of these functions ends a step, in process code (reached inside a closure that was written without steps it stops the check as unsupported). For a server whose requests a stub does in the calling process: the place a caller can be killed is between two requests, not between two writes of one. Name the function as the code calls it; with a stub in its place the stub's return is meant. A function that is never called is an error. |
@@ -46,10 +52,10 @@ order they are started.
 | `restart` | What a node has when it starts again: `[b: [bob2: {Mod, :fun, [arg]}]]`, processes written like clients (they can be in `keep_alive`, and their results are in the view under their names). A process of another node stops a node with `GlaPlus.Node.stop(node)` and starts it with `GlaPlus.Node.start(node)`; both return `:ok` when it has happened. The stop is a halt: the node's processes end (`{:exit, :"$nodedown"}` for one that had not returned) and no `terminate/2` runs; its names, tables, persistent terms, timers and `:pg` scopes are gone; monitors and links from other nodes end with `:noconnection`, node monitors and `monitor_nodes` say `nodedown`. While it is down a message to it is lost and `Node.connect/1` is `false`. After the start no link is there until something makes it; the pids of the old processes name nobody (a monitor says `:noproc`), `{name, node}` reaches the new process once it has registered. An entry is one start: for a node that starts twice, write two (`[b: [...], b: [...]]`). `{:pid, name}` of a process of `restart:` cannot be given to anybody. A process that stops its own node, `:global` together with a stop, and `lifecycle` stop the check. |
 | `lifecycle` | Set to `true` to retain ordered process start and exit events in the property view. Different event orders can increase the number of distinct states. |
 | `task_stream` | `:source` translates the installed Elixir's `Task.async_stream` and `Task.Supervisor.async_stream` implementations, including `stream/7` of the internal module Task.Supervised. The default is `:model`, which starts and monitors tasks as the running Elixir does: with `async_signals: true` a task that ends early can be reported as `{:exit, :noproc}` before Elixir 1.21, as on the BEAM. |
-| `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. A sender can signal another receiver while delivery is pending. Local `Process.link/1` and `Process.unlink/1` change the caller's links immediately. The peer learns of the change in order with messages from that caller. A link request that arrives after the peer exits can produce `:noproc`. A monitor installed after the target exits can report `:noproc`. Also: a timer of the program's own has fired before its message is in the mailbox (`cancel_timer/1` says `false` in between). By default a death and its messages are one moment, which is fewer states and misses that window. A plain message is not delayed: on one node it is in the receiver's mailbox when it is sent, unless a signal of the same sender is still on its way. So a pass does not cover a message that arrives after a later one of another process, which the BEAM allows and shows for a receiver with `message_queue_data: :off_heap`. `:all`: a plain message is on its way too, and its arrival is a step of its own. The messages and signals (exit, link, monitor, `DOWN`) of one sender to one receiver arrive in the order in which they were sent; those of different senders arrive in any order. This holds for `send` to a pid, a name or an alias, casts, the requests and the replies of calls, and what the library processes send. At once are, also with `:all`: a message of a process to itself (the BEAM guarantees that); a `gen_statem`'s own timeouts; the answer to an asynchronous `cancel_timer`; what a `:pg` scope tells its monitors; the answer of a start that failed; and the table that a process leaves to an heir if others cannot see the table. A timer that has fired is on its way with `true` already. `:all` has more states than `true` (few more for a small program, some tens of percent for tasks that run side by side), and a counterexample found with it has no replay. What goes between two nodes is on its way with and without the option (see the guide "Distributed scenarios"). |
+| `async_signals` | `true`: processes go on while the `EXIT` and `DOWN` messages of a death are still on their way, as on the BEAM: a process can find another one gone (`monitor` gives `:noproc`) before the `DOWN` of a monitor it already had arrives. A sender can signal another receiver while delivery is pending. Local `Process.link/1` and `Process.unlink/1` change the caller's links immediately. The peer learns of the change in order with messages from that caller. A link request that arrives after the peer exits can produce `:noproc`. A monitor installed after the target exits can report `:noproc`. Also: a timer of the program's own has fired before its message is in the mailbox (`cancel_timer/1` says `false` in between). By default a death and its messages are one moment, which is fewer states and misses that window. A plain message is not delayed: on one node it is in the receiver's mailbox when it is sent, unless a signal of the same sender is still on its way. So a pass does not cover a message that arrives after a later one of another process, which the BEAM allows and shows for a receiver with `message_queue_data: :off_heap`. `:all`: a plain message is on its way too, and its arrival is a step of its own. The messages and signals (exit, link, monitor, `DOWN`) of one sender to one receiver arrive in the order in which they were sent; those of different senders arrive in any order. This holds for `send` to a pid, a name or an alias, casts, the requests and the replies of calls, and what the library processes send. At once are, also with `:all`: a message of a process to itself (the BEAM guarantees that); a `gen_statem`'s own timeouts; the answer to an asynchronous `cancel_timer`; what a `:pg` scope tells its monitors; the answer of a start that failed; and the table that a process leaves to an heir if others cannot see the table. A timer that has fired is on its way with `true` already. `:all` has more states than `true` (few more for a small program, some tens of percent for tasks that run side by side), and a counterexample found with it has no replay. What goes between two nodes is on its way with and without the option (see the guide [Distributed scenarios](distributed_scenarios.md)). |
 | `clock` | `false`: time is not modelled, a timer may fire at any moment. `:quiet`: there is a clock, and it moves only when no process can take a step (code takes no time). `true`: time may pass at any moment. With `:quiet` or `true`, `System.monotonic_time/0,1` reads the clock (in milliseconds, which is also the native unit); without a clock it stops the check. |
 | `timer_budgets` | `%{idle: n}` for the timeout a callback returns, `%{"file.ex:LINE" => n}` for timers started at a place: how often such a timer may fire. 0 holds it. |
-| `floats` | `nil`: a float stops the check. `:fractions`: floats are exact fractions; see "What a result means". |
+| `floats` | `nil`: a float stops the check. `:fractions`: floats are exact fractions; see [What a result means](what_a_result_means.md). |
 | `registry` | `:model`: `Registry` is the model written for the checker. `:source`: Elixir's own `Registry` is translated (one partition; needs `shared_ets: true`): its supervisor, its partition process and its tables are part of what is explored. |
 
 A named `:pg` scope has to be started on each participating node.
@@ -103,12 +109,12 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 
 | Key | Meaning |
 |---|---|
-| `invariants` | What must hold in every state: `{Module, :function}` for an Elixir function of the view (below), `{Module, :function, args}` for one that is given arguments after the view ("A law with arguments"), or the name of a state predicate of the TLA+ module `props`. |
+| `invariants` | What must hold in every state: `{Module, :function}` for an Elixir function of the view (below), `{Module, :function, args}` for one that is given arguments after the view ([A law with arguments](#a-law-with-arguments)), or the name of a state predicate of the TLA+ module `props`. |
 | `finally` | `[{Module, :function}]` (or `{Module, :function, args}`): Elixir functions of the view that must hold whenever a run has ended. |
-| `cover` | Predicates of the view (as for `invariants`), each maybe with a name (`[{MyProps, :retried}, partition: Laws.covers_partition(:a, :b)]`): for each, some reachable state must make it true. A check that would pass with an entry no run reached is `NOT COVERED`, not a pass. See "What the runs must reach". |
+| `cover` | Predicates of the view (as for `invariants`), each maybe with a name (`[{MyProps, :retried}, partition: Laws.covers_partition(:a, :b)]`): for each, some reachable state must make it true. A check that would pass with an entry no run reached is `NOT COVERED`, not a pass. See [What the runs must reach](#what-the-runs-must-reach). |
 | `cover_finally` | The same for the ends of runs: some run must end in a state that makes it true. |
-| `eventually` | `[{Module, :function}]` (or `{Module, :function, args}`): predicates of the view that must be true at some state of every fair run, also of one that never ends. See "What must happen in the end". |
-| `leads_to` | `[{{Module, :p}, {Module, :q}}]` (each maybe with `args`): in every fair run, a state in which `p` is true is followed by one in which `q` is, or is one. See "What must follow". |
+| `eventually` | `[{Module, :function}]` (or `{Module, :function, args}`): predicates of the view that must be true at some state of every fair run, also of one that never ends. See [What must happen in the end](#what-must-happen-in-the-end). |
+| `leads_to` | `[{{Module, :p}, {Module, :q}}]` (each maybe with `args`): in every fair run, a state in which `p` is true is followed by one in which `q` is, or is one. See [What must follow](#what-must-follow). |
 | `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. When the search that collects them does not get to its end, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
@@ -117,7 +123,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `allow_crash` | Drops the generic `NoCrash`. |
 | `skip_generic` | Drops generic checks by name. |
 | `timeout`, `translate_timeout`, `workers` | Seconds for TLC, seconds for the translation, TLC worker threads. |
-| `search` | `:exhaustive` (the default): every run within the bounds. `{:random, runs: N, depth: D, seed: S}`: TLC's simulation mode, N runs of at most D steps each, every step chosen at random among those that can be taken (defaults 1000 runs, depth 100, a seed chosen and printed; the same seed makes the same runs with `workers: 1`). For a scenario whose exhaustive search does not end. A violation it finds is a counterexample like any other; finding none is `NO VIOLATION FOUND`, which is not a pass (see "What a result means"). Refused (`ArgumentError`) with `checks: [:one_outcome]`, `eventually`, `properties` and `refines`; no terminal observations are collected, and the steps of a node are taken apart (`node_steps`). `mix gla.check --random N [--depth D] [--seed S]` sets it. |
+| `search` | `:exhaustive` (the default): every run within the bounds. `{:random, runs: N, depth: D, seed: S}`: TLC's simulation mode, N runs of at most D steps each, every step chosen at random among those that can be taken (defaults 1000 runs, depth 100, a seed chosen and printed; the same seed makes the same runs with `workers: 1`). For a scenario whose exhaustive search does not end. A violation it finds is a counterexample like any other; finding none is `NO VIOLATION FOUND`, which is not a pass (see [What a result means](what_a_result_means.md)). Refused (`ArgumentError`) with `checks: [:one_outcome]`, `eventually`, `properties` and `refines`; no terminal observations are collected, and the steps of a node are taken apart (`node_steps`). `mix gla.check --random N [--depth D] [--seed S]` sets it. |
 
 Checked without being asked: no process ends with an exit that is not
 expected (`NoCrash`), no cycle of processes waiting for each other
@@ -160,6 +166,11 @@ The view:
 | `finished` | `true` when the run has ended: nothing is left to do and no timer can still fire (one whose budget is used up cannot). |
 | `history` | With `lifecycle: true`, lists `{:start, pid, creator_pid}` for processes started during the run and `{:exit, pid, reason}` for processes that exit, in transition order. |
 | `started` | `[{pid, alive?}]`: the processes started during the run, in the order they were started. A pid here is the pid a message or a state holds. |
+
+A server's state is `nil` until `init/1` has returned, so a predicate
+that is asked in every state (`invariants:`, `cover:`, `eventually:`,
+`leads_to:`) has to take that: `view.state.counter.members` raises
+there, and the check stops as `unsupported`.
 
 Keep the function small: `x in list` on a list that is not a literal
 goes through `Enum.member?/2` and its protocol, which doubles the size
@@ -309,8 +320,11 @@ run. It is experimental, as `eventually:` is and for the same reason.
 
 ```elixir
 defmodule MyProps do
-  def asked(view, id), do: id in view.state.desk.asked
-  def answered(view, id), do: id in view.state.desk.answered
+  def asked(view, id),
+    do: match?(%{asked: _}, view.state.desk) and id in view.state.desk.asked
+
+  def answered(view, id),
+    do: match?(%{answered: _}, view.state.desk) and id in view.state.desk.answered
 end
 
 %{..., leads_to: [{{MyProps, :asked, [:a]}, {MyProps, :answered, [:a]}}]}
@@ -391,7 +405,7 @@ state are state.
 
 They are not on by default: a server may keep a monitor for good
 reasons, and a tree keeps its workers. `:one_outcome` is the one to try
-first: for the counter of "Getting started" it finds the lost update
+first: for the counter of [Getting started](getting_started.md) it finds the lost update
 with no property written at all.
 
 ## Laws on several nodes
@@ -419,7 +433,7 @@ alias GlaPlus.Laws
   checks: [:no_stale_incarnation]}
 
 defmodule MyProps do
-  def leader?(view, shard), do: view.state[shard].role == :leader
+  def leader?(view, shard), do: view.state[shard][:role] == :leader
   def members(view, shard), do: Enum.sort(view.state[shard].members)
 end
 ```
@@ -433,7 +447,7 @@ end
 | `Laws.ends_linked(nodes)` | (`finally:`) every two of the nodes that are up have a link. |
 | `Laws.live_owner_kept(claims, holder, instances)` | (`finally:`) a key that a process still alive was seen to hold is, on every instance, held by such a process. `claims` is called with the view and returns `[{key, owner}]`; `holder` with the view, the instance and the key. |
 | `Laws.owners(claims, holder, instances)` | (`observe:`) what `live_owner_kept` compares, for `terminals`. |
-| `Laws.covers_partition(a, b)`, `Laws.covers_node_down(node)` | (`cover:`) a state in which the two nodes are up and have no link; in which the node is stopped. See "What the runs must reach". |
+| `Laws.covers_partition(a, b)`, `Laws.covers_node_down(node)` | (`cover:`) a state in which the two nodes are up and have no link; in which the node is stopped. See [What the runs must reach](#what-the-runs-must-reach). |
 | `Laws.holders_alive(holders, instances)` | (`finally:` or `invariants:`) every pid that `holders` (called with the view and the instance) returns is alive: no instance holds anything for a process that ended, such as a process of an earlier incarnation of a node. It sees what `holders` reads; `:no_stale_incarnation` searches every table without being told where. |
 
 The following laws check calls and writes across the scenario. Each callback
@@ -463,12 +477,13 @@ receives the view.
 | `Laws.fenced_writes(accepted)` | Every `{token, fence_at_acceptance}` in the list of accepted writes has `token >= fence_at_acceptance`. Both values are integers. It trusts the recorded fence. |
 | `Laws.fenced_in_order(accepted)` | In the list of `{resource, token}` in acceptance order, the tokens of each resource never decrease. Resources are equal when their terms are (`==`); a store with one fence for everything gives every write the same resource. No recorded fence is needed. |
 | `Laws.answered_agrees(outcome, agrees, callers)` | (`finally:` or `invariants:`) for every caller whose `outcome` (called with the view and the caller) is `{:answered, answer}`, `agrees` (the view, the caller, the answer) is `true`. `:unknown` and `:pending` are held to nothing. |
-| `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See "What must follow". |
+| `Laws.linearizable(history, initial, step)` | (`finally:`) the replies of up to four operations agree with some order of a sequential implementation. See below. |
+| `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See [What must follow](#what-must-follow). |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
-| `Laws.resources_released(names, opts)` | (`invariants:` or `finally:`) an operation that is over left nothing it made: monitors, aliases, timers, links, processes, ETS tables, names, late messages. See "What an operation leaves". |
-| `Laws.no_orphan_workers(children, instances, opts)` | (`finally:` or `invariants:`) every living process that was started during the run is the child of an owner, and no owner has a child that is dead. The owners are `instances`; `children` is `:supervisor` (OTP's supervisors and those below them) or `{Module, :function}`, called with the view and the instance, that returns pids. See "Who owns a worker". |
+| `Laws.resources_released(names, opts)` | (`invariants:` or `finally:`) an operation that is over left nothing it made: monitors, aliases, timers, links, processes, ETS tables, names, late messages. See [What an operation leaves](#what-an-operation-leaves). |
+| `Laws.no_orphan_workers(children, instances, opts)` | (`finally:` or `invariants:`) every living process that was started during the run is the child of an owner, and no owner has a child that is dead. The owners are `instances`; `children` is `:supervisor` (OTP's supervisors and those below them) or `{Module, :function}`, called with the view and the instance, that returns pids. See [Who owns a worker](#who-owns-a-worker). |
 | `Laws.covers_workers(children, instances)` | (`cover:`) a state in which an owner has a living child that was started during the run. |
-| `Laws.no_stale_routing(owners, opts)` | (`invariants:`) a request that began after its key had changed hands does not go to the old owner. `owners` returns `[{key, pid}]`. See "What an operation leaves". |
+| `Laws.no_stale_routing(owners, opts)` | (`invariants:`) a request that began after its key had changed hands does not go to the old owner. `owners` returns `[{key, pid}]`. See [What an operation leaves](#what-an-operation-leaves). |
 | `Laws.covers_operation(name)` | (`cover:`) a state in which a living process has completed the operation `name`. |
 
 ### What an operation leaves
@@ -642,7 +657,7 @@ passes.
 | `transfer/stale_owner.exs`, `fenced_owner.exs` | `fenced_writes` | a transfer between an owner's check and its write |
 | `shutdown/lost_job.exs`, `handed_on.exs` | `clean_handoff` | a stop against a job accepted and not done |
 
-`test/step180_racing_laws_test.exs` runs them, and each first program
+`test/step180_racing_laws_test.exs` (in the repository) runs them, and each first program
 once more without the race, where it passes.
 
 ### Recording stream histories
@@ -716,7 +731,7 @@ the old tag violates cancellation. For the corresponding program see
   finds the caller that asks again after `nodedown` or a timeout only
   if the scenario has that caller and loses the reply (a process that
   takes the link away, a call with a time); "An example: asking
-  again after `nodedown`" in the guide "Distributed scenarios" has one.
+  again after `nodedown`" in the guide [Distributed scenarios](distributed_scenarios.md) has one.
 - **An answer can be an error.** `requests_accounted_for` checks the
   final answers your clients record. A timeout does not say whether
   the server applied the request. A second answer may still be in the
@@ -800,10 +815,8 @@ message sent while apart makes the link again, so a cut that lasts
 needs `auto_connect: false`. `cover: [Laws.covers_partition(:left,
 :right)]` beside it says that the runs did have the partition. It
 multiplies the states: a cut at every
-moment is cheap for two servers and not for three that all react to it
-(two leaders that watch their nodes: 4 368 distinct states; three with
-one link cut: 9 184; three with one node cut off from both others:
-245 957).
+moment is cheap for two servers and much dearer for three that all
+react to it.
 
 ### A law with arguments
 
@@ -836,7 +849,8 @@ dir = Path.join(System.tmp_dir!(), "gla_nodes_#{System.unique_integer([:positive
 :ok = GlaPlus.TwoNodes.compile(dir, ["test/fixtures/plan.ex"])
 
 # model_result: the result of GlaPlus.Check.run/1 for a scenario whose
-# clients are alice (on :left) and bob (on :right)
+# clients are alice (on :left) and bob (on :right), with observe: a
+# function of the view that returns view.result
 outcomes = for t <- model_result.terminals, do: GlaPlus.TwoNodes.norm({t.alice, t.bob})
 
 seen = for _ <- 1..5, do: GlaPlus.TwoNodes.run(dir, Fix.Plan, :node_client, :node_worker)

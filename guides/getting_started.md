@@ -19,7 +19,8 @@ schedule that produces it, the same schedule on the BEAM, and the repair.
   the pinned one. `GLA_TLA2TOOLS` names a jar of your own.
 
 Runs are written under `_gla/` in the directory you run from; add it to
-`.gitignore`.
+`.gitignore`. All switches and environment variables are listed in
+[Commands and environment](commands.md).
 
 ## The code
 
@@ -94,16 +95,17 @@ property files relative to its own directory.
 COUNTEREXAMPLE  NoLostIncrement
     1 [counter] returns {:ok, 0}    (examples/counter/counter.ex:6)
     2 [alice  ] calls counter with :read    (examples/counter/counter.ex:15)
-    3 [counter] handle_call(:read) from alice, returns {:reply, 0, 0}
-    4 [bob    ] calls counter with :read
-    5 [counter] handle_call(:read) from bob, returns {:reply, 0, 0}
-    6 [alice  ] got reply 0, calls counter with {:write, 1}
+    3 [counter] handle_call(:read) from alice, returns {:reply, 0, 0}    (examples/counter/counter.ex:7)
+    4 [bob    ] calls counter with :read    (examples/counter/counter.ex:15)
+    5 [counter] handle_call(:read) from bob, returns {:reply, 0, 0}    (examples/counter/counter.ex:7)
+    6 [alice  ] got reply 0, calls counter with {:write, 1}    (examples/counter/counter.ex:16)
     ...
 terminal observations: 1, 2
 states: 87 generated, 60 distinct, depth 12
 ```
 
-Both clients read 0 and both write 1. The terminal observations say the
+The output goes on with the times, the run directory and the replay
+script. Both clients read 0 and both write 1. The terminal observations say the
 counter ends at 1 in some runs and at 2 in others.
 
 ## The same schedule on the BEAM
@@ -111,8 +113,8 @@ counter ends at 1 in some runs and at 2 in others.
 On one node replay is for scenarios without stubs: the script runs the real modules,
 so for a scenario with `stubs:` it is not written (`mix gla.check` prints
 `replay: not written` and why). This one qualifies. (A scenario with
-`nodes:` is replayed on real nodes, see the guide "Distributed
-scenarios".)
+`nodes:` is replayed on real nodes, see the guide
+[Distributed scenarios](distributed_scenarios.md#replay-on-real-nodes).)
 
 `--replay` wrote `_gla/runs/example_lost_update/replay.exs`: a script
 that starts the same processes for real and lets them run one at a time
@@ -148,7 +150,7 @@ terminal observations: 2
 states: 38 generated, 22 distinct, depth 8
 ```
 
-Read "What a result means" before relying on a pass.
+Read [What a result means](what_a_result_means.md) before relying on a pass.
 
 ## From a test
 
@@ -169,8 +171,8 @@ The property above is five lines of TLA+. The same check with none:
 ```
 
 says that the finished runs end in two different ways and shows a run
-to the second. Or as an Elixir function, see "Scenarios and
-properties":
+to the second. Or as an Elixir function, see
+[Scenarios and properties](scenarios_and_properties.md#a-property-as-an-elixir-function):
 
 ```elixir
 %{..., finally: [{MyProps, :nothing_lost}]}
@@ -195,7 +197,10 @@ is copied and nothing of the application is started:
   name: "checkout",
   modules: [MyApp.Pool, MyApp.Worker],
   servers: [pool: {MyApp.Pool, []}],
-  clients: [callerA: {MyApp.Worker, :run, [{:pid, :pool}]}, ...],
+  clients: [
+    callerA: {MyApp.Worker, :run, [{:pid, :pool}]},
+    callerB: {MyApp.Worker, :run, [{:pid, :pool}]}
+  ],
   checks: [:one_outcome]
 }
 ```
@@ -236,7 +241,8 @@ several things may happen, and the checker tries each:
 def get(_url), do: GlaPlus.Model.choose([{:ok, 200}, {:error, :timeout}])
 ```
 
-Every stub is listed among the result's assumptions. The guide "Stubs"
-has when one is needed and what it can cost; "Distributed scenarios"
-has the same kind of walk-through for two nodes
+Every stub is listed among the result's assumptions. The guide
+[Stubs](stubs.md) has when one is needed and what it can cost;
+[Distributed scenarios](distributed_scenarios.md) has the same kind of
+walk-through for two nodes
 (`examples/single_holder`).

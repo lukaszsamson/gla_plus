@@ -5,7 +5,7 @@ Elixir. It is how a scenario gets past code the model does not have
 (the wall clock, the network, a library that is not translated) and
 how it cuts away code that is not the point of the check. A stub is
 also a claim about the replaced function that the checker does not
-verify, and it can hide behaviour: see "What a stub can cost".
+verify, and it can hide behaviour: see [What a stub can cost](#what-a-stub-can-cost).
 
 ## When a stub is needed
 
@@ -57,8 +57,8 @@ replaces the private `fresh_id/0` wherever the module calls it
 
 ## Logging, telemetry and the clock
 
-What these do without a stub, as observed with GLA+ 0.1.0-beta.1 on Elixir 1.21
-and OTP 28, one client that makes the call and returns:
+What these do without a stub, with one client that makes the call and
+returns:
 
 | Call | Without a stub | Stub to write |
 |---|---|---|

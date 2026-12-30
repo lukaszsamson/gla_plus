@@ -16,7 +16,9 @@ without a condition attached.
 | `NOT COVERED text: not a pass` | It would have been a pass, but an entry of `cover:` or `cover_finally:` (what the runs must reach) was reached by no run: the properties hold, and not in the situation the scenario is about. `text` names the entries; `(not exhaustive)` and "within the bounds" say that a bound cut the search. Not a pass, and `GlaPlus.Laws.check!/2` does not take it. With a counterexample, or any other result, the entries are listed as far as they are known (`result.cover`) and do not change it. | 2 |
 
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
-inconclusive.
+inconclusive. The status is 3 when the check could not be run at all
+(wrong options, a project that does not compile, no such scenario
+file). All switches are in [Commands and environment](commands.md).
 
 Use `mix gla.check scenario.exs --explain` for suggestions when a check
 stops early or leaves work unexplored. For example, when a timer is
@@ -349,7 +351,7 @@ stubs](stubs.md), and its verdict then depends on those replacements. With
 and is not written for a trace that it could not follow. Its last line
 says how much the run has shown: `REPRODUCED` where the property itself
 was asked of the nodes, `OUTCOME MATCHED` where only the steps and the
-end were compared (the guide "Distributed scenarios" has the table).
+end were compared (the guide [Distributed scenarios](distributed_scenarios.md) has the table).
 
 On one node, replay is coarser than the model: a turn lasts until the process waits,
 and timers fire by the real clock. When the script cannot follow the
@@ -358,12 +360,12 @@ trace it says `COULD NOT REPLAY`.
 `REPRODUCED` does not say that every transition of the trace was
 confirmed. With `nodes:` it says that the violation was seen on real
 nodes, together with the steps and the end as far as the script looks at
-them; the guide "Distributed scenarios" lists what it does not look at.
+them; the guide [Distributed scenarios](distributed_scenarios.md) lists what it does not look at.
 On one node it says that the processes ended as the scenario's `replay:`
 entry expects. The script does not ask for the property and does not
 compare the steps, so the entry has to name something that only the
 violation gives: with `replay: [alice: {:ok, :ok}]` the lost update of
-"Getting started" is `REPRODUCED` too, and the repaired program returns
+[Getting started](getting_started.md) is `REPRODUCED` too, and the repaired program returns
 the same.
 
 ### Keeping a counterexample as a regression test
@@ -524,7 +526,7 @@ A pass is a bounded check, not a proof. It covers:
 | Time: by default not modelled; a timer may fire at any moment, a bounded number of times | With `clock: :quiet` code takes no time; with `clock: true` time may pass anywhere, which is expensive. |
 | A call with a finite timeout waits, unless `max_call_timeouts` allows timeouts | Timeouts of `GenServer.call` by default. |
 | Properties see the states between steps: the state of a server as of its last return, results of clients, which processes are alive or have ended and why, mailboxes, links, monitors, the processes started during the run, and what the scenario's view functions read | A callback that is half done. |
-| Stubs | Whatever the real function does that the stub does not. See the guide "Stubs". |
+| Stubs | Whatever the real function does that the stub does not. See the guide [Stubs](stubs.md). |
 | `:erlang.module_loaded/1` is `true` for the modules of the scenario and of the libraries the model has; for another module the check stops | A run in which such a module is not loaded yet: the model has no load state. (A stub can give another answer.) |
 | Logger calls are skipped | Whatever a log handler would do. |
 | Task streams use a model struct that implements Enumerable | Code that inspects the representation of the stream before enumerating it. |
@@ -532,7 +534,7 @@ A pass is a bounded check, not a proof. It covers:
 | A message sent through an alias is lost if the alias ends before the receiver gets to a receive, or kept if it gets there first | Nothing: both happen on the BEAM. |
 | Enumeration order depends on the keys | Maps with more than 32 integer keys use traversal ranks from the running BEAM. The rank table covers integer literals and up to 4096 consecutive integers within the scenario bounds. A computed key outside the table stops the check. Other maps use key order. For keys that are atoms the BEAM's order is the one in which the atoms were made (`%{b: 1, false: 2}` lists `false` first), the model's is alphabetical: a program whose result depends on the order of two atom keys can differ. |
 | Without `shared_ets`, a table is used by its owner only (a use by another process stops the check) | With it every use of a table that others can see is a step of its own (`:ets.info`, `:ets.whereis`, the creation of a named table and a use that fails are uses too), also inside a `try` and inside a closure the code calls. Where uses of tables run inside code that is not cut into steps (a closure that a library function calls from an expression), they stay one step; a pass that met such a step is `not exhaustive` and says "several uses of shared tables ran as one step". |
-| `node_steps: :together` (only when the scenario asks for it) | The states between the steps a process of a node takes together are not visited. See "Distributed scenarios". |
+| `node_steps: :together` (only when the scenario asks for it) | The states between the steps a process of a node takes together are not visited. See [Distributed scenarios](distributed_scenarios.md). |
 
 ## Models of libraries
 
@@ -572,6 +574,10 @@ ratios and thresholds whose rounding does not decide anything; do not
 use it to check code whose behaviour depends on rounding.
 
 ## What has been run
+
+Later checks of libraries and of OTP and Elixir's own code are the
+[verification campaigns](https://github.com/lukaszsamson/gla_plus/blob/main/campaigns/README.md);
+this section has the earlier ones and the census.
 
 The census of open-source applications says how much process code the
 compiler translates. It is a static count, and it has two readings. The

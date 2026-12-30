@@ -30,6 +30,7 @@ defmodule GlaPlus.MixProject do
           "guides/distributed_scenarios.md",
           "guides/stubs.md",
           "guides/what_a_result_means.md",
+          "guides/commands.md",
           "CHANGELOG.md"
         ],
         groups_for_extras: [
@@ -53,6 +54,9 @@ defmodule GlaPlus.MixProject do
           ],
           "Mix tasks": [
             Mix.Tasks.Gla.Check,
+            Mix.Tasks.Gla.Replay,
+            Mix.Tasks.Gla.Diff,
+            Mix.Tasks.Gla.Profile,
             Mix.Tasks.Gla.Bench,
             Mix.Tasks.Gla.Compare,
             Mix.Tasks.Gla.Coverage,
@@ -61,6 +65,9 @@ defmodule GlaPlus.MixProject do
             Mix.Tasks.Gla.Survey
           ],
           Internals: [
+            GlaPlus.Diagnosis,
+            GlaPlus.DiagnosisGraph,
+            GlaPlus.Shorter,
             GlaPlus.Census,
             GlaPlus.Compiler,
             GlaPlus.Emit,

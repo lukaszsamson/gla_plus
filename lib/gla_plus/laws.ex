@@ -65,6 +65,9 @@ defmodule GlaPlus.Laws do
       than was asked for, also when a caller asks again;
     * `at_most_once_per_request/2`: each effect has a distinct request id;
     * `acknowledged_writes_survive/2`: each confirmed write is still present;
+    * `requests_accounted_for/2`: each request has exactly one reply or error;
+    * `result_in/2`: a process's result is one of those listed;
+    * `live_workers/2`: how many processes started during the run are alive;
     * `linearizable/3`: up to four operations, completed or pending,
       agree with a sequential reference;
     * `demand_respected/1`: each batch fits the outstanding demand for its tag;
@@ -106,6 +109,9 @@ defmodule GlaPlus.Laws do
   (`"GlaPlus.Laws.Distributed.converges/4"`) and what it was given in
   its `reason`. The checks by name `:no_stale_incarnation` and
   `:no_dead_pids_in_tables` (`checks:`) go with them.
+
+  `repair_equivalent?/2` is not an entry: it compares the observed ends
+  of two checks that have been run.
 
   Every one of them looks at the view, which is one state. But for
   `answered/1` none says "eventually": a law of the end of a run is about

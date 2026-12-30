@@ -26,15 +26,29 @@ defmodule GlaPlus.Step60FuzzTest do
 
   defp env(name, default), do: String.to_integer(System.get_env(name) || default)
 
+  test "a seed replays a varied sample, including the prefix of a longer run" do
+    for generator <- [Fuzz.statement(), Fuzz.Proc.statement()] do
+      sample = Fuzz.sample(generator, 120, 7)
+      assert length(sample) == 120
+      assert Fuzz.sample(generator, 12, 7) == Enum.take(sample, 12)
+      assert Fuzz.sample(generator, 120, 7) == sample
+      refute Fuzz.sample(generator, 120, 8) == sample
+      assert length(Enum.uniq(Enum.drop(sample, 100))) > 1
+    end
+  end
+
   test "generated calls of library functions: the BEAM's result, statement by statement" do
     programs = env("GLA_FUZZ_PROGRAMS", "3")
     seed = env("GLA_FUZZ_SEED", "20261129")
-    :rand.seed(:exsss, {seed, seed, seed})
 
     results =
       StreamData.list_of(Fuzz.statement(), length: 25)
-      |> Enum.take(programs)
-      |> Enum.flat_map(fn statements -> Enum.zip(statements, Fuzz.compare(statements)) end)
+      |> Fuzz.sample(programs, seed)
+      |> Enum.flat_map(fn statements ->
+        outcomes = Fuzz.compare(statements, bisect: true)
+        assert length(outcomes) == length(statements)
+        Enum.zip(statements, outcomes)
+      end)
 
     different = for {s, {:different, beam, model}} <- results, do: {s, beam, model}
     unsupported = for {s, {:unsupported, reason}} <- results, do: {s, reason}
@@ -63,11 +77,10 @@ defmodule GlaPlus.Step60FuzzTest do
   test "generated protocols between processes: the BEAM's one outcome and no other" do
     statements = env("GLA_FUZZ_PROTOCOLS", "12")
     seed = env("GLA_FUZZ_SEED", "20261129")
-    :rand.seed(:exsss, {seed, seed, seed})
 
     results =
       Fuzz.Proc.statement()
-      |> Enum.take(statements)
+      |> Fuzz.sample(statements, seed)
       |> Fuzz.Proc.compare_choices([])
 
     bad = for {s, r} <- results, r != :same, do: {s, r}
@@ -82,11 +95,10 @@ defmodule GlaPlus.Step60FuzzTest do
   test "generated protocols with async_signals: the BEAM's outcome is one of the model's" do
     statements = env("GLA_FUZZ_PROTOCOLS", "8")
     seed = env("GLA_FUZZ_SEED", "20261130")
-    :rand.seed(:exsss, {seed, seed, seed})
 
     results =
       Fuzz.Proc.statement()
-      |> Enum.take(statements)
+      |> Fuzz.sample(statements, seed)
       |> Fuzz.Proc.compare_choices(race: true, async_signals: true)
 
     bad = for {s, r} <- results, r != :same, do: {s, r}

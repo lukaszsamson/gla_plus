@@ -33,6 +33,16 @@ defmodule GlaPlus.SpawnMFATest do
   end
 
   @tag :full
+  test "repeating a tagged monitor delivers one notification" do
+    same(:repeated_monitor, :done, :one)
+  end
+
+  @tag :full
+  test "a malformed option still evaluates the function argument" do
+    same(:invalid_options, 1, {:badarg, [:fun]})
+  end
+
+  @tag :full
   test "module, function, arguments and monitor tag are evaluated once, before validation" do
     for {valid, result} <- [{true, :ok}, {false, :badarg}] do
       same(:ordered, valid, {result, [:tag, :args, :function, :module]})

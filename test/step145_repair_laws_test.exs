@@ -28,23 +28,22 @@ defmodule GlaPlus.Step145RepairLawsTest do
     end
   end
 
-  defp run(mode, laws) do
-    Check.run(%{
-      name: "repair_laws_#{mode}_#{length(laws)}",
-      files: ["test/fixtures/repair_laws.ex"],
-      clients: [replica: {RepairLaws, :repair, [mode]}],
-      observe: {RepairLaws, :present},
-      finally: laws
-    })
-  end
-
   @tag :tlc
   @tag timeout: 240_000
   @tag :full
   test "repair_equivalent? tells two repairs with the same ends from a stale one" do
-    snapshot = run(:snapshot, [])
-    journal = run(:journal, [])
-    stale = run(:stale, [])
+    scenarios =
+      for mode <- [:snapshot, :journal, :stale] do
+        %{
+          name: "repair_laws_#{mode}_0",
+          files: ["test/fixtures/repair_laws.ex"],
+          clients: [replica: {RepairLaws, :repair, [mode]}],
+          observe: {RepairLaws, :present},
+          finally: []
+        }
+      end
+
+    [snapshot, journal, stale] = Check.run_many(scenarios)
     for r <- [snapshot, journal, stale], do: assert(r.kind == :pass, Check.format(r))
     assert Laws.repair_equivalent?(snapshot, journal)
     refute Laws.repair_equivalent?(snapshot, stale)

@@ -28,6 +28,26 @@ defmodule Fix.SpawnMFA do
     value
   end
 
+  def repeated_monitor(tag) do
+    {pid, ref} =
+      :erlang.spawn_opt(__MODULE__, :echo, [self()], monitor: [tag: :done], monitor: [tag: :done])
+
+    receive do: ({:reply, ^pid} -> :ok)
+    receive do: ({^tag, ^ref, :process, ^pid, :normal} -> :ok)
+
+    receive do
+      {_, _, :process, ^pid, _} -> :extra
+    after
+      0 -> :one
+    end
+  end
+
+  def invalid_options(n) do
+    Process.put(:order, [])
+    result = caught(fn -> :erlang.spawn_opt(mark(:fun, fn -> n end), [:unknown]) end)
+    {result, Process.get(:order)}
+  end
+
   def ordered(valid) do
     {m, f} = {__MODULE__, :echo}
     caller = self()

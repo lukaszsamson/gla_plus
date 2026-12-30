@@ -483,6 +483,16 @@ defmodule GlaPlus.Fuzz do
 
   def calls, do: @calls
 
+  @doc "Draw a reproducible sample with the same size progression as Enum.take/2."
+  def sample(data, count, seed) when is_integer(count) and count >= 0 do
+    # Enumerable seeds from the clock. Seed the whole list once so fixed_list
+    # splits the seed for each draw, even after the size stops growing.
+    for(i <- 1..count//1, do: resize(data, min(i, 100)))
+    |> fixed_list()
+    |> seeded(seed)
+    |> Enum.at(0)
+  end
+
   @doc "One statement: the source of a call with generated arguments."
   def statement(calls \\ @calls) do
     bind(member_of(calls), fn {template, kinds} ->
@@ -528,6 +538,9 @@ defmodule GlaPlus.Fuzz do
   per statement: `:same`, `{:different, beam, model}` or
   `{:unsupported, reason}`. With `choices: true`, compare each statement
   in its own BEAM process and as an indexed alternative in the model.
+  For independent, deterministic calls, `bisect: true` retries failed
+  batches in halves so one unsupported statement need not force a
+  separate TLC run for every other statement.
   """
   def compare(statements, opts \\ []) do
     helpers = Keyword.get(opts, :helpers, "")
@@ -647,7 +660,7 @@ defmodule GlaPlus.Fuzz do
     do: [{:unsupported, "the compiler (Elixir #{System.version()}) crashes on this statement"}]
 
   defp compared({:crashed, _reason}, _name, _path, statements, opts),
-    do: Enum.flat_map(statements, &compare([&1], opts))
+    do: retry(statements, opts)
 
   defp compared(:ok, name, path, statements, opts) do
     beam =
@@ -675,9 +688,20 @@ defmodule GlaPlus.Fuzz do
           {:failed, text} -> [{:different, hd(beam), {:model_failed, text}}]
         end
 
-      # one statement stopped the whole run: each one alone
+      # One statement stopped the whole run.
       _ ->
-        Enum.flat_map(statements, &compare([&1], opts))
+        retry(statements, opts)
+    end
+  end
+
+  defp retry(statements, opts) do
+    # With one failing statement among four, two halves and two
+    # singletons already cost as many checks as four singletons.
+    if opts[:bisect] && length(statements) > 4 do
+      {left, right} = Enum.split(statements, div(length(statements), 2))
+      compare(left, opts) ++ compare(right, opts)
+    else
+      Enum.flat_map(statements, &compare([&1], opts))
     end
   end
 

@@ -3396,6 +3396,37 @@ defmodule GlaPlus.Compiler do
 
   @spawn_monitor_unread "spawn_opt with a monitor option whose list is not written out in the call"
 
+  # erts_parse_spawn_opts accepts :link, :monitor and pairs. Keep
+  # recognized options with effects we cannot model as unsupported.
+  @spawn_keys ~w(link monitor priority async_dist message_queue_data min_heap_size
+                 max_heap_size min_bin_vheap_size fullsweep_after scheduler)a
+  defp invalid_spawn_option?({key, _}), do: key not in @spawn_keys
+  defp invalid_spawn_option?(option), do: option not in [:link, :monitor]
+
+  defp spawn_options([fun, opts] = args) do
+    # A repeated literal monitor sets the same flag again. Never drop a
+    # computed tag, whose evaluation may have an effect.
+    with {:ok, elems} <- list_elements(opts),
+         true <- Enum.all?(elems, &:cerl.is_literal/1) do
+      values = Enum.map(elems, &:cerl.concrete/1)
+
+      cond do
+        Enum.any?(values, &invalid_spawn_option?/1) ->
+          {:badarg, fun}
+
+        Enum.all?(values, &(&1 in [:link, :monitor] or match?({:monitor, _}, &1))) and
+            Enum.uniq(values) != values ->
+          simple = :cerl.abstract(Enum.uniq(values))
+          {:ok, :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:spawn_opt), [fun, simple])}
+
+        true ->
+          spawn_monitor_opts(args)
+      end
+    else
+      _ -> spawn_monitor_opts(args)
+    end
+  end
+
   # spawn_opt(Fun, Options) with {monitor, MonitorOptions} among the
   # options: the call it stands for. :none when there is no such option (or
   # the list of options is a value: GlaPlus.Prelude.spawn_opt/2 matches it).
@@ -3589,10 +3620,19 @@ defmodule GlaPlus.Compiler do
       # spawn_opt with {monitor, Options}: the list is read here, so that
       # the message can name an option the model does not have
       mfa in [{:erlang, :spawn_opt, 2}, {Process, :spawn, 2}] and
-        stub(elem(mfa, 0), elem(mfa, 1), 2) == nil and spawn_monitor_opts(args) != :none ->
-        case spawn_monitor_opts(args) do
-          {:ok, call} -> comp_call(call, env, ctx, k)
-          {:unsupported, what} -> unsup(what, ctx)
+        stub(elem(mfa, 0), elem(mfa, 1), 2) == nil and spawn_options(args) != :none ->
+        case spawn_options(args) do
+          {:ok, call} ->
+            comp_call(call, env, ctx, k)
+
+          {:badarg, fun} ->
+            error =
+              :cerl.c_call(:cerl.c_atom(:erlang), :cerl.c_atom(:error), [:cerl.c_atom(:badarg)])
+
+            comp(:cerl.c_seq(fun, error), env, ctx, k)
+
+          {:unsupported, what} ->
+            unsup(what, ctx)
         end
 
       lit? and mfa in @app_env and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->

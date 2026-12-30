@@ -269,34 +269,32 @@ defmodule GlaPlus.Check do
 
   @doc """
   Check a list of scenarios in order. With `GLA_SHARE_TLC=1`, compatible
-  groups of up to eight named scenarios can share initialization. Each
-  search still has its own queue, fingerprints, timeout and trace.
+  consecutive groups of up to eight named scenarios can share initialization.
+  Each search still has its own queue, fingerprints, timeout and trace.
   """
   @spec run_many([Scenario.t() | map()]) :: [t()]
   def run_many(scenarios) do
-    scenarios |> Enum.chunk_every(8) |> Enum.flat_map(&run_group/1)
+    scenarios
+    |> Enum.chunk_every(8)
+    |> Enum.flat_map(fn batch ->
+      batch |> Enum.map(&Scenario.new/1) |> Inputs.groups() |> Enum.flat_map(&run_group/1)
+    end)
   end
 
   defp run_group([single]), do: [run(single)]
 
-  defp run_group(group) do
-    scenarios = Enum.map(group, &Scenario.new/1)
+  defp run_group(scenarios) do
+    built =
+      for scenario <- scenarios do
+        :timer.tc(fn -> build(scenario, trace_ets: false) end)
+      end
 
-    if Inputs.compatible?(scenarios) do
-      built =
-        for scenario <- scenarios do
-          :timer.tc(fn -> build(scenario, trace_ets: false) end)
-        end
+    models = Enum.map(built, &elem(&1, 1))
+    results = Inputs.run(models, &run_input/1)
 
-      models = Enum.map(built, &elem(&1, 1))
-      results = Inputs.run(models, &run_input/1)
-
-      Enum.zip_with([scenarios, built, results], fn [scenario, {build_us, _}, {check_us, result}] ->
-        finish(scenario, result, div(build_us + check_us, 1000))
-      end)
-    else
-      Enum.map(scenarios, &run/1)
-    end
+    Enum.zip_with([scenarios, built, results], fn [scenario, {build_us, _}, {check_us, result}] ->
+      finish(scenario, result, div(build_us + check_us, 1000))
+    end)
   end
 
   defp run_input(%__MODULE__{} = result), do: {0, result}
@@ -733,6 +731,9 @@ defmodule GlaPlus.Check do
     }
   end
 
+  # Inputs already owns the JVM for the entire group.
+  defp check(%{input: _} = model, options), do: run_checks(model, options)
+
   defp check(%{share: true} = model, options) do
     TLC.with_follow_up(model.dir, fn -> run_checks(model, options) end)
   end
@@ -767,7 +768,7 @@ defmodule GlaPlus.Check do
     result =
       if observation(scenario) && result.kind == :counterexample &&
            not Scenario.random?(scenario),
-         do: add_terminals(result, dir, compiled, scenario),
+         do: add_terminals(result, model),
          else: result
 
     result =
@@ -2753,7 +2754,9 @@ defmodule GlaPlus.Check do
 
   defp one_outcome(result, _model, _trace?), do: result
 
-  defp outcome_trace(%{dir: dir, scenario: scenario, constants: constants, extends: extends}) do
+  defp outcome_trace(
+         %{dir: dir, scenario: scenario, constants: constants, extends: extends} = model
+       ) do
     main = File.read!(Path.join(dir, "MC.out"))
     [{_, first} | _] = Output.printed(main, "GLA_TERMINAL")
 
@@ -2777,13 +2780,18 @@ defmodule GlaPlus.Check do
       )
     )
 
-    witness = tlc(dir, "witness.cfg", scenario)
+    witness = follow_up(model, "witness.cfg")
 
     if match?({:invariant, _}, witness.outcome), do: render(witness.trace), else: []
   end
 
-  defp add_terminals(result, dir, compiled, scenario) do
-    out = tlc(dir, "outcomes.cfg", scenario)
+  defp follow_up(model, config) do
+    input = if model.share, do: model[:input]
+    tlc(model.dir, config, model.scenario, "MC.tla", input)
+  end
+
+  defp add_terminals(result, %{dir: dir, compiled: compiled, scenario: scenario} = model) do
+    out = follow_up(model, "outcomes.cfg")
 
     case out.outcome do
       :no_error ->

@@ -1,9 +1,19 @@
 defmodule Mix.Tasks.Gla.Diff do
   @shortdoc "Compares sampled BEAM client outcomes with exhaustive model outcomes"
   @moduledoc """
-      mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes]
+      mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources]
 
-  Compares the clients' joint return values on one node. The model
+      mix gla.diff --options TARGET [--case N] [--timeout SECONDS]
+      mix gla.diff --arguments TARGET [--case N] [--timeout SECONDS]
+
+  With `--options` or `--arguments`, compare generated option lists or
+  argument values on a built-in API. Each mode accepts `list` for its
+  target names or `all` for every target. Each case is deterministic and runs
+  once on a fresh VM. A difference in either direction gives status 1.
+  Unsupported cases and incomplete searches give 2 unless another case
+  differs. Use `--case N` to run a single numbered case of one target.
+
+  In scenario mode, compares the clients' joint return values on one node. The model
   enumerates all such results in bounds, replacing the scenario's
   properties and observation. Each real trial starts a fresh VM,
   with the same compiled files. The default is ten trials, each
@@ -22,8 +32,13 @@ defmodule Mix.Tasks.Gla.Diff do
   clients-only scenario without additional processes or message
   timers, so all senders take part in the snapshot.
 
+  With `--resources`, compare each normal return, direct outgoing
+  monitor counts by client, links to clients and the number of ETS
+  tables owned by each client. The same restrictions as for mailboxes
+  apply. All monitors must be of client pids.
+
   Use plain data. Pids, ports, references and functions cannot
-  be compared across VMs. In either optional mode, literal data matching
+  be compared across VMs. In these modes, literal data matching
   the model's encodings (`:function`, `{:pid, name}`, `{:ref, name, n}`
   or `{:ets, name, n}` with a binary name) gives status 2. So does
   an exit reason shaped like `{reason, list}`, since the model
@@ -48,23 +63,64 @@ defmodule Mix.Tasks.Gla.Diff do
   defp compare(args) do
     {opts, paths, invalid} =
       OptionParser.parse(args,
-        strict: [trials: :integer, timeout: :integer, exits: :boolean, mailboxes: :boolean]
+        strict: [
+          options: :string,
+          arguments: :string,
+          case: :integer,
+          trials: :integer,
+          timeout: :integer,
+          exits: :boolean,
+          mailboxes: :boolean,
+          resources: :boolean
+        ]
       )
 
-    trials = Keyword.get(opts, :trials, 10)
     timeout = Keyword.get(opts, :timeout, 5)
 
-    unless !(opts[:exits] && opts[:mailboxes]) and invalid == [] and length(paths) == 1 and
-             trials > 0 and timeout in 1..4_294_967 do
+    target = opts[:options] || opts[:arguments]
+    catalog = if opts[:arguments], do: GlaPlus.Diff.Arguments, else: GlaPlus.Diff.Options
+
+    valid =
+      if target do
+        paths == [] and length(Keyword.take(opts, [:arguments, :options])) == 1 and
+          not Enum.any?([:exits, :mailboxes, :resources, :trials], &Keyword.has_key?(opts, &1)) and
+          (is_nil(opts[:case]) or (opts[:case] > 0 and target not in ["all", "list"]))
+      else
+        Enum.count([:exits, :mailboxes, :resources], &opts[&1]) <= 1 and length(paths) == 1 and
+          Keyword.get(opts, :trials, 10) > 0 and is_nil(opts[:case])
+      end
+
+    unless valid and invalid == [] and timeout in 1..4_294_967 do
       raise ArgumentError,
-            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes]"
+            "usage: mix gla.diff SCENARIO.exs [--trials N] [--timeout SECONDS] [--exits | --mailboxes | --resources] or mix gla.diff (--options | --arguments) TARGET [--case N] [--timeout SECONDS]"
     end
 
     Mix.Task.run("compile")
 
+    case target do
+      nil ->
+        scenario(hd(paths), opts, timeout)
+
+      "list" ->
+        Mix.shell().info(Enum.join(catalog.targets(), "\n"))
+        0
+
+      target ->
+        probes(catalog, target, opts[:case], timeout)
+    end
+  rescue
+    e -> cannot_run(Exception.message(e))
+  catch
+    kind, reason -> cannot_run(Exception.format(kind, reason, __STACKTRACE__))
+  end
+
+  defp scenario(path, opts, timeout) do
+    trials = Keyword.get(opts, :trials, 10)
+
     {mode, what, label} =
       cond do
         opts[:exits] -> {:exits, "returns and exits", "outcomes"}
+        opts[:resources] -> {:resources, "returns and resources", "outcomes"}
         opts[:mailboxes] -> {:mailboxes, "returns and mailboxes", "outcomes"}
         true -> {:returns, "returns only", "returns"}
       end
@@ -73,7 +129,7 @@ defmodule Mix.Tasks.Gla.Diff do
       "Comparing client #{what}. Scenario properties and observations are replaced."
     )
 
-    case GlaPlus.Diff.run(hd(paths), trials, timeout * 1000, mode) do
+    case GlaPlus.Diff.run(path, trials, timeout * 1000, mode) do
       {:sampled, count, unseen} ->
         Mix.shell().info(
           "BEAM trials: #{trials}. Distinct joint #{label}: #{count}. All sampled #{label} are in the model."
@@ -98,10 +154,41 @@ defmodule Mix.Tasks.Gla.Diff do
         Mix.shell().error("INCOMPLETE: #{reason}")
         2
     end
-  rescue
-    e -> cannot_run(Exception.message(e))
+  end
+
+  defp probes(catalog, target, index, timeout) do
+    counts =
+      GlaPlus.Diff.Probes.run(catalog, target, index, timeout * 1000, fn t, id, args, result ->
+        label = "#{t} --case #{id} #{show(args)}"
+
+        case result do
+          :same ->
+            if index, do: Mix.shell().info("MATCHED #{label}")
+
+          {:different, beam, model} ->
+            Mix.shell().error("DIFFERENT #{label}\nBEAM #{show(beam)}\nModel #{show(model)}")
+
+          {:incomplete, reason} ->
+            Mix.shell().error("INCOMPLETE #{label}\n#{reason}")
+        end
+      end)
+
+    Mix.shell().info(
+      "#{counts.same} matched, #{counts.different} different, #{counts.incomplete} incomplete"
+    )
+
+    cond do
+      counts.different > 0 -> 1
+      counts.incomplete > 0 -> 2
+      true -> 0
+    end
   catch
-    kind, reason -> cannot_run(Exception.format(kind, reason, __STACKTRACE__))
+    {:unexpected_cases, t, ids, extra} ->
+      Mix.shell().error(
+        "DIFFERENT #{t} for cases #{show(ids)}. Unexpected model case ids #{show(extra)}"
+      )
+
+      1
   end
 
   defp show(value), do: inspect(value, structs: false, charlists: :as_lists)

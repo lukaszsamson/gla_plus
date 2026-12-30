@@ -92,10 +92,13 @@ without coverage probes.
 With the same option it can also share initialization across up to eight
 distinctly named scenarios at a time. They must use the same sources
 and generate the same program and TLC configuration except for the
-initial process arguments. Each search starts with fresh coverage
-probes, queue, fingerprint set, trace and timeout. The original model
-files remain runnable in each scenario's directory. The JVM closes at
-the end of the group.
+initial process arguments. An incompatible scenario ends the current
+group. Later consecutive scenarios can still share. A terminal or witness
+search can use the current input's JVM. Before moving to the next input,
+TLC restores the original invariants and clears the witness. Each search starts
+with fresh coverage probes, queue, fingerprint set, trace and timeout.
+The original model files remain runnable in each scenario's directory.
+The JVM closes at the end of the group.
 
 Sharing is experimental and off by default, including in GLA+'s test
 tiers. It requires a single worker, exhaustive search on Unix, the
@@ -217,6 +220,16 @@ runs that start workers, schedule message timers or lose a client.
 Use plain data for messages too. A client death before the snapshot
 makes the trial incomplete. Use `--exits` separately to study terminating clients.
 
+Use `--resources` to compare each normal return together with the
+client's links, the number of outgoing process monitors per target
+and the number of ETS tables it owns. The command waits for the same
+markers as `--mailboxes` before inspecting the parked clients. Both
+modes require all clients in `keep_alive`, without servers, workers
+or message timers. Monitor targets must be client pids. A registered
+name can change owners, so monitoring by name stops this comparison.
+It counts tables without comparing their contents or identity.
+A resource that disappeared before the snapshot is outside this check.
+
 Use a one-node scenario with an exhaustive search and no stubs,
 replacement `ebin` paths or disabled safety checks. Return plain data.
 The command cannot compare pids, references, ports or functions.
@@ -234,6 +247,46 @@ of overhead.
 - **2** means the comparison was incomplete. A model without exhaustive
   results, an unexpected client crash or a trial timeout can cause this.
 - **3** means the command could not run, for example a missing file.
+
+### Checking arguments and option lists
+
+Run `mix gla.diff --arguments list` for the argument checks. For example,
+`mix gla.diff --arguments :erlang.element` starts with a valid tuple
+lookup and varies one argument at a time, including out-of-range positions
+and non-tuples. Use `--case 2` to repeat just the zero-index call or
+`mix gla.diff --arguments all` for the entire sweep. In the printed
+arguments, `:self` and `:ref` stand for the caller and a fresh reference.
+
+For example, `mix gla.diff --arguments :ets.update_counter --case 14`
+checks that a mixed list of tuples and integers raises `:badarg` and
+leaves the key absent. The probe compares both the result and the row
+after the call. Storage probes create a fresh table, counter or atomic array for
+each case.
+
+Run `mix gla.diff --options list` for the supported entry points.
+For example, `mix gla.diff --options :counters.new` tries defaults,
+valid options, invalid elements and duplicate options in both orders.
+`mix gla.diff --options :counters.new --case 4` isolates the duplicate
+`[:atomics, :atomics]`. The entire sweep is `mix gla.diff --options all`.
+
+The four-argument forms have their own targets. For example,
+`mix gla.diff --options :gen_server.start/4` checks the explicit
+registered name and link, and `mix gla.diff --options Process.spawn/4`
+checks the child's link and the tag of the monitor notification.
+
+These generated calls use literal options. Each case returns a small
+observation, such as a table's type, protection and key position, or
+the caught error kind and reason. A timer start checks acceptance of
+the options, without waiting for delivery. These are deterministic
+observations. The model must give exactly the value returned by one
+fresh BEAM per case. A missing or extra outcome gives status 1.
+
+A single search can cover multiple cases. It chooses the case first and
+includes its number in the result. If the search stops, the command splits
+the batch until it isolates the problem. An unsupported case or incomplete
+search gives status 2 when no other case differs. It contributes no match.
+A command error gives status 3. Use `--timeout` for the BEAM trial limit.
+Both sweeps are separate from the test tiers.
 
 ## Reusing an exhaustive pass
 

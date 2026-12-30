@@ -281,8 +281,10 @@ defmodule GlaPlus.TLC do
   defp run_config(dir, config, opts) do
     timeout = Keyword.get(opts, :timeout, 300)
 
+    {session, index} = opts[:input] || {dir, 1}
+
     result =
-      case {opts[:input], Process.get({FollowUp, dir})} do
+      case {opts[:input], Process.get({FollowUp, session})} do
         {{group, i}, _} when config == "MC.cfg" ->
           shared_input(group, i, opts, timeout) || launch(dir, config, opts, timeout, false)
 
@@ -290,8 +292,8 @@ defmodule GlaPlus.TLC do
           Process.delete({FollowUp, dir})
           launch(dir, config, opts, timeout, true)
 
-        {nil, {port, tmp, main}} when config in ["outcomes.cfg", "witness.cfg"] ->
-          follow(port, tmp, main, dir, config, timeout) ||
+        {_, {port, tmp, main}} when config in ["outcomes.cfg", "witness.cfg"] ->
+          follow(port, tmp, main, dir, config, index, timeout) ||
             launch(dir, config, opts, timeout, false)
 
         _ ->
@@ -309,7 +311,7 @@ defmodule GlaPlus.TLC do
     result =
       case Process.get({FollowUp, group}) do
         :start when i == 1 -> launch(group, "MC.cfg", opts, timeout, true)
-        {port, tmp, _} -> request(port, tmp, "MC.cfg", i, "input", timeout)
+        {port, tmp, _} -> request(port, tmp, "MC.cfg", "input #{i}", timeout)
         _ -> nil
       end
 
@@ -321,6 +323,11 @@ defmodule GlaPlus.TLC do
       {:finished, raw} ->
         if (i == 1 or String.starts_with?(raw, "GLA input #{i}\n")) and
              not match?({:error, _}, GlaPlus.TLC.Output.outcome(raw)) do
+          if i > 1 do
+            {port, tmp, _} = Process.get({FollowUp, group})
+            Process.put({FollowUp, group}, {port, tmp, raw})
+          end
+
           result
         else
           close_follow_up(group)
@@ -333,9 +340,9 @@ defmodule GlaPlus.TLC do
     end
   end
 
-  defp follow(port, tmp, main, dir, config, timeout) do
+  defp follow(port, tmp, main, dir, config, index, timeout) do
     with data when is_binary(data) <- FollowUp.request(dir, config),
-         {status, raw} <- request(port, tmp, config, 2, data, timeout),
+         {status, raw} <- request(port, tmp, config, "follow #{index}\n" <> data, timeout),
          true <- status == :timeout or FollowUp.valid?(config, main, raw) do
       {status, raw}
     else
@@ -343,12 +350,12 @@ defmodule GlaPlus.TLC do
     end
   end
 
-  defp request(port, tmp, config, i, data, timeout) do
+  defp request(port, tmp, config, data, timeout) do
     if info = Port.info(port, :os_pid) do
       {:os_pid, os_pid} = info
       GlaPlus.Profile.phase({:tlc, config, :initial})
       File.write!(Path.join(tmp, "request"), data)
-      File.rename!(Path.join(tmp, "request"), Path.join(tmp, "follow#{i}"))
+      File.rename!(Path.join(tmp, "request"), Path.join(tmp, "ready"))
       deadline = System.monotonic_time(:millisecond) + timeout * 1000
 
       case collect(port, os_pid, deadline, []) do

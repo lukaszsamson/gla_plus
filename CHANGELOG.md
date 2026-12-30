@@ -14,6 +14,10 @@
 - A private function is not found from outside its module: a remote call,
   `apply/3`, `&Mod.fun/1` and `spawn/3` give `:undef`, and a private callback
   (`handle_continue/2`, `terminate/2`, ...) is no callback. They ran before.
+  The check also follows a private `init/1`, a call through `apply/3` with
+  a computed argument list and a private function given to `Task` or `Agent`
+  by module and name. The process making the remote call raises `:undef`,
+  including when Elixir removed the unused function from the compiled code.
 - `Function.capture/3` and `&mod.fun/1` with the module in a variable give the
   function. Before, they gave a tuple that was no function.
 - The name of an Erlang named fun (`fun G(N) -> G(N - 1) end`) is the fun, not

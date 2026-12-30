@@ -925,6 +925,7 @@ defmodule GlaPlus.Compiler do
       branches: if(opts[:branches], do: %{}),
       n: 0,
       tables: %{},
+      private_mfas: nil,
       defs: if(opts[:branches], do: [GlaPlus.Coverage.helpers()], else: []),
       segments: [],
       diags: [],
@@ -1107,7 +1108,7 @@ defmodule GlaPlus.Compiler do
   """
   def start_mods(modules) do
     Enum.filter(start_candidates(modules ++ @otp_process), fn m ->
-      match?({:ok, _}, public_def(m, :init, 1)) and public_def(m, :callback_mode, 0) == :error
+      has_init?(m) and public_def(m, :callback_mode, 0) == :error
     end)
   end
 
@@ -1117,9 +1118,15 @@ defmodule GlaPlus.Compiler do
   """
   def start_statem_mods(modules) do
     Enum.filter(start_candidates(modules), fn m ->
-      match?({:ok, _}, public_def(m, :init, 1)) and
+      has_init?(m) and
         match?({:ok, _}, public_def(m, :callback_mode, 0))
     end)
+  end
+
+  # A private init/1 still starts a process. OTP fails inside it when
+  # it makes the remote call, after the name and link have been set up.
+  defp has_init?(mod) do
+    match?({:ok, _}, public_def(mod, :init, 1)) or private?({mod, :init, 1})
   end
 
   # fun_def reads a module's Core Erlang. Filter the list first, so a
@@ -1180,7 +1187,7 @@ defmodule GlaPlus.Compiler do
         {name, params}
 
       :error ->
-        {body, _} = unsup(not_there(mod, fun, length(args)), ctx(mod, nil))
+        body = missing_entry(mod, fun, arity)
         add_segment(name, [], "r", body, "#{inspect(mod)}.#{fun}/#{length(args)}")
         {name, []}
     end
@@ -1226,8 +1233,7 @@ defmodule GlaPlus.Compiler do
           ~s|ORaise(TAtom("error"), TAtom("undef"), h, "")|
 
         :error ->
-          {body, _} = unsup(not_there(mod, fun, arity), ctx(mod, nil))
-          body
+          missing_entry(mod, fun, arity)
       end
 
     add_def(
@@ -1503,6 +1509,15 @@ defmodule GlaPlus.Compiler do
     if set == nil or {fun, arity} in set, do: fun_def(mod, fun, arity), else: :error
   end
 
+  defp missing_entry(mod, fun, arity) do
+    if fun == :init and arity == 1 and private?({mod, fun, arity}) do
+      ~s|ORaise(TAtom("error"), TAtom("undef"), h, "")|
+    else
+      {body, _} = unsup(not_there(mod, fun, arity), ctx(mod, nil))
+      body
+    end
+  end
+
   defp not_there(mod, fun, arity) do
     "#{inspect(mod)}.#{fun}/#{arity} is not " <>
       if(match?({:ok, _}, fun_def(mod, fun, arity)), do: "exported", else: "defined")
@@ -1513,8 +1528,27 @@ defmodule GlaPlus.Compiler do
   # check stops.)
   defp private?({mod, fun, arity} = mfa) do
     MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), mod) and
-      stub(mod, fun, arity) == nil and match?({:ok, _}, fun_def(mod, fun, arity)) and
-      public_def(mod, fun, arity) == :error and not is_map_key(@prelude, mfa)
+      stub(mod, fun, arity) == nil and not is_map_key(@prelude, mfa) and
+      {fun, arity} in private_functions(mod)
+  end
+
+  defp private_functions(mod) do
+    dirs = Process.get(:gla_beam_dirs, [])
+    source = source_module(mod)
+
+    input({:private, source, dirs}, fn ->
+      with {:ok, core} <- core_of(mod, dirs) do
+        defined =
+          for {name, _} <- :cerl.module_defs(core),
+              do: {:cerl.fname_id(name), :cerl.fname_arity(name)}
+
+        (defined ++ Loader.unused_private(source, dirs))
+        |> MapSet.new()
+        |> MapSet.difference(exports(mod))
+      else
+        :error -> MapSet.new()
+      end
+    end)
   end
 
   # Source location of the node being compiled, as a TLA+ string literal.
@@ -4030,6 +4064,49 @@ defmodule GlaPlus.Compiler do
   # how many functions a call with a computed target may choose among
   @max_computed 64
 
+  # Computed remote calls dispatch to exported bodies only. All private
+  # targets share a single error arm. Keep their exact arities, even when
+  # another arity of the same name is exported. A missing target still
+  # stops the check, since the scenario need not include all the code.
+  defp private_mfas? do
+    case Process.get(:gla_state).private_mfas do
+      nil ->
+        entries =
+          for mod <- Enum.sort(Process.get(:gla_user_mods)),
+              {fun, arity} <- Enum.sort(private_functions(mod)),
+              private?({mod, fun, arity}) do
+            # These are dispatch keys only. Keep the names out of the
+            # scenario's table of atoms used for term order.
+            "<<#{atom_literal(mod)}, #{atom_literal(fun)}, #{arity}>>"
+          end
+
+        present = entries != []
+
+        if present do
+          add_def("GlaPrivate", "GlaPrivate == {#{Enum.join(entries, ", ")}}")
+        end
+
+        update(&%{&1 | private_mfas: present})
+        present
+
+      present ->
+        present
+    end
+  end
+
+  defp private_or_other(mod, fun, arity, ctx, message) do
+    {other, ofv} = unsup(message, ctx)
+
+    if private_mfas?() do
+      {error, efv} = on_err(ctx, {"TAtom(\"undef\")", no_fv()})
+
+      {"IF <<#{mod}, #{fun}, #{arity}>> \\in GlaPrivate\nTHEN #{error}\nELSE #{other}",
+       MapSet.union(ofv, efv)}
+    else
+      {other, ofv}
+    end
+  end
+
   # apply(Mod, Fun, Args) with the arguments in a list that is a value: a
   # choice among the exported functions, by module, name and the length
   # of the list.
@@ -4072,7 +4149,7 @@ defmodule GlaPlus.Compiler do
     closure? = known.(m) in [nil, :erlang] and known.(f) in [nil, :apply]
 
     cond do
-      candidates == [] and not closure? ->
+      candidates == [] and not closure? and not private_mfas?() ->
         unsup("apply/3: no exported function of the scenario can be meant", ctx)
 
       length(candidates) > @max_computed ->
@@ -4087,9 +4164,12 @@ defmodule GlaPlus.Compiler do
             k = reify(k)
 
             {other, other_fv} =
-              unsup(
-                "apply/3 of something that is not an exported function of the scenario, or whose name is not written next to a module in its code",
-                ctx
+              private_or_other(
+                mc,
+                fc,
+                "Len(#{lc}.l)",
+                ctx,
+                "apply/3 of something that is not an exported function of the scenario, or whose name is not written next to a module in its code"
               )
 
             {other, other_fv} =
@@ -4683,7 +4763,7 @@ defmodule GlaPlus.Compiler do
           do: {mod, fun}
 
     cond do
-      candidates == [] ->
+      candidates == [] and not private_mfas?() ->
         unsup(
           "call of a function held in a variable (no exported function of arity #{arity} in the scenario)",
           ctx
@@ -4701,9 +4781,12 @@ defmodule GlaPlus.Compiler do
             k = reify(k)
 
             {other, other_fv} =
-              unsup(
-                "call of a function held in a variable that is not an exported function of the scenario",
-                ctx
+              private_or_other(
+                mc,
+                fc,
+                arity,
+                ctx,
+                "call of a function held in a variable that is not an exported function of the scenario"
               )
 
             Enum.reduce(
@@ -4732,9 +4815,10 @@ defmodule GlaPlus.Compiler do
 
     candidates =
       value_mods(ctx.mod)
-      |> Enum.filter(
-        &(match?({:ok, _}, fun_def(&1, fun, arity)) and {&1, fun, arity} not in ctx.stack)
-      )
+      |> Enum.filter(fn mod ->
+        {mod, fun, arity} not in ctx.stack and
+          (match?({:ok, _}, fun_def(mod, fun, arity)) or private?({mod, fun, arity}))
+      end)
       # (what the prelude asks of the module of a :via name)
       |> Enum.filter(
         &(ctx.mod != GlaPlus.Prelude or {fun, arity} not in @via_callbacks or &1 in via_mods())
@@ -7006,6 +7090,13 @@ defmodule GlaPlus.Compiler do
     mfa = {mod, fun, arity}
 
     cond do
+      # Elixir 1.21 looks up the parent's error handler for a field in
+      # the Task crash report. Only the skipped logger sees the answer.
+      mfa == {Task.Supervised, :orphan_compiler_module?, 2} and stub(:logger, :error, 2) == nil ->
+        assume("Logger calls are skipped")
+        {_, kf} = k
+        kf.({"False", fvs(vs)})
+
       recursive?(mfa) and ctx.mode == :code and
           (stepful_target?(mfa) or (Map.get(ctx, :hof) == true and calls_closure_target?(mfa))) ->
         effect_loop(mfa, vs, ctx, k)
@@ -7768,8 +7859,10 @@ defmodule GlaPlus.Compiler do
     if st = Process.get(:gla_state),
       do: Process.put(:gla_state, %{st | atoms: MapSet.put(st.atoms, a)})
 
-    "TAtom(#{str(Atom.to_string(a))})"
+    atom_literal(a)
   end
+
+  defp atom_literal(a), do: "TAtom(#{str(Atom.to_string(a))})"
 
   @doc "The bytes of a binary as a TLA+ sequence."
   def bytes(b), do: "<<" <> (b |> :erlang.binary_to_list() |> Enum.join(", ")) <> ">>"

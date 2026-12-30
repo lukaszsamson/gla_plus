@@ -10741,10 +10741,18 @@ took any function.
 | `handle_call/3`, `handle_cast/2` | the server ends with `:undef` | ran | as the BEAM |
 | `handle_info/2` | the message is logged and dropped | ran | as the BEAM |
 | `terminate/2`, `terminate/3` of a `:gen_statem` | not called | ran | as the BEAM |
-| `init/1` | `{:error, {:undef, _}}` | ran | unsupported |
-| `Task.async(Mod, :f, [x])`, `Agent.get(a, Mod, :f, [])`, `apply/3` with the arguments in a variable | `:undef` | unsupported | unsupported |
+| `GenServer.start/2` with private `init/1` | `{:error, {:undef, _}}` | ran | as the BEAM |
+| `Task.async(Mod, :f, [x])`, `Agent.get(a, Mod, :f, [])`, `apply/3` with the arguments in a variable | `:undef` in the process making the call | unsupported | as the BEAM |
 
-A function that is nowhere in the module still stops the check.
+The last two rows were unsupported in step 215 itself. The follow-up
+(`test/private_mfa_test.exs`) checks the target's module, name and arity
+against the private definitions, including unused ones that Elixir keeps
+only in debug information. A private `init/1` fails in the child, so the
+caller sees the usual startup error. A function absent from the module
+still stops the check, including when captured.
+
+Elixir 1.21 looks up the parent's error handler for a field in a Task
+crash report. When the model skips the logger, it skips that lookup too.
 
 ### Captures from values, named funs (OPUS 2A12, 2A14)
 
@@ -10809,10 +10817,6 @@ other 17 are the forms that were right) and `test/step215_calls_test.exs`
 (45; 43 fail there, a few of them, as `public_terminate` and `exported`,
 only because they share a search with cases that were wrong). Each has its
 BEAM side in the test.
-
-Not done: `init/1` that is private, and a private function given to
-`Task` or `Agent` as module, name and arguments, stop the check where the
-BEAM has `:undef`; so does the capture of a function that is not there.
 
 Open, older than this step: the same look at a taken name is a gap without
 `shared_ets`. Two attempts at `:ets.new(:t, [:named_table])` in a row, beside
@@ -11017,8 +11021,6 @@ The comparisons of steps 215, 216 and 217 are in their sections.
   is killed later.
 - `NoWaitCycle` is off in a program that uses `GenServer.reply/2`; a random
   search can miss a helper that holds a tag and never answers.
-- A private function as `init/1`, in `apply/3` with the arguments in a variable,
-  or given to `Task` or `Agent` stops the check where the BEAM gives `:undef`.
 - The lag of `Node.stop/1` is an assumption, not a step.
 - Older: step 92's `:upstream` search does not end in 300 s; step 128's outcome
   outside the model.

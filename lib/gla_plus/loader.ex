@@ -186,6 +186,21 @@ defmodule GlaPlus.Loader do
     end
   end
 
+  # Elixir leaves unused defp functions out of Core Erlang. Their names
+  # still distinguish a private target from missing scenario code.
+  @doc false
+  def unused_private(module, dirs) do
+    with {:ok, bin} <- beam(module, dirs),
+         {:ok, {^module, [debug_info: {:debug_info_v1, :elixir_erl, data}]}} <-
+           :beam_lib.chunks(bin, [:debug_info]),
+         {:ok, %{definitions: defs, unreachable: unused}} <-
+           :elixir_erl.debug_info(:elixir_v1, module, data, []) do
+      for {fa, :defp, _, _} <- defs, fa in unused, do: fa
+    else
+      _ -> []
+    end
+  end
+
   @doc "Source file recorded in the module's compile info."
   @spec source(module()) :: String.t()
   def source(module) do

@@ -573,7 +573,7 @@ defmodule GlaPlus.Laws do
   | `:processes` | a living process it started, itself: `spawn`, `start_link`. One that a supervisor started for it is the supervisor's |
   | `:tables` | an ETS table it created and still owns (not one it gave away) |
   | `:names` | a name it gave to a process that was there before, or an entry in a `Registry` |
-  | `:messages` | a message in its mailbox with a reference that the operation made (a late reply, a `DOWN`, the message of `:erlang.start_timer/3`), of a timer that the operation started, or the `EXIT` of a process it linked to |
+  | `:messages` | a message in its mailbox with a reference that the operation made (also inside the value of a reply or in what a function has kept: a late reply, a `DOWN`, the message of `:erlang.start_timer/3`), of a timer that the operation started (that very message, not an equal one), or the `EXIT` of a process it linked to |
 
   `names` is `:all` or a list; an operation named `{tag, key}` is meant by its
   tag too. Options:
@@ -625,7 +625,13 @@ defmodule GlaPlus.Laws do
       # a server of your own, that keeps its children in its state
       invariants: [Laws.no_orphan_workers({MyProps, :children}, nil: :pool)]
 
-      def children(view, pool), do: Map.keys(view.state[pool].children)
+      def children(view, pool) do
+        case view.state[pool] do
+          %{children: children} -> Map.keys(children)
+          # (init/1 has not returned yet)
+          nil -> []
+        end
+      end
 
   An **owner** is a process that starts others and has a record of them, by
   which it lists, restarts and stops them. `instances` names the owners: a
@@ -653,13 +659,20 @@ defmodule GlaPlus.Laws do
     * the children of each owner are alive. A **dead child** is a record that
       was never removed. (A child that waits for its restart is none.)
 
+  An owner that is dead owns nobody: its living workers are orphans, and your
+  function is not asked for its children (`view.state` still has its last state).
+  That goes for an owner that is a process of the scenario. For a name registered
+  during the run whose process has ended the function is called: read
+  `view.registered` and `view.states` there, which have the living only.
+
   When it is asked:
 
     * in `finally:`, at the end of a run, when everybody has read their
       messages;
     * in `invariants:`, in every state in which all living owners are at rest: a
       server between two callbacks, with an empty mailbox, and no message, exit
-      or `DOWN` on its way to it. So an owner that has started a child and has not
+      or `DOWN` on its way to it; nor while the end of a dead owner is on its way
+      to somebody, unread, or being answered by a worker in `terminate/2`. So an owner that has started a child and has not
       recorded it yet, or has not heard yet that one has ended, breaks nothing.
       `grace: :none` asks in every state, and fails in that window;
     * with `nodes:` not while two nodes of the owners that are up have no link;
@@ -685,6 +698,9 @@ defmodule GlaPlus.Laws do
     * a child that is told to end, whose record is already gone, and that lives
       for some steps more is an orphan in `invariants:`. Use `finally:` for such
       an owner;
+    * a worker with a loop of its own that takes the `EXIT` of its owner and then
+      some steps to end is an orphan in `invariants:` for those steps. Use
+      `finally:`;
     * a child that a helper starts and tells the owner about later: the owner is
       at rest meanwhile. An owner that is no server is at rest in every
       `receive` without `after`, also in one for the answer to a start;
@@ -734,7 +750,8 @@ defmodule GlaPlus.Laws do
   `owners` is called with the view and returns `[{key, pid}]`: who owns each
   key now. The model notes what it returned in every state. A process is a
   **retired** owner of a key when it was returned for it in some state, and now
-  is dead or is not returned for it any more.
+  is dead or is not returned for it any more. One that is returned for the key
+  again, and is alive, is no retired owner from then on.
 
   A **request** is an operation (`GlaPlus.Operation`) named `{tag, key}`, with
   the lookup inside it. The handoff is **confirmed** for a request when the old
@@ -759,7 +776,9 @@ defmodule GlaPlus.Laws do
   where a `PartitionSupervisor` has its children. With `nodes:` they are of all
   nodes together: use the law on one.
 
-  What it cannot see: a request that another process sends for the operation,
+  What it cannot see: that an owner lost its key and has it again (a request that
+  goes to it is right, though what it knew of the key may be gone); a request that
+  another process sends for the operation,
   and a message sent to an old owner that is no part of the request but is sent
   within the operation, which counts as one. It is about where a request goes,
   and not about its answer. One scenario takes one `owners` function.

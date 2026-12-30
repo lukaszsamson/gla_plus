@@ -42,6 +42,26 @@
   is a `:badarg` for `demonitor`, and no timer for `read_timer` and
   `cancel_timer`.
 - `:"$none"` is an ordinary atom as a name, a state and a result.
+- A timer that is due fires, and `:pg` and `Registry` hear of a death, while
+  messages and signals are on their way. They waited until nothing was, so
+  `eventually:` and `leads_to:` had false counterexamples beside two nodes that
+  never stop talking, and runs in which a timer comes before a message of another
+  node or a `DOWN` were missing: with `nodes:`, `async_signals:` or `clock: true` a
+  check can have more states now, and find more. With `clock: :quiet` a
+  counterexample of a run in which no time passes says so.
+- `checks: [:no_unexpected_messages]` missed a message if another run led to the
+  same state without it. So did an invariant of `props:` that reads `last`.
+- `Laws.no_orphan_workers/3` and `Laws.covers_workers/2`: an owner that is dead
+  has no children. Its living workers passed, and one that stopped its workers in
+  `terminate/2` was said to have dead children.
+- `Laws.no_stale_routing/2`: an owner that has its key again is no old one.
+- `Laws.resources_released/2` tells the message of a timer from an equal one, and
+  finds a reference of the operation in the value of a reply and in what a
+  function has kept.
+- A property function named `no_orphan_workers` no longer raises
+  `ArithmeticError`.
+- The result of a scenario that stops a node lists that the link is gone at once
+  as an assumption, with two nodes too.
 - Names `{:via, module, name}` with a module of the scenario: its
   `whereis_name/1`, `register_name/2`, `unregister_name/1` and `send/2` are called
   as on the BEAM, by calls, casts, stops, `:sys`, `send_request/2`,

@@ -118,7 +118,7 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `observe` | `{Module, :function}` (or `{Module, :function, args}`): what a finished run is reported with (`terminals`), an Elixir function of the view. A list covers the runs explored within `limits`, including when a separate search collected it after a counterexample. If that search stops early, `terminals` is `nil` and `terminals_reason` says why. `true`: the TLA+ module defines `TerminalObs`. |
 | `checks` | Generic checks by name, see below. |
 | `refines` | Abstract specifications the model has to refine, see below. |
-| `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. What the name servers of `:global` keep while they work (the fields of `sys` whose names begin with `gn`) is no part of what a property can rely on: it is cleared as soon as no step reads it, and a release can change when. |
+| `props` | A TLA+ module that `EXTENDS GlaKernel` and defines properties. What the name servers of `:global` keep while they work (the fields of `sys` whose names begin with `gn`) is no part of what a property can rely on: it is cleared as soon as no step reads it, and a release can change when. A module that reads `last` (what the step to a state was) or `vars`, or has `WF_` or `SF_`, makes two to four times as many states: `last` is in them then. |
 | `properties` | Temporal formulas of that module. |
 | `allow_crash` | Drops the generic `NoCrash`. |
 | `skip_generic` | Accepts `"NoCrash"` and `"NoWaitCycle"`. Other names are ignored. |
@@ -256,7 +256,11 @@ A run is fair if what is certain to happen does happen:
   signal in its code (`Process.exit/2`);
 - a message, a signal or a reply that was sent arrives, between two nodes
   while they are connected;
-- a timer that is due fires, and time passes (with `clock:`);
+- a timer that is due fires, whatever is on its way or goes on beside it, and
+  time passes with `clock: true`. With `clock: :quiet` time passes only when no
+  process can take a step: beside processes that never rest it stands still, and
+  a counterexample in which somebody waits for a time says so. The BEAM has no
+  such run; ask with `clock: true`;
 - the end of a process is told to who watches it, and the name servers of
   `:global` and the scopes of `:pg` handle what they have.
 
@@ -481,7 +485,7 @@ receives the view.
 | `Laws.answered(server: callers)` | (`leads_to:`, the whole list; experimental) every call that the server took from one of the callers is answered, each by its own reply, or its caller has ended. See [What must follow](#what-must-follow). |
 | `Laws.covers_unanswered(outcome, agrees, callers, answer)` | (`cover:`) a state in which a caller is `:unknown` and `agrees` is true of `answer`. |
 | `Laws.resources_released(names, opts)` | (`invariants:` or `finally:`) an operation that is over left nothing it made: monitors, aliases, timers, links, processes, ETS tables, names, late messages. See [What an operation leaves](#what-an-operation-leaves). |
-| `Laws.no_orphan_workers(children, instances, opts)` | (`finally:` or `invariants:`) every living process that was started during the run is the child of an owner, and no owner has a child that is dead. The owners are `instances`; `children` is `:supervisor` (OTP's supervisors and those below them) or `{Module, :function}`, called with the view and the instance, that returns pids. See [Who owns a worker](#who-owns-a-worker). |
+| `Laws.no_orphan_workers(children, instances, opts)` | (`finally:` or `invariants:`) every living process that was started during the run is the child of a living owner, and no living owner has a child that is dead. The owners are `instances`; `children` is `:supervisor` (OTP's supervisors and those below them) or `{Module, :function}`, called with the view and the instance, that returns pids. See "Who owns a worker". |
 | `Laws.covers_workers(children, instances)` | (`cover:`) a state in which an owner has a living child that was started during the run. |
 | `Laws.no_stale_routing(owners, opts)` | (`invariants:`) a request that began after its key had changed hands does not go to the old owner. `owners` returns `[{key, pid}]`. See [What an operation leaves](#what-an-operation-leaves). |
 | `Laws.covers_operation(name)` | (`cover:`) a state in which a living process has completed the operation `name`. |
@@ -572,7 +576,9 @@ stops; a record whose process is dead stands for a child that does not run.
 # where the record is: here an ETS table without a name, kept in the state
 def children(view, name) do
   for {{^name, _node}, pid} <- view.registered,
-      {_id, child} <- view.tables[view.states[pid].table],
+      # (no state yet: init/1 has not returned)
+      %{table: table} <- [view.states[pid]],
+      {_id, child} <- view.tables[table],
       do: child
 end
 ```
@@ -785,13 +791,15 @@ the old tag violates cancellation. For the corresponding program see
   it, `{:done, value}` without a reference of the operation, a `:global`
   lock or a process flag are not seen. A process that has ended has
   nothing left but the processes it started: use `keep_alive:`.
-- **`no_orphan_workers` reads records.** It does not know who started a
+- **`no_orphan_workers` reads records.** The record of an owner that is
+  dead does not count, also if the view still has it. It does not know who started a
   process, and tries to stop no child: have `children` return what the owner
   looks at when it stops one. Two owners of one worker are no violation. In
   `invariants:` a child whose record goes before it has ended is an orphan for
   some steps, and so is one that a helper starts and reports later.
 - **`no_stale_routing` knows the owners that `owners` returned.** One
-  that was never in a state's list is never an old one. A request that a
+  that was never in a state's list is never an old one, and one that has
+  its key again is none any more. A request that a
   helper process sends is not the operation's.
 
 Two checks by name go with them (`checks:`, above):

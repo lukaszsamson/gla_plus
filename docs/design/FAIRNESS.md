@@ -84,6 +84,12 @@ As built (`GlaFair` in `GlaKernel.tla`):
   call or the start of a process: such a cut is certain.
 - A kill from outside cannot be told from another step of the process whose
   code has `Process.exit/2`. It is certain, as that process's other steps.
+- A condition asks for nothing in a run in which its guard is false again and
+  again. So a guard must not wait for what others can do for ever. A timer,
+  and what a `:pg` scope or a registry hears of a death, waited until nothing
+  was on its way between nodes (or at all, with `async_signals`) until step
+  216. Since then they need what a step of a process needs (`Calm`). The clock
+  with `clock: :quiet` still waits for the others to rest: that is what it is.
 - The timeout of a call is not certain, as the list says. A call that nobody
   answers then waits for ever, and `eventually:` can have a counterexample
   that the BEAM, where the call exits, does not have.

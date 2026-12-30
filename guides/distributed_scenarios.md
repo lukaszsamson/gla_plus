@@ -661,6 +661,12 @@ A process of another node stops a node and starts it again:
 :ok = GlaPlus.Node.start(node(bob))
 ```
 
+In the model the link to a stopped node is gone when `stop/1` returns. A real
+node can take a moment to notice: `Node.list/0` can still have the other node
+then, and a send with `:noconnect` can still say `:ok` (5 of 6 runs). The result
+lists that as an assumption. Code that waits for `{:nodedown, node}` first
+(`Node.monitor/2` before the stop) does the same in both.
+
 Both return `:ok` when it has happened. `restart:` says which
 processes the node has when it starts again, written like clients; an
 entry is one start, so a node that starts twice has two entries. From

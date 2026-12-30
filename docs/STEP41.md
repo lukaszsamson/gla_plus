@@ -10820,3 +10820,80 @@ a process that has the name and gives it up: "taken, then new" is not found,
 in a pass that says it is exhaustive. With `shared_ets: true` it is found. On
 the BEAM, beside a process that makes and deletes the table all the time:
 1,897 of 200,000. The rule is in `GlaLib.inc` (`EtsNew`).
+## Step 216: laws, the VIEW and timers beside processes that never rest
+
+Findings of two reviews of `90c1491` (OPUS 2B1, 2A5, 2B2, 2B5, 2A13; ASTRA 1,
+4, 7, 20). All held. Each has a wrong and a right program in
+`test/step216_laws_test.exs` and `test/step216_timers_test.exs`: 20 of the 25
+tests fail on `90c1491`; the others are controls.
+
+**2B1, timers.** `Fire`, `PgForget` and `RgForget` were enabled only while
+nothing was on its way. Beside two nodes that talk for ever that is false once
+a round, weak fairness then asks for nothing, and `eventually:` had a
+counterexample in which a due timer never fires. Real nodes: 50 of 50 timers
+came. The same with `async_signals:` (the `DOWN` for a process that was gone,
+`LateDown`), with `clock: true` (`Tick`), for `:pg` and for `leads_to:`.
+
+- They now need `Calm`, what a step of a process needs. No real run is lost:
+  the guard is weaker, so runs are only added. The added ones are real: on two
+  nodes, a timer started after another process said that the monitored one is
+  dead came before its `DOWN` in 4 of 10 runs; on one node in 6 of 10 (the dead
+  process had many links). `90c1491` had only the `DOWN` first.
+- Weak fairness is enough then: `Calm` is false only while a death is being
+  told, and a run has finitely many deaths.
+- Not done: to count a timer as due in the fairness only. That leaves out the
+  runs above, which a safety check needs too.
+- The assumption that a timer waits for signals is gone from the result.
+- `clock: :quiet`: time passes only when nobody can take a step, by
+  definition. Beside processes that never rest it stands still, on one node
+  too. That counterexample stays, and its reason and an assumption say so. To
+  excuse such runs would make passes that say nothing.
+- Cost: more states where a timer meets something on its way (small checks:
+  `cuts` 81 to 125, `after_death` 28 to 41); none elsewhere.
+
+**ASTRA 1, the VIEW.** `last` is not in the VIEW, so a check that reads it can
+miss a step to a state that was reached before in another way.
+
+| Check | Reads | In the VIEW | |
+|---|---|---|---|
+| `:no_unexpected_messages` | `last` | no | fixed: its answer is in the view (`GlaLastView`) |
+| TLA+ of `props:`, `properties:` | anything | not `last` | fixed: a module that has `last`, `vars`, `WF_` or `SF_` (or extends one) is checked without the VIEW |
+| `Laws.answered`, `leads_to:` | `last` | yes | the small liveness check has no VIEW; the large one keeps the calls seen (`GlaLiveView`) |
+| `resources_released`, `no_stale_routing`, `covers_operation` | `last'` in the step | yes | the result is kept in `gla_ops`, `gla_owned`, `gla_routes`, `gla_stale`, which `GlaMarkedView` has |
+| `lifecycle:`, `node_steps` (`gla_far`) | `last'` in the step | yes | kept in variables of the view |
+| no crash, no halt, wait cycles, deadlock, probes for ends, timers and `cover:` | `status`, `halt`, `frame`, `sys` | yes | |
+| stray and leftover messages, dead pids, stale incarnations, supervision, `no_orphan_workers`, `one_outcome` | state | yes | |
+| `sys.gnEx.ga`, `.gb` | | made the same in one phase | no check reads them; the guide tells `props:` not to read `gn*` |
+
+Test-only rules of steps 187 and 188 read `last` under the VIEW as well. Step
+187's now keeps its answer and holds. **Open:** one of step 188's, "after a
+decision nobody connects the two before one of their servers is done", is
+broken when its answer is kept, on `90c1491` too. Either the rule is too
+strict or the `:global` model has a step too many. Not looked into; the test is
+as it was, and shows less than its name says.
+
+**2A5, `no_orphan_workers`, `covers_workers`.** The last state of a dead owner
+still gave it children: orphans passed, and workers that ended with it were
+"dead children". A dead owner of the scenario owns nobody now. In
+`invariants:` nothing is asked while its end is on its way, unread, or handled
+in `terminate/2`. The example in the docs raised before `init/1` had returned.
+
+**2B2, `no_stale_routing`.** An owner that got its key back stayed retired.
+
+**2B5, ASTRA 7, ASTRA 4, `resources_released`.** The message of a timer has the
+timer's reference beside it in such a check, so an equal message is another
+one; the reason names the step of the right one. References are found in the
+value of a reply and in what a function has kept.
+
+**ASTRA 20.** A user's property named `no_orphan_workers` was taken for the law.
+The other lookups of laws by name ask for the module too.
+
+**2A13, `GlaPlus.Node.stop/1`.** In the model the link is gone when it returns.
+On real nodes a send with `:noconnect` still said `:ok` in 5 of 6 runs. The
+result now lists that whenever the code stops a node (before: three nodes
+only). Code that waits for `{:nodedown, node}` first gave the same in both, 6
+of 6. The lag itself is not modelled.
+
+Limits: a worker with a loop of its own that takes its owner's `EXIT` and then
+some steps to end is an orphan in `invariants:` meanwhile; fairness of the
+`:global` exchange still depends on locks that are free only at moments.

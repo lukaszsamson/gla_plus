@@ -3136,7 +3136,7 @@ defmodule GlaPlus.Check do
   defp describe_in("resume", {:rec, m}), do: "got reply #{short(m["val"])}"
 
   defp describe_in("fardown", _),
-    do: "the monitor of its call says that the server or the link is gone:"
+    do: "the monitor of its call says that the server or the link is gone"
 
   defp describe_in("fartimeout", _), do: "its call to another node times out:"
   defp describe_in("started", {:rec, m}), do: "the start returned #{short(m["val"])}"

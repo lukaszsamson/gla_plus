@@ -11,13 +11,19 @@ defmodule Mix.Tasks.Gla.Diff do
   target names or `all` for every target. Each case is deterministic and runs
   once on a fresh VM. A difference in either direction gives status 1.
   Unsupported cases and incomplete searches give 2 unless another case
-  differs. Use `--case N` to run a single numbered case of one target.
+  differs. A model crash or deadlock on an isolated probe counts as a
+  difference if the BEAM returns. A later command error still leaves
+  status 1 after a difference. Use `--case N` to run one case.
 
   In scenario mode, compares the clients' joint return values on one node. The model
   enumerates all such results in bounds, replacing the scenario's
   properties and observation. Each real trial starts a fresh VM,
   with the same compiled files. The default is ten trials, each
   with up to five seconds once the VM is up.
+
+  BEAM trials cannot enforce `timer_budgets:`. They also start servers
+  one at a time. If a server after the first is in `registered:`, the
+  model can see its name earlier. Either condition gives status 2.
 
   With `--exits`, the joint result records `{:ok, value}` for a return
   and `{:exit, reason}` for a client that exited, even with `:normal`.

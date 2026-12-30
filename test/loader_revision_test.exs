@@ -29,7 +29,9 @@ defmodule GlaPlus.LoaderRevisionTest do
             files: [mac, caller],
             clients: [alice: {Fix.MacroClient, :run, []}],
             checks: [:one_outcome]
-          }, cache: false)
+          },
+          cache: false
+        )
 
       assert result.terminals == [%{alice: {:ok, value}}]
       assert apply(Fix.MacroClient, :run, []) == value

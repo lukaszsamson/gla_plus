@@ -8,11 +8,26 @@
   `GenServer.whereis/1` and starts of `GenServer`, `:gen_server`, `:gen_statem`,
   `Agent` and supervisors. They stopped the check before. With a module that is
   not the scenario's, or lacks the function, the check still stops and names both.
+- Editing a macro in `files:` recompiles later files in the same VM.
+  Paths and atoms beyond Latin-1 now round-trip through TLC.
+- `skip_generic:` can no longer disable the probes that detect unsupported
+  operations, additional outcomes or timer limits. Results and manifests
+  report cuts in a separate search for terminal observations.
+- Shared ETS checks include denied accesses and private table deletion.
+  OTP 28 and later can transfer a table to an heir without gift data.
+  Corrected match variables, bound-key select continuations, regex capture
+  validation and repetition counts containing tabs.
+- Replay keeps the scheduling point when an operation raises and the
+  caller handles the exception. Replay now indexes signals in flight.
+- `mix gla.diff` reports incompatible startup order and timer budgets as
+  incomplete. Deterministic probes report a difference when the BEAM
+  returns and the model crashes or deadlocks.
 - `:ets.update_counter/3,4` now rejects integers inside an update list.
   A scalar increment is still valid. Previously, a mixed list could change
   an existing row or insert the default where the BEAM raises `:badarg`.
 - Direct `:erlang.spawn_opt` and `Process.spawn` calls with literal options
-  reject malformed entries and unknown keys in the caller. Repeating an
+  reject malformed entries, unknown keys and invalid values such as
+  `priority: :bad` in the caller. Repeating an
   identical literal monitor requests a single notification.
 - Tests only: those that run real nodes or the BEAM compare with the model's
   outcomes, wait for conditions instead of fixed times, and do not depend on the

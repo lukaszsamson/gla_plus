@@ -457,7 +457,7 @@ defmodule GlaPlus.Check do
     GlaPlus.Profile.phase(:compile)
 
     compiled_mods =
-      Enum.flat_map(scenario.files, &Loader.compile_file/1) |> Enum.map(&elem(&1, 0))
+      Loader.compile_files(scenario.files) |> Enum.map(&elem(&1, 0))
 
     opts =
       if opts[:branches],

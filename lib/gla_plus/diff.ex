@@ -139,7 +139,7 @@ defmodule GlaPlus.Diff do
         {:incomplete, "requires search: :exhaustive"}
 
       true ->
-        {:ok, s, Enum.flat_map(s.files, &Loader.compile_file/1)}
+        {:ok, s, Loader.compile_files(s.files)}
     end
   end
 

@@ -8,18 +8,34 @@ defmodule GlaPlus.Loader do
   @requester {__MODULE__, :requester}
 
   @doc """
-  Compiles a source file once per VM and returns `[{module, beam_binary}]`.
+  Compiles a source file and returns `[{module, beam_binary}]`.
   Modules compiled in memory have no `.beam` on disk, so the binaries are
   kept for later extraction.
   """
   @spec compile_file(Path.t()) :: [{module(), binary()}]
-  def compile_file(path) do
-    # Keyed by content, so an edited file is recompiled instead of an old
-    # BEAM being checked against a new source.
-    key = {__MODULE__, Path.expand(path), :crypto.hash(:sha256, File.read!(path))}
+  def compile_file(path), do: compile_files([path])
 
+  @doc false
+  def compile_files(paths) do
+    # files: is in compilation order. A caller can depend on any earlier
+    # file, including through a macro expanded by another macro.
+    {files, _} =
+      Enum.map_reduce(paths, <<>>, fn path, previous ->
+        key = {__MODULE__, :source, Path.expand(path)}
+        bytes = File.read!(path)
+        digest = :crypto.hash(:sha256, [previous, :erlang.term_to_binary(path), bytes])
+        {compile(path, key, digest, bytes), digest}
+      end)
+
+    List.flatten(files)
+  end
+
+  defp compile(path, key, digest, bytes) do
     case :persistent_term.get(key, nil) do
-      nil ->
+      {^digest, mods} ->
+        load(path, mods)
+
+      _ ->
         # (one compilation at a time in the VM: two checks at once that
         # compile one file would define its modules twice at once, and the
         # compiler options set here are the VM's, not the caller's)
@@ -32,25 +48,24 @@ defmodule GlaPlus.Loader do
           fn ->
             apart(fn ->
               if requester != self(), do: Process.put(@requester, requester)
-              compile_once(path, key)
+              compile_once(path, key, digest, bytes)
             end)
           end,
           [node()]
         )
-
-      mods ->
-        # The file may have been changed and changed back in between: make
-        # this version the current one again, both for extraction and in
-        # the VM.
-        for {mod, bin} <- mods do
-          if :persistent_term.get({__MODULE__, :beam, mod}, nil) != bin do
-            :persistent_term.put({__MODULE__, :beam, mod}, bin)
-            :code.load_binary(mod, to_charlist(path), bin)
-          end
-        end
-
-        mods
     end
+  end
+
+  # Another path may have defined the same module in between.
+  defp load(path, mods) do
+    for {mod, bin} <- mods do
+      if :persistent_term.get({__MODULE__, :beam, mod}, nil) != bin do
+        :persistent_term.put({__MODULE__, :beam, mod}, bin)
+        :code.load_binary(mod, to_charlist(path), bin)
+      end
+    end
+
+    mods
   end
 
   @doc false
@@ -93,9 +108,12 @@ defmodule GlaPlus.Loader do
     end
   end
 
-  defp compile_once(path, key) do
+  defp compile_once(path, key, digest, bytes) do
     case :persistent_term.get(key, nil) do
-      nil ->
+      {^digest, mods} ->
+        load(path, mods)
+
+      _ ->
         # `mix test` switches debug info off; extraction needs it.
         previous = Code.get_compiler_option(:debug_info)
         conflict = Code.get_compiler_option(:ignore_module_conflict)
@@ -105,18 +123,14 @@ defmodule GlaPlus.Loader do
 
         mods =
           try do
-            Code.compile_file(path)
+            Code.compile_string(bytes, Path.expand(path))
           after
             Code.put_compiler_option(:debug_info, previous)
             Code.put_compiler_option(:ignore_module_conflict, conflict)
           end
 
-        :persistent_term.put(key, mods)
+        :persistent_term.put(key, {digest, mods})
         for {mod, bin} <- mods, do: :persistent_term.put({__MODULE__, :beam, mod}, bin)
-        mods
-
-      # (compiled by a check beside this one while this one waited)
-      mods ->
         mods
     end
   end

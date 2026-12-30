@@ -649,7 +649,7 @@ defmodule GlaPlus.Replay.Nodes do
   # (as GlaReplay.Main.instrumented/1 finds the module when the script
   # runs: among those of the files, or named)
   defp stub_there?({{_, _, arity}, {mod, fun}}, s) do
-    in_files = for file <- s.files, {m, _} <- GlaPlus.Loader.compile_file(file), do: m
+    in_files = for {m, _} <- GlaPlus.Loader.compile_files(s.files), do: m
 
     (mod in in_files or mod in s.modules) and Code.ensure_loaded?(mod) and
       function_exported?(mod, fun, arity)

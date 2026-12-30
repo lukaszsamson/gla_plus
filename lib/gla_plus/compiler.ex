@@ -4179,6 +4179,7 @@ defmodule GlaPlus.Compiler do
 
             cond do
               stepful?(body, ctx.mod) -> :force
+              store_reader?(body, ctx.mod) -> :force
               calls_closure?(body, ctx.mod) -> unknown.()
               true -> :none
             end
@@ -4188,6 +4189,7 @@ defmodule GlaPlus.Compiler do
 
             cond do
               Enum.any?(funs, &stepful_target?/1) -> :force
+              Enum.any?(funs, &store_reader_target?/1) -> :force
               Enum.any?(funs, &calls_closure_target?/1) -> unknown.()
               true -> :none
             end
@@ -5253,6 +5255,14 @@ defmodule GlaPlus.Compiler do
         )
     end
   end
+
+  # A getter need not itself have effects. Its caller can call the closure
+  # it returns, as in get.(:f).(n) with &Process.get/1 as an argument.
+  defp store_reader?(body, mod),
+    do: Process.get(:gla_hof_dynamic) == true and reads_store?(body, mod)
+
+  defp store_reader_target?(mfa),
+    do: Process.get(:gla_hof_dynamic) == true and store_target?(mfa, MapSet.new())
 
   # In a program that has closures with effects: code that calls a closure
   # and reads a place where one can be. Nothing it is given or captured
@@ -6424,10 +6434,11 @@ defmodule GlaPlus.Compiler do
     # A closure with effects is compiled a second time, as process code:
     # that is what a call from process code runs (through a return frame).
     # So is one that calls a closure it was given, which may have effects.
-    if stepful?(:cerl.fun_body(node), ctx.mod), do: effect_closure()
+    eff = stepful?(:cerl.fun_body(node), ctx.mod)
+    if eff, do: effect_closure()
 
     proc =
-      if stepful?(:cerl.fun_body(node), ctx.mod) or calls_closure?(:cerl.fun_body(node), ctx.mod) do
+      if eff or calls_closure?(:cerl.fun_body(node), ctx.mod) do
         fn ->
           {pbody, _} =
             with_heap("h", fn -> comp(:cerl.fun_body(node), env2.(), proc_ctx(ctx), tail_k()) end)
@@ -6443,7 +6454,8 @@ defmodule GlaPlus.Compiler do
       body,
       "fn at #{here}",
       proc,
-      stepful?(:cerl.fun_body(node), ctx.mod),
+      eff,
+      not eff and store_reader?(:cerl.fun_body(node), ctx.mod),
       nil,
       key
     )
@@ -6493,7 +6505,17 @@ defmodule GlaPlus.Compiler do
         proc = if eff or calls_closure_target?(target), do: body.(:code, &tail_k/0)
 
         id =
-          register_fun(length(vars), params, body.(:fun, &fun_tail/0), what, proc, eff, mfa, key)
+          register_fun(
+            length(vars),
+            params,
+            body.(:fun, &fun_tail/0),
+            what,
+            proc,
+            eff,
+            not eff and store_reader_target?(target),
+            mfa,
+            key
+          )
 
         {"TFun(#{id}, #{length(vars)}, <<>>)", no_fv()}
 
@@ -6508,7 +6530,7 @@ defmodule GlaPlus.Compiler do
 
   # `eff`: the closure has effects of its own. One that is process code
   # only because it calls a closure it captured has effects when that one has.
-  defp register_fun(arity, params, body, what, proc, eff, mfa, key) do
+  defp register_fun(arity, params, body, what, proc, eff, store, mfa, key) do
     st = Process.get(:gla_state)
     id = length(st.funs) + 1
     op = "F#{id}"
@@ -6518,7 +6540,8 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_state, %{
       st
       | funs: [
-          %{id: id, arity: arity, ncap: ncap, op: op, pop: pop, eff: eff, mfa: mfa} | st.funs
+          %{id: id, arity: arity, ncap: ncap, op: op, pop: pop, eff: eff, store: store, mfa: mfa}
+          | st.funs
         ]
     })
 

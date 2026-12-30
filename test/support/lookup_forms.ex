@@ -233,6 +233,38 @@ defmodule GlaPlus.LookupForms do
         looks(ns)
         """
       },
+      pdict_getter: {
+        ~S"""
+        def looks([], _), do: []
+        def looks([n | t], get), do: [get.(:f).(n) | looks(t, get)]
+        """,
+        ~S"""
+        Process.put(:f, &Process.whereis/1)
+        looks(ns, &Process.get/1)
+        """
+      },
+      pdict_getter_arg: {
+        ~S"""
+        def lookup, do: Process.get(:f)
+        def id(x), do: x
+        def looks([], _), do: []
+        def looks([n | t], {get} = x), do: [get.().(n) | looks(t, x)]
+        """,
+        ~S"""
+        Process.put(:f, &Process.whereis/1)
+        looks(ns, id({&__MODULE__.lookup/0}))
+        """
+      },
+      pdict_getter_fn: {
+        ~S"""
+        def looks([], _), do: []
+        def looks([n | t], get), do: [get.().(n) | looks(t, get)]
+        """,
+        ~S"""
+        Process.put(:f, &Process.whereis/1)
+        looks(ns, fn -> Process.get(:f) end)
+        """
+      },
       pdict_fn: {
         ~S"""
         def id(x), do: x
@@ -263,6 +295,23 @@ defmodule GlaPlus.LookupForms do
         tab = :ets.new(:s215t, [:private])
         :ets.insert(tab, {:f, &Process.whereis/1})
         r = looks(ns, tab)
+        :ets.delete(tab)
+        r
+        """
+      },
+      ets_getter: {
+        ~S"""
+        def looks([], _, _), do: []
+
+        def looks([n | t], tab, get) do
+          [{_, f}] = get.(tab, :f)
+          [f.(n) | looks(t, tab, get)]
+        end
+        """,
+        ~S"""
+        tab = :ets.new(:s215t, [:private])
+        :ets.insert(tab, {:f, &Process.whereis/1})
+        r = looks(ns, tab, &:ets.lookup/2)
         :ets.delete(tab)
         r
         """

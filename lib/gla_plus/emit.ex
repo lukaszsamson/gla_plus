@@ -206,12 +206,14 @@ defmodule GlaPlus.Emit do
       #{Enum.map_join(for(f <- compiled.funs, f.mfa, do: f), "", fn f -> "ELSE IF f.f[1] = #{f.id} THEN Ok(#{Compiler.literal!(f.mfa)})\n      " end)}ELSE Ok(TTup(<<TAtom("erlang"), TAtom("apply"), TInt(2)>>))
 
     EffFuns == {#{compiled.funs |> Enum.filter(& &1.eff) |> Enum.map_join(", ", & &1.id)}}
+    \\* A getter can return a closure with effects even when it has none.
+    ProcFunSources == {#{compiled.funs |> Enum.filter(&(&1.eff or &1.store)) |> Enum.map_join(", ", & &1.id)}}
     WrapFuns == {#{compiled.funs |> Enum.filter(&(&1.pop && !&1.eff)) |> Enum.map_join(", ", & &1.id)}}
     \\* (a captured closure can be inside a tuple, a list or a map: the
     \\* {user, last, after} of Stream.transform, the funs of a %Stream{})
     RECURSIVE IsProcFun(_), HoldsProcFun(_)
     HoldsProcFun(v) ==
-      \\/ IsFun(v) /\\ (v.f[1] \\in EffFuns \\/ \\E i \\in 1..Len(v.f[3]) : HoldsProcFun(v.f[3][i]))
+      \\/ IsFun(v) /\\ (v.f[1] \\in ProcFunSources \\/ \\E i \\in 1..Len(v.f[3]) : HoldsProcFun(v.f[3][i]))
       \\/ IsTuple(v) /\\ \\E i \\in 1..Len(v.t) : HoldsProcFun(v.t[i])
       \\/ IsList(v) /\\ \\E i \\in 1..Len(v.l) : HoldsProcFun(v.l[i])
       \\/ IsImp(v) /\\ (HoldsProcFun(v.it) \\/ \\E i \\in 1..Len(v.il) : HoldsProcFun(v.il[i]))

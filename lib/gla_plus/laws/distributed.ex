@@ -627,12 +627,19 @@ defmodule GlaPlus.Laws.Distributed do
     mine = if is_pid(pid), do: [pid], else: []
 
     {owners, rows} =
-      if children == :supervisor do
-        supervised(view, mine, owners, rows)
-      else
-        {mod, fun} = children
-        found = child_list(view, children, instance, apply(mod, fun, [view, instance]))
-        {mine ++ owners, rows_of(instance, found) ++ rows}
+      cond do
+        # (view.state keeps the last state of a server that is dead, and its
+        # tables can have an heir: it lists, restarts and stops nobody)
+        is_pid(pid) and not alive?(view, pid) ->
+          {mine ++ owners, rows}
+
+        children == :supervisor ->
+          supervised(view, mine, owners, rows)
+
+        true ->
+          {mod, fun} = children
+          found = child_list(view, children, instance, apply(mod, fun, [view, instance]))
+          {mine ++ owners, rows_of(instance, found) ++ rows}
       end
 
     owned(view, children, rest, owners, rows)

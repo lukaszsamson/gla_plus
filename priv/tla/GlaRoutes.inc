@@ -34,11 +34,13 @@ GlaRouteTables == TMap([t \in TabIds |-> TList(AllTabs[t].objs)])
 \* its retired owners in the step after, before that step's messages are looked
 \* at. Nothing is between the two.
 GlaRouteFilled(r, now, owned) ==
-  IF ~r.gla_new THEN r
-  ELSE LET key  == IF IsTup(r.gla_name, 2) THEN Elem(r.gla_name, 2) ELSE r.gla_name
-           held == {e[2] : e \in {e \in now : e[1] = key /\ Alive(e[2])}}
-       IN  [gla_name |-> r.gla_name, gla_new |-> FALSE, gla_other |-> held # {},
-            gla_retired |-> {e[2] : e \in {e \in owned : e[1] = key}} \ held]
+  LET key  == IF IsTup(r.gla_name, 2) THEN Elem(r.gla_name, 2) ELSE r.gla_name
+      held == {e[2] : e \in {e \in now : e[1] = key /\ Alive(e[2])}}
+  \* (an owner that has the key again is none of before: a request that goes to
+  \* it has looked it up in time, also if it gives the key up once more)
+  IN IF ~r.gla_new THEN (IF r.gla_retired \cap held = {} THEN r ELSE [r EXCEPT !.gla_retired = @ \ held])
+     ELSE [gla_name |-> r.gla_name, gla_new |-> FALSE, gla_other |-> held # {},
+           gla_retired |-> {e[2] : e \in {e \in owned : e[1] = key}} \ held]
 GlaRouteNext(p, was) ==
   LET now == Len(GlaOpStack(p))'
   IN  IF now <= Len(was) THEN SubSeq(was, 1, now)

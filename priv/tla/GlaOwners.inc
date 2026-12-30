@@ -9,7 +9,8 @@
 \*   view.states      %{pid => state} of every living server and gen_statem
 \*   view.tables      %{table => rows}, by name ({name, node} with nodes:) or,
 \*                    of a table without a name, by reference
-\*   view.gla_busy    the living processes that are in the middle of something
+\*   view.gla_busy    the living processes that are in the middle of something,
+\*                    and the dead ones whose end is still to be told
 \* ===========================================================================
 GlaOwnerNames ==
   LET rows == {e \in sys.reg : Alive(e[2])}
@@ -35,4 +36,18 @@ GlaOwnerNews(p) ==
   \/ \E q \in Procs : /\ ~Alive(q)
                       /\ \/ {p, q} \in sys.links \/ <<p, q>> \in sys.flk \/ <<q, p>> \in sys.flk
                          \/ \E m \in sys.mons : m.by = p /\ m.of = q
-GlaOwnerBusy == TList(NodeSeq({TPid(p) : p \in {p \in Procs : Alive(p) /\ (~GlaOwnerWaits(p) \/ GlaOwnerNews(p))}}))
+\* The end of p is still to be told, or somebody who was told ends for it: a
+\* worker that was linked to its owner is no orphan while its exit signal is on
+\* its way, in its mailbox, or while it runs terminate/2.
+GlaOwnerEnds(p) ==
+  /\ ~Alive(p) /\ ~Unborn(p)
+  /\ \/ Unburied(p) \/ \E d \in sys.doomed : d[3] = p
+     \/ \E q \in SpareSet :
+          /\ Alive(q)
+          /\ \/ frame[q].pc = "term" \/ frame[q].ctx.k = "term"
+             \/ \E i \in 1..Len(mbox[q]) :
+                  /\ mbox[q][i].k = "info"
+                  /\ \/ IsTagged(mbox[q][i].msg, 3, "EXIT") /\ Elem(mbox[q][i].msg, 2) = TPid(p)
+                     \/ IsTagged(mbox[q][i].msg, 5, "DOWN") /\ Elem(mbox[q][i].msg, 4) = TPid(p)
+GlaOwnerBusy ==
+  TList(NodeSeq({TPid(p) : p \in {p \in Procs : GlaOwnerEnds(p) \/ (Alive(p) /\ (~GlaOwnerWaits(p) \/ GlaOwnerNews(p)))}}))

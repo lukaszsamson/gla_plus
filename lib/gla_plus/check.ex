@@ -2055,9 +2055,10 @@ defmodule GlaPlus.Check do
 
                # (and one of owners whom it found: the next function of the view)
                found =
-                 if kind in [:always, :finally] and fun == :no_orphan_workers,
-                   do:
-                     " \\/ ~PrintT(<<\"GLA_ORPHANS\", GlaPV#{1 + Enum.find_index(props, &(&1 == {:told, mod, :orphans, args}))}.val>>)"
+                 if kind in [:always, :finally] and mod == GlaPlus.Laws.Distributed and
+                      fun == :no_orphan_workers,
+                    do:
+                      " \\/ ~PrintT(<<\"GLA_ORPHANS\", GlaPV#{1 + Enum.find_index(props, &(&1 == {:told, mod, :orphans, args}))}.val>>)"
 
                pv_def(i) <>
                  """

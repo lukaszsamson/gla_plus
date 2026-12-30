@@ -10,7 +10,7 @@ defmodule GlaPlus.Step215LookupStepTest do
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, LookupForms, ModelBatch, RealRuns, TLC}
-  {:no_warn_undefined, [Fix.Step215.Links]}
+  @compile {:no_warn_undefined, [Fix.Step215.Links]}
 
   @moduletag :tlc
   @moduletag :capture_log

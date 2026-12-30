@@ -7,16 +7,16 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
   The message is on its way from then on, and arrives at any moment as
   before.
 
-  A link that goes and what waits until nothing is on its way (a timer
-  that is due, a `:pg` scope that hears of an end) do not commute with
-  such a step. Where one of them comes in the same moment of the clock,
-  the invariant `GlaFarOk` fails and the check is done again without
-  these steps (`stats.node_steps_far`), the rest of the option as it was.
+  Cutting a link can change the result of a send or a lookup that went
+  first. When `GlaFarOk` detects such an order the check runs again without
+  these steps (`stats.node_steps_far`), keeping the rest of the option.
+  A due timer or a pending `:pg` update can still trigger this retry even
+  though both can proceed with messages in flight since step 216.
 
-  Every scenario is checked with the steps apart and together: the same
-  verdict, the same ends of runs, and the ends are written down. Then
-  the copies of the kernel with one condition taken out, each of which
-  loses an end; and generated programs (`GlaPlus.Fuzz.Race`):
+  Each scenario compares verdicts and ends with the steps apart and
+  together. The copies of the kernel with a condition removed show which
+  orders are lost. Both timer examples now keep both orders even without
+  the guard. To run the generated programs (`GlaPlus.Fuzz.Race`):
 
       GLA_FUZZ_RACE=40 GLA_FUZZ_SEED=7 mix test test/step127_fewer_deliveries_test.exs
 

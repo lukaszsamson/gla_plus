@@ -1351,6 +1351,36 @@ defmodule GlaPlus.Check do
     end
   end
 
+  # (somebody waits for a time that does not come: in a loop the clock stands,
+  # for it never goes back)
+  defp no_time(%{clock: :quiet}, [_ | _] = states) do
+    vars = List.last(states).vars
+    now = Value.get(vars["sys"], "now")
+    later? = &(is_integer(&1) and &1 > now)
+
+    timers =
+      case Value.get(vars["sys"], "timers") do
+        {:set, timers} -> Enum.any?(timers, &later?.(Value.get(&1, "at")))
+        _ -> false
+      end
+
+    waits =
+      case vars["frame"] do
+        {:fun, frames} ->
+          Enum.any?(frames, fn {_, f} -> later?.(Value.get(Value.get(f, "wait"), "at")) end)
+
+        _ ->
+          false
+      end
+
+    if timers or waits,
+      do:
+        " and in which no time passes, though a timer or a timeout waits for its time (clock: :quiet lets time pass only when no process can take a step; clock: true asks the same without that)",
+      else: ""
+  end
+
+  defp no_time(_scenario, _states), do: ""
+
   defp never_text(result, i, out, scenario) do
     prop = Enum.at(Scenario.elixir_props(scenario), i - 1)
     # (TLC's last "state" of a run that stutters has no variables)
@@ -1358,7 +1388,7 @@ defmodule GlaPlus.Check do
 
     {loop, how} =
       case out.loop do
-        {:back, n} -> {n, "a run that never ends"}
+        {:back, n} -> {n, "a run that never ends" <> no_time(scenario, states)}
         _ -> {nil, stopped_text(states, cuts?(result.dir))}
       end
 
@@ -2202,7 +2232,7 @@ defmodule GlaPlus.Check do
       GlaRowHoldsPid(p, gla_ps) == \\E t \\in DOMAIN heap[p].tabs : \\E i \\in 1..Len(heap[p].tabs[t].objs) : GlaHoldsPid(heap[p].tabs[t].objs[i], gla_ps)
       GlaCheck_no_dead_pids_in_tables == #{ended} LET gla_dead == {q \\in Procs : ~Alive(q)} IN \\A p \\in Procs : Alive(p) => ~GlaRowHoldsPid(p, gla_dead)
       GlaCheck_no_stale_incarnation == #{ended} LET gla_gone == {q \\in Procs : Downed(q)} IN \\A p \\in Procs : Alive(p) => (~GlaRowHoldsPid(p, gla_gone) /\\ (st[p] = NoneT \\/ ~GlaHoldsPid(st[p], gla_gone)))
-      """
+      """ <> last_view_text(scenario)
   end
 
   # The value of the i-th Elixir function of the view.
@@ -2231,7 +2261,7 @@ defmodule GlaPlus.Check do
     at = if kind == :cover, do: "halt # <<>>", else: "halt # <<>> \\/ ~Ended"
 
     pv_def(i) <>
-      """ <> last_view_text(scenario)
+      """
       GlaPropOk#{i} == #{at} \\/ LET gla_v == GlaPV#{i} IN IF gla_v.tag = "ret" /\\ gla_v.val \\in {TAtom("true"), TAtom("false")} THEN (TLCGet(#{10 + i}) \\/ gla_v.val = TAtom("false") \\/ (PrintT("GLA_COVER_#{i}") /\\ TLCSet(#{10 + i}, TRUE))) ELSE ~PrintT(<<"GLA_PROP", gla_v>>)
       GlaCoverNot#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val # TAtom("true")
       """
@@ -3022,7 +3052,12 @@ defmodule GlaPlus.Check do
       ) ++
       if(scenario.clock == :quiet,
         do: [
-          "clock: :quiet -- code takes no time: the clock moves only when no process can take a step and every timer that is due has been delivered"
+          "clock: :quiet -- code takes no time: the clock moves only when no process can take a step and every timer that is due has been delivered" <>
+            if(temporal(scenario) == [],
+              do: "",
+              else:
+                "; so beside processes that never rest no time passes, and what waits for its time does not happen in such a run (eventually:, leads_to:)"
+            )
         ],
         else: []
       ) ++
@@ -3044,15 +3079,24 @@ defmodule GlaPlus.Check do
       tables_of_the_dead(scenario, compiled) ++ compiled.assumptions
   end
 
-  # (listed with three nodes and code that cuts a link or stops a node: two
-  # nodes have nobody who could tell)
+  # (the first with three nodes and code that cuts a link or stops a node: of a
+  # cut between two nodes nobody else can tell. The second with any code that
+  # stops a node: the one that stopped it can)
   defp lost_links(scenario, compiled) do
-    if length(scenario.nodes) == 3 and
-         Enum.any?(compiled.defs, &(&1 =~ ~r/OSys\("(disconnect|node_stop)"/)),
-       do: [
-         "a link that goes: the nodes at its ends notice it at the same moment, and so do all nodes linked to one that stops. On real nodes one can notice it later than the other, and until then list the other node and receive what that one had sent, also after it has heard of the cut through the third node; such a run is not explored"
-       ],
-       else: []
+    has? = fn ops -> Enum.any?(compiled.defs, &(&1 =~ ~r/OSys\("(#{ops})"/)) end
+
+    if(length(scenario.nodes) == 3 and has?.("disconnect|node_stop"),
+      do: [
+        "a link that goes: the nodes at its ends notice it at the same moment, and so do all nodes linked to one that stops. On real nodes one can notice it later than the other, and until then list the other node and receive what that one had sent, also after it has heard of the cut through the third node; such a run is not explored"
+      ],
+      else: []
+    ) ++
+      if(scenario.nodes != [] and has?.("node_stop"),
+        do: [
+          "a node that stops: the link to it is gone when GlaPlus.Node.stop/1 returns. On real nodes the caller can still find the node in Node.list/0 then, and a send with :noconnect to it can still say :ok, until its {:nodedown, node} has come; such a run is not explored. Code that waits for {:nodedown, node} (:net_kernel.monitor_nodes/1, Node.monitor/2) before it goes on does the same in both"
+        ],
+        else: []
+      )
   end
 
   defp tables_of_the_dead(scenario, compiled) do

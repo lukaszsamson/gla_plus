@@ -138,13 +138,13 @@ Remote(p, q) == GlaNodes # {} /\ q \in Procs /\ NodeAt(p) # NodeAt(q)
 \* config of such a check puts GlaMailTravelsOn in the place of this one.
 GlaMailTravels == FALSE
 GlaMailTravelsOn == TRUE
-\* what p sends to q of its own node is on its way
 \* Laws.resources_released/2: the message of a timer has the timer's reference
 \* beside it (`gla_tm`) while it is in the mailbox, which no code reads, for
 \* two equal messages are not the same one (GlaOperations.inc). The config of
 \* such a check puts GlaMarksTimersOn in the place of this one.
 GlaMarksTimers == FALSE
 GlaMarksTimersOn == TRUE
+\* what p sends to q of its own node is on its way
 GlaLater(p, q) == GlaMailTravels /\ q \in Procs /\ q # p /\ ~Remote(p, q)
 \* ... or q is of another node
 GlaAway(p, q) == Remote(p, q) \/ GlaLater(p, q)
@@ -676,8 +676,8 @@ GlaIdleAgain(s, p) ==
 \* dead process is not there for read_timer and cancel_timer.
 TimerHas(t) == ~(IsPid(t.to) /\ PidOf(t.to) \in Procs /\ ~status[PidOf(t.to)].alive)
 Info(msg) == [k |-> "info", msg |-> msg]
-ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
 GlaTimed(t) == IF GlaMarksTimers THEN [k |-> "info", msg |-> t.msg, gla_tm |-> t.ref] ELSE Info(t.msg)
+ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
 \* monitor(process, P, [{tag, Tag}]): the message has Tag where 'DOWN' is
 \* (gen_server:multi_call and erpc:multicall monitor so, and what they
 \* leave in the mailbox is no {'DOWN', ...} that a handle_info/2 or a
@@ -896,12 +896,6 @@ Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
 \* nothing but messages (what a call of p that makes a signal of its own
 \* need not wait for: it has its place behind them)
 GlaOnlyMail(p, q) == GlaMailTravels /\ \A d \in Between(p, q) : d[4] = "mail"
-\* Settled, but for messages on their way inside a node: a timer and what a
-\* registry hears of a death do not wait for the messages of others.
-GlaSettledOrMail ==
-  \/ Settled
-  \/ /\ GlaMailTravels /\ ~GnChanging /\ sys.connecting = {} /\ \A p \in Procs : ~Unburied(p)
-     /\ \A d \in sys.doomed : d[4] = "mail" /\ d[1] # d[3] /\ ~Remote(d[3], d[1])
 HardDoom == {d \in sys.doomed : d[3] # d[1]}
 MailboxReady(p) == Between(p, p) = {} /\ ~\E d \in sys.doomed : d[1] = p /\ d[4] = "link"
 NoPendingExits == (\A q \in Procs : ~Unburied(q)) /\ ~\E d \in sys.doomed : d[4] = "link"
@@ -911,6 +905,12 @@ GlaTabsFirst(p) ==
   /\ GlaSharedEts \/ \E t \in DOMAIN heap[p].tabs : IsAtom(t)
 CalmWith(gla_clear) == (GlaAsyncSignals /\ \A q \in Procs : ~GlaTabsFirst(q)) \/ gla_clear
 Calm == CalmWith(NoPendingExits)
+\* A timer that is due fires, and a registry and a :pg scope hear of a death,
+\* whenever a process could take a step: nothing of that waits for what is on
+\* its way, between nodes or inside one (step 216).
+\* Time passes then too, but for clock: :quiet (what is on its way arrives
+\* in no time).
+GlaTimePasses == IF GlaClockQuiet THEN Settled ELSE Calm
 (* What another node is told of a death (step 124). The DOWN message for a *)
 (* process of another node, and the exit signal of a link to one, are on   *)
 (* their way like a message: entries of sys.doomed from the process that   *)
@@ -3327,8 +3327,8 @@ BatchProbe(o) ==
 (* An H or an Li writes none of what these read (a process's links, its    *)
 (* monitors, its status and sys.doomed are written where a step ends), and *)
 (* news on its way holds back no step of a process: Calm and MailboxReady  *)
-(* do not look at it. What does wait for it, the steps that ask for        *)
-(* Settled (the clock, a timer, RgForget, PgForget), waited for messages   *)
+(* do not look at it. What does wait for it, the end of a run and          *)
+(* the clock (:quiet, GlaTimePasses), waited for messages                  *)
 (* in the same way, and no H, Li or step that goes first                   *)
 (* writes sys.doomed but for a send to another node (GlaFarSend, which has *)
 (* an argument of its own: GlaFarSteps).                                   *)
@@ -4319,7 +4319,8 @@ GlaBuried(p) ==
 Bury(p) == GlaTabsGo(p) \/ GlaBuried(p)
 
 (* A pending timer fires. Time is not modelled: any pending timer may fire *)
-(* at any moment, at most MaxTimerFires times in a behaviour. A timer for  *)
+(* at any moment at which a process could take a step (Calm), whatever is  *)
+(* on its way, at most MaxTimerFires times in a behaviour. A timer for  *)
 (* a process that is gone is dropped.                                      *)
 TimerAck(mb, t, res) ==     \* the answer to cancel_timer(Ref, async: true)
   IF t.ack # NoProc /\ Alive(t.ack)
@@ -4331,7 +4332,7 @@ AckFull(t) == t.ack # NoProc /\ Alive(t.ack) /\ Len(mbox[t.ack]) >= MaxMailbox
 \* its time, at which the name may have a process.
 NamedWait(t) == GlaClock /\ IsAtom(t.to) /\ ~t.gone /\ t.at > sys.now
 Fire(t) ==
-  /\ halt = <<>> /\ GlaSettledOrMail /\ ~t.done /\ ~t.fly
+  /\ halt = <<>> /\ Calm /\ ~t.done /\ ~t.fly
   /\ LET q == ResAt(t.ref[1], t.to)
      IN  IF q = NoProc \/ ~Alive(q)
          THEN /\ ~NamedWait(t)
@@ -4410,12 +4411,13 @@ Land(t) ==
 (* is on its way between nodes (step 126).                                 *)
 (* (A pid of another node is not here: its request is a signal to that     *)
 (* node and the noproc one on its way back, step 120, FarPid.)             *)
-\* (async_signals: :all: only the messages of the process that was gone are
-\* ahead of it, or of anybody where the monitor is of a name)
-GlaOthersMail(m, d) == d[4] = "mail" /\ GlaLater(d[3], d[1]) /\ IsPid(m.obj) /\ PidOf(m.obj) # d[3]
+\* (async_signals: only the signals of the process that was gone are ahead of
+\* it, or of anybody of the node where the monitor is of a name. It does not
+\* wait for others that never stop sending: step 216)
+GlaOthersSignal(m, d) == d[4] # "link" /\ (IF IsPid(m.obj) THEN PidOf(m.obj) # d[3] ELSE OnWire(d))
 LateDown(m) ==
   /\ halt = <<>> /\ m.of = NoProc /\ Alive(m.by)
-  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by /\ ~GlaOthersMail(m, d) ELSE \A d \in HardDoom : OnWire(d))
+  /\ (~RemoteAddress(m.by, m.obj) \/ {NodeAt(m.by), AddrNode(m.by, m.obj)} \notin sys.connecting) /\ (IF GlaAsyncSignals THEN ~\E d \in HardDoom : d[1] = m.by /\ ~GlaOthersSignal(m, d) ELSE \A d \in HardDoom : OnWire(d))
   /\ LET lst == [act |-> "late", p |-> m.by, in |-> <<>>,
                  out |-> <<"down", TAtom("noproc")>>, loc |-> ""]
      IN  IF Len(mbox[m.by]) >= MaxMailbox
@@ -4441,7 +4443,7 @@ PgMail(r) ==
   /\ halt' = IF r.over = <<>> THEN <<>> ELSE <<"overflow", "mailbox", r.over[1]>>
 
 PgForget(e) ==
-  /\ halt = <<>> /\ GlaSettledOrMail /\ ~Alive(e[3])
+  /\ halt = <<>> /\ Calm /\ ~Alive(e[3])
   /\ sys' = [sys EXCEPT !.pg = PgPack(@ \ {e})]
   /\ PgMail(PgNotify(SysOk(True, sys, mbox), e[1], "leave", e[2], <<TPid(e[3])>>))
   /\ last' = [act |-> "bury", p |-> e[3], in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
@@ -4473,7 +4475,7 @@ GlForget(e) ==
 (* after the death (an EXIT message to the registry's process): until then *)
 (* lookup/2, keys/2 and count/1 still show the entries.                    *)
 RgForget(e) ==
-  /\ halt = <<>> /\ GlaSettledOrMail /\ ~Alive(e.pid)
+  /\ halt = <<>> /\ Calm /\ ~Alive(e.pid)
   /\ sys' = [sys EXCEPT !.rg = RgPack({x \in @ : x.reg # e.reg \/ x.pid # e.pid}),
                        !.rgp = RgPack({x \in @ : x.reg # e.reg \/ x.pid # e.pid})]
   /\ last' = [act |-> "bury", p |-> e.pid, in |-> <<>>, out |-> <<"signals", 0>>, loc |-> ""]
@@ -4577,7 +4579,7 @@ CanStep(p) ==
      \/ frame[p].pc = "smflush"
 GlaNextMoment(gla_times) == CHOOSE n \in gla_times : \A m \in gla_times : n <= m
 Tick ==
-  /\ GlaClock /\ halt = <<>> /\ Settled /\ ~LatePending /\ Moments # {}
+  /\ GlaClock /\ halt = <<>> /\ GlaTimePasses /\ ~LatePending /\ Moments # {}
   \* clock: :quiet -- code takes no time: the clock moves only when no
   \* process can take a step and no timer that is due is waiting
   \* (Written as a value compared with TRUE: as a part of the action, an
@@ -5444,9 +5446,11 @@ GlaDozeOk == \A e \in gla_doze : Alive(e[1]) /\ GlaDozeSeen(e[1], e[2]) = e[3]
 (*     Sent before, the message can be lost; sent after, it makes the link *)
 (*     again (also a message for a process that is gone does) or is not    *)
 (*     sent. The same for GlaFarLook.                                      *)
-(*   - x waits for Settled: a timer that is due fires, a pg scope or a     *)
-(*     registry hears of a death (GlaSettles). With the entry on its way   *)
-(*     it would have to arrive first.                                      *)
+(*   - A timer that is due fires, a pg scope or a registry hears of a      *)
+(*     death (GlaSettles). Until step 216 these waited until nothing was   *)
+(*     on its way, and the entry would have had to arrive first. They do   *)
+(*     not wait now and commute with the send; the guard was kept, which   *)
+(*     costs a second search at times and loses nothing.                   *)
 (*   - A monitor of a name that nobody has arrives (step 196): the noproc  *)
 (*     has its place behind what the carrier has sent (ReapNamed), and a   *)
 (*     message of the carrier that is sent first is ahead of it.           *)

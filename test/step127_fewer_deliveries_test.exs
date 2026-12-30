@@ -269,14 +269,16 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
       assert ends(r, :alice) == oks([2])
     end
 
+    # (these two lost {:tick, 1} until step 216, when a timer waited until nothing
+    # was on its way: what the kernel does for them loses nothing if left out)
     @tag :full
-    test "... the timer that fires before the message is sent: a pass too" do
+    test "... but not the timer that fires before the message is there" do
       r = wrong("timer", [:sends, :idle, :ticks], @never_again)
-      assert r.kind == :pass
-      assert ends(r, :carol) == oks([{1, :tick}])
+      assert {r.kind, r.property} == {:counterexample, "one_outcome"}
+      assert ends(r, :carol) == oks([{1, :tick}, {:tick, 1}])
     end
 
-    test "a send goes first although a timer is due: the timer before the message" do
+    test "... nor does a send that goes first although a timer is due" do
       r =
         wrong(
           "due",
@@ -284,7 +286,7 @@ defmodule GlaPlus.Step127FewerDeliveriesTest do
           {~S|o.tag \in {"send", "cast"} /\ ~GlaSettles({})|, ~S|o.tag \in {"send", "cast"}|}
         )
 
-      assert ends(r, :carol) == oks([{1, :tick}])
+      assert ends(r, :carol) == oks([{1, :tick}, {:tick, 1}])
     end
 
     @tag :full

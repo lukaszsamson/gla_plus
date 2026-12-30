@@ -261,9 +261,10 @@ defmodule GlaPlus.Step196OrderFixesTest do
   @tag :full
   test "timers and signals on their way, tables and names: assumptions" do
     client = [client: {Fix.OrderFixes, :timer, []}]
-    text = "at which no signal is on its way"
+    # (until step 216 a timer waited for signals on their way, and this said so)
+    text = "a pending timer may fire at any moment, at most max_timer_fires times"
     assert says?(check("timer", client, @async), text)
-    refute says?(check("timer", client, %{}), text)
+    assert says?(check("timer", client, %{}), text)
 
     text = "a table is gone while its owner still has its name"
     client = [client: {Fix.OrderFixes, :heirs, []}]

@@ -5627,28 +5627,12 @@ defmodule GlaPlus.Compiler do
         if op in ["send_after", "start_timer"] do
           update(&%{&1 | timer_sites: MapSet.put(&1.timer_sites, Process.get(:gla_loc))})
 
-          # (Fire waits for Settled)
-          busy =
-            cond do
-              Process.get(:gla_async_signals) == :all ->
-                " at which no signal other than a message inside a node is on its way (an exit signal, a DOWN message, a link or monitor request, a message between nodes) and no death is still to be told: a run in which a timer fires before such a signal arrives is not explored"
-
-              Process.get(:gla_async_signals) ->
-                " at which no signal is on its way (an exit signal, a DOWN message, a link or monitor request, a message between nodes) and no death is still to be told: a run in which a timer fires before such a signal arrives is not explored"
-
-              Process.get(:gla_distributed) ->
-                " at which nothing is on its way between nodes: a run in which a timer fires before a message or signal of another node arrives is not explored"
-
-              true ->
-                ""
-            end
-
           assume(
             if(Process.get(:gla_clock) == true,
               do:
-                "timers: a timer fires when the clock has reached its time#{busy}, at most max_timer_fires times in a run; a timer cancelled with async: true may still fire afterwards",
+                "timers: a timer fires when the clock has reached its time, at most max_timer_fires times in a run; a timer cancelled with async: true may still fire afterwards",
               else:
-                "timers: time is not modelled, a pending timer may fire at any moment#{busy}, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left; a timer cancelled with async: true may still fire afterwards"
+                "timers: time is not modelled, a pending timer may fire at any moment, at most max_timer_fires times in a run; cancel_timer reports the full time as the time left; a timer cancelled with async: true may still fire afterwards"
             )
           )
         end

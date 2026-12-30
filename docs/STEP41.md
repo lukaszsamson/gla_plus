@@ -10962,6 +10962,8 @@ ahead of a send that connects them.
 failed claim and `:ets.delete/1` of a named table were no steps, so a process
 could not find the name taken once and free the next time. They end a step now,
 for private tables too. Step 110's `doze_name` keeps both ends without a retry.
+Cost, full tier of 25 test files that use tables: 574 checks, the same verdicts
+and ends, 2 to 60 states more in about 40 of them.
 
 **Integers outside TLC's range.** `:gen_server.receive_response/2` compares its
 timeout with 4294967295, and the check stopped there. A comparison with such a

@@ -10922,13 +10922,14 @@ failed, then searched all again without the states of that path.
 
 | Scenario | `74b65ab` | Now |
 |---|---|---|
-| helper answers | pass, 3 runs of TLC | pass, 2 |
-| ... beside a client of 5 steps | pass, 25 runs, 71 s | pass, 2 runs, 5 s |
-| ... its answer comes after another cycle is over | inconclusive, 120 s | pass, 2 runs, 86 s |
-| real deadlock beside three clients of 100 steps | inconclusive, 60 s | counterexample, 4 s |
+| helper answers | pass, 3 runs of TLC, 3 s | pass, 2 runs, 2 s |
+| ... beside a client of 5 steps | pass, 25 runs, 29 s | pass, 2 runs, 3 s |
+| ... beside a client of 20 steps | inconclusive, 85 runs, 120 s | pass, 2 runs, 4 s |
+| ... its answer comes after another cycle is over | inconclusive, 120 s | pass, 2 runs, 52 s |
+| real deadlock beside three clients of 100 steps | inconclusive, 100 s | counterexample, 2 s |
 | helper waits for a timer that `max_timer_fires: 0` keeps | counterexample | inconclusive, says why |
 
-(One run each, on a machine that was busy.) Limits: the second search prints
+(One run each; `timeout:` was 120 s, and 100 s for the deadlock.) Limits: the second search prints
 about 10 KB a step and gives up after 30,000 steps (inconclusive). A random
 search does not ask the second question. A tag that an outside process could
 read with `Process.info/2` or `:sys.get_state/1` from a process of the cycle is

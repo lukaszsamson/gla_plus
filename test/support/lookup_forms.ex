@@ -163,6 +163,16 @@ defmodule GlaPlus.LookupForms do
         r
         """
       },
+      capture_mod_var: {
+        ~S"""
+        def look(n), do: Process.whereis(n)
+        def id(x), do: x
+        """,
+        ~S"""
+        m = id(__MODULE__)
+        Enum.map(ns, &m.look/1)
+        """
+      },
       in_map: {
         ~S"""
         def look(n), do: Process.whereis(n)

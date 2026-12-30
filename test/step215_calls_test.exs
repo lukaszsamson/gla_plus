@@ -57,7 +57,14 @@ defmodule GlaPlus.Step215CallsTest do
     :private_capture,
     :private_mapped,
     :private_of_variable,
+    :private_captured_of_variable,
     :private_arguments,
+    :capture_is,
+    :capture_called,
+    :capture_of_values,
+    :capture_wrong_arity,
+    :capture_bad,
+    :capture_effects,
     :terminate,
     :public_terminate,
     :statem_terminate,
@@ -77,6 +84,44 @@ defmodule GlaPlus.Step215CallsTest do
 
       {r, results} =
         ModelBatch.function(batches, @scenario, Fix, unquote(fun), unquote(Macro.escape(group)))
+
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert results == [expected]
+    end
+  end
+
+  @tag :full
+  test "a capture of a function that is not there stops the check" do
+    assert beam(Fix, :capture_unknown)
+    {r, _} = ModelBatch.single(@scenario, Fix, :capture_unknown, [])
+    assert r.kind == :unsupported and r.reason =~ "the capture of a function", Check.format(r)
+  end
+
+  named =
+    ~w(simple captured outside passed itself arity2 nested shadow no_such handed effects in_spawn as_arg looked)a
+
+  for {fun, group} <- ModelBatch.functions(named, :simple) do
+    if fun != :simple, do: @tag(:full)
+
+    test "named fun, #{fun}: one outcome, the BEAM's", %{batches: batches, ebin: ebin} do
+      expected = beam(:gla_named_fun, unquote(fun))
+
+      spec =
+        Map.merge(@scenario, %{
+          name: "step215_named",
+          ebin: [ebin],
+          modules: [:gla_named_fun],
+          files: []
+        })
+
+      {r, results} =
+        ModelBatch.function(
+          batches,
+          spec,
+          :gla_named_fun,
+          unquote(fun),
+          unquote(Macro.escape(group))
+        )
 
       assert r.kind == :pass and r.exhaustive, Check.format(r)
       assert results == [expected]

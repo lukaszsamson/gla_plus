@@ -184,6 +184,7 @@ defmodule GlaPlus.Step215LookupStepTest do
     each: "Enum.each([t], &__MODULE__.bump/1)",
     stream: "[t] |> Stream.map(&__MODULE__.bump/1) |> Enum.to_list()",
     in_a_map: "call(%{f: &__MODULE__.bump/1}, t)",
+    mod_in_variable: "m = Keyword.get([m: __MODULE__], :m)\nEnum.each([t], &m.bump/1)",
     pdict: "Process.put(:f, &__MODULE__.bump/1)\ncalled(t, 1)"
   ]
 

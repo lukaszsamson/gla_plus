@@ -1746,7 +1746,10 @@ defmodule GlaPlus.Compiler do
   # Expressions
 
   defp comp_apply_local(node, op, env, ctx, k) do
-    with :var <- :cerl.type(op), {f, a} <- :cerl.var_name(op) do
+    # (a name that the environment has is that of a closure: comp_fun)
+    with :var <- :cerl.type(op),
+         {f, a} <- :cerl.var_name(op),
+         false <- is_map_key(env, {f, a}) do
       comp_list(:cerl.apply_args(node), env, ctx, fn vs ->
         case {env[{:gla_letrec, f, a}], stub(ctx.mod, f, a)} do
           # a function bound by an enclosing letrec
@@ -2014,9 +2017,17 @@ defmodule GlaPlus.Compiler do
 
       :letrec ->
         case receive_shape(node) do
-          {:ok, shape} when ctx.mode == :code -> comp_receive(node, shape, env, ctx, k)
-          {:ok, _shape} -> unsup("receive inside a closure or a recursive function", ctx)
-          :error -> comp_letrec(node, env, ctx, k)
+          {:ok, shape} when ctx.mode == :code ->
+            comp_receive(node, shape, env, ctx, k)
+
+          {:ok, _shape} ->
+            unsup("receive inside a closure or a recursive function", ctx)
+
+          :error ->
+            case named_fun_shape(node) do
+              {name, fun} -> kf.(comp_fun(fun, env, ctx, name))
+              nil -> comp_letrec(node, env, ctx, k)
+            end
         end
 
       other ->
@@ -2602,6 +2613,20 @@ defmodule GlaPlus.Compiler do
       end)
 
     {conds ++ if(rest?, do: [], else: ["Len(#{v}.b) = #{off}"]), binds, env}
+  end
+
+  # Erlang's `fun G(N) -> ... G(N - 1) ... end`: a closure that has its own
+  # name inside. (letrec 'G'/1 = fun ... in 'G'/1. The name hides the
+  # function of the module that is called the same.)
+  defp named_fun_shape(node) do
+    with [{name, fun}] <- :cerl.letrec_defs(node),
+         body = :cerl.letrec_body(node),
+         :var <- :cerl.type(body),
+         true <- :cerl.var_name(body) == :cerl.var_name(name) do
+      {:cerl.var_name(name), fun}
+    else
+      _ -> nil
+    end
   end
 
   defp comp_letrec(node, env, ctx, k) do
@@ -3590,6 +3615,10 @@ defmodule GlaPlus.Compiler do
             end)
         end
 
+      mfa == {:erlang, :make_fun, 3} and stub(:erlang, :make_fun, 3) == nil and
+          MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), ctx.mod) ->
+        comp_make_fun(args, env, ctx, k)
+
       mfa == {:erlang, :function_exported, 3} and stub(:erlang, :function_exported, 3) == nil ->
         comp_exported(args, env, ctx, k)
 
@@ -4443,6 +4472,82 @@ defmodule GlaPlus.Compiler do
           end)
         )
     end
+  end
+
+  # Function.capture(Mod, Fun, Arity), and &mod.fun/1 with the module in a
+  # variable: the closure that &Mod.fun/1 is, of the module and the
+  # function that the values name (the same one, so the two are equal).
+  # What they can name: as for a computed call.
+  defp comp_make_fun([m, f, a], env, ctx, {_, kf} = k) do
+    lit = fn node -> if :cerl.is_literal(node), do: {:ok, :cerl.concrete(node)}, else: :error end
+    here = Process.get(:gla_loc)
+
+    case {lit.(m), lit.(f), lit.(a)} do
+      {{:ok, mod}, {:ok, fun}, {:ok, arity}}
+      when is_atom(mod) and is_atom(fun) and arity in 0..255 ->
+        kf.(remote_fun(mod, fun, arity, ctx))
+
+      {lm, lf, la} ->
+        mods = if match?({:ok, _}, lm), do: [elem(lm, 1)], else: Enum.sort(value_mods(ctx.mod))
+
+        # (a function that is not exported can be captured as well: calling
+        # it is what fails)
+        candidates =
+          for mod <- mods,
+              is_atom(mod),
+              {fun, arity} <- capturable(mod, lf, la),
+              do: {mod, fun, arity}
+
+        if length(candidates) > @max_computed do
+          unsup(
+            "Function.capture/3 with values: #{length(candidates)} functions could be meant (more than #{@max_computed})",
+            ctx
+          )
+        else
+          comp_list([m, f, a], env, ctx, fn vs ->
+            with_names(vs, [], fn [{mc, _}, {fc, _}, {ac, _}] = vs ->
+              k = reify(k)
+              {_, kf} = k
+
+              {other, ofv} =
+                unsup(
+                  "the capture of a function (&mod.fun/1, Function.capture/3) that is none of the scenario's, or whose name is not written next to a module in its code",
+                  ctx
+                )
+
+              {code, fv} =
+                Enum.reduce(Enum.reverse(candidates), {other, ofv}, fn {mod, fun, arity},
+                                                                       {else_code, fv} ->
+                  Process.put(:gla_loc, here)
+                  {code, cfv} = kf.(remote_fun(mod, fun, arity, ctx))
+
+                  {"IF #{mc} = #{str_atom(mod)} /\\ #{fc} = #{str_atom(fun)} /\\ #{ac} = TInt(#{arity})\nTHEN #{code}\nELSE #{else_code}",
+                   MapSet.union(fv, cfv)}
+                end)
+
+              {bad, bfv} = on_err(ctx, {"TAtom(\"badarg\")", no_fv()})
+
+              {"IF ~(IsAtom(#{mc}) /\\ IsAtom(#{fc}) /\\ IsInt(#{ac}) /\\ #{ac}.i \\in 0..255)\nTHEN #{bad}\nELSE #{code}",
+               [fvs(vs), fv, bfv] |> Enum.reduce(&MapSet.union/2)}
+            end)
+          end)
+        end
+    end
+  end
+
+  # The functions of `mod` that such a capture can name.
+  defp capturable(mod, {:ok, fun}, {:ok, arity}) do
+    if is_atom(fun) and is_integer(arity) and match?({:ok, _}, fun_def(mod, fun, arity)),
+      do: [{fun, arity}],
+      else: []
+  end
+
+  defp capturable(mod, fun, arity) do
+    for {f, a} <- Enum.sort(exports(mod) || []),
+        fun == {:ok, f} or (fun == :error and named?(mod, f)),
+        arity in [:error, {:ok, a}],
+        f not in [:module_info, :__info__, :behaviour_info],
+        do: {f, a}
   end
 
   # `Mod:Fun(Args)` with the function name held in a variable: a choice
@@ -5683,8 +5788,9 @@ defmodule GlaPlus.Compiler do
       mod == :erlang and is_map_key(@text_bifs, {fun, arity}) ->
         bif(@text_bifs[{fun, arity}], Enum.take(vs, 1), ctx, k)
 
-      # fun M:F/A made from values (Task.Supervised makes one for its log
-      # report when a task of a stream fails)
+      # fun M:F/A made from values by a library (Task.Supervised makes one
+      # for its log report when a task of a stream fails; of the scenario's
+      # code: comp_make_fun)
       {mod, fun, arity} == {:erlang, :make_fun, 3} ->
         assume(
           "erlang:make_fun/3 (Function.capture/3) gives {:\"$fun\", m, f, a}: a value that can be passed on and compared, not called"
@@ -6218,13 +6324,14 @@ defmodule GlaPlus.Compiler do
   # contain no effects. A closure value records which operator it is, its
   # arity and the values it captured; the generated ApplyFun dispatches.
 
-  defp comp_fun(node, env, ctx) do
+  # `name`: the name the closure has inside itself (named_fun_shape)
+  defp comp_fun(node, env, ctx, name \\ nil) do
     vars = :cerl.fun_vars(node)
 
     free =
       node
       |> :cerl_trees.free_variables()
-      |> Enum.filter(&is_map_key(env, &1))
+      |> Enum.filter(&(is_map_key(env, &1) and &1 != name))
       |> Enum.sort_by(&inspect/1)
 
     caps = Enum.map(free, &Map.fetch!(env, &1))
@@ -6236,7 +6343,7 @@ defmodule GlaPlus.Compiler do
 
     id =
       case Process.get(:gla_remote_funs)[key] do
-        nil -> define_closure(node, vars, free, ctx, key)
+        nil -> define_closure(node, vars, free, ctx, key, name)
         id -> id
       end
 
@@ -6250,21 +6357,33 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_effect_closures, true)
   end
 
-  defp define_closure(node, vars, free, ctx, key) do
+  defp define_closure(node, vars, free, ctx, key, name) do
     cap_params = for _ <- free, do: fresh("x")
     arg_params = for _ <- vars, do: fresh("x")
 
-    env2 =
-      Map.merge(
-        Map.new(Enum.zip(free, cap_params), fn {n, x} -> {n, {x, MapSet.new([x])}} end),
-        bind_params(vars, arg_params)
-      )
+    # (what the bodies are compiled with, when the closure has its number)
+    env2 = fn ->
+      itself =
+        if name do
+          id = Map.fetch!(Process.get(:gla_remote_funs), key)
+          code = "TFun(#{id}, #{length(vars)}, <<#{Enum.join(cap_params, ", ")}>>)"
+          %{name => {code, MapSet.new(cap_params)}}
+        else
+          %{}
+        end
+
+      Map.new(Enum.zip(free, cap_params), fn {n, x} -> {n, {x, MapSet.new([x])}} end)
+      |> Map.merge(itself)
+      |> Map.merge(bind_params(vars, arg_params))
+    end
 
     here = Process.get(:gla_loc)
 
     body = fn ->
       {body, _} =
-        with_heap("h", fn -> comp(:cerl.fun_body(node), env2, %{ctx | mode: :fun}, fun_tail()) end)
+        with_heap("h", fn ->
+          comp(:cerl.fun_body(node), env2.(), %{ctx | mode: :fun}, fun_tail())
+        end)
 
       Process.put(:gla_loc, here)
       body
@@ -6279,7 +6398,7 @@ defmodule GlaPlus.Compiler do
       if stepful?(:cerl.fun_body(node), ctx.mod) or calls_closure?(:cerl.fun_body(node), ctx.mod) do
         fn ->
           {pbody, _} =
-            with_heap("h", fn -> comp(:cerl.fun_body(node), env2, proc_ctx(ctx), tail_k()) end)
+            with_heap("h", fn -> comp(:cerl.fun_body(node), env2.(), proc_ctx(ctx), tail_k()) end)
 
           Process.put(:gla_loc, here)
           pbody

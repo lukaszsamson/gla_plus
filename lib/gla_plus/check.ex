@@ -3318,6 +3318,11 @@ defmodule GlaPlus.Check do
   defp target({:rec, %{"p" => p}}), do: Value.pid(p)
   defp target(other), do: Value.term(other)
 
+  # NoProc is a TLA+ string. A process actually named noproc is a model
+  # value and its name has no quotes.
+  defp process_label(~s("noproc")), do: "no process"
+  defp process_label(name), do: name
+
   @doc "Human-readable report."
   @spec format(t()) :: String.t()
   def format(%__MODULE__{} = r) do
@@ -3376,11 +3381,11 @@ defmodule GlaPlus.Check do
 
     head = if r.stats[:cache_hit], do: head <> "\n  cache hit (reused TLC output)", else: head
 
-    width = r.trace |> Enum.map(&String.length(&1.proc)) |> Enum.max(fn -> 0 end)
+    width = r.trace |> Enum.map(&String.length(process_label(&1.proc))) |> Enum.max(fn -> 0 end)
 
     steps =
       Enum.map(r.trace, fn s ->
-        "  #{String.pad_leading(to_string(s.n - 1), 3)} [#{String.pad_trailing(s.proc, width)}] #{s.text}" <>
+        "  #{String.pad_leading(to_string(s.n - 1), 3)} [#{String.pad_trailing(process_label(s.proc), width)}] #{s.text}" <>
           if(s.loc in [nil, ""], do: "", else: "    (#{s.loc})")
       end)
 

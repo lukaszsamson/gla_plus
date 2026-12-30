@@ -42,6 +42,11 @@ defmodule GlaPlus.ReplayResultsTest do
     end
   end
 
+  test "an uncaught effect can end the process in the same step" do
+    path = script("uncaught", :uncaught, [])
+    assert reproduced(path) =~ "alice: {:exit, {:badarg, []}}"
+  end
+
   test "a rescued effect stops before the next effect" do
     path = script("rescued", :rescued, [], [{@fix, :never, []}])
     assert reproduced(path) =~ "alice: {:ok, :badarg}"

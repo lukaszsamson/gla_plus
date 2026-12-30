@@ -3,6 +3,8 @@ defmodule Fix.ReplayResults do
   def value(value), do: value
   def never(_view), do: false
 
+  def uncaught, do: Process.unregister(:absent)
+
   def rescued do
     value =
       try do

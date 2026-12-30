@@ -127,28 +127,20 @@ defmodule GlaReplay.Gate do
   end
 
   def effect("multi_monitor", m, f, [:process, _, [tag: tag]] = args, loc) do
-    stop({:before, "monitor", args, loc})
-
-    try do
+    gated("monitor", args, loc, fn ->
       ref = apply(m, f, args)
       :ets.insert(:gla_gates, {{self(), tag, ref}, :monitor})
       ref
-    after
-      stop(:after)
-    end
+    end)
   end
 
   def effect("erpc", :erlang, :spawn_request, [site, :erpc, f, args, opts], loc) do
-    stop({:before, "erpc", [site], loc})
-
-    try do
+    gated("erpc", [site], loc, fn ->
       ref = :erlang.spawn_request(site, __MODULE__, :worker, [self(), f, args], opts)
       tag = :proplists.get_value(:reply_tag, opts, :spawn_reply)
       :ets.insert(:gla_gates, {{self(), tag, ref}, site})
       ref
-    after
-      stop(:after)
-    end
+    end)
   end
 
   # The lock client is OTP's global module. Leave its local probe,
@@ -267,24 +259,33 @@ defmodule GlaReplay.Gate do
   end
 
   def effect("spawn", m, f, [fun], loc) when is_function(fun, 0) do
-    stop({:before, "spawn", [fun], loc})
-
-    try do
+    gated("spawn", [fun], loc, fn ->
       apply(m, f, [fn -> run(fun, false) end])
-    after
-      stop(:after)
-    end
+    end)
   end
 
-  # The caller can rescue an error and go straight to another effect.
-  # Keep the stop between them even when the call raises.
   def effect(op, m, f, args, loc) do
-    stop({:before, op, args, loc})
+    gated(op, args, loc, fn ->
+      apply(m, f, args)
+    end)
+  end
+
+  # A caller can rescue an error and go straight to another effect.
+  # Keep the stop between them. An uncaught error that ends this step
+  # must instead reach the agent as the process's death.
+  defp gated(op, args, loc, fun) do
+    ending = stop({:before, op, args, loc}) == :ending
 
     try do
-      apply(m, f, args)
-    after
-      stop(:after)
+      fun.()
+    catch
+      kind, reason ->
+        unless ending, do: stop(:after)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    else
+      result ->
+        stop(:after)
+        result
     end
   end
 
@@ -3755,6 +3756,7 @@ defmodule GlaReplay.Main do
         "choose" -> {:value, args(step.answer, s)}
         "stop" when not s.c.auto_connect -> :never
         op when op in ["node_stop", "node_start"] -> {:value, :ok}
+        _ when is_map_key(step.ends_now, p) -> :ending
         _ -> nil
       end
 

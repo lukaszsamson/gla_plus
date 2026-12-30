@@ -1171,7 +1171,9 @@ defmodule GlaPlus.Prelude do
   def gs_send_request(server, request), do: via_send_request(server, request)
 
   defp gs_request(pid, request) do
-    ref = :erlang.monitor(:process, pid)
+    # (the monitor's alias: with the monitor it ends, by the reply, by
+    # demonitor or by the DOWN, and a reply that is sent later is dropped)
+    ref = :erlang.monitor(:process, pid, [{:alias, :demonitor}])
     __MODULE__.alias_tag(ref)
     send(pid, {:"$gen_call", {self(), [:alias | ref]}, request})
     ref

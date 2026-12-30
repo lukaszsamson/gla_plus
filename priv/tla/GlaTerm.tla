@@ -1042,8 +1042,20 @@ GlaOSendOpts(to, msg, opts, k, env, h, loc) ==
    gla_nc |-> \E i \in 1..Len(opts.l) : opts.l[i] = TAtom("noconnect"),
    k |-> k, env |-> [x \in DOMAIN env \cup {"gla_choice"} |->
                        IF x = "gla_choice" THEN TAtom("ok") ELSE env[x]], h |-> h, loc |-> loc]
-OReply(from, val, k, env, h, loc) == [tag |-> "reply", from |-> from, val |-> val,
-                                      k |-> k, env |-> env, h |-> h, loc |-> loc]
+\* gen:reply/2. A tag [alias | Ref] or [[alias | Ref] | _] says where the
+\* reply goes, whatever is in front of it. Else it is a send to what is in
+\* front: a pid, or a name, whose errors are caught (gla_soft).
+GlaTagAlias(t) == IF IsImp(t) /\ t.il = <<TAtom("alias")>> /\ IsRef(t.it) THEN {t.it.r}
+                  ELSE IF IsImp(t) /\ IsImp(t.il[1]) /\ t.il[1].il = <<TAtom("alias")>> /\ IsRef(t.il[1].it) THEN {t.il[1].it.r}
+                  ELSE {}
+OReply(from, val, k, env, h, loc) ==
+  LET gla_reply(f) == [tag |-> "reply", from |-> f, val |-> val, k |-> k, env |-> env, h |-> h, loc |-> loc]
+  IN  IF ~IsTup(from, 2) THEN gla_reply(from)
+      ELSE IF GlaTagAlias(from.t[2]) # {}
+      THEN gla_reply(TTup(<<TPid((CHOOSE r \in GlaTagAlias(from.t[2]) : TRUE)[1]), from.t[2]>>))
+      ELSE IF IsPid(from.t[1]) THEN gla_reply(from)
+      ELSE [tag |-> "send", to |-> from.t[1], msg |-> TTup(<<from.t[2], val>>), gla_soft |-> TRUE,
+            k |-> k, env |-> env, h |-> h, loc |-> loc]
 \* the outcome of a process whose name is not, or no longer, registered: its
 \* end is that of a server without a name
 GlaNameGone(o) == [x \in DOMAIN o \cup {"gla_nameless"} |-> IF x = "gla_nameless" THEN TRUE ELSE o[x]]

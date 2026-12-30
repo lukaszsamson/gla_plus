@@ -542,7 +542,10 @@ MultiTag(t) == IsImp(t) /\ Len(t.il) = 1 /\ AliasTag(t.il[1]) /\ IsRef(t.it)
 ReplyAlias(t) == IF MultiTag(t) THEN RefOf(t.il[1].it) ELSE RefOf(t.it)
 UserAlias(ref) == Len(ref) = 1 /\ (AliasTag(ref[1]) \/ MultiTag(ref[1]))
 ReplyDest(q, ref) == IF UserAlias(ref) THEN ReplyAlias(ref[1])[1] ELSE q
+\* (sys.atag: a request of send_request is an alias while its monitor is
+\* there, a call while it waits)
 ReplyLive(q, ref) == Alive(q) /\ ref \notin sys.late
+                     /\ (ref \in sys.atag => (\E a \in sys.als : a.ref = ref) \/ (Calling(q) /\ frame[q].wait.ref = ref))
                      /\ (~UserAlias(ref) \/ \E a \in sys.als : a.ref = ReplyAlias(ref[1]))
 Receiving(p) == frame[p].wait.w /\ "after" \in DOMAIN frame[p].wait
 
@@ -555,8 +558,12 @@ TagRef(t)    == IF IsRef(t) THEN RefOf(t)
                 ELSE IF AliasTag(t) /\ RefOf(t.it) \in sys.atag THEN RefOf(t.it) ELSE <<t>>
 TagTerm(ref) == IF Len(ref) = 1 THEN ref[1] ELSE IF ref \in sys.atag THEN TImp(<<TAtom("alias")>>, TRef(ref[1], ref[2]))
                 ELSE TRef(ref[1], ref[2])
+\* A reply is the message {Tag, Reply}, whoever sent it and how: also one
+\* that is written out, send(Pid, {Tag, Reply}).
+GlaHandReply(m, ref) == m.k = "info" /\ IsTup(m.msg, 2) /\ Elem(m.msg, 1) = TagTerm(ref)
+GlaReplyVal(m) == IF m.k = "info" THEN Elem(m.msg, 2) ELSE m.val
 ReplyIdx(p) == LET ref == frame[p].wait.ref
-               IN  FirstMatchIdx(mbox[p], LAMBDA m : IsReplyFor(m, ref))
+               IN  FirstMatchIdx(mbox[p], LAMBDA m : IsReplyFor(m, ref) \/ GlaHandReply(m, ref))
 StartIdx(p) == LET ref == frame[p].wait.start
                IN  FirstMatchIdx(mbox[p], LAMBDA m : IsReplyFor(m, ref))
 
@@ -683,7 +690,10 @@ AliasSeen(q) == [i \in 1..Len(q) |-> IF "al" \in DOMAIN q[i] THEN [k |-> "info",
 AliasOpt(mode) == TList(<<TTup(<<TAtom("alias"), TAtom(mode)>>)>>)
 \* Who a message sent to a reference goes to: the process the reference is
 \* an alias of, while it is one; else nobody (the message is dropped).
-AliasOf(r) == IF \E a \in sys.als : a.ref = r THEN r[1] ELSE NoProc
+\* (The reference of a call with a finite timeout is one while the call
+\* waits. It is not in sys.als: the call says it.)
+GlaCallAlias(r) == r \in sys.atag /\ Calling(r[1]) /\ "far" \notin DOMAIN frame[r[1]].wait /\ frame[r[1]].wait.ref = r
+AliasOf(r) == IF (\E a \in sys.als : a.ref = r) \/ GlaCallAlias(r) THEN r[1] ELSE NoProc
 IsDownFor(m, ref) ==
   m.k = "info" /\ IsTup(m.msg, 5) /\ Elem(m.msg, 1) = MonTag(RefOf(ref)) /\ Elem(m.msg, 2) = ref
 
@@ -1603,18 +1613,20 @@ SysCall(p, op, g2, mb, loc) ==
     \* the monitor goes, with its DOWN if that has arrived, and with it the
     \* alias: a reply that is sent from now on is dropped. One step, as
     \* demonitor is on the BEAM. Only the process that made the request.
+    \* (a stop, which is not in sys.atag, takes its answer {Ref, ok} away too)
     [] op = "give_up_request" ->
          IF ~IsRef(g2[1]) THEN SysBad
          ELSE IF RefOf(g2[1])[1] # p
          THEN SysUnsup("receive_response/2 by a process that did not make the request")
          ELSE SysOk(TAtom("ok"),
                     [sys EXCEPT !.late = @ \cup {RefOf(g2[1])},
-                                !.doomed = DropDown(DropMon(IF ~GlaMailTravels THEN @ ELSE
+                                !.als = {a \in @ : a.ref # RefOf(g2[1])},
+                                !.doomed = DropDown(DropMon(IF ~GlaMailTravels \/ RefOf(g2[1]) \in sys.atag THEN @ ELSE
                                   {d \in @ : ~(d[1] = p /\ d[4] = "mail" /\ d[2].k = "info" /\ d[2].msg = TTup(<<g2[1], TAtom("ok")>>))},
                                   RefOf(g2[1])), p, g2[1]),
                                 !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p}],
                     [mb EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~IsDownFor(m, g2[1])
-                      /\ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>)))])
+                      /\ (RefOf(g2[1]) \in sys.atag \/ ~(m.k = "info" /\ m.msg = TTup(<<g2[1], TAtom("ok")>>))))])
     [] op = "make_ref" -> OneRef(SysOk(TRef(p, refc[p]), sys, mb))
     [] op \in {"send_after", "start_timer"} ->    \* (time, dest, msg) or (time, dest, msg, opts)
          IF ~IsInt(g2[1]) \/ (~IsPid(g2[2]) /\ ~IsAtom(g2[2])) \/ ~TimerOptsOk(g2) THEN SysBad
@@ -2267,6 +2279,8 @@ SmResult(p, v, ctx, mb) ==
                   [] ActNext(a) /\ ~EventType(Elem(a, 2)) -> "bad_action_from_state_function"
                   [] IsTagged(a, 2, "hibernate") /\ ~IsBool(Elem(a, 2)) -> "bad_action_from_state_function"
                   [] ActTimer(a) /\ ~ActTimeOk(a) /\ ActTime(a) # TAtom("update") -> "bad_action_from_state_function"
+                  \* (gen_statem:from/1: a reply is for {Pid, _})
+                  [] IsTagged(a, 3, "reply") /\ ~(IsTup(Elem(a, 2), 2) /\ IsPid(Elem(Elem(a, 2), 1))) -> "bad_action_from_state_function"
                   [] ~ActKnown(a) -> "unsupported"
                   [] OTHER -> ""
       gla_invalid == {i \in 1..Len(f.acts) : bad(f.acts[i]) # ""}
@@ -3052,6 +3066,8 @@ ApplyOutcome(p, o, mb, ctx, lst, gla_call) ==
              THEN Halt(<<"unsupported", "a message to the group leader the run starts with (an I/O request): it is not a process of the model">>, lst)
              \* (to a node that is not there: lost)
              ELSE IF GlaNowhere(o.to) THEN Local(p, mb, Continue(o, ctx), st[p], lst)
+             \* (the send of gen:reply/2 is inside a catch)
+             ELSE IF "gla_soft" \in DOMAIN o /\ (q = NoProc \/ ~Alive(q)) THEN Local(p, mb, Continue(o, ctx), st[p], lst)
              ELSE IF ~IsPid(o.to) /\ ~IsAtom(LocalName(o.to)) /\ ~IsRef(o.to)
              THEN Raise(p, o, TAtom("error"), TAtom("badarg"), mb, ctx, lst)
              ELSE IF IsAtom(o.to) /\ (q = NoProc \/ ~Alive(q))
@@ -3768,7 +3784,7 @@ Resume(p) ==
          /\ LET m == mbox[p][i]
                 rest == IF FarWait(p) THEN SelectSeq(RemoveAt(mbox[p], i), LAMBDA x : ~IsDownFor(x, FarRef(p)))
                         ELSE RemoveAt(mbox[p], i)
-            IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, m.val, HeapOf(p))} :
+            IN  \E o \in {Via5(Step, p, frame[p].pc, frame[p].env, GlaReplyVal(m), HeapOf(p))} :
                   Apply(p, o, [mbox EXCEPT ![p] = AliasSeen(rest)], frame[p].ctx,
                         [act |-> "resume", p |-> p, in |-> m, out |-> Brief(o), loc |-> o.loc])
 
@@ -4101,7 +4117,7 @@ Reap(d) ==
          \* (a reply from another node whose alias has ended is dropped)
          \* (and so is a message sent through an alias that has ended)
          gla_stale == gla_kind = "mail" /\ ((d[2].k = "reply" /\ ~FarReplyLands(q, d[2].ref))
-                                        \/ ("al" \in DOMAIN d[2] /\ ~\E a \in sys.als : a.ref = d[2].al))
+                                        \/ ("al" \in DOMAIN d[2] /\ AliasOf(d[2].al) = NoProc))
          \* (the exit signal of a link that q has no half of any more)
          gla_void == gla_kind = "farexit" /\ <<q, d[3]>> \notin sys.flk
          gla_mail == (gla_kind \in {"mail", "down"} /\ ~gla_stale) \/ (~gla_void /\ gla_kind # "monitor" /\ gla_kind \notin {"mail", "down"} /\ q \in sys.trap /\ ~gla_killed)
@@ -4385,7 +4401,7 @@ LateDown(m) ==
               /\ last' = lst
               /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>
 
-Unseen(m) == "al" \in DOMAIN m /\ ~\E a \in sys.als : a.ref = m.al
+Unseen(m) == "al" \in DOMAIN m /\ AliasOf(m.al) = NoProc
 AliasDrop(p) ==
   /\ mbox[p] # <<>> /\ \E i \in 1..Len(mbox[p]) : Unseen(mbox[p][i])
   /\ mbox' = [mbox EXCEPT ![p] = SelectSeq(@, LAMBDA m : ~Unseen(m))]
@@ -5855,7 +5871,7 @@ GlaCallOf(p) ==
      THEN TTup(<<TAtom("given_up"), TAtom("nil")>>)
      ELSE IF ~Calling(p) THEN TAtom("nil")
      ELSE IF gla_w.to \notin Procs THEN TAtom("nil")
-     ELSE IF ReplyIdx(p) > 0 \/ gla_mail("reply") THEN gla_is("answered")
+     ELSE IF ReplyIdx(p) > 0 \/ gla_mail("reply") \/ (\E d \in sys.doomed : d[4] = "mail" /\ d[1] = p /\ GlaHandReply(d[2], gla_w.ref)) THEN gla_is("answered")
      \* (a request that a cut took was never there, and its monitor is gone)
      ELSE IF gla_mail("call") \/ gla_queued \/ (FarWait(p) /\ ~\E m \in sys.mons : m.ref = gla_w.ref) THEN TAtom("nil")
      ELSE IF Alive(gla_w.to) \/ GlaTookAndDied(gla_w.to, gla_w.ref) THEN gla_is("taken")
@@ -5868,7 +5884,7 @@ WaitsOn(p) ==
      /\ ~FarWait(p)
      /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
      \* (a gen_statem that has answered: the reply is on its way)
-     /\ GlaMailTravels => ~\E d \in Between(frame[p].wait.to, p) : d[4] = "mail" /\ d[2].k = "reply" /\ d[2].ref = frame[p].wait.ref
+     /\ GlaMailTravels => ~\E d \in Between(frame[p].wait.to, p) : d[4] = "mail" /\ ((d[2].k = "reply" /\ d[2].ref = frame[p].wait.ref) \/ GlaHandReply(d[2], frame[p].wait.ref))
   THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)
 WaitReach(S, n) == IF n = 0 THEN S
@@ -5988,7 +6004,7 @@ GlaNextOut(p) ==
   LET f == frame[p]
       m == AsCall(Head(mbox[p]))
   IN IF f.wait.w
-     THEN IF Calling(p) /\ ReplyIdx(p) > 0 THEN {Via5(Step, p, f.pc, f.env, mbox[p][ReplyIdx(p)].val, HeapOf(p))}
+     THEN IF Calling(p) /\ ReplyIdx(p) > 0 THEN {Via5(Step, p, f.pc, f.env, GlaReplyVal(mbox[p][ReplyIdx(p)]), HeapOf(p))}
           ELSE IF Receiving(p) /\ RecvIdx(p) > 0
           THEN {Via5(Step, p, f.pc, f.env, TTup(<<TAtom("$msg"), AsTerm(mbox[p][RecvIdx(p)])>>), HeapOf(p))}
           ELSE {}

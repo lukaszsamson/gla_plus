@@ -158,6 +158,8 @@ defmodule GlaPlus.TLC.Value do
     items(rest, close, [v | acc])
   end
 
+  # (NoneT of the kernel, which is no term: no result, no state yet)
+  defp fields(["]" | rest], %{"gla_none" => _}), do: {{:rec, %{"a" => "$none"}}, rest}
   defp fields(["]" | rest], acc), do: {{:rec, acc}, rest}
   defp fields(["," | rest], acc), do: fields(rest, acc)
 

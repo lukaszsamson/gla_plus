@@ -50,7 +50,9 @@ VARIABLES
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
 
-NoneT == TAtom("$none")
+\* (no term: a state, a result, a name or a time of the program can be any
+\* atom. GlaPlus.TLC.Value reads it as :"$none".)
+NoneT == [gla_none |-> TRUE]
 NoValues == [p \in Procs |-> NoneT]
 EmptyHeaps == [p \in Procs |-> EmptyHeap]
 \* With spawns or distribution the mailboxes, reference counters and
@@ -115,7 +117,7 @@ SpareSet  == {Spares[i] : i \in 1..Len(Spares)}
 \* '$unborn' or '$nodedown' of its own is not taken for one of these)
 Unborn(p) == ~status[p].alive /\ "lc" \in DOMAIN status[p] /\ status[p].reason = TAtom("$unborn")
 \* A GenServer started during the run: its module (sys.dyn), else NoneT.
-DynMod(p)   == IF p \in SpareSet THEN sys.dyn[p] ELSE TAtom("$none")
+DynMod(p)   == IF p \in SpareSet THEN sys.dyn[p] ELSE NoneT
 IsServer(p) == p \in Servers \/ DynMod(p) \in StartMods
 \* ... and a gen_statem started during the run
 IsStatem(p) == p \in Statems \/ DynMod(p) \in StartSmMods
@@ -592,7 +594,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             fired |-> [c \in TimerKinds \cup {"any"} |-> 0], ctmo |-> 0, late |-> {},
             now |-> 0,      \* the clock (it moves only with the scenario's clock option)
             doomed |-> {},
-            dyn |-> [p \in SpareSet |-> TAtom("$none")],   \* modules of started GenServers
+            dyn |-> [p \in SpareSet |-> NoneT],   \* modules of started GenServers
             reg |-> {},     \* names registered during the run
             als |-> {},     \* active aliases: [ref, mode]
             pt  |-> {},     \* persistent_term: pairs <<key, value>>
@@ -1024,7 +1026,7 @@ WithLeader(s, q, l, gla_n) == [s EXCEPT !.ldr = {e \in @ : e[1] # q} \cup
 \* (born, bfr: the process the call started and its first frame; hold: the
 \* caller waits until that process has finished its init/1)
 SysOk(v, s, mb) == [kind |-> "ok", val |-> v, sys |-> s, mb |-> mb, over |-> <<>>, refs |-> 0,
-                    born |-> NoProc, bfr |-> TAtom("$none"), hold |-> FALSE,
+                    born |-> NoProc, bfr |-> NoneT, hold |-> FALSE,
                     \* (ins: rows the call puts into tables, <<table, row>>)
                     ins |-> <<>>]
 SysEnq(v, s, mb, q, m) ==
@@ -1770,9 +1772,9 @@ SysCall(p, op, g2, mb, loc) ==
              \* (of several names, times and spawn_opts the first counts)
              gla_name == GlaFirstOpt(opts, "name")
              nm    == IF Len(g2) = 5 THEN (IF IsTagged(g2[5], 2, "local") THEN Elem(g2[5], 2) ELSE g2[5])
-                      ELSE IF gla_name = 0 THEN TAtom("$none")
+                      ELSE IF gla_name = 0 THEN NoneT
                       \* (name: nil is no name: GenServer drops it)
-                      ELSE IF Elem(opts[gla_name], 2) = TAtom("nil") THEN TAtom("$none")
+                      ELSE IF Elem(opts[gla_name], 2) = TAtom("nil") THEN NoneT
                       ELSE Elem(opts[gla_name], 2)
              gla_time == GlaFirstOpt(opts, "timeout")
              tmo   == IF gla_time = 0 THEN NoneT
@@ -1797,12 +1799,12 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF GlaViaOther(nm) THEN SysUnsup(GlaViaText(nm, "whereis_name/1", "a start"))
          ELSE IF Len(g2) = 5 /\ ~IsTagged(g2[5], 2, "local") /\ ~GlobalName(g2[5]) /\ ~ViaReg(g2[5]) /\ ~GlaViaName(g2[5])
          THEN SysUnsup("gen_server:start_link/4 with a name other than {local, Name}, {global, Name} or {:via, Registry, _} is not modelled")
-         ELSE IF ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm) /\ ~GlaViaName(nm)
+         ELSE IF nm # NoneT /\ ~IsAtom(nm) /\ ~ViaReg(nm) /\ ~GlobalName(nm) /\ ~GlaViaName(nm)
          THEN SysUnsup("GenServer.start with a name other than an atom, {:global, _} or {:via, Registry, _} is not modelled")
          ELSE IF ViaReg(nm) /\ ~\E e \in RgkView : e.name = Elem(Elem(nm, 3), 1) /\ e.kind = TAtom("unique")
          THEN SysUnsup("a {:via, Registry, _} name for a registry that is not started, or is not unique")
          \* the name is taken: no process is left behind
-         ELSE IF nm # TAtom("$none") /\ ServerAt(p, nm) # NoProc /\ (GlobalName(nm) \/ Alive(ServerAt(p, nm)))
+         ELSE IF nm # NoneT /\ ServerAt(p, nm) # NoProc /\ (GlobalName(nm) \/ Alive(ServerAt(p, nm)))
          THEN SysOk(TTup(<<TAtom("error"), TTup(<<TAtom("already_started"), TPid(ServerAt(p, nm))>>)>>),
                     sys, mb)
          \* (after the look for the name: gen:start/6)
@@ -1818,7 +1820,7 @@ SysCall(p, op, g2, mb, loc) ==
                   \* the new process: a link to the partition, a row in its
                   \* table of pids, the row of the key)
                   srck == CHOOSE e \in RgkView : e.name = Elem(via, 1)
-                  sysB == IF nm = TAtom("$none") THEN sysA
+                  sysB == IF nm = NoneT THEN sysA
                           ELSE IF ViaReg(nm) /\ GlaRegistrySource
                           THEN [sysA EXCEPT !.links = @ \cup {{q, srck.owner}}, !.uniq[NodeAt(p)] = @ + 1]
                           ELSE IF ViaReg(nm)
@@ -1836,7 +1838,7 @@ SysCall(p, op, g2, mb, loc) ==
                           ELSE Named(sysA, nm, q, p)
               \* (val: the time the start waits for init/1, or none)
               IN  [OneRef(SysOk(tmo, sysB, mb)) EXCEPT
-                     !.ins = IF nm # TAtom("$none") /\ ViaReg(nm) /\ GlaRegistrySource
+                     !.ins = IF nm # NoneT /\ ViaReg(nm) /\ GlaRegistrySource
                              THEN <<<<srck.pids, TTup(<<TPid(q), Elem(via, 2), srck.keys, TInt(sys.uniq[NodeAt(p)] + 1)>>)>>,
                                     <<srck.keys,
                                       TTup(<<Elem(via, 2),

@@ -80,6 +80,14 @@ conflict = fn first, turns, left, right ->
   )
 end
 
+# both syncs and registrations at once: the later one of the two can be refused
+raced = fn scenario ->
+  %{
+    scenario
+    | finally: [{r, :one_owner, [:ann, :ben]}, {r, :loser_told_or_refused, [:ann, :ben]}]
+  }
+end
+
 handover = fn between ->
   Map.merge(
     two.(
@@ -114,12 +122,71 @@ cut = fn law ->
   })
 end
 
+replicas = [left: {:sup, :left}, right: {:sup, :right}]
+rows = {HC.Sup, :children}
+
+# Every process that the run started and that lives at its end is a server of a replica or a
+# child that a replica has in its table, and those children live.
+orphans = GlaPlus.Laws.no_orphan_workers(rows, replicas, keep: {HC.Sup, :servers})
+one_ran = [one_ran: GlaPlus.Laws.covers_workers(rows, replicas)]
+
+# ... in the place of the laws of a scenario
+owned = fn scenario -> Map.merge(scenario, %{finally: [orphans], cover: one_ran}) end
+
+cut_only = fn first ->
+  twosup.(
+    [alice: {:cut_only_first, [bob, first]}],
+    [bob: {:turns_second, [alice, 3]}],
+    %{bounds: %{max_spawns: 14}}
+  )
+end
+
+down = fn ->
+  twosup.([alice: {:down_first, [bob]}], [bob: {:turns_second, [alice, 1]}], %{
+    bounds: %{max_spawns: 10},
+    expect_exit: [bob: :"$nodedown"] ++ for(n <- 1..10, do: {:"spawned#{n}", :"$nodedown"})
+  })
+end
+
+stop_warm = %{
+  bounds: %{max_spawns: 11},
+  expect_exit: for(n <- 1..11, do: {:"spawned#{n}", :killed})
+}
+
+# a registry and a supervisor on each node, and a child with a name
+both = fn first, turns, more ->
+  Map.merge(
+    %{
+      modules: Enum.uniq(reg ++ sup),
+      more_files: ["named.ex"],
+      clients: [
+        alice: {HC.Both, elem(first, 0), elem(first, 1)},
+        bob: {HC.Both, :second, [alice, turns]}
+      ],
+      nodes: [left: [:alice], right: [:bob]],
+      keep_alive: [:alice, :bob],
+      observe: {HC.Sup, :ends},
+      bounds: %{max_spawns: 18}
+    },
+    more
+  )
+end
+
+named_cut = fn side, order, law ->
+  turns = 2 * if(side == :right, do: 1, else: 0) + Enum.count(order, &(elem(&1, 0) == :right))
+  both.({:cut_first, [bob, side, order]}, turns, %{finally: [law], cover: one_ran})
+end
+
+# whose changes of the supervisors' CRDT come first after the cut; the registries' follow
+left_first = [left: :sup, right: :sup, left: :reg, right: :reg]
+right_first = [right: :sup, left: :sup, left: :reg, right: :reg]
+
 %{
   reg_idle: {1, two.([alice: {:idle_first, [bob]}], bob: {:idle_second, [alice]})},
   reg_conflict:
     {2, conflict.({:conflict_first, [bob, [ann, p.(:ben)]]}, 1, :register, :register)},
   reg_conflict_race:
-    {3, conflict.({:race_first, [bob, [ann, p.(:ben)]]}, 2, :register, :register)},
+    {3, raced.(conflict.({:race_first, [bob, [ann, p.(:ben)]]}, 2, :register, :register))},
   reg_conflict_update:
     {4, conflict.({:update_first, [bob, [ann, p.(:ben)]]}, 1, :register_and_update, :register)},
   reg_handover: {5, handover.(0)},
@@ -228,5 +295,112 @@ end
            for(n <- [:bob, :spawned4, :spawned5, :spawned6, :spawned7], do: {n, :"$nodedown"})
        }
      )},
-  sup_lost_any: {26, twosup.([alice: {:lost_first, [bob]}], [bob: {:lost_second, [alice]}], %{})}
+  sup_lost_any: {26, twosup.([alice: {:lost_first, [bob]}], [bob: {:lost_second, [alice]}], %{})},
+  own_terminate_remote: {30, owned.(terminate.(:right, 2, []))},
+  own_terminate_local: {31, owned.(terminate.(:left, 0, []))},
+  own_down: {32, owned.(down.())},
+  own_cut_left: {33, owned.(cut_only.(:left))},
+  own_cut_right: {34, owned.(cut_only.(:right))},
+  own_stop:
+    {35,
+     owned.(
+       twosup.([alice: {:stop_warm_first, [bob]}], [bob: {:stop_warm_second, [alice]}], stop_warm)
+     )},
+  sup_stop_warm:
+    {36,
+     Map.put(
+       twosup.(
+         [alice: {:stop_warm_first, [bob]}],
+         [bob: {:stop_warm_second, [alice]}],
+         stop_warm
+       ),
+       :finally,
+       [{HC.Sup, :one_new_child, []}]
+     )},
+  sup_child:
+    {37,
+     Map.put(
+       owned.(
+         twosup.([alice: {:child_first, [bob]}], [bob: {:child_second, [alice]}], %{
+           bounds: %{max_spawns: 11}
+         })
+       ),
+       :observe,
+       {HC.Sup, :known_to_both}
+     )},
+  sup_child_warm:
+    {38,
+     Map.put(
+       owned.(
+         twosup.([alice: {:child_warm_first, [bob]}], [bob: {:child_warm_second, [alice]}], %{
+           bounds: %{max_spawns: 11}
+         })
+       ),
+       :observe,
+       {HC.Sup, :known_to_both}
+     )},
+  named_down:
+    {40,
+     both.({:down_first, [bob]}, 2, %{
+       expect_exit: [bob: :"$nodedown"] ++ for(n <- 1..18, do: {:"spawned#{n}", :"$nodedown"}),
+       finally: [result.(:alice, {1, false})]
+     })},
+  reg_race_left:
+    {47,
+     Map.update!(
+       raced.(
+         conflict.({:race_one_first, [bob, [ann, p.(:ben)], :left]}, 1, :register, :register)
+       ),
+       :clients,
+       &Keyword.put(&1, :bob, {r, :race_one_second, [alice, 1]})
+     )},
+  reg_race_right:
+    {48,
+     Map.update!(
+       raced.(
+         conflict.({:race_one_first, [bob, [ann, p.(:ben)], :right]}, 2, :register, :register)
+       ),
+       :clients,
+       &Keyword.put(&1, :bob, {r, :race_one_second, [alice, 2]})
+     )},
+  reg_conflict_update_left:
+    {49,
+     conflict.({:update_first_left, [bob, [ann, p.(:ben)]]}, 1, :register, :register_and_update)},
+  reg_start_alone:
+    {44,
+     Map.merge(two.([alice: {:start_alone, [bob]}], bob: {:nothing, [alice]}), %{
+       modules: [Supervisor.Default | reg],
+       finally: [orphans],
+       observe: {HC.Sup, :known_to_both}
+     })},
+  reg_warm_alone:
+    {46,
+     Map.merge(two.([alice: {:warm_alone, [bob]}], bob: {:nothing, [alice]}), %{
+       finally: [orphans],
+       observe: {HC.Sup, :known_to_both}
+     })},
+  reg_join:
+    {51,
+     Map.merge(two.([alice: {:join_first, [bob]}], bob: {:join_second, [alice]}), %{
+       modules: [Supervisor.Default | reg],
+       finally: [orphans],
+       observe: {HC.Sup, :known_to_both}
+     })},
+  reg_warm_both:
+    {52,
+     Map.merge(two.([alice: {:idle_first, [bob]}], bob: {:idle_second, [alice]}), %{
+       finally: [orphans],
+       observe: {HC.Sup, :known_to_both}
+     })},
+  reg_start_beside:
+    {45,
+     Map.merge(two.([alice: {:beside_first, [bob]}], bob: {:beside_second, [alice]}), %{
+       modules: [Supervisor.Default | reg],
+       finally: [{r, :found_by_both?, [:alice]}]
+     })},
+  named_cut_left: {41, named_cut.(:right, left_first, orphans)},
+  named_cut_right: {42, named_cut.(:right, right_first, orphans)},
+  # the child on the left: the other way round
+  named_cut_mirrored: {50, named_cut.(:left, right_first, orphans)},
+  named_cut_one: {43, named_cut.(:right, left_first, {HC.Both, :one_left, []})}
 }

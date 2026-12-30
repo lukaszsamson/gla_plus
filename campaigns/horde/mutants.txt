@@ -11,3 +11,9 @@ sup_terminate_local terminated_kept
 sup_pid_rows fixed_pid_row
 sup_down no_takeover
 sup_down double_takeover
+own_terminate_remote terminated_kept
+own_terminate_local terminated_kept
+own_down old_entry_kept
+own_down takeover_unrecorded
+named_down lookup_raises
+reg_race_left no_conflict_exit

@@ -11,6 +11,9 @@ sh campaigns/horde/run.sh 28 reg_handover sup_down  # some
 sh campaigns/horde/one.sh 28 sup_down "$PWD/_gla/horde/28/mutants/no_takeover"
 elixir campaigns/horde/beam/heal_children.exs       # two real nodes; one script for each finding
 HORDE_PATH=/path/to/horde elixir campaigns/horde/beam/handover.exs    # another version of Horde
+WINNER=left sh campaigns/horde/one.sh 28 reg_conflict                 # the left side wins conflicts
+sh campaigns/horde/build_main.sh 28 /path/to/horde                    # that version in the model:
+sh campaigns/horde/one.sh 28 named_down "$PWD/_gla/horde/28/main"
 ```
 
 `TLC_TIMEOUT` (600 s) limits each of the two searches of a check, `WORKERS` (2) is their threads.
@@ -28,8 +31,9 @@ finish (`reg_start_two`). So the other scenarios begin **after the start**: `HC.
 other and in sync, and hand every later message to Horde's and delta_crdt's own callbacks.
 `beam/warm.exs` compares those states with two real replicas, field by field. What differs: on the
 real nodes both have written each `:member` entry (here one has), and the real supervisor keeps
-options in `supervisor_options` that are not read later. **Faults while the replicas start or join
-are therefore not covered.**
+options in `supervisor_options` that are not read later. The start of two registries, one
+after the other, is covered in two parts (`reg_start_alone`, `reg_join`, below). **Not covered: faults
+while they start, two that start at the same time, and the start of two supervisors.**
 
 The clock is quiet: a sleep is over when no process has anything left to do. The 300 ms timer of
 the CRDT (`causal_crdt.ex`, `Process.send_after(self(), :sync, _)`) never fires; clients send that
@@ -42,16 +46,16 @@ points.
 | --- | --- | --- |
 | `:telemetry.execute/3` | `:ok` | handlers |
 | `:rand.uniform/1` | the node and a counter | two equal ids |
-| `System.monotonic_time/1` | a counter for each process, 1000 higher on `right` | the other order: of two concurrent writes that of `right` always wins |
+| `System.monotonic_time/1` | a counter for each process, 1000 higher on `right` | the other order within one check: of two concurrent writes that of `right` always wins, or with `WINNER=left` that of `left` |
 | `MerkleMap` (`put/3`, `delete/2`, `update_hashes/1`, `prepare_partial_diff/2`, `continue_partial_diff/3`) | a map, compared in one round | rounds of the hash tree, changes between them, collisions |
 | `Horde.UniformDistribution` | `HC.Place`, through Horde's own option: the child names its node | the hash ring |
 | the telemetry poller of the supervisor | not started | |
 
 Clocks of two VMs have different origins, so on real nodes too one side wins every conflict. Which
-one is chance; the scenarios are not repeated with `left` as that side.
+one is chance. The scenarios were run with `right` as that side and again with `left`.
 
 Bounds: `max_int` 1,000,000, `max_stack` 48, `max_mailbox` 12, `max_spawns` 8 (`sup_down` 10,
-`sup_stop` 11, `sup_cut` 14). None was reached in a PASS.
+`sup_stop` 11, `sup_cut` and `own_cut_*` 14, `named_*` 18). None was reached in a PASS.
 
 ## Results
 
@@ -97,6 +101,95 @@ all `sup_*` were run again on 28 (200 s for each search): the same results, and 
 but for `reg_down` (2078 for 2038: one more `:erpc` call) and `sup_lost` (2536, the first
 counterexample). There is no configuration (no `app_env:`), so delta_crdt has its default.
 
+### Is every running process known to a supervisor?
+
+`GlaPlus.Laws.no_orphan_workers` (step 212): when a run has ended, every living process that it
+started is a server of a replica or a child in the `processes_by_id` of one of them, which is
+what `terminate_child/2` goes by, and every child in those tables is alive. The scenarios `own_*` ask only this.
+
+| scenario | the same as | result | finished | states | s |
+| --- | --- | --- | --- | --- | --- |
+| `own_terminate_remote` | `sup_terminate_remote` | PASS | yes | 2138 | 18.6 |
+| `own_terminate_local` | `sup_terminate_local` | PASS | yes | 1339 | 13.8 |
+| `own_down` | `sup_down` | PASS | yes | 2080 | 25.4 |
+| `own_cut_left` | `sup_cut`, nothing terminated; the left side's changes first | **COUNTEREXAMPLE**: two orphans, one of them the original | random runs (not finished in 200 s) | | 24.1 |
+| `own_cut_right` | the right side's changes first | **COUNTEREXAMPLE**: the original | random runs | | 19.4 |
+| `own_stop` | `sup_stop`, from a child that runs already | nothing found in 1000 random runs | no (see below) | | 579.2 |
+
+The law finds findings 1 and 3 without being told what to look for, and it passes where the campaign's
+own laws pass. `own_cut_left` and `own_cut_right` differ only in whose changes come first after
+the cut, and give the two outcomes of the real nodes: when the left side's come first, four copies run and two of
+them are orphans; when the right side's do, two run and the original is the orphan.
+
+### A child with a name: registry and supervisor in one model
+
+`named.ex`: both servers of both kinds on each node, and the child of finding 2. `{:via, ...}` names
+are written out: `Horde.Registry.lookup/2` in the process that starts the child, `register/3`
+in the child's `init/1`. The model then has the lookup and the registration of a `:via` start, not what
+`:gen` does around them. If GLA+ follows `:via` names of any module, `HC.Named.start_link/1`
+becomes the one line of Horde's guide, and `unregister_name/1` after a failed `init/1` is covered as well.
+
+| scenario | question | 0.10.0 | main |
+| --- | --- | --- | --- |
+| `named_down` | the child's node stops: one new child runs | PASS, 19386 states, 88 s | **COUNTEREXAMPLE**, 3605 states: none (finding 2) |
+| `named_cut_left` | a cut, connected again, the left supervisor's changes first; the child ran on the right: no orphan | **COUNTEREXAMPLE** (random run, finding 3) | **COUNTEREXAMPLE** (random run) |
+| `named_cut_right` | the same, the right supervisor's changes first | nothing found in 100 random runs | **COUNTEREXAMPLE** (random run) |
+| `named_cut_mirrored` | the child ran on the left, the right supervisor's changes first | **COUNTEREXAMPLE** (random run) | |
+| `named_cut_one` | as `named_cut_left`: one child is listed | nothing found in 100 random runs | |
+
+For 0.10.0 the one copy that is left is the one that was started during the cut. The other supervisor,
+for which its node is still `:dead`, removes its entry; the start gives `:ignore`, since the name is taken, and
+no entry is written. It takes the changes of the side with the copy to come first. On main the start
+during the cut fails already (finding 2), its entry is gone, and when the nodes are connected again the original loses its
+row on its own node: an orphan in either order.
+
+So which side ran the child does not matter, only whose changes come first. That fits the
+rounds of finding 3 on 0.10.0, which lose the child on the right only: the script starts the left replica
+first, so its sync timer is the one ahead. The order was not measured on the real nodes.
+
+### The searches that did not finish, in parts
+
+| scenario | question | result | states | s |
+| --- | --- | --- | --- | --- |
+| `reg_race_left` | `reg_conflict_race` with one sync, of the left side, while both register | PASS | 239939 | 288.4 |
+| `reg_race_right` | the same, one sync of the right side | PASS | 547495 | 456.6 |
+| `reg_start_alone` | the real start of the first registry, with nobody to talk to | PASS | 17809 | 35.3 |
+| `reg_join` | the start of the second one alone, without the syncs afterwards | PASS (not in 580 s) | 2030060 | 1307.8 |
+| `reg_start_beside` | the real start of the second one beside a first one in that end state, a sync on each side, a name of the left side found by both | **not finished** in 580 s; nothing found in 1000 random runs | 568293 seen | |
+| `sup_child` | `sup_stop` up to the stop: a child is started and both know it | PASS | 1363 | 21.8 |
+| `sup_stop_warm` | `sup_stop` from there | **not finished** in 1500 s; nothing found in 1000 random runs | 529840 seen in 580 s | |
+
+The parts of a start or a stop fit when the state at the end of the first is the one that the second begins with. Both
+first parts have one end only, and it is the same as the state that is made for the second part
+(`reg_warm_alone`, `sup_child_warm`), apart from pids, ids, time stamps and the replica's own
+supervisor, which the made state does not always have. `HC.Sup.known_to_both/1` says what is compared.
+`reg_join` ends in one state too, that of the made pair after its first sync (`reg_warm_both`) but for one thing: the left
+CRDT does not monitor the right one yet, which its next sync does. So the start of two registries, one
+after the other and without a fault, is proven to lead to where the other scenarios begin.
+
+The first form of `reg_race_left` failed, and the law was too strict: when the other side's name arrives before
+a process registers it, `register/3` answers `{:error, {:already_registered, pid}}`, and nobody
+is ended. `loser_told_or_refused/3` allows that. The hundred random runs of `reg_conflict_race`
+had not met it.
+
+`reg_conflict_race` (both sides sync, twice, while both register; four threads, 1800 s), `reg_start_two`
+and `sup_stop` as a whole are **not finished** still. 1000 random runs of each of the first two, with the corrected law, found
+nothing; that proves nothing. With one side's sync at a time the race is proven, for `right` as the
+winner. Of `sup_stop` the first part is proven; the stop itself, with the takeover on the other node at the same
+time, does not fit.
+
+### The other side wins
+
+With `WINNER=left` these were run again: every scenario of the table of results that has a law and
+a result, `own_down`, `own_cut_*`, `named_*` but `named_cut_mirrored`. The results are the same but for
+`reg_conflict_update`, which passes (14199 states), as it must: it changes the value of the left side's
+owner, which now wins. `reg_conflict_update_left` changes that of the right side's, and gives
+finding 7 mirrored (one_owner/3, 22739 states): both dead, or the winner without a name.
+
+States with `left` as the winner, where they differ: `reg_conflict` 64310, `reg_cut` 41554, `sup_lost` 2422
+(the first counterexample). In `named_cut_left` the winner makes no difference: the copy's registration was
+written by a replica that knew of the original's, so it is no conflict of two concurrent writes.
+
 ### Mutants
 
 One change to Horde's source for each law that passes; it must fail.
@@ -115,10 +208,16 @@ One change to Horde's source for each law that passes; it must fail.
 | `sup_pid_rows` | `fixed_pid_row` | PASS | 1341 | same |
 | `sup_down` | `no_takeover` | COUNTEREXAMPLE (result_in/3) | 1708 | same |
 | `sup_down` | `double_takeover` | COUNTEREXAMPLE (result_in/3) | 2932 | same |
+| `own_terminate_remote` | `terminated_kept` | COUNTEREXAMPLE (a dead child) | 1538 | not run |
+| `own_terminate_local` | `terminated_kept` | COUNTEREXAMPLE (a dead child) | 1042 | not run |
+| `own_down` | `old_entry_kept` | COUNTEREXAMPLE (a dead child) | 2209 | not run |
+| `own_down` | `takeover_unrecorded` | COUNTEREXAMPLE (an orphan) | 1858 | not run |
+| `reg_race_left` | `no_conflict_exit` | COUNTEREXAMPLE (one_owner/3) | 229188 | not run |
+| `named_down` | `lookup_raises` | COUNTEREXAMPLE (result_in/3) | 4152 | not run |
 
 `reg_idle`, `sup_idle` and `reg_start_one` have no law of their own (no crash, no deadlock), and
 nothing here shows that they could fail. What `sup_stop` and `reg_conflict_race` ask is
-**unproven**: neither search finished.
+**unproven**: neither search finished. Two parts of `reg_conflict_race` are proven, see above.
 
 ## Findings
 
@@ -130,7 +229,7 @@ pull requests on 2026-12-29, and may have missed one.
 
 ### 1. After a cut, Horde starts more copies, and some cannot be stopped (bug)
 
-`sup_cut`, `sup_cut_orphans`; `beam/heal_children.exs`: one child, a cut of 1.5 s.
+`sup_cut`, `sup_cut_orphans`, `own_cut_left`, `own_cut_right`; `beam/heal_children.exs`: one child, a cut of 1.5 s.
 
 A child runs once on each side of a cut; that is documented. When the nodes are connected again
 Horde starts **two more**, so four run: 3 rounds of 3 on 0.10.0, and on main. The model gives the same four.
@@ -146,9 +245,9 @@ The documentation disagrees with itself: the guide on eventual consistency says 
 are ended automatically after a partition, the changelog of 0.8.0 that this is left to
 `Horde.Registry`. Neither says that healing starts more. Closed issues that look related: #186, #207.
 
-### 2. On main, a named child is not started again when its node stops (bug, not in a release; real nodes only)
+### 2. On main, a named child is not started again when its node stops (bug, not in a release)
 
-`beam/heal_named.exs 2 nocut loaded`, `beam/lookup_after_stop.exs`. The setup of Horde's guide: the
+`named_down` with the beams of main; `beam/heal_named.exs 2 nocut loaded`, `beam/lookup_after_stop.exs`. The setup of Horde's guide: the
 child has a name in `Horde.Registry`, and `:ignore` is returned when the name is taken. No cut is needed.
 
 | all modules loaded, no cut, the child's node stops | started again on the other node |
@@ -168,9 +267,9 @@ the transport module, which says false until that module is loaded, and the way 
 process as dead. So where modules are loaded when first called, the first lookup of a remote name gives `[]` and later ones raise. A release loads all modules
 at boot. With `:auto` the member is removed at about the same time, and the order decides.
 
-### 3. After a cut, a named child can be supervised by nobody (bug; real nodes only)
+### 3. After a cut, a named child can be supervised by nobody (bug)
 
-`beam/heal_named.exs`, with the cut. One copy is left, as documented. But it can be in neither
+`named_cut_left`; `beam/heal_named.exs`, with the cut. One copy is left, as documented. But it can be in neither
 supervisor's table, and then it is not started again when its node stops:
 
 | lost when its node stops | child on the left | child on the right |
@@ -259,11 +358,10 @@ declared (`atoms/0` and `callbacks/0` in `registry.ex` and `supervisor.ex`); tha
 
 ## Not covered
 
-- The start of two replicas, joining, `set_members/2` with other members. Three nodes.
-- A registry and a supervisor together: names of supervised children (findings 2 and 3).
-- Syncs at other times than the scenarios', and more of them. Only `reg_conflict_race` lets two
-  overlap with registrations, and it did not finish.
-- `left` as the side that wins conflicts.
+- Faults while replicas start, two that start at once, the start of two supervisors, `set_members/2` with other members. Three nodes.
+- A registry and a supervisor together, but for one child with one name; a cut of theirs only by random runs.
+- Syncs at other times than the scenarios', and more of them. Only `reg_race_left` and
+  `reg_race_right` let one overlap with registrations; `reg_conflict_race`, with two, did not finish.
 - The hash ring, `Horde.UniformQuorumDistribution` and loss of quorum (#296, fixed on main),
   `process_redistribution: :active`, `proxy_message_ttl`.
 - The hash tree of merkle_map and `max_sync_size`.

@@ -15,6 +15,21 @@ end
 
 libs = System.get_env("HORDE_LIBS") || raise "HORDE_LIBS is not set: use one.sh"
 tag = if mutant, do: "#{name}.#{Path.basename(mutant)}", else: name
+# WINNER=left: of two concurrent writes that of the left node wins (without it, the right one's)
+winner = System.get_env("WINNER") || "right"
+tag = if winner == "right", do: tag, else: "#{tag}.#{winner}_wins"
+stamp = Map.fetch!(%{"right" => :stamp, "left" => :stamp_left}, winner)
+{more_files, scenario} = Map.pop(scenario, :more_files, [])
+
+# the beams of Horde's branch main (build_main.sh) in the place of a mutant's
+transport = Horde.ClusterTransport.Erlang
+
+{more_files, scenario} =
+  if mutant && File.exists?(Path.join(mutant, "#{transport}.beam")),
+    do:
+      {["main.ex" | more_files],
+       Map.update!(scenario, :modules, &[transport, Horde.Registry.LookupError | &1])},
+    else: {more_files, scenario}
 
 # The timer of the CRDT's periodic sync is held: the clients do a turn of it
 # themselves (HC.Reg.sync/0), as often as the scenario says.
@@ -30,7 +45,11 @@ scenario =
   Map.merge(
     %{
       name: "horde_" <> String.replace(tag, ".", "_"),
-      files: for(f <- ["stubs.ex", "registry.ex", "supervisor.ex"], do: Path.join(here, f)),
+      files:
+        for(
+          f <- ["stubs.ex", "registry.ex", "supervisor.ex" | more_files],
+          do: Path.join(here, f)
+        ),
       ebin: List.wrap(mutant) ++ Path.wildcard(Path.join(libs, "*/ebin")),
       nodes: [left: [], right: []],
       shared_ets: true,
@@ -43,7 +62,7 @@ scenario =
       stubs: %{
         {:telemetry, :execute, 3} => {s, :execute},
         {:rand, :uniform, 1} => {s, :fresh},
-        {System, :monotonic_time, 1} => {s, :stamp},
+        {System, :monotonic_time, 1} => {s, stamp},
         {MerkleMap, :update_hashes, 1} => {s, :identity},
         {MerkleMap, :prepare_partial_diff, 2} => {s, :prepare},
         {MerkleMap, :continue_partial_diff, 3} => {s, :continue},

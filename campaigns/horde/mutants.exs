@@ -53,6 +53,20 @@ mutants = [
     {"dynamic_supervisor_impl.ex",
      "                  {_response, state} = add_child(randomize_child_id(child_spec), state)\n",
      "                  {_response, state} = add_child(randomize_child_id(child_spec), state)\n                  {_response, state} = add_child(randomize_child_id(child_spec), state)\n"},
+  # the entry of the lost node's child stays beside that of the new one
+  old_entry_kept:
+    {"dynamic_supervisor_impl.ex",
+     "                  DeltaCrdt.delete(crdt_name(state.name), {:process, child_spec.id}, :infinity)\n",
+     ""},
+  # the new child of a takeover runs and is written down nowhere
+  takeover_unrecorded:
+    {"dynamic_supervisor_impl.ex",
+     "                  {_response, state} = add_child(randomize_child_id(child_spec), state)\n",
+     "                  _ = Horde.ProcessesSupervisor.start_child(supervisor_name(state.name), randomize_child_id(child_spec))\n"},
+  # what lookup/2 of Horde's branch main does for a process of a node that is not connected
+  lookup_raises:
+    {"registry.ex", "    Node.list() |> Enum.member?(n) &&\n",
+     "    Enum.member?(Node.list(), n) || raise(ArgumentError, \"noconnection\")\n\n"},
   # the entry of a terminated child stays in the CRDT
   terminated_kept:
     {"dynamic_supervisor_impl.ex",

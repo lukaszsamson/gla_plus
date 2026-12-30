@@ -22,6 +22,13 @@ defmodule HC.Stubs do
     if(node() == :right, do: 1000, else: 0) + n
   end
 
+  # the other order: that of :left wins (WINNER=left)
+  def stamp_left(_unit) do
+    n = Process.get(:hc_stamps, 0) + 1
+    Process.put(:hc_stamps, n)
+    if(node() == :left, do: 1000, else: 0) + n
+  end
+
   # MerkleMap, the hash tree that finds the keys on which two replicas differ:
   # here the map itself, compared in one round and without collisions.
   def identity(mm), do: mm

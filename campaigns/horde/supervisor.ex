@@ -18,6 +18,12 @@ defmodule HC.Worker do
   # a child that does nothing until it is told to end
   def start_link(_prefer), do: {:ok, spawn_link(&idle/0)}
 
+  # a child that is there already
+  def adopt(_prefer, pid) do
+    Process.link(pid)
+    {:ok, pid}
+  end
+
   def start_and_tell(prefer, who) do
     HC.Reg.tell(who, :starting)
     start_link(prefer)
@@ -45,9 +51,18 @@ defmodule HC.WarmSup do
   alias Horde.DynamicSupervisorImpl, as: Impl
   alias Horde.DynamicSupervisor.Member
 
+  # {name, {spec, pid}}: with the entry of a child that runs on the right
+  def start_link({name, _} = arg), do: GenServer.start_link(__MODULE__, arg, name: name)
   def start_link(name), do: GenServer.start_link(__MODULE__, name, name: name)
 
   @impl true
+  def init({name, {spec, pid}}) do
+    {:ok, s} = init(name)
+    :ets.insert(s.processes_by_id, {spec.id, {{name, :right}, spec, pid}})
+    :ets.insert(s.process_pid_to_id, {pid, spec.id})
+    {:ok, %{s | local_process_count: if(node() == :right, do: 1, else: 0)}}
+  end
+
   def init(name) do
     Process.flag(:trap_exit, true)
     members = for n <- [:left, :right], do: {name, n}
@@ -95,6 +110,7 @@ defmodule HC.Sup do
       {HC.Place, :has_quorum?},
       {HC.Worker, :start_link},
       {HC.Worker, :start_and_tell},
+      {HC.Worker, :adopt},
       {HC.WarmCrdt, :start_link},
       {HC.WarmSup, :start_link},
       {Horde.ProcessesSupervisor, :start_link}
@@ -260,6 +276,21 @@ defmodule HC.Sup do
     {during, length(now), pid in now, stopped, length(running())}
   end
 
+  # ---- P33, P34: a cut as in P24, and nothing is terminated afterwards. The first turns of
+  # the sync are those of the side `first`. {children during the cut, children after it}
+  def cut_only_first(bob, first) do
+    ready(bob)
+    {:ok, _} = start_child(:right)
+    known(bob, :right)
+    true = Node.disconnect(node(bob))
+    Process.sleep(500)
+    during = length(running())
+    true = Node.connect(node(bob))
+    second = if first == :left, do: :right, else: :left
+    for side <- [first, second, first, second], do: known(bob, side)
+    {during, length(running())}
+  end
+
   # ---- P28: the child runs on the right; that replica is stopped, as Horde.DynamicSupervisor.stop/1
   # does it. There the servers are children of a supervisor, with the order, the shutdown
   # times and the Horde.SignalShutdown of Horde.DynamicSupervisor.init/1. The telemetry
@@ -302,6 +333,97 @@ defmodule HC.Sup do
     join()
     wait(:go)
     turn()
+    wait(:stop)
+    Horde.DynamicSupervisor.stop(:sup)
+  end
+
+  # P28 in two phases (sup_stop_warm): the start of the child and the first sync are left out.
+  # The replicas begin with the child: it runs under the right one's
+  # Horde.ProcessesSupervisor, and both have its entry, in the tables and in the CRDT.
+  # (sup_with_child has the states at the end of the first phase, to compare)
+  def with_child(pid) do
+    child = {:process, {:right, 7}}
+    spec = %{HC.Worker.spec(:right) | id: {:right, 7}}
+    {name, on_diffs, entries} = crdt()
+    {{name, on_diffs, entries ++ [{:right, child, {{:sup, :right}, spec, pid}}]}, {spec, pid}}
+  end
+
+  def tree_with_child do
+    # (the supervisor starts its children in this order; the child, which its last one
+    # starts, is in the entries of the first: the child is made before, and handed over)
+    pid = spawn(HC.Worker, :idle, [])
+    {crdt, row} = with_child(pid)
+
+    children = [
+      %{id: :crdt, start: {HC.WarmCrdt, :start_link, [crdt]}, shutdown: 30_000},
+      %{id: :sup, start: {HC.WarmSup, :start_link, [{:sup, row}]}},
+      %{
+        id: :processes,
+        start: {Horde.ProcessesSupervisor, :start_link, [processes()]},
+        type: :supervisor
+      },
+      {Horde.SignalShutdown, signal_to: [:sup]}
+    ]
+
+    {:ok, _} =
+      Supervisor.start_link(children,
+        strategy: :one_for_all,
+        max_restarts: 0,
+        name: :"sup.Supervisor"
+      )
+
+    spec = %{elem(row, 0) | start: {HC.Worker, :adopt, [:right, pid]}}
+    {:ok, ^pid} = Horde.ProcessesSupervisor.start_child(:"sup.ProcessesSupervisor", spec)
+    pid
+  end
+
+  # the first phase, with the real start of the child, up to where stop_warm_* begin
+  def child_first(bob) do
+    ready(bob)
+    {:ok, _} = start_child(:right)
+    known(bob, :right)
+  end
+
+  def child_second(alice) do
+    wait(:up)
+    tree()
+    tell(alice, :up)
+    wait(:join)
+    join()
+    wait(:go)
+    turn()
+  end
+
+  # ... or the second one without the stop
+  def child_warm_first(bob) do
+    pid = receive(do: ({:child, pid} -> pid))
+    {crdt, row} = with_child(pid)
+    {:ok, _} = HC.WarmCrdt.start_link(crdt)
+    {:ok, _} = HC.WarmSup.start_link({:sup, row})
+    {:ok, _} = Horde.ProcessesSupervisor.start_link(processes())
+    join()
+    tell(bob, :join)
+    Process.sleep(1000)
+    pid
+  end
+
+  def child_warm_second(alice) do
+    pid = tree_with_child()
+    send(alice, {:child, pid})
+    wait(:join)
+    join()
+  end
+
+  def stop_warm_first(bob) do
+    pid = child_warm_first(bob)
+    tell(bob, :stop)
+    Process.sleep(1000)
+    now = running()
+    {length(now), pid in now}
+  end
+
+  def stop_warm_second(alice) do
+    child_warm_second(alice)
     wait(:stop)
     Horde.DynamicSupervisor.stop(:sup)
   end
@@ -369,6 +491,54 @@ defmodule HC.Sup do
     {:ok, {_during, _now, _first, stopped, left}} = view.result.alice
     left == 0 and Enum.all?(stopped, &(&1 == :ok))
   end
+
+  # GlaPlus.Laws.no_orphan_workers/3: the children of a replica, as terminate_child/2 knows
+  # them (the rows of processes_by_id, those of the other replica's children included)
+  def children(view, sup) do
+    case view.registered do
+      %{^sup => pid} -> rows_of(view, view.states[pid])
+      _ -> []
+    end
+  end
+
+  defp rows_of(_view, nil), do: []
+
+  defp rows_of(view, state),
+    do: for({_id, {_member, _spec, pid}} <- view.tables[state.processes_by_id], do: pid)
+
+  # the servers of the replicas have names; Horde.SignalShutdown has none, and its state is
+  # the names it signals to
+  def servers(view) do
+    Map.values(view.registered) ++ for({pid, [:sup]} <- Map.to_list(view.states), do: pid)
+  end
+
+  # observe: what the two replicas know, without pids, ids and time stamps
+  def known_to_both(view) do
+    for {name, pid} <- Enum.sort(Map.to_list(view.registered)),
+        do: {name, know(view, view.states[pid])}
+  end
+
+  defp know(view, %{processes_by_id: table} = s) do
+    {:sup, for({_, {member, spec, _}} <- view.tables[table], do: {member, elem(spec.start, 1)}),
+     length(view.tables[s.process_pid_to_id]), Map.values(s.members_info), s.local_process_count,
+     Map.values(s.supervisor_ref_to_name)}
+  end
+
+  defp know(_view, %{crdt_state: crdt} = s) do
+    {:crdt, Enum.sort(for({k, _} <- Map.to_list(crdt.value), do: kind(k))),
+     Map.keys(s.neighbour_monitors)}
+  end
+
+  defp know(_view, %{child_id_to_pid: ids, children: children}),
+    do: {:processes, map_size(ids), map_size(children)}
+
+  defp know(_view, %{keys_ets_table: _} = s),
+    do: {:reg, Enum.sort(s.members), Enum.sort(s.nodes)}
+
+  defp know(_view, _), do: :other
+
+  defp kind({:process, _}), do: :process
+  defp kind(key), do: key
 
   def ends(view), do: view.result
 end

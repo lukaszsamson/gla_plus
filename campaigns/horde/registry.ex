@@ -147,6 +147,41 @@ defmodule HC.Reg do
     found(:k)
   end
 
+  # P4 the other way round, for WINNER=left: ben (right) loses and changes his value
+  def update_first_left(bob, [_, ben] = holders) do
+    ready(bob)
+    for p <- holders, do: tell(p, :go)
+    Process.sleep(500)
+    tell(ben, :update)
+    turn()
+    Process.sleep(500)
+    tell(bob, :go)
+    Process.sleep(500)
+    found(:k)
+  end
+
+  # P47, P48: P3 in two parts: one turn of one side while they register, and afterwards one
+  # turn on each side, the left one first
+  def race_one_first(bob, holders, side) do
+    ready(bob)
+    if side == :right, do: tell(bob, :go)
+    for p <- holders, do: tell(p, :go)
+    if side == :left, do: turn()
+    Process.sleep(500)
+    turn()
+    Process.sleep(500)
+    tell(bob, :go)
+    Process.sleep(500)
+    found(:k)
+  end
+
+  def race_one_second(alice, turns) do
+    warm_second(alice)
+    for _ <- 1..turns, do: wait(:go) && turn()
+    Process.sleep(1000)
+    found(:k)
+  end
+
   # `turns` turns of the sync after the word, whatever else goes on
   def turns_second(alice, turns) do
     warm_second(alice)
@@ -361,6 +396,51 @@ defmodule HC.Reg do
 
   def nothing(_), do: :ok
 
+  # P44, P45: P13 in two phases. The first replica starts, with nobody to talk to; then the
+  # second one starts really, beside a first one that begins in the state it had at that end (what
+  # warm/0 gives). Then a turn on each side, and a name of each side is found on the other.
+  def start_alone(bob), do: start(bob)
+  def warm_alone(_bob), do: warm()
+
+  # P51: only the second start, and time for everything that it causes
+  def join_first(bob) do
+    warm()
+    tell(bob, :up)
+    wait(:up)
+    Process.sleep(1000)
+  end
+
+  def join_second(alice) do
+    wait(:up)
+    start(alice)
+    tell(alice, :up)
+    Process.sleep(1000)
+  end
+
+  def beside_first(bob) do
+    warm()
+    tell(bob, :up)
+    wait(:up)
+    Process.sleep(500)
+    turn()
+    tell(bob, :go)
+    Process.sleep(500)
+    {:ok, _} = Horde.Registry.register(:reg, :k, :a)
+    settle()
+    turn()
+    found(:k)
+  end
+
+  def beside_second(alice) do
+    wait(:up)
+    start(alice)
+    tell(alice, :up)
+    wait(:go)
+    turn()
+    Process.sleep(1000)
+    found(:k)
+  end
+
   # ---- laws, asked when a run has ended
 
   # One of the two holders is alive, and it is the one that both nodes find.
@@ -377,6 +457,18 @@ defmodule HC.Reg do
     {loser, winner} = if view.alive[one], do: {two, one}, else: {one, two}
     winner = view.pids[winner]
     match?({:exit, {:name_conflict, {:k, _}, :reg, ^winner}}, view.result[loser])
+  end
+
+  # ... or, when one of the two came later and the other was known on its node by then, register/3
+  # said so (HC.Reg.register/1 raises)
+  def loser_told_or_refused(view, one, two) do
+    winner = view.pids[if(view.alive[one], do: one, else: two)]
+
+    loser_told(view, one, two) or
+      match?(
+        {:exit, {{:badmatch, {:error, {:already_registered, ^winner}}}, _}},
+        view.result[if(view.alive[one], do: two, else: one)]
+      )
   end
 
   # nobody but `who` was ended, and both nodes find `owner`

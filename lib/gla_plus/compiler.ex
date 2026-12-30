@@ -2352,7 +2352,8 @@ defmodule GlaPlus.Compiler do
 
   # What a segment is:
   #   {:int, value, size}    an integer of `size` bytes
-  #   {:bin, value, size}    a binary of `size` bytes, or :all
+  #   {:bin, value, size}    a binary of `size` bytes, or :all, or
+  #                          {:all, unit}: all, a multiple of `unit` bits
   #   {:utf8, value}         a code point
   #   {:intx, value, size, little?, signed?}   a little-endian or signed integer
   # `size` is a number of bytes or a Core Erlang expression for it.
@@ -2379,9 +2380,11 @@ defmodule GlaPlus.Compiler do
       type == :integer and :native not in flags and is_integer(bytes) ->
         {:intx, val, bytes, :little in flags, :signed in flags}
 
-      # (the rest as a bitstring is the rest as a binary: there are only whole bytes)
+      # (the rest as a bitstring is the rest as a binary: there are only
+      # whole bytes. It has to be a multiple of the unit, which whole bytes
+      # are of 1, 2, 4 and 8.)
       type in [:binary, :bitstring] and lit == :all ->
-        {:bin, val, :all}
+        {:bin, val, if(rem(8, unit) == 0, do: :all, else: {:all, unit})}
 
       type == :binary and bytes != nil ->
         {:bin, val, bytes}
@@ -2451,6 +2454,22 @@ defmodule GlaPlus.Compiler do
 
       {:bin, val, :all} ->
         comp(val, env, ctx, big(next))
+
+      {:bin, val, {:all, unit}} ->
+        comp(
+          val,
+          env,
+          ctx,
+          big(fn v ->
+            with_names([v], [], fn [{vc, vfv} = v] ->
+              {ok, fv} = next.(v)
+              {bad, bad_fv} = on_err(ctx, {"TAtom(\"badarg\")", no_fv()})
+
+              {"IF Is(#{vc}, \"b\") /\\ (8 * Len(#{vc}.b)) % #{unit} # 0\nTHEN #{bad}\nELSE #{ok}",
+               vfv |> MapSet.union(fv) |> MapSet.union(bad_fv)}
+            end)
+          end)
+        )
 
       {:bin, val, n} ->
         comp(
@@ -2583,6 +2602,12 @@ defmodule GlaPlus.Compiler do
           {:bin, val, :all} ->
             {cs2, bs2, e2, local} = bind.(val, "BinRest(#{v}, #{off})")
             {cs ++ cs2, bs ++ bs2, e2, off, true, local}
+
+          {:bin, val, {:all, unit}} ->
+            {cs2, bs2, e2, local} = bind.(val, "BinRest(#{v}, #{off})")
+
+            {cs ++ ["(8 * (Len(#{v}.b) - #{off})) % #{unit} = 0"] ++ cs2, bs ++ bs2, e2, off,
+             true, local}
 
           {:bin, val, n} ->
             nb = size_code.(n)
@@ -4404,7 +4429,14 @@ defmodule GlaPlus.Compiler do
 
     bool = fn b -> {if(b, do: "True", else: "False"), no_fv()} end
 
+    # (the BIF: two atoms and a small integer, negative ones too)
+    wrong = fn node, right? -> :cerl.is_literal(node) and not right?.(:cerl.concrete(node)) end
+    small = &(is_integer(&1) and &1 in -576_460_752_303_423_488..576_460_752_303_423_487)
+
     cond do
+      wrong.(m, &is_atom/1) or wrong.(f, &is_atom/1) or wrong.(a, small) ->
+        comp_list([m, f, a], env, ctx, fn _ -> on_err(ctx, {"TAtom(\"badarg\")", no_fv()}) end)
+
       # the name or the arity is a value: looked up among the exports of
       # the modules that can be meant
       not (:cerl.is_literal(f) and :cerl.is_literal(a)) ->
@@ -4435,8 +4467,11 @@ defmodule GlaPlus.Compiler do
             {other, ofv} =
               unsup("function_exported?/3 for a module that is not part of the scenario", ctx)
 
-            {"IF #{mc} \\in {#{Enum.map_join(mods, ", ", &str_atom/1)}}\nTHEN #{yes}\nELSE #{other}",
-             fv |> MapSet.union(yfv) |> MapSet.union(ofv)}
+            {bad, bfv} = on_err(ctx, {"TAtom(\"badarg\")", no_fv()})
+
+            {"IF ~(IsAtom(#{mc}) /\\ IsAtom(#{fc}) /\\ IsInt(#{ac}))\nTHEN #{bad}\n" <>
+               "ELSE IF #{mc} \\in {#{Enum.map_join(mods, ", ", &str_atom/1)}}\nTHEN #{yes}\nELSE #{other}",
+             fv |> MapSet.union(yfv) |> MapSet.union(ofv) |> MapSet.union(bfv)}
           end)
         end)
 
@@ -4467,6 +4502,10 @@ defmodule GlaPlus.Compiler do
 
                 {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",
                  MapSet.union(fv, cfv)}
+              end)
+              |> then(fn {code, fv} ->
+                {bad, bfv} = on_err(ctx, {"TAtom(\"badarg\")", no_fv()})
+                {"IF ~IsAtom(#{mc})\nTHEN #{bad}\nELSE #{code}", MapSet.union(fv, bfv)}
               end)
             end)
           end)

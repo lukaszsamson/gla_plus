@@ -933,7 +933,10 @@ defmodule GlaPlus.Check do
   defp wait_cycle(%{outcome: :no_error} = out, dir, scenario, constants) do
     if not Scenario.random?(scenario) and out.raw =~ ~r/^"GLA_WAIT_OPEN"/m do
       wait_module(dir, "")
-      cfg = fn invariants -> cfg(scenario, constants, invariants, [], deadlock: false) end
+
+      cfg = fn invariants ->
+        cfg(scenario, constants, invariants, [], deadlock: false, view: "GlaWaitView")
+      end
 
       File.write!(
         Path.join(dir, "wait.cfg"),
@@ -944,7 +947,7 @@ defmodule GlaPlus.Check do
       steps = tlc(dir, "wait.cfg", scenario, "GlaWait.tla")
 
       cond do
-        steps.raw =~ "GLA_WAIT_MANY" ->
+        steps.raw =~ ~r/^"GLA_WAIT_MANY"$/m ->
           message =
             "calls wait for each other in a cycle that a process outside can answer, in too many states to find out whether it always can (skip_generic: [\"NoWaitCycle\"] leaves this check out)"
 
@@ -953,11 +956,17 @@ defmodule GlaPlus.Check do
         steps.outcome != :no_error ->
           steps
 
-        call = unanswered(steps.raw) ->
-          wait_run(elem(call, 1), dir, scenario)
-
         true ->
-          out
+          case unanswered(steps.raw) do
+            :incomplete ->
+              %{steps | outcome: {:gave_up, "could not read all steps of the wait cycles"}}
+
+            {_caller, state} ->
+              wait_run(state, dir, scenario)
+
+            nil ->
+              out
+          end
       end
     else
       out
@@ -966,43 +975,64 @@ defmodule GlaPlus.Check do
 
   defp wait_cycle(out, _dir, _scenario, _constants), do: out
 
-  # A state is named by the text of its view. A set or function in it has one
-  # text only when TLC has put it in order, which a comparison does.
+  # The follow-up searches read only the kernel view. Refine it with the
+  # printed key while a cycle is open: TLC can print equal values differently
+  # (an empty function as <<>> or << >>). Otherwise it may explore only one
+  # spelling and the other looks like a dead end in the graph.
   defp wait_module(dir, state) do
     File.write!(Path.join(dir, "GlaWait.tla"), """
     ------------------------------ MODULE GlaWait ------------------------------
     EXTENDS MC, TLC, Integers, Sequences
     ASSUME TLCSet(9, 0)
     GlaWaitAny == TRUE
+    GlaWaitOpen == \\E p \\in Procs : GlaInCycle(p)
+    GlaWaitView == <<view, IF GlaWaitOpen THEN ToString(view) ELSE "">>
     GlaWaitNote ==
-      \\/ ~\\E p \\in Procs : GlaInCycle(p)
+      \\/ ~GlaWaitOpen
       \\/ /\\ TLCSet(9, TLCGet(9) + 1) /\\ (TLCGet(9) <= #{@wait_steps} \\/ Assert(FALSE, "GLA_WAIT_MANY"))
          /\\ view = view /\\ view' = view'
          /\\ \\A p \\in {q \\in Procs : GlaInCycle(q)} : \\E gla_does \\in {GlaWaitStep(p)} :
-              PrintT("GLA_WAIT " \\o ToString(p) \\o " " \\o gla_does \\o " " \\o ToString(view)
-                     \\o "GLA_TO " \\o (IF gla_does = "same" THEN ToString(view') ELSE "") \\o "GLA_END")
+              PrintT(<<"GLA_WAIT", p, gla_does, ToString(view),
+                      IF gla_does = "same" THEN ToString(view') ELSE "">>)
     GlaWaitAnswered ==
-      (\\E p \\in Procs : GlaInCycle(p)) => (view = view /\\ ToString(view) # "#{state}")
+      GlaWaitOpen => (view = view /\\ ToString(view) # "#{state}")
     =============================================================================
     """)
   end
 
-  # The first state (they are printed in the order of the search) with a call
-  # in a cycle from which no step leads to an answer.
+  # TLC quotes each view separately. Keep the escapes for GlaWaitAnswered:
+  # a delimiter in a user's atom must neither split a state nor hide a step.
   defp unanswered(raw) do
+    edge = ~r/^<<"GLA_WAIT", (\w+), "(same|answer|other)", "(.*?)", "(.*)">>$/m
+
     steps =
-      for [_, p, what, from, to] <-
-            Regex.scan(~r/^"GLA_WAIT (\S+) (\w+) (.*?)GLA_TO (.*?)GLA_END"$/ms, raw),
+      for [_, p, what, from, to] <- Regex.scan(edge, raw),
           do: {{p, from}, what, {p, to}}
 
+    if steps == [] or length(steps) != length(:binary.matches(raw, ~s(<<"GLA_WAIT",))) do
+      :incomplete
+    else
+      first_unanswered(steps)
+    end
+  end
+
+  # The first state (they are printed in the order of the search) with a call
+  # in a cycle from which no step leads to an answer.
+  defp first_unanswered(steps) do
     before =
       Enum.group_by(for({from, "same", to} <- steps, do: {to, from}), &elem(&1, 0), &elem(&1, 1))
 
     good = answerable(for({from, "answer", _} <- steps, do: from), before, MapSet.new())
 
-    steps
-    |> Enum.flat_map(fn {from, what, to} -> if what == "same", do: [from, to], else: [from] end)
-    |> Enum.find(&(&1 not in good))
+    # The main search has ruled out a deadlock with no successor. Every
+    # edge preserving a cycle must therefore lead to another recorded source.
+    sources = MapSet.new(steps, &elem(&1, 0))
+
+    if Enum.all?(Map.keys(before), &(&1 in sources)) do
+      Enum.find_value(steps, fn {from, _, _} -> if from not in good, do: from end)
+    else
+      :incomplete
+    end
   end
 
   defp answerable([], _before, good), do: good
@@ -1020,7 +1050,13 @@ defmodule GlaPlus.Check do
     case found.outcome do
       {:invariant, "GlaWaitAnswered"} ->
         # (diagnosis and replay read the trace of the verdict there)
-        raw = String.replace(found.raw, "GlaWaitAnswered", "NoWaitCycle")
+        raw =
+          String.replace(
+            found.raw,
+            ~r/^Error: Invariant GlaWaitAnswered is violated/m,
+            "Error: Invariant NoWaitCycle is violated"
+          )
+
         File.write!(Path.join(dir, "MC.out"), raw)
         %{found | raw: raw, outcome: {:invariant, "NoWaitCycle"}}
 

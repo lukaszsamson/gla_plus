@@ -5982,14 +5982,28 @@ GlaPublic(gla_x) ==
   \/ GlaSharedEts /\ \E q \in Procs : \E gla_t \in DOMAIN heap[q].tabs :
        /\ heap[q].tabs[gla_t].prot # "private"
        /\ \E i \in 1..Len(heap[q].tabs[gla_t].objs) : GlaTermIn(heap[q].tabs[gla_t].objs[i], gla_x)
+\* Before an exit has been processed, its reason can still reach a linked
+\* process or a monitor. An heir may receive both the table and a gift.
+GlaOnExit(q, gla_to, gla_x) ==
+  \/ ~Alive(q) /\ GlaTermIn(status[q].reason, gla_x) /\ Unburied(q)
+  \/ \E gla_t \in DOMAIN heap[q].tabs :
+       LET tab == heap[q].tabs[gla_t]
+       IN /\ tab.heir # <<>> /\ tab.heir[1] \in gla_to
+          /\ \/ Len(tab.heir) = 2 /\ GlaTermIn(tab.heir[2], gla_x)
+             \/ \E i \in 1..Len(tab.objs) : GlaTermIn(tab.objs[i], gla_x)
 \* or on its way to one of gla_to, also as what a timer will send.
 GlaComes(gla_to, gla_x) ==
+  \/ \E q \in Procs : GlaOnExit(q, gla_to, gla_x)
+  \/ \E e \in sys.mtag : e[1][1] \in gla_to /\ GlaTermIn(e[2], gla_x)
   \/ \E d \in sys.doomed :
        IF d[4] = "erpc" THEN GlaTermIn(d[2].job, gla_x)
        \* (a name can have another process when the message arrives)
        ELSE /\ d[4] \in {"mail", "down", "cutdown", "exit", "farexit"} /\ (d[1] \in gla_to \/ Len(d) = 7)
             /\ IF "k" \in DOMAIN d[2] THEN GlaInMsg(d[2], gla_x) ELSE GlaTermIn(d[2], gla_x)
-  \/ \E t \in sys.timers : ~t.done /\ ~t.gone /\ t.msg # NoneT /\ GlaTermIn(t.msg, gla_x) /\ ResAt(t.ref[1], t.to) \in gla_to
+  \/ \E t \in sys.timers :
+       /\ ~t.done /\ ~t.gone /\ t.msg # NoneT /\ GlaTermIn(t.msg, gla_x)
+       \* Named timers resolve the recipient when they fire.
+       /\ (IsAtom(t.to) \/ ResAt(t.ref[1], t.to) \in gla_to)
 \* gla_x is, or can get, where one of gla_free has it
 GlaReaches(gla_free, gla_x) ==
   \/ \E q \in gla_free : GlaHas(q, gla_x)

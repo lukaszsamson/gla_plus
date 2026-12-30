@@ -847,7 +847,54 @@ defmodule GlaPlus.Check do
           []
       end
 
-    RunDir.cfg(constants, invariants, properties, Keyword.merge(own, opts))
+    RunDir.cfg(
+      constants,
+      invariants,
+      properties,
+      own |> Keyword.merge(last_view(scenario)) |> Keyword.merge(opts)
+    )
+  end
+
+  # `last` is not in the VIEW: of two steps that lead to one state TLC keeps the
+  # first one's, and an invariant that asks `last` never sees the other. So what
+  # such a check says of a state is in the view (it adds no states to a check
+  # that passes), and all of `last` where the scenario's own TLA+ can read it,
+  # or asks for fairness, for which each step has to be there (step 216).
+  defp last_view(scenario) do
+    cond do
+      reads_last?(scenario) -> [view: false]
+      :no_unexpected_messages in scenario.checks -> [view: "GlaLastView"]
+      true -> []
+    end
+  end
+
+  defp last_view_text(scenario) do
+    if last_view(scenario) == [view: "GlaLastView"],
+      do:
+        "GlaLastView == <<#{if operations?(scenario), do: "GlaMarkedView", else: "view"}, GlaCheck_no_unexpected_messages>>\n",
+      else: ""
+  end
+
+  # (the property module and what it extends; the variables of a module that it
+  # has an INSTANCE of are that module's own. The comments do not count)
+  defp reads_last?(%{props: nil}), do: false
+  defp reads_last?(%{props: props}), do: reads_last?([props], [])
+
+  defp reads_last?([], _seen), do: false
+
+  defp reads_last?([file | rest], seen) do
+    if file in seen or not File.exists?(file) do
+      reads_last?(rest, seen)
+    else
+      text = String.replace(File.read!(file), ~r/\(\*.*?\*\)|\\\*[^\n]*/s, "")
+
+      extended =
+        for [_, modules] <- Regex.scan(~r/^\s*EXTENDS\s+([\w\s,]+?)\s*$/m, text),
+            module <- String.split(modules, ~r/[\s,]+/, trim: true),
+            do: Path.join(Path.dirname(file), module <> ".tla")
+
+      text =~ ~r/\b(last|vars|[WS]F_\w*)/ or reads_last?(extended ++ rest, [file | seen])
+    end
   end
 
   # The property module and every other TLA+ module next to it (it may
@@ -2184,7 +2231,7 @@ defmodule GlaPlus.Check do
     at = if kind == :cover, do: "halt # <<>>", else: "halt # <<>> \\/ ~Ended"
 
     pv_def(i) <>
-      """
+      """ <> last_view_text(scenario)
       GlaPropOk#{i} == #{at} \\/ LET gla_v == GlaPV#{i} IN IF gla_v.tag = "ret" /\\ gla_v.val \\in {TAtom("true"), TAtom("false")} THEN (TLCGet(#{10 + i}) \\/ gla_v.val = TAtom("false") \\/ (PrintT("GLA_COVER_#{i}") /\\ TLCSet(#{10 + i}, TRUE))) ELSE ~PrintT(<<"GLA_PROP", gla_v>>)
       GlaCoverNot#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val # TAtom("true")
       """

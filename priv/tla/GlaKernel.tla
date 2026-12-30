@@ -46,7 +46,8 @@ VARIABLES
   gla_turn,  \* node_steps: how many steps in a row were taken before all others
   gla_doze,  \* node_steps: the sleeps begun before all others, to be looked at again (GlaDozeOk)
   gla_far,   \* node_steps: a step told other nodes something before all others (GlaFarOk)
-  last      \* what the last action did; for traces only, not in the VIEW
+  last      \* what the last action did; for traces, not in the VIEW: a
+            \* check that reads it needs a view that keeps its answer (step 216)
 
 vars == <<status, st, frame, mbox, result, refc, heap, sys, halt, pgNet, lifecycle, last>>
 

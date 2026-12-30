@@ -80,8 +80,14 @@ defmodule GlaPlus.Step187GlobalReconnectTest do
     File.rm_rf!(to)
     File.cp_r!(dir, to)
     change(to, "GlaKernel.tla", changes)
-    change(to, "MC.tla", [{"\nGlaMinInt == ", "\n" <> rule <> "GlaMinInt == "}])
+
+    change(to, "MC.tla", [
+      {"\nGlaMinInt == ", "\n" <> rule <> "GlaRuleView == <<view, GlaRule>>\nGlaMinInt == "}
+    ])
+
+    # (a rule can ask `last`, which is not in the VIEW: what it says is)
     [head, _] = to |> Path.join("MC.cfg") |> File.read!() |> String.split("INVARIANTS\n")
+    head = String.replace(head, "VIEW view\n", "VIEW GlaRuleView\n")
 
     File.write!(
       Path.join(to, "MC.cfg"),

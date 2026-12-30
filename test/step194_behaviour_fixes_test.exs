@@ -53,8 +53,13 @@ defmodule GlaPlus.Step194BehaviourFixesTest do
   end
 
   defp same(fun, args, expected, runs \\ 1) do
-    # (two times that a test orders can be 10 ms apart)
-    RealRuns.on_time([ok: expected], 5, fn -> beam(fun, args, runs) end)
+    assert beam(fun, args, runs) == [ok: expected]
+    assert model(fun, args) == [ok: expected]
+  end
+
+  # For a program whose timers have one order. (They are 40 ms apart, or more.)
+  defp same_order(fun, args, expected) do
+    RealRuns.on_time([ok: expected], 20, fn -> beam(fun, args, 1) end)
     assert model(fun, args) == [ok: expected]
   end
 
@@ -106,7 +111,7 @@ defmodule GlaPlus.Step194BehaviourFixesTest do
       plan = unquote(Macro.escape(plan))
       events = unquote(events)
       go = for e <- events, do: {:a, :cast, e}
-      same(:machine, [plan, events], go ++ unquote(Macro.escape(seen)))
+      same_order(:machine, [plan, events], go ++ unquote(Macro.escape(seen)))
     end
   end
 
@@ -136,22 +141,22 @@ defmodule GlaPlus.Step194BehaviourFixesTest do
   end
 
   test ":sys.get_state begins the idle timeout again" do
-    same(:idle, [:init, 200, 1], {:mark, :timeout})
+    same_order(:idle, [:init, 200, 1], {:mark, :timeout})
   end
 
   @tag :full
   test ":sys.get_state begins the idle timeout again, each time and after any callback" do
-    same(:idle, [:init, 200, 3], {:mark, :timeout})
-    same(:idle, [:cast, 200, 1], {:mark, :timeout})
-    # (without it the timeout comes first)
-    same(:idle, [:init, 140, 1], {:timeout, :mark})
+    same_order(:idle, [:init, 200, 3], {:mark, :timeout})
+    same_order(:idle, [:cast, 200, 1], {:mark, :timeout})
+    # (a shorter one comes first)
+    same_order(:idle, [:init, 110, 1], {:timeout, :mark})
   end
 
   if @otp >= 28 do
     @tag :full
     test ":sys.get_state leaves the timer of {:timeout, Time, Message} as it is" do
-      same(:idle, [:init, {:timeout, 200, :mine}, 1], {:mine, :mark})
-      same(:idle, [:cast, {:timeout, 200, :timeout}, 1], {:timeout, :mark})
+      same_order(:idle, [:init, {:timeout, 200, :mine}, 1], {:mine, :mark})
+      same_order(:idle, [:cast, {:timeout, 200, :timeout}, 1], {:timeout, :mark})
     end
   end
 

@@ -227,7 +227,7 @@ defmodule GlaPlus.Step27FramesTest do
       me = self()
       peer = spawn(fn -> send(me, {:notes, :gla_lc.notes(2, [])}) end)
       assert :gla_lc.tell_all(peer, [1, :skip, 2]) == :told
-      assert_receive {:notes, [1, 2]}
+      assert_receive {:notes, [1, 2]}, 10_000
     end
 
     @tag :full

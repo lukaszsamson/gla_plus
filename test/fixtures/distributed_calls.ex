@@ -555,11 +555,12 @@ defmodule Fix.DistributedCalls do
 
   # For the link that a late answer makes again: 300 ms on the model's
   # clock, which are over when nothing else can happen. Real nodes are
-  # looked at until it is there, for two seconds at most.
+  # looked at until it is there, for two seconds at most, and then for the
+  # 300 ms: the answer makes the link and comes after it.
   defp await_link(looks \\ 200) do
     cond do
       model?() -> Process.sleep(300)
-      Node.list() != [] or looks == 0 -> :ok
+      Node.list() != [] or looks == 0 -> Process.sleep(300)
       true -> Process.sleep(10) && await_link(looks - 1)
     end
   end

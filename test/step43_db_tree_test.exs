@@ -138,7 +138,7 @@ defmodule GlaPlus.Step43DbTreeTest do
     # the tree goes down with the process that started it
     ref = Process.monitor(boot)
     Process.exit(boot, :kill)
-    assert_receive {:DOWN, ^ref, _, _, _}
+    assert_receive {:DOWN, ^ref, _, _, _}, 10_000
     wait_gone(DBConnection.Watcher)
     wait_gone(DBConnection.ConnectionPool.Supervisor)
     results

@@ -146,7 +146,7 @@ defmodule GlaPlus.Step26TryEffectsTest do
       me = self()
       peer = spawn(fn -> send(me, {:notes, Fix.TryFx.notes(n, [])}) end)
       assert in_process(fn -> Fix.TryFx.with_after(peer, fail?) end) == value
-      assert_receive {:notes, ^notes}
+      assert_receive {:notes, ^notes}, 10_000
     end
   end
 

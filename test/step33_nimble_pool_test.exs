@@ -64,10 +64,10 @@ defmodule GlaPlus.Step33NimblePoolTest do
     # a client killed while it waits behind another one
     me = self()
     holder = spawn(fn -> send(me, {:c1, Fix.NpClient.use_and_tell(pool, me)}) end)
-    assert_receive :held
+    assert_receive :held, 10_000
     waiting = spawn(fn -> Fix.NpClient.use(pool) end)
     Process.exit(waiting, :kill)
-    assert_receive {:c1, {:used, :worker}}
+    assert_receive {:c1, {:used, :worker}}, 10_000
     assert Fix.NpClient.use(pool) == {:used, :worker}
     assert Process.alive?(holder) == false
   end

@@ -371,8 +371,9 @@ defmodule Fix.LastMessage do
     send(w, :stop)
     receive do: (:over -> :ok)
     was = Process.demonitor(ref, [:info])
-    # (it was there no more: its message is, or it comes)
-    if crowd > 0 and not was, do: await_mail()
+    # (it was there no more: its message is, or it comes. If it was there no
+    # message is to come: one would have come by then)
+    if crowd > 0, do: if(was, do: Process.sleep(200), else: await_mail())
     {was, receive(do: ({:DOWN, ^ref, _, _, _} -> :down), after: (0 -> :none))}
   end
 

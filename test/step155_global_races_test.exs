@@ -168,32 +168,29 @@ defmodule GlaPlus.Step155GlobalRacesTest do
 
       # The watcher must have reported the death and the runner must be
       # gone. A process that still waits fails the test.
-      trial = fn _ -> exchanged(dir, [5_000, 20_000, 60_000]) end
-      trials = Task.async_stream(1..3, trial, max_concurrency: 3, timeout: :infinity)
-      seen = for {:ok, run} <- trials, do: run
-      RealRuns.among(seen, ends(r))
+      trial = fn _ -> exchanged(dir) end
+
+      runs = fn n ->
+        trials = Task.async_stream(1..n, trial, max_concurrency: 3, timeout: :infinity)
+        for {:ok, run} <- trials, do: run
+      end
 
       # (the other end of the model: the second node had the name in time)
-      if Enum.all?(seen, &(&1.bob == {:ok, :no})) do
-        RealRuns.shows(
-          fn -> exchanged(dir, [5_000, 20_000, 60_000]).bob end,
-          {:exit, :killed},
-          [{:ok, :no}]
-        )
-      end
+      seen = runs.(3)
+      killed? = &match?(%{bob: {:exit, :killed}}, &1)
+      seen = if Enum.any?(seen, killed?), do: seen, else: seen ++ runs.(6)
+      RealRuns.among(seen, ends(r))
+      assert Enum.any?(seen, killed?), "no run ends the second process: #{inspect(seen)}"
     end
 
     # A run in which the second process is killed never has its result: the
-    # harness waits until its limit, and says that the process is gone. The
-    # first has its result long before, but on a slow machine: then the run
-    # is made again with a longer limit.
-    defp exchanged(dir, [limit | more]) do
-      case RealRuns.two(dir, @mod, :waits2, :answers2, where: true, limit_ms: limit) do
+    # harness waits until its limit, and says that the process is gone. Any
+    # other run that does not finish is a result, with the places where the
+    # processes wait: the model has none, and the test fails.
+    defp exchanged(dir) do
+      case RealRuns.two(dir, @mod, :waits2, :answers2, where: true, limit_ms: 60_000) do
         {:not_finished, {{:ok, _} = first, :none}, %{right: []}} ->
           %{alice: first, bob: {:exit, :killed}}
-
-        {:not_finished, {:none, _}, _} when more != [] ->
-          exchanged(dir, more)
 
         {:not_finished, _, _} = run ->
           run
@@ -331,13 +328,14 @@ defmodule GlaPlus.Step155GlobalRacesTest do
         run = fn ->
           held = fn -> RealRuns.two(dir, @mod, :asked_held, :"#{how}_held", where: true) end
 
-          case RealRuns.counted(held, "the lock of the first node") do
+          case RealRuns.counted(held, "the lock of the first node", 5) do
             {:not_finished, _, _} = run -> run
             {a, b} -> %{alice: a, bob: b}
           end
         end
 
-        RealRuns.shows(run, %{alice: {:ok, false}, bob: {:ok, :ok}}, ends(r))
+        # (5 times 5 runs at most)
+        RealRuns.shows(run, %{alice: {:ok, false}, bob: {:ok, :ok}}, ends(r), 5)
       end
     end
 
@@ -404,7 +402,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       run = fn ->
         cut = fn -> RealRuns.two(dir, @mod, :cuts_when_locked, :holds_lock, where: true) end
 
-        case RealRuns.counted(cut, "the lock of the exchange") do
+        case RealRuns.counted(cut, "the lock of the exchange", 5) do
           {{:ok, linked}, {:ok, :ok}} -> for n <- linked, do: {:left, n}
           other -> other
         end
@@ -412,7 +410,7 @@ defmodule GlaPlus.Step155GlobalRacesTest do
 
       seen = for _ <- 1..2, do: run.()
       RealRuns.among(seen, r.terminals)
-      RealRuns.shows(run, [{:left, :right}], r.terminals)
+      RealRuns.shows(run, [{:left, :right}], r.terminals, 5)
     end
 
     # The node drops a name it is given without the lock, and what it
@@ -422,16 +420,28 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     test "a replacement that comes too late takes the old name away", %{dir: dir} do
       r = two("replaced", :replaces, :replaced, expect_exit: [bob: :killed])
       assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
-      assert %{alice: {:ok, true}, bob: {:ok, {:none, [:left]}}} in ends(r)
 
-      # (a slow second node looks only when the exchange of names is done:
-      # it sees the new owner and not that there was none before)
+      # The model's second node looks once: nobody has the name and the nodes
+      # are connected, or the first node has it. A real one (replaced_held/1)
+      # looks again and again from the nodeup on, until it sees the first
+      # node, and says what it saw. So `[:none, :left]` is a run in which the
+      # first look can have the one end of the model, and `[:left]` (a slow
+      # node that looks only when the names are exchanged) one in which it
+      # has the other.
+      has_look? = fn owner -> %{alice: {:ok, true}, bob: {:ok, {owner, [:left]}}} in ends(r) end
+      assert has_look?.(:none)
+
       run = fn ->
         held = fn -> RealRuns.two(dir, @mod, :replaces_held, :replaced_held, where: true) end
-        RealRuns.counted(held, "a replacement that comes after the cut")
+        RealRuns.counted(held, "a replacement that comes after the cut", 5)
       end
 
-      RealRuns.shows(run, {{:ok, :ok}, {:ok, [:none, :left]}}, [{{:ok, :ok}, {:ok, [:left]}}])
+      allowed? = fn
+        {{:ok, :ok}, {:ok, [first | rest]}} -> rest in [[], [:left]] and has_look?.(first)
+        _ -> false
+      end
+
+      RealRuns.shows(run, {{:ok, :ok}, {:ok, [:none, :left]}}, allowed?, 5)
     end
   end
 
@@ -448,16 +458,22 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     @tag :full
     test "two nodes can stay connected without exchanging names", %{dir: dir} do
       funs = [:held_rejoin, :holds_later, :holds_reports]
-      run = fn -> elem(RealRuns.three(dir, @mod, funs, connect_all: true, where: true), 0) end
-      waits = {:ok, {:sync_waits, [:b]}}
+      run = fn -> RealRuns.three(dir, @mod, funs, connect_all: true, where: true) end
+      waits = {{:ok, {:sync_waits, [:b]}}, {:ok, :ok}, {:ok, :ok}}
 
-      seen = for(_ <- 1..2, do: run.()) ++ RealRuns.shows(run, waits, fn _ -> true end)
+      # (a run that does not finish fails, with the places where it waits)
+      finished? = &match?({{:ok, _}, {:ok, :ok}, {:ok, :ok}}, &1)
+      seen = for(_ <- 1..2, do: run.()) ++ RealRuns.shows(run, waits, finished?)
 
+      # What is looked for in the model is an end of another program: rejoins/2
+      # beside two idle processes, which is held_rejoin/2 without the slow name
+      # servers (the model's cannot be suspended) and without its pauses.
       for other <- Enum.uniq(seen), other != waits do
-        assert {:ok, {:ok, _} = ended} = other
+        assert {{:ok, {:ok, _} = ended}, {:ok, :ok}, {:ok, :ok}} = other
 
         assert has_end?("rejoins", [:rejoins, :idle, :idle], [ended, :ok, :ok]),
-               "not in the model: #{inspect(ended)}"
+               "real nodes ran held_rejoin/2 and ended with #{inspect(ended)}, which " <>
+                 "rejoins/2, the same without slow name servers, was not found to have in the model"
       end
     end
   end

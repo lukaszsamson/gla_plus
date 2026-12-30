@@ -193,7 +193,7 @@ defmodule GlaPlus.Step56FinchPoolTest do
 
     ref = Process.monitor(boot)
     Process.exit(boot, :kill)
-    assert_receive {:DOWN, ^ref, _, _, _}
+    assert_receive {:DOWN, ^ref, _, _, _}, 10_000
 
     for m <- [Finch.HTTP1.Conn, Finch.Telemetry] do
       :code.purge(m)

@@ -391,13 +391,18 @@ defmodule Fix.GlobalRaces do
   # after the other, until it is the first node (the names are exchanged
   # some hundred milliseconds after the nodeup). {:missed, _}: the
   # request came before the cut, or the lock was still there when the
-  # nodes were connected again.
+  # nodes were connected again. (After a request before the cut the name is
+  # the first node's, or nobody's when the name server has handled the
+  # nodedown: the trace says that there was one. A name that is gone after
+  # the cut without a request is a result, `{:lost_at_the_cut, _}`.)
   def replaced_held(a) do
+    :erlang.trace(Process.whereis(:global_name_server), true, [:receive])
     :ok = :net_kernel.monitor_nodes(true)
     :yes = :global.register_name(:n, self())
     send(a, :registered)
     receive do: ({:nodedown, _} -> :ok)
     before = owner()
+    requested = before != node() and requested_by?(node(a))
     me = self()
 
     # (the lock is gone before the nodes are connected again: seen by a
@@ -408,9 +413,23 @@ defmodule Fix.GlobalRaces do
     unlocked = receive do: ({:unlocked, first} -> first)
 
     cond do
-      before != node() -> {:missed, :registrar}
+      requested -> {:missed, :registrar}
+      before != node() -> {:lost_at_the_cut, {before, owners}}
       not unlocked -> {:missed, :lock}
       true -> owners -- [node()]
+    end
+  end
+
+  # Has the name server got a request for the name from that node?
+  defp requested_by?(other) do
+    delivered = :erlang.trace_delivered(:all)
+    receive do: ({:trace_delivered, :all, ^delivered} -> :ok)
+
+    receive do
+      {:trace, _, :receive, {:"$gen_call", _, {:register, :n, pid, _}}} when node(pid) == other ->
+        true
+    after
+      0 -> false
     end
   end
 

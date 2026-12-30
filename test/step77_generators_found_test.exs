@@ -14,7 +14,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
       lookup could still show the key of a process long gone.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Fuzz, RealRuns}
+  alias GlaPlus.Fuzz
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -32,7 +32,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
       @behaviour :gen_statem
       def callback_mode, do: [:state_functions, :state_enter]
       def init(_), do: {:ok, :a, []}
-      def a(:enter, old, log), do: {:keep_state, [{:enter, old} | log], [{:state_timeout, 100, :late}]}
+      def a(:enter, old, log), do: {:keep_state, [{:enter, old} | log], [{:state_timeout, 1_000, :late}]}
       def a({:call, from}, :get, log), do: {:keep_state_and_data, [{:reply, from, Enum.reverse(log)}]}
       def a(:cast, :again, log), do: {:repeat_state, [:again | log]}
       def a(:cast, :again_same, _log), do: :repeat_state_and_data
@@ -59,9 +59,7 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
   """
 
   defp same(source, opts \\ []),
-    do: assert(compare(source, opts) == [:same])
-
-  defp compare(source, opts), do: Fuzz.Proc.compare([source], [helpers: @helpers] ++ opts)
+    do: assert(Fuzz.Proc.compare([source], [helpers: @helpers] ++ opts) == [:same])
 
   test "a receive with a time and no clause waits, and takes no message" do
     same("""
@@ -77,21 +75,22 @@ defmodule GlaPlus.Step77GeneratorsFoundTest do
 
   @tag :timing
   test "repeat_state: the enter call once more, the state timeout started again" do
-    # (it is asked again after 60 ms, and the timeout has 100)
-    source = """
+    # (it is asked again after 600 ms, and the timeout has 1,000)
+    same(
+      """
       isolated(fn ->
         {:ok, s} = :gen_statem.start_link(Rp, [], [])
-        nap(60)
+        nap(600)
         :gen_statem.cast(s, :again)
-        nap(60)
+        nap(600)
         :gen_statem.cast(s, :again_same)
         :gen_statem.cast(s, {:again, [{:next_event, :internal, :mark}]})
-        nap(300)
+        nap(2_000)
         :gen_statem.call(s, :get)
       end)
-    """
-
-    RealRuns.on_time([:same], 20, fn -> compare(source, timer_fires: 6) end)
+      """,
+      timer_fires: 6
+    )
   end
 
   @tag :full

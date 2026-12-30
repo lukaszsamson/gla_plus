@@ -10281,25 +10281,33 @@ boot of a node, which are not lines of their own.
   is never what decides it.
 - `alone/1`: a case on this BEAM is over when the names of processes and tables
   that it registered are free.
-- `on_time/3`: for programs whose timers are compared in order. A wrong result
-  is tried again only if a process on one of the schedulers, which does nothing
-  but sleep, was late by more than the margin meanwhile.
+- `on_time/3`: for programs whose timers have one order (steps 194 and 202). The
+  processes of the run are traced. A run is made again, twice at most, only if it
+  gave the same things in another order and one of its own moments (a timer, the end
+  of a sleep, a message, what a process does after its last one) came late by the
+  margin or more. Anything else fails at once. The model is not part of it.
 - `two/5`, `three/4`: `TwoNodes.run/5` and `ThreeNodes.run/4`, made again (nine
   times at most) when the harness could not start, connect or ask the nodes: one
   does not boot in 15 s or ends, a call of the harness has no answer in 5 s, its
-  own `Node.connect/1` gives false. What a program does is a result and is
-  returned; a run that does not finish is not made again.
+  own `Node.connect/1` gives false. Once the functions of the program run this is
+  excused once only, since a program can block its node. What a program does is a
+  result and is returned; a run that does not finish is not made again.
 
-`test/test_helper.exs` gives `assert_receive` 10 s and a test 10 minutes, where
-ExUnit has 100 ms and 60 s: both are there for what never comes. A script of
-`replay_launcher` that is to be stopped at a deadline is run again with a later
-one if it had not printed its lines by then.
+Every run that is made again is printed. `test/real_runs_test.exs` tests these rules.
+
+The nine `assert_receive` without a time have 10 s, written there, and the four files
+of steps 194 (remote stop), 199, 205 and auto_connect a `timeout:` of their own. A
+script of `replay_launcher` that is to be stopped at a deadline is run again with a
+later one if it had not printed its lines by then.
 
 Fixed waits became conditions, in the fixtures, on real nodes only where the model
 runs the same function (its program did not change): a name server that has
 forgotten a node, a mailbox that is not empty, a link that is there, links that
 have not changed for a second, a challenger that waits for a conflict while both
-nodes have it under the name. Where a real time is the subject it is longer than
+nodes have it under the name. Where a fixture asks `model?()` (`await_link/1` of
+step 140) the model and the real nodes run different waits: the model has 300 ms of
+its clock, a real node looks for the link and then waits for 300 ms. The comparison is then
+of the two programs' results, not of one program. Where a real time is the subject it is longer than
 before, or the harness has the limit.
 
 ### Expectations that changed
@@ -10307,27 +10315,30 @@ before, or the harness has the limit.
 | test | before | after | why |
 |---|---|---|---|
 | step 155, "both sides of a cut can have the name" | `Held` gives `{:yes, :yes}` in 3 of 3 | each run is one of the model's ends, and `{:yes, :yes}` is seen; the first registers when its name server has forgotten the other node | the nodedown can be late |
-| step 155, "the exchange then ends the process ..." | 3 of 3 runs end with the kill | each run is one of the model's ends, the kill is seen | the model has `{:yes, :no}` too |
-| step 155, "the same on three nodes ..." | three ends by hand, both in one of 3 | both in one of 20; any other end is searched for in the model | the third end by hand, `{:no, :yes}`, was not found by ten searches |
+| step 155, "the exchange then ends the process ..." | 3 of 3 runs end with the kill | each run is one of the model's ends, the kill is seen in one of 9; one limit of 60 s, and a run that does not finish fails | the model has `{:yes, :no}` too |
+| step 155, "the same on three nodes ..." | three ends by hand, both in one of 3 | both in one of 20; any other end is searched for in the model; a run in which the second node waits for its message for ever is accepted if a search finds that deadlock | the third end by hand, `{:no, :yes}`, was not found by ten searches |
 | step 155, "... is on one node before the other" | the first run of 10 that is not `both` | each run one of the model's; runs that missed the lock say so | |
 | step 155, "a cut during the exchange of names is mended" | `{[], [:right]}` in 3 of 3 | the links left are one of the model's two ends, `[:right]` is seen | the model has `[]`. `Node.list()` right after the disconnect is no longer compared |
-| step 155, "a replacement that comes too late ..." | `{true, [:none, :left]}`, others by pattern | `[:none, :left]` seen, `[:left]` allowed; a run that missed says so | |
+| step 155, "a replacement that comes too late ..." | `{true, [:none, :left]}`, others by pattern | `[:none, :left]` seen; `[:left]` allowed as long as the model has the end with the first node's name; a request before the cut is a miss (traced), a name that is lost at the cut without one fails | |
 | step 155, "two nodes can stay connected ..." | `{:sync_waits, [:b]}` or `{:ok, []}`, unfinished runs dropped | the wait is seen; any other end is searched for in the model; an unfinished run fails | `{:ok, [:c]}` is an end of the model |
-| step 96, "three nodes show the usual ends of a rejoin" | the two usual ends | the four ends and the wait in `sync/0` that the file finds in the model; a usual one is seen | |
+| step 96, "three nodes show the usual ends of a rejoin" | the two usual ends | the four ends and the wait in `sync/0` that the file finds in the model; a usual one is seen; a wait has to be at the line of the model's | |
 | step 96, "the challenger can replace the name ..." | `{:stuck, true, true}` after 4 s, one run passed over | `:stuck` when it has waited for a second with both nodes having it under the name | the helper looked too early |
-| step 96, "the challenger waits where a deadlock ..." | looks after 2.5 s | no helper; looks later with each try | |
+| step 96, "the challenger waits where a deadlock ..." | looks after 2.5 s | no helper; 30 s, and every run before the one that waits has to be one of the model's | |
 | step 96, "the winner of a name conflict ..." | 20 s, `{true, false}` allowed by a search | 60 s, any end is searched for | |
-| step 96, the links after a cut | read after 1 s | read when they are stable; made again if two nodes disagree | |
+| step 96, the links after a cut | read after 1 s | read when both ends of each link agree, one is left at most, and nothing has changed for a second, all in one run; else the test fails and prints what each node saw | |
 | step 83, the three `late_...` | as step 96 | as step 96 | |
-| step 83, the three name conflicts | every run finishes | the deadlock that the model has is allowed, at the same receive | |
+| step 83, the three name conflicts | every run finishes | the deadlock that the model has is allowed, at the lines of its trace; the count is printed | |
 | step 120, "a round trip after the monitor ..." | `:noproc` in every run | one of the model's, `:noproc` seen | the model has `:noconnection` |
 | step 140, `cut_by_server` | one of 3 runs | one of 20 | |
 | step 46, `registry_down` | the BEAM's term equals one of the model's | the same with pids numbered on both sides | the entry of the ended process could never be equal |
 | step 138, one timeout for both waits | 80, 80 and 120 ms | 800, 800 and 1,200 ms, the same expectation | `{:error, :timeout_value}` once under load: `proc_lib:stop/3` with a negative rest of the time, which `clock: :quiet` leaves out |
+| step 197, three rows of `send/3` that end with `:ping` (`cut_connects`, `cut_value_connects`, `linked`) | the receiver is `hears/1`, `:silence` after 1 s | it is `gets/1`, without a time, in the model and on real nodes: another program. The check has to pass and be exhaustive, since a lost message is a deadlock now | a slow node said `:silence` |
+| step 194, one row of the idle timeout | 140 ms, 10 ms before the mark | 110 ms, 40 ms before it, the same expectation | the margin |
+| step 77, `repeat_state` | 60 ms into a timeout of 100 ms | 600 ms into 1,000 ms, the same expectation, no retry | the margin |
 | steps 117, 140, 148 | `:noproc` with `1000`; `max_int:` | `5000`; larger | the times in the fixtures |
 
 Unchanged expectations with other times in the fixture: steps 53 (`timer_to_name`),
-55 (`timer_order`), 58 (`kill_task`), 77, 99, 126, 138, 140, 148, 197, 210 and
+55 (`timer_order`), 58 (`kill_task`), 99, 126, 138, 140, 148, 197, 210 and
 auto_connect. The programs do the same with longer times or with a condition.
 
 ### The four that were not explained
@@ -10409,3 +10420,21 @@ and would help the users of `TwoNodes` too.
 `PARTS=4 scripts/check.sh` at the end: 679 passed in 381 s (load 11 to 32). The same
 at a load of 200 to 300, before the last changes: 662 passed, 17 failed, all for
 time (nodes that did not boot, ExUnit's 60 s, `replay_launcher`, step 77).
+
+### After a review of the first commit
+
+The review found retries that were decided by the outcome, and expectations that
+proved less than before. The text and the tables above describe the tests as they
+are now; the runs above are those of the first commit. After the second commit the 21
+test files that it touches ran three times on OTP 28 and once on 27 and 29, with
+`--include full` (`:upstream` for five of them), load 15 to 82 and no hogs. 100 of 105
+runs passed, and no run on real nodes had to be made again. The five:
+
+- four `:upstream` files on OTP 27 (steps 33, 43, 47, 56) could not load the projects'
+  modules: `_gla/upstream` and `_gla/mutants` are one per checkout, and OTP 28 had compiled
+  them. With directories of their own all four passed.
+- the new `test/real_runs_test.exs` on OTP 29: its own stall relied on two timers 30 ms
+  apart, which come later than that at a load of 50. It has 300 ms now, and passed three
+  times on each OTP.
+
+`PARTS=4 scripts/check.sh` after it: 683 passed, 0 failed, 323 s (load 6 to 13).

@@ -345,27 +345,53 @@ defmodule Fix.ThreeNodes do
 
   # for real nodes: what each node is connected to when the reports of
   # the cut are done
-  def global_cut_links(b, _) do
+  def global_cut_links(b, c) do
     true = Node.disconnect(node(b))
-    links_after(nil, nil)
+    links_after(b, c)
   end
 
-  # (when they have not changed for a second. The third node is told of
-  # the cut and leaves one of the two at least: it is not done before.
-  # The harness has the limit.)
-  def links_after(_, _), do: settled(Node.list(), 0)
-  def third_links_after(_, _), do: settled(Node.list(), 0, 1)
+  # What a node is connected to when the nodes are done: the third node is
+  # told of the cut and leaves one of the two at least, both ends of a link
+  # say that it is there, and nothing has changed for a second. Each node
+  # writes its links to a file, since a message would connect the nodes
+  # again. Until then they go on looking: the harness has the limit, and the
+  # test says what each of them saw last.
+  def links_after(x, y) do
+    nodes = [node(), node(x), node(y)]
+    settled(nodes, links_of(nodes), 0)
+  end
 
-  defp settled(links, quiet, most \\ 2) do
+  defp settled(nodes, before, quiet) do
     Process.sleep(50)
-    now = Node.list()
+    links = links_of(nodes)
+    ends = for {n, to} <- links, to != nil, m <- to, do: {n, m}
+
+    done =
+      Enum.all?(links, fn {_, to} -> to != nil end) and length(ends) <= 2 and
+        Enum.all?(ends, fn {n, m} -> {m, n} in ends end)
 
     cond do
-      now != links or length(now) > most -> settled(now, 0, most)
-      quiet == 20 -> Enum.sort(now)
-      true -> settled(now, quiet + 1, most)
+      links != before or not done -> settled(nodes, links, 0)
+      quiet == 20 -> Enum.sort(Node.list())
+      true -> settled(nodes, links, quiet + 1)
     end
   end
+
+  defp links_of(nodes) do
+    file = links_file(node())
+    File.write!(file <> "_new", :erlang.term_to_binary(Enum.sort(Node.list())))
+    File.rename!(file <> "_new", file)
+
+    for n <- nodes do
+      case File.read(links_file(n)) do
+        {:ok, binary} -> {n, :erlang.binary_to_term(binary)}
+        _ -> {n, nil}
+      end
+    end
+  end
+
+  defp links_file(node),
+    do: Path.join(Path.dirname(to_string(:code.which(__MODULE__))), "links_of_#{node}")
 
   def separate(view), do: view.links == []
   def with_a(view), do: view.links == [{:a, :c}]

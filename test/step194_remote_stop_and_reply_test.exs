@@ -4,6 +4,7 @@ defmodule GlaPlus.Step194RemoteStopAndReplyTest do
 
   @moduletag :tlc
   @moduletag :full
+  @moduletag timeout: 600_000
   @fixture "test/fixtures/remote_stop_and_reply.ex"
 
   @tag :tmp_dir

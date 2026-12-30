@@ -24,13 +24,4 @@ if System.get_env("GLA_TIER") in ["fast", "full"] and
 end
 
 times = if System.get_env("GLA_TIMES"), do: [GlaPlus.TimesFormatter], else: []
-
-# (assert_receive waits for what is to come: 100 ms, the default, is less
-# than a busy machine can stand still. The time of a test, 60 s by default,
-# is there to end one that hangs, not one that is slow)
-ExUnit.start(
-  exclude: exclude,
-  assert_receive_timeout: 10_000,
-  timeout: 600_000,
-  formatters: [ExUnit.CLIFormatter | times]
-)
+ExUnit.start(exclude: exclude, formatters: [ExUnit.CLIFormatter | times])

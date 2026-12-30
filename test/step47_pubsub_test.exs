@@ -108,7 +108,7 @@ defmodule GlaPlus.Step47PubSubTest do
 
     ref = Process.monitor(boot)
     Process.exit(boot, :kill)
-    assert_receive {:DOWN, ^ref, _, _, _}
+    assert_receive {:DOWN, ^ref, _, _, _}, 10_000
     wait_gone(Phoenix.PubSub)
     wait_gone(Fix.PS.Bus)
     results

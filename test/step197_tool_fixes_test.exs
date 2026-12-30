@@ -95,7 +95,7 @@ defmodule GlaPlus.Step197ToolFixesTest do
         )
 
       assert is_list(r.terminals), Check.format(r)
-      r.terminals |> Enum.map(&{&1.alice, &1.bob}) |> Enum.uniq() |> Enum.sort()
+      {r, r.terminals |> Enum.map(&{&1.alice, &1.bob}) |> Enum.uniq() |> Enum.sort()}
     end
 
     for {left, right, expected} <- [
@@ -113,13 +113,17 @@ defmodule GlaPlus.Step197ToolFixesTest do
         {a, b} = unquote(Macro.escape(expected))
         outcome = {{:ok, a}, {:ok, b}}
         assert RealRuns.two(dir, @fix, unquote(left), unquote(right)) == outcome
-        assert two(unquote(left), unquote(right)) == [outcome]
+        {r, outcomes} = two(unquote(left), unquote(right))
+        # (gets/1 has no time limit: a model that loses the message is a
+        # deadlock, and no end more)
+        assert r.kind == :pass and r.exhaustive, Check.format(r)
+        assert outcomes == [outcome]
       end
     end
 
     @tag :full
     test "the other node cuts the link meanwhile: what real nodes show is there", %{dir: dir} do
-      outcomes = two(:linked, :cuts)
+      {_, outcomes} = two(:linked, :cuts)
       assert {{:ok, :noconnect}, {:ok, true}} in outcomes
       assert {{:ok, :ok}, {:ok, true}} in outcomes
       seen = for _ <- 1..5, uniq: true, do: RealRuns.two(dir, @fix, :linked, :cuts)
@@ -209,7 +213,7 @@ defmodule GlaPlus.Step197ToolFixesTest do
       {pid, ref} = spawn_monitor(fn -> Check.run(spinning(:killed)) end)
       assert [os_pid] = started(:killed)
       Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, _, _, :killed}
+      assert_receive {:DOWN, ^ref, _, _, :killed}, 10_000
       gone = wait(fn -> jvms(:killed) == [] end)
       unless gone, do: System.cmd("kill", ["-9", os_pid])
       assert gone

@@ -54,8 +54,28 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     assert verdict, Check.format(r)
     assert is_list(r.terminals), Check.format(r)
 
-    for t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob})
+    {r, for(t <- r.terminals, do: TwoNodes.norm({t.alice, t.bob}))}
   end
+
+  # The function and the line of the receive in which each process waits, in
+  # the deadlock of the model and on two real nodes. (The line is that of the
+  # expression before the receive, in a trace and on the BEAM.)
+  defp model_wait(r) do
+    for proc <- ["alice", "bob"] do
+      own = for %{proc: ^proc, loc: loc} = step when loc != "" <- r.trace, do: step
+      assert List.last(own).text == "waits in receive", Check.format(r)
+      lines = for %{loc: "test/fixtures/plan.ex:" <> line} <- own, do: String.to_integer(line)
+      List.last(lines)
+    end
+  end
+
+  defp real_wait({:not_finished, {:none, :none}, %{left: left, right: right}}) do
+    for frames <- [left, right] do
+      with [{Fix.Plan, _, _, line} | _] <- frames, do: line
+    end
+  end
+
+  defp real_wait(_), do: nil
 
   for {name, left, right, opts} <- [
         {"monitor", :node_client, :node_worker, [clock: :quiet]},
@@ -74,7 +94,7 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
     if name not in ["lock_refused"], do: @tag(:full)
 
     test "#{name}: what two nodes show is one of the model's outcomes", %{dir: dir} do
-      outcomes =
+      {r, outcomes} =
         in_model(unquote(name), unquote(left), unquote(right), unquote(Macro.escape(opts)))
 
       seen =
@@ -82,23 +102,17 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
           RealRuns.two(dir, Fix.Plan, unquote(left), unquote(right), where: true)
         end)
 
-      seen =
-        if is_map_key(@conflicts, unquote(name)), do: Enum.reject(seen, &stuck?/1), else: seen
+      # (the deadlock of the model, which in_model/4 has asserted: both wait in
+      # their receive, the challenger for the conflict, at the same lines)
+      wait = if is_map_key(@conflicts, unquote(name)), do: model_wait(r)
+      {stuck, seen} = Enum.split_with(seen, &(wait != nil and real_wait(&1) == wait))
+
+      if stuck != [],
+        do: RealRuns.note("#{unquote(name)}: #{length(stuck)} of #{@trials} runs wait for ever")
 
       assert seen != [], "none of #{@trials} runs finished"
       RealRuns.among(seen, outcomes)
     end
-  end
-
-  # (the deadlock of the model, which in_model/4 has asserted: both wait in
-  # their receive, the challenger for the conflict)
-  defp stuck?(run) do
-    match?(
-      {:not_finished, {:none, :none},
-       %{left: [{Fix.Plan, :partition_owner, 2, _} | _], right: [{Fix.Plan, fun, 1, _} | _]}}
-      when fun in [:partition_challenger, :default_challenger, :custom_challenger],
-      run
-    )
   end
 
   # The deadlock that the model has for the three name conflicts (here
@@ -119,13 +133,16 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
       in_time = {{:ok, :ok}, {:ok, {:finished, {:yes, true}}}}
       opts = [where: true, limit_ms: 60_000]
       run = fn -> RealRuns.two(dir, Fix.Plan, unquote(owner), unquote(challenger), opts) end
-      seen = RealRuns.shows(run, stuck, fn _ -> true end)
+      # (a run that does not finish, after a minute, is none of the model's:
+      # the helper lets go of one that waits for the conflict)
+      seen = RealRuns.shows(run, stuck, &(not match?({:not_finished, _, _}, &1)), 10)
 
       # (any other run ends as one of the model without the late nodedown)
       for other <- Enum.uniq(seen) -- [stuck, in_time] do
         assert {alice, {:ok, {:finished, bob}}} = other
         {left, right, more} = @conflicts[unquote(usual)]
-        assert {alice, {:ok, bob}} in in_model(unquote(usual), left, right, more)
+        {_, outcomes} = in_model(unquote(usual), left, right, more)
+        assert {alice, {:ok, bob}} in outcomes
       end
     end
   end

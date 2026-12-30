@@ -54,8 +54,11 @@ defmodule GlaPlus.Step202StatemTest do
   end
 
   defp same(fun, args, expected) do
-    # (times that the plans order are 100 ms apart)
-    RealRuns.on_time(expected, 50, fn -> beam(fun, args) end)
+    assert beam(fun, args) == expected
+    in_model(fun, args, expected)
+  end
+
+  defp in_model(fun, args, expected) do
     r = check(fun, args)
     assert is_list(r.terminals), Check.format(r)
     assert r.terminals |> Enum.map(& &1.alice) |> Enum.uniq() == [ok: expected]
@@ -63,8 +66,20 @@ defmodule GlaPlus.Step202StatemTest do
 
   # [{plan, steps, what the machine tells}]
   defp machines(programs) do
+    {args, told} = args(programs)
+    same(:machines, [args], told)
+  end
+
+  # ... whose timers have one order (they are 100 ms apart)
+  defp machines_in_order(programs) do
+    {args, told} = args(programs)
+    RealRuns.on_time(told, 50, fn -> beam(:machines, [args]) end)
+    in_model(:machines, [args], told)
+  end
+
+  defp args(programs) do
     args = for {plan, steps, told} <- programs, do: {plan, steps, length(told)}
-    same(:machines, [args], for({_, _, told} <- programs, do: told))
+    {args, for({_, _, told} <- programs, do: told)}
   end
 
   @n {:timeout, :n}
@@ -72,7 +87,7 @@ defmodule GlaPlus.Step202StatemTest do
 
   describe "the timeouts of a callback start after the state enter call:" do
     test "a state timeout, and a state enter call that takes time" do
-      machines([
+      machines_in_order([
         # (due at 500 ms, not at 200; the cast comes at 400)
         {%{
            {:a, :go} => {:next, :b, [{:state_timeout, 200, :s}]},
@@ -84,7 +99,7 @@ defmodule GlaPlus.Step202StatemTest do
 
     @tag :full
     test "after init/1, after repeat_state, and beside one of the enter call" do
-      machines([
+      machines_in_order([
         {%{init: [{@n, 200, :x}]} |> Map.put({:enter, :a}, {:sleep, 300, {:keep, []}}),
          [{:nap, 400}, :e], [{:a, :cast, :e, 0}, {:a, @n, :x, 0}]},
         {%{
@@ -101,7 +116,7 @@ defmodule GlaPlus.Step202StatemTest do
 
     @tag :full
     test "one that the enter call replaces or cancels, and timeouts of 0" do
-      machines([
+      machines_in_order([
         {%{
            {:a, :go} => {:next, :b, [{@n, 100, :x}, {@m, 300, :y}]},
            {:enter, :b} => {:sleep, 200, {:keep, [{@n, 500, :z}]}}
@@ -120,7 +135,7 @@ defmodule GlaPlus.Step202StatemTest do
   end
 
   test "the update of an event timeout is a timeout of 0" do
-    machines([
+    machines_in_order([
       {%{:init => [{:timeout, 300, :x}], {:a, :go} => {:keep, [{:timeout, :update, :y}]}}, [:go],
        [{:a, :cast, :go, 0}, {:a, :timeout, :y, 0}]},
       # (one that waits for an enter call is never updated)
@@ -194,7 +209,7 @@ defmodule GlaPlus.Step202StatemTest do
 
     @tag :full
     test "after init/1, and timeouts of the callback and of each repetition" do
-      machines([
+      machines_in_order([
         {%{
            :init => [{@n, 100, :x}, {:state_timeout, 300, :s}],
            :tell_enter => true,

@@ -6,6 +6,8 @@ defmodule GlaPlus.Step205LawsTest do
   # there wrong and mended, in the model and on the BEAM.
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, Laws, Operation}
+
+  @moduletag timeout: 300_000
   alias Fix.{Leaves205, Routes205}
 
   @files ["test/fixtures/laws205.ex"]

@@ -3,6 +3,8 @@ defmodule GlaPlus.TwoNodesAutoConnectTest do
   use ExUnit.Case, async: false
   alias GlaPlus.{RealRuns, TwoNodes}
 
+  @moduletag timeout: 600_000
+
   setup_all do
     dir = Path.join(System.tmp_dir!(), "gla_auto_#{System.unique_integer([:positive])}")
     :ok = TwoNodes.compile(dir, ["test/fixtures/auto_connect.ex"])

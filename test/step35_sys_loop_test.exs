@@ -57,7 +57,7 @@ defmodule GlaPlus.Step35SysLoopTest do
     me = self()
     loop = spawn(fn -> send(me, {:loop, Fix.CowLoop.run(me)}) end)
     value = apply(Fix.CowLoop, fun, [loop])
-    assert_receive {:loop, ended}
+    assert_receive {:loop, ended}, 10_000
     {ended, value}
   end
 

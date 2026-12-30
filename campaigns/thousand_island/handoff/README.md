@@ -16,12 +16,14 @@ client is rejected even though no usable socket exists. Stopping that idle
 handler frees the slot and the next client can exchange data.
 
 Run from the GLA+ root with the pinned upstream checkout as the argument.
-Telemetry must be on the Elixir code path.
+Telemetry must be on the Elixir code path; compile it for the current OTP
+release first.
 
 ```sh
-elixir -pa _gla/pair-28.5.0.11/deps \
-  campaigns/thousand_island/handoff/beam.exs \
-  _gla/thousand-island-main
+export MIX_ENV=test MIX_BUILD_PATH="$PWD/_gla/island-handoff-$(elixir -e 'IO.write(System.otp_release())')"
+mix deps.compile telemetry
+elixir -pa "$MIX_BUILD_PATH/lib/telemetry/ebin" \
+  campaigns/thousand_island/handoff/beam.exs /path/to/thousand_island
 ```
 
 This passed on Elixir/OTP 1.19.7/27.3.4.21, 1.20.5/28.5.0.11 and

@@ -16,6 +16,8 @@ sh campaigns/horde/build_main.sh 28 /path/to/horde                    # that ver
 sh campaigns/horde/one.sh 28 named_down "$PWD/_gla/horde/28/main"
 ```
 
+`one.sh` uses the builds that `run.sh` makes, so run `run.sh` for that release once first.
+
 `TLC_TIMEOUT` (600 s) limits each of the two searches of a check, `WORKERS` (2) is their threads.
 Everything that is built or reported goes to `_gla/horde/28` or `29`: a report with the trace for
 each check, and `summary.txt`. The campaign is outside the tests, the gates and the matrix.
@@ -126,8 +128,9 @@ them are orphans; when the right side's do, two run and the original is the orph
 `named.ex`: both servers of both kinds on each node, and the child of finding 2. `{:via, ...}` names
 are written out: `Horde.Registry.lookup/2` in the process that starts the child, `register/3`
 in the child's `init/1`. The model then has the lookup and the registration of a `:via` start, not what
-`:gen` does around them. If GLA+ follows `:via` names of any module, `HC.Named.start_link/1`
-becomes the one line of Horde's guide, and `unregister_name/1` after a failed `init/1` is covered as well.
+`:gen` does around them. Since step 213 GLA+ calls the functions of a `{:via, module, name}` name
+of a module of the scenario, as `:gen` does. `named.ex` has not been rewritten to use that, so the
+results below are those of the written-out form.
 
 | scenario | question | 0.10.0 | main |
 | --- | --- | --- | --- |

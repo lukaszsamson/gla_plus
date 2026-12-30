@@ -29,6 +29,9 @@ the module renamed, the smallest program):
     mix run --no-compile campaigns/gen_statem/gaps/unsupported.exs           # a gap
     elixir campaigns/gen_statem/beam/same_time.exs 2000                      # no dependencies
 
+`one.sh` does not compile: it uses the build that `run.sh` makes, so run
+`run.sh` for that release once first.
+
 (The `mix run` lines need the environment of `env.sh`.) One line for each
 check: area, name, callback module, mode, verdict, distinct states, seconds,
 number of outcomes in the model and on the BEAM. `SAME`: the two sets are

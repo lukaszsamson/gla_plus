@@ -20,6 +20,9 @@ kills a task whose time is up.
     elixir campaigns/task_stream/compare.exs _gla/task_stream/28        # source against written model
     elixir campaigns/task_stream/beam/max_children_hang.exs             # no dependencies
 
+`one.sh` does not compile: it uses the build that `run.sh` makes, so run
+`run.sh` for that release once first.
+
 One line for each check: property and name, mode, verdict, distinct states,
 seconds, number of different ends. The report with the trace is in
 `_gla/task_stream/OTP/NAME.MODE.txt`. "sync" is `async_signals: false`,

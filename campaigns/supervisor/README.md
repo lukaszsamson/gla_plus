@@ -19,6 +19,9 @@ model to compare; what was compared is the source under GLA+ with the BEAM.
     sh campaigns/supervisor/one.sh 28 260 term_strands_all sync           # one scenario
     elixir campaigns/supervisor/beam/pending_siblings.exs 200             # no dependencies
 
+`one.sh` does not compile: it uses the build that `run.sh` makes, so run
+`run.sh` for that release once first.
+
 One line for each check: number and name, mode, verdict, distinct states,
 seconds, number of different ends. The report with the trace is in
 `_gla/supervisor/OTP/NAME.MODE.txt`. "sync" is `async_signals: false`, "async"

@@ -18,6 +18,9 @@ Everything that is not `DynamicSupervisor` itself (`GenServer`, `:gen`,
     elixir campaigns/dynamic_supervisor/beam/noproc_hang.exs 20
     elixir campaigns/dynamic_supervisor/beam/stop_killed.exs              # no dependencies
 
+`one.sh` does not compile: it uses the build that `run.sh` makes, so run
+`run.sh` for that release once first.
+
 One check at a time, one line for each: number and name, mode, verdict,
 distinct states, seconds, number of different ends. The report with the trace
 is in `_gla/dynamic_supervisor/OTP/NAME.MODE.txt`. "sync" is
@@ -200,11 +203,11 @@ No counterexample to these on any version, apart from the findings above:
 
 ## GLA+ gaps
 
-- `gaps/flush.exs` isolates a difference in `demonitor(ref, [:flush, :info])`.
-  With an active monitor the BEAM leaves pending progress messages
-  alone. With a spent monitor it removes the first matching five-tuple
-  by reference. The model currently removes every five-tuple with that
-  tag and reference in both cases. This can hide a stray message.
+- `gaps/flush.exs` isolated a difference in `demonitor(ref, [:flush, :info])`:
+  with an active monitor the BEAM leaves pending progress messages
+  alone, and with a spent monitor it removes the first matching five-tuple
+  by reference, where the model removed every five-tuple with that tag and
+  reference. Since step 194 the scenario passes.
 
 - `:maps.from_keys/2`, which 1.21's `DynamicSupervisor` calls whenever a child ended before it was monitored, was unsupported and stubbed here. It is in the model since step 193: `gaps/from_keys.exs` passes, and `stop_noproc`, `term_report` and `term_unlinked` have the verdicts and numbers of states that they had with the stub, sync and async.
 - **An order of signals that the BEAM's implementation has is not in the model** (links before monitors, above). This is as the guide's text on `async_signals` says, and more general than the BEAM of today; a report does not say that a counterexample depends on it. `max_after_down` is the smallest case here.

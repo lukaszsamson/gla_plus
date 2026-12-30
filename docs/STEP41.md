@@ -8007,6 +8007,43 @@ purpose. No verdict about what an Elixir program does changed. The guide
 "Scenarios and properties" now says under `props` that the fields of `sys`
 that begin with `gn` are not something a property can rely on.
 
+### Follow-up to step 186. Discarding late answers at the end
+
+The separate search for terminal observations on a shared three-node
+mesh can leave all `gn_none` steps until the end (`GlaGather` in
+`outcomes.cfg`). The main search, witness traces, deadlock checks and
+liveness still use the ordinary relation. In particular this does not
+apply to a quiet clock. A tick there can require the messages to have
+gone, and they must not be available again after it.
+
+Here is why the **set of observations** is the same. Compare two runs
+up to a state, ignoring the last step label. Require equality of every
+other field except for the sets `gn_in`, `gn_ack` and `gn_cancel`, which
+may contain more messages in the reduced run.
+
+* From an ordinary run, omit each silent discard. It removes one member
+  of one set, preserving inclusion. All other steps still go through.
+  A delivery chooses a member that is still present. Adding the same
+  elements, deleting the same elements and clearing a set all preserve
+  inclusion, even when two pending messages coalesce. This includes
+  removing both directions of a cut and the cancel sent by an answer.
+  No other step requires absence from these sets. Their emptiness is
+  read by `GnQuiet`, used only at the end and by the excluded quiet tick.
+  Thus induction gives the same observation at every ordinary end.
+* Conversely, each retained transition is an ordinary transition. At a
+  reduced end, `Settled` rules out pending connections and `GnQuiet`
+  rules out reports, nodedowns, writes, an exchange and gone names.
+  Together these imply `GnNoneDue`. Discard the remaining messages one
+  at a time. None of the discards changes that guard, so this finite
+  suffix reaches an ordinary end. The observation can read neither
+  these pending sets nor the last step label. No effectful delivery
+  has been forced or suppressed.
+
+The argument concerns finite observations only. It also preserves
+reachability of a crash or bound violation before the end, since neither
+test reads these three sets. It gives no equivalence of trace lengths,
+numbers of visits to an end, or infinite runs.
+
 ## Step 187. Who connects the nodes again after a cut in an exchange
 
 Step 186 left open why five of the eleven replay scripts of "the kill on

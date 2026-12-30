@@ -318,7 +318,10 @@ defmodule GlaPlus.Step92HighlanderTest do
         ],
         nodes: [left: [:lcli], right: [:rcli], third: [:third]],
         connect_all: true,
-        bounds: %{max_spawns: 6},
+        # A reconnected name server can start the conflict resolver
+        # before the watcher starts its supervisor and child. Leave a
+        # slot for it in addition to the two trees.
+        bounds: %{max_spawns: 7},
         # Check the shape of the failure at the very same end. Any
         # other violation of @one trips the first law instead. Asking
         # for all ends with observe: would start a second, full search.

@@ -663,6 +663,16 @@ defmodule GlaPlus.Check do
       not is_nil(observation(scenario)) and FollowUp.enabled?(scenario) and
         marked_indices(scenario) == []
 
+    # Only the independent enumeration of ends. Keep the full protocol for
+    # traces, user TLA+, the quiet clock and checks with other reductions.
+    outcomes =
+      if scenario.connect_all and length(scenario.nodes) == 3 and scenario.clock != :quiet and
+           not Scenario.node_steps?(scenario) and is_nil(scenario.props) and not share and
+           not operations?(scenario) and not calls?(scenario) and
+           not is_nil(observation(scenario)),
+         do: constants ++ [GlaGather: "<- GlaGatherOn"],
+         else: constants
+
     dir =
       RunDir.prepare(
         scenario.name,
@@ -701,7 +711,7 @@ defmodule GlaPlus.Check do
             "outcomes.cfg" =>
               cfg(
                 scenario,
-                constants,
+                outcomes,
                 generic(scenario) ++
                   if(Scenario.node_steps?(scenario),
                     do: @steps_apart,

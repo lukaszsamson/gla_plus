@@ -140,4 +140,62 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
   test "a node that joins two others at once: the same states" do
     same(joins("at_once", :joins_both))
   end
+
+  # Start at the end of an exchange. An answer to the old session may
+  # erase b's name on a before alice looks it up. In the other order she
+  # sees it. The two in_sync messages have nothing left to change.
+  @tag :full
+  test "collecting ends can defer silent discards, but not a late answer" do
+    scenario = %{
+      name: "session_discards",
+      # Keep the two configurations separate even with GLA_SHARE_TLC set.
+      workers: 2,
+      files: ["test/fixtures/global_sessions.ex"],
+      nodes: [a: [:alice], b: [:bob], c: [:carol]],
+      clients: [
+        alice: {@fix, :knows_name, []},
+        bob: {@fix, :idle, [nil, nil]},
+        carol: {@fix, :idle, [nil, nil]}
+      ],
+      connect_all: true,
+      keep_alive: [:alice, :bob, :carol],
+      observe: {@fix, :answer},
+      checks: []
+    }
+
+    quiet = Check.prepare!(Map.put(scenario, :clock, :quiet))
+    refute File.read!(Path.join(quiet, "outcomes.cfg")) =~ "GlaGather <-"
+
+    dir = Check.prepare!(scenario)
+    full = File.read!(Path.join(dir, "MC.cfg"))
+    ends = File.read!(Path.join(dir, "outcomes.cfg"))
+    refute full =~ "GlaGather <-"
+    assert ends =~ "GlaGather <-"
+
+    change(dir, "GlaKernel.tla", [
+      {"sys    = SysInit\n",
+       ~S"""
+       sys    = [SysInit EXCEPT
+                 !.gn = GnUpdate({}, GlaNodes, TAtom("n"), bob, GnDefault),
+                 !.gn_ack = {<<TAtom("a"), TAtom("b")>>},
+                 !.gn_in = {<<TAtom("a"), TAtom("c")>>, <<TAtom("a"), TAtom("b")>>}]
+       """}
+    ])
+
+    run = fn config ->
+      {:finished, raw} = TLC.run(dir, config: config)
+      result = GlaPlus.TLC.Output.parse(raw)
+      assert result.outcome == :no_error, raw
+      {MapSet.new(result.terminals), result.stats.distinct}
+    end
+
+    {answers, all} = run.("MC.cfg")
+    assert MapSet.size(answers) == 2
+    {^answers, fewer} = run.("outcomes.cfg")
+    assert fewer < all
+
+    change(dir, "GlaKernel.tla", [{"GnErase(gla_soon) ==\n", "GnErase(gla_soon) == FALSE /\\\n"}])
+    {missing, _} = run.("outcomes.cfg")
+    assert MapSet.size(missing) == 1
+  end
 end

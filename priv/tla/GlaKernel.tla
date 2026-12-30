@@ -4541,12 +4541,17 @@ GnReachRests ==
   \A x \in sys.gnReach :
      /\ sys.gn_held # {} /\ ~x.first /\ GnLateLocks(x.sites) /\ Alive(x.by) /\ "gn" \in DOMAIN frame[x.by].wait
      /\ GnKnownOf(sys, NodeAt(x.by)) \subseteq x.sites /\ \A m \in x.sites \ {NodeAt(x.by)} : GnUp(NodeAt(x.by), m)
+\* Only the separate search for terminal observations can put these
+\* discards last. In particular a quiet clock reads GnQuiet at a tick.
+GlaGather == FALSE
+GlaGatherOn == TRUE
 GnQuiet == /\ sys.gnWrites = {} /\ sys.glCalls = {} /\ ~sys.gnEx.on /\ sys.gnLate = {} /\ GnReachRests /\ ~GnChanging
            \* (so do two that would exchange their names)
            /\ (\A e \in sys.conn : \/ \E d \in GnPairs(e) : d \notin sys.gnFresh
                                   \/ (sys.gn_held # {} /\ GnLateLocks(UNION {GnUpGroup(gla_n) : gla_n \in e})))
            /\ (\A e \in sys.gn : ~e.gone /\ Alive(e.pid))
-           /\ sys.gn_in = {} /\ sys.gn_ack = {} /\ sys.gn_cancel = {} /\ ~\E d \in sys.gn_dial : GnIsThird(d)
+           /\ (GlaGather \/ (sys.gn_in = {} /\ sys.gn_ack = {} /\ sys.gn_cancel = {}))
+           /\ ~\E d \in sys.gn_dial : GnIsThird(d)
            /\ (sys.gn_quit # {} => ~\E d \in sys.gnFresh : GnHalfOpen(d) /\ ~GnLateLocks({d[2]} \cup GnUpGroup(d[1])))
 Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.gone) /\ (\A q \in DOMAIN pgNet : PgIdle(q))
          \* (a registry and a pg scope have heard of every death: RgForget, PgForget)
@@ -4979,7 +4984,13 @@ GnNoneDue == /\ sys.connecting = {} /\ sys.gnLost = {} /\ sys.gnDowns = {} /\ sy
              /\ ~(sys.gnEx.on /\ sys.gnEx.phase = "unlock")
              /\ \A gla_e \in sys.gn : ~gla_e.gone
 \* (an IF: of a disjunction TLC makes a step for each part that is true)
-GnGoes(gla_soon) == IF gla_soon THEN TRUE ELSE GnNoneDue
+\* In outcomes.cfg, leave every gn_none until the end. Pending messages
+\* are sets. A step that takes a message can take it from a superset,
+\* and all insertions and deletions preserve inclusion. Only GnQuiet
+\* needs emptiness. Ended without that test implies GnNoneDue, so all
+\* the extra messages can go then, one by one, without changing any
+\* observation. Keep the alternatives that use the messages throughout.
+GnGoes(gla_soon) == IF gla_soon THEN TRUE ELSE ~GlaGather /\ GnNoneDue
 GnSays(gla_act, gla_in) == last' = [act |-> gla_act, p |-> NoProc, in |-> gla_in, out |-> <<>>, loc |-> ""]
 GnErase(gla_soon) ==
   LET gone(d) == [sys EXCEPT !.gn = @ \ GnOf(@, d[1], d[2]), !.gl = @ \ GnOf(@, d[1], d[2])]

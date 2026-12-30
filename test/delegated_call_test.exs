@@ -46,6 +46,65 @@ defmodule GlaPlus.DelegatedCallTest do
     end
   end
 
+  for mode <- [:monitor, :reason, :heir] do
+    @tag :full
+    test "a delegated reply survives an exit through #{mode}" do
+      assert beam(unquote(mode)) == :done
+
+      r = check(unquote(mode), :all, %{bounds: %{max_spawns: 2, max_stack: 30}})
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      assert [%{alice: {:ok, :done}}] = r.terminals
+    end
+  end
+
+  @tag :full
+  test "a timer can answer a caller whose name is registered after the cycle forms" do
+    assert beam(:named_timer) == :done
+
+    r =
+      check(:named_timer, false, %{
+        clock: :quiet,
+        bounds: %{max_int: 250, max_spawns: 1, max_stack: 30}
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert [%{alice: {:ok, :done}}] = r.terminals
+  end
+
+  @tag :full
+  test "replying to one of two simultaneous cycles leaves the other waiting" do
+    r =
+      check(:pair, false, %{
+        clock: :quiet,
+        checks: [],
+        servers: [
+          a1: {Fix, :ok},
+          a2: {Fix, {{:pid, :helper}, :first}},
+          b1: {Fix, :ok},
+          b2: {Fix, {{:pid, :helper}, :second}}
+        ],
+        clients: [
+          alice: {Fix, :run, [{:pid, :a1}, {:pid, :a2}]},
+          bob: {Fix, :run, [{:pid, :b1}, {:pid, :b2}]},
+          helper: {Fix, :pair, []}
+        ]
+      })
+
+    assert {r.kind, r.property} == {:counterexample, "NoWaitCycle"}, Check.format(r)
+    assert Enum.count(r.trace, &(&1.text =~ "with :callback")) == 2, Check.format(r)
+    assert Enum.any?(r.trace, &(&1.proc == "helper" and &1.text =~ "false")), Check.format(r)
+  end
+
+  @tag :full
+  test "wait graph delimiters and internal labels in a server state are ordinary data" do
+    state = {:"GLA_TO ", :GLA_WAIT_MANY, :GlaWaitAnswered}
+    r = check(:strand, false, %{checks: [], servers: [srv1: {Fix, state}, srv2: {Fix, :strand}]})
+    assert {r.kind, r.property} == {:counterexample, "NoWaitCycle"}, Check.format(r)
+    raw = File.read!(Path.join(r.dir, "MC.out"))
+    assert GlaPlus.TLC.Output.outcome(raw) == {:invariant, "NoWaitCycle"}
+    assert raw =~ ~s("GlaWaitAnswered")
+  end
+
   @tag :full
   test "a sampled run does not ask whether the helper answers" do
     r = check(:later, false, %{checks: [], search: {:random, runs: 16, depth: 60, seed: 7}})

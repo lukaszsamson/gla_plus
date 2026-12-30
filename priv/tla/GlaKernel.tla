@@ -561,7 +561,9 @@ IsReplyFor(m, ref) == m.k = "reply" /\ m.ref = ref
 \* made with gen:send_request (sys.atag has those references), which is
 \* how the reply then reads: {[alias | Ref], Reply}.
 IsTag(t)     == IsRef(t) \/ AliasTag(t) \/ MultiTag(t)
-TagRef(t)    == IF IsRef(t) THEN RefOf(t)
+\* A bare reference taken from [alias | Ref] is a different tag. Store
+\* it literally so TagTerm preserves it and it cannot satisfy that call.
+TagRef(t)    == IF IsRef(t) THEN (IF RefOf(t) \in sys.atag THEN <<t>> ELSE RefOf(t))
                 ELSE IF AliasTag(t) /\ RefOf(t.it) \in sys.atag THEN RefOf(t.it) ELSE <<t>>
 TagTerm(ref) == IF Len(ref) = 1 THEN ref[1] ELSE IF ref \in sys.atag THEN TImp(<<TAtom("alias")>>, TRef(ref[1], ref[2]))
                 ELSE TRef(ref[1], ref[2])
@@ -5873,16 +5875,6 @@ RpcExit(p) == /\ ~Alive(p) /\ p \in sys.rpcw
                     /\ Elem(r, 2) \in {TAtom("return"), TAtom("throw"), TAtom("exit"), TAtom("error")}
 NoCrash == \A p \in Procs : Alive(p) \/ Unborn(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Downed(p) \/ RpcExit(p)
 
-(* p is blocked on q: p waits, its reply has not arrived, and q still owes *)
-(* it, i.e. the request is queued at q or q is inside the callback for it. *)
-(* If q returned {:noreply, _} the reply token is somewhere else and there *)
-(* is no edge. The runner switches this invariant off altogether when the  *)
-(* program uses GenServer.reply/2, because a token can also be handed to a *)
-(* third process while the callback is still running.                      *)
-Owes(q, ref) ==
-  \/ \E i \in 1..Len(mbox[q]) : mbox[q][i].k = "call" /\ mbox[q][i].ref = ref
-  \/ frame[q].ctx.k = "call" /\ frame[q].ctx.ref = ref
-  \/ IsStatem(q)     \* a gen_statem may reply at any later point
 (* The call that p waits in, for GlaPlus.Laws.answered/1 (step 198):       *)
 (* {taken, Server} when the request is no longer on its way or in a        *)
 (* mailbox, {answered, Server} when the reply is on its way or there,      *)
@@ -5917,13 +5909,17 @@ GlaAnswerOnWay(p, ref) ==
     /\ d[4] = "mail"
     /\ (IF Len(d) = 7 THEN ResAt(d[3], d[6]) ELSE d[1]) = p
     /\ (IsReplyFor(d[2], ref) \/ GlaHandReply(d[2], ref))
+\* A local synchronous call waits for its destination even after that
+\* server returns noreply. It can call back into the caller from a later
+\* callback. A reply already sent breaks the edge. For a tag passed to
+\* somebody else, GlaStuck and the follow-up search decide below.
 WaitsOn(p) ==
   IF /\ Alive(p) /\ Calling(p) /\ ReplyIdx(p) = 0
      \* (a call whose timeout the budget still allows gets out by itself)
      /\ ~(frame[p].wait.tmo /\ sys.ctmo < MaxCallTimeouts)
      \* (a call to another node gets out when the link goes)
      /\ ~FarWait(p)
-     /\ Alive(frame[p].wait.to) /\ Owes(frame[p].wait.to, frame[p].wait.ref)
+     /\ Alive(frame[p].wait.to)
      /\ ~GlaAnswerOnWay(p, frame[p].wait.ref)
   THEN {frame[p].wait.to} ELSE {}
 RECURSIVE WaitReach(_, _)
@@ -5982,14 +5978,30 @@ GlaPublic(gla_x) ==
   \/ GlaSharedEts /\ \E q \in Procs : \E gla_t \in DOMAIN heap[q].tabs :
        /\ heap[q].tabs[gla_t].prot # "private"
        /\ \E i \in 1..Len(heap[q].tabs[gla_t].objs) : GlaTermIn(heap[q].tabs[gla_t].objs[i], gla_x)
+\* Before an exit has been processed, its reason can still reach a linked
+\* process or a monitor. An heir may receive both the table and a gift.
+GlaOnExit(q, gla_to, gla_x) ==
+  \/ ~Alive(q) /\ GlaTermIn(status[q].reason, gla_x) /\ Unburied(q)
+  \/ \E gla_t \in DOMAIN heap[q].tabs :
+       LET tab == heap[q].tabs[gla_t]
+       IN /\ tab.heir # <<>> /\ tab.heir[1] \in gla_to
+          /\ \/ Len(tab.heir) = 2 /\ GlaTermIn(tab.heir[2], gla_x)
+             \/ \E i \in 1..Len(tab.objs) : GlaTermIn(tab.objs[i], gla_x)
 \* or on its way to one of gla_to, also as what a timer will send.
 GlaComes(gla_to, gla_x) ==
+  \/ \E q \in Procs : GlaOnExit(q, gla_to, gla_x)
+  \/ \E e \in sys.mtag : e[1][1] \in gla_to /\ GlaTermIn(e[2], gla_x)
   \/ \E d \in sys.doomed :
        IF d[4] = "erpc" THEN GlaTermIn(d[2].job, gla_x)
        \* (a name can have another process when the message arrives)
        ELSE /\ d[4] \in {"mail", "down", "cutdown", "exit", "farexit"} /\ (d[1] \in gla_to \/ Len(d) = 7)
             /\ IF "k" \in DOMAIN d[2] THEN GlaInMsg(d[2], gla_x) ELSE GlaTermIn(d[2], gla_x)
-  \/ \E t \in sys.timers : ~t.done /\ ~t.gone /\ t.msg # NoneT /\ GlaTermIn(t.msg, gla_x) /\ ResAt(t.ref[1], t.to) \in gla_to
+  \/ \E t \in sys.timers :
+       /\ ~t.done /\ ~t.gone
+       \* A gen_statem receives the name of its timeout as part of the event type.
+       /\ (t.msg # NoneT /\ GlaTermIn(t.msg, gla_x)) \/ (t.ev # NoneT /\ GlaTermIn(t.ev, gla_x))
+       \* Named timers resolve the recipient when they fire.
+       /\ (IsAtom(t.to) \/ ResAt(t.ref[1], t.to) \in gla_to)
 \* gla_x is, or can get, where one of gla_free has it
 GlaReaches(gla_free, gla_x) ==
   \/ \E q \in gla_free : GlaHas(q, gla_x)

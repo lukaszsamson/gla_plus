@@ -131,20 +131,26 @@ expected (`NoCrash`), no cycle of processes waiting for each other
 finished (reported as `Deadlock`), and that a finished run exists at
 all.
 
-A server may hand a call tag to a helper that replies with
-`send(caller, {tag, answer})` while the server calls back into the caller.
-`NoWaitCycle` reports a cycle at once when no process outside it has a tag
-of its calls, or can get one from a message, a timer or a shared table.
-When one has, that process may answer. If the check finds nothing else, a
-second search asks for each such state whether some continuation has an
-answer. A cycle that has none is reported too, also when the helper keeps
-running, and a third search finds the shortest run to it. Each of these
-searches has the scenario's timeout. If one runs out, or more than 30,000
-steps start in such a cycle, the check is inconclusive. A random search does
-not ask the second question.
+A server may give a helper the caller's `from` and then call back into
+the caller. The caller still waits even if the server returned
+`{:noreply, state}` and made the call from a later callback. The helper
+can break the cycle with `GenServer.reply(from, answer)`,
+`:gen_server.reply/2`, `:gen_statem.reply/2` or a plain
+`send(caller, {tag, answer})`.
 
-Explicit `GenServer.reply/2` and its OTP equivalents still disable
-`NoWaitCycle`. TLC checks for deadlocks in either case.
+`NoWaitCycle` checks local calls whose timeouts cannot fire within the
+remaining budget. A reply already in the mailbox or on its way breaks
+the wait. If nobody outside the cycle has a reply tag or can get one,
+the check reports the cycle immediately. Otherwise, when the main
+search finds no other violation, a second search asks whether an answer
+is reachable from each such state. A helper that keeps the tag and loops
+forever can leave the cycle stuck even though TLC sees a process that
+can keep running. A third search finds the trace to an unanswered cycle.
+
+Each search has the scenario's timeout. A timeout or more than 30,000
+steps starting in pending cycles makes the check inconclusive. A random
+search skips the follow-up, so it can miss a helper that never answers.
+TLC also checks for deadlocks when `skip_generic: ["NoWaitCycle"]` is set.
 
 ## A property as an Elixir function
 

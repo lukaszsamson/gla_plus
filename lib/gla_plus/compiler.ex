@@ -577,7 +577,6 @@ defmodule GlaPlus.Compiler do
             segments: [],
             diagnostics: [],
             assumptions: [],
-            deferred_reply: false,
             # closures: %{id, arity, ncap, op}
             funs: [],
             # receives: {continuation segment, predicate operator}
@@ -1025,8 +1024,7 @@ defmodule GlaPlus.Compiler do
          timer_sites: Enum.sort(st.timer_sites),
          effect_closures: Process.get(:gla_effect_closures, false),
          spawns: Process.get(:gla_spawns, false),
-         via: Process.get(:gla_via_ops),
-         deferred_reply: Process.get(:gla_deferred_reply, false)
+         via: Process.get(:gla_via_ops)
        }}
     after
       for key <- [
@@ -1037,7 +1035,6 @@ defmodule GlaPlus.Compiler do
             :gla_trace_ets,
             :gla_cores,
             :gla_entries,
-            :gla_deferred_reply,
             :gla_recops,
             :gla_callees,
             :gla_recursive,
@@ -6265,12 +6262,6 @@ defmodule GlaPlus.Compiler do
         end)
 
       mod in [GenServer, :gen_server, :gen_statem] and fun == :reply and arity == 2 ->
-        Process.put(:gla_deferred_reply, true)
-
-        assume(
-          "GenServer.reply/2 is used, so a reply token may be held by a third process: the wait-for-cycle check is off, deadlocks are found by TLC's deadlock check only"
-        )
-
         effect("OReply", vs, ctx, k, {"TAtom(\"ok\")", no_fv()})
 
       {mod, fun, arity} in [{:erlang, :send, 2}, {:erlang, :!, 2}] ->

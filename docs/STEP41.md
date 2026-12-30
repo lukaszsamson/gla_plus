@@ -10630,7 +10630,7 @@ Limits:
 - `NoWaitCycle` takes a server that has the call in its callback for the one that owes
   the answer. A program in which it hands the tag to another process, and that one
   answers by hand while the server calls the caller, can be reported wrongly (until
-  step 217). With `GenServer.reply/2` in the program the check is off.
+  step 217). With `GenServer.reply/2` in the program the check was off at this step.
 
 Validation. On the kernel before the step, 60 of the 152 tests of `step214_calls`, 156 of
 the 158 of `step214_replies` (cases share runs of TLC, and one that stops a check fails
@@ -10933,7 +10933,7 @@ failed, then searched all again without the states of that path.
 about 10 KB a step and gives up after 30,000 steps (inconclusive). A random
 search does not ask the second question. A tag that an outside process could
 read with `Process.info/2` or `:sys.get_state/1` from a process of the cycle is
-not looked for. The check is still off when the program has `GenServer.reply/2`.
+not looked for. The first version of step 217 still disabled the check for `GenServer.reply/2`.
 
 **Step 188's rule was too strict; the model was right.** In the run both servers
 have applied the names and told their lockers. The link goes, the `DOWN` takes
@@ -11015,8 +11015,8 @@ The comparisons of steps 215, 216 and 217 are in their sections.
 
 - A single-node replay script still reports what a kept client returned when it
   is killed later.
-- `NoWaitCycle` is off in a program that uses `GenServer.reply/2`; a random
-  search can miss a helper that holds a tag and never answers.
+- A random search can miss a helper that holds a tag and never answers.
+  The follow-up for explicit replies keeps `NoWaitCycle` enabled after this round.
 - A private function as `init/1`, in `apply/3` with the arguments in a variable,
   or given to `Task` or `Agent` stops the check where the BEAM gives `:undef`.
 - The lag of `Node.stop/1` is an assumption, not a step.

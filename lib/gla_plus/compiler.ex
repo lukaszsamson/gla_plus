@@ -7287,6 +7287,7 @@ defmodule GlaPlus.Compiler do
   def str(s) do
     "\"" <>
       (s
+       |> GlaPlus.TLC.Value.encode_string()
        |> String.replace("\\", "\\\\")
        |> String.replace("\"", "\\\"")
        # (written as TLA+ escapes: two atoms whose names differ by a

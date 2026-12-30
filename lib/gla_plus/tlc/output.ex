@@ -54,7 +54,10 @@ defmodule GlaPlus.TLC.Output do
         {:bound, Enum.at(m, 1)}
 
       m = Regex.run(~r/^"(GLA_UNSUPPORTED[^"]*)"$/m, raw) ->
-        {:assert, Enum.at(m, 1)}
+        {:assert, Value.decode_string(Enum.at(m, 1))}
+
+      m = Regex.run(~r/^Lexical error[^\n]*/m, raw) ->
+        {:error, hd(m)}
 
       raw =~ "Model checking completed. No error has been found." ->
         :no_error

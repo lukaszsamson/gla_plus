@@ -503,6 +503,7 @@ defmodule GlaPlus.Emit do
         &(&1
           |> String.replace("\\\"", "\"")
           |> String.replace("\\\\", "\\")
+          |> GlaPlus.TLC.Value.decode_string()
           |> String.to_atom())
       )
       |> Kernel.++(compiled.atoms)
@@ -607,6 +608,7 @@ defmodule GlaPlus.Emit do
     """
   end
 
+  defp ascii_name?("~u" <> _), do: false
   defp ascii_name?(<<c, rest::binary>>) when c in 32..126, do: ascii_name?(rest)
   defp ascii_name?(s), do: s == ""
 

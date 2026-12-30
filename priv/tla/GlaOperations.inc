@@ -17,10 +17,12 @@
 \*                with such a reference answers something it asked
 \*   gla_tab, gla_tabto  the same for the ids of the tables p creates
 \*   gla_made     what has no number: <<"links", q>>, <<"processes", q>>,
-\*                <<"names", <<name, q>>>> that came to be in a step of p, and
-\*                <<"messages", msg>> of a timer of the operation that has
-\*                fired. Only what is still there is kept, so what is given
-\*                back adds no states.
+\*                <<"names", <<name, q>>>> that came to be in a step of p.
+\*                Only what is still there is kept, so what is given back adds
+\*                no states.
+\* The message of a timer has the timer's reference beside it in the mailbox
+\* (GlaMarksTimers in GlaKernel.tla): an equal message of another origin is
+\* another one (step 216).
 \* ===========================================================================
 VARIABLE gla_ops
 GlaOpKey == TAtom("gla_operation")
@@ -31,14 +33,12 @@ GlaOpNumber(e, n) == n >= e.gla_from /\ (GlaOpRuns(e) \/ n < e.gla_to)
 \* the names p's node has given: registered ones and entries of registries
 GlaOpNames == {<<e[1], e[2]>> : e \in sys.reg} \cup {<<TTup(<<e.reg, e.key>>), e.pid>> : e \in RgView}
 GlaOpExit(p, q) == \E i \in 1..Len(mbox[p]) : mbox[p][i].k = "info" /\ IsTagged(mbox[p][i].msg, 3, "EXIT") /\ Elem(mbox[p][i].msg, 2) = TPid(q)
-GlaOpInfo(p, msg) == Cardinality({i \in 1..Len(mbox[p]) : mbox[p][i].k = "info" /\ mbox[p][i].msg = msg})
 
-\* whether something of gla_made is still there, or its message on its way
+\* whether something of gla_made is still there, or its EXIT on its way
 GlaOpThere(p, x) ==
   CASE x[1] = "links" -> Alive(p) /\ (x[2] \in LinkedTo(p) \/ GlaOpExit(p, x[2]) \/ \E d \in sys.doomed : d[1] = p /\ d[3] = x[2])
     [] x[1] = "processes" -> Alive(x[2])
-    [] x[1] = "names" -> Alive(p) /\ Alive(x[2][2]) /\ x[2] \in GlaOpNames
-    [] OTHER -> Alive(p) /\ GlaOpInfo(p, x[2]) > 0
+    [] OTHER -> Alive(p) /\ Alive(x[2][2]) /\ x[2] \in GlaOpNames
 
 \* what a step of p itself has made (the name of a process that it started
 \* goes with that process)
@@ -47,14 +47,9 @@ GlaOpNew(p) ==
   ELSE {<<"links", q>> : q \in LinkedTo(p)' \ LinkedTo(p)}
        \cup {<<"processes", q>> : q \in {q \in SpareSet : Unborn(q) /\ Alive(q)'}}
        \cup {<<"names", e>> : e \in {e \in GlaOpNames' \ GlaOpNames : Alive(e[2])}}
-\* the messages of timers of the operation that this step brings to p
-GlaOpFired(p, e) ==
-  {<<"messages", t.msg>> : t \in {t \in sys.timers : t.ref[1] = p /\ GlaOpNumber(e, t.ref[2])
-                                    /\ ~(\E u \in sys'.timers : u.ref = t.ref /\ ~u.done)
-                                    /\ GlaOpInfo(p, t.msg)' > GlaOpInfo(p, t.msg)}}
 
 GlaOpAfter(p, e, gla_ends) ==
-  LET made == e.gla_made \cup (IF GlaOpRuns(e) THEN GlaOpNew(p) ELSE {}) \cup GlaOpFired(p, e)
+  LET made == e.gla_made \cup (IF GlaOpRuns(e) THEN GlaOpNew(p) ELSE {})
   IN  [e EXCEPT !.gla_made = {x \in made : GlaOpThere(p, x)'},
                 !.gla_to = IF gla_ends THEN refc'[p] ELSE @,
                 !.gla_tabto = IF gla_ends THEN heap'[p].next ELSE @]
@@ -81,9 +76,12 @@ GlaOpRefIn(v, p, e) ==
   \/ IsList(v) /\ \E i \in 1..Len(v.l) : GlaOpRefIn(v.l[i], p, e)
   \/ IsImp(v) /\ (GlaOpRefIn(v.it, p, e) \/ \E i \in 1..Len(v.il) : GlaOpRefIn(v.il[i], p, e))
   \/ IsMap(v) /\ \E k \in DOMAIN v.m : GlaOpRefIn(k, p, e) \/ GlaOpRefIn(v.m[k], p, e)
+  \* (what a function has kept)
+  \/ IsFun(v) /\ \E i \in 1..Len(v.f[3]) : GlaOpRefIn(v.f[3][i], p, e)
+GlaOpHasRef(ref, p, e) == Len(ref) = 2 /\ ref[1] = p /\ GlaOpNumber(e, ref[2])
 GlaOpAnswers(m, p, e) ==
-  CASE m.k = "info" -> GlaOpRefIn(m.msg, p, e)
-    [] m.k = "reply" -> Len(m.ref) = 2 /\ m.ref[1] = p /\ GlaOpNumber(e, m.ref[2])
+  CASE m.k = "info" -> (GlaOpRefIn(m.msg, p, e) \/ ("gla_tm" \in DOMAIN m /\ GlaOpHasRef(m.gla_tm, p, e)))
+    [] m.k = "reply" -> (GlaOpHasRef(m.ref, p, e) \/ GlaOpRefIn(m.val, p, e))
     [] m.k \in {"cast", "call"} -> GlaOpRefIn(m.req, p, e)
     [] OTHER -> FALSE
 
@@ -103,7 +101,6 @@ GlaOpLeftOf(p, e) ==
                     LET gla_id == heap[p].tabs[t].id.e IN gla_id[1] = p /\ gla_id[2] >= e.gla_tab /\ gla_id[2] < e.gla_tabto}}
             \cup {<<"links", TPid(x[2])>> : x \in {x \in e.gla_made : x[1] = "links" /\ x[2] \in LinkedTo(p)}}
             \cup {<<"names", x[2][1]>> : x \in {x \in e.gla_made : x[1] = "names"}}
-            \cup {<<"messages", x[2]>> : x \in {x \in e.gla_made : x[1] = "messages"}}
             \* (a message through an alias that has ended is dropped or taken in
             \* later, AliasDrop: it is in the mailbox once it was taken in)
             \cup {<<"messages", AsTerm(mbox[p][i])>> : i \in {i \in {i \in 1..Len(mbox[p]) : ~Unseen(mbox[p][i])} :

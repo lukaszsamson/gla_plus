@@ -93,21 +93,30 @@ defmodule GlaPlus.Operation.Reason do
     end
   end
 
+  # (an equal message can be there too that is none of the operation's: the
+  # one of a timer has the reference of its timer beside it)
   defp left_text(trace, process, "messages", what) do
-    arrived =
-      since(trace, fn state ->
-        Enum.any?(Value.get(state.vars["mbox"], process) || [], &message?(&1, what))
-      end)
+    mailbox = fn state -> Value.get(state.vars["mbox"], process) || [] end
+    equal = trace |> List.last() |> mailbox.() |> Enum.filter(&message?(&1, what))
+    timed = Enum.find(equal, &match?([^process, _], Value.get(&1, "gla_tm")))
+    one = if refs(what) == [], do: timed || List.first(equal), else: List.first(equal)
+    arrived = since(trace, &(one in mailbox.(&1)))
 
     asked =
       for [^process, n] <- refs(what),
           step = first(trace, &(counter(&1, process) > n)),
           do: step
 
+    timer =
+      with true <- one == timed,
+           [_, n] <- Value.get(one, "gla_tm"),
+           do: " (its timer was started in #{step(first(trace, &(counter(&1, process) > n)))})",
+           else: (_ -> "")
+
     " and left the message #{short(what)} in its mailbox, which arrived in #{step(arrived)}" <>
       case asked do
         [made | _] -> " (its reference was made in #{step(made)})"
-        [] -> ""
+        [] -> timer
       end
   end
 

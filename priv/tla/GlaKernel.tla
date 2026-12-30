@@ -138,6 +138,12 @@ Remote(p, q) == GlaNodes # {} /\ q \in Procs /\ NodeAt(p) # NodeAt(q)
 GlaMailTravels == FALSE
 GlaMailTravelsOn == TRUE
 \* what p sends to q of its own node is on its way
+\* Laws.resources_released/2: the message of a timer has the timer's reference
+\* beside it (`gla_tm`) while it is in the mailbox, which no code reads, for
+\* two equal messages are not the same one (GlaOperations.inc). The config of
+\* such a check puts GlaMarksTimersOn in the place of this one.
+GlaMarksTimers == FALSE
+GlaMarksTimersOn == TRUE
 GlaLater(p, q) == GlaMailTravels /\ q \in Procs /\ q # p /\ ~Remote(p, q)
 \* ... or q is of another node
 GlaAway(p, q) == Remote(p, q) \/ GlaLater(p, q)
@@ -670,6 +676,7 @@ GlaIdleAgain(s, p) ==
 TimerHas(t) == ~(IsPid(t.to) /\ PidOf(t.to) \in Procs /\ ~status[PidOf(t.to)].alive)
 Info(msg) == [k |-> "info", msg |-> msg]
 ExitMsg(from, reason) == Info(TTup(<<TAtom("EXIT"), TPid(from), reason>>))
+GlaTimed(t) == IF GlaMarksTimers THEN [k |-> "info", msg |-> t.msg, gla_tm |-> t.ref] ELSE Info(t.msg)
 \* monitor(process, P, [{tag, Tag}]): the message has Tag where 'DOWN' is
 \* (gen_server:multi_call and erpc:multicall monitor so, and what they
 \* leave in the mailbox is no {'DOWN', ...} that a handle_info/2 or a
@@ -4361,7 +4368,7 @@ Fire(t) ==
                             out |-> <<"timer", t.msg>>, loc |-> ""])
                       /\ UNCHANGED <<heap, sys>>
                  ELSE /\ mbox' = [mbox EXCEPT ![q] = Append(@,
-                                   IF t.ev = NoneT THEN Info(t.msg)
+                                   IF t.ev = NoneT THEN GlaTimed(t)
                                    ELSE [k |-> "event", type |-> t.ev, content |-> t.msg,
                                          ref |-> t.ref, nm |-> t.nm])]
                       \* the answer to an asynchronous cancel that came too
@@ -4384,7 +4391,7 @@ Land(t) ==
      IN  IF q # NoProc /\ Alive(q) /\ Len(mbox[q]) >= MaxMailbox
          THEN Halt(<<"overflow", "mailbox", q>>, lst) /\ UNCHANGED <<heap, sys>>
          ELSE /\ mbox' = IF q = NoProc \/ ~Alive(q) THEN mbox
-                         ELSE [mbox EXCEPT ![q] = Append(@, Info(t.msg))]
+                         ELSE [mbox EXCEPT ![q] = Append(@, GlaTimed(t))]
               /\ sys' = [sys EXCEPT !.timers = @ \ {t}]
               /\ last' = lst
               /\ UNCHANGED <<status, st, frame, result, refc, heap, halt>>

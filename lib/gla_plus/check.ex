@@ -648,7 +648,8 @@ defmodule GlaPlus.Check do
         if(scenario.async_signals == :all,
           do: [GlaMailTravels: "<- GlaMailTravelsOn"],
           else: []
-        )
+        ) ++
+        if(operations?(scenario), do: [GlaMarksTimers: "<- GlaMarksTimersOn"], else: [])
 
     if compiled.branches do
       diagnostics = Map.new(compiled.diagnostics, &{&1.id, unsupported_text(&1)})

@@ -585,14 +585,11 @@ defmodule GlaPlus.Replay.Nodes do
       not born?(vars, name) ->
         :not_started
 
-      not server? and result(vars, name) != :"$none" ->
+      not server? and Value.get(Value.get(vars["frame"], {:mv, to_string(name)}), "pc") == "done" ->
         {:ok, result(vars, name)}
 
       reason = dead(vars, name) ->
         {:exit, elem(reason, 0)}
-
-      server? and term(Value.get(vars["st"], {:mv, to_string(name)})) == :"$none" ->
-        {:alive, :waiting}
 
       true ->
         alive(name, vars)
@@ -2619,24 +2616,25 @@ defmodule GlaPlus.Replay.Nodes do
     )
   end
 
-  defp born?(vars, p) do
-    case Keyword.get(procs(vars), p) do
-      {:rec, %{"alive" => true}} -> true
-      {:rec, %{"reason" => reason}} -> term(reason) not in [:"$unborn", :"$none"]
-      _ -> false
+  # Only the kernel tags its own lifecycle records with lc. A program
+  # can exit with the same atom and still counts as having run.
+  defp status(vars, p) do
+    case Value.get(vars["status"], {:mv, to_string(p)}) do
+      {:rec, %{"lc" => true, "reason" => {:rec, %{"a" => "$unborn"}}}} -> nil
+      {:rec, status} -> status
+      _ -> nil
     end
   end
 
+  defp born?(vars, p), do: status(vars, p) != nil
+
   @doc false
-  def alive?(vars, p), do: match?({:rec, %{"alive" => true}}, Keyword.get(procs(vars), p))
+  def alive?(vars, p), do: match?(%{"alive" => true}, status(vars, p))
 
   defp dead(vars, p) do
-    case Keyword.get(procs(vars), p) do
-      {:rec, %{"alive" => false, "reason" => reason}} ->
-        if term(reason) in [:"$unborn", :"$none"], do: nil, else: {term(reason)}
-
-      _ ->
-        nil
+    case status(vars, p) do
+      %{"alive" => false, "reason" => reason} -> {term(reason)}
+      _ -> nil
     end
   end
 

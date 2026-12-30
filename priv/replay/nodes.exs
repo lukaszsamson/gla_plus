@@ -128,19 +128,27 @@ defmodule GlaReplay.Gate do
 
   def effect("multi_monitor", m, f, [:process, _, [tag: tag]] = args, loc) do
     stop({:before, "monitor", args, loc})
-    ref = apply(m, f, args)
-    :ets.insert(:gla_gates, {{self(), tag, ref}, :monitor})
-    stop(:after)
-    ref
+
+    try do
+      ref = apply(m, f, args)
+      :ets.insert(:gla_gates, {{self(), tag, ref}, :monitor})
+      ref
+    after
+      stop(:after)
+    end
   end
 
   def effect("erpc", :erlang, :spawn_request, [site, :erpc, f, args, opts], loc) do
     stop({:before, "erpc", [site], loc})
-    ref = :erlang.spawn_request(site, __MODULE__, :worker, [self(), f, args], opts)
-    tag = :proplists.get_value(:reply_tag, opts, :spawn_reply)
-    :ets.insert(:gla_gates, {{self(), tag, ref}, site})
-    stop(:after)
-    ref
+
+    try do
+      ref = :erlang.spawn_request(site, __MODULE__, :worker, [self(), f, args], opts)
+      tag = :proplists.get_value(:reply_tag, opts, :spawn_reply)
+      :ets.insert(:gla_gates, {{self(), tag, ref}, site})
+      ref
+    after
+      stop(:after)
+    end
   end
 
   # The lock client is OTP's global module. Leave its local probe,
@@ -260,17 +268,24 @@ defmodule GlaReplay.Gate do
 
   def effect("spawn", m, f, [fun], loc) when is_function(fun, 0) do
     stop({:before, "spawn", [fun], loc})
-    result = apply(m, f, [fn -> run(fun, false) end])
-    stop(:after)
-    result
+
+    try do
+      apply(m, f, [fn -> run(fun, false) end])
+    after
+      stop(:after)
+    end
   end
 
+  # The caller can rescue an error and go straight to another effect.
+  # Keep the stop between them even when the call raises.
   def effect(op, m, f, args, loc) do
     stop({:before, op, args, loc})
-    result = apply(m, f, args)
 
-    stop(:after)
-    result
+    try do
+      apply(m, f, args)
+    after
+      stop(:after)
+    end
   end
 
   defp resolve(fun, name, remote, local) do

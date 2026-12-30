@@ -827,6 +827,17 @@ DropDown(D, p, ref) == LET ds == {d \in D : DownOnWay(p, d, ref)}
 GlaMonitors(p, ref) ==
   \/ \E m \in sys.mons : m.ref = RefOf(ref) /\ m.by = p
   \/ \E d \in sys.doomed : (d[3] = p /\ MonSignal(d, RefOf(ref))) \/ DownOnWay(p, d, ref)
+\* What demonitor/2 with info says of a monitor that is there: false for one
+\* of {Name, Node} without a connection to that node, as it is while that is
+\* being made (bif.c, demonitor: the node is looked up among the connected
+\* ones). The monitor is gone and no DOWN comes, there as here.
+GlaMonInfo(p, ref) ==
+  /\ GlaMonitors(p, ref)
+  /\ GlaNodes # {} =>
+       LET objs == {m.obj : m \in {m \in sys.mons : m.ref = RefOf(ref) /\ m.by = p}}
+                   \cup {d[6] : d \in {d \in sys.doomed : d[3] = p /\ Len(d) = 7 /\ MonSignal(d, RefOf(ref))}}
+                   \cup {Elem(d[2].msg, 4) : d \in {d \in sys.doomed : DownOnWay(p, d, ref)}}
+       IN  ~\E t \in objs : GlaNowhere(t) \/ (FarName(p, t) /\ {NodeAt(p), Elem(t, 2)} \notin sys.conn)
 \* The mailbox q of p after the flush of demonitor/2. When the monitor was
 \* there nothing is flushed. Else the first message {_, Ref, _, _, _} goes,
 \* whatever its first element is (erts_internal:flush_monitor_messages/3).
@@ -1582,13 +1593,14 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE SysOk(Bool(\E a \in sys.als : a.ref = RefOf(g2[1]) /\ a.ref[1] = p),
                     [sys EXCEPT !.als = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p}], mb)
     [] op = "demonitor" ->       \* demonitor(ref) or demonitor(ref, [:flush])
-         IF ~IsRef(g2[1]) THEN SysBad
+         \* (a reference that another node made is a badarg)
+         IF ~IsRef(g2[1]) \/ Remote(p, RefOf(g2[1])[1]) THEN SysBad
          ELSE IF Len(g2) = 2 /\ ~(IsList(g2[2]) /\ \A i \in 1..Len(g2[2].l) :
                                        g2[2].l[i] \in {TAtom("flush"), TAtom("info")})
          THEN SysUnsup("demonitor/2 with options other than :flush and :info is not modelled")
          \* (with :info: whether the monitor was there to be removed)
          ELSE IF Len(g2) = 2 /\ \E i \in 1..Len(g2[2].l) : g2[2].l[i] = TAtom("info")
-         THEN SysOk(Bool(GlaMonitors(p, g2[1])),
+         THEN SysOk(Bool(GlaMonInfo(p, g2[1])),
                     [sys EXCEPT !.mons = {m \in @ : m.ref # RefOf(g2[1]) \/ m.by # p},
                                 !.doomed = IF RefOf(g2[1])[1] = p THEN DropDown(DropMon(@, RefOf(g2[1])), p, g2[1]) ELSE @,
                                 !.als  = {a \in @ : a.ref # RefOf(g2[1]) \/ a.ref[1] # p
@@ -1644,7 +1656,7 @@ SysCall(p, op, g2, mb, loc) ==
                                     fly |-> FALSE]}], mb))
     [] op = "read_timer" ->      \* the time left, or false
          IF ~IsRef(g2[1]) THEN SysBad
-         ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.gone /\ ~t.done /\ ~t.fly /\ TimerHas(t)}
+         ELSE LET hit == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~Remote(p, t.ref[1]) /\ ~t.gone /\ ~t.done /\ ~t.fly /\ TimerHas(t)}
               IN  IF hit = {} THEN SysOk(False, sys, mb)
                   ELSE SysOk(TimeLeft(CHOOSE t \in hit : TRUE), sys, mb)
     [] op = "cancel_timer" ->
@@ -1652,7 +1664,8 @@ SysCall(p, op, g2, mb, loc) ==
          ELSE IF Len(g2) = 2 /\ (~IsList(g2[2]) \/ \E i \in 1..Len(g2[2].l) :
                       ~(IsTup(g2[2].l[i], 2) /\ Elem(g2[2].l[i], 1) \in {TAtom("info"), TAtom("async")}
                         /\ IsBool(Elem(g2[2].l[i], 2)))) THEN SysBad
-         ELSE LET all == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~t.fly /\ ~t.gone /\ ~t.done}
+         ELSE \* (a timer is its node's: of another node's reference it is false)
+              LET all == {t \in sys.timers : t.ref = RefOf(g2[1]) /\ ~Remote(p, t.ref[1]) /\ ~t.fly /\ ~t.gone /\ ~t.done}
                   hit == {t \in all : TimerHas(t)}
                   sys0 == [sys EXCEPT !.timers = @ \ (all \ hit)]
                   opts == IF Len(g2) = 2 THEN g2[2].l ELSE <<>>
@@ -1669,7 +1682,7 @@ SysCall(p, op, g2, mb, loc) ==
                   THEN SysEnq(TAtom("ok"), sys0, mb, p, nack)
                   ELSE IF async
                   THEN SysOk(TAtom("ok"), [sys0 EXCEPT !.timers = (@ \ hit) \cup marked], mb)
-                  ELSE IF quiet THEN SysOk(TAtom("ok"), [sys0 EXCEPT !.timers = @ \ hit], mb)
+                  ELSE IF quiet /\ ~Remote(p, RefOf(g2[1])[1]) THEN SysOk(TAtom("ok"), [sys0 EXCEPT !.timers = @ \ hit], mb)
                   ELSE IF hit = {} THEN SysOk(False, sys0, mb)
                   ELSE SysOk(TimeLeft(CHOOSE t \in hit : TRUE),
                              [sys0 EXCEPT !.timers = @ \ hit], mb)

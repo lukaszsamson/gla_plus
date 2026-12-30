@@ -3429,7 +3429,7 @@ Settle(p, o, stk) ==
       \* catches the error: the handler is a step of its own (as in the
       \* compiler's propagate, for a try in the same function).
       ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0
-              /\ GlaSharedEts /\ o.h.uses > 0 /\ o.h.out = <<>>
+              /\ o.h.uses > 0 /\ o.h.out = <<>>
       THEN Settle(p, OYield(s[i].k, WithRaise(s[i].env, o.class, o.raw), o.h, o.loc),
                   SubSeq(s, i + 1, Len(s)))
       ELSE IF o.tag = "exit" /\ "class" \in DOMAIN o /\ ~Uncatchable(o.raw) /\ i > 0

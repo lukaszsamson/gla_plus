@@ -227,8 +227,8 @@ defmodule Fix.NodeSteps110 do
   end
 
   # ---- the start of a sleep after an :ets.new/2 that finds the name taken.
-  # Without shared_ets that look at a name is no step of its own, and the
-  # process that has the name can give it up.
+  # The owner can give up the name before or after the attempt, even
+  # without shared_ets.
   def takes_beside(b, _c) do
     receive do
       :go -> :ok

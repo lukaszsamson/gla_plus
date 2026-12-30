@@ -713,8 +713,9 @@ EtsNew(self, name, opts, h) ==
                    owner |-> self, name |-> name, id |-> [e |-> <<self, h.next>>],
                    prot |-> EtsProt(opts.l),
                    heir |-> EtsHeir(opts.l), fixed |-> <<>>]
-           \* (others see that a name is there: a use, like one of the table)
-           gla_seen == GlaSharedEts /\ IsAtom(tid)
+           \* The name is shared even when only the owner can use the table.
+           \* Another process can claim it, or release it after a failed claim.
+           gla_seen == IsAtom(tid)
        IN  IF HasTab(h, tid)               \* the name is taken
            THEN IF gla_seen THEN GlaBadArgUsed(h) ELSE BadArg
            ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab),
@@ -741,6 +742,7 @@ EtsNew(self, name, opts, h) ==
 TabUsed(self, t, w, tab, r, h) ==
   IF "h" \in DOMAIN r
      /\ \/ GlaSharedEts /\ tab.prot # "private"
+        \/ t \notin DOMAIN r.h.tabs /\ (GlaSharedEts \/ IsAtom(t))
         \/ /\ w /\ GlaWriteStep(self)
            /\ tab.heir # NoHeir \/ (t \in DOMAIN r.h.tabs /\ r.h.tabs[t].heir # NoHeir)
   THEN [r EXCEPT !.h.uses = @ + 1]
@@ -833,9 +835,7 @@ EtsTake(self, t, k, h) ==
 
 EtsDelete1(self, t, h) ==
   WithTabW(self, t, h, LAMBDA tab :
-    OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]],
-                        \* info/2 can see the deletion even by reference
-                        !.uses = IF GlaSharedEts /\ tab.prot = "private" THEN @ + 1 ELSE @]))
+    OkH(True, [h EXCEPT !.tabs = [x \in DOMAIN h.tabs \ {t} |-> h.tabs[x]]]))
 
 EtsDeleteObject(self, t, obj, h) ==
   WithTabW(self, t, h, LAMBDA tab :

@@ -1660,15 +1660,17 @@ defmodule GlaPlus.Compiler do
     do: {"ORaise(#{class}, #{reason}, #{heap()}, #{loc()})", MapSet.union(fv, cfv)}
 
   # The error result `r` of an operator, passed on unchanged.
-  defp propagate(%{mode: :guard}, r), do: {"GuardErr(#{r}.v)", MapSet.new([r])}
+  defp propagate(ctx, r, op \\ nil)
 
-  defp propagate(%{mode: :fun}, r),
+  defp propagate(%{mode: :guard}, r, _), do: {"GuardErr(#{r}.v)", MapSet.new([r])}
+
+  defp propagate(%{mode: :fun}, r, _),
     do: {"GlaError(#{r}, #{heap()})", MapSet.new([r])}
 
-  # With shared tables the failed operation was a use of a table: the
-  # handler starts a step of its own.
-  defp propagate(%{catch: c} = ctx, r) do
-    if Process.get(:gla_shared_ets) == true do
+  # A failed operation can observe a shared table or a name clash.
+  # Start the handler in its own step if the operation counted a use.
+  defp propagate(%{catch: c} = ctx, r, op) do
+    if Process.get(:gla_shared_ets) == true or op == "EtsNew" do
       class = fresh("x")
       reason = fresh("x")
 
@@ -1690,7 +1692,7 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  defp propagate(_ctx, r),
+  defp propagate(_ctx, r, _),
     do: {"GlaRaise(#{r}, #{heap()}, #{loc()})", MapSet.new([r])}
 
   defp raise_to(c, class, reason, heap, fv) do
@@ -5485,6 +5487,10 @@ defmodule GlaPlus.Compiler do
       is_map_key(Process.get(:gla_yield_after, %{}), mfa) ->
         true
 
+      # A named table reserves its name even without shared_ets.
+      mfa in [{:ets, :new, 2}, {:ets, :delete, 1}] and Process.get(:gla_ets_steps) == false ->
+        true
+
       mod == :ets and Process.get(:gla_ets_steps) == true and is_map_key(@ets, {fun, a}) ->
         true
 
@@ -6275,10 +6281,12 @@ defmodule GlaPlus.Compiler do
   # An operator that may change the heap: it takes the current heap as its
   # last argument and returns OkH(value, heap) or Err(reason).
   defp hbif(op, vs, ctx, k, uses_tables \\ true) do
-    # giving a table away sends a message: always the last thing in a step
+    # Giving a table away sends a message. Creating and deleting a named
+    # table change the names available to others. Settle skips the yield
+    # for unnamed tables when there was no shared use.
     {_, kf} =
       cond do
-        op == "EtsGiveAway" -> step_end(ctx, k, true)
+        op in ["EtsGiveAway", "EtsNew", "EtsDelete1"] -> step_end(ctx, k, true)
         uses_tables -> step_end(ets_trace(ctx, op, vs), k)
         true -> k
       end
@@ -6287,7 +6295,7 @@ defmodule GlaPlus.Compiler do
     rv = {"#{r}.v", MapSet.new([r])}
     call = "#{op}(#{codes(vs)}, #{heap()})"
     {kc, kfv} = with_heap("#{r}.h", fn -> kf.(rv) end)
-    {ec, efv} = propagate(ctx, r)
+    {ec, efv} = propagate(ctx, r, op)
 
     {bind_result(r, call, kc, ec),
      kfv |> MapSet.union(efv) |> MapSet.delete(r) |> MapSet.union(fvs(vs))}

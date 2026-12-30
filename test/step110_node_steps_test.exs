@@ -240,16 +240,34 @@ defmodule GlaPlus.Step110NodeStepsTest do
   end
 
   @tag :full
-  test "a sleep whose step read what a process of its node changes: found, and checked apart" do
+  test "a name clash and a sleep are separate steps even without shared_ets" do
+    {_, together} = doze_name()
+    assert together?(together)
+  end
+
+  @tag :full
+  test "GlaDozeOk catches a name clash wrongly folded into a sleep" do
+    # A refused claim leaves the heap unchanged. Treating every such use
+    # as local puts the claim back in the sleep's step.
+    GlaPlus.Fuzz.Race.with_kernel(
+      {~S|o.h.out = <<>> /\ (GlaAlone(p) \/ Filed(p, o.h) = heap)|,
+       ~S|o.h.out = <<>> /\ GlaAlone(p)|},
+      fn ->
+        {apart, together} = doze_name()
+        assert %{distinct: n, why: "GlaDozeOk"} = together.stats.node_steps_first
+        assert n < apart.stats.distinct
+        refute together?(together)
+      end
+    )
+  end
+
+  defp doze_name do
     {apart, together} =
       both("doze_name", [:takes_beside, :gives_up, :idle],
         nodes: [a: [:alice, :bob], b: [:carol]]
       )
 
     assert ends(together, :alice) == [{:ok, false}, {:ok, true}]
-    # GlaDozeOk failed in the first run, where the name was given up
-    assert %{distinct: n, why: "GlaDozeOk"} = together.stats.node_steps_first
-    assert n < apart.stats.distinct
-    refute together?(together)
+    {apart, together}
   end
 end

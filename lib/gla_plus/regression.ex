@@ -12,10 +12,12 @@ defmodule GlaPlus.Regression do
       |> String.replace(~r/[^a-zA-Z0-9]+/, "_")
       |> String.slice(0, 200)
 
+    # Identically named files in different directories may compile together.
+    suffix = :crypto.hash(:sha256, Path.expand(file)) |> Base.encode16() |> binary_part(0, 12)
     title = String.slice("regression for #{result.property || "counterexample"}", 0, 200)
 
     source = """
-    defmodule GlaPlus#{Macro.camelize(name)}Test do
+    defmodule GlaPlus#{Macro.camelize(name)}Test#{suffix} do
       use ExUnit.Case, async: false
 
       # Translation and each TLC search have their own time limits.

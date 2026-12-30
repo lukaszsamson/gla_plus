@@ -95,6 +95,9 @@ defmodule Mix.Tasks.Gla.Check do
       )
     end
 
+    if opts[:timeout] && opts[:timeout] <= 0,
+      do: cannot_run("--timeout must be a positive integer", [])
+
     if file = opts[:export_test] do
       unless length(paths) == 1 and String.ends_with?(file, "_test.exs"),
         do: cannot_run("--export-test needs one scenario and a path ending in _test.exs", [])
@@ -198,7 +201,13 @@ defmodule Mix.Tasks.Gla.Check do
   end
 
   defp workers("auto"), do: "auto"
-  defp workers(n), do: String.to_integer(n)
+
+  defp workers(n) do
+    case Integer.parse(n) do
+      {count, ""} when count > 0 -> count
+      _ -> raise ArgumentError, "--workers must be a positive integer or auto"
+    end
+  end
 
   defp diagnose(result, scenario, html?) do
     Mix.shell().info(

@@ -120,6 +120,12 @@ defmodule GlaPlus.Diff do
       s.app_env != [] ->
         {:incomplete, "cannot compare a scenario with app_env:"}
 
+      map_size(s.timer_budgets) > 0 ->
+        {:incomplete, "BEAM trials cannot enforce timer_budgets:"}
+
+      later_registration?(s) ->
+        {:incomplete, "a later server is registered after an earlier init/1 in BEAM trials"}
+
       s.allow_crash or s.skip_generic != [] ->
         {:incomplete, "requires all generic safety checks"}
 
@@ -141,6 +147,14 @@ defmodule GlaPlus.Diff do
       true ->
         {:ok, s, Loader.compile_files(s.files)}
     end
+  end
+
+  # All client names and the first server name exist before its init/1.
+  # The model also installs every later server name up front.
+  defp later_registration?(s) do
+    (s.servers ++ s.statems)
+    |> Enum.drop(1)
+    |> Enum.any?(fn {name, _} -> name in s.registered end)
   end
 
   # Measure the set of joint outcomes, even if a property of the original

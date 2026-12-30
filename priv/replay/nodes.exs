@@ -287,9 +287,13 @@ defmodule GlaReplay.Gate do
     end)
   end
 
-  defp local_members?(pids) when is_list(pids), do: Enum.all?(pids, &local_member?/1)
-  defp local_members?(pid), do: local_member?(pid)
-  defp local_member?(pid), do: is_pid(pid) and node(pid) == node()
+  defp local_members?(pid) when is_pid(pid), do: node(pid) == node()
+  defp local_members?([]), do: true
+
+  defp local_members?([pid | rest]) when is_pid(pid) and node(pid) == node() and is_list(rest),
+    do: local_members?(rest)
+
+  defp local_members?(_), do: false
 
   # A caller can rescue an error and go straight to another effect.
   # Keep the stop between them. An uncaught error that ends this step

@@ -10948,12 +10948,20 @@ connected the nodes with both servers held in front of it in 15 of 20 runs on
 OTP 27, 15 of 20 on 28 and 11 of 20 on 29. In the others the locker waited for its
 own server, which was held.
 
-**Step 127's controls `timer` and `due` are gone.** Since step 216 a timer, `:pg`
+**Step 127's mutants `timer` and `due` lose nothing.** Since step 216 a timer, `:pg`
 and `Registry` wait for `Calm` only, which does not look at messages between nodes.
 So they commute with a send that goes first, and the mutated rule is equivalent.
 With both the guard `~GlaSettles({})` and the clause of `gla_far.bad` left out, 36
 generated programs and 24 grown ones had the ends of the steps apart. The guard
-stays in the kernel: it costs a second search at times, and loses nothing.
+stays in the kernel: it costs a second search at times, and loses nothing. The two
+tests stay as checks of the order. Two new mutants pass wrongly, as a control has
+to: one without the `noproc` clause of `GlaFarOk`, one that looks at the nodes
+ahead of a send that connects them.
+
+**A named table takes its name for everybody.** Without `shared_ets` a claim, a
+failed claim and `:ets.delete/1` of a named table were no steps, so a process
+could not find the name taken once and free the next time. They end a step now,
+for private tables too. Step 110's `doze_name` keeps both ends without a retry.
 
 **Integers outside TLC's range.** `:gen_server.receive_response/2` compares its
 timeout with 4294967295, and the check stopped there. A comparison with such a

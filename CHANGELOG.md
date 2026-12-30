@@ -32,6 +32,9 @@
 - Calls that wait for each other in a cycle are no counterexample of
   `NoWaitCycle` when a process outside the cycle answers one of them. A cycle
   is still reported if that process has the tag and never answers.
+- Creating a named ETS table, finding its name taken and deleting it are steps
+  without `shared_ets` too, also for private tables. Before, a check could miss
+  that another process claims the name in between.
 - A comparison with an integer literal outside TLC's range (`T =< 4294967295`)
   works. `:gen_server.receive_response/2`, `:timer` and `:erpc` have such
   guards. Arithmetic with one still stops the check.

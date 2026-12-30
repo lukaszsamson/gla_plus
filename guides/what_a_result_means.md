@@ -266,8 +266,10 @@ Use a one-node scenario with an exhaustive search and no stubs,
 replacement `ebin` paths or disabled safety checks. Return plain data.
 The command cannot compare pids, references, ports or functions.
 By default each trial gets five seconds after boot.
-Change that with `--timeout SECONDS`. Loading the scenario and compiling
-its files gets 30 seconds. The model uses the scenario's limits, with
+Change that with `--timeout SECONDS`. Each peer has 30 seconds to boot
+and 15 seconds to start Elixir. A timeout in either phase makes the
+comparison incomplete. Loading the scenario and compiling its files
+gets 30 seconds. The model uses the scenario's limits, with
 an overall deadline allowing for translation, two searches and 30 seconds
 of overhead.
 

@@ -10604,9 +10604,9 @@ with `:calling_self` on OTP 27. The model asks which OTP it runs on.
 **`demonitor(ref, [:info])` of a name (2A10).** `false` while there is no connection to
 the node, and the monitor is gone, with no `DOWN`. A monitor of a pid gives `true`. The
 documentation says `false` means that the monitor was not found, so a caller that takes
-it for "the DOWN message is in the mailbox" and waits for that waits for ever. The code
-(`demonitor` in `bif.c`: the entry of a node that is not connected is not found) is the
-same on OTP 27, 28 and 29. The model has the outcomes of a connection that is faster than
+it for "the DOWN message is in the mailbox" and waits for that waits for ever. Real nodes
+of OTP 27, 28 and 29 all do it (`demonitor` in `bif.c` looks the node up among those that
+are connected). The model has the outcomes of a connection that is faster than
 `demonitor/2`, and of a `DOWN` that is, too; real nodes have not shown them.
 
 **References of another node (ASTRA 8).** `read_timer` and `cancel_timer` give `false`,
@@ -10628,3 +10628,12 @@ Limits:
   the answer. A program in which it hands the tag to another process, and that one
   answers by hand while the server calls the caller, can be reported wrongly. With
   `GenServer.reply/2` in the program the check is off.
+
+Validation. On the kernel before the step, 60 of the 152 tests of `step214_calls`, 156 of
+the 158 of `step214_replies` (cases share runs of TLC, and one that stops a check fails
+the others of its run) and 8 of the 10 test groups of that time of `step214_nodes` fail.
+The three files on OTP 27 and OTP 29: 324 passed on each. The 119 other test files that
+use an operation of this step, and these three, full tier on OTP 28: 2,272 passed.
+`PARTS=4 scripts/check.sh`: 727 passed. `scripts/compare_checks.sh` against `90f5605`:
+104 checks, 3 different, all only in the line numbers of `prelude.ex` in the trace and
+the states. The whole matrix was not run.

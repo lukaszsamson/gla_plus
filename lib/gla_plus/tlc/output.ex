@@ -70,7 +70,7 @@ defmodule GlaPlus.TLC.Output do
 
       true ->
         message =
-          case Regex.run(~r/(?:Error:|\*\*\* Errors?:)[\s\S]{0,600}/, raw) do
+          case Regex.run(~r/(?:Error:|\*\*\* Errors?:)[\s\S]{0,600}/u, raw) do
             [m] -> String.trim(m)
             _ -> raw |> String.split("\n") |> Enum.take(-15) |> Enum.join("\n")
           end

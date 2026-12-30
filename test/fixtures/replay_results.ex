@@ -15,4 +15,21 @@ defmodule Fix.ReplayResults do
 
     send(self(), value)
   end
+
+  def calls(peer) do
+    :badarg = caught(fn -> :pg.which_groups(:absent) end)
+    {:noproc, _} = caught(fn -> :pg.join(:absent, :group, self()) end)
+    {:nolocal, ^peer} = caught(fn -> :pg.join(:group, peer) end)
+    :function_clause = caught(fn -> :global.register_name(:test, :bad_pid) end)
+    :function_clause = caught(fn -> :global.re_register_name(:test, self(), :bad_method) end)
+    send(self(), :caught)
+  end
+
+  defp caught(fun) do
+    fun.()
+  catch
+    _, reason -> reason
+  end
+
+  def no_scope, do: :pg.which_groups(:absent)
 end

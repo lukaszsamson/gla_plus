@@ -2070,6 +2070,19 @@ defmodule GlaPlus.Replay.Nodes do
       end
 
     step =
+      if match?("pg_" <> _, op) or match?("gn_" <> _, op) do
+        env = vars["frame"] |> Value.get(last["p"]) |> Value.get("env")
+
+        case Value.get(env, "gla_raise") do
+          [kind, reason] -> Map.put(step, :raises, {term(kind), term(reason)})
+          _ when dead? -> Map.put(step, :raises, :uncaught)
+          _ -> step
+        end
+      else
+        step
+      end
+
+    step =
       case {op, w.waits[p]} do
         {"timed_out", time} when is_integer(time) and time <= 2000 ->
           Map.put(step, :after, time)

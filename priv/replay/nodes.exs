@@ -198,6 +198,18 @@ defmodule GlaReplay.Gate do
     result
   end
 
+  # These argument checks precede any call to a scope or registrar.
+  # The model runs them in the caller's turn, with no separate step.
+  def effect(op, :global, f, [_, pid | _] = args, _)
+      when op in ["gn_register", "gn_replace"] and not is_pid(pid),
+      do: apply(:global, f, args)
+
+  def effect(op, :global, f, [_, _, method] = args, _)
+      when op in ["gn_register", "gn_replace"] and not is_function(method, 3) and
+             not (is_tuple(method) and tuple_size(method) == 2 and
+                    is_atom(elem(method, 0)) and is_atom(elem(method, 1))),
+      do: apply(:global, f, args)
+
   def effect("gn_" <> _ = op, :global, f, args, loc) do
     args =
       case args do
@@ -208,19 +220,19 @@ defmodule GlaReplay.Gate do
           args
       end
 
-    stop({:before, op, args, loc})
+    result =
+      gated(op, args, loc, :global, fn ->
+        args =
+          case args do
+            [name, pid, fun] when is_function(fun, 3) ->
+              [name, pid, fn n, a, b -> resolve(fun, n, a, b) end]
 
-    args =
-      case args do
-        [name, pid, fun] when is_function(fun, 3) ->
-          [name, pid, fn n, a, b -> resolve(fun, n, a, b) end]
+            _ ->
+              args
+          end
 
-        _ ->
-          args
-      end
-
-    result = apply(:global, f, args)
-    stop({:global, result})
+        apply(:global, f, args)
+      end)
 
     if f == :registered_names do
       for name <- Enum.drop(result, -1) do
@@ -242,9 +254,14 @@ defmodule GlaReplay.Gate do
       end
 
     full = if length(args) == arity, do: args, else: [:pg | args]
-    stop({:before, op, full, loc})
-    result = apply(:pg, f, args)
-    stop({:pg, result})
+
+    result =
+      if f in [:join, :leave] and not local_members?(List.last(args)) do
+        # As for :global above, let OTP raise before any observable call.
+        apply(:pg, f, args)
+      else
+        gated(op, full, loc, :pg, fn -> apply(:pg, f, args) end)
+      end
 
     # The model chooses one group at a time until only one is left.
     # Show the caller's actual order at those steps.
@@ -270,21 +287,25 @@ defmodule GlaReplay.Gate do
     end)
   end
 
+  defp local_members?(pids) when is_list(pids), do: Enum.all?(pids, &local_member?/1)
+  defp local_members?(pid), do: local_member?(pid)
+  defp local_member?(pid), do: is_pid(pid) and node(pid) == node()
+
   # A caller can rescue an error and go straight to another effect.
   # Keep the stop between them. An uncaught error that ends this step
   # must instead reach the agent as the process's death.
-  defp gated(op, args, loc, fun) do
+  defp gated(op, args, loc, tag \\ nil, fun) do
     ending = stop({:before, op, args, loc}) == :ending
 
     try do
       fun.()
     catch
       kind, reason ->
-        unless ending, do: stop(:after)
+        unless ending, do: stop(if(tag, do: {:raised, kind, reason}, else: :after))
         :erlang.raise(kind, reason, __STACKTRACE__)
     else
       result ->
-        stop(:after)
+        stop(if(tag, do: {tag, result}, else: :after))
         result
     end
   end
@@ -3648,6 +3669,25 @@ defmodule GlaReplay.Main do
     end
 
     put_in(s.at[p], :after)
+  end
+
+  # A scope or name operation that raised has no return value.
+  # Check the exception before the caller runs its handler. When no
+  # handler exists, died/2 checks the exit reason at the end of the step.
+  defp perform(op, _, %{raises: expected} = step, p, s) do
+    value = if expected == :uncaught, do: :ending
+
+    case go(step, p, value, s) do
+      {{:stop, {:raised, kind, reason}}, s} ->
+        same(s, "#{p}, #{op} raised", expected, {kind, reason})
+        put_in(s.at[p], :after)
+
+      {{:dead, _}, s} when expected == :uncaught ->
+        s
+
+      {other, s} ->
+        cannot(s, "#{p} did not raise in #{op}: #{inspect(other)}")
+    end
   end
 
   defp perform("gn_" <> _, stop, %{defer: true}, p, s), do: put_in(s.at[p], stop)

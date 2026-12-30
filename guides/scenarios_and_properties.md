@@ -133,13 +133,15 @@ all.
 
 A server may hand a call tag to a helper that replies with
 `send(caller, {tag, answer})` while the server calls back into the caller.
-`NoWaitCycle` checks the destination and tag of replies in transit and
-replies that can be sent in the next step. If a plain send may take more
-steps, TLC looks for a continuation that keeps the same calls waiting
-until an answer is possible. It then checks the original scenario again,
-allowing those exact states. A different choice by the helper, including
-abandoning the reply, is still checked. The extra searches share one
-additional scenario timeout. A timeout is inconclusive.
+`NoWaitCycle` reports a cycle at once when no process outside it has a tag
+of its calls, or can get one from a message, a timer or a shared table.
+When one has, that process may answer. If the check finds nothing else, a
+second search asks for each such state whether some continuation has an
+answer. A cycle that has none is reported too, also when the helper keeps
+running, and a third search finds the shortest run to it. Each of these
+searches has the scenario's timeout. If one runs out, or more than 30,000
+steps start in such a cycle, the check is inconclusive. A random search does
+not ask the second question.
 
 Explicit `GenServer.reply/2` and its OTP equivalents still disable
 `NoWaitCycle`. TLC checks for deadlocks in either case.

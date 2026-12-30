@@ -47,11 +47,13 @@ defmodule GlaPlus.DelegatedCallTest do
   end
 
   @tag :full
-  test "a sampled run stays sampled after the search for an answer" do
+  test "a sampled run does not ask whether the helper answers" do
     r = check(:later, false, %{checks: [], search: {:random, runs: 16, depth: 60, seed: 7}})
     assert r.kind == :no_violation_found, Check.format(r)
     refute r.exhaustive
-    assert List.keymember?(r.stats.tlc_runs, "wait", 0)
+    # (it found no cycle that nobody can answer. Whether one that somebody
+    # can will be takes all the states behind it.)
+    assert [{"MC", _}] = r.stats.tlc_runs
   end
 
   @tag :full
@@ -79,7 +81,14 @@ defmodule GlaPlus.DelegatedCallTest do
              r.dir |> Path.join("MC.out") |> File.read!() |> GlaPlus.TLC.Output.outcome()
   end
 
-  for mode <- [:wrong_tag, :wrong_pid, :blocked] do
+  @tag :full
+  test "a helper that has the tag and waits for ever: everything rests" do
+    # (the cycle alone does not say so: the helper could answer)
+    r = check(:blocked, :all)
+    assert {r.kind, r.property} == {:counterexample, "Deadlock"}, Check.format(r)
+  end
+
+  for mode <- [:wrong_tag, :wrong_pid] do
     @tag :full
     test "a #{mode} helper does not hide a cycle" do
       r = check(unquote(mode), :all)

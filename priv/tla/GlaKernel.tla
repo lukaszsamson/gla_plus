@@ -3607,7 +3607,7 @@ ApplyReady(p, ready, segment, mb, ctx, act, msg) ==
 GlaNoFar == [look |-> {}, bad |-> FALSE]
 Init ==
   /\ TLCSet(1, FALSE) /\ TLCSet(2, FALSE) /\ TLCSet(3, FALSE)   \* "said already", per probe
-  /\ TLCSet(4, FALSE)
+  /\ TLCSet(4, FALSE) /\ TLCSet(8, FALSE)
   /\ status = [p \in Procs |-> IF p \in SpareSet \cup GlaBootSet
                                  THEN [alive |-> FALSE, reason |-> TAtom("$unborn"), lc |-> TRUE]
                                  ELSE [alive |-> TRUE]]
@@ -5929,19 +5929,102 @@ WaitsOn(p) ==
 RECURSIVE WaitReach(_, _)
 WaitReach(S, n) == IF n = 0 THEN S
                    ELSE WaitReach(S \cup UNION {WaitsOn(q) : q \in S}, n - 1)
-\* Only after finding an actual cycle, ask whether one of its callers
-\* can receive the right reply in one step. Use Next itself: a process
-\* holding the tag may be blocked, or about to send it to someone else.
-GlaCanAnswer(gla_cycle) ==
-  ENABLED (Next /\ \E q \in gla_cycle :
-             /\ Alive(q)' /\ Calling(q)' /\ frame'[q].wait.ref = frame[q].wait.ref
-             /\ (ReplyIdx(q)' > 0 \/ GlaAnswerOnWay(q, frame[q].wait.ref)'))
-\* A process that is not waiting for a call has no outgoing edge.
-\* Avoid walking the empty set once for every process in that case.
+\* A reply is the message {Tag, Reply}, whoever sends it (step 214). So a
+\* cycle of calls is no deadlock while somebody outside it can still answer
+\* one of them: who can go on and has the tag of the call, or can get it
+\* (step 217). gla_x below is the tag, or the pid of a process. Where can it
+\* be? In a term,
+RECURSIVE GlaTermIn(_, _)
+GlaTermIn(gla_v, gla_x) ==
+  \/ gla_v = gla_x
+  \/ IsTuple(gla_v) /\ \E i \in 1..Len(gla_v.t) : GlaTermIn(gla_v.t[i], gla_x)
+  \/ IsList(gla_v) /\ \E i \in 1..Len(gla_v.l) : GlaTermIn(gla_v.l[i], gla_x)
+  \/ IsImp(gla_v) /\ (GlaTermIn(gla_v.it, gla_x) \/ \E i \in 1..Len(gla_v.il) : GlaTermIn(gla_v.il[i], gla_x))
+  \/ IsMap(gla_v) /\ \E k \in DOMAIN gla_v.m : GlaTermIn(k, gla_x) \/ GlaTermIn(gla_v.m[k], gla_x)
+  \/ IsFun(gla_v) /\ \E i \in 1..Len(gla_v.f[3]) : GlaTermIn(gla_v.f[3][i], gla_x)
+\* (the tag without the [alias | Tag] of a call with a timeout around it)
+GlaTagOf(ref) == IF Len(ref) = 1 THEN ref[1] ELSE TRef(ref[1], ref[2])
+\* in the fields of a message or of the context of a callback,
+GlaAskedIn(gla_m, gla_x) ==
+  \/ "ref" \in DOMAIN gla_m /\ GlaTagOf(gla_m.ref) = gla_x
+  \/ "from" \in DOMAIN gla_m /\ (IF gla_m.k = "oddcall" THEN GlaTermIn(gla_m.from, gla_x) ELSE TPid(gla_m.from) = gla_x)
+GlaInMsg(gla_m, gla_x) ==
+  \/ GlaAskedIn(gla_m, gla_x)
+  \/ \E gla_f \in DOMAIN gla_m \cap {"msg", "req", "val", "reason", "type", "content"} : GlaTermIn(gla_m[gla_f], gla_x)
+GlaInEvent(gla_ev, gla_x) == GlaTermIn(gla_ev.type, gla_x) \/ GlaTermIn(gla_ev.content, gla_x)
+\* in the variables of a function (a frame of the kernel's own with more than
+\* terms in it is one that goes on at once: it counts as having gla_x),
+GlaInEnv(gla_env, gla_x) ==
+  \/ DOMAIN gla_env \cap {"o", "rest", "rep", "old"} # {}
+  \/ \E gla_f \in DOMAIN gla_env :
+       IF gla_f = "gla_raise" THEN GlaTermIn(RawReason(gla_env[gla_f][2]), gla_x) ELSE GlaTermIn(gla_env[gla_f], gla_x)
+\* in what a process has: the function it is in and those that wait for it,
+\* its state, dictionary, tables, mailbox and events,
+GlaHas(p, gla_x) ==
+  LET f == frame[p]
+      gla_stk == StackOf(f.ctx)
+  IN \/ GlaInEnv(f.env, gla_x)
+     \/ \E i \in 1..Len(gla_stk) : GlaInEnv(gla_stk[i].env, gla_x)
+     \/ f.ctx.k \in {"call", "oddcall"} /\ GlaAskedIn(f.ctx, gla_x)
+     \/ "ev" \in DOMAIN f.ctx /\ GlaInEvent(f.ctx.ev, gla_x)
+     \/ "mfa" \in DOMAIN f.wait /\ GlaTermIn(f.wait.mfa, gla_x)
+     \/ "args" \in DOMAIN f.wait /\ \E i \in 1..Len(f.wait.args) : GlaTermIn(f.wait.args[i], gla_x)
+     \/ st[p] # NoneT /\ GlaTermIn(st[p], gla_x)
+     \/ \E gla_k \in DOMAIN heap[p].pd : GlaTermIn(gla_k, gla_x) \/ GlaTermIn(heap[p].pd[gla_k], gla_x)
+     \/ \E gla_t \in DOMAIN heap[p].tabs : \E i \in 1..Len(heap[p].tabs[gla_t].objs) : GlaTermIn(heap[p].tabs[gla_t].objs[i], gla_x)
+     \/ \E i \in 1..Len(mbox[p]) : GlaInMsg(mbox[p][i], gla_x)
+     \/ \E i \in 1..Len(sys.sm[p].q) : GlaInEvent(sys.sm[p].q[i], gla_x)
+     \/ \E i \in 1..Len(sys.sm[p].post) : GlaInEvent(sys.sm[p].post[i], gla_x)
+\* where every process can read it,
+GlaPublic(gla_x) ==
+  \/ \E gla_e \in sys.pt : GlaTermIn(gla_e[1][2], gla_x) \/ GlaTermIn(gla_e[2], gla_x)
+  \/ \E gla_e \in sys.rg \cup sys.rgm : GlaTermIn(gla_e.key, gla_x) \/ GlaTermIn(gla_e.val, gla_x)
+  \/ GlaSharedEts /\ \E q \in Procs : \E gla_t \in DOMAIN heap[q].tabs :
+       /\ heap[q].tabs[gla_t].prot # "private"
+       /\ \E i \in 1..Len(heap[q].tabs[gla_t].objs) : GlaTermIn(heap[q].tabs[gla_t].objs[i], gla_x)
+\* or on its way to one of gla_to, also as what a timer will send.
+GlaComes(gla_to, gla_x) ==
+  \/ \E d \in sys.doomed :
+       IF d[4] = "erpc" THEN GlaTermIn(d[2].job, gla_x)
+       \* (a name can have another process when the message arrives)
+       ELSE /\ d[4] \in {"mail", "down", "cutdown", "exit", "farexit"} /\ (d[1] \in gla_to \/ Len(d) = 7)
+            /\ IF "k" \in DOMAIN d[2] THEN GlaInMsg(d[2], gla_x) ELSE GlaTermIn(d[2], gla_x)
+  \/ \E t \in sys.timers : ~t.done /\ ~t.gone /\ t.msg # NoneT /\ GlaTermIn(t.msg, gla_x) /\ ResAt(t.ref[1], t.to) \in gla_to
+\* gla_x is, or can get, where one of gla_free has it
+GlaReaches(gla_free, gla_x) ==
+  \/ \E q \in gla_free : GlaHas(q, gla_x)
+  \/ gla_free # {} /\ GlaPublic(gla_x)
+  \/ GlaComes(gla_free, gla_x)
+\* The callers that nobody can answer: of all callers, the most that are left
+\* when no call goes to a process outside, and nobody outside can get a tag.
+RECURSIVE GlaStuck(_)
+GlaStuck(gla_stuck) ==
+  LET gla_free == {q \in Procs \ gla_stuck : Alive(q) /\ frame[q].pc \notin {"done", "exited"}}
+      gla_left == {p \in gla_stuck :
+                     /\ WaitsOn(p) # {} /\ WaitsOn(p) \subseteq gla_stuck
+                     /\ ~GlaReaches(gla_free, GlaTagOf(frame[p].wait.ref))
+                     /\ ~GlaComes({p}, GlaTagOf(frame[p].wait.ref))}
+  IN IF gla_left = gla_stuck THEN gla_stuck ELSE GlaStuck(gla_left)
+GlaInCycle(p) == Alive(p) /\ Calling(p) /\ p \in WaitReach(WaitsOn(p), Cardinality(Procs))
+GlaCycleOf(p) == {q \in WaitReach(WaitsOn(p), Cardinality(Procs)) : p \in WaitReach(WaitsOn(q), Cardinality(Procs))}
+\* The tags are looked for only where there is a cycle. One with a tag outside
+\* it is an open question here: that process can answer, or keep the tag for
+\* ever. The runner asks it when the search is over (wait_cycle/3 in check.ex).
 NoWaitCycle ==
-  \A p \in Procs : (Alive(p) /\ Calling(p)) =>
-    LET S == WaitReach(WaitsOn(p), Cardinality(Procs))
-    IN p \notin S \/ GlaCanAnswer(S)
+  LET gla_in == {p \in Procs : GlaInCycle(p)}
+  IN \/ gla_in = {}
+     \/ /\ gla_in \cap GlaStuck({q \in Procs : Alive(q) /\ Calling(q)}) = {}
+        /\ TLCGet(8) \/ (PrintT("GLA_WAIT_OPEN") /\ TLCSet(8, TRUE))
+\* What a step does to the call of p, which is in a cycle: a call of the cycle
+\* has its answer, or nothing has changed. (Where a budget keeps a timer or a
+\* timeout from firing nobody knows, and the check says that itself.)
+GlaWaitStep(p) ==
+  IF \/ TimerCut' \/ CallOut'
+     \/ \E q \in GlaCycleOf(p) :
+          /\ Alive(q)' /\ Calling(q)' /\ frame'[q].wait.ref = frame[q].wait.ref
+          /\ ReplyIdx(q)' > 0 \/ GlaAnswerOnWay(q, frame[q].wait.ref)'
+  THEN "answer"
+  ELSE IF GlaInCycle(p)' /\ frame'[p].wait.ref = frame[p].wait.ref THEN "same" ELSE "other"
 
 (* For the vacuity probe: this must be reachable, i.e. the invariant       *)
 (* GlaNotSuccess must be VIOLATED in a separate run.                       *)

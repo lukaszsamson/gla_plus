@@ -183,6 +183,10 @@ defmodule Mix.Tasks.Gla.Diff do
       true -> 0
     end
   catch
+    {:interrupted_sweep, message} ->
+      Mix.shell().error("Sweep stopped after a difference: " <> message)
+      1
+
     {:unexpected_cases, t, ids, extra} ->
       Mix.shell().error(
         "DIFFERENT #{t} for cases #{show(ids)}. Unexpected model case ids #{show(extra)}"

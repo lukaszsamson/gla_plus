@@ -22,7 +22,7 @@ defmodule GlaPlus.Diff.Probes do
     for t <- selected, reduce: %{same: 0, different: 0, incomplete: 0} do
       counts ->
         rows =
-          catalog.probes(t)
+          after_difference(counts, fn -> catalog.probes(t) end)
           |> Enum.with_index(1)
           |> Enum.filter(fn {_, i} -> is_nil(index) or i == index end)
 
@@ -31,7 +31,7 @@ defmodule GlaPlus.Diff.Probes do
         rows
         |> Enum.chunk_every(12)
         |> Enum.reduce(counts, fn group, acc ->
-          results = batch(t, group, timeout, catalog.helpers(t))
+          results = after_difference(acc, fn -> batch(t, group, timeout, catalog.helpers(t)) end)
 
           Enum.zip_reduce(group, results, acc, fn {{args, _}, id}, result, total ->
             report.(t, id, args, result)
@@ -40,6 +40,17 @@ defmodule GlaPlus.Diff.Probes do
           end)
         end)
     end
+  end
+
+  # Once a difference has been reported a later command error must
+  # still be printed, but must not change the exit status to 3.
+  defp after_difference(%{different: 0}, fun), do: fun.()
+
+  defp after_difference(_, fun) do
+    fun.()
+  catch
+    {:unexpected_cases, _, _, _} = reason -> throw(reason)
+    kind, reason -> throw({:interrupted_sweep, Exception.format(kind, reason, __STACKTRACE__)})
   end
 
   # An unsupported branch or a bound stops the entire search. Split only

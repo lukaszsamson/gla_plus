@@ -1175,19 +1175,45 @@ defmodule GlaPlus.Replay.Nodes do
   # model one step after the death: those of later steps are named too.
   # A real remote stop also sends both monitors at the lookup. Hold
   # them even if the model has yet to take the monitor steps.
-  defp flying(steps, all) do
-    for step <- steps do
-      now =
-        for e <- all,
-            e.wire,
-            e.gone > step.n or (e.gone == step.n and e.how == :lost),
-            e.born <= step.n or e.kind in [:down, :farexit],
-            uniq: true,
-            do: want(e)
+  # Visit each signal at its two boundaries. Keep the active signals
+  # in send order, including when a later monitor is backdated.
+  @doc false
+  def flying(steps, all) do
+    events =
+      for {id, e} <- all, e.wire, reduce: [] do
+        events ->
+          start = if e.kind in [:down, :farexit], do: 0, else: e.born
+          stop = if e.how == :lost, do: e.gone + 1, else: e.gone
 
-      %{step | flying: now}
-    end
+          cond do
+            stop == :infinity -> [{start, id, want(e)} | events]
+            start < stop -> [{start, id, want(e)}, {stop, id, nil} | events]
+            true -> events
+          end
+      end
+
+    {steps, _} =
+      Enum.map_reduce(steps, {Enum.sort(events), :gb_trees.empty(), []}, fn step, state ->
+        {_, _, now} = state = in_flight(state, step.n)
+        {%{step | flying: now}, state}
+      end)
+
+    steps
   end
+
+  defp in_flight({[{at, _, _} | _] = events, active, _}, n) when at <= n do
+    {changes, rest} = Enum.split_while(events, &(elem(&1, 0) <= n))
+
+    active =
+      Enum.reduce(changes, active, fn
+        {_, id, nil}, active -> :gb_trees.delete(id, active)
+        {_, id, want}, active -> :gb_trees.insert(id, want, active)
+      end)
+
+    {rest, active, Enum.uniq(:gb_trees.values(active))}
+  end
+
+  defp in_flight(state, _n), do: state
 
   # boxes/5 dates a message by the step that delivers it on real nodes.
   # For an early packet this can be an earlier barrier, and for nodeup
@@ -1210,7 +1236,9 @@ defmodule GlaPlus.Replay.Nodes do
   end
 
   # (w: the signals on their way as `on`, oldest first; everything there
-  # has been as `all`; `early`, for each process, those that are in its
+  # has been as `all`, by id; `lost`, those lost with this step's cut;
+  # `void`, those abandoned on each connection; `last_arrived`, the
+  # highest id delivered on it; `early`, for each process, those in its
   # real mailbox and not in the model's, with the reasons in `why`; `kills`,
   # those of them that have ended it; `boxes`, for each message of a
   # model's mailbox the step since which it is in the real one; `waits`,
@@ -1221,7 +1249,10 @@ defmodule GlaPlus.Replay.Nodes do
 
     %{
       on: [],
-      all: [],
+      all: %{},
+      void: %{},
+      lost: [],
+      last_arrived: %{},
       early: %{},
       why: %{},
       kills: [],
@@ -1259,17 +1290,18 @@ defmodule GlaPlus.Replay.Nodes do
     }
 
     {added, gone} = moved(before, vars)
-    arrived = arrived(act, out, p, gone, n)
-    cut? = links(before) -- links(vars) != []
-    unseen(w, gone -- List.wrap(arrived), before, vars, n)
+    arrival = arrived(act, out, p, gone, n)
+    gone = gone -- List.wrap(arrival)
+    cut = links(before) -- links(vars)
+    unseen(w, gone, before, vars, n)
 
     # (news of a death that the model has not sent when the connection ends)
     unsent =
       for %{key: {_, :unsent, _, _, _} = key, over: {a, b}} <- w.on,
-          Enum.sort([a, b]) in (links(before) -- links(vars)),
+          Enum.sort([a, b]) in cut,
           do: key
 
-    w = lost(w, unsent ++ (gone -- List.wrap(arrived)), cut?, before, vars, n)
+    w = lost(w, unsent ++ gone, cut, n)
     # (a signal of a death is there since the death)
     known = for e <- w.on, do: e.key
 
@@ -1283,6 +1315,12 @@ defmodule GlaPlus.Replay.Nodes do
     w = added(w, Map.get(w.deaths, n, []) -- added, vars, n)
     quiet = NameServers.quiet_downs(w.gn, before, vars, n)
 
+    arrived =
+      if arrival do
+        Enum.find(w.on, &(&1.key == arrival)) ||
+          cannot(n, "the arriving signal is not on its way")
+      end
+
     {step, w} =
       cond do
         NameServers.step?(act) and w.gn.on ->
@@ -1290,7 +1328,7 @@ defmodule GlaPlus.Replay.Nodes do
 
           case act do
             "gn_resolve" -> {Map.merge(step, resolver(vars)), w}
-            "gn_cut" -> kept(step, w, links(before) -- links(vars), before, n)
+            "gn_cut" -> kept(step, w, cut, before, n)
             _ -> {step, w}
           end
 
@@ -1462,8 +1500,8 @@ defmodule GlaPlus.Replay.Nodes do
 
   defp kept(%{over: {to, from}} = step, w, _cut, before, n) do
     kept = for x <- w.on, x.wire, x.over == {from, to}, x.real == nil, do: x
-    lost = for x <- w.all, x.how == :lost, x.gone == n, x.over == {from, to}, x.real == nil, do: x
-    void = for x <- w.all, x.wire, x.how == :void, x.over == {from, to}, x.real == nil, do: x
+    lost = for x <- w.lost, x.over == {from, to}, x.real == nil, do: x
+    void = for x <- Map.get(w.void, {from, to}, []), x.real == nil, do: x
 
     w =
       Enum.reduce(kept, w, fn x, w ->
@@ -2245,26 +2283,22 @@ defmodule GlaPlus.Replay.Nodes do
   # The signals that are gone without having arrived: lost with the link,
   # or of no use to anybody (their receiver is dead, the monitor was taken
   # away). These are still on the real connection, and nobody minds them.
-  defp lost(w, gone, cut?, before, vars, n) do
-    cut = links(before) -- links(vars)
-    on = Enum.reject(w.on, &(&1.key in gone))
+  defp lost(w, [], _cut, _n), do: %{w | lost: []}
 
-    all =
-      for e <- w.all do
-        if e.gone == :infinity and e.key in gone,
-          do: %{
-            e
-            | gone: n,
-              how:
-                if((cut? and e.over) && Enum.sort(Tuple.to_list(e.over)) in cut,
-                  do: :lost,
-                  else: :void
-                )
-          },
-          else: e
+  defp lost(w, gone, cut, n) do
+    {retired, on} = Enum.split_with(w.on, &(&1.key in gone))
+
+    Enum.reduce(Enum.reverse(retired), %{w | on: on, lost: []}, fn e, w ->
+      lost? = e.wire and Enum.sort(Tuple.to_list(e.over)) in cut
+      e = %{e | gone: n, how: if(lost?, do: :lost, else: :void)}
+      w = put_in(w.all[e.id], e)
+
+      cond do
+        lost? -> %{w | lost: [e | w.lost]}
+        e.wire -> update_in(w.void[e.over], &[e | &1 || []])
+        true -> w
       end
-
-    %{w | on: on, all: all}
+    end)
   end
 
   # A monitor, link/1 or unlink/1 that has arrived early makes no
@@ -2313,7 +2347,7 @@ defmodule GlaPlus.Replay.Nodes do
         how: nil
       }
 
-      %{w | on: w.on ++ [e], all: w.all ++ [e], seq: w.seq + 1}
+      %{w | on: w.on ++ [e], all: Map.put(w.all, e.id, e), seq: w.seq + 1}
     end)
   end
 
@@ -2335,9 +2369,10 @@ defmodule GlaPlus.Replay.Nodes do
 
   # A signal arrives. On a connection, what was sent before it arrives
   # first: that is early, and has to be harmless.
-  defp arrive(base, key, before, w, n) do
-    e = Enum.find(w.on, &(&1.key == key))
-    w = %{w | on: List.delete(w.on, e), all: gone(w.all, e.id, n)}
+  defp arrive(base, e, before, w, n) do
+    w = %{w | on: List.delete(w.on, e)}
+    w = put_in(w.all[e.id], %{e | gone: n, how: :arrived})
+    w = update_in(w.last_arrived[e.over], &max(&1 || -1, e.id))
 
     cond do
       # (real nodes have had it since it was made, or it came early)
@@ -2354,7 +2389,8 @@ defmodule GlaPlus.Replay.Nodes do
         NameServers.behind!(w.gn, e.over, e.born, what(e), n)
         ahead = for x <- w.on, x.wire, x.over == e.over, x.id < e.id, x.real == nil, do: x
         # (what nobody waits for any more is still on the connection)
-        void = for x <- w.all, x.wire, x.how == :void, x.over == e.over, x.id < e.id, do: x
+        void =
+          Map.get(w.void, e.over, []) |> Enum.filter(&(&1.id < e.id)) |> Enum.sort_by(& &1.id)
 
         w =
           Enum.reduce(ahead, w, fn x, w ->
@@ -2380,9 +2416,6 @@ defmodule GlaPlus.Replay.Nodes do
     end
   end
 
-  defp gone(all, id, n),
-    do: Enum.map(all, &if(&1.id == id, do: %{&1 | gone: n, how: :arrived}, else: &1))
-
   # it was in the real mailbox before; now it is in the model's too
   defp came(w, e), do: update_in(w.early[e.to], &List.delete(&1 || [], e.id))
 
@@ -2399,8 +2432,9 @@ defmodule GlaPlus.Replay.Nodes do
       _ -> cannot(n, why)
     end
 
-    mark = fn list -> Enum.map(list, &if(&1.id == x.id, do: %{&1 | real: n}, else: &1)) end
-    w = %{w | on: mark.(w.on), all: mark.(w.all)}
+    x = %{x | real: n}
+    on = Enum.map(w.on, &if(&1.id == x.id, do: x, else: &1))
+    w = %{w | on: on, all: Map.put(w.all, x.id, x)}
 
     if x.kind in [:monitor, :linkreq, :unlinkreq],
       do: put_in(w.why[x.id], why),
@@ -2440,7 +2474,7 @@ defmodule GlaPlus.Replay.Nodes do
   # all else.)
   defp look(act, p, message, before, w, n) do
     for id <- w.kills do
-      e = Enum.find(w.all, &(&1.id == id))
+      e = Map.fetch!(w.all, id)
 
       cond do
         e.gone < n ->
@@ -2462,7 +2496,7 @@ defmodule GlaPlus.Replay.Nodes do
 
     early =
       for id <- Map.get(w.early, p, []),
-          e = Enum.find(w.all, &(&1.id == id)),
+          e = Map.fetch!(w.all, id),
           do: {e.real, w.why[id]}
 
     case act do
@@ -2515,8 +2549,7 @@ defmodule GlaPlus.Replay.Nodes do
 
   # Since which step each message of the model's mailboxes is in the real
   # ones: since the one that puts it there, or an earlier one (`early`).
-  defp boxes(w, arrived, before, vars, n) do
-    e = arrived && Enum.find(w.all, &(&1.key == arrived and &1.gone == n))
+  defp boxes(w, e, before, vars, n) do
     since = if e && e.real, do: e.real, else: n
 
     for {p, _} <- procs(vars), into: %{} do

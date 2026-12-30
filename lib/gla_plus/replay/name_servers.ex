@@ -922,10 +922,12 @@ defmodule GlaPlus.Replay.NameServers do
     except = for {_, _, key, _} <- except, do: key
 
     for {a, b} = over <- pairs do
-      case Enum.find(
-             w.all,
-             &(&1.born < before and on_wire?(&1, over, w) and &1.key not in except)
-           ) do
+      on_wire =
+        for e <- w.on ++ Map.get(w.void, over, []),
+            e.born < before and on_wire?(e, over, w) and e.key not in except,
+            do: e
+
+      case Enum.min_by(on_wire, & &1.id, fn -> nil end) do
         nil ->
           :ok
 
@@ -956,7 +958,7 @@ defmodule GlaPlus.Replay.NameServers do
       Map.get(w.gn.cuts, Enum.sort([a, b]), 0) < e.born and
       (e.gone == :infinity or
          (e.how == :void and e.kind == :mail and
-            not Enum.any?(w.all, &(&1.over == over and &1.how == :arrived and &1.id > e.id))))
+            Map.get(w.last_arrived, over, -1) <= e.id))
   end
 
   defp both(sites), do: for(a <- sites, b <- sites, a != b, do: {a, b})

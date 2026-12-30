@@ -1256,6 +1256,9 @@ GlaMsHits(objs, ms, gla_done) ==
 GlaRows(hits) == [i \in 1..Len(hits) |-> hits[i][1]]
 \* ERTS can finish a full batch without a continuation when it looked
 \* up specific keys. A map pattern can also match maps with extra keys.
+\* Not modelled: a scan of a hash table ends with its batch as well when
+\* the last row is in the last bucket. The model has a continuation then,
+\* and select/1 of either gives '$end_of_table'.
 RECURSIVE GlaMsBound(_)
 GlaMsBound(k) ==
   IF IsAtom(k) THEN k.a # "_" /\ MsVar(k.a) = 0

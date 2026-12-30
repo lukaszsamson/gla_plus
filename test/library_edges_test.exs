@@ -19,15 +19,19 @@ defmodule GlaPlus.LibraryEdgesTest do
     assert Fuzz.compare(Enum.map(calls, &(prefix <> &1))) == List.duplicate(:same, length(calls))
   end
 
+  # Which rows a table has last is ERTS's business: a scan of a hash table
+  # (a key that is not bound) whose last row is in the last bucket ends with
+  # that batch, about one time in 130 with two rows, and the hash of an atom
+  # is not the same in every VM. There only what comes next is specified.
   test "a full select batch can end at a bound key" do
     expr = ~S|
       for type <- [:set, :ordered_set, :bag, :duplicate_bag] do
         t = :ets.new(:t, [type, {:keypos, 2}])
         :ets.insert(t, [{1, {:k, [1]}}, {2, {:k, [2]}}])
-        for keys <- [[{:k, [1]}], [{:k, [1]}, {:k, [2]}], [{:k, [:_]}], [{:k, [:"$1"]}], [:_]] do
+        for {bound, keys} <- [{true, [{:k, [1]}]}, {true, [{:k, [1]}, {:k, [2]}]}, {false, [{:k, [:_]}]}, {false, [{:k, [:"$1"]}]}, {false, [:_]}] do
           ms = for k <- keys, do: {{:_, k}, [], [1]}
-          {_, c} = :ets.select(t, ms, length(:ets.select(t, ms)))
-          c == :"$end_of_table"
+          {l, c} = :ets.select(t, ms, length(:ets.select(t, ms)))
+          if bound or type == :ordered_set, do: {l, c == :"$end_of_table"}, else: {l, :ets.select(c)}
         end
       end|
 

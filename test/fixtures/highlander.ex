@@ -284,6 +284,12 @@ defmodule Fix.HlProps do
   # observe: who is alive, in the order of starting
   def alive(view), do: flags(view.started)
 
+  # For the three-node cut the only failure we are looking for is
+  # both Highlanders, both supervisors and both children still alive.
+  def one_child_or_both_trees(view) do
+    one_child_at_the_end(view) or alive(view) == [true, true, true, true, true, true]
+  end
+
   # ... and what the clients were told
   def alive_and_told(view), do: {flags(view.started), view.result.lcli, view.result.rcli}
 end

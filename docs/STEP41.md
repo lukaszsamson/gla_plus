@@ -11026,5 +11026,33 @@ The comparisons of steps 215, 216 and 217 are in their sections.
 - `NoWaitCycle` is off in a program that uses `GenServer.reply/2`; a random
   search can miss a helper that holds a tag and never answers.
 - The lag of `Node.stop/1` is an assumption, not a step.
-- Older: step 92's `:upstream` search does not end in 300 s; step 128's outcome
-  outside the model.
+- Enumerating all ends of the step 92 three-node cut still takes longer
+  than 300 s on OTP 28. The counterexample test now checks the failing end
+  directly (below).
+- The unexpected result of step 128 was never recorded. It remains
+  unexplained. The extra three-node control below tests one ordering that
+  earlier trials did not show.
+
+### Step 128 follow-up
+
+When Alice unlinks and links again, the old exit can arrive before the
+unlink, between the two calls or after the new link. In the middle case
+Alice drops the exit and hears `:noproc` for the new link. The control
+`relinks_after_down` keeps the link down until Alice receives a DOWN for
+a fresh monitor of the dead worker. That puts the old exit before the
+new link. The control allows both `{:shutdown, :noproc}` and
+`{:none, :noproc}`. The original race still checks all three outcomes.
+
+### Step 92 follow-up
+
+For the three-node Highlander cut, `observe:` requested every terminal
+observation. After finding a violation the checker started again with
+`outcomes.cfg`. Most of the work came after the counterexample.
+
+The test asks whether the owner and watcher both end with a live child.
+It checks two laws at each end, in order. The first accepts either one
+child or all six processes alive. The second requires one child. The test
+requires the **second** law to fail. If the run had no child, or two
+children but a missing supervisor, it would fail the first law instead.
+The six live processes and the violation must now belong to the same run.
+The separate three-node BEAM test and the model bounds are unchanged.

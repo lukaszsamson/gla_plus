@@ -263,7 +263,10 @@ GnFreshAt(n, m) == <<n, m>> \in sys.gnFresh /\ GnUp(n, m) /\ <<n, m>> \notin sys
 GnOwnLate(s, n, m) == {gla_l \in s.gnLate : gla_l.kind = "gn_own" /\ gla_l.gn_at = n /\ gla_l.from = m}
 GnMaybe(n, m) == IF <<n, m>> \in sys.gnKnown \/ GnOwnLate(sys, n, m) # {} THEN {TRUE}
                  ELSE IF GnFreshAt(n, m) THEN {TRUE, FALSE} ELSE {FALSE}
-GnPairs(e) == {<<n, m>> \in e \X e : n # m}
+\* A cut and the checks for an exchange ask for both directions
+\* of the same link many times. Keep the general operator for properties.
+GnDirections == TLCEval([e \in AllLinks |-> {<<n, m>> \in e \X e : n # m}])
+GnPairs(e) == IF e \in AllLinks THEN GnDirections[e] ELSE {<<n, m>> \in e \X e : n # m}
 \* A remove_connection on its way is <<from, to, {}>>. What the processes of
 \* its sender's node had sent to the receiver's node is ahead of it in the
 \* connection and arrives before it. What they send later is behind it,
@@ -891,7 +894,9 @@ Unburied(p) ==
      \/ \E e \in sys.ldr : e[1] = p /\ ~IsIoLeader(e[2])
      \* (sys.atag is not a reason: every call adds to it, and what a dead
      \* process's references were is kept anyway, in refc)
-Settled == ~GnChanging /\ sys.connecting = {} /\ sys.doomed = {} /\ \A p \in Procs : ~Unburied(p)
+GlaNoTraffic == ~GnChanging /\ sys.connecting = {} /\ sys.doomed = {}
+GlaNoBurials == \A p \in Procs : ~Unburied(p)
+Settled == GlaNoTraffic /\ GlaNoBurials
 \* Pending signals: <<destination, payload, sender, kind, position>>.
 \* Mail after an exit waits behind it. Other destinations are independent.
 Between(p, q) == {d \in sys.doomed : d[3] = p /\ d[1] = q}
@@ -3642,7 +3647,7 @@ GlaSysSeen == GlaSeenOf(sys)
 \* each slot can be decoded independently. Keep last out as before.
 view == <<IF GlaStaticLocal /\ status = GlaAllUp THEN 0 ELSE status,
           IF st = NoValues THEN 0 ELSE st, frame,
-          IF GlaStaticLocal /\ mbox = GlaNoMail THEN 0 ELSE mbox,
+          IF mbox = GlaNoMail THEN 0 ELSE mbox,
           IF result = NoValues THEN 0 ELSE result,
           IF GlaStaticLocal /\ refc = GlaNoRefs THEN 0 ELSE refc,
           IF heap = EmptyHeaps THEN 0 ELSE heap,
@@ -4554,7 +4559,7 @@ Ended == GnQuiet /\ Terminal /\ Settled /\ ~TimerDue /\ (\A e \in sys.gl : ~e.go
 
 (* Explicit self-loop so that TLC's deadlock check reports only states     *)
 (* that are stuck without being finished or halted.                        *)
-Stutter == ((Terminal /\ Settled) \/ halt # <<>>) /\ UNCHANGED vars
+Stutter == ((GlaNoTraffic /\ Terminal /\ GlaNoBurials) \/ halt # <<>>) /\ UNCHANGED vars
 
 (* The timer budget is used up while a timer for a live process is still   *)
 (* pending: behaviours in which it fires are not explored.                 *)
@@ -5022,9 +5027,10 @@ GnStuck ==
   /\ UNCHANGED <<mbox, status, frame, halt>>
 
 \* The node s applies the operations of the exchange.
-GnApplyAt(s) ==
-  LET ex == sys.gnEx
-      a == GnLo(ex.edge)
+\* Bind the exchange and its update to values. Otherwise TLC evaluates
+\* the EXCEPT (including the remaining nodes) again inside GnExDone.
+GnApplyAt(s, ex) ==
+  LET a == GnLo(ex.edge)
       b == GnHi(ex.edge)
       inA == s \in ex.ga
       inB == s \in ex.gb
@@ -5042,9 +5048,9 @@ GnApplyAt(s) ==
       out == {x \in mine : <<s, x>> \notin sys.gnKnown} \cup far
       todo == (ex.todo \ {s}) \ (out \ other)
       late == {GnNews("gn_new", s, x, ex.ops, IF s = a THEN ex.adda ELSE ex.addb) : x \in far}
-      next == GnExDone(IF s = a THEN [ex EXCEPT !.todo = todo, !.ga = @ \ out]
-                       ELSE IF s = b THEN [ex EXCEPT !.todo = todo, !.gb = @ \ out]
-                       ELSE [ex EXCEPT !.todo = todo])
+      next == IF s = a THEN [ex EXCEPT !.todo = todo, !.ga = @ \ out]
+              ELSE IF s = b THEN [ex EXCEPT !.todo = todo, !.gb = @ \ out]
+              ELSE [ex EXCEPT !.todo = todo]
       dials == {m \in add \cup far \cup {NodeAt(o.pid) : o \in new} : m # s /\ ~GnUp(s, m)}
       lst == [act |-> "gn_apply", p |-> NoProc, in |-> <<s>>, out |-> <<>>, loc |-> ""]
   IN /\ s \in ex.edge \/ (inA /\ a \notin ex.todo) \/ (inB /\ b \notin ex.todo)
@@ -5054,7 +5060,8 @@ GnApplyAt(s) ==
      \* is at a node before that node, or one told by the resolver's
      \* node, applies the operations)
      /\ (s \in ex.edge \/ inA) => ~\E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = s
-     /\ sys' = [sys EXCEPT !.gn = rows, !.gnEx = next, !.gnLate = @ \cup late,
+     /\ \E updated \in {next} :
+          sys' = [sys EXCEPT !.gn = rows, !.gnEx = GnExDone(updated), !.gnLate = @ \cup late,
                            !.gn_in = @ \cup {<<s, m>> : m \in {m \in GnAdds(ex, s) :
                                           GlaGlobal /\ m \notin todo /\ (<<m, s>> \notin sys.gnKnown \/ <<m, s>> \in sys.gnDowns)
                                           /\ (s \in ex.edge \/ <<s, m>> \notin sys.gnKnown)}},
@@ -5112,11 +5119,11 @@ GnExchange(gla_soon) ==
   /\ halt = <<>>
   /\ IF sys.gnEx.on
      THEN \/ sys.gnEx.phase = "resolve" /\ sys.gnResolver.worker = NoProc /\ GnReconcile(sys.gnEx)
-          \/ sys.gnEx.phase = "apply" /\ \E s \in sys.gnEx.todo : GnApplyAt(s)
+          \/ sys.gnEx.phase = "apply" /\ \E ex \in {sys.gnEx} : \E s \in ex.todo : GnApplyAt(s, ex)
           \/ sys.gnEx.phase = "unlock" /\ GnUnlock
           \/ \E l \in sys.gnLate : GnApplyLate(l)
           \/ GnInSync(gla_soon) \/ GnStuck \/ GnErase(gla_soon)
-     ELSE \/ \E e \in AllLinks : GnReady(e) /\ GnReconcile(GnExNew(e))
+     ELSE \/ \E e \in AllLinks : GnReady(e) /\ \E ex \in {GnExNew(e)} : GnReconcile(ex)
           \/ \E l \in sys.gnLate : GnApplyLate(l)
           \/ GnInSync(gla_soon) \/ GnStuck \/ GnErase(gla_soon)
   /\ UNCHANGED <<st, result, refc, heap>>
@@ -5658,6 +5665,10 @@ GlaBehaviours == ~(Servers = {} /\ Statems = {} /\ StartMods = {} /\ StartSmMods
 GlaProcessStep(p, gla_clear) ==
   \/ ~gla_clear /\ Bury(p)
   \/ /\ halt = <<>> /\ Alive(p)
+     \* An idle behaviour without mail can only be waiting (including
+     \* a start or a node operation) or have internal statem work.
+     /\ (frame[p].pc # "idle" \/ mbox[p] # <<>> \/ frame[p].wait.w
+         \/ Statems # {} \/ StartSmMods # {}) = TRUE
      /\ (gla_clear \/ CalmWith(FALSE)) = TRUE
      /\ \/ Run(p)
         \/ GlaBehaviours /\ frame[p].pc = "idle" /\ Receive(p)
@@ -6051,8 +6062,10 @@ GlaNotSuccess == ~SuccessTerminal
 (* The same in the run that checks the properties: the first successful    *)
 (* terminal state says so, and a pass needs no second run to know that     *)
 (* there is one.                                                           *)
+\* Once this worker has seen a success, it need not check Ended again
+\* for this probe. GlaTerminalProbe still observes every end.
 GlaSuccessProbe ==
-  SuccessTerminal => (TLCGet(4) \/ (PrintT("GLA_SUCCESS_REACHED") /\ TLCSet(4, TRUE)))
+  TLCGet(4) \/ ~SuccessTerminal \/ (PrintT("GLA_SUCCESS_REACHED") /\ TLCSet(4, TRUE))
 
 -----------------------------------------------------------------------------
 (* Fairness (step 192): what is certain to happen in the runs that an      *)

@@ -313,6 +313,20 @@ defmodule Fix.LinksBetweenNodes do
     {before, exit_of(pid)}
   end
 
+  # Leave the link down until the worker's node has answered the
+  # monitor request. Any old link exit still in flight arrives before
+  # that DOWN, while there is no link for it to end.
+  def relinks_after_down(_b, _c) do
+    trap()
+    pid = linked()
+    receive do: (:over -> :ok)
+    true = Process.unlink(pid)
+    before = there(pid)
+    :noproc = down(Process.monitor(pid))
+    true = Process.link(pid)
+    {before, exit_of(pid)}
+  end
+
   def passes(a, _c) do
     receive do: (:over -> :ok)
     send(a, :over)

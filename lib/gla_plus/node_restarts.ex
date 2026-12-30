@@ -137,9 +137,14 @@ defmodule GlaPlus.NodeRestarts do
     # machine only; one that runs already is left as it is)
     env = [{~c"ERL_EPMD_ADDRESS", ~c"127.0.0.1"} | Map.get(options, :env, [])]
 
+    # (:peer waits 15 s for a node to boot; on a loaded machine that is not
+    # enough, and a caller's own wait_boot counts)
     {:ok, peer, node} =
       :peer.start(
-        Map.merge(options, %{connection: :standard_io, args: args ++ dist_args(), env: env})
+        Map.merge(
+          Map.put_new(options, :wait_boot, 60_000),
+          %{connection: :standard_io, args: args ++ dist_args(), env: env}
+        )
       )
 
     try do

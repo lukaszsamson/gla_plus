@@ -4382,15 +4382,20 @@ defmodule GlaReplay.Main do
   # (how a process ends on purpose, as NoCrash of the model has it)
   defp normal?(reason), do: reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
 
+  # As in the model (GlaResultOf): a client of keep_alive that has
+  # returned lives on, and a signal that ends it later is how it ended.
+  # What it had returned counts when its node stops.
   defp ended(name, s) do
-    case {s.pids[name], s.results} do
-      {nil, _} ->
+    returned = is_map_key(s.results, name) and not is_map_key(s.begun, name)
+
+    cond do
+      s.pids[name] == nil ->
         :not_started
 
-      {_, %{^name => result}} when not :erlang.is_map_key(name, :erlang.map_get(:begun, s)) ->
-        {:ok, result}
+      returned and not (name in s.c.keep_alive and killed?(info(s, name))) ->
+        {:ok, s.results[name]}
 
-      {_, _} ->
+      true ->
         case info(s, name) do
           {:dead, reason} -> {:exit, reason}
           {:alive, _} when is_map_key(s.states, name) -> {:alive, {:state, s.states[name]}}
@@ -4398,6 +4403,10 @@ defmodule GlaReplay.Main do
         end
     end
   end
+
+  defp killed?({:dead, :"$nodedown"}), do: false
+  defp killed?({:dead, _}), do: true
+  defp killed?(_), do: false
 
   # a trace that ends with processes that wait for ever: everybody may run
   # now, and nobody does

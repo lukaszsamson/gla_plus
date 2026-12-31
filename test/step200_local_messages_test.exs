@@ -155,15 +155,14 @@ defmodule GlaPlus.Step200LocalMessagesTest do
     refute says.(:all) =~ "a message is in it when it is sent"
   end
 
-  test "a counterexample names what arrives, and has no replay" do
+  test "a counterexample names what arrives, and has a replay" do
     s = Map.put(scenario(Fix.LocalMessages, :relay, :all), :checks, [:one_outcome])
     r = Check.run(s)
     assert r.kind == :counterexample
     assert Check.format(r) =~ ~r/a message from spawned\d arrives: :relayed/
 
-    assert_raise ArgumentError, ~r/async_signals: :all/, fn ->
-      Replay.script(r, s)
-    end
+    # (it is run in step 221)
+    assert Replay.script(r, s) =~ "do: :release"
   end
 
   test "async_signals is false, true or :all" do

@@ -86,7 +86,12 @@ defmodule GlaPlus.Replay.Nodes do
     * **Two nodes connect** when the trace says so; until then an attempt
       waits in its handshake.
 
-  The script sends the program's processes no message of its own. To a
+  With `async_signals: :all` and no `nodes:` there is one node, which is
+  `:nonode@nohost` to the model. The messages and signals inside it are on
+  their way too, and `GlaPlus.Replay.Local` orders the steps by them.
+
+  The script sends the program's processes no message of its own (one of
+  the program that it has kept, it passes on). To a
   process of its own on each node it sends one behind each packet it lets
   through (to know that the node has taken the packet in), and to the name
   server and the scopes of `:pg` the requests for their state above.
@@ -118,7 +123,8 @@ defmodule GlaPlus.Replay.Nodes do
 
     * an Elixir function of the view (`invariants:`, `finally:`): it is
       called with a view of what the nodes have, and has to be false. The
-      view's `finished`, `connected` and `links` are the model's.
+      view's `finished`, `connected` and `links` are the model's, and so is
+      that all has settled (`GlaPlus.Laws.membership_consistent/4`).
     * `Deadlock`: every process is let go at the end, and none may go on
       in the time of `wait:`.
     * `NoCrash`: a process of the nodes has ended with a reason that is
@@ -161,7 +167,7 @@ defmodule GlaPlus.Replay.Nodes do
   """
 
   alias GlaPlus.Scenario
-  alias GlaPlus.Replay.NameServers
+  alias GlaPlus.Replay.{Local, NameServers}
   alias GlaPlus.TLC.Value
 
   # How much of a real timer has to be left (ms) for the script to take
@@ -170,6 +176,9 @@ defmodule GlaPlus.Replay.Nodes do
   # of 200 on 12 cores: 150 ms was too short for 27 of 40 runs, 300 ms for
   # one, 600 ms and 1000 ms for none.)
   @timer_floor 1000
+
+  # node/0 of a node that has no name
+  @nowhere :nonode@nohost
 
   @runtime Path.join([__DIR__, "..", "..", "..", "priv", "replay", "nodes.exs"])
   @external_resource @runtime
@@ -309,11 +318,17 @@ defmodule GlaPlus.Replay.Nodes do
       do: raise(ArgumentError, "cannot replay this trace: the result has no states")
 
     refuse_scenario(scenario)
+    local? = scenario.async_signals == :all
+    scenario = if local?, do: one_node(scenario), else: scenario
     states = all = :erlang.binary_to_term(result.states)
     names? = names?(states)
     shared? = scenario.connect_all or (length(scenario.nodes) == 2 and names?)
     states = Enum.zip(tl(states), tl(texts(result.trace, states)))
-    steps = steps(states, hd(all), scenario, shared?)
+
+    if local? and names?,
+      do: cannot(1, "a global name with async_signals: :all is not replayed")
+
+    {steps, signals} = steps(states, hd(all), scenario, shared?)
 
     claim =
       case claim(result) do
@@ -328,6 +343,21 @@ defmodule GlaPlus.Replay.Nodes do
 
         other ->
           other
+      end
+
+    steps =
+      if local? do
+        last = List.last(all).vars
+
+        steps
+        |> Local.schedule(signals, %{
+          alive: &alive?(last, &1),
+          trap: &trap?(last, &1),
+          law: match?({:law, _}, claim)
+        })
+        |> timers()
+      else
+        timers(steps)
       end
 
     config = config(result, scenario, all, steps, expect, paths, claim, {names?, shared?})
@@ -386,6 +416,13 @@ defmodule GlaPlus.Replay.Nodes do
       })
     )
     """
+  end
+
+  # The one node of a scenario without `nodes:`, by the name that node/0
+  # has in the model.
+  defp one_node(scenario) do
+    all = Keyword.keys(scenario.servers ++ scenario.statems ++ scenario.clients)
+    %{scenario | nodes: [{@nowhere, all}]}
   end
 
   # (a step's data on lines of its own, under what the trace says)
@@ -538,6 +575,12 @@ defmodule GlaPlus.Replay.Nodes do
         not_asked(
           property,
           "it looks at the states, names and tables of processes started during the run, which are not read there"
+        )
+
+      %{module: GlaPlus.Laws.Distributed, function: :covers_membership} ->
+        not_asked(
+          property,
+          "it is false also where not all has settled, and only the model says so"
         )
 
       %{kind: kind, module: m, function: f, args: args} when kind in [:always, :finally] ->
@@ -744,11 +787,12 @@ defmodule GlaPlus.Replay.Nodes do
 
     gn = NameServers.new(Keyword.keys(scenario.nodes), scenario.connect_all, shared?, exchanges)
 
+    w = %{wires(first.vars) | local: scenario.async_signals == :all}
+
     {steps, {_, w}} =
       Enum.map_reduce(
         states,
-        {first.vars,
-         %{wires(first.vars) | deaths: deaths(states, first), requests: requests(states), gn: gn}},
+        {first.vars, %{w | deaths: deaths(states, first), requests: requests(states), gn: gn}},
         fn {state, line}, {before, w} ->
           {step, w} = step(state.n - 1, before, state.vars, line, w, scenario, files)
           {step, {state.vars, w}}
@@ -757,13 +801,15 @@ defmodule GlaPlus.Replay.Nodes do
 
     NameServers.together!(w.gn.late, steps, links(first.vars))
 
-    steps
-    |> timers()
-    |> flying(w.all)
-    |> lock_requests(links(first.vars))
-    |> lock_replies()
-    |> NameServers.at_once()
-    |> deliveries()
+    steps =
+      steps
+      |> flying(w.all)
+      |> lock_requests(links(first.vars))
+      |> lock_replies()
+      |> NameServers.at_once()
+      |> deliveries()
+
+    {steps, Map.values(w.all)}
   end
 
   # ---- lock requests on a connection
@@ -1242,7 +1288,9 @@ defmodule GlaPlus.Replay.Nodes do
   # real mailbox and not in the model's, with the reasons in `why`; `kills`,
   # those of them that have ended it; `boxes`, for each message of a
   # model's mailbox the step since which it is in the real one; `waits`,
-  # the time of a receive that has begun; `deaths`, see there)
+  # the time of a receive that has begun; `deaths`, see there; `local`, the
+  # signals inside a node are on their way too, and GlaPlus.Replay.Local
+  # orders the steps by them)
   defp wires(vars) do
     if doomed(vars) != [],
       do: raise(ArgumentError, "cannot replay this trace: signals are on their way at the start")
@@ -1258,6 +1306,7 @@ defmodule GlaPlus.Replay.Nodes do
       kills: [],
       boxes: %{},
       seq: 0,
+      local: false,
       waits: %{},
       timers: %{},
       timed: %{},
@@ -1453,6 +1502,14 @@ defmodule GlaPlus.Replay.Nodes do
 
           {Map.merge(base, %{do: :tick, due: Enum.sort(due)}), %{w | timers: timers}}
 
+        # (it has fired, and its message arrives in a later step: the real
+        # one does both there)
+        w.local and act == "fire" and
+            match?(["timer_sent", {:rec, %{"t" => [_, {:rec, %{"r" => _}}, _]}}], out) ->
+          [_, {:rec, %{"t" => [_, {:rec, %{"r" => ref}}, _]}}] = out
+          if w.timers[ref] == nil, do: cannot(n, "a timeout without a replayed start_timer")
+          {base, put_in(w.timers[ref][:sent], n)}
+
         act == "fire" and match?(["timer", {:rec, %{"t" => [_, {:rec, %{"r" => _}}, _]}}], out) ->
           [_, {:rec, %{"t" => [_, {:rec, %{"r" => ref}}, _]}}] = out
           timer = w.timers[ref] || cannot(n, "a timeout without a replayed start_timer")
@@ -1497,9 +1554,65 @@ defmodule GlaPlus.Replay.Nodes do
         do: Map.put(step, :timeouts, timeouts(mailbox(vars, p))),
         else: step
 
+    step =
+      if w.local,
+        do:
+          Map.put(step, :meta, %{
+            act: act,
+            p: p,
+            turn: act in @turns,
+            named: named?(out),
+            arrives: arrived && arrived.id,
+            traps: for({q, _} <- procs(before), trap?(before, q), do: q),
+            # (whom it asks something: one that has ended answers at once)
+            whom: whom(out),
+            # (monitors that found nobody: made here, and told of or taken
+            # away here)
+            nobody: nobody(vars) -- nobody(before),
+            told: nobody(before) -- nobody(vars),
+            linked: for({q, _} <- procs(before), {x, _} <- tells(before, q, w.on), do: {q, x}),
+            tells: for({q, _} <- step.died, x <- tells(before, q, w.on), do: {q, x})
+          }),
+        else: step
+
     w = %{w | gn: late(w.gn, step)}
     {step, %{w | boxes: boxes(w, arrived, before, vars, n)}}
   end
+
+  defp whom(["call", to | _]), do: pids([to])
+
+  defp whom(["sys", op, params]) when op in ["monitor", "link"] and is_list(params),
+    do: pids(params)
+
+  defp whom(_), do: []
+
+  defp pids(terms), do: for(t <- terms, {:"$pid", q} <- [term(t)], do: q)
+
+  defp nobody(vars) do
+    for {:rec, %{"of" => "noproc", "by" => by, "ref" => ref}} <- mons(vars), do: {name(by), ref}
+  end
+
+  # who is told when p ends: a process that monitors it or is linked to it
+  defp tells(vars, p, on) do
+    {:set, links} = Value.get(vars["sys"], "links")
+    {:set, halves} = Value.get(vars["sys"], "flk")
+    me = {:mv, to_string(p)}
+
+    downs = for {:rec, %{"of" => ^me, "by" => by}} <- mons(vars), do: {name(by), :down}
+    pairs = for {:set, pair} <- links, me in pair, q <- pair -- [me], do: {name(q), :link}
+    half = for pair <- halves, me in pair, q <- pair -- [me], do: {name(q), :link}
+    asked = for %{kind: :linkreq, from: ^p, to: q} <- on, do: {q, :link}
+    Enum.uniq(downs ++ pairs ++ half ++ asked)
+  end
+
+  # (sent to a name: who has it is something that others change)
+  defp named?([op, to | _]) when op in ["send", "cast", "call"],
+    do: not match?({:"$pid", _}, term(to))
+
+  defp named?(["sys", op, params]) when op in ["monitor", "link", "exit"] and is_list(params),
+    do: not Enum.any?(params, &match?({:"$pid", _}, term(&1)))
+
+  defp named?(_), do: false
 
   defp late(gn, step), do: NameServers.late(step, gn)
 
@@ -2136,6 +2249,13 @@ defmodule GlaPlus.Replay.Nodes do
         {"cancel_timer", [_, [{:rec, %{"r" => ref}}]]} ->
           timer = w.timers[ref] || cannot(n, "a cancel without a pending start_timer")
 
+          if timer[:sent],
+            do:
+              cannot(
+                n,
+                "the timer that is cancelled has fired at step #{timer.sent}, and its message is still on its way: the script cannot keep the message of a real timer"
+              )
+
           {Map.merge(step, %{timer: timer.id, answer: choice(vars, last["p"])}),
            %{w | timers: Map.delete(w.timers, ref)}}
 
@@ -2286,6 +2406,7 @@ defmodule GlaPlus.Replay.Nodes do
   defp arrived(act, out, p, gone, n) when act in ["signal", "killed"] do
     kinds =
       case out do
+        [mail | _] when mail in ["gla_arrives", "gla_dropped"] -> ["mail"]
         ["signal", "linkreq_gone"] -> ["linkreq"]
         ["signal", "exit"] -> ["exit", "gnexit"]
         ["signal", kind] -> [kind]
@@ -2368,7 +2489,7 @@ defmodule GlaPlus.Replay.Nodes do
         wire: not own?,
         over: if(own?, do: nil, else: over),
         born: if(kind == "monitor", do: Map.get(w.stopping, name(from), n), else: n),
-        real: if(own?, do: n),
+        real: if(own? and not w.local, do: n),
         gone: :infinity,
         how: nil
       }
@@ -2469,6 +2590,8 @@ defmodule GlaPlus.Replay.Nodes do
 
   # Signals a node gives to its own processes at once: they are in the
   # real mailbox from this step on, whenever the model's arrive.
+  defp local_early(%{local: true} = w, _added, _before, _vars, _n), do: w
+
   defp local_early(w, added, before, vars, n) do
     Enum.reduce(w.on, w, fn e, w ->
       if e.born == n and not e.wire and e.key in added do
@@ -2551,7 +2674,8 @@ defmodule GlaPlus.Replay.Nodes do
         # receive must leave it there (passed_over in the script).
         late =
           for {:rec, %{"of" => "noproc", "by" => by}} <- mons(before),
-              act == "receive" and name(by) == p,
+              # (with async_signals: :all the steps are ordered by it)
+              act == "receive" and name(by) == p and not w.local,
               do: "the DOWN of a monitor that found nobody can already be there"
 
         # (a server takes the first; a receive can pass over the others, and
@@ -2650,7 +2774,13 @@ defmodule GlaPlus.Replay.Nodes do
   end
 
   @doc false
-  def place(vars, p), do: term(Value.get(Value.get(vars["sys"], "place"), p))
+  def place(vars, p) do
+    # (a scenario without nodes: has no places)
+    case Value.get(vars["sys"], "place") do
+      {:fun, [_ | _]} = places -> term(Value.get(places, p))
+      _ -> @nowhere
+    end
+  end
 
   defp trap?(vars, p) do
     {:set, trap} = Value.get(vars["sys"], "trap")

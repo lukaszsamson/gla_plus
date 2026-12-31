@@ -110,8 +110,9 @@ defmodule GlaPlus.Check do
       it was done, at a counterexample or a limit, or it was a random
       search: what its runs did not reach says nothing). `config` is the
       TLC config of its witness run (`cover_witness/3`)
-    * `states` - for a counterexample of a scenario with `nodes:`, the
-      states of the trace for `GlaPlus.Replay`, packed; not for reading
+    * `states` - for a counterexample of a scenario with `nodes:` or
+      `async_signals: :all`, the states of the trace for
+      `GlaPlus.Replay`, packed; not for reading
     * `dir` - the run's directory under `_gla/runs`, one of its own
       (`_gla/runs/NAME.OSPID-N`; `_gla/runs/NAME` is a link to the latest
       run of the name)
@@ -825,13 +826,14 @@ defmodule GlaPlus.Check do
     with_states(result, scenario, Process.delete(:gla_rendered))
   end
 
-  # (the lines of a trace leave out what a replay on nodes needs: which
-  # signals are on their way)
+  # (the lines of a trace leave out what a replay that forces the order of
+  # the signals needs: which of them are on their way)
   defp with_states(
          %{kind: :counterexample, trace: trace} = result,
-         %{nodes: [_ | _]},
+         %{nodes: nodes, async_signals: async},
          {states, trace}
-       ),
+       )
+       when nodes != [] or async == :all,
        do: %{result | states: :erlang.term_to_binary(states, [:compressed])}
 
   defp with_states(result, _scenario, _rendered), do: result

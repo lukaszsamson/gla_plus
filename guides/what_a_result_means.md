@@ -422,6 +422,25 @@ On one node, replay is coarser than the model: a turn lasts until the process wa
 and timers fire by the real clock. When the script cannot follow the
 trace it says `COULD NOT REPLAY`.
 
+A counterexample found with `async_signals: :all` is replayed like one with
+`nodes:`: on one started node, each step compared, and with the property asked. In such a
+trace a message arrives later than it was sent, and on a real
+node it is with its receiver at once. The script gets the order in one of two
+ways, and says for which steps:
+
+- it keeps a message that the program sends with `send`, `GenServer.cast` or
+  `GenServer.reply`, and sends it at the step in which it arrives. It
+  never lets one overtake an earlier message or signal of the same process to the same receiver,
+  which the BEAM does not do either;
+- everything else cannot be kept (an exit signal, a `DOWN`, the reply that a
+  callback returns, the request of a call): the script takes the step that sends it
+  later, when no process can tell.
+
+A trace in which neither is possible is refused with the step, for instance a `DOWN`
+that arrives after the message of another process that had its own `DOWN`
+of the same death. The BEAM may have that order; the script cannot force it.
+With `nodes:` and `async_signals: :all` together there is no script.
+
 `REPRODUCED` does not say that every transition of the trace was
 confirmed. With `nodes:` it says that the violation was seen on real
 nodes, together with the steps and the end as far as the script looks at

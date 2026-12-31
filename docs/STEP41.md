@@ -11652,3 +11652,42 @@ the link is back, and still sends for the first subscription. The law found it.
 
 The runs on real nodes wait for a message or a state, none for a time. Tests:
 `test/step221_membership_law_test.exs`.
+
+### Replay with `async_signals: :all`
+
+`Replay.script/3` refused such a counterexample, for three reasons. The states of the trace were kept for scenarios with
+`nodes:` only. The script for one node takes whole turns and compares no step. And
+inside a node a message is with its receiver when it is sent: a suspended process
+takes in nothing, but what comes to it keeps the order in which it came, so suspending it cannot put a later
+message ahead of an earlier one.
+
+Now the script is that of `nodes:` with one node, and `GlaPlus.Replay.Local` finds the order:
+
+- The script keeps the message of a `send`, a `GenServer.cast/2` or a `GenServer.reply/2` and sends it
+  to the receiver at the step in which it arrives. A message does not say who sent it, and the BEAM promises an order
+  for one sender and one receiver only. The agent on the node knows what it keeps for which pair: a message or
+  a signal that would overtake an earlier message of its pair ends the script with `COULD NOT REPLAY`.
+- An exit signal and a `DOWN` name their sender, and a returned reply and the request of a call are sent
+  by OTP. They are not kept. The step that sends one is taken later: after all that its receiver looked at
+  before it, and before the step in which it arrives. Steps of one process, steps
+  on something shared, the end of a process and what can see it, and steps about time keep their
+  order. The result is a run of the program with nothing held.
+- If these cannot all hold there is no script, and the reason names the signal, the step that sent it and the step
+  that the receiver had before it. `second_hand` is one: two processes monitor a third, one hears of its end and
+  tells the other, whose own `DOWN` comes after that.
+- A process that a signal ends has ended when the signal is sent. So what comes before its end in the trace comes
+  before that step, also for those that are linked to it. A monitor of a process that has ended has its `DOWN` at
+  once. `link/1` for one raises in a caller that does not trap exits, where the model has the request on its way:
+  refused.
+- A signal that cannot be kept and is still on its way when the trace ends is refused if it could be seen.
+- `nodes:` together with `:all` is refused.
+
+Every step is compared as with `nodes:`, so a wrong order would end with `COULD NOT REPLAY` and not with a verdict.
+
+Random programs of three processes (sends, casts, replies, exits, monitors, links, receives with and without `after 0`)
+found the rules that were missing: 17 of the first scripts ended with `COULD NOT REPLAY`, none with a false verdict.
+With the rules above, 51 programs (six of them chosen from those): 33 scripts written, all of which came to the end of
+the trace (17 `REPRODUCED`, a deadlock each; 16 `OUTCOME MATCHED`, for `:one_outcome`), 17 refused, 1 passed the check.
+
+`Fix.LocalMessages` of step 200 has a script now; its test asserted the refusal. Tests:
+`test/step221_async_replay_test.exs`.

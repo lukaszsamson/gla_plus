@@ -52,6 +52,17 @@ defmodule GlaPlus.Replay do
 
       elixir replay.exs
 
+  ## Scenarios with `async_signals: :all`
+
+  Without `nodes:` such a counterexample is replayed as below, on one
+  started node: step by step, each compared, and with the property asked.
+  A message inside a node is with its receiver when it is sent. Where the
+  trace has it arrive later, the script keeps the message of a `send`, a
+  `GenServer.cast/2` or a `GenServer.reply/2` until then, or takes the step
+  that sends any other signal later. A trace that needs more than that
+  is refused; so is a scenario that has `nodes:` too. See
+  `GlaPlus.Replay.Local`.
+
   ## Scenarios with `nodes:`
 
   The script starts a real node for each node of the scenario and takes
@@ -169,12 +180,14 @@ defmodule GlaPlus.Replay do
             "a counterexample of #{kind}: is a run in which something never happens, and a script that ends cannot show that"
     end
 
-    if scenario.async_signals == :all do
+    if scenario.async_signals == :all and scenario.nodes != [] do
       raise ArgumentError,
-            "a counterexample found with async_signals: :all has messages that arrive later than they were sent, in an order that a script cannot force on a node"
+            "cannot replay this scenario: async_signals: :all on several nodes (the script orders the signals inside a node, or those between nodes, and not both)"
     end
 
-    if scenario.nodes == [] and map_size(scenario.stubs) > 0 do
+    async? = scenario.async_signals == :all
+
+    if scenario.nodes == [] and not async? and map_size(scenario.stubs) > 0 do
       raise ArgumentError, "replay is for scenarios without stubs"
     end
 
@@ -183,7 +196,7 @@ defmodule GlaPlus.Replay do
             "replay is for scenarios without app_env: (the script does not set an application environment)"
     end
 
-    if scenario.nodes == [],
+    if scenario.nodes == [] and not async?,
       do: one_node(result, scenario, expect),
       else: nodes(result, scenario, expect)
   end

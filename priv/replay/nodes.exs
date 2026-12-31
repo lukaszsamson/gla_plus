@@ -281,10 +281,54 @@ defmodule GlaReplay.Gate do
     end)
   end
 
+  # (a message that the script keeps until the trace says that it arrives)
+  def effect(op, m, f, args, loc) when op in ["send", "cast", "reply"] do
+    case stop({:before, op, args, loc}) do
+      :hold -> kept(op, m, f, args)
+      go -> gated(go, nil, fn -> apply(m, f, args) end)
+    end
+  end
+
   def effect(op, m, f, args, loc) do
     gated(op, args, loc, fn ->
       apply(m, f, args)
     end)
+  end
+
+  defp kept(op, m, f, args) do
+    {to, message, result} =
+      case {op, args} do
+        {"send", [to, message]} -> {to, message, message}
+        {"send", [to, message, _]} -> {to, message, :ok}
+        {"cast", [to, request]} -> {to, {:"$gen_cast", request}, :ok}
+        {"reply", [{to, tag}, reply]} -> {to, {tag, reply}, :ok}
+      end
+
+    # (as gen:reply/2: to the alias of a request that has one)
+    by =
+      case {op, args} do
+        {"reply", [{_, [:alias | ref]}, _]} when is_reference(ref) -> ref
+        {"reply", [{_, [[:alias | ref] | _]}, _]} when is_reference(ref) -> ref
+        _ -> nil
+      end
+
+    pid =
+      cond do
+        is_pid(to) -> to
+        is_atom(to) -> Process.whereis(to)
+        match?({name, site} when is_atom(name) and site == node(), to) -> Process.whereis(elem(to, 0))
+        true -> nil
+      end
+
+    if pid do
+      at = :erlang.unique_integer([:monotonic])
+      :ets.insert(:gla_gates, {{:held, at}, self(), pid, by || pid, message})
+      stop({:held, at})
+      result
+    else
+      # (nobody has the name: the call fails, or sends to nobody)
+      gated(nil, nil, fn -> apply(m, f, args) end)
+    end
   end
 
   defp local_members?(pid) when is_pid(pid), do: node(pid) == node()
@@ -298,8 +342,10 @@ defmodule GlaReplay.Gate do
   # A caller can rescue an error and go straight to another effect.
   # Keep the stop between them. An uncaught error that ends this step
   # must instead reach the agent as the process's death.
-  defp gated(op, args, loc, tag \\ nil, fun) do
-    ending = stop({:before, op, args, loc}) == :ending
+  defp gated(op, args, loc, tag \\ nil, fun), do: gated(stop({:before, op, args, loc}), tag, fun)
+
+  defp gated(go, tag, fun) do
+    ending = go == :ending
 
     try do
       fun.()
@@ -665,6 +711,33 @@ defmodule GlaReplay.Agent do
         {:missing, s}
     end
   end
+
+  # The script lets a message go that it has kept. Not ahead of one that the
+  # same process sent to the same process before: the BEAM never does that.
+  defp handle({:release, at}, s) do
+    case :ets.lookup(:gla_gates, {:held, at}) do
+      [{key, from, to, by, message}] ->
+        case for [n] <- :ets.match(:gla_gates, {{:held, :"$1"}, from, to, :_, :_}), n < at, do: n do
+          [] ->
+            :ets.delete(:gla_gates, key)
+            send(by, message)
+            {:ok, s}
+
+          _ ->
+            {:behind, s}
+        end
+
+      [] ->
+        {:missing, s}
+    end
+  end
+
+  # which messages of one process to another are still kept (for one that
+  # has ended none matters)
+  defp handle({:kept, from, to}, s),
+    do:
+      {for([n] <- :ets.match(:gla_gates, {{:held, :"$1"}, from, to, :_, :_}), Process.alive?(to), do: n),
+       s}
 
   defp handle({:pause_scope, pid}, s) do
     suspend(pid)
@@ -2315,7 +2388,8 @@ defmodule GlaReplay.Main do
 
   defp start_nodes(c, dir) do
     nodes = Keyword.keys(c.nodes)
-    real = Map.new(nodes, &{&1, "#{&1}-#{c.id}"})
+    # (the one node of a scenario without nodes: is nonode@nohost)
+    real = Map.new(nodes, &{&1, String.replace("#{&1}", "@", "-") <> "-#{c.id}"})
     Wire.start(c.shared)
 
     beams = instrumented(c)
@@ -2359,7 +2433,10 @@ defmodule GlaReplay.Main do
       completed: %{},
       barrier: 0,
       step: 0,
-      begun: Map.new(c.started, &{&1, true})
+      begun: Map.new(c.started, &{&1, true}),
+      held: %{},
+      kept: 0,
+      moved: []
     }
 
     s = start_peers(nodes, s)
@@ -2654,7 +2731,9 @@ defmodule GlaReplay.Main do
   defp step(step, s) do
     s = %{s | step: step.n}
     Process.put(:gla_step, step.n)
-    IO.puts("#{String.pad_leading(to_string(step.n), 3)} [#{step.proc}] #{step.text}")
+    later = if step[:moved], do: "   (taken here, and not in its place in the trace)", else: ""
+    IO.puts("#{String.pad_leading(to_string(step.n), 3)} [#{step.proc}] #{step.text}#{later}")
+    s = if step[:moved], do: %{s | moved: [step.n | s.moved]}, else: s
 
     # A connection ends in this step. The scopes that have members of
     # the other node are told at once; each handles that at a step of its
@@ -3006,6 +3085,49 @@ defmodule GlaReplay.Main do
         do: true = ask(s, node, {:register, s.pids[name], name})
 
     run_clients(clients, s)
+  end
+
+  # A message that the script has kept arrives.
+  defp take(%{do: :release, sent: n, proc: p} = step, s) do
+    case Map.pop(s.held, n) do
+      {nil, _} ->
+        cannot(s, "the message of step #{n} cannot arrive: the script has none of that step")
+
+      {at, held} ->
+        case ask(s, s.where[p], {:release, at}) do
+          :ok ->
+            %{s | held: held, kept: s.kept + 1}
+
+          :behind ->
+            cannot(
+              s,
+              "the message of step #{n} cannot arrive: its sender has sent #{step.proc} another one before, which has not arrived. The BEAM keeps the order of the signals of one process to another"
+            )
+
+          :missing ->
+            cannot(s, "the message of step #{n} cannot arrive: it is not there")
+        end
+    end
+  end
+
+  # A signal that the script cannot keep: it came with the step that
+  # sent it.
+  defp take(%{do: :came, sent: n, from: p, to: q}, s) do
+    unless is_map_key(s.completed, n),
+      do: cannot(s, "a signal of step #{n} cannot arrive: step #{n} has not run")
+
+    if is_map_key(s.pids, p) and is_map_key(s.pids, q) do
+      behind = ask(s, s.where[p], {:kept, s.pids[p], s.pids[q]})
+
+      if m = Enum.find_value(s.held, fn {m, at} -> m < n and at in behind && m end),
+        do:
+          cannot(
+            s,
+            "a signal of step #{n} cannot arrive: the message of step #{m}, which #{p} sent #{q} before it, has not. The BEAM keeps the order of the signals of one process to another"
+          )
+    end
+
+    s
   end
 
   # A reply already delivered ahead of a later packet is in the
@@ -3800,6 +3922,7 @@ defmodule GlaReplay.Main do
         "choose" -> {:value, args(step.answer, s)}
         "stop" when not s.c.auto_connect -> :never
         op when op in ["node_stop", "node_start"] -> {:value, :ok}
+        _ when is_map_key(step, :hold) -> :hold
         _ when is_map_key(step.ends_now, p) -> :ending
         _ -> nil
       end
@@ -3808,6 +3931,8 @@ defmodule GlaReplay.Main do
 
     s =
       case go(step, p, value, s, can_wait) do
+        {{:stop, {:held, at}}, s} -> put_in(%{s | held: Map.put(s.held, step.n, at)}.at[p], :after)
+        {{:stop, :after}, s} when is_map_key(step, :hold) -> cannot(s, "the script could not keep this message: its receiver was not found")
         {{:stop, :after}, s} -> put_in(s.at[p], :after)
         {:waiting, s} -> %{s | at: Map.delete(s.at, p)}
         {{:stop, stop}, s} when can_wait -> put_in(s.at[p], stop)
@@ -4321,6 +4446,18 @@ defmodule GlaReplay.Main do
         )
     )
 
+    if s.kept > 0 do
+      IO.puts(
+        "#{if s.kept == 1, do: "1 message was", else: "#{s.kept} messages were"} kept by the script between the step that sends and the one in which it arrives. The BEAM keeps an order for the signals of one process to another only, and none was overtaken by a later one of its sender"
+      )
+    end
+
+    if s.moved != [] do
+      IO.puts(
+        "Not in their place in the trace: step #{s.moved |> Enum.reverse() |> Enum.join(", step ")}. No process can see that: what it looked at had come in the order of the trace"
+      )
+    end
+
     level =
       cond do
         not (same? and asked?) ->
@@ -4470,7 +4607,10 @@ defmodule GlaReplay.Main do
       finished: c.finished,
       connected: c.connected,
       links: Enum.map(c.end_links, &List.to_tuple/1),
-      down: Enum.sort(Map.keys(s.real) -- Map.keys(s.peers))
+      down: Enum.sort(Map.keys(s.real) -- Map.keys(s.peers)),
+      # (for Laws.membership_consistent/4, which is false only where the
+      # model has all settled)
+      gla_settled: true
     }
 
     # (a law is given the nodes by their names in the scenario)

@@ -1379,6 +1379,9 @@ What a step that matches has shown, by the kind of step:
 Some traces get no script, and the task prints why (`replay: not written
 (cannot replay this trace: step 3: ...)`):
 
+- A counterexample of a scenario with `nodes:` and `async_signals: :all`. (On
+  one node such a counterexample is replayed, see
+  [What a result means](what_a_result_means.md).)
 - An order the nodes do not have. A node tells its processes at once that
   a connection has ended, and on one connection what was sent first
   arrives first. The model lets such signals be late. The trace is

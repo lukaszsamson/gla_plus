@@ -7,6 +7,13 @@
   settled, nobody is told as joined twice, and nobody as left that was not in.
   For `:pg.monitor/2`, a registry or a pub/sub of your own. The reason names the
   first notification that does not fit. `Laws.covers_membership/4` for `cover:`.
+- A counterexample found with `async_signals: :all` on one node has a replay. The
+  script keeps a message until the step in which it arrives, or takes the step
+  that sends a signal later, and compares every step. A trace whose order it cannot
+  force is refused with the step and the reason; so is every trace of
+  a scenario with `nodes:` and `async_signals: :all`.
+- `states` of a result is there for every counterexample found with
+  `async_signals: :all`, also without `nodes:`.
 
 ## 0.1.0-beta.4
 

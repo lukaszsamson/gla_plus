@@ -15,16 +15,70 @@ defmodule LoadProbe do
     newer = start()
     queued(first.pid, loader, [newer.pid, older.pid])
 
-    {failures, expected} =
+    {tasks, expected} =
       case mode do
-        "success" -> {0, [@ok, @ok, @ok]}
-        "retry" -> {1, [@failed, @ok, @ok]}
-        "failure" -> {3, [@failed, @failed, @failed]}
+        "success" ->
+          finish(loader, [], 0)
+          {[first, older, newer], [@ok, @ok, @ok]}
+
+        "retry" ->
+          finish(loader, [newer.pid, older.pid], 1)
+          {[first, older, newer], [@failed, @ok, @ok]}
+
+        "failure" ->
+          finish(loader, [newer.pid, older.pid], 3)
+          {[first, older, newer], [@failed, @failed, @failed]}
+
+        "caller_down" ->
+          nil = Task.shutdown(newer, :brutal_kill)
+          false = Process.alive?(newer.pid)
+          # The dead waiter is still at the head. Its retry's loader
+          # monitor must advance the queue for the live waiter.
+          queued(first.pid, loader, [newer.pid, older.pid])
+          finish(loader, [older.pid], 1)
+          {[first, older], [@failed, @ok]}
+
+        "loader_down" ->
+          ref = Process.monitor(loader)
+          Process.exit(loader, :kill)
+
+          receive do
+            {:DOWN, ^ref, :process, ^loader, :killed} -> :ok
+          after
+            5_000 -> raise "on_load worker survived"
+          end
+
+          retry = callback()
+          queued(newer.pid, retry, [older.pid])
+          finish(retry, [], 0)
+          {[first, older, newer], [@failed, @ok, @ok]}
+
+        arrival when arrival in ["during_retry", "after_retry"] ->
+          send(loader, {:finish, :fail})
+          retry = callback()
+          queued(newer.pid, retry, [older.pid])
+
+          late =
+            if arrival == "during_retry" do
+              task = start()
+              queued(newer.pid, retry, [task.pid, older.pid])
+              finish(retry, [task.pid, older.pid], 1)
+              task
+            else
+              send(retry, {:finish, :fail})
+              last = callback()
+              queued(older.pid, last, [])
+              task = start()
+              queued(older.pid, last, [task.pid])
+              finish(last, [], 0)
+              task
+            end
+
+          {[first, older, newer, late], [@failed, @ok, @failed, @ok]}
       end
 
-    finish(loader, [newer.pid, older.pid], failures)
-    actual = Task.await_many([first, older, newer])
-    IO.inspect(actual, label: "#{mode} (first, older, newer)")
+    actual = Task.await_many(tasks)
+    IO.inspect(actual, label: "#{mode} (surviving callers in arrival order)")
     ^expected = actual
 
     true = :erlang.module_loaded(@sample) == (mode != "failure")
@@ -36,7 +90,7 @@ defmodule LoadProbe do
 
   defp start, do: Task.async(&Campaign.Loader.ensure/0)
 
-  # OTP 28 retries the most recently queued request first.
+  # The code server retries the most recently queued request first.
   defp finish(loader, _, 0), do: send(loader, {:finish, :ok})
   defp finish(loader, [], 1), do: send(loader, {:finish, :fail})
 
@@ -55,7 +109,7 @@ defmodule LoadProbe do
     end
   end
 
-  # Read OTP 28's #state{} to establish the actual queue order.
+  # Read the code server's #state{} to establish the actual queue order.
   defp status do
     {:status, _, {:module, :code_server}, [_, :running, _, _, state]} =
       :sys.get_status(:code_server)

@@ -11870,7 +11870,8 @@ in a different order". The empty group has a draft.
 `test/step220_pg_meet_test.exs`. On real nodes bob's scope takes the genuine `discover` of alice's scope out of its
 mailbox (`:sys.replace_state/2`), and gets it again when he has done what comes between: no message is made up and
 none is lost, and no test waits for a time. Each case asserts the result of the nodes and all ends of the model.
-With the kernel before this step 17 of the 23 fail on OTP 28.
+With the kernel before this step 17 of the 23 with a model or real nodes fail on OTP 28 (the 24th is that of the
+replay).
 
 Changed expectations:
 

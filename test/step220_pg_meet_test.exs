@@ -9,7 +9,7 @@ defmodule GlaPlus.Step220PgMeetTest do
   later. That it happens without that is in STEP41.
   """
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Laws, ModelCase, RealRuns, ThreeNodes, TwoNodes}
+  alias GlaPlus.{Check, Laws, ModelCase, RealRuns, Replay, ThreeNodes, TwoNodes}
   @moduletag :tlc
   @moduletag timeout: 300_000
   @file_ "test/fixtures/pg_meet.ex"
@@ -26,7 +26,10 @@ defmodule GlaPlus.Step220PgMeetTest do
   end
 
   # (allow_crash: on OTP 27 and 28 the scope itself can end)
-  defp model(left, right, options \\ %{checks: [:one_outcome], allow_crash: true}) do
+  defp model(left, right, options \\ %{checks: [:one_outcome], allow_crash: true}),
+    do: Check.run(scenario(left, right, options), one_outcome_trace: false)
+
+  defp scenario(left, right, options) do
     %{
       name: "pg_meet_#{left}_#{right}",
       files: [@file_],
@@ -39,7 +42,6 @@ defmodule GlaPlus.Step220PgMeetTest do
       bounds: %{max_spawns: 5, max_mailbox: 10}
     }
     |> Map.merge(options)
-    |> Check.run(one_outcome_trace: false)
   end
 
   # what alice has at each end of the model (bob's function returns)
@@ -215,6 +217,18 @@ defmodule GlaPlus.Step220PgMeetTest do
   @tag :full
   test "the first join told has the first member: real nodes", %{dir: dir} do
     assert real(dir, :first_is_first, :join_untold) == false
+  end
+
+  @tag :full
+  test "the replay of such a trace says that it cannot hold the scopes" do
+    s = scenario(:read_other, :join_other_unread, %{})
+    s = Map.put(s, :finally, [Laws.result_in(:alice, [{:ok, 1}])])
+    r = Check.run(s)
+    assert r.kind == :counterexample, Check.format(r)
+
+    assert_raise ArgumentError, ~r/between the two messages with which it meets/, fn ->
+      Replay.script(r, s)
+    end
   end
 
   # Real nodes only. Bob's scope has met carol's and not alice's when 1 joins.

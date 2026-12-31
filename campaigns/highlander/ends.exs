@@ -19,13 +19,21 @@ dir =
     nodes: [left: [:lcli], right: [:rcli], third: [:third]],
     connect_all: true,
     bounds: %{max_spawns: 8},
-    lifecycle: true,
+    # alive/1 reads the spare slots directly. Only the separate property
+    # test needs the history to identify the parent of each child.
     observe: {Fix.HlProps, :alive}
   })
 
 File.cp!(Path.join(__DIR__, "Highlander.tla"), Path.join(dir, "Highlander.tla"))
-config = File.read!(Path.join(dir, "outcomes.cfg"))
-File.write!(Path.join(dir, "ends.cfg"), String.replace(config, "NEXT Next\n", "NEXT HlNext\n"))
+
+config =
+  dir
+  |> Path.join("outcomes.cfg")
+  |> File.read!()
+  |> String.replace("NEXT Next\n", "NEXT HlNext\n")
+  |> String.replace("VIEW view\n", "VIEW HlView\n")
+
+File.write!(Path.join(dir, "ends.cfg"), config)
 
 {status, raw} =
   TLC.run(dir, module: "Highlander.tla", config: "ends.cfg", workers: 8, timeout: 300)

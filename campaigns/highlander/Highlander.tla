@@ -31,4 +31,30 @@ HlNext ==
   ELSE IF sys.timers # {} /\ ~(Terminal /\ Settled /\ GnQuiet)
        THEN Next /\ last'.act # "fire"
   ELSE Next
+
+\* For the alive observation only. The slots of GlaKernel!view used
+\* below are st (2), refc (6) and GlaSysSeen (8). Change only the key
+\* TLC compares. Keep the actual states, including their monitor ids.
+HlSessions(s) ==
+  IF Cardinality(s.gn_quit) = 0 THEN [s EXCEPT !.gn_packed = FALSE]
+  ELSE [s EXCEPT !.gn_packed = FALSE,
+                 !.gn_quit = {d \in @ : <<d[2], d[1]>> \in s.gnFresh}]
+
+HlWatch(i) ==
+  {[by |-> spawned4, of |-> spawned1, obj |-> TPid(spawned1), ref |-> <<spawned4, i>>]}
+
+HlWatching ==
+  /\ refc[spawned4] > 1
+  /\ Unborn(spawned5)
+  /\ frame[spawned4].pc = "idle"
+  /\ mbox[spawned4] = <<>> /\ sys.doomed = {}
+  /\ sys.mons = HlWatch(refc[spawned4] - 1)
+
+HlView ==
+  IF ~Done(third) THEN view
+  ELSE IF HlWatching
+       THEN [view EXCEPT ![2][spawned4].m[TAtom("ref")] = TRef(spawned4, 0),
+                         ![6][spawned4] = 1,
+                         ![8] = [HlSessions(@) EXCEPT !.mons = HlWatch(0)]]
+       ELSE [view EXCEPT ![8] = HlSessions(@)]
 =============================================================================

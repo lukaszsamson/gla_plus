@@ -65,3 +65,49 @@ the relation is exactly `Next`. In particular every resolver, reconnect,
 shutdown and child-start race remains open. This argument is specific to
 these callbacks and this observation. It does not preserve event order,
 intermediate states or liveness and must not be used for those checks.
+
+## Which reconnect states can share a fingerprint
+
+The campaign compares states with `HlView` after the cutter returns. The
+ordinary property test still keeps lifecycle events and the original view.
+The following arguments concern `Fix.HlProps.alive/1` only.
+
+* **Different histories.** The observation reads the live bits of the
+  occupied spare slots in their original order. It reads no events. The
+  lifecycle recorder only appends events. Its other effect, refusing node
+  stops and restarts, cannot arise here because the only explicit network
+  operation is a disconnect. Removing the recorder leaves every process
+  step, spawn slot, bound and observation unchanged.
+* **Finished sessions.** A quit marker for direction `a → b` can affect
+  `GnHalfOpen` only if `b → a` is fresh. Once that reverse direction is
+  no longer fresh, the marker cannot become useful again. Only `Connect`
+  adds freshness and only for an absent link. The preceding `CutLink`
+  removes both quit markers. An existing marker implies a live link,
+  since `GnInSync` creates it on a live link and every cut clears it.
+  The emptiness shortcut in `GnQuiet` therefore gives the same answer.
+  The other reader is an explicit `:global.sync/0`, which these clients
+  and Highlander never call. Keep every pending in_sync message. A message
+  can outlive a cut even though the quit marker cannot.
+* **Packing flag.** After the only client disconnect, no code can enter
+  `Disconnect` again. Name-server cuts use `GnCut` instead. The remaining
+  reader of `gn_packed`, `GnPack`, can skip an assignment only when both
+  sets it would write already have their new values. The flag alone can
+  then differ.
+* **Repeated monitor references.** Before the fifth birth, the right
+  Highlander allocates references only by monitoring the left owner.
+  It retries only after consuming the matching DOWN. In the idle state
+  selected by `HlWatching`, there is exactly one installed monitor, no
+  signal in flight and no queued message at the watcher. The reference
+  has never been sent to application code. Its only live occurrences are
+  the watcher's private state and that monitor. Rename both to index zero
+  and the next index to one in the fingerprint. For two such states, pair
+  their current references and pair each following allocation in order.
+  No old reference can arrive again. The callback tests only equality,
+  so this pairing preserves each subsequent DOWN, retry and start. Other
+  processes' reference namespaces are disjoint.
+
+Thus two states with a common key admit matching continuations step by
+step, up to private reference renaming and the discarded bookkeeping.
+The terminal predicates and the observed vector agree at each matching
+end. The queue retains the original states. In particular no pending cut,
+name, resolver decision, timer, child or spawn index is coalesced.

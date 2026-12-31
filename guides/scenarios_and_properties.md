@@ -503,6 +503,8 @@ receives the view.
 | `Laws.at_most_once(effects, requests)` | (`invariants:` or `finally:`) what `effects` (called with the view) returns, a number or a list with its repetitions, is not more than `requests`: a number, or a function of the view that returns a number or a list (its different elements count). |
 | `Laws.at_most_once_per_request(effects, requests)` | Each id in `effects` occurs once and belongs to `requests`. Both callbacks return lists of ids. Retries may repeat a request id. |
 | `Laws.exclusive_execution(active)` | In `invariants:`, no two active operations use the same key. Return a list of the keys held inside the protected code, one per invocation, preserving duplicates. |
+| `Laws.bounded_concurrency(active, limit)` | In `invariants:`, the list of active operations has at most `limit` entries. Repetitions count. The view includes `states`, a map from living server pids to their last callback state. |
+| `Laws.waiters_released(waiters, outcomes)` | In `finally:`, every queued attempt has exactly one observed outcome. The lists contain unique attempt ids and `{id, :reply}`, `{id, :cancelled}` or `{id, :died}` respectively. |
 | `Laws.requests_accounted_for(requests, answers)` | In `finally:`, every distinct requested id occurs exactly once in the answers as `{id, {:ok, value}}` or `{id, {:error, reason}}`. No other id occurs. Both callbacks return lists. |
 | `Laws.result_in(name, allowed)` | Checks the entire process result, e.g. `Laws.result_in(:alice, [{:ok, :done}, {:exit, :shutdown}])`. Crash checks still apply. |
 | `Laws.live_workers(count_or_range, opts)` | Counts live processes started during the run. Use `Laws.live_workers(0..2, skip: 1)` as an invariant and `Laws.live_workers(2, skip: 1)` as a cover when the first start is always a helper. The skip counts starts, including helpers that later exit. |
@@ -847,6 +849,19 @@ the old tag violates cancellation. For the corresponding program see
   if the scenario has that caller and loses the reply (a process that
   takes the link away, a call with a time); "An example: asking
   again after `nodedown`" in the guide [Distributed scenarios](distributed_scenarios.md) has one.
+- **Count work while the slot is held.** `bounded_concurrency` checks
+  the list returned by `active` at each step. A checkout waiting in a queue
+  uses no slot. Record each admission until its release and cover a state
+  at capacity. The Finch campaign reads the live pool's request records
+  to distinguish loans from pending commands.
+- **Keep an independent record of arrivals.** For `waiters_released`,
+  keep each attempt's id even after it leaves the queue. Use a fresh id
+  on retry. Both success and failure replies release a waiter. Count a
+  cancellation or death only after confirmation. A timeout alone leaves
+  the outcome unknown. A duplicate id or an unexpected outcome fails.
+  The code-server campaign admits a late waiter overtaking an earlier
+  one. The law requires no FIFO order and applies only to finished runs.
+  Keep deadlock checking enabled and check queue cleanup separately.
 - **An answer can be an error.** `requests_accounted_for` checks the
   final answers your clients record. A timeout does not say whether
   the server applied the request. A second answer may still be in the

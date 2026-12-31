@@ -195,6 +195,21 @@ defmodule Campaign.LoadQueue do
     end
   end
 
+  # Every listed caller joined the queue before the driver could finish.
+  # Record a death only when the model observed that specific exit.
+  def waiters(view), do: if(Map.has_key?(view.result, :c3), do: [:c1, :c2, :c3], else: [:c1, :c2])
+
+  def outcomes(view) do
+    for name <- waiters(view) do
+      case view.result[name] do
+        {:ok, {:module, @sample}} -> {name, :reply}
+        {:ok, {:error, :on_load_failure}} -> {name, :reply}
+        {:exit, :killed} -> {name, :died}
+        _ -> {name, :missing}
+      end
+    end
+  end
+
   def oldest_first(view) do
     {_, {_, attempts, _}} = observed(view)
     # When a third waiter races with a failure, test only its turn

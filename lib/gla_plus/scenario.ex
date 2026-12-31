@@ -931,6 +931,8 @@ defmodule GlaPlus.Scenario do
     at_most_once: 2,
     at_most_once_per_request: 2,
     exclusive_execution: 1,
+    bounded_concurrency: 2,
+    waiters_released: 2,
     requests_accounted_for: 2,
     result_in: 2,
     live_workers: 3,
@@ -1013,6 +1015,9 @@ defmodule GlaPlus.Scenario do
         {fun, [_outcome, _agrees, callers | _]}
         when fun in [:answered_agrees, :covers_unanswered] and is_list(callers) ->
           for name <- callers, do: law_process!(s, fun, name)
+
+        {:bounded_concurrency, [active, limit]} ->
+          GlaPlus.Laws.bounded_concurrency(active, limit)
 
         {:eventually_recovered, [_, bound]} when not is_integer(bound) or bound < 1 ->
           raise ArgumentError, "expected a positive probe bound"

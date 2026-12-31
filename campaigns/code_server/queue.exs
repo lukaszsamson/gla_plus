@@ -62,10 +62,11 @@ for {mode, expected} <- [
         _ -> []
       end,
     finally:
-      if(mode == :caller_down,
-        do: [{LoadQueue, :survivors_quiet}],
-        else: [GlaPlus.Laws.quiescent_mailboxes(Keyword.keys(clients))]
-      ),
+      [GlaPlus.Laws.waiters_released({LoadQueue, :waiters}, {LoadQueue, :outcomes})] ++
+        if(mode == :caller_down,
+          do: [{LoadQueue, :survivors_quiet}],
+          else: [GlaPlus.Laws.quiescent_mailboxes(Keyword.keys(clients))]
+        ),
     observe: {LoadQueue, :observed},
     bounds: %{max_int: 5000, max_mailbox: 6, max_stack: 30},
     timeout: 20

@@ -80,6 +80,8 @@ defmodule GlaPlus.Laws do
     * `eventually_recovered/2`: every failed probe is followed by success within the next `bound` probes;
     * `monotonic_reads/1`: no client reads an older version of a key;
     * `exclusive_execution/1`: no two active operations use the same key;
+    * `bounded_concurrency/2`: active operations stay within a shared limit;
+    * `waiters_released/2`: each queued attempt has one terminal outcome;
     * `resources_released/2`: a completed operation left no monitor, timer,
       process, late reply, ... behind (`covers_operation/1`: one completed);
     * `no_orphan_workers/3`: every living process that the run started is
@@ -549,6 +551,50 @@ defmodule GlaPlus.Laws do
   """
   @spec exclusive_execution({module(), atom()}) :: GlaPlus.Scenario.law()
   def exclusive_execution(active), do: {Distributed, :exclusive_execution, [function!(active)]}
+
+  @doc """
+  At most `limit` operations are active at once.
+
+      def active(view), do: view.state.pool || []
+
+      invariants: [Laws.bounded_concurrency({Client, :active}, 2)]
+
+  `active` returns a list with one entry per operation admitted and not
+  yet released. Repetitions count. Exclude queued requests and idle
+  workers. The view also has `view.states`, the last callback state of
+  each living server by pid, including servers started during the run.
+
+  This checks the recorded activity at each step. An operation that
+  enters and leaves inside one step cannot be seen. Use a cover that
+  reaches capacity to check the observer.
+  """
+  @spec bounded_concurrency({module(), atom()}, non_neg_integer()) :: GlaPlus.Scenario.law()
+  def bounded_concurrency(active, limit) when is_integer(limit) and limit >= 0,
+    do: {Distributed, :bounded_concurrency, [function!(active), limit]}
+
+  def bounded_concurrency(_, _),
+    do: raise(ArgumentError, "bounded_concurrency: expected a non-negative integer limit")
+
+  @doc """
+  Each queued attempt has one terminal outcome at the end of a finite run.
+
+      finally: [Laws.waiters_released({Client, :waiters}, {Client, :outcomes})]
+
+  `waiters` returns the list of all admitted waiter ids, including those
+  that have since left. Give every retry its own id. `outcomes` returns
+  a list of `{id, :reply}`, `{id, :cancelled}` or `{id, :died}`. An error
+  reply counts. Record cancellation only on confirmation and death
+  only when observed. A local timeout alone proves neither.
+
+  Repeated ids, missing or extra outcomes and unknown tags fail. The
+  callbacks supply the evidence. Record admission independently of
+  release and cover a real wait. The law requires no FIFO order, says
+  nothing about infinite runs and cannot detect leftover queue entries
+  unless the scenario checks them separately.
+  """
+  @spec waiters_released({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
+  def waiters_released(waiters, outcomes),
+    do: {Distributed, :waiters_released, [function!(waiters), function!(outcomes)]}
 
   @doc """
   Nothing that an operation made is still there once the operation is over.

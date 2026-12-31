@@ -73,6 +73,10 @@ third request with the second failure, covering the two orders held
 separately in fresh VMs. The check requires the entire set of replies
 and retry owners for both initial arrival orders, the final module
 availability, empty queues and empty mailboxes for surviving callers.
+`Laws.waiters_released/2` checks the clients that joined the queue.
+A reply can report a failed load. Only a confirmed `:killed` exit is
+counted as a death. This final check of a finite workload assumes no
+FIFO order and says nothing about a stream of retries that never ends.
 The FIFO controls must produce counterexamples both for the first retry
 and when the late caller overtakes the oldest waiter.
 

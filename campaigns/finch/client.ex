@@ -127,6 +127,16 @@ defmodule Campaign.FinchClient do
     {status.in_use_connections, status.available_connections}
   end
 
+  # The worker state in NimblePool's request record denotes an actual
+  # loan. A pending command is still waiting for a worker.
+  def active(view) do
+    for %{worker: Pool, requests: requests} <- Map.values(view.states),
+        {pid, _, :state, _} <- Map.values(requests),
+        do: pid
+  end
+
+  def at_capacity(view), do: length(active(view)) == 1
+
   def never_granted(view) do
     {result, _} = observed(view)
     result != :served

@@ -31,6 +31,8 @@ for {mode, expected} <- [
     clock: :quiet,
     observe: {FinchClient, :observed},
     bounds: %{max_int: 20000, max_stack: 40, max_mailbox: 5, max_spawns: 4},
+    invariants: [GlaPlus.Laws.bounded_concurrency({FinchClient, :active}, 1)],
+    cover: [loan: {FinchClient, :at_capacity}],
     finally: [GlaPlus.Laws.quiescent_mailboxes([:holder])],
     timeout: 35
   }

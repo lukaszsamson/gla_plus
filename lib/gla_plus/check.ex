@@ -2034,12 +2034,13 @@ defmodule GlaPlus.Check do
   defp routes?(scenario), do: owners_index(scenario) != nil
 
   # Whether the view has what a law of owners and their workers looks at
-  # (priv/tla/GlaOwners.inc).
+  # (priv/tla/GlaOwners.inc), including dynamically started pools.
   defp owners?(scenario) do
     Enum.any?(
       Scenario.elixir_props(scenario),
       &match?(
-        {_, GlaPlus.Laws.Distributed, law, _} when law in [:no_orphan_workers, :covers_workers],
+        {_, GlaPlus.Laws.Distributed, law, _}
+        when law in [:no_orphan_workers, :covers_workers, :bounded_concurrency],
         &1
       )
     ) or members?(scenario)

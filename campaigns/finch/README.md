@@ -14,6 +14,13 @@ the holder must then borrow the slot again. After that checkin the queue,
 requests, monitors and holder's mailbox must be empty and the counters
 must read zero in use and one available.
 
+The model also checks `Laws.bounded_concurrency/2` at each step. It
+counts NimblePool requests with a checked-out worker (`:state`) while
+excluding a queued command (`:command`). Each scenario must reach a state
+with one active loan. This checks the pool's record of admissions.
+The final checks above also exercise the next checkout and read the
+counters independently.
+
 Observed with Finch 0.21.0 and NimblePool 1.2.0 on Elixir 1.20.5 and
 OTP 28.5.0.11. All four checks were exhaustive within their bounds.
 

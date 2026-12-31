@@ -1,8 +1,8 @@
 ----------------------------- MODULE Highlander -----------------------------
 EXTENDS MC
 
-\* Only for the three clients in ends.exs. The fifth spawn is either a
-\* supervisor or a resolver. Allow every order from that point onward.
+\* Only for the three clients in ends.exs. The prefix ends at the
+\* fifth spawn. HlNext handles private startup work after that point.
 HlLastClient == CHOOSE q \in Clients : ~Done(q)
 
 HlMonitor ==
@@ -64,13 +64,67 @@ HlKeep(e) ==
                s # NodeAt(e.pid) \/ e.site \notin GnAdds(sys.gnEx, s)
      ELSE ~\E lk \in sys.conn : e.site \in lk /\ GnPairs(lk) \subseteq sys.gnFresh
 
-HlNext ==
+HlOrders ==
   /\ HlStartup
   /\ IF last'.act = "gn_down" THEN
        ~(HlRest /\ \E e \in sys.gn \ sys'.gn : HlKeep(e))
      ELSE IF last'.act = "gn_sync" /\ last'.in = <<"unlock">>
           THEN ~(HlRest /\ HlHold)
           ELSE TRUE
+
+\* Right Highlander -> private supervisor -> unnamed child. Follow the
+\* start waits, since a resolver can take any of their spare slots.
+HlPrivate(s) ==
+  \/ frame[s].pc = "gla_started"
+  \/ /\ refc[s] = 0 /\ ~frame[s].wait.w
+     /\ LET f == frame[s]
+            o == Settle(s, Via5(Step, s, f.pc, f.env, TAtom("ok"), HeapOf(s)), StackOf(f.ctx)).o
+        IN o.tag = "sys" /\ o.op = "make_ref"
+
+HlLocal ==
+  IF ~Starting(spawned4) \/ ~Calm THEN NoProc
+  ELSE LET s == frame[spawned4].wait.to
+       IN IF ~Alive(s) THEN NoProc
+          ELSE IF StartIdx(spawned4) > 0 THEN spawned4
+          ELSE IF Starting(s)
+          THEN LET child == frame[s].wait.to
+               IN IF StartIdx(s) > 0 THEN s
+                  ELSE IF frame[child].pc = "gla_started" THEN child ELSE NoProc
+          ELSE IF HlPrivate(s) THEN s ELSE NoProc
+
+\* A resolver could take the next slot. Never choose between births.
+HlClash ==
+  IF sys.gnEx.on
+  THEN sys.gnEx.phase = "resolve"
+  ELSE \E e \in sys.conn :
+         /\ GnReady(e)
+         /\ \E x, y \in sys.gn : {x.site, y.site} = e /\ x.pid # y.pid
+
+HlLater ==
+  /\ (Starting(spawned4) \/ Cardinality(FreeSpares) >= 2)
+  /\ sys.gnReach = {} /\ sys.gnWrites = {}
+  /\ sys.doomed = {} /\ mbox[spawned4] = <<>> /\ Quiet(spawned1)
+  /\ ~(Settled /\ GnQuiet) /\ ~HlClash
+
+\* Reopen both timer orders before the owner can issue a stop.
+HlNap(s) ==
+  /\ DynMod(s) = TAtom("supervisor")
+  /\ LET owner == sys.par[s]
+     IN Starting(owner) \/ (frame[owner].pc = "idle" /\ mbox[owner] = <<>>)
+  /\ ~(Terminal /\ Settled /\ GnQuiet)
+
+HlBirth ==
+  /\ last'.act = "run"
+  /\ last'.p = spawned4 \/ (Starting(spawned4) /\ last'.p = frame[spawned4].wait.to)
+  /\ "start" \in DOMAIN frame'[last'.p].wait
+
+HlNext ==
+  LET p == HlLocal
+  IN IF p # NoProc THEN Next /\ last'.p = p /\ last'.act \in {"started","run"}
+     ELSE /\ HlOrders
+          /\ IF HlBirth THEN ~HlLater
+             ELSE IF last'.act = "fire" THEN ~HlNap(last'.p)
+             ELSE TRUE
 
 \* For the alive observation only. The slots of GlaKernel!view used
 \* below are st (2), refc (6) and GlaSysSeen (8). Change only the key

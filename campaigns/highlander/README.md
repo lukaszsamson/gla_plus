@@ -52,18 +52,18 @@ Until the fifth birth, the following reorderings suffice.
    the only timer in this prefix. The scenario has no clock, no other
    message to the supervisor and no competing use of the firing budget.
    Move the firing and any subsequent handling by that supervisor together
-   to just after the fifth birth, before running the new process. Neither
-   starting the right supervisor nor creating a resolver touches the left
-   supervisor. If there is no fifth birth, insert the delayed steps when
+   past the fifth birth. The timer rule below can delay them further.
+   The right supervisor and the resolver both start independently of the
+   left supervisor. If there is no fifth birth, insert the delayed steps when
    the rest has settled. The timer is allowed there and `Ended` itself
    requires that no timer is due.
 
 Each priority moves a finite local action before unrelated actions or
 postpones the sole private timer. It cannot require an infinite sequence
 of priority steps before the next original action. After the fifth birth
-the relation is exactly `Next`. In particular every resolver, reconnect,
-shutdown and child-start race remains open. This argument is specific to
-these callbacks and this observation. It does not preserve event order,
+`HlStartup` uses `Next` directly. The separate supervisor rules below
+continue to apply. This argument is specific to these callbacks and this
+observation. It does not preserve event order,
 intermediate states or liveness and must not be used for those checks.
 
 ## Which name-server actions can wait
@@ -113,6 +113,66 @@ last-step label. This also covers a delivery that wakes the watcher.
 Apply the argument to the shorter suffix. Conversely every retained
 action is an original transition. This preserves the set of endings,
 without requiring the same depths or the same intermediate states.
+
+## Why the supervisor can do its private work first
+
+The right Highlander runs its registration and lookup in the ordinary
+order. After a successful registration it starts an unnamed supervisor,
+which starts an unnamed child. A resolver can take a spare slot before
+either birth. The order of slots is observable even after a resolver
+dies. `HlNext` uses the start waits to identify the two processes,
+regardless of their slot numbers.
+
+* **Private steps move earlier.** With the right Highlander waiting in
+  start and the kernel permitting process steps (`Calm`), `HlLocal`
+  gives priority to the supervisor setting its trap flag, its optional
+  private reference allocation, child initialization and the two
+  successful start acknowledgements. The reference step is recognized
+  from the actual next operation. The child just returns its node and
+  the constant delay. These steps allocate no process, use no name or
+  connection and make no choice of resolver. Neither the child nor its
+  parent can receive an external request during this handshake.
+* **A conflict can still arrive.** The resolver targets a Highlander.
+  Both trap exits. A conflict at the right one waits in its mailbox
+  until start returns. The start acknowledgement is selected by its
+  reference, so moving it across such a message leaves that message in
+  the same order relative to all other conflicts. Once both births have
+  taken slots, at most two of the eight slots can be resolvers, each
+  sending at most one EXIT. The watcher consumed its DOWN before it
+  registered. Even together with the acknowledgement these messages fit
+  in the four-place mailbox. The priority ends before handling a conflict.
+* **A birth can wait.** `HlLater` requires the left owner to be quiet,
+  no signal or watcher message pending, and no outstanding registration
+  or attempt to reach a registrar. It keeps both orders throughout
+  resolution and whenever a ready exchange can see different owners.
+  Those are the only ways for a resolver to take the next slot. Otherwise
+  postpone a successful start and its dependent local work past one
+  independent network step. The new processes are local and unnamed,
+  their links never cross a cut, and a name server sees the same
+  registered Highlander in either order. The network step cannot consume
+  the slot. If it enables a competing resolver, the start is available
+  immediately afterwards. While the owners are quiet, a cut or a name
+  update cannot kill either one. A conflict signal opens the guard before
+  its recipient can act on it. The guard also opens at network quiescence.
+  Leave the supervisor birth unrestricted if there is no room for both
+  it and its child. A failed start at the spawn bound never enters a
+  start wait and is never filtered out.
+* **Idle timers can wait.** Each supervisor has at most one initial
+  hibernation timeout. Its handler hibernates with the same state. The
+  two firings fit the budget of two. The single-child shutdown uses a
+  receive timeout outside that budget. No application message is
+  sent to the supervisor until its owner asks it to stop. While that
+  owner is still starting it or is idle with an empty mailbox, move a
+  firing and its handling up to the first possible stop, leaving both
+  orders open there. If there is no stop, fire once the other work is
+  finished. `Ended` still checks for due timers.
+
+For a finite path, take the next private step first when required. Delay
+a birth or a timer only across independent work as above, carrying its
+local consequences with it. The private initialization has finite length.
+The postponed actions cannot supply a missing network step, and the
+guards release them before an ending. This gives a path with the same
+birth order and live bits. Every retained step still satisfies `Next`.
 
 ## Which reconnect states can share a fingerprint
 

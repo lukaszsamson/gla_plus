@@ -734,6 +734,7 @@ defmodule GlaPlus.Check do
       compiled: compiled,
       constants: constants,
       share: share,
+      gather: outcomes != constants,
       extends: extends,
       translate_ms: translate_ms,
       code_bytes: byte_size(code)
@@ -779,7 +780,7 @@ defmodule GlaPlus.Check do
     result =
       if observation(scenario) && result.kind == :counterexample &&
            not Scenario.random?(scenario),
-         do: add_terminals(result, model),
+         do: add_terminals(result, model, out.trace),
          else: result
 
     result =
@@ -3073,8 +3074,30 @@ defmodule GlaPlus.Check do
     tlc(model.dir, config, model.scenario, "MC.tla", input)
   end
 
-  defp add_terminals(result, %{dir: dir, compiled: compiled, scenario: scenario} = model) do
-    out = follow_up(model, "outcomes.cfg")
+  # A registration and a partition in the counterexample: before multiplying
+  # all the local schedules by the orders of the reconnects, look for a cut
+  # during resolution. Only a reachable halt can stop enumeration here.
+  # Neither a clean run nor a timeout can supply even one terminal.
+  defp partition_halt(%{gather: true, scenario: s} = model, trace) when s.timeout >= 10 do
+    actions = for %{vars: %{"last" => {:rec, %{"act" => act}}}} <- trace, do: act
+
+    if "gn_write" in actions and "gn_cut" in actions do
+      config =
+        cfg(s, model.constants, ["GlaNoHalt"], [], next: "GlaPartitionFirst", deadlock: false)
+
+      File.write!(Path.join(model.dir, "partition.cfg"), config)
+
+      case tlc(model.dir, "partition.cfg", %{s | timeout: min(30, div(s.timeout, 10))}) do
+        %{outcome: {:invariant, "GlaNoHalt"}, trace: [_ | _]} = out -> out
+        _ -> nil
+      end
+    end
+  end
+
+  defp partition_halt(_, _), do: nil
+
+  defp add_terminals(result, %{dir: dir, compiled: compiled, scenario: scenario} = model, trace) do
+    out = partition_halt(model, trace) || follow_up(model, "outcomes.cfg")
 
     case out.outcome do
       :no_error ->

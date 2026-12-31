@@ -322,14 +322,16 @@ defmodule GlaPlus.Step92HighlanderTest do
         # before the watcher starts its supervisor and child. Leave a
         # slot for it in addition to the two trees.
         bounds: %{max_spawns: 7},
-        # Check the shape of the failure at the very same end. Any
-        # other violation of @one trips the first law instead. Asking
-        # for all ends with observe: would start a second, full search.
+        # Check the shape of the failure at the very same end. A different
+        # run can cut a connection while the name resolver is running.
+        observe: {@props, :alive},
         finally: [{@props, :one_child_or_both_trees}, @one]
       )
 
     assert r.kind == :counterexample, Check.format(r)
     assert r.property == "Fix.HlProps.one_child_at_the_end/1", Check.format(r)
+    assert is_nil(r.terminals)
+    assert r.terminals_reason =~ "a disconnect while a resolver of a global name conflict runs"
   end
 
   # The same on three real nodes that share their names: the cut by the

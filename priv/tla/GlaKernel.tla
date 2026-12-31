@@ -4994,14 +4994,20 @@ GnGoes(gla_soon) == IF gla_soon THEN TRUE ELSE ~GlaGather /\ GnNoneDue
 GnSays(gla_act, gla_in) == last' = [act |-> gla_act, p |-> NoProc, in |-> gla_in, out |-> <<>>, loc |-> ""]
 GnErase(gla_soon) ==
   LET gone(d) == [sys EXCEPT !.gn = @ \ GnOf(@, d[1], d[2]), !.gl = @ \ GnOf(@, d[1], d[2])]
+      \* Without a name or lock to erase, this is another silent
+      \* discard unless it leaves a new cancel for the other end.
+      erases(d) == GnOf(sys.gn, d[1], d[2]) # {} \/ GnOf(sys.gl, d[1], d[2]) # {}
   IN /\ \/ \E d \in sys.gn_ack :
               \* (it came before the names)
               \/ GnGoes(gla_soon) /\ sys' = [sys EXCEPT !.gn_ack = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
-              \/ /\ sys' = [gone(d) EXCEPT !.gn_ack = @ \ {d}, !.gn_cancel = @ \cup {<<d[2], d[1]>>}]
+              \/ /\ ~GlaGather \/ <<d[2], d[1]>> \notin sys.gn_cancel \/ erases(d)
+                 /\ sys' = [gone(d) EXCEPT !.gn_ack = @ \ {d}, !.gn_cancel = @ \cup {<<d[2], d[1]>>}]
                  /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
         \/ \E d \in sys.gn_cancel :
               \/ GnGoes(gla_soon) /\ sys' = [sys EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
-              \/ sys' = [gone(d) EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
+              \/ /\ ~GlaGather \/ erases(d)
+                 /\ sys' = [gone(d) EXCEPT !.gn_cancel = @ \ {d}]
+                 /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
      /\ UNCHANGED <<mbox, status, frame, halt>>
 
 \* An in_sync of sys.gn_in is handled, or has been (where it changed
@@ -5795,6 +5801,22 @@ Next ==
                  ELSE ViaStep(GlaAllSteps) /\ GlaOrdinaryAfter
              /\ GlaStepAfter
           \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
+
+\* A subset for finding a halt during partition handling. Nothing about
+\* completion follows from exhausting this subset. See Check.add_terminals.
+GlaPartitionFirst ==
+  /\ GnChanging \/ sys.conn = AllLinks
+  /\ Next
+  /\ last'.act \notin {"gn_insync", "gn_erase", "gn_stuck"}
+  /\ (last'.act = "gn_apply" => sys.gnLate \subseteq sys'.gnLate)
+  \* Try local work first and let a new connection race with the
+  \* partition reports. A blocked choice can just end this probe.
+  /\ CASE NoPendingExits /\ TimerDue -> last'.act = "fire"
+       [] sys.gnResolver.worker = NoProc /\ (\E p \in Procs : CanStep(p) /\ "gn" \notin DOMAIN frame[p].wait)
+          -> last'.act \in {"run", "started", "recv", "receive", "resume"}
+       [] sys.connecting # {} -> last'.act = "connect"
+       [] sys.gnDowns # {} -> last'.act \in {"gn_nodedown", "gn_down"}
+       [] OTHER -> TRUE
 
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
 (* that TLC's simulation takes it apart into actions (one for each process *)

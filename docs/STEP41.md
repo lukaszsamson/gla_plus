@@ -8044,6 +8044,44 @@ reachability of a crash or bound violation before the end, since neither
 test reads these three sets. It gives no equivalence of trace lengths,
 numbers of visits to an end, or infinite runs.
 
+A cancellation that erases no row and no lock is also a silent
+discard. So is an answer with nothing to erase when its reverse
+cancellation is already pending. The inclusion argument still works
+if the cancellation is present only in the larger set. Skipping that
+answer leaves the cancellation the ordinary step would have added,
+and retains the original answer too. An answer that creates a new
+cancellation must still be explored, even if it erases nothing locally.
+
+### Step 92. A cut during conflict resolution
+
+The third-node cut in Highlander has a path on which enumerating all
+ends is impossible with the current model. A stale registration connects
+the nodes again. Two name servers begin resolving a conflict while a
+partition report is outstanding. The cut can affect a different link,
+or a report can cause a name server to drop the resolver's own peer.
+Both cases reach the kernel's explicit refusal to model disconnection
+during a custom resolution. The extra spawn slot for the resolver is
+necessary but insufficient. The counterexample about two live children
+is still valid.
+
+When a counterexample has both a registration write and a partition
+cut, the separate search above first tries to reach a halt during that
+partition. It tries local work and pending connections early and leaves
+out several late deliveries. This order is a heuristic. In particular
+a process that appears runnable need not be able to step.
+
+The safety argument is one-sided. The first search uses the original
+initial states and constants. Its step is a conjunction with `Next`,
+so by induction every path it takes is an ordinary path. Its only
+accepted result is a trace violating `GlaNoHalt`, an invariant of the
+ordinary search for ends. This proves that a complete set cannot be
+certified, even if a different order would find a different halt first.
+The main verdict and trace are retained. The first search can supply
+neither observations nor a pass. On every other result, including
+timeout, the ordinary enumeration runs with its full budget. The extra
+search costs at most a tenth of the configured timeout, capped at 30
+seconds, plus setup.
+
 ## Step 187. Who connects the nodes again after a cut in an exchange
 
 Step 186 left open why five of the eleven replay scripts of "the kill on

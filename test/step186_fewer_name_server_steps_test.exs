@@ -177,7 +177,8 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
        ~S"""
        sys    = [SysInit EXCEPT
                  !.gn = GnUpdate({}, GlaNodes, TAtom("n"), bob, GnDefault),
-                 !.gn_ack = {<<TAtom("a"), TAtom("b")>>},
+                 !.gn_ack = {<<TAtom("a"), TAtom("b")>>, <<TAtom("b"), TAtom("c")>>},
+                 !.gn_cancel = {<<TAtom("c"), TAtom("b")>>},
                  !.gn_in = {<<TAtom("a"), TAtom("c")>>, <<TAtom("a"), TAtom("b")>>}]
        """}
     ])
@@ -194,8 +195,36 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     {^answers, fewer} = run.("outcomes.cfg")
     assert fewer < all
 
+    change(dir, "GlaKernel.tla", [{"~GlaGather \\/ erases(d)", "TRUE"}])
+    {^answers, extra} = run.("outcomes.cfg")
+    assert extra > fewer
+
     change(dir, "GlaKernel.tla", [{"GnErase(gla_soon) ==\n", "GnErase(gla_soon) == FALSE /\\\n"}])
     {missing, _} = run.("outcomes.cfg")
     assert MapSet.size(missing) == 1
+  end
+
+  @tag :full
+  test "a partition search with no halt still collects all the ends" do
+    r =
+      Check.run(%{
+        name: "session_partition_ends",
+        files: ["test/fixtures/global_sessions.ex"],
+        nodes: [a: [:alice], b: [:bob], c: [:carol]],
+        clients: [
+          alice: {@fix, :register_and_cut, []},
+          bob: {@fix, :idle, [nil, nil]},
+          carol: {@fix, :idle, [nil, nil]}
+        ],
+        workers: 2,
+        connect_all: true,
+        keep_alive: [:alice, :bob, :carol],
+        observe: {@fix, :answer},
+        finally: [{@fix, :still_connected}]
+      })
+
+    assert r.kind == :counterexample, Check.format(r)
+    assert File.exists?(Path.join(r.dir, "partition.out"))
+    assert Enum.sort(r.terminals) == [ok: 0, ok: 1]
   end
 end

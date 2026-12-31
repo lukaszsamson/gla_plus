@@ -11598,3 +11598,7 @@ OTP 28, full tier, the 38 files with `:pg` in them and those that use the change
 passed; the one was step 204 (above), which passes since. The files of this step and of steps 114, 119,
 138, 140, 167, 204 and 216: 173 passed on Elixir 1.19.7 with OTP 27, 174 on 1.21.0-rc.0 with OTP 29.
 The changed tests with real nodes ten times on OTP 28: 27 passed each time.
+
+With `pg_order:` and on top of the step before: those files on OTP 28 with the full tier 607 passed; the
+file of this step 31 passed on each of the other two pairs; `scripts/check.sh` 823 passed. The default list
+of `scripts/compare_checks.sh` has 104 checks, and 22 differ, in the two new parts of a state only.

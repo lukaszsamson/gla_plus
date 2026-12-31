@@ -26,6 +26,26 @@ defmodule Fix.EtsBatches do
     result
   end
 
+  # Deleting a row does not move its key to a different bucket.
+  def reinsert(key) do
+    t = :ets.new(:rows, [:set])
+    :ets.insert(t, {key})
+    before = single(t, key)
+    :ets.delete(t, key)
+    :ets.insert(t, {key})
+    after_insert = single(t, key)
+    :ets.delete(t)
+    {before, after_insert}
+  end
+
+  def drain(keys) do
+    t = :ets.new(:rows, [:set])
+    for key <- keys, do: :ets.insert(t, {key})
+    for key <- keys, do: single(t, key)
+    {[true], :"$end_of_table"} = :ets.select(t, [{{1}, [], [true]}], 1)
+    :ets.delete(t)
+  end
+
   def owner(peer, key) do
     t = :ets.new(:rows, [:set])
     :ets.insert(t, {key})

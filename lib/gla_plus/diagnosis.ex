@@ -35,7 +35,8 @@ defmodule GlaPlus.Diagnosis do
          %{trace: trace, outcome: outcome} <- Output.parse(raw),
          {:ok, graph} <- Graph.from_trace(trace, result.trace, scenario) do
       comparison =
-        with true <-
+        with [] <- Scenario.ets_select_limits(scenario),
+             true <-
                result.search == :exhaustive and scenario.properties == [] and
                  scenario.refines == [] and not Scenario.node_steps?(scenario),
              {:invariant, inv} <- outcome,
@@ -54,6 +55,9 @@ defmodule GlaPlus.Diagnosis do
               arrivals(graph, result, inv, deadline, reason)
           end
         else
+          [limit] ->
+            {:error, limit}
+
           false ->
             {:error,
              "requires exhaustive search with node steps apart and no temporal or refinement checks"}

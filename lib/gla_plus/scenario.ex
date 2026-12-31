@@ -48,6 +48,12 @@ defmodule GlaPlus.Scenario do
   deleting the table are separate steps. Private tables also reserve
   their names.
 
+  `ets_select: :both` (the default) explores both endings of a full
+  final batch of an unbound hash table scan. `ets_select: :continuation`
+  assumes that there is always a continuation in that case. This saves
+  states when scanning many keys separately. A pass with this setting
+  is never exhaustive.
+
   `ets_steps: :owner` and `yield_after: [{Mod, :fun, arity}]` put ends
   of steps where a process could be killed and there is none by itself
   (crash points). By default a row written by the owner of a table
@@ -160,6 +166,8 @@ defmodule GlaPlus.Scenario do
             clock: false,
             # ETS tables are used by processes other than their owner
             shared_ets: false,
+            # endings of full final batches of unbound hash table scans
+            ets_select: :both,
             # crash points (see the @moduledoc): :owner -- a write of a
             # table by its owner ends a step; the return of each of these
             # functions ends a step; in these processes only (:all, or names)
@@ -283,6 +291,7 @@ defmodule GlaPlus.Scenario do
           timer_budgets: %{optional(:idle | String.t()) => non_neg_integer()},
           clock: boolean() | :quiet,
           shared_ets: boolean(),
+          ets_select: :both | :continuation,
           ets_steps: nil | :owner,
           yield_after: [{module(), atom(), arity()}],
           extra_steps_in: :all | [name()],
@@ -370,6 +379,12 @@ defmodule GlaPlus.Scenario do
   @doc "The names `checks:` takes."
   @spec checks() :: [atom()]
   def checks, do: @checks
+
+  @doc false
+  def ets_select_limits(%__MODULE__{ets_select: :both}), do: []
+
+  def ets_select_limits(%__MODULE__{ets_select: :continuation}),
+    do: ["ets_select: :continuation skips the immediate end of a full unbound hash table scan"]
 
   # the checks by name that look at the end of a run and at nothing else
   @end_checks [
@@ -796,6 +811,9 @@ defmodule GlaPlus.Scenario do
 
     unless s.node_steps in [:together, :apart],
       do: raise(ArgumentError, "node_steps: expects :together or :apart")
+
+    unless s.ets_select in [:both, :continuation],
+      do: raise(ArgumentError, "ets_select: expects :both or :continuation")
 
     unless s.ets_steps in [nil, :owner],
       do: raise(ArgumentError, "ets_steps: is nil or :owner, got #{inspect(s.ets_steps)}")

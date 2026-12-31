@@ -94,7 +94,11 @@ defmodule GlaPlus.Coverage do
     # Numeric ids are local to a translation. Keep the translator's full
     # site key, including the decision number for tests on the same line.
     hits = Map.new(branches, fn {site, id} -> {site, MapSet.member?(ids, id)} end)
-    {hits, incomplete(status, out, diagnostics), out.stats}
+
+    reason =
+      incomplete(status, out, diagnostics) || List.first(Scenario.ets_select_limits(scenario))
+
+    {hits, reason, out.stats}
   end
 
   defp incomplete(:timeout, _, _), do: "TLC timed out"

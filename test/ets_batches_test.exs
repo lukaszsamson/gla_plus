@@ -66,6 +66,48 @@ defmodule GlaPlus.EtsBatchesTest do
     end
   end
 
+  test "a deleted and reinserted key retains its ending" do
+    expected = MapSet.new([{true, true}, {false, false}])
+
+    real =
+      Enum.reduce_while(1..4096, MapSet.new(), fn key, seen ->
+        seen = MapSet.put(seen, Fix.reinsert(key))
+        if seen == expected, do: {:halt, seen}, else: {:cont, seen}
+      end)
+
+    assert real == expected
+    assert outcomes(:reinsert, [1], :reinsert) == expected
+  end
+
+  test "keeping only continuations costs fewer states and precludes an exhaustive pass" do
+    keys = Enum.to_list(1..8)
+    assert Fix.drain(keys)
+
+    scenario = %{
+      name: "ets_batches_drain",
+      files: [@file_],
+      clients: [alice: {Fix, :drain, [keys]}],
+      checks: [:one_outcome]
+    }
+
+    both = Check.run(scenario)
+    assert both.kind == :pass and both.exhaustive, Check.format(both)
+    limited = Map.put(scenario, :ets_select, :continuation)
+    one = Check.run(limited)
+    assert one.kind == :pass, Check.format(one)
+    refute one.exhaustive
+    assert one.terminals == both.terminals
+    assert one.stats.distinct < both.stats.distinct
+    assert [limit] = one.limits
+    assert limit =~ "ets_select: :continuation"
+    assert limit in one.assumptions
+    assert GlaPlus.Coverage.run(limited).incomplete == limit
+
+    assert_raise ArgumentError, ~r/ets_select/, fn ->
+      GlaPlus.Scenario.new(%{limited | ets_select: :ignore})
+    end
+  end
+
   defp outcomes(fun, args, suffix) do
     r =
       Check.run(

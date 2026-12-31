@@ -1297,7 +1297,7 @@ GlaSelectBatch(tab, t, ms, n, gla_out, hits, h) ==
   IN  IF hits = <<>> THEN OkH(EndOfTable, h)
       ELSE IF Len(hits) < n \/ (Len(hits) = n /\ GlaBoundKeys(tab, ms))
       THEN OkH(done, h)
-      ELSE IF Len(hits) = n /\ tab.type # "ordered_set"
+      ELSE IF GlaBothBatches /\ Len(hits) = n /\ tab.type # "ordered_set"
       THEN GlaHashBatch(tab, t, gla_handed, more, done, h)
       ELSE OkH(more, h)
 

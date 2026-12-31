@@ -158,6 +158,7 @@ defmodule GlaPlus.Emit do
     \\* what a process started during the run becomes, in this order
     Spares == <<#{Enum.join(spares, ", ")}>>
     KeepAlive == {#{Enum.join(scenario.keep_alive, ", ")}}
+    GlaBothBatches == #{if scenario.ets_select == :both, do: "TRUE", else: "FALSE"}
     GlaSharedEts == #{if scenario.shared_ets, do: "TRUE", else: "FALSE"}
     \\* crash points (ets_steps:, yield_after:, extra_steps_in:; see TabUsed)
     GlaOwnerEtsSteps == #{if scenario.ets_steps == :owner, do: "TRUE", else: "FALSE"}

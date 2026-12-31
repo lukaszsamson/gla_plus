@@ -1873,10 +1873,11 @@ defmodule GlaPlus.Check do
   # Both the main search and the search for observations after a
   # counterexample can finish normally while leaving runs unexplored.
   defp search_limits(lines, scenario) do
-    if(~s("GLA_TIMER_CUT") in lines,
-      do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
-      else: []
-    ) ++
+    Scenario.ets_select_limits(scenario) ++
+      if(~s("GLA_TIMER_CUT") in lines,
+        do: [timer_text(scenario, scenario.bounds.max_timer_fires)],
+        else: []
+      ) ++
       if(~s("GLA_ETS_BATCH") in lines,
         do: [
           "several uses of shared tables ran as one step (inside a closure a library function calls), or the step had a lookup of a name in such a closure: what other processes could do between them was not explored"
@@ -3245,6 +3246,7 @@ defmodule GlaPlus.Check do
       end) ++
       remote_calls(scenario, compiled) ++
       lost_links(scenario, compiled) ++
+      Scenario.ets_select_limits(scenario) ++
       tables_of_the_dead(scenario, compiled) ++ compiled.assumptions
   end
 

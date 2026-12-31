@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Laws.membership_consistent/4`: what a watcher was told of a membership (a
+  snapshot and the joins and leaves after it) is the membership once all is
+  settled, nobody is told as joined twice, and nobody as left that was not in.
+  For `:pg.monitor/2`, a registry or a pub/sub of your own. The reason names the
+  first notification that does not fit. `Laws.covers_membership/4` for `cover:`.
+
 ## 0.1.0-beta.4
 
 - `own`, `owned`, `held`, `made`, `now`, `depth`, `back`, `at`, `of`, `gifts`,

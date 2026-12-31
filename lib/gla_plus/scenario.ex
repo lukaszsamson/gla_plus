@@ -465,8 +465,8 @@ defmodule GlaPlus.Scenario do
   `cover_finally:`, in the order of `covers/1`; `:leads_from` and then
   `:leads_to`: the two predicates of an entry of `leads_to:`; `:owners`:
   the function that `GlaPlus.Laws.no_stale_routing/2` is given; `:told`: what
-  `GlaPlus.Laws.no_orphan_workers/3` found, asked for the reason of a
-  counterexample only). The function is called with the view and then
+  `GlaPlus.Laws.no_orphan_workers/3` or `membership_consistent/4` found, asked
+  for the reason of a counterexample only). The function is called with the view and then
   `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
@@ -505,11 +505,18 @@ defmodule GlaPlus.Scenario do
       end
   end
 
+  @told %{no_orphan_workers: :orphans, membership_consistent: :misfits}
+
+  @doc false
+  # The laws that say what they found, and the function that does.
+  def told(law), do: @told[law]
+
   # (one for each entry of the law, with the same arguments)
   defp told_props(s) do
     for(
-      {GlaPlus.Laws.Distributed, :no_orphan_workers, args} <- s.invariants ++ s.finally,
-      do: {:told, GlaPlus.Laws.Distributed, :orphans, args}
+      {GlaPlus.Laws.Distributed, law, args} <- s.invariants ++ s.finally,
+      found = told(law),
+      do: {:told, GlaPlus.Laws.Distributed, found, args}
     )
     |> Enum.uniq()
   end
@@ -932,6 +939,8 @@ defmodule GlaPlus.Scenario do
     covers_unanswered: 4,
     no_orphan_workers: 5,
     covers_workers: 2,
+    membership_consistent: 6,
+    covers_membership: 4,
     # (the two halves of answered/1)
     call_taken: 2,
     call_answered: 2
@@ -1015,6 +1024,11 @@ defmodule GlaPlus.Scenario do
         # (the name of an owner can be one that is registered during the run)
         {fun, [_children, instances | _]} when fun in [:no_orphan_workers, :covers_workers] ->
           for {node, _owner} <- instances, do: law_owner_node!(s, fun, node)
+
+        # (a watcher is whatever the functions take)
+        {fun, [_news, _members, watchers | _]}
+        when fun in [:membership_consistent, :covers_membership] ->
+          for {node, _watcher} <- watchers, do: law_owner_node!(s, fun, node)
 
         {:ends_linked, [nodes]} ->
           for node <- List.wrap(nodes), do: law_node!(s, fun, node)

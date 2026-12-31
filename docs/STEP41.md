@@ -11626,3 +11626,29 @@ may never hear of on OTP 27 and 28 (read in `pg.erl`, not seen); the plain
 words that the kernel took from users before step 183; `max_stack` of 16, which
 code that calls a closure and reads a table reaches sooner since step 215;
 step 92's search of all ends.
+
+## Step 221: what a watcher is told, and replay with `async_signals: :all`
+
+### `Laws.membership_consistent/4`
+
+A process that follows a membership has a snapshot and the notifications after it. The law applies them in
+their order. Once all is settled the sum is the membership; in every state no member is told as joined that the
+watcher has, and none as left that it does not have. What the watcher wrote down and what the members are is
+read by two functions of the user's. "Settled" is `GlaMembersSettled` in `priv/tla/GlaMembers.inc`, which is in
+the generated module only with this law: the kernel and all other checks are as they were.
+
+| program | model | BEAM |
+|---|---|---|
+| a registry asked for its members, and to be told in a second call | the join in between is lost | the same, with the registry suspended until both are in its mailbox |
+| the calls the other way round | told in notification 1, and had it already | the same |
+| both in one call | passes, also as `invariants:` | the join is told once |
+| two nodes, the link goes and comes, the watcher does not ask again | the join while apart is not heard of | the same |
+| ... it asks again at `nodeup` | told twice | the same, with the registry suspended while the link goes and comes |
+| ... with a tag for each subscription | passes (94,445 states) | the news of the first subscription is dropped |
+| `:pg.monitor/2` on one node | passes, with `ordered: :newest_first` too, and fails with `ordered: true` | the snapshot and what is told are the members |
+
+The fifth row was meant to be the repair. The registry may not have heard of the lost connection when
+the link is back, and still sends for the first subscription. The law found it.
+
+The runs on real nodes wait for a message or a state, none for a time. Tests:
+`test/step221_membership_law_test.exs`.

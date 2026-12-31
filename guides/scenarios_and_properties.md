@@ -524,6 +524,8 @@ receives the view.
 | `Laws.resources_released(names, opts)` | (`invariants:` or `finally:`) an operation that is over left nothing it made: monitors, aliases, timers, links, processes, ETS tables, names, late messages. See [What an operation leaves](#what-an-operation-leaves). |
 | `Laws.no_orphan_workers(children, instances, opts)` | (`finally:` or `invariants:`) every living process that was started during the run is the child of a living owner, and no living owner has a child that is dead. The owners are `instances`; `children` is `:supervisor` (OTP's supervisors and those below them) or `{Module, :function}`, called with the view and the instance, that returns pids. See "Who owns a worker". |
 | `Laws.covers_workers(children, instances)` | (`cover:`) a state in which an owner has a living child that was started during the run. |
+| `Laws.membership_consistent(news, members, watchers, opts)` | (`finally:` or `invariants:`) the snapshot that a watcher got, with the notifications after it applied in their order, is the membership once all is settled, and at no time is a member told as joined that the watcher has, or as left that it does not have. `news` and `members` are `{Module, :function}`, called with the view and the watcher. See [What a watcher is told](#what-a-watcher-is-told). |
+| `Laws.covers_membership(news, members, watchers, opts)` | (`cover:`) a state in which a watcher has a snapshot and at least one notification after it, and the law compares them. |
 | `Laws.no_stale_routing(owners, opts)` | (`invariants:`) a request that began after its key had changed hands does not go to the old owner. `owners` returns `[{key, pid}]`. See [What an operation leaves](#what-an-operation-leaves). |
 | `Laws.covers_operation(name)` | (`cover:`) a state in which a living process has completed the operation `name`. |
 
@@ -638,6 +640,60 @@ its record breaks nothing (`grace: :none` asks then too). A dead owner of the sc
 owns nobody: its living workers are orphans. Owners that copy
 their records to each other are right after the copy: use `finally:` and let the
 scenario drive the copy.
+
+### What a watcher is told
+
+A process that follows a membership (a `:pg` group, the subscribers of a
+topic) asks for a snapshot and gets notifications after it. A registry that
+gives the two in two calls has a gap between them:
+
+```elixir
+def init(registry) do
+  members = GenServer.call(registry, :members)
+  # bob joins here: not in `members`, and nobody is told
+  :ok = GenServer.call(registry, :subscribe)
+  {:ok, %{told: [{:snapshot, members}]}}
+end
+```
+
+```elixir
+law = Laws.membership_consistent({MyProps, :news}, {MyProps, :members}, [nil: :alice])
+
+%{servers: [registry: {Registry, []}, alice: {Watcher, {:pid, :registry}}],
+  clients: [bob: {MyProps, :join, [{:pid, :registry}]}],
+  finally: [law],
+  cover: [told: Laws.covers_membership({MyProps, :news}, {MyProps, :members}, nil: :alice)]}
+
+# what alice wrote down, the oldest first: {snapshot, [{:join | :leave, members}]}
+def news(view, watcher) do
+  case view.state[watcher] do
+    %{told: told} -> [{:snapshot, first} | rest] = Enum.reverse(told); {first, rest}
+    nil -> nil
+  end
+end
+
+def members(view, _watcher), do: view.state.registry.members
+```
+
+The counterexample says which member it is and what happened to the news:
+
+    #PID<bob> is a member, and :alice has not heard of it: neither the snapshot nor a notification has it
+
+With the calls the other way round bob can come twice: `:alice was told in
+notification 1 that #PID<bob> joined, and had it already`. A registry that
+subscribes and answers with the members in one call, as `:pg.monitor/2` does,
+passes.
+
+The same holds for a connection that was lost. A watcher that asks again at
+`nodeup` writes `{:snapshot, members}` among its notifications, and that
+replaces what it had. That is not enough: the registry may not have
+heard of the lost connection yet, and news of the first subscription then comes
+on top of the new snapshot. The law finds that; a tag for each subscription
+repairs it (`test/fixtures/membership221.ex`).
+
+With `ordered: true` the order of the members counts too (`:newest_first` for
+`:pg`), with `repeats: true` a member can be in more than once. `when:` takes
+a function of your own for "the two can be compared now".
 
 To compare two recovery paths, run each scenario with the same
 `observe:` function. Include the logical inputs and repaired state in

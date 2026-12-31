@@ -11,7 +11,8 @@ defmodule GlaPlus.Laws.Distributed do
   `demand_respected/1`, `no_events_after_cancel/1`, `delivery_accounted_for/3`,
   `causal_delivery/1`, `read_your_writes/1`, `eventually_recovered/2`,
   `cleanup_on_return/2`, `resources_in_use/2`, `answered_agrees/3`,
-  `no_orphan_workers/3`, `covers_workers/2`), the two predicates of `GlaPlus.Laws.answered/1`
+  `no_orphan_workers/3`, `covers_workers/2`, `membership_consistent/4`,
+  `covers_membership/4`), the two predicates of `GlaPlus.Laws.answered/1`
   (`call_taken/3`, `call_answered/3`), the predicates of `cover:` that it gives
   (`covers_partition/2`, `covers_node_down/1`, `covers_unanswered/4`),
   and the process of `GlaPlus.Laws.partition_heals/3`.
@@ -761,6 +762,171 @@ defmodule GlaPlus.Laws.Distributed do
 
   defp any_member?([], _all), do: false
   defp any_member?([one | rest], all), do: :lists.member(one, all) or any_member?(rest, all)
+
+  @doc """
+  What each watcher was told, applied to the snapshot it got, is the
+  membership, and no notification contradicts those before it
+  (`GlaPlus.Laws.membership_consistent/4`).
+  """
+  @spec membership_consistent(view(), term(), term(), instances(), term(), boolean(), term()) ::
+          boolean()
+  def membership_consistent(view, news, members, watchers, ordered, repeats, mode),
+    do: misfits(view, news, members, watchers, ordered, repeats, mode) == []
+
+  @doc false
+  # What membership_consistent/7 finds, the watcher second in each. The model
+  # prints it for the reason of a counterexample. `n` is a notification,
+  # counted from 1; 0 is the snapshot.
+  #
+  #   {:joined_twice, watcher, n, member}   joined, and it was in
+  #   {:never_in, watcher, n, member}       left, and it was not in
+  #   {:unknown, watcher, n, member}        a member that the watcher does not
+  #                                         have; n: the one that took it out
+  #   {:stale, watcher, n, member}          the watcher has it, and it is no
+  #                                         member; n: the one that put it in
+  #   {:order, watcher, has, members}       the same members in another order
+  def misfits(view, news, members, watchers, ordered, repeats, mode) do
+    seen = up(view, watchers)
+    misfits_of(view, news, members, seen, ordered, repeats, settled?(view, mode))
+  end
+
+  @doc "For `cover:`: a watcher was told something after its snapshot, and is compared with the membership (`GlaPlus.Laws.covers_membership/4`)."
+  @spec covers_membership(view(), term(), term(), instances(), term()) :: boolean()
+  def covers_membership(view, news, members, watchers, mode),
+    do: settled?(view, mode) and any_told?(view, news, members, up(view, watchers))
+
+  defp settled?(view, :settled), do: view.gla_settled
+
+  defp settled?(view, {mod, fun}) do
+    case apply(mod, fun, [view]) do
+      true -> true
+      false -> false
+      other -> :erlang.error({:not_a_boolean, {mod, fun}, other})
+    end
+  end
+
+  defp any_told?(_view, _news, _members, []), do: false
+
+  defp any_told?(view, news, members, [{_node, watcher} | rest]) do
+    case news_of(view, news, watcher) do
+      {_snapshot, [_ | _]} -> membership(view, members, watcher) != nil
+      _ -> false
+    end or any_told?(view, news, members, rest)
+  end
+
+  defp news_of(view, {mod, fun}, watcher) do
+    case apply(mod, fun, [view, watcher]) do
+      nil -> nil
+      {first, told} = news when is_list(first) and is_list(told) -> news
+      other -> :erlang.error({:not_a_snapshot_and_history, {mod, fun}, watcher, other})
+    end
+  end
+
+  defp membership(view, {mod, fun}, watcher) do
+    case apply(mod, fun, [view, watcher]) do
+      nil -> nil
+      list when is_list(list) -> list
+      other -> :erlang.error({:not_a_list, {mod, fun}, watcher, other})
+    end
+  end
+
+  defp misfits_of(_view, _news, _members, [], _ordered, _repeats, _settled), do: []
+
+  defp misfits_of(view, news, members, [{_node, watcher} | rest], ordered, repeats, settled) do
+    found =
+      case news_of(view, news, watcher) do
+        nil ->
+          []
+
+        {first, told} ->
+          case fold_news([{:snapshot, first} | told], 0, [], ordered, repeats) do
+            {:has, has} when settled ->
+              compared(
+                watcher,
+                [{:snapshot, first} | told],
+                has,
+                membership(view, members, watcher),
+                ordered
+              )
+
+            {:has, _has} ->
+              []
+
+            {what, n, member} ->
+              [{what, watcher, n, member}]
+          end
+      end
+
+    found ++ misfits_of(view, news, members, rest, ordered, repeats, settled)
+  end
+
+  # {:has, members}, or the first notification that contradicts what the
+  # watcher had before it
+  defp fold_news([], _n, has, _ordered, _repeats), do: {:has, has}
+
+  defp fold_news([{:snapshot, all} | rest], n, _has, ordered, repeats) when is_list(all) do
+    case if(repeats, do: [], else: twice(all, [])) do
+      [] -> fold_news(rest, n + 1, all, ordered, repeats)
+      [member | _] -> {:joined_twice, n, member}
+    end
+  end
+
+  defp fold_news([{:join, new} | rest], n, has, ordered, repeats) when is_list(new) do
+    case if(repeats, do: [], else: twice(new, has)) do
+      [] when ordered == :newest_first -> fold_news(rest, n + 1, new ++ has, ordered, repeats)
+      [] -> fold_news(rest, n + 1, has ++ new, ordered, repeats)
+      [member | _] -> {:joined_twice, n, member}
+    end
+  end
+
+  defp fold_news([{:leave, gone} | rest], n, has, ordered, repeats) when is_list(gone) do
+    case gone -- has do
+      [] -> fold_news(rest, n + 1, has -- gone, ordered, repeats)
+      [member | _] -> {:never_in, n, member}
+    end
+  end
+
+  defp fold_news([other | _], _n, _has, _ordered, _repeats),
+    do: :erlang.error({:bad_notification, other})
+
+  # the first of a list that is in `has` or before it in the list
+  defp twice([], _has), do: []
+
+  defp twice([one | rest], has),
+    do: if(:lists.member(one, has), do: [one], else: twice(rest, [one | has]))
+
+  # (nil: nobody has read the membership)
+  defp compared(_watcher, _told, _has, nil, _ordered), do: []
+
+  defp compared(watcher, told, has, members, ordered) do
+    case {members -- has, has -- members} do
+      {[], []} when ordered == false or has == members ->
+        []
+
+      {[], []} ->
+        [{:order, watcher, has, members}]
+
+      {unknown, stale} ->
+        last_told(:unknown, watcher, told, unknown) ++ last_told(:stale, watcher, told, stale)
+    end
+  end
+
+  defp last_told(_what, _watcher, _told, []), do: []
+
+  defp last_told(what, watcher, told, [one | rest]),
+    do: [
+      {what, watcher, last_with(told, one, 0, nil), one} | last_told(what, watcher, told, rest)
+    ]
+
+  # the last notification about a member, nil if there is none (a new
+  # snapshot is about everybody)
+  defp last_with([], _one, _n, found), do: found
+
+  defp last_with([{:snapshot, all} | rest], one, n, _found),
+    do: last_with(rest, one, n + 1, if(:lists.member(one, all), do: n, else: nil))
+
+  defp last_with([{_what, some} | rest], one, n, found),
+    do: last_with(rest, one, n + 1, if(:lists.member(one, some), do: n, else: found))
 
   ## the instances that are looked at
 

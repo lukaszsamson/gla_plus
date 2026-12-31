@@ -85,6 +85,9 @@ defmodule GlaPlus.Laws do
     * `no_orphan_workers/3`: every living process that the run started is
       some owner's child, and no owner has a child that is dead
       (`covers_workers/2`: an owner had one);
+    * `membership_consistent/4`: a watcher's snapshot of a membership, with the
+      joins and leaves it was told of after it, is the membership once nothing
+      is on its way (`covers_membership/4`: one was told something);
     * `no_stale_routing/2`: a request that began after a handoff does not go
       to the old owner;
     * `no_resurrection/2`: a withdrawn version is absent at the moment asked;
@@ -735,6 +738,142 @@ defmodule GlaPlus.Laws do
   @spec covers_workers(:supervisor | {module(), atom()}, instances()) :: GlaPlus.Scenario.law()
   def covers_workers(children, instances),
     do: {Distributed, :covers_workers, [children!(children), instances!(instances)]}
+
+  @doc """
+  What a watcher was told of a membership adds up to the membership.
+
+      cover: [told: Laws.covers_membership({MyProps, :news}, {MyProps, :members}, nil: :alice)],
+      finally: [Laws.membership_consistent({MyProps, :news}, {MyProps, :members}, nil: :alice)]
+
+      # what the watcher got: {snapshot, notifications, the oldest first}
+      def news(view, watcher) do
+        case view.state[watcher] do
+          %{snapshot: first, told: told} -> {first, Enum.reverse(told)}
+          # (no snapshot yet)
+          _ -> nil
+        end
+      end
+
+      # who is in, from the one that decides
+      def members(view, _watcher), do: view.state.registry.members
+
+  A **watcher** asks who is in (a group of `:pg`, the subscribers of a topic, the
+  children of a supervisor), gets a **snapshot**, and from then on
+  **notifications**: `{:join, members}` and `{:leave, members}`, each with a
+  list. One that asks again, after a connection was lost say, has
+  `{:snapshot, members}` among its notifications: it replaces what the watcher
+  had. A member is any term.
+
+  `news` and `members` are called with the view and the watcher, `watchers` is
+  `[node: watcher]` (`nil` without `nodes:`). `news` returns `{snapshot,
+  notifications}` in the order in which the watcher got them, or `nil` as long as
+  it has no snapshot. `members` returns the list of those that are in, or `nil`
+  if that is not known (an observer that has not read them yet).
+
+  The law, for each watcher on a node that is up:
+
+    * no member is told as joined that the watcher has already (from the
+      snapshot, or a join without a leave after it), and none as left that it does
+      not have. In `invariants:` that is asked in every state;
+    * once all is **settled**, the snapshot with the notifications applied in
+      their order is the membership.
+
+  Options:
+
+    * `ordered:` `false` (the default): the order of the members does not count.
+      `true`: it does, and those that join go to the end. `:newest_first`: to the
+      front, as in `:pg`;
+    * `repeats: true`: a member can be in more than once, as in `:pg`, and has to
+      be as often in both. A second join is then no mistake;
+    * `when:` `:settled` (the default), or `{Module, :function}`, called with the
+      view, that says `true` when the comparison is to be made.
+
+  `:settled` is a state in which every process is at rest (a server between two
+  callbacks, another process in a `receive` without `after`, a client that has
+  returned) with nothing in its mailbox that it would take, no message or signal is
+  on its way, the scopes of `:pg` have handled what they were told, and every two
+  nodes that are up are linked. So a notification that is on its way breaks
+  nothing. The end of a run is settled, unless it ends with nodes apart.
+
+  The reason of a counterexample names the first notification that does not fit:
+
+      :alice was told in notification 2 that #PID<bob> joined, and had it already
+      #PID<bob> is a member, and :alice has not heard of it: neither the snapshot nor a notification has it
+
+  With this law the view also has `registered`, `states` and `tables`, as with
+  `no_orphan_workers/3`.
+
+  What it cannot see:
+
+    * a member that came and went without a word of either: the sum is right;
+    * notifications that the watcher did not write down, or in another order than
+      it got them;
+    * a watcher that has no snapshot at the end, or was told nothing: use
+      `covers_membership/4`;
+    * a program that repairs itself at a timer's turn: it is settled before the
+      timer fires. Use `finally:`, or a `when:` of your own;
+    * nodes that stay apart: add `ends_linked/1`.
+  """
+  @spec membership_consistent({module(), atom()}, {module(), atom()}, instances(), keyword()) ::
+          GlaPlus.Scenario.law()
+  def membership_consistent(news, members, watchers, opts \\ []) do
+    options!(:membership_consistent, opts, [:ordered, :repeats, :when])
+    ordered = Keyword.get(opts, :ordered, false)
+    repeats = Keyword.get(opts, :repeats, false)
+
+    unless ordered in [false, true, :newest_first] do
+      raise ArgumentError,
+            "membership_consistent: ordered: is false, true (who joins goes to the end) or :newest_first, got #{inspect(ordered)}"
+    end
+
+    unless is_boolean(repeats) do
+      raise ArgumentError,
+            "membership_consistent: repeats: is true or false, got #{inspect(repeats)}"
+    end
+
+    {Distributed, :membership_consistent,
+     [
+       function!(news),
+       function!(members),
+       instances!(watchers),
+       ordered,
+       repeats,
+       settled!(:membership_consistent, opts)
+     ]}
+  end
+
+  @doc """
+  For `cover:` or `cover_finally:`, a state in which `membership_consistent/4`
+  compares a watcher that was told something after its snapshot with a membership
+  that is known. The arguments are those of that law; of its options only `when:`.
+  """
+  @spec covers_membership({module(), atom()}, {module(), atom()}, instances(), keyword()) ::
+          GlaPlus.Scenario.law()
+  def covers_membership(news, members, watchers, opts \\ []) do
+    options!(:covers_membership, opts, [:when])
+
+    {Distributed, :covers_membership,
+     [
+       function!(news),
+       function!(members),
+       instances!(watchers),
+       settled!(:covers_membership, opts)
+     ]}
+  end
+
+  defp settled!(law, opts) do
+    case Keyword.get(opts, :when, :settled) do
+      :settled ->
+        :settled
+
+      {m, f} when is_atom(m) and is_atom(f) ->
+        {m, f}
+
+      other ->
+        raise ArgumentError,
+              "#{law}: when: is :settled or {Module, :function}, got #{inspect(other)}"
+    end
+  end
 
   @doc """
   A request that began after its key had changed hands does not go to the old

@@ -1758,7 +1758,49 @@ defmodule GlaPlus.Check do
     end
   end
 
+  # ... and Laws.membership_consistent/4, of which watcher and notification.
+  defp orphans_text({_kind, GlaPlus.Laws.Distributed, :membership_consistent, _args}, out) do
+    case out.raw |> Output.printed("GLA_ORPHANS") |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+      [{:rec, %{"l" => found}}] -> ": " <> Enum.map_join(found, "; ", &misfit_text/1)
+      _ -> ""
+    end
+  end
+
   defp orphans_text(_prop, _out), do: ""
+
+  defp misfit_text({:rec, %{"t" => [what, watcher, n, member]}}) do
+    {watcher, member} = {short(watcher), short(member)}
+
+    case {Value.to_elixir(what), Value.to_elixir(n)} do
+      {:joined_twice, 0} ->
+        "#{watcher} has #{member} twice in its snapshot"
+
+      {:joined_twice, n} ->
+        "#{watcher} was told in notification #{n} that #{member} joined, and had it already"
+
+      {:never_in, n} ->
+        "#{watcher} was told in notification #{n} that #{member} left, and did not have it"
+
+      {:unknown, nil} ->
+        "#{member} is a member, and #{watcher} has not heard of it: neither the snapshot nor a notification has it"
+
+      {:unknown, 0} ->
+        "#{member} is a member more often than the snapshot of #{watcher} has it"
+
+      {:unknown, n} ->
+        "#{member} is a member, and the last that #{watcher} heard of it is notification #{n}, after which it does not have it"
+
+      {:stale, 0} ->
+        "#{watcher} has #{member} from its snapshot, and it is no member: no notification says that it left"
+
+      {:stale, n} ->
+        "#{watcher} has #{member} since notification #{n}, and it is no member: no notification after that says that it left"
+
+      # (here the two lists)
+      {:order, _} ->
+        "#{watcher} has the members in the order #{short(n)}, and it is #{member}"
+    end
+  end
 
   defp orphan_text({:rec, %{"t" => [_orphan, {:rec, %{"p" => pid}}]}}, trace) do
     "#{Value.pid(pid)}#{since_step(trace, pid, true, "started")} is alive and no owner has it as a child"
@@ -1953,7 +1995,8 @@ defmodule GlaPlus.Check do
                 GlaPlus.Operation.kinds(),
             else: []
           ) ++
-          if(owners?(scenario), do: [:registered, :states, :tables, :gla_busy], else: [])
+          if(owners?(scenario), do: [:registered, :states, :tables, :gla_busy], else: []) ++
+          if(members?(scenario), do: [:gla_settled], else: [])
   end
 
   # Only project these resources for clients selected by a cleanup law.
@@ -1992,12 +2035,30 @@ defmodule GlaPlus.Check do
         {_, GlaPlus.Laws.Distributed, law, _} when law in [:no_orphan_workers, :covers_workers],
         &1
       )
+    ) or members?(scenario)
+  end
+
+  # ... or a law of what watchers are told of a membership, which asks for
+  # more (priv/tla/GlaMembers.inc).
+  defp members?(scenario) do
+    Enum.any?(
+      Scenario.elixir_props(scenario),
+      &match?(
+        {_, GlaPlus.Laws.Distributed, law, _}
+        when law in [:membership_consistent, :covers_membership],
+        &1
+      )
     )
   end
 
   defp owners_text(scenario) do
     if owners?(scenario),
-      do: File.read!(Path.join(RunDir.priv(), "tla/GlaOwners.inc")),
+      do:
+        File.read!(Path.join(RunDir.priv(), "tla/GlaOwners.inc")) <>
+          if(members?(scenario),
+            do: File.read!(Path.join(RunDir.priv(), "tla/GlaMembers.inc")),
+            else: ""
+          ),
       else: ""
   end
 
@@ -2218,7 +2279,11 @@ defmodule GlaPlus.Check do
                   states: "GlaOwnerStates",
                   gla_busy: "GlaOwnerBusy",
                   tables: "GlaOwnerTables"
-                ]
+                ] ++
+                  if(members?(scenario),
+                    do: [gla_settled: "GlaBool(GlaMembersSettled)"],
+                    else: []
+                  )
 
               routes?(scenario) ->
                 [tables: "GlaRouteTables"]
@@ -2287,9 +2352,9 @@ defmodule GlaPlus.Check do
                # (and one of owners whom it found: the next function of the view)
                found =
                  if kind in [:always, :finally] and mod == GlaPlus.Laws.Distributed and
-                      fun == :no_orphan_workers,
+                      Scenario.told(fun) != nil,
                     do:
-                      " \\/ ~PrintT(<<\"GLA_ORPHANS\", GlaPV#{1 + Enum.find_index(props, &(&1 == {:told, mod, :orphans, args}))}.val>>)"
+                      " \\/ ~PrintT(<<\"GLA_ORPHANS\", GlaPV#{1 + Enum.find_index(props, &(&1 == {:told, mod, Scenario.told(fun), args}))}.val>>)"
 
                pv_def(i) <>
                  """

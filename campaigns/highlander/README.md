@@ -52,19 +52,182 @@ Until the fifth birth, the following reorderings suffice.
    the only timer in this prefix. The scenario has no clock, no other
    message to the supervisor and no competing use of the firing budget.
    Move the firing and any subsequent handling by that supervisor together
-   to just after the fifth birth, before running the new process. Neither
-   starting the right supervisor nor creating a resolver touches the left
-   supervisor. If there is no fifth birth, insert the delayed steps when
+   past the fifth birth. The timer rule below can delay them further.
+   The right supervisor and the resolver both start independently of the
+   left supervisor. If there is no fifth birth, insert the delayed steps when
    the rest has settled. The timer is allowed there and `Ended` itself
    requires that no timer is due.
 
 Each priority moves a finite local action before unrelated actions or
 postpones the sole private timer. It cannot require an infinite sequence
 of priority steps before the next original action. After the fifth birth
-the relation is exactly `Next`. In particular every resolver, reconnect,
-shutdown and child-start race remains open. This argument is specific to
-these callbacks and this observation. It does not preserve event order,
+`HlStartup` uses `Next` directly. The separate supervisor rules below
+continue to apply. This argument is specific to these callbacks and this
+observation. It does not preserve event order,
 intermediate states or liveness and must not be used for those checks.
+
+## Which name-server actions can wait
+
+After the clients return and before the fifth birth, `HlRest` requires
+an idle watcher with an empty mailbox, no registration in flight and
+no exchange in its resolve phase. The left tree is idle. A monitor signal
+can end this interval. We make no assumption about what the watcher will
+do after receiving a DOWN. The two actions below can wait one step
+under their guards. Recheck the guards after every step.
+
+* **Releasing the exchange locks.** In the unlock phase the to-do list,
+  operations and decisions are empty. `GnUnlock` only clears the exchange
+  record. `HlHold` rules out another ready exchange, an in_sync for this
+  edge and a half-open session that could start a locker. It also excludes
+  any pending cut on a link in `GnExLocks`. Such a cut can make the locker
+  reconnect. A cut elsewhere cannot generate news or dials from this
+  finished exchange. Any change it makes to the exchange record disappears
+  on release. A loss report cannot drop an outstanding endpoint because
+  there are none. Late updates, reconnects and nodedowns need no release
+  and see no unfinished endpoint in either order.
+* **Deleting a gone row.** Only `GnDown` for an already marked row can
+  wait. `HlKeep` excludes its own pending nodedown, late updates and
+  erasure messages. Another cut can only mark the same row gone again.
+  Outside the apply phase, a link incident to the row's site must lack a
+  fresh direction before deletion can wait. Thus removing the row cannot
+  enable reconciliation at that site. During apply, no new exchange can
+  start. No application is pending at the site, and the guard checks the
+  reverse read too. An endpoint at the pid's home could consult the
+  site's row in `GnForgets` when generating an acknowledgement. Keep both
+  orders whenever the site occurs in that endpoint's `GnAdds`.
+
+Here is the finite-path argument. At a state, take all the deletions and
+the release excluded there. They commute with each other, each can occur
+only once without an intervening action, and together they cannot enable
+a new reader. In particular the fresh-direction test above also applies
+while a release is pending. Removing several rows and releasing together
+cannot make a previously blocked exchange ready. None of these actions
+changes monitor traffic or the watcher's mailbox. They leave a partition
+step, a reconnect or an unfinished apply outstanding, so a path to
+`Ended` cannot consist of them alone and the private timer still waits.
+
+In a finite path to an ending, move the first action outside that set to
+the front of the path. By the cases above it was already possible and
+gives the same state after the postponed steps, apart from the unused
+last-step label. This also covers a delivery that wakes the watcher.
+Apply the argument to the shorter suffix. Conversely every retained
+action is an original transition. This preserves the set of endings,
+without requiring the same depths or the same intermediate states.
+
+## Why the supervisor can do its private work first
+
+The right Highlander runs its registration and lookup in the ordinary
+order. After a successful registration it starts an unnamed supervisor,
+which starts an unnamed child. A resolver can take a spare slot before
+either birth. The order of slots is observable even after a resolver
+dies. `HlTree` uses the start waits to identify the two processes,
+regardless of their slot numbers.
+
+* **Private steps move earlier.** With the right Highlander waiting in
+  start and the kernel permitting process steps (`Calm`), `HlLocal`
+  gives priority to the supervisor setting its trap flag, its optional
+  private reference allocation, child initialization and the two
+  successful start acknowledgements. The reference step is recognized
+  from the actual next operation. The child just returns its node and
+  the constant delay. These steps allocate no process, use no name or
+  connection and make no choice of resolver. Neither the child nor its
+  parent can receive an external request during this handshake.
+* **A conflict can still arrive.** The resolver targets a Highlander.
+  Both trap exits. A conflict at the right one waits in its mailbox
+  until start returns. The start acknowledgement is selected by its
+  reference, so moving it across such a message leaves that message in
+  the same order relative to all other conflicts. Once both births have
+  taken slots, at most two of the eight slots can be resolvers, each
+  sending at most one EXIT. The watcher consumed its DOWN before it
+  registered. Even together with the acknowledgement these messages fit
+  in the four-place mailbox. The priority ends before handling a conflict.
+* **A birth can wait.** `HlLater` requires the left owner to be quiet,
+  no signal or watcher message pending, and no outstanding registration
+  or attempt to reach a registrar. It keeps both orders throughout
+  resolution and whenever a ready exchange can see different owners.
+  Those are the only ways for a resolver to take the next slot. Otherwise
+  postpone a successful start and its dependent local work past one
+  independent network step. The new processes are local and unnamed,
+  their links never cross a cut, and a name server sees the same
+  registered Highlander in either order. The network step cannot consume
+  the slot. If it enables a competing resolver, the start is available
+  immediately afterwards. While the owners are quiet, a cut or a name
+  update cannot kill either one. A conflict signal opens the guard before
+  its recipient can act on it. The guard also opens at network quiescence.
+  Leave the supervisor birth unrestricted if there is no room for both
+  it and its child. A failed start at the spawn bound never enters a
+  start wait and is never filtered out.
+* **Idle timers can wait.** Each supervisor has at most one initial
+  hibernation timeout. Its handler hibernates with the same state. The
+  two firings fit the budget of two. The single-child shutdown uses a
+  receive timeout outside that budget. No application message is
+  sent to the supervisor until its owner asks it to stop. While that
+  owner is still starting it or is idle with an empty mailbox, move a
+  firing and its handling up to the first possible stop, leaving both
+  orders open there. If there is no stop, fire once the other work is
+  finished. `Ended` still checks for due timers.
+
+For a finite path, take the next private step first when required. Delay
+a birth or a timer only across independent work as above, carrying its
+local consequences with it. The private initialization has finite length.
+The postponed actions cannot supply a missing network step, and the
+guards release them before an ending. This gives a path with the same
+birth order and live bits. Every retained step still satisfies `Next`.
+
+## Why the tree can shut down before the next network step
+
+This argument depends on the unnamed, non-trapping child, the pinned
+Highlander callback and the observation of live slots at `Ended`. It
+does not apply to a named child, an arbitrary supervisor or a check of
+intermediate states.
+
+1. **Entry.** A Highlander stores `pid` only after its supervisor has
+   started the child. The right watcher has consumed its DOWN by then.
+   The clients use unlinked starts and send no requests to the trees.
+   With a live supervisor, the only thing that can wake this owner is
+   a trapped conflict EXIT. It calls `Supervisor.stop` on the local pid
+   with an infinite timeout. Even if another conflict arrives, it
+   cannot run another callback before returning `{:stop, ...}`.
+2. **Private work.** While `Calm`, `HlStop` allows the owner's local
+   operations, the supervisor's operations and delivery to its child.
+   The pid lookup returns its argument. Only the owner and its tree
+   use the stop monitor, acknowledgement, links and child monitor.
+   The child neither sends to another tree nor calls a name server.
+   Keep the supervisor's timer, the child's exit and the supervisor's
+   receive timeout in competition. When a death or link signal needs
+   processing, the ordinary `HlTree` choices return.
+3. **Moving a step.** Take a finite execution reaching an ending.
+   At a priority point, take its next private operation first. The
+   skipped network, resolver and other-tree operations cannot enable
+   that operation or change its result. A further conflict can cross a
+   selective receive because neither the acknowledgement nor the DOWN
+   can match it. Its position relative to those two messages is unused.
+   The scenario has no clock. The two hibernation timers fit their
+   budget in either order, and a receive timeout uses no timer slot.
+4. **Capacity.** A conflict needs two different registrations. Even if
+   the right tree is still starting, the right registration has already
+   taken the success path. It must finish starting both processes before
+   the callback can return or handle a queued conflict. Thus on a path
+   to an ending with a conflict, the two trees take six slots. No dead
+   slot is reused. At most two resolvers can start, each sending at most
+   one conflict. After consuming the first conflict, the owner can queue
+   one more, an acknowledgement, a link EXIT and a DOWN. These fit the
+   four-message bound. Moving private work cannot take a spawn slot or
+   force the right tree to start before a resolver.
+5. **Exit boundary.** If the moved step enables burial, process the
+   local notifications before resuming postponed work when necessary.
+   Neither the child nor the supervisor has a remote link, monitor or
+   registration. The registered owner is still alive. As soon as its
+   supervisor dies, the priority ends. A resolver can still run, a link
+   can still break, and either owner can exit first. No step is forced
+   across the registered owner's death.
+
+Both trees can be closing. The same argument applies to the left one
+first since their private operations use disjoint processes. A shutdown
+is finite and an owner in its middle is not quiet. Repeating the move
+therefore preserves the order of births and the final live slots.
+Conversely `HlStop` filters actual `Next` steps, so it cannot introduce
+a new ending.
 
 ## Which reconnect states can share a fingerprint
 

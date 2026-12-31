@@ -120,7 +120,7 @@ The right Highlander runs its registration and lookup in the ordinary
 order. After a successful registration it starts an unnamed supervisor,
 which starts an unnamed child. A resolver can take a spare slot before
 either birth. The order of slots is observable even after a resolver
-dies. `HlNext` uses the start waits to identify the two processes,
+dies. `HlTree` uses the start waits to identify the two processes,
 regardless of their slot numbers.
 
 * **Private steps move earlier.** With the right Highlander waiting in
@@ -173,6 +173,61 @@ local consequences with it. The private initialization has finite length.
 The postponed actions cannot supply a missing network step, and the
 guards release them before an ending. This gives a path with the same
 birth order and live bits. Every retained step still satisfies `Next`.
+
+## Why the tree can shut down before the next network step
+
+This argument depends on the unnamed, non-trapping child, the pinned
+Highlander callback and the observation of live slots at `Ended`. It
+does not apply to a named child, an arbitrary supervisor or a check of
+intermediate states.
+
+1. **Entry.** A Highlander stores `pid` only after its supervisor has
+   started the child. The right watcher has consumed its DOWN by then.
+   The clients use unlinked starts and send no requests to the trees.
+   With a live supervisor, the only thing that can wake this owner is
+   a trapped conflict EXIT. It calls `Supervisor.stop` on the local pid
+   with an infinite timeout. Even if another conflict arrives, it
+   cannot run another callback before returning `{:stop, ...}`.
+2. **Private work.** While `Calm`, `HlStop` allows the owner's local
+   operations, the supervisor's operations and delivery to its child.
+   The pid lookup returns its argument. Only the owner and its tree
+   use the stop monitor, acknowledgement, links and child monitor.
+   The child neither sends to another tree nor calls a name server.
+   Keep the supervisor's timer, the child's exit and the supervisor's
+   receive timeout in competition. When a death or link signal needs
+   processing, the ordinary `HlTree` choices return.
+3. **Moving a step.** Take a finite execution reaching an ending.
+   At a priority point, take its next private operation first. The
+   skipped network, resolver and other-tree operations cannot enable
+   that operation or change its result. A further conflict can cross a
+   selective receive because neither the acknowledgement nor the DOWN
+   can match it. Its position relative to those two messages is unused.
+   The scenario has no clock. The two hibernation timers fit their
+   budget in either order, and a receive timeout uses no timer slot.
+4. **Capacity.** A conflict needs two different registrations. Even if
+   the right tree is still starting, the right registration has already
+   taken the success path. It must finish starting both processes before
+   the callback can return or handle a queued conflict. Thus on a path
+   to an ending with a conflict, the two trees take six slots. No dead
+   slot is reused. At most two resolvers can start, each sending at most
+   one conflict. After consuming the first conflict, the owner can queue
+   one more, an acknowledgement, a link EXIT and a DOWN. These fit the
+   four-message bound. Moving private work cannot take a spawn slot or
+   force the right tree to start before a resolver.
+5. **Exit boundary.** If the moved step enables burial, process the
+   local notifications before resuming postponed work when necessary.
+   Neither the child nor the supervisor has a remote link, monitor or
+   registration. The registered owner is still alive. As soon as its
+   supervisor dies, the priority ends. A resolver can still run, a link
+   can still break, and either owner can exit first. No step is forced
+   across the registered owner's death.
+
+Both trees can be closing. The same argument applies to the left one
+first since their private operations use disjoint processes. A shutdown
+is finite and an owner in its middle is not quiet. Repeating the move
+therefore preserves the order of births and the final live slots.
+Conversely `HlStop` filters actual `Next` steps, so it cannot introduce
+a new ending.
 
 ## Which reconnect states can share a fingerprint
 

@@ -2,7 +2,7 @@
 EXTENDS MC
 
 \* Only for the three clients in ends.exs. The prefix ends at the
-\* fifth spawn. HlNext handles private startup work after that point.
+\* fifth spawn. The private startup and shutdown rules follow it.
 HlLastClient == CHOOSE q \in Clients : ~Done(q)
 
 HlMonitor ==
@@ -118,13 +118,37 @@ HlBirth ==
   /\ last'.p = spawned4 \/ (Starting(spawned4) /\ last'.p = frame[spawned4].wait.to)
   /\ "start" \in DOMAIN frame'[last'.p].wait
 
-HlNext ==
+HlTree ==
   LET p == HlLocal
   IN IF p # NoProc THEN Next /\ last'.p = p /\ last'.act \in {"started","run"}
      ELSE /\ HlOrders
           /\ IF HlBirth THEN ~HlLater
              ELSE IF last'.act = "fire" THEN ~HlNap(last'.p)
              ELSE TRUE
+
+\* Only a Highlander with a running tree handles a conflict by stopping
+\* that tree. Its own exit and any processing after supervisor death
+\* remain in ordinary competition with the name servers.
+HlClosing(p) ==
+  /\ Alive(p)
+  /\ (frame[p].pc # "idle" \/ mbox[p] # <<>>)
+  /\ IsMap(st[p]) /\ HasKey(st[p], TAtom("pid"))
+  /\ Alive(PidOf(MapGet(st[p], TAtom("pid"))))
+
+\* Keep the stop handshake and receive timeouts in either order with
+\* delivery to the child. The stop uses a pid, never a global name.
+HlStop(p) ==
+  LET s == PidOf(MapGet(st[p], TAtom("pid")))
+  IN /\ Next
+     /\ IF last'.p \in {p, s}
+        THEN last'.act \in {"run", "recv", "receive", "timeout", "fire"}
+        ELSE last'.p \in SpareSet /\ sys.par[last'.p] = s
+
+HlNext ==
+  IF Unborn(spawned5) \/ ~Calm THEN HlTree
+  ELSE IF HlClosing(spawned1) THEN HlStop(spawned1)
+  ELSE IF HlClosing(spawned4) THEN HlStop(spawned4)
+  ELSE HlTree
 
 \* For the alive observation only. The slots of GlaKernel!view used
 \* below are st (2), refc (6) and GlaSysSeen (8). Change only the key

@@ -1034,17 +1034,17 @@ RECURSIVE MsMatch(_, _, _), MsMatchSeq(_, _, _), MsEval(_, _, _, _), MsEvalSeq(_
 \* The variables ('$n', as MsVar numbers them) in a pattern or an expression.
 \* {const, X} quotes X only as an expression. In a head or inside a
 \* tuple constructor {{...}}, the tuple's fields are visited separately.
-MsVars(e, expr) ==
+MsVars(e, gla_expr) ==
   IF IsAtom(e) THEN (IF MsVar(e.a) > 0 THEN {MsVar(e.a)} ELSE {})
   ELSE IF IsTuple(e)
-  THEN IF expr /\ Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN {}
-       ELSE IF expr /\ Len(e.t) = 1 /\ IsTuple(e.t[1])
+  THEN IF gla_expr /\ Len(e.t) = 2 /\ e.t[1] = TAtom("const") THEN {}
+       ELSE IF gla_expr /\ Len(e.t) = 1 /\ IsTuple(e.t[1])
        THEN UNION {MsVars(e.t[1].t[i], TRUE) : i \in 1..Len(e.t[1].t)}
-       ELSE UNION {MsVars(e.t[i], expr) : i \in 1..Len(e.t)}
-  ELSE IF IsList(e) THEN UNION {MsVars(e.l[i], expr) : i \in 1..Len(e.l)}
-  ELSE IF IsImp(e) THEN MsVars(e.it, expr) \cup UNION {MsVars(e.il[i], expr) : i \in 1..Len(e.il)}
+       ELSE UNION {MsVars(e.t[i], gla_expr) : i \in 1..Len(e.t)}
+  ELSE IF IsList(e) THEN UNION {MsVars(e.l[i], gla_expr) : i \in 1..Len(e.l)}
+  ELSE IF IsImp(e) THEN MsVars(e.it, gla_expr) \cup UNION {MsVars(e.il[i], gla_expr) : i \in 1..Len(e.il)}
   ELSE IF IsMap(e)
-  THEN UNION {(IF expr THEN MsVars(k, TRUE) ELSE {}) \cup MsVars(e.m[k], expr) : k \in DOMAIN e.m}
+  THEN UNION {(IF gla_expr THEN MsVars(k, TRUE) ELSE {}) \cup MsVars(e.m[k], gla_expr) : k \in DOMAIN e.m}
   ELSE {}
 \* A specification the BEAM compiles: clauses {head, guards, body}, and no
 \* variable in a guard or a body that the head does not bind. (Another is
@@ -1264,9 +1264,9 @@ GlaMsBound(k) ==
   ELSE IF IsImp(k) THEN GlaMsBound(k.it) /\ \A i \in 1..Len(k.il) : GlaMsBound(k.il[i])
   ELSE ~IsMap(k)
 GlaBoundKeys(tab, ms) ==
-  LET heads == {Elem(ms[i], 1) : i \in 1..Len(ms)}
-      keys == {KeyOf(tab, o) : o \in {o \in heads : IsObj(tab, o)}}
-  IN  /\ \A o \in heads : ~IsAtom(o) \/ GlaMsBound(o)
+  LET gla_heads == {Elem(ms[i], 1) : i \in 1..Len(ms)}
+      keys == {KeyOf(tab, o) : o \in {o \in gla_heads : IsObj(tab, o)}}
+  IN  /\ \A o \in gla_heads : ~IsAtom(o) \/ GlaMsBound(o)
       /\ \A k \in keys : GlaMsBound(k)
       \* An ordered_set scans a range unless all the keys agree.
       /\ tab.type # "ordered_set" \/ \A k \in keys : TermEqv(k, CHOOSE x \in keys : TRUE)

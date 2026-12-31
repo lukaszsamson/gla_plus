@@ -1378,11 +1378,11 @@ GlaPackOn == TRUE
 GnPack(s) ==
   IF ~GlaPack \/ s.gnLost # {} \/ s.gnCuts # {} \/ ~(s.gnDowns \subseteq s.gnRemoving)
   THEN s
-  ELSE LET needed(d) ==
-             LET back == <<d[2], d[1]>>
-             IN /\ back \notin s.gnKnown \/ back \in s.gnDowns
-                /\ {d[1], d[2]} \notin s.conn \/ back \in s.gnFresh
-           pending == {d \in s.gn_in : needed(d)}
+  ELSE LET gla_needed(d) ==
+             LET gla_back == <<d[2], d[1]>>
+             IN /\ gla_back \notin s.gnKnown \/ gla_back \in s.gnDowns
+                /\ {d[1], d[2]} \notin s.conn \/ gla_back \in s.gnFresh
+           pending == {d \in s.gn_in : gla_needed(d)}
        IN IF ~s.gn_packed /\ pending = s.gn_in /\ s.gnRemoving = s.gnDowns THEN s
           ELSE [s EXCEPT !.gn_in = pending, !.gnRemoving = s.gnDowns, !.gn_packed = TRUE]
 
@@ -4231,15 +4231,15 @@ GlaInherit(p) ==
 GlaGifts(p, tabs) == SelectSeq(tabs, LAMBDA t : Len(heap[p].tabs[t].heir) = 2)
 GlaInheritMsg(p, t) ==
   Info(TTup(<<TAtom("ETS-TRANSFER"), t, TPid(p), heap[p].tabs[t].heir[2]>>))
-GlaInherited(p, gla_seq, own) ==
+GlaInherited(p, gla_seq, gla_own) ==
   LET tabs  == heap[p].tabs
-      at(t) == CHOOSE i \in 1..Len(gla_seq) : gla_seq[i] = t
+      gla_at(t) == CHOOSE i \in 1..Len(gla_seq) : gla_seq[i] = t
   IN  [q \in Procs |->
-         IF q = p THEN own
+         IF q = p THEN gla_own
          ELSE [heap[q] EXCEPT !.tabs =
                  [t \in DOMAIN @ \cup {t \in {gla_seq[i] : i \in 1..Len(gla_seq)} : tabs[t].heir[1] = q} |->
                     IF t \in DOMAIN @ THEN @[t]
-                    ELSE GlaGotTab(q, [tabs[t] EXCEPT !.owner = q], at(t))]]]
+                    ELSE GlaGotTab(q, [tabs[t] EXCEPT !.owner = q], gla_at(t))]]]
 (* With async_signals a dead process is buried later, and others run        *)
 (* before. They can know that it is dead (Process.alive?/1, whereis, a     *)
 (* call), and ERTS has deleted or handed over its tables before anybody    *)
@@ -4299,8 +4299,8 @@ GlaBuried(p) ==
          \* a table with a living heir goes to it; the
          \* others are deleted. In the order in which p got them.
          inherit  == GlaInherit(p)
-         gifts    == GlaGifts(p, inherit)
-         moves    == [i \in 1..Len(gifts) |-> <<heap[p].tabs[gifts[i]].heir[1], GlaInheritMsg(p, gifts[i])>>]
+         gla_gifts == GlaGifts(p, inherit)
+         moves    == [i \in 1..Len(gla_gifts) |-> <<heap[p].tabs[gla_gifts[i]].heir[1], GlaInheritMsg(p, gla_gifts[i])>>]
          \* (ERTS: the tables first, then the links, then the monitors)
          ended    == {m.ref : m \in {m \in sys.mons : m.of = p /\ (GlaAsyncSignals \/ ~Remote(p, m.by))}}
          \* (async_signals: :all: the alias ends when the DOWN message arrives, behind those, Reap)
@@ -5034,16 +5034,16 @@ GnErase(gla_soon) ==
       \* (Below an IF, and not ~GlaGather \/ ...: of that TLC makes a step
       \* for each part that is true, and the seed of a random search then
       \* gives other runs.)
-      erases(d) == GnOf(sys.gn, d[1], d[2]) # {} \/ GnOf(sys.gl, d[1], d[2]) # {}
+      gla_erases(d) == GnOf(sys.gn, d[1], d[2]) # {} \/ GnOf(sys.gl, d[1], d[2]) # {}
   IN /\ \/ \E d \in sys.gn_ack :
               \* (it came before the names)
               \/ GnGoes(gla_soon) /\ sys' = [sys EXCEPT !.gn_ack = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
-              \/ /\ IF GlaGather /\ <<d[2], d[1]>> \in sys.gn_cancel /\ ~erases(d) THEN FALSE ELSE TRUE
+              \/ /\ IF GlaGather /\ <<d[2], d[1]>> \in sys.gn_cancel /\ ~gla_erases(d) THEN FALSE ELSE TRUE
                  /\ sys' = [gone(d) EXCEPT !.gn_ack = @ \ {d}, !.gn_cancel = @ \cup {<<d[2], d[1]>>}]
                  /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
         \/ \E d \in sys.gn_cancel :
               \/ GnGoes(gla_soon) /\ sys' = [sys EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
-              \/ /\ IF GlaGather /\ ~erases(d) THEN FALSE ELSE TRUE
+              \/ /\ IF GlaGather /\ ~gla_erases(d) THEN FALSE ELSE TRUE
                  /\ sys' = [gone(d) EXCEPT !.gn_cancel = @ \ {d}]
                  /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
      /\ UNCHANGED <<mbox, status, frame, halt>>
@@ -5055,15 +5055,15 @@ GnErase(gla_soon) ==
 \* session that can go on.
 GnInSync(gla_soon) ==
   /\ \E d \in sys.gn_in :
-       LET back == <<d[2], d[1]>>
+       LET gla_back == <<d[2], d[1]>>
            done == [sys EXCEPT !.gn_in = @ \ {d}]
        IN \/ GnGoes(gla_soon) /\ sys' = done /\ GnSays("gn_insync", <<"gn_none", d[2], d[1]>>)
-          \/ /\ GnUp(d[1], d[2]) /\ back \in sys.gnFresh /\ back \notin sys.gnDowns \cup sys.gnKnown
+          \/ /\ GnUp(d[1], d[2]) /\ gla_back \in sys.gnFresh /\ gla_back \notin sys.gnDowns \cup sys.gnKnown
              /\ ~(sys.gnEx.on /\ sys.gnEx.edge = {d[1], d[2]})
              /\ \E gla_also \in {{}, {d} \cap (sys.gnFresh \ sys.gnKnown)} :
-                  sys' = GnPack([done EXCEPT !.gnFresh = @ \ ({back} \cup gla_also), !.gn_quit = @ \cup {back},
+                  sys' = GnPack([done EXCEPT !.gnFresh = @ \ ({gla_back} \cup gla_also), !.gn_quit = @ \cup {gla_back},
                                           \* (a locker that waits for the sender goes on)
-                                          !.gn_held = {gla_h \in @ : <<gla_h.gn_by, gla_h.gn_him>> # back}])
+                                          !.gn_held = {gla_h \in @ : <<gla_h.gn_by, gla_h.gn_him>> # gla_back}])
              /\ GnSays("gn_insync", <<"gn_ended", d[2], d[1]>>)
   /\ UNCHANGED <<mbox, status, frame, halt>>
 \* The locker of the sender locks, and waits for an answer.
@@ -5135,32 +5135,32 @@ GnApplyAt(s) ==
 GnApplyLate(l) ==
   LET x == l.gn_at
       e == l.from
-      own == l.kind = "gn_own"
+      gla_own == l.kind = "gn_own"
       behind == l.kind \in {"gn_own", "gn_cut"}
       dropped == l.kind \in {"gn_new", "gn_cut"}
       rows(gone) == {r \in sys.gn : r.site # x \/ ~\E o \in l.ops : o.name = r.name} \cup
                       {[site |-> x, name |-> o.name, pid |-> o.pid, method |-> o.method, gone |-> gone] :
                          o \in {o \in l.ops : o.pid # NoProc}}
       \* (whom this end tells: all it lists, some over a new connection)
-      gla_tells == IF own THEN GnKnownOf(sys, x) \ {e} ELSE {}
+      gla_tells == IF gla_own THEN GnKnownOf(sys, x) \ {e} ELSE {}
       far == {y \in gla_tells : ~GnUp(x, y) \/ <<x, y>> \in sys.gnDowns}
       news == {GnNews(IF y \in far THEN "gn_new" ELSE "gn_told", x, y, l.ops, l.gn_add) : y \in gla_tells}
       \* (an end tells the nodes of the other side that it is in sync with
       \* them, and connects for that; not the other end itself)
-      dials(pids) == {m \in (IF own THEN l.gn_add \ {e} ELSE l.gn_add) \cup far \cup pids : m # x /\ ~GnUp(x, m)}
+      dials(pids) == {m \in (IF gla_own THEN l.gn_add \ {e} ELSE l.gn_add) \cup far \cup pids : m # x /\ ~GnUp(x, m)}
       \* (the connection to e that may be there again has its nodeup, and
       \* so its exchange, behind the nodedown)
-      base(gone, pids) == GnPack([(IF own THEN GnToldOff(sys, x, e) ELSE sys) EXCEPT !.gn = rows(gone), !.gnLate = (@ \ {l}) \cup news,
+      base(gone, pids) == GnPack([(IF gla_own THEN GnToldOff(sys, x, e) ELSE sys) EXCEPT !.gn = rows(gone), !.gnLate = (@ \ {l}) \cup news,
                                       !.gnKnown = @ \cup {<<x, m>> : m \in l.gn_add},
                                       !.gnFresh = @ \ {<<x, m>> : m \in l.gn_add \ {e}},
-                                      !.gn_in = @ \cup {<<x, m>> : m \in {m \in l.gn_add \ {x, e} : GlaGlobal /\ (own \/ <<x, m>> \notin sys.gnKnown)}},
-                                      !.gn_ack = @ \cup (IF own THEN GnAcks(x, l.gn_add \ {x, e}, rows(gone), l.ops) ELSE {}),
+                                      !.gn_in = @ \cup {<<x, m>> : m \in {m \in l.gn_add \ {x, e} : GlaGlobal /\ (gla_own \/ <<x, m>> \notin sys.gnKnown)}},
+                                      !.gn_ack = @ \cup (IF gla_own THEN GnAcks(x, l.gn_add \ {x, e}, rows(gone), l.ops) ELSE {}),
                                       !.connecting = @ \cup {{x, m} : m \in dials(pids)}])
   IN /\ IF behind THEN <<x, e>> \in sys.gnDowns ELSE GnUp(e, x) /\ <<x, e>> \notin sys.gnDowns
      /\ l.kind # "gn_new" => ~\E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = x
      /\ \/ dropped /\ sys' = base(TRUE, {})
         \/ sys' = base(FALSE, {NodeAt(o.pid) : o \in {o \in l.ops : o.pid # NoProc}})
-     /\ last' = [act |-> "gn_apply", p |-> NoProc, in |-> IF own THEN <<x, "late">> ELSE <<x>>, out |-> <<>>, loc |-> ""]
+     /\ last' = [act |-> "gn_apply", p |-> NoProc, in |-> IF gla_own THEN <<x, "late">> ELSE <<x>>, out |-> <<>>, loc |-> ""]
      /\ UNCHANGED <<mbox, status, frame, halt>>
 
 GnExchange(gla_soon) ==

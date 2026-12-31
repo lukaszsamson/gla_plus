@@ -196,7 +196,7 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     {^answers, fewer} = run.("outcomes.cfg")
     assert fewer < all
 
-    change(dir, "GlaKernel.tla", [{"GlaGather /\\ ~erases(d)", "FALSE"}])
+    change(dir, "GlaKernel.tla", [{"GlaGather /\\ ~gla_erases(d)", "FALSE"}])
     {^answers, extra} = run.("outcomes.cfg")
     assert extra > fewer
 
@@ -217,14 +217,14 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     end
 
     acked =
-      "IF GlaGather /\\ <<d[2], d[1]>> \\in sys.gn_cancel /\\ ~erases(d) THEN FALSE ELSE TRUE"
+      "IF GlaGather /\\ <<d[2], d[1]>> \\in sys.gn_cancel /\\ ~gla_erases(d) THEN FALSE ELSE TRUE"
 
-    cancelled = "IF GlaGather /\\ ~erases(d) THEN FALSE ELSE TRUE"
+    cancelled = "IF GlaGather /\\ ~gla_erases(d) THEN FALSE ELSE TRUE"
     assert ordinary.({acked, "TRUE"}, {cancelled, "TRUE"}) == generated
 
     assert ordinary.(
-             {acked, "~GlaGather \\/ <<d[2], d[1]>> \\notin sys.gn_cancel \\/ erases(d)"},
-             {cancelled, "~GlaGather \\/ erases(d)"}
+             {acked, "~GlaGather \\/ <<d[2], d[1]>> \\notin sys.gn_cancel \\/ gla_erases(d)"},
+             {cancelled, "~GlaGather \\/ gla_erases(d)"}
            ) > generated
   end
 

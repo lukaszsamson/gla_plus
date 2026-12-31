@@ -359,6 +359,12 @@ defmodule GlaPlus.Scenario do
             # and an upper-case letter: @generated)
             |> Kernel.++(@written)
             |> Enum.uniq()
+
+  # The names a scenario cannot give a process, of those that would be
+  # allowed otherwise (test/process_names_test.exs pins them).
+  @doc false
+  def reserved, do: Enum.sort(Enum.filter(@reserved, &(&1 =~ ~r/^[a-z][a-zA-Z0-9]+$/)))
+
   # Generic checks a scenario asks for by name (`checks:`).
   @checks [
     :one_outcome,

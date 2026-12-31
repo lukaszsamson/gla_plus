@@ -49,23 +49,23 @@ GlaOpNew(p) ==
        \cup {<<"names", e>> : e \in {e \in GlaOpNames' \ GlaOpNames : Alive(e[2])}}
 
 GlaOpAfter(p, e, gla_ends) ==
-  LET made == e.gla_made \cup (IF GlaOpRuns(e) THEN GlaOpNew(p) ELSE {})
-  IN  [e EXCEPT !.gla_made = {x \in made : GlaOpThere(p, x)'},
+  LET gla_made == e.gla_made \cup (IF GlaOpRuns(e) THEN GlaOpNew(p) ELSE {})
+  IN  [e EXCEPT !.gla_made = {x \in gla_made : GlaOpThere(p, x)'},
                 !.gla_to = IF gla_ends THEN refc'[p] ELSE @,
                 !.gla_tabto = IF gla_ends THEN heap'[p].next ELSE @]
 GlaOpNext(p) ==
   LET was   == gla_ops[p]
-      now   == GlaOpStack(p)'
+      gla_now == GlaOpStack(p)'
       runs  == {i \in 1..Len(was) : GlaOpRuns(was[i])}
       \* (how many operations the i-th one is inside of, itself counted)
-      depth(i) == Cardinality({j \in runs : j <= i})
-  IN  IF was = <<>> /\ now = <<>> THEN was
+      gla_depth(i) == Cardinality({j \in runs : j <= i})
+  IN  IF was = <<>> /\ gla_now = <<>> THEN was
       \* (a process that ended in an operation did not complete it)
       ELSE IF ~Alive(p)' THEN [i \in 1..Len(SelectSeq(was, LAMBDA e : ~GlaOpRuns(e))) |->
                                  GlaOpAfter(p, SelectSeq(was, LAMBDA e : ~GlaOpRuns(e))[i], FALSE)]
-      ELSE LET kept == [i \in 1..Len(was) |-> GlaOpAfter(p, was[i], i \in runs /\ depth(i) > Len(now))]
-           IN  IF Len(now) <= Cardinality(runs) THEN kept
-               ELSE Append(kept, [gla_name |-> now[1], gla_from |-> refc'[p], gla_to |-> -1,
+      ELSE LET kept == [i \in 1..Len(was) |-> GlaOpAfter(p, was[i], i \in runs /\ gla_depth(i) > Len(gla_now))]
+           IN  IF Len(gla_now) <= Cardinality(runs) THEN kept
+               ELSE Append(kept, [gla_name |-> gla_now[1], gla_from |-> refc'[p], gla_to |-> -1,
                                   gla_tab |-> heap'[p].next, gla_tabto |-> -1, gla_made |-> {}])
 
 \* whether a term has a reference of the operation in it

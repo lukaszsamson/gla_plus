@@ -22,9 +22,9 @@ GlaStaleSeen == TList(NodeSeq({TTup(<<TPid(x[1]), x[2], TPid(x[3]), TAtom(IF x[4
 \* view.names and view.tables, for the function that says who owns what
 GlaRouteNames ==
   LET rows == GlaOpNames \cup {e \in GlaGivenNames : Alive(e[2]) /\ ~\E x \in sys.reg : x[1] = e[1]}
-      of(n) == {e[2] : e \in {e \in rows : e[1] = n}}
+      gla_of(n) == {e[2] : e \in {e \in rows : e[1] = n}}
   IN  TMap([n \in {e[1] : e \in rows} |->
-              TPid(IF \E q \in of(n) : Alive(q) THEN CHOOSE q \in of(n) : Alive(q) ELSE CHOOSE q \in of(n) : TRUE)])
+              TPid(IF \E q \in gla_of(n) : Alive(q) THEN CHOOSE q \in gla_of(n) : Alive(q) ELSE CHOOSE q \in gla_of(n) : TRUE)])
 GlaRouteTables == TMap([t \in TabIds |-> TList(AllTabs[t].objs)])
 \* ------------------------------ after the view ------------------------------
 \* TLC keeps what it has worked out only for the state a step starts from: at
@@ -33,17 +33,17 @@ GlaRouteTables == TMap([t \in TabIds |-> TList(AllTabs[t].objs)])
 \* the state it starts from: the operation that a step began (gla_new) gets
 \* its retired owners in the step after, before that step's messages are looked
 \* at. Nothing is between the two.
-GlaRouteFilled(r, now, owned) ==
+GlaRouteFilled(r, gla_now, gla_had) ==
   LET key  == IF IsTup(r.gla_name, 2) THEN Elem(r.gla_name, 2) ELSE r.gla_name
-      held == {e[2] : e \in {e \in now : e[1] = key /\ Alive(e[2])}}
+      gla_held == {e[2] : e \in {e \in gla_now : e[1] = key /\ Alive(e[2])}}
   \* (an owner that has the key again is none of before: a request that goes to
   \* it has looked it up in time, also if it gives the key up once more)
-  IN IF ~r.gla_new THEN (IF r.gla_retired \cap held = {} THEN r ELSE [r EXCEPT !.gla_retired = @ \ held])
-     ELSE [gla_name |-> r.gla_name, gla_new |-> FALSE, gla_other |-> held # {},
-           gla_retired |-> {e[2] : e \in {e \in owned : e[1] = key}} \ held]
+  IN IF ~r.gla_new THEN (IF r.gla_retired \cap gla_held = {} THEN r ELSE [r EXCEPT !.gla_retired = @ \ gla_held])
+     ELSE [gla_name |-> r.gla_name, gla_new |-> FALSE, gla_other |-> gla_held # {},
+           gla_retired |-> {e[2] : e \in {e \in gla_had : e[1] = key}} \ gla_held]
 GlaRouteNext(p, was) ==
-  LET now == Len(GlaOpStack(p))'
-  IN  IF now <= Len(was) THEN SubSeq(was, 1, now)
+  LET gla_now == Len(GlaOpStack(p))'
+  IN  IF gla_now <= Len(was) THEN SubSeq(was, 1, gla_now)
       ELSE Append(was, [gla_name |-> GlaOpStack(p)'[1], gla_new |-> TRUE, gla_other |-> FALSE,
                         gla_retired |-> {}])
 \* who the step of p sent a message or a request to, dead or alive

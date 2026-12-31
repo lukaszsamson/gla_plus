@@ -7,6 +7,7 @@ defmodule Fix.GlobalSessions do
 
   def idle(_, _), do: :ok
   def knows_name, do: is_pid(:global.whereis_name(:n))
+  def never(_view), do: false
   def answer(view), do: view.result.alice
 
   # Nothing of a cut is on its way after this (clock: :quiet).

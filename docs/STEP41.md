@@ -8052,6 +8052,46 @@ answer leaves the cancellation the ordinary step would have added,
 and retains the original answer too. An answer that creates a new
 cancellation must still be explored, even if it erases nothing locally.
 
+### Step 92. Canonicalizing a settled exchange
+
+The separate search for ends can also forget some `in_sync` messages
+left by `gn_apply` and some marks of an earlier request to disconnect.
+This uses the same restrictions as `GlaGather` above. A name with a DOWN
+pending stays in the table until `gn_down`. The process can still look
+it up, another exchange can copy it, and `GnNodedown` has to wait for
+its removal.
+
+**When a partition has settled.** There is no `lost_connection` report
+or `remove_connection` request in flight, and every remaining nodedown
+is quiet (its ordered pair belongs to `gnRemoving`). A quiet nodedown
+removes its own mark and sends no report. Only a report can generate
+a request, and only a request can cut a link on behalf of the protocol.
+So the condition is preserved until the program cuts a link. A node stop
+clears the exchange and the pending messages together.
+
+**Which fields can differ.** For an `in_sync` from x to y, `GnInSync`
+can change a session only if y considers the connection to x fresh
+and does not list x. On a live link that is no longer fresh, no step
+can make it fresh again without a cut. A known peer with no pending
+nodedown cannot be forgotten without a cut either. Thus a message
+satisfying either condition can be discarded. Keep the others, including
+a message to a disconnected peer that might become fresh upon connection.
+A removal mark without a pending nodedown has no reader until a cut.
+
+**Equivalence.** Relate each packed state to the ordinary one by ignoring
+only those permanently inactive messages and marks and the retry bit.
+Every other enabled step reads the same data. The two sides can perform
+it with the same choices, and inserting a new message into both sets
+preserves the relation. A silent discard on the ordinary side can be
+omitted as above. Conversely the packed state has no extra effectful
+step, and any omitted messages can be discarded at an ordinary end.
+Induction preserves the set of finite terminal observations, including
+runs with a later name conflict. If the program can actually disconnect
+again after packing, the first such step is reachable on both sides.
+It trips the retry in `Disconnect`. The checker discards the entire
+partial collection and restarts from the initial state with neither
+reduction. A stopped retry supplies no terminal set.
+
 ### Step 92. A cut during conflict resolution
 
 In the three-node Highlander check a stale registration can reconnect

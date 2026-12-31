@@ -249,4 +249,84 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     {:finished, out} = TLC.run(dir)
     assert out =~ "No error has been found", String.slice(out, -2000, 2000)
   end
+
+  # A late in_sync to a peer that is known and a DOWN for the same
+  # name. The name can still be read until GnDown, even while the last
+  # nodedown is waiting. The delayed in_sync can do nothing.
+  @tag :full
+  test "settled exchanges keep both orders of the lookup and the DOWN" do
+    scenario =
+      joins("settled", :idle)
+      |> Map.delete(:clock)
+      |> Map.merge(%{
+        workers: 2,
+        clients: [
+          alice: {@fix, :knows_name, []},
+          bob: {@fix, :idle, [nil, nil]},
+          carol: {@fix, :idle, [nil, nil]}
+        ],
+        observe: {@fix, :answer}
+      })
+
+    dir = Check.prepare!(scenario)
+
+    change(dir, "GlaKernel.tla", [
+      {"sys    = SysInit\n",
+       ~S"""
+       sys    = [SysInit EXCEPT
+                 !.gn = {[site |-> TAtom("a"), name |-> TAtom("n"), pid |-> bob,
+                          method |-> GnDefault, gone |-> TRUE]},
+                 !.gnDowns = {<<TAtom("a"), TAtom("b")>>},
+                 !.gnRemoving = {<<TAtom("a"), TAtom("b")>>},
+                 !.gn_in = {<<TAtom("a"), TAtom("c")>>}]
+       """}
+    ])
+
+    run = fn config ->
+      {:finished, raw} = TLC.run(dir, config: config)
+      result = GlaPlus.TLC.Output.parse(raw)
+      assert result.outcome == :no_error, raw
+      MapSet.new(result.terminals)
+    end
+
+    answers = run.("MC.cfg")
+    assert MapSet.size(answers) == 2
+    assert run.("outcomes.cfg") == answers
+
+    change(dir, "GlaKernel.tla", [
+      {"Remote(p, e.pid) \\/ Alive(e.pid)", "~e.gone /\\ (Remote(p, e.pid) \\/ Alive(e.pid))"}
+    ])
+
+    assert MapSet.size(run.("outcomes.cfg")) == 1
+  end
+
+  @tag :full
+  test "another explicit cut after packing repeats the search without the reduction" do
+    scenario =
+      joins("reopened", :only_cuts)
+      |> Map.delete(:clock)
+      |> Map.merge(%{
+        workers: 2,
+        clients: [
+          alice: {@fix, :only_cuts, [nil, {:pid, :carol}]},
+          bob: {@fix, :idle, [nil, nil]},
+          carol: {@fix, :idle, [nil, nil]}
+        ],
+        invariants: [{@fix, :never}],
+        observe: {@fix, :answer}
+      })
+
+    # The first exchange has already settled. A cut after an ignored
+    # in_sync must be tried again even if the reduced search saw ends.
+    init = ~S"""
+    sys    = GnPack([SysInit EXCEPT !.gn_in = {<<TAtom("a"), TAtom("c")>>}])
+    """
+
+    GlaPlus.Fuzz.Race.with_kernel({init, "sys    = SysInit\n"}, fn ->
+      r = Check.run(scenario)
+      assert r.kind == :counterexample, Check.format(r)
+      assert Enum.map(r.stats.tlc_runs, &elem(&1, 0)) == ["MC", "outcomes", "unpacked"]
+      assert r.terminals == [{:ok, true}], Check.format(r)
+    end)
+  end
 end

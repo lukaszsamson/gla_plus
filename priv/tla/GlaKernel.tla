@@ -632,7 +632,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             gnDowns |-> {}, gnFresh |-> {}, gnRemoving |-> {},
             gnLost |-> {}, gnCuts |-> {}, \* lost_connection and remove_connection
             gnEx |-> GnExOff, gnLate |-> {}, gnReach |-> {},
-            gn_in |-> {}, gn_quit |-> {}, gn_held |-> {}, \* in_sync, and what it leaves
+            gn_in |-> {}, gn_packed |-> FALSE, gn_quit |-> {}, gn_held |-> {}, \* in_sync, and what it leaves
             gn_ack |-> {}, gn_cancel |-> {}, \* answers of a session that is over
             gn_dial |-> {}, gn_busy |-> {}, \* lockers after a cut (GnToldOff)
             gnWrites |-> {}, gnResolver |-> [worker |-> NoProc], gn_abort |-> {},
@@ -1365,10 +1365,32 @@ CutLink(gla_lk, closer) ==
                                     gla_m == CHOOSE n \in gla_lk : n # gla_n
                                 IN Evened(Evened(signals, gla_n, gla_m), gla_m, gla_n)]
 
+\* Only the separate outcomes search with GlaGather may enable this.
+GlaPack == FALSE
+GlaPackOn == TRUE
+\* Only while collecting ends. If every remaining nodedown is quiet,
+\* no protocol step can cut a link again. For a live link, a session
+\* which is no longer fresh stays so. A known peer stays known unless
+\* its nodedown is pending. Neither can use a late in_sync (GnInSync).
+\* Keep every DOWN of a name: GnNodedown waits for it, and an exchange
+\* may still copy its row. If the program itself cuts a link after
+\* packing, Disconnect stops this search and Check repeats it unpacked.
+GnPack(s) ==
+  IF ~GlaPack \/ s.gnLost # {} \/ s.gnCuts # {} \/ ~(s.gnDowns \subseteq s.gnRemoving)
+  THEN s
+  ELSE LET needed(d) ==
+             LET back == <<d[2], d[1]>>
+             IN /\ back \notin s.gnKnown \/ back \in s.gnDowns
+                /\ {d[1], d[2]} \notin s.conn \/ back \in s.gnFresh
+           pending == {d \in s.gn_in : needed(d)}
+       IN IF ~s.gn_packed /\ pending = s.gn_in /\ s.gnRemoving = s.gnDowns THEN s
+          ELSE [s EXCEPT !.gn_in = pending, !.gnRemoving = s.gnDowns, !.gn_packed = TRUE]
+
 Disconnect(p, site, mb) ==
   IF ~IsAtom(site) THEN SysBad
   ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
   ELSE IF site \notin GlaNodes \/ site = NodeAt(p) \/ ~Linked(sys, NodeAt(p), site) THEN SysOk(False, sys, mb)
+  ELSE IF GlaPack /\ sys.gn_packed THEN SysUnsup("gn_reopen")
   ELSE SysOk(True, CutLink({NodeAt(p), site}, Nil), mb)
 
 GnStart(op, args) ==
@@ -4749,12 +4771,12 @@ GnNodedown ==
           /\ ~\E row \in sys.gn : row.gone /\ row.site = gla_n /\ NodeAt(row.pid) = gla_m
           /\ ~\E e \in sys.gl : e.gone /\ e.site = gla_n /\ NodeAt(e.pid) = gla_m
           /\ \E extra \in (IF quiet THEN {{}} ELSE {{}, maybe}) :
-            sys' = [GnToldOff(sys, gla_n, gla_m) EXCEPT !.gnDowns = @ \ {d}, !.gnKnown = @ \ {d}, !.gnRemoving = @ \ {d},
+            sys' = GnPack([GnToldOff(sys, gla_n, gla_m) EXCEPT !.gnDowns = @ \ {d}, !.gnKnown = @ \ {d}, !.gnRemoving = @ \ {d},
                                !.gn_busy = {gla_b \in @ : gla_b[1] # gla_m \/ gla_b[2] # gla_n},
                                \* (what was not handled by now was not there)
                                !.gnLate = {l \in @ : l.gn_at # gla_n \/ l.from # gla_m},
                                !.gnLost = IF quiet THEN @
-                                          ELSE @ \cup {<<gla_n, c, gla_n, gla_m>> : c \in {x \in sure \cup extra : GnUp(gla_n, x)}}]
+                                          ELSE @ \cup {<<gla_n, c, gla_n, gla_m>> : c \in {x \in sure \cup extra : GnUp(gla_n, x)}}])
   /\ last' = [act |-> "gn_nodedown", p |-> NoProc, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt>>
 
@@ -4785,14 +4807,14 @@ GnLost ==
            stale == GnUp(x, r) /\ <<x, r>> \in sys.gnDowns
        IN \E k \in GnMaybe(x, r) :
             IF ~k
-            THEN sys' = [sys EXCEPT !.gnLost = @ \ {d}] /\ last' = lst /\ UNCHANGED halt
-            ELSE /\ sys' = [GnToldOff(IF mine THEN GnCancel(sys) ELSE sys, x, r) EXCEPT
+            THEN sys' = GnPack([sys EXCEPT !.gnLost = @ \ {d}]) /\ last' = lst /\ UNCHANGED halt
+            ELSE /\ sys' = GnPack([GnToldOff(IF mine THEN GnCancel(sys) ELSE sys, x, r) EXCEPT
                               !.gnLost = (@ \ {d}) \cup (IF x # d[4] /\ GnUp(x, r) THEN {<<x, r, d[3], d[4]>>} ELSE {}),
                               !.gnKnown = @ \ {<<x, r>>}, !.gnFresh = IF stale THEN @ ELSE @ \ {<<x, r>>},
                               !.gnRemoving = @ \cup {<<x, r>>}, !.gnLate = @ \ GnOwnLate(sys, x, r),
                               !.gn_quit = @ \ {<<x, r>>}, !.gn_held = {gla_h \in @ : gla_h.gn_by # x \/ gla_h.gn_him # r},
                               !.gnCuts = IF GnUp(x, r) /\ ~stale THEN @ \cup {<<x, r, {}>>} ELSE @,
-                              !.gnEx = IF ~mine THEN @ ELSE IF @.phase = "resolve" THEN GnExOff ELSE GnExDropSide(@, x)]
+                              !.gnEx = IF ~mine THEN @ ELSE IF @.phase = "resolve" THEN GnExOff ELSE GnExDropSide(@, x)])
                  /\ last' = lst /\ UNCHANGED halt
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap>>
 
@@ -4815,13 +4837,13 @@ GnCut ==
           \* connection is ahead of both.
           /\ <<r, x>> \notin sys.gnDowns
           /\ \E k \in {Cardinality({<<r, x>>} \cap (sys.gnKnown \cup sys.gnFresh)) = 1} :
-               IF ~k THEN sys' = [sys EXCEPT !.gnCuts = @ \ {c}, !.doomed = Evened(@, x, r)] /\ last' = lst /\ UNCHANGED halt
+               IF ~k THEN sys' = GnPack([sys EXCEPT !.gnCuts = @ \ {c}, !.doomed = Evened(@, x, r)]) /\ last' = lst /\ UNCHANGED halt
                \* (r's own nodedown of x, which it removed: nothing to do)
                \* (unless a message of x is ahead of it, GnLateCut)
                ELSE /\ sys' = LET gla_s == CutLink({x, r}, r)
                                   gla_more == {<<r, x>> : gla_l \in {gla_l \in gla_s.gnLate : gla_l.gn_at = r /\ gla_l.from = x}}
-                              IN [gla_s EXCEPT !.gnKnown = @ \ {<<r, x>>}, !.gnDowns = (@ \ {<<r, x>>}) \cup gla_more,
-                                               !.gnRemoving = (@ \ {<<r, x>>}) \cup gla_more]
+                              IN GnPack([gla_s EXCEPT !.gnKnown = @ \ {<<r, x>>}, !.gnDowns = (@ \ {<<r, x>>}) \cup gla_more,
+                                               !.gnRemoving = (@ \ {<<r, x>>}) \cup gla_more])
                     /\ last' = lst /\ UNCHANGED halt
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap>>
 
@@ -5036,9 +5058,9 @@ GnInSync(gla_soon) ==
           \/ /\ GnUp(d[1], d[2]) /\ back \in sys.gnFresh /\ back \notin sys.gnDowns \cup sys.gnKnown
              /\ ~(sys.gnEx.on /\ sys.gnEx.edge = {d[1], d[2]})
              /\ \E gla_also \in {{}, {d} \cap (sys.gnFresh \ sys.gnKnown)} :
-                  sys' = [done EXCEPT !.gnFresh = @ \ ({back} \cup gla_also), !.gn_quit = @ \cup {back},
+                  sys' = GnPack([done EXCEPT !.gnFresh = @ \ ({back} \cup gla_also), !.gn_quit = @ \cup {back},
                                           \* (a locker that waits for the sender goes on)
-                                          !.gn_held = {gla_h \in @ : <<gla_h.gn_by, gla_h.gn_him>> # back}]
+                                          !.gn_held = {gla_h \in @ : <<gla_h.gn_by, gla_h.gn_him>> # back}])
              /\ GnSays("gn_insync", <<"gn_ended", d[2], d[1]>>)
   /\ UNCHANGED <<mbox, status, frame, halt>>
 \* The locker of the sender locks, and waits for an answer.
@@ -5084,14 +5106,14 @@ GnApplyAt(s) ==
      \* is at a node before that node, or one told by the resolver's
      \* node, applies the operations)
      /\ (s \in ex.edge \/ inA) => ~\E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = s
-     /\ sys' = [sys EXCEPT !.gn = rows, !.gnEx = next, !.gnLate = @ \cup late,
+     /\ sys' = GnPack([sys EXCEPT !.gn = rows, !.gnEx = next, !.gnLate = @ \cup late,
                            !.gn_in = @ \cup {<<s, m>> : m \in {m \in GnAdds(ex, s) :
                                           GlaGlobal /\ m \notin todo /\ (<<m, s>> \notin sys.gnKnown \/ <<m, s>> \in sys.gnDowns)
                                           /\ (s \in ex.edge \/ <<s, m>> \notin sys.gnKnown)}},
                            !.gn_ack = @ \cup (IF s \in ex.edge THEN GnAcks(s, GnAdds(ex, s), rows, ex.ops) ELSE {}),
                            !.gnKnown = @ \cup {<<s, m>> : m \in add},
                            !.gnFresh = @ \ {<<s, m>> : m \in add},
-                           !.connecting = @ \cup {{s, m} : m \in dials}]
+                           !.connecting = @ \cup {{s, m} : m \in dials}])
      /\ last' = lst
      /\ UNCHANGED <<mbox, status, frame, halt>>
 
@@ -5125,12 +5147,12 @@ GnApplyLate(l) ==
       dials(pids) == {m \in (IF own THEN l.gn_add \ {e} ELSE l.gn_add) \cup far \cup pids : m # x /\ ~GnUp(x, m)}
       \* (the connection to e that may be there again has its nodeup, and
       \* so its exchange, behind the nodedown)
-      base(gone, pids) == [(IF own THEN GnToldOff(sys, x, e) ELSE sys) EXCEPT !.gn = rows(gone), !.gnLate = (@ \ {l}) \cup news,
+      base(gone, pids) == GnPack([(IF own THEN GnToldOff(sys, x, e) ELSE sys) EXCEPT !.gn = rows(gone), !.gnLate = (@ \ {l}) \cup news,
                                       !.gnKnown = @ \cup {<<x, m>> : m \in l.gn_add},
                                       !.gnFresh = @ \ {<<x, m>> : m \in l.gn_add \ {e}},
                                       !.gn_in = @ \cup {<<x, m>> : m \in {m \in l.gn_add \ {x, e} : GlaGlobal /\ (own \/ <<x, m>> \notin sys.gnKnown)}},
                                       !.gn_ack = @ \cup (IF own THEN GnAcks(x, l.gn_add \ {x, e}, rows(gone), l.ops) ELSE {}),
-                                      !.connecting = @ \cup {{x, m} : m \in dials(pids)}]
+                                      !.connecting = @ \cup {{x, m} : m \in dials(pids)}])
   IN /\ IF behind THEN <<x, e>> \in sys.gnDowns ELSE GnUp(e, x) /\ <<x, e>> \notin sys.gnDowns
      /\ l.kind # "gn_new" => ~\E d \in sys.doomed : d[4] = "gnexit" /\ NodeAt(d[1]) = x
      /\ \/ dropped /\ sys' = base(TRUE, {})

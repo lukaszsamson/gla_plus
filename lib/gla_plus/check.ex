@@ -670,7 +670,7 @@ defmodule GlaPlus.Check do
            not Scenario.node_steps?(scenario) and is_nil(scenario.props) and not share and
            not operations?(scenario) and not calls?(scenario) and
            not is_nil(observation(scenario)),
-         do: constants ++ [GlaGather: "<- GlaGatherOn"],
+         do: constants ++ [GlaGather: "<- GlaGatherOn", GlaPack: "<- GlaPackOn"],
          else: constants
 
     dir =
@@ -3073,8 +3073,24 @@ defmodule GlaPlus.Check do
     tlc(model.dir, config, model.scenario, "MC.tla", input)
   end
 
-  defp add_terminals(result, %{dir: dir, compiled: compiled, scenario: scenario} = model) do
+  # Once the name servers have settled, only another explicit cut can
+  # make a discarded in_sync useful. In that case collect all the ends
+  # again with the original relation. Keep nothing from the first search.
+  defp collect_terminals(%{scenario: scenario} = model) do
     out = follow_up(model, "outcomes.cfg")
+
+    if out.outcome == {:invariant, "GlaNoHalt"} and
+         List.last(out.trace).vars["halt"] == ["unsupported", "gn_reopen"] do
+      config = cfg(scenario, model.constants, generic(scenario), [], deadlock: false)
+      File.write!(Path.join(model.dir, "unpacked.cfg"), config)
+      follow_up(model, "unpacked.cfg")
+    else
+      out
+    end
+  end
+
+  defp add_terminals(result, %{dir: dir, compiled: compiled, scenario: scenario} = model) do
+    out = collect_terminals(model)
 
     case out.outcome do
       :no_error ->

@@ -11557,6 +11557,7 @@ Twelve more are about `pg_order:`, eleven of them runs of the model with `:by_st
 | step 167, `watch_two` with `join_two` | refused | `{2, true}` and `{2, false}`, on OTP 29 `{2, true}` | modelled now; `scope_cut` stays refused |
 | step 114, the actions of the random search | `PgDeliver` | `PgDeliver`, `PgSecond` | a new action |
 | step 204, the kinds of step that are not certain | four | `pg_again` as well | the same action |
+| `process_names_test.exs`, the names that the TLA+ takes | with `delta` | without | the rewritten `PgChanges` does not use it. The new operators take no name |
 
 ### Assertions that leaned on a time
 

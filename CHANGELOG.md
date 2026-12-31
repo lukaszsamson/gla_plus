@@ -18,7 +18,6 @@
   they come before the two scopes have met. On every OTP a check had one
   message for each. An update with several joins no longer stops the check;
   one that takes several members out of watched groups does.
-
 - A connection that ends while a custom resolver of a `:global` name conflict
   runs is modelled (three nodes): the exchange that lost its connection cancels
   its resolver, a resolver on a third node may finish what it does, and a lost

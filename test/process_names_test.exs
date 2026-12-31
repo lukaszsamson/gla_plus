@@ -22,7 +22,7 @@ defmodule GlaPlus.ProcessNamesTest do
     acc ack act action acts add added after alive all als ans apart arg args arity
     armed asked async attempt bad base before behind bit bits body born both bs cancel
     cap caps changed clashes class closed closer conns cont content cs ctx ctx0 cup
-    cur custom data dd dead decided default deliveries delta dest dflt dials died div
+    cur custom data dd dead decided default deliveries dest dflt dials died div
     done down downs drop dropped ds dyn e1 earlier en enc ended enter entry ents env
     err es ev ex exitOf exits extra f0 far fill first flag fr frame free from front
     full fwd g1 g2 g3 g4 g5 g6 go gone group half halt halves hasmsg heap here hi

@@ -1195,45 +1195,45 @@ PgNotify(r, scope, action, group, pids) ==
 \* sys.pg_order has the part of it that made a difference so far: <<a, b>>
 \* if a comes before b in such a list. It is transitively closed.
 RECURSIVE PgLines(_, _)
-PgLines(S, ord) ==      \* the elements of S in each order that ord allows
+PgLines(S, gla_ord) ==      \* the elements of S in each order that gla_ord allows
   IF S = {} THEN {<<>>}
-  ELSE UNION {{<<x>> \o rest : rest \in PgLines(S \ {x}, ord)} : x \in {x \in S : \A y \in S : <<y, x>> \notin ord}}
-PgPut(ord, line) ==
-  LET before(a) == {i \in 1..Len(line) : a = line[i] \/ <<a, line[i]>> \in ord}
-      after(b) == {i \in 1..Len(line) : b = line[i] \/ <<line[i], b>> \in ord}
-      who == {line[i] : i \in 1..Len(line)} \cup UNION {{e[1], e[2]} : e \in ord}
-  IN ord \cup {e \in who \X who : e[1] # e[2] /\ \E i \in before(e[1]), j \in after(e[2]) : i <= j}
+  ELSE UNION {{<<x>> \o rest : rest \in PgLines(S \ {x}, gla_ord)} : x \in {x \in S : \A y \in S : <<y, x>> \notin gla_ord}}
+PgPut(gla_ord, line) ==
+  LET before(a) == {i \in 1..Len(line) : a = line[i] \/ <<a, line[i]>> \in gla_ord}
+      after(b) == {i \in 1..Len(line) : b = line[i] \/ <<line[i], b>> \in gla_ord}
+      who == {line[i] : i \in 1..Len(line)} \cup UNION {{e[1], e[2]} : e \in gla_ord}
+  IN gla_ord \cup {e \in who \X who : e[1] # e[2] /\ \E i \in before(e[1]), j \in after(e[2]) : i <= j}
 \* the processes of each group with more than one in rows (of one node)
 PgMany(rows) == {S \in {{f[3] : f \in {f \in rows : f[2] = e[2]}} : e \in rows} : Cardinality(S) > 1}
 RECURSIVE PgOrders(_, _)
-PgOrders(ord, many) ==
-  IF many = {} THEN {ord}
-  ELSE LET S == CHOOSE S \in many : TRUE
-       IN UNION {PgOrders(PgPut(ord, line), many \ {S}) : line \in PgLines(S, ord)}
+PgOrders(gla_ord, gla_many) ==
+  IF gla_many = {} THEN {gla_ord}
+  ELSE LET S == CHOOSE S \in gla_many : TRUE
+       IN UNION {PgOrders(PgPut(gla_ord, line), gla_many \ {S}) : line \in PgLines(S, gla_ord)}
 \* pg_order: :by_start assumes one of the orders: who was started last has
 \* the highest pid, so it comes first. PidRank is the order of the starts:
 \* the processes of the scenario, then the Spares, which are taken in their
 \* order and never again. So there is nothing to keep in sys.pg_order.
-PgAnswerOrders(many) ==
-  IF GlaPgByStart THEN {{e \in (UNION many) \X (UNION many) : PidRank(e[1]) > PidRank(e[2])}}
-  ELSE PgOrders(sys.pg_order, many)
-PgKnown(ord) == IF GlaPgByStart \/ ord = sys.pg_order THEN sys ELSE [sys EXCEPT !.pg_order = ord]
-PgSorted(rows, ord) ==
-  {[e EXCEPT ![4] = Cardinality({f \in rows : f[2] = e[2] /\ <<e[3], f[3]>> \in ord})] : e \in rows}
+PgAnswerOrders(gla_many) ==
+  IF GlaPgByStart THEN {{e \in (UNION gla_many) \X (UNION gla_many) : PidRank(e[1]) > PidRank(e[2])}}
+  ELSE PgOrders(sys.pg_order, gla_many)
+PgKnown(gla_ord) == IF GlaPgByStart \/ gla_ord = sys.pg_order THEN sys ELSE [sys EXCEPT !.pg_order = gla_ord]
+PgSorted(rows, gla_ord) ==
+  {[e EXCEPT ![4] = Cardinality({f \in rows : f[2] = e[2] /\ <<e[3], f[3]>> \in gla_ord})] : e \in rows}
 \* An answer is in the queue without an order: all positions are 0.
 PgAnswer(rows) == IF GlaOtp >= 29 THEN rows ELSE {[e EXCEPT ![4] = 0] : e \in rows}
 PgNoOrder(rows) == \E e, f \in rows : e[2] = f[2] /\ e[4] = f[4] /\ e[3] # f[3]
 
-\* What q's scope can make of the k-th news in its queue: [rows, ord].
-\* loose: it can be a join of which it is told as such, or the answer.
-PgNews(rows, k, loose) ==
-  LET many == IF GlaOtp >= 29 THEN {} ELSE PgMany(rows)
-      given == [rows |-> rows, ord |-> sys.pg_order]
-      answers(gla_any) == {[rows |-> PgSorted(rows, ord), ord |-> ord] : ord \in PgAnswerOrders(many)}
-  IN IF many = {} THEN {given}
-     ELSE IF k > 1 \/ PgNoOrder(rows) THEN answers(0)
-     ELSE IF loose THEN {given} \cup {x \in answers(0) : x.rows # rows}
-     ELSE {given}
+\* What q's scope can make of the k-th news in its queue: [rows, gla_ord].
+\* gla_loose: it can be a join of which it is told as such, or the answer.
+PgNews(rows, k, gla_loose) ==
+  LET gla_many == IF GlaOtp >= 29 THEN {} ELSE PgMany(rows)
+      gla_given == [rows |-> rows, gla_ord |-> sys.pg_order]
+      gla_answers(gla_any) == {[rows |-> PgSorted(rows, gla_ord), gla_ord |-> gla_ord] : gla_ord \in PgAnswerOrders(gla_many)}
+  IN IF gla_many = {} THEN {gla_given}
+     ELSE IF k > 1 \/ PgNoOrder(rows) THEN gla_answers(0)
+     ELSE IF gla_loose THEN {gla_given} \cup {x \in gla_answers(0) : x.rows # rows}
+     ELSE {gla_given}
 
 \* What two scopes know of each other counts for a subscriber only: until
 \* the scope of node n has heard of q's, q is not told of its joins and
@@ -1249,16 +1249,16 @@ PgMates(s, q, n) == LET name == (CHOOSE e \in s.pgs : e[2] = q)[1]
 PgStrangers == [met |-> FALSE, from |-> 1, to |-> 0]
 PgMeet(s, q, n, old, pending) ==
   LET born == q \notin PgOwners(sys)
-      linked(c) == {s.place[q], n} \in c
-      link == born \/ ~linked(sys.conn)
-      drop == linked(sys.conn) /\ ~linked(s.conn)
-      mates == PgMates(s, q, n)
-      other == ~born /\ PgMates(sys, q, n) # mates
-      knows == ~link /\ \E r \in mates : r \in DOMAIN pgNet /\ pgNet[r].pg_meet[s.place[q]].met
+      gla_linked(c) == {s.place[q], n} \in c
+      gla_link == born \/ ~gla_linked(sys.conn)
+      drop == gla_linked(sys.conn) /\ ~gla_linked(s.conn)
+      gla_mates == PgMates(s, q, n)
+      other == ~born /\ PgMates(sys, q, n) # gla_mates
+      gla_knows == ~gla_link /\ \E r \in gla_mates : r \in DOMAIN pgNet /\ pgNet[r].pg_meet[s.place[q]].met
       was == IF born THEN 0 ELSE Len(old.pending[n])
-      m == IF born THEN PgStrangers ELSE IF link THEN [met |-> FALSE, from |-> was + 1, to |-> was] ELSE old.pg_meet[n]
+      m == IF born THEN PgStrangers ELSE IF gla_link THEN [met |-> FALSE, from |-> was + 1, to |-> was] ELSE old.pg_meet[n]
   IN IF drop \/ (other /\ m.met) THEN [met |-> FALSE, from |-> Len(pending) + 1, to |-> Len(pending)]
-     ELSE IF Len(pending) > was /\ ~m.met /\ ~knows /\ m.to = was THEN [m EXCEPT !.to = was + 1]
+     ELSE IF Len(pending) > was /\ ~m.met /\ ~gla_knows /\ m.to = was THEN [m EXCEPT !.to = was + 1]
      ELSE m
 PgMetAfter(m, k, rows) ==
   IF m.met THEN m
@@ -5889,10 +5889,10 @@ KernelStep(gla_any) ==
 \* them in the order of its list, a link that ends in that of the group).
 PgWatched(q, g) == \E w \in sys.pgWatch : w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), g>>))
 RECURSIVE PgTell(_, _, _, _)
-PgTell(r, q, rows, groups) ==
-  IF groups = <<>> THEN r
-  ELSE LET joined == PgSeq({e \in rows : e[2] = Head(groups)})
-       IN PgTell(PgNotify(r, q, "join", Head(groups), joined), q, rows, Tail(groups))
+PgTell(r, q, rows, gla_groups) ==
+  IF gla_groups = <<>> THEN r
+  ELSE LET gla_joined == PgSeq({e \in rows : e[2] = Head(gla_groups)})
+       IN PgTell(PgNotify(r, q, "join", Head(gla_groups), gla_joined), q, rows, Tail(gla_groups))
 PgChanges(q, before, after) ==
   LET old == {PgKey(e) : e \in before}
       new == {PgKey(e) : e \in after}
@@ -5900,8 +5900,8 @@ PgChanges(q, before, after) ==
       gone == {e \in before : PgKey(e) \notin new /\ PgWatched(q, e[2])}
   IN IF added = {} /\ gone = {} THEN UNCHANGED <<mbox, halt>>
      ELSE IF gone = {}
-     THEN \E groups \in PgLines({e[2] : e \in added}, {}) :
-            PgMail(PgTell(SysOk(True, sys, mbox), q, added, groups))
+     THEN \E gla_groups \in PgLines({e[2] : e \in added}, {}) :
+            PgMail(PgTell(SysOk(True, sys, mbox), q, added, gla_groups))
      ELSE IF added # {} \/ Cardinality(gone) > 1
      THEN /\ halt' = <<"unsupported", "pg monitor of a remote update with multiple membership changes">>
           /\ UNCHANGED mbox
@@ -5911,17 +5911,17 @@ PgChanges(q, before, after) ==
 PgDeliver(q) ==
   /\ halt = <<>>
   /\ \E n \in {n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] # <<>>} :
-       LET queue == pgNet[q].pending[n]
-           watched == \E w \in sys.pgWatch : w.scope = q
+       LET gla_queue == pgNet[q].pending[n]
+           gla_watched == \E w \in sys.pgWatch : w.scope = q
            m == IF GlaPgWatched THEN pgNet[q].pg_meet[n] ELSE PgStrangers
-           loose == watched /\ ~m.met /\ m.from = 1 /\ m.to > 0
-       IN \E k \in (IF loose THEN 1..m.to ELSE {1}) :
-          \E news \in PgNews(queue[k], k, loose) :
+           gla_loose == gla_watched /\ ~m.met /\ m.from = 1 /\ m.to > 0
+       IN \E k \in (IF gla_loose THEN 1..m.to ELSE {1}) :
+          \E news \in PgNews(gla_queue[k], k, gla_loose) :
             /\ pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, news.rows, {x \in Procs : sys.place[x] = n}),
                                      ![q].pending[n] = SubSeq(@, k + 1, Len(@)),
                                      ![q].pg_meet = IF GlaPgWatched THEN [@ EXCEPT ![n] = PgMetAfter(@, k, news.rows)] ELSE @]
-            /\ sys' = PgKnown(news.ord)
-            /\ IF watched
+            /\ sys' = PgKnown(news.gla_ord)
+            /\ IF gla_watched
                THEN PgChanges(q, pgNet[q].seen, pgNet'[q].seen)
                ELSE UNCHANGED <<mbox, halt>>
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
@@ -5937,24 +5937,24 @@ PgDeliver(q) ==
 \* (sync_groups/5). No subscriber is told. It may never come: no step of
 \* GlaFair. (When it can still come is not followed: after any join. In
 \* the order of the pids the members stay as they are, so this ends.)
-PgReplaced(old, rows, ord) ==
-  LET sorted == PgSorted(rows, ord)
-      groups == {e[2] : e \in {e \in rows : \E f \in rows : f[2] = e[2] /\ e[4] < f[4] /\ <<e[3], f[3]>> \in ord}}
+PgReplaced(old, rows, gla_ord) ==
+  LET gla_sorted == PgSorted(rows, gla_ord)
+      gla_groups == {e[2] : e \in {e \in rows : \E f \in rows : f[2] = e[2] /\ e[4] < f[4] /\ <<e[3], f[3]>> \in gla_ord}}
       others(g) == {e \in old : e[2] = g} \ rows
-  IN {e \in old : e[2] \notin groups} \cup
+  IN {e \in old : e[2] \notin gla_groups} \cup
      UNION {{[e EXCEPT ![4] = Cardinality({f \in others(g) : f[4] < e[4]})] : e \in others(g)} \cup
-            {[e EXCEPT ![4] = @ + Cardinality(others(g))] : e \in {e \in sorted : e[2] = g}} : g \in groups}
+            {[e EXCEPT ![4] = @ + Cardinality(others(g))] : e \in {e \in gla_sorted : e[2] = g}} : g \in gla_groups}
 PgSecond(q) ==
   /\ GlaOtp < 29 /\ halt = <<>>
   /\ \E n \in DOMAIN pgNet[q].pending :
        LET rows == {e \in pgNet[q].seen : sys.place[e[1]] = n}
-           many == PgMany(rows)
-       IN /\ many # {} /\ ~Ended
-          /\ \E ord \in PgAnswerOrders(many) :
-               LET after == PgReplaced(pgNet[q].seen, rows, ord)
+           gla_many == PgMany(rows)
+       IN /\ gla_many # {} /\ ~Ended
+          /\ \E gla_ord \in PgAnswerOrders(gla_many) :
+               LET after == PgReplaced(pgNet[q].seen, rows, gla_ord)
                IN /\ after # pgNet[q].seen
                   /\ pgNet' = [pgNet EXCEPT ![q].seen = after]
-                  /\ sys' = PgKnown(ord)
+                  /\ sys' = PgKnown(gla_ord)
   /\ last' = [act |-> "pg_again", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt, lifecycle, gla_doze, gla_far>>

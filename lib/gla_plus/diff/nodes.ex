@@ -7,12 +7,13 @@ defmodule GlaPlus.Diff.Nodes do
   # the peer's standard I/O channel, including after a disconnect.
   def run(s, beams, index, timeout, mode) do
     sides = Keyword.keys(s.nodes)
+    numbers = Map.new(Enum.with_index(sides, 1))
     id = "#{System.pid()}_#{System.unique_integer([:positive])}"
     shared = length(sides) == 2 or s.connect_all
 
     NodeRestarts.with_nodes(
-      Enum.to_list(1..length(sides)),
-      &boot(&1, id, shared, s.auto_connect),
+      sides,
+      &boot(Map.fetch!(numbers, &1), id, shared, s.auto_connect),
       fn started ->
         peers = Map.new(Enum.zip(sides, started))
         names = Map.new(peers, fn {side, {_, name}} -> {name, side} end)

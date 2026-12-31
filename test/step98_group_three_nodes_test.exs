@@ -507,7 +507,11 @@ defmodule GlaPlus.Step98GroupThreeNodesTest do
     end)
   end
 
+  # Their steps are at moments of a real clock, 250 to 500 ms apart, and
+  # what one node does has to reach the next in between: they run alone.
   describe "three real nodes show the model's outcome" do
+    @describetag :timing
+
     for name <-
           [:found, :join, :leave, :link_goes, :cut, :line_join, :line_link_goes] ++
             [:line_conflict, :apart_conflict, :withdrawn] do

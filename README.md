@@ -137,7 +137,8 @@ with effects in any position, `try`/`rescue`/`catch`/`after` around
 code with effects, binaries (segments of bytes and of bits, little-endian
 and signed integers, code points, common `String` functions), improper
 lists, calls whose target is a value (`apply`, a module or function name
-in a variable), the `Enumerable` protocol for lists, maps, ranges,
+in a variable; a call from outside a module finds its exported functions
+only), the `Enumerable` protocol for lists, maps, ranges,
 MapSets, functions and streams, also streams whose functions have
 effects (a `receive` in the function of `Stream.resource/3`, a send in
 the one of `Stream.map/2`).
@@ -172,7 +173,10 @@ does a pattern that it is not sure PCRE accepts. `gen_server`'s call in
 two halves (`send_request/2`, `wait_response/2`, `receive_response/2`,
 `check_response/2`), with timeouts: after the timeout of
 `receive_response/2` a late reply is dropped, after that of
-`wait_response/2` it is kept, as on the BEAM. As models written for the
+`wait_response/2` it is kept, as on the BEAM. The request collections of
+`gen_server` and `gen_statem` (the `reqids_*` functions) are OTP's own
+code, translated when the scenario names it: `modules: [:gen_server,
+:gen]`, or `[:gen_statem, :gen]`; no stub is needed. As models written for the
 checker: `Registry` (also as `{:via, Registry, _}` names), `:pg`, the
 locks and names of `:global`. Of a name `{:via, module, name}` with a
 module of the scenario the module's own functions are called, as OTP calls
@@ -218,10 +222,15 @@ on two or three nodes, links between nodes that are there or not at the start
   (`System.system_time`, `DateTime.utc_now`): a stub is needed.
 - `Registry.lookup/2` and `dispatch/3` of a key that several processes
   have, in a `:duplicate` registry with more than one partition.
-- Collections of requests of `gen_server` and `gen_statem` (the
-  `reqids_*` functions; those of `:erpc` are modelled). The
+- The `reqids_*` functions of `gen_server` and `gen_statem` without
+  `modules:` as above (those of `:erpc` are built in). The
   [requests campaign](https://github.com/lukaszsamson/gla_plus/blob/main/campaigns/requests/README.md)
-  has OTP's own code translated instead, with a stub.
+  uses them.
+- `:gen_server.send_request/2` to a server given as `{name, node}`:
+  give a pid or a registered name.
+- `Process.info/2` of `:monitors`, `:monitored_by`, `:messages`,
+  `:message_queue_len` and `:status`, `:links` of another process, and
+  `Process.registered/0`.
 - Atoms a library makes at run time have to be written somewhere in the
   scenario's code.
 

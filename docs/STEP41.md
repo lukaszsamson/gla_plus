@@ -8054,33 +8054,23 @@ cancellation must still be explored, even if it erases nothing locally.
 
 ### Step 92. A cut during conflict resolution
 
-The third-node cut in Highlander has a path on which enumerating all
-ends is impossible with the current model. A stale registration connects
-the nodes again. Two name servers begin resolving a conflict while a
-partition report is outstanding. The cut can affect a different link,
-or a report can cause a name server to drop the resolver's own peer.
-Both cases reach the kernel's explicit refusal to model disconnection
-during a custom resolution. The extra spawn slot for the resolver is
-necessary but insufficient. The counterexample about two live children
-is still valid.
+In the three-node Highlander check a stale registration can reconnect
+the nodes. A conflict resolver can run before the partition report has
+arrived. It uses a seventh spawn slot in addition to the two trees.
 
-When a counterexample has both a registration write and a partition
-cut, the separate search above first tries to reach a halt during that
-partition. It tries local work and pending connections early and leaves
-out several late deliveries. This order is a heuristic. In particular
-a process that appears runnable need not be able to step.
+When the exchange ends, `global:cancel_locker` kills the resolver and
+the session loses its tag. The callback for a local owner runs in that
+process. The model queues the kill for its pid, so the callback can still
+take steps before it dies. Its answer cannot decide a new exchange, even
+one with the same name and nodes.
 
-The safety argument is one-sided. The first search uses the original
-initial states and constants. Its step is a conjunction with `Next`,
-so by induction every path it takes is an ordinary path. Its only
-accepted result is a trace violating `GlaNoHalt`, an invariant of the
-ordinary search for ends. This proves that a complete set cannot be
-certified, even if a different order would find a different halt first.
-The main verdict and trace are retained. The first search can supply
-neither observations nor a pass. On every other result, including
-timeout, the ordinary enumeration runs with its full budget. The extra
-search costs at most a tenth of the configured timeout, capped at 30
-seconds, plus setup.
+For an owner on a third node, `exchange_names` calls `resolve_it` by RPC.
+A cut of the exchange link discards the answer but leaves the RPC worker
+running. A cut between the caller and the worker instead gives the
+`badrpc` branch, which takes the other side's name. Losing the third link
+alone does neither. The model starts the callback in one step and does
+not model the RPC request and reply as separate packets. Replay refuses
+a trace that depends on a cancelled callback or a discarded answer.
 
 ## Step 187. Who connects the nodes again after a cut in an exchange
 

@@ -835,9 +835,12 @@ take some hundred thousand states.
 
 On two nodes, `:global` needs an initial link and `auto_connect: true`.
 After a partition each node can register the same name. When the nodes
-find each other the name servers resolve the conflict. A disconnect
-while a resolver runs and a conflict between two processes of one node
-are unsupported. [The environment](scenarios_and_properties.md#the-environment)
+find each other the name servers resolve the conflict. If the connection
+drops again during a custom resolver callback, the name server cancels
+the resolver. The callback can still take steps before the kill arrives.
+An exchange after reconnection can start a fresh resolver, so allow a
+spawn slot for each invocation. A conflict between two processes of one
+node is unsupported. [The environment](scenarios_and_properties.md#the-environment)
 in the guide "Scenarios and properties" has the details.
 
 On either topology a node stop while names or locks are held, or a
@@ -1216,7 +1219,8 @@ default resolver runs on OTP. Its kill comes from the node that
 resolves, can travel over the connection, and the losing process must die
 with the expected reason. For a custom
 resolver the script checks the name, both owners in order and the actual
-callback result on the resolving peer.
+callback result on the resolving peer. Replay refuses a trace in which
+a cut cancels the resolver or discards the result of its RPC.
 
 If two nodes never use a global name in the trace, they run with
 `-connect_all false`. The model still has steps of their name servers

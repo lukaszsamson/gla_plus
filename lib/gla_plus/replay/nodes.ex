@@ -1293,6 +1293,13 @@ defmodule GlaPlus.Replay.Nodes do
     arrival = arrived(act, out, p, gone, n)
     gone = gone -- List.wrap(arrival)
     cut = links(before) -- links(vars)
+
+    if act == "gn_abort" or
+         ((cut != [] or act == "gn_lost") and
+            Value.get(before["sys"], "gnResolver") != Value.get(vars["sys"], "gnResolver")) do
+      cannot(n, "a name exchange lost its resolver during a disconnection")
+    end
+
     unseen(w, gone, before, vars, n)
 
     # (news of a death that the model has not sent when the connection ends)

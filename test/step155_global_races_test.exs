@@ -522,12 +522,23 @@ defmodule GlaPlus.Step155GlobalRacesTest do
       r = three("hidden", [:hidden, :idle, :idle])
       assert r.kind == :pass and r.exhaustive, Check.format(r)
     end
+  end
 
-    @tag :full
-    test "a disconnect while a resolver of the program runs" do
-      r = two("resolver", :left, :right, bounds: %{max_spawns: 2})
-      assert r.kind == :unsupported, Check.format(r)
-      assert r.reason =~ "a disconnect while a resolver of a global name conflict runs"
-    end
+  @tag :full
+  test "a repeated cut can also race the first registration" do
+    r = two("resolver", :left, :right, bounds: %{max_spawns: 2})
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+    assert List.last(r.trace).text =~ "badmatch"
+  end
+
+  @tag :full
+  test "a cut kills the waiting local resolver and the next exchange can complete", %{dir: dir} do
+    r = two("cut_resolver", :cut_resolver, :take_name, bounds: %{max_spawns: 2})
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+
+    killed = %{alice: {:ok, :killed}, bob: {:ok, :yes}}
+    taken = %{alice: {:ok, :no_conflict}, bob: {:ok, :taken}}
+    assert ends(r) == Enum.sort([killed, taken])
+    RealRuns.shows(fn -> pair(dir, :cut_resolver, :take_name) end, killed, [taken], 5)
   end
 end

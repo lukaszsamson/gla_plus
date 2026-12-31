@@ -82,12 +82,17 @@ of the names. On two nodes a partition lets each node register the same
 name independently. After reconnect, `:global.sync/0` waits for the name
 servers to reconcile. The default resolver kills the owner on the larger
 node. A caller-supplied resolver runs on the owner's node and uses one
-process from `max_spawns`. A server started under a `{:global, name}`
+process from `max_spawns` per invocation. If the exchange ends during
+the callback, its result is discarded. The name server kills a local
+resolver, but a callback running by RPC on a third node may still finish.
+If only the RPC connection breaks, the exchange continues with the other
+side's registration.
+
+A server started under a `{:global, name}`
 registers itself on one node after the other, as
-`:global.register_name/2` does. Three cases stop the check as
-unsupported: a disconnect while such a resolver runs, a conflict
-between two processes of one node, and a lock of the program on the
-resource `:global`.
+`:global.register_name/2` does. A conflict between two processes of
+one node and a lock of the program on the resource `:global` remain
+unsupported.
 
 `:pg.which_groups` has no order (the groups are keys of an ETS table):
 every order is explored, which is six runs for three groups.

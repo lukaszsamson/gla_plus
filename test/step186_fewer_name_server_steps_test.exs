@@ -204,27 +204,49 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     assert MapSet.size(missing) == 1
   end
 
+  # a and b are exchanging names. a calls the owner's resolver on c.
+  # Each link has a different role even though none of the cuts kills
+  # the worker at c. Inspect the decision before a reconnect can race it.
   @tag :full
-  test "a partition search with no halt still collects all the ends" do
-    r =
-      Check.run(%{
-        name: "session_partition_ends",
-        files: ["test/fixtures/global_sessions.ex"],
-        nodes: [a: [:alice], b: [:bob], c: [:carol]],
-        clients: [
-          alice: {@fix, :register_and_cut, []},
-          bob: {@fix, :idle, [nil, nil]},
-          carol: {@fix, :idle, [nil, nil]}
-        ],
-        workers: 2,
-        connect_all: true,
-        keep_alive: [:alice, :bob, :carol],
-        observe: {@fix, :answer},
-        finally: [{@fix, :still_connected}]
-      })
+  test "a cut during a resolver RPC can end the exchange, fail the RPC or leave it alone" do
+    dir = Check.prepare!(joins("resolver_rpc", :idle))
 
-    assert r.kind == :counterexample, Check.format(r)
-    assert File.exists?(Path.join(r.dir, "partition.out"))
-    assert Enum.sort(r.terminals) == [ok: 0, ok: 1]
+    change(dir, "GlaKernel.tla", [
+      {"sys    = SysInit\n",
+       ~S"""
+       sys    = [SysInit EXCEPT
+                 !.gnEx = [GnExOff EXCEPT !.on = TRUE, !.phase = "resolve",
+                           !.edge = {TAtom("a"), TAtom("b")}, !.ga = {TAtom("c")}],
+                 !.gnResolver = [worker |-> carol, name |-> TAtom("n"),
+                                 hi |-> [pid |-> bob, method |-> GnDefault]]]
+       """}
+    ])
+
+    change(dir, "MC.tla", [
+      {"EXTENDS GlaKernel\n",
+       ~S"""
+       EXTENDS GlaKernel
+       NoStep == FALSE /\ UNCHANGED sys
+       ResolverCuts ==
+         LET ab == CutLink({TAtom("a"), TAtom("b")}, TAtom("a"))
+             ac == CutLink({TAtom("a"), TAtom("c")}, TAtom("a"))
+             bc == CutLink({TAtom("b"), TAtom("c")}, TAtom("b"))
+         IN /\ ab.gn_abort = {} /\ ac.gn_abort = {} /\ bc.gn_abort = {}
+            /\ ~ab.gnEx.on /\ ab.gnResolver.worker = NoProc
+            /\ ac.gnEx.on /\ ac.gnResolver.worker = NoProc
+            /\ ac.gnEx.dec = {[name |-> TAtom("n"), pid |-> bob, method |-> GnDefault]}
+            /\ bc.gnEx.on /\ bc.gnResolver.worker = carol /\ bc.gnEx.dec = {}
+       """}
+    ])
+
+    [head, _] = dir |> Path.join("MC.cfg") |> File.read!() |> String.split("NEXT Next")
+
+    File.write!(
+      Path.join(dir, "MC.cfg"),
+      head <> "NEXT NoStep\nCHECK_DEADLOCK FALSE\nINVARIANT ResolverCuts\n"
+    )
+
+    {:finished, out} = TLC.run(dir)
+    assert out =~ "No error has been found", String.slice(out, -2000, 2000)
   end
 end

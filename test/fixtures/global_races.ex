@@ -563,6 +563,43 @@ defmodule Fix.GlobalRaces do
     r
   end
 
+  # Hold the first invocation across a disconnect. The locker can
+  # reconnect. The second invocation picks the local name immediately.
+  def hold(_name, other, own) do
+    if :persistent_term.get(:resolved, false) do
+      own
+    else
+      :persistent_term.put(:resolved, true)
+      send(own, {:resolver, self()})
+      receive do: (:go -> other)
+    end
+  end
+
+  def cut_resolver(b) do
+    true = Node.disconnect(node(b))
+    :yes = :global.register_name(:n, self(), &__MODULE__.hold/3)
+    send(b, :go)
+
+    receive do
+      {:resolver, worker} ->
+        ref = Process.monitor(worker)
+        true = Node.disconnect(node(b))
+        receive do: ({:DOWN, ^ref, _, _, r} -> r)
+
+      :taken ->
+        :no_conflict
+    end
+  end
+
+  def take_name(a) do
+    receive do: (:go -> :ok)
+
+    case :global.register_name(:n, self(), &__MODULE__.hold/3) do
+      :yes -> :yes
+      :no -> send(a, :taken)
+    end
+  end
+
   # ---- for real nodes: which of the two the name server of the third
   # node gets first, the nodedown of the first node or the report of the
   # same cut that the second node passes on. The many monitors make the

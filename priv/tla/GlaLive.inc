@@ -83,7 +83,7 @@ GlaStepOf(gla_any) ==
        [] a \in {"gn_nodedown", "gn_lost", "gn_cut"} -> gla_if("partition", TRUE)
        [] a = "gn_reach" -> gla_if("reach", TRUE)
        [] a \in {"gn_sync", "gn_resolve", "gn_apply", "gn_erase", "gn_insync", "gn_stuck"} -> gla_if("exchange", TRUE)
-       [] a = "gn_resolved" -> gla_if("resolved", TRUE)
+       [] a \in {"gn_resolved", "gn_abort"} -> gla_if("resolved", TRUE)
        [] a = "gn_down" -> gla_if("namedown", TRUE)
        [] a = "pg_sync" -> {<<"pg", p, NoProc>>}
        [] OTHER -> {}

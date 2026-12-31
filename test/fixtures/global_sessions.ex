@@ -9,14 +9,6 @@ defmodule Fix.GlobalSessions do
   def knows_name, do: is_pid(:global.whereis_name(:n))
   def answer(view), do: view.result.alice
 
-  def register_and_cut do
-    :yes = :global.register_name(:n, self())
-    Node.disconnect(:b)
-    length(Node.list())
-  end
-
-  def still_connected(view), do: view.links != []
-
   # Nothing of a cut is on its way after this (clock: :quiet).
   defp rest do
     ref = :erlang.start_timer(2000, self(), :rest)

@@ -489,7 +489,7 @@ GnNotIts(dials, e) == {IF Len(d) = 2 /\ d[2] \in e THEN <<d[1], d[2], "gn_only">
 \* an end of an exchange that has not applied it
 GnUndone(ex, n) == ex.on /\ n \in ex.edge /\ (ex.phase = "resolve" \/ n \in ex.todo)
 \* a conflict was decided and neither end has applied the names
-GnDecided(ex, lk) == ex.on /\ ex.edge = lk /\ ex.dec # {} /\ \A n \in ex.edge : GnUndone(ex, n)
+GnDecided(ex, lk) == ex.on /\ ex.edge = lk /\ (ex.dec # {} \/ sys.gnResolver.worker # NoProc) /\ \A n \in ex.edge : GnUndone(ex, n)
 \* the server of n has still to tell its locker that an exchange is over
 GnHeldUp(s, n) == GnUndone(s.gnEx, n) \/ \E gla_l \in s.gnLate : gla_l.kind = "gn_own" /\ gla_l.gn_at = n
 \* (gla_told, gla_downs: sys.gnLate and sys.gnDowns after the cut)
@@ -509,7 +509,7 @@ GnCutDials(ex, lk, gla_closer, gla_told, gla_downs) ==
 GnThirdDials(ex, lk) ==
   {<<d[1], d[2], "gn_third">> : d \in {d \in GnPairs(lk) :
      \/ /\ GnUndone(ex, d[1]) /\ d[2] \notin ex.edge /\ GnExLocks(ex, lk)
-        /\ (ex.dec # {} \/ \E n \in ex.edge : ~GnUndone(ex, n))
+        /\ (ex.dec # {} \/ sys.gnResolver.worker # NoProc \/ \E n \in ex.edge : ~GnUndone(ex, n))
      \/ \E gla_l \in sys.gnLate : gla_l.kind = "gn_own" /\ gla_l.gn_at = d[1] /\ gla_l.from # d[2] /\ d[2] \in gla_l.gn_locks}}
 GnWithout(rows, sites, name) == {e \in rows : e.site \notin sites \/ e.name # name}
 GnUpdate(rows, sites, name, q, method) ==
@@ -635,7 +635,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             gn_in |-> {}, gn_quit |-> {}, gn_held |-> {}, \* in_sync, and what it leaves
             gn_ack |-> {}, gn_cancel |-> {}, \* answers of a session that is over
             gn_dial |-> {}, gn_busy |-> {}, \* lockers after a cut (GnToldOff)
-            gnWrites |-> {}, gnResolver |-> [worker |-> NoProc],
+            gnWrites |-> {}, gnResolver |-> [worker |-> NoProc], gn_abort |-> {},
             ldr |-> {},     \* group leaders that were set: <<process, leader>>
             atag |-> {},    \* references of requests made with send_request
             mtag |-> {},    \* monitors with a tag of their own: <<reference, tag>>
@@ -1268,6 +1268,27 @@ FarCut(d) == [d EXCEPT ![2] = DownMsg(RefOf(Elem(@.msg, 2)), Elem(@.msg, 4), TAt
 \* sent to it before the request has arrived (GnCut waits for it) and
 \* what was sent later is lost. A monitor it asked for ends with
 \* noconnection on its own node.
+\* A name server cancels its resolver process when the session goes
+\* (global:cancel_locker). exchange_names calls resolve_it by rpc on the
+\* node of the smaller side's owner. Only a local call runs in the
+\* resolver process. A remote worker can finish its effects after the
+\* cut, but must never decide this or a later exchange.
+GnCancel(s) ==
+  LET q == s.gnResolver.worker
+  IN IF q = NoProc THEN s
+     ELSE [s EXCEPT !.gnResolver = [worker |-> NoProc],
+                    !.gn_abort = IF Alive(q) /\ NodeAt(q) = GnLo(s.gnEx.edge) THEN @ \cup {q} ELSE @]
+GnBreak(lk) ==
+  LET job == sys.gnResolver
+  IN IF job.worker = NoProc THEN sys
+     ELSE IF lk = sys.gnEx.edge THEN GnCancel(sys)
+     ELSE IF lk = {GnLo(sys.gnEx.edge), NodeAt(job.worker)}
+     THEN \* The RPC failed but the exchange continues: the badrpc
+          \* clause of exchange_names takes the other side's name.
+          [sys EXCEPT !.gnResolver = [worker |-> NoProc],
+                      !.gnEx.dec = @ \cup {[name |-> job.name, pid |-> job.hi.pid, method |-> job.hi.method]}]
+     ELSE sys
+
 CutLink(gla_lk, closer) ==
   LET conns == sys.conn \ {gla_lk}
       \* (a monitor of a pid of the other node whose process was gone
@@ -1317,7 +1338,7 @@ CutLink(gla_lk, closer) ==
                                                                           \/ GnDecided(sys.gnEx, gla_lk)
                                                                           \/ \E gla_l \in gla_told : gla_l.gn_at = d[1] /\ gla_l.from = d[2]} ELSE sys.gnDowns
       gla_dials == GnCutDials(sys.gnEx, gla_lk, closer, gla_told, gla_downs) \cup GnThirdDials(sys.gnEx, gla_lk)
-  IN [sys EXCEPT !.conn = conns,
+  IN [GnBreak(gla_lk) EXCEPT !.conn = conns,
                 !.gnDowns = gla_downs,
                 !.gnRemoving = {d \in @ : d \notin GnPairs(gla_lk) \/ d \in sys.gnKnown},
                 !.gnFresh = @ \ GnPairs(gla_lk),
@@ -1348,10 +1369,6 @@ Disconnect(p, site, mb) ==
   IF ~IsAtom(site) THEN SysBad
   ELSE IF GlaNodes = {} THEN SysOk(TAtom("ignored"), sys, mb)
   ELSE IF site \notin GlaNodes \/ site = NodeAt(p) \/ ~Linked(sys, NodeAt(p), site) THEN SysOk(False, sys, mb)
-  \* (the resolver would go on and its answer would be for a peer that
-  \* is gone: what the name servers do then has not been compared with OTP)
-  ELSE IF sys.gnResolver.worker # NoProc
-  THEN SysUnsup("a disconnect while a resolver of a global name conflict runs is not modelled")
   ELSE SysOk(True, CutLink({NodeAt(p), site}, Nil), mb)
 
 GnStart(op, args) ==
@@ -4545,7 +4562,7 @@ GnReachRests ==
 \* discards last. In particular a quiet clock reads GnQuiet at a tick.
 GlaGather == FALSE
 GlaGatherOn == TRUE
-GnQuiet == /\ sys.gnWrites = {} /\ sys.glCalls = {} /\ ~sys.gnEx.on /\ sys.gnLate = {} /\ GnReachRests /\ ~GnChanging
+GnQuiet == /\ sys.gn_abort = {} /\ sys.gnWrites = {} /\ sys.glCalls = {} /\ ~sys.gnEx.on /\ sys.gnLate = {} /\ GnReachRests /\ ~GnChanging
            \* (so do two that would exchange their names)
            /\ (\A e \in sys.conn : \/ \E d \in GnPairs(e) : d \notin sys.gnFresh
                                   \/ (sys.gn_held # {} /\ GnLateLocks(UNION {GnUpGroup(gla_n) : gla_n \in e})))
@@ -4769,9 +4786,7 @@ GnLost ==
        IN \E k \in GnMaybe(x, r) :
             IF ~k
             THEN sys' = [sys EXCEPT !.gnLost = @ \ {d}] /\ last' = lst /\ UNCHANGED halt
-            ELSE IF mine /\ sys.gnResolver.worker # NoProc
-            THEN Halt(<<"unsupported", "a disconnect while a resolver of a global name conflict runs is not modelled">>, lst) /\ UNCHANGED sys
-            ELSE /\ sys' = [GnToldOff(sys, x, r) EXCEPT
+            ELSE /\ sys' = [GnToldOff(IF mine THEN GnCancel(sys) ELSE sys, x, r) EXCEPT
                               !.gnLost = (@ \ {d}) \cup (IF x # d[4] /\ GnUp(x, r) THEN {<<x, r, d[3], d[4]>>} ELSE {}),
                               !.gnKnown = @ \ {<<x, r>>}, !.gnFresh = IF stale THEN @ ELSE @ \ {<<x, r>>},
                               !.gnRemoving = @ \cup {<<x, r>>}, !.gnLate = @ \ GnOwnLate(sys, x, r),
@@ -4801,8 +4816,6 @@ GnCut ==
           /\ <<r, x>> \notin sys.gnDowns
           /\ \E k \in {Cardinality({<<r, x>>} \cap (sys.gnKnown \cup sys.gnFresh)) = 1} :
                IF ~k THEN sys' = [sys EXCEPT !.gnCuts = @ \ {c}, !.doomed = Evened(@, x, r)] /\ last' = lst /\ UNCHANGED halt
-               ELSE IF sys.gnResolver.worker # NoProc
-               THEN Halt(<<"unsupported", "a disconnect while a resolver of a global name conflict runs is not modelled">>, lst) /\ UNCHANGED sys
                \* (r's own nodedown of x, which it removed: nothing to do)
                \* (unless a message of x is ahead of it, GnLateCut)
                ELSE /\ sys' = LET gla_s == CutLink({x, r}, r)
@@ -5138,7 +5151,20 @@ GnExchange(gla_soon) ==
           \/ GnInSync(gla_soon) \/ GnStuck \/ GnErase(gla_soon)
   /\ UNCHANGED <<st, result, refc, heap>>
 
-GnResolved ==
+\* Cancellation is a signal, not a rollback. A local callback may
+\* already have returned when it arrives. A later resolver has a fresh
+\* pid even if the name and both nodes are the same.
+GnAbort ==
+  /\ halt = <<>>
+  /\ \E q \in sys.gn_abort :
+       /\ sys' = [sys EXCEPT !.gn_abort = @ \ {q}]
+       /\ status' = IF Alive(q) THEN [status EXCEPT ![q] = [alive |-> FALSE, reason |-> TAtom("killed"), lc |-> TRUE]] ELSE status
+       /\ frame' = IF Alive(q) THEN [frame EXCEPT ![q] = DeadFrame] ELSE frame
+       /\ mbox' = IF Alive(q) THEN [mbox EXCEPT ![q] = <<>>] ELSE mbox
+       /\ last' = [act |-> "gn_abort", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ UNCHANGED <<halt, st, result, refc, heap>>
+
+GnAnswer ==
   /\ halt = <<>> /\ sys.gnResolver.worker # NoProc
   /\ LET job == sys.gnResolver
          q == job.worker
@@ -5151,6 +5177,8 @@ GnResolved ==
                    !.gnEx = IF @.on THEN [@ EXCEPT !.dec = @ \cup {decided}] ELSE @]
         /\ last' = [act |-> "gn_resolved", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ UNCHANGED <<status, frame, mbox, halt, st, result, refc, heap>>
+
+GnResolved == GnAnswer \/ GnAbort
 
 (* A node stops, and starts again under its name.                          *)
 (*                                                                         *)
@@ -5200,7 +5228,7 @@ NodeDown(p) ==
                        \cup UNION {NodeDowns(e) : e \in gla_all \ sys.conn}
          lst == [act |-> "node_down", p |-> p, in |-> <<>>,
                  out |-> <<"node_down", gla_n, TList(NodeSeq({TPid(q) : q \in gla_ended}))>>, loc |-> ""]
-     IN IF sys.gn # {} \/ sys.gl # {} \/ sys.gnWrites # {} \/ sys.glCalls # {} \/ sys.gnResolver.worker # NoProc
+     IN IF sys.gn # {} \/ sys.gl # {} \/ sys.gnWrites # {} \/ sys.glCalls # {} \/ sys.gn_abort # {} \/ sys.gnResolver.worker # NoProc
         THEN Halt(<<"unsupported", "a node that stops while :global has names or locks is not modelled">>, lst) /\ UNCHANGED <<heap, sys>>
         ELSE /\ status' = [q \in Procs |-> IF q \in gla_ended THEN [alive |-> FALSE, reason |-> TAtom("$nodedown"), lc |-> TRUE] ELSE status[q]]
              \* (what a process that had finished returned is still known)
@@ -5802,22 +5830,6 @@ Next ==
              /\ GlaStepAfter
           \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
 
-\* A subset for finding a halt during partition handling. Nothing about
-\* completion follows from exhausting this subset. See Check.add_terminals.
-GlaPartitionFirst ==
-  /\ GnChanging \/ sys.conn = AllLinks
-  /\ Next
-  /\ last'.act \notin {"gn_insync", "gn_erase", "gn_stuck"}
-  /\ (last'.act = "gn_apply" => sys.gnLate \subseteq sys'.gnLate)
-  \* Try local work first and let a new connection race with the
-  \* partition reports. A blocked choice can just end this probe.
-  /\ CASE NoPendingExits /\ TimerDue -> last'.act = "fire"
-       [] sys.gnResolver.worker = NoProc /\ (\E p \in Procs : CanStep(p) /\ "gn" \notin DOMAIN frame[p].wait)
-          -> last'.act \in {"run", "started", "recv", "receive", "resume"}
-       [] sys.connecting # {} -> last'.act = "connect"
-       [] sys.gnDowns # {} -> last'.act \in {"gn_nodedown", "gn_down"}
-       [] OTHER -> TRUE
-
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
 (* that TLC's simulation takes it apart into actions (one for each process *)
 (* of Procs, one for each kind of step of the system, the overflow), picks *)
@@ -5907,7 +5919,8 @@ RpcExit(p) == /\ ~Alive(p) /\ p \in sys.rpcw
               /\ LET r == status[p].reason
                  IN (IsTup(r, 3) \/ IsTup(r, 4)) /\ IsRef(Elem(r, 1))
                     /\ Elem(r, 2) \in {TAtom("return"), TAtom("throw"), TAtom("exit"), TAtom("error")}
-NoCrash == \A p \in Procs : Alive(p) \/ Unborn(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Downed(p) \/ RpcExit(p)
+GnCancelled(p) == ~Alive(p) /\ "lc" \in DOMAIN status[p] /\ status[p].reason = TAtom("killed")
+NoCrash == \A p \in Procs : Alive(p) \/ Unborn(p) \/ NormalExit(status[p].reason) \/ Expected(p) \/ Downed(p) \/ RpcExit(p) \/ GnCancelled(p)
 
 (* The call that p waits in, for GlaPlus.Laws.answered/1 (step 198):       *)
 (* {taken, Server} when the request is no longer on its way or in a        *)

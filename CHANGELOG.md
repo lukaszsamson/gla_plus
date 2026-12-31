@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A connection that ends while a custom resolver of a `:global` name conflict
+  runs is modelled (three nodes): the exchange that lost its connection cancels
+  its resolver, a resolver on a third node may finish what it does, and a lost
+  rpc alone keeps the other registration. Such a program stopped the check
+  before. The request of the rpc is no message of its own, and the answer of a
+  resolver is dropped once either end gives up the exchange.
+- `ets_select: :continuation` leaves out the runs in which a full batch of
+  `:ets.select/3` over a hash table ends the table at once; a result with it is
+  not exhaustive. The default explores both.
+
 - Two lookups of a name are two steps however the code is reached: through
   `&Mod.fun/1` and `&Process.whereis/1` given to `Task`, `Agent`, `Stream` or
   `Enum`, closures in terms, in the process dictionary, in tables, returned by

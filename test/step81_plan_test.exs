@@ -78,12 +78,19 @@ defmodule GlaPlus.Step81PlanTest do
 
   @tag :full
   test "a peer scope receives joins and leaves independently of the caller" do
-    r = cluster("pg_cluster", :pg_publisher, :pg_reader)
+    r = cluster("pg_cluster", :pg_publisher, :pg_reader, allow_crash: true)
     assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
     assert Enum.all?(r.terminals, &(&1.alice == {:ok, []}))
 
-    assert Enum.sort(for obs <- r.terminals, do: obs.bob) ==
-             for(a <- [false, true], b <- [false, true], do: {:ok, {a, b, []}})
+    {read, ended} = r.terminals |> Enum.map(& &1.bob) |> Enum.split_with(&match?({:ok, _}, &1))
+    assert Enum.sort(read) == for(a <- [false, true], b <- [false, true], do: {:ok, {a, b, []}})
+
+    # the publisher leaves while the scopes meet (docs/STEP41.md, step 220)
+    assert ended ==
+             if(System.otp_release() < "29",
+               do: [{:exit, {{:badkey, :workers}, []}}],
+               else: []
+             )
   end
 
   @tag :full

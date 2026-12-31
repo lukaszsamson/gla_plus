@@ -408,8 +408,9 @@ defmodule GlaPlus.TLC do
           to_string(workers),
           # TLC takes a fingerprint function at random otherwise, and which
           # run without an end it reports for `eventually:` depends on it
+          # (the tests ask for others)
           "-fp",
-          "0",
+          to_string(Keyword.get(opts, :fingerprint, 0)),
           "-metadir",
           meta,
           "-config",

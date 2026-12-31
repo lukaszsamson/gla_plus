@@ -18,6 +18,9 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
       keep_alive: [:alice, :bob],
       clients: [alice: {@fix, left, [{:pid, :bob}]}, bob: {@fix, right, [{:pid, :alice}]}],
       bounds: %{max_spawns: 2},
+      # (OTP 27 and 28: the owner leaves while the scopes meet, and the
+      # reader's ends; docs/STEP41.md, step 220)
+      allow_crash: left == :owner,
       finally: [{@fix, :not_this, [who, value]}]
     }
   end
@@ -240,8 +243,8 @@ defmodule GlaPlus.Step147ReplayMembershipTest do
 
     @tag :full
     test "pg discovery that waits: the update before the first read" do
-      path =
-        script(pair_(:owner, :reader, :bob, false))
+      # (with an owner that leaves, one update can have both, and nobody in it)
+      path = script(pair_(:stays, :reader, :bob, false))
 
       sync = ~r/the scope receives a peer membership update/
       bad = move_before(path, "early.exs", sync, ~r/\[bob\] .*pg_members/)

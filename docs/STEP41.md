@@ -11881,3 +11881,11 @@ Changed expectations:
 | 219, `told_waits`/`joins_unknown`, 27 and 28 | the ends | the same ends and a `Deadlock` | alice waits for a join that is never told |
 | 219, the same, 29 | 2 ends | also `[[0], [1]]` | later before earlier |
 | 219, `told_nothing`/`joins_and_leaves` | 2 ends | also the end of her scope (27, 28), `:leave` (29); `allow_crash: true` | a leave between the messages |
+| 81 `pg_cluster`, 83 `pg` | 4 ends; pass | `allow_crash: true`; on 27 and 28 also the end of the reader's scope (81) | the publisher joins and leaves while the scopes meet. Without the option the check stops with `NoCrash`, and OTP 27 and 28 do end there |
+| 147, the replays with `:owner` | the shortest trace has no end of a scope | `allow_crash: true`; the control "the update before the first read" has an owner that does not leave (`stays/1`) | as above; and the shortest trace has the join and the leave in one update now, so that moving it changes nothing |
+| 201, the VIEW alone and the note of one step | pass with fingerprint function 0 | pass with one of eight | below |
+
+**A control that was a draw.** Step 201 shows that a wrong check, the VIEW without the note, passes a wrong program. Which of
+two steps into one state TLC keeps depends on the order of the fingerprints, so on every field of the kernel's state. With
+functions 0 to 11 of `-fp`, 8 of 12 passed on the kernel before this step and 10 of 12 do now, and function 0, the one the tests
+use, is among the 2. The test asks for one of eight. (`417cfc9` was reverted for this very test.)

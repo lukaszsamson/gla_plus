@@ -83,7 +83,7 @@ defmodule GlaPlus.Step201FewerStatesTest do
   end
 
   # The check by views once more with something changed: {file, from, to}
-  defp again(dir, config, module, changes) do
+  defp again(dir, config, module, changes, fingerprint \\ 0) do
     to = dir <> "_again"
     File.rm_rf!(to)
     File.cp_r!(dir, to)
@@ -96,8 +96,18 @@ defmodule GlaPlus.Step201FewerStatesTest do
       File.write!(path, String.replace(text, from, new))
     end
 
-    {:finished, out} = TLC.run(to, config: config, module: module, timeout: 200)
+    {:finished, out} =
+      TLC.run(to, config: config, module: module, timeout: 200, fingerprint: fingerprint)
+
     Output.parse(out)
+  end
+
+  # Which of two steps into one state is kept is up to the order in which
+  # TLC takes the successors of a state, that of their fingerprints: any
+  # change of the kernel's state is another draw. A wrong check passes with
+  # one of these functions.
+  defp passes?(dir, config, module, changes) do
+    Enum.any?(0..7, &(again(dir, config, module, changes, &1).outcome == :no_error))
   end
 
   describe "steps that lead from one state to the same state" do
@@ -111,7 +121,7 @@ defmodule GlaPlus.Step201FewerStatesTest do
 
       # the false pass of step 192
       view = [{"eventually_1.cfg", "CHECK_DEADLOCK", "VIEW view\nCHECK_DEADLOCK"}]
-      assert again(r.dir, "eventually_1.cfg", "MC.tla", view).outcome == :no_error
+      assert passes?(r.dir, "eventually_1.cfg", "MC.tla", view)
 
       # ... and of a note that is asked of the step that TLC kept alone
       one = [
@@ -119,7 +129,7 @@ defmodule GlaPlus.Step201FewerStatesTest do
          "!.to = IF \\E n \\in 1..Len(@) : @[n][2] = gla_to THEN @ ELSE Append(@, <<gla_what, gla_to>>)"}
       ]
 
-      assert again(r.dir, "live.cfg", "GlaLive.tla", one).outcome == :no_error
+      assert passes?(r.dir, "live.cfg", "GlaLive.tla", one)
     end
 
     test "of two that go on for ever beside one that has one thing to do" do

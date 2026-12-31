@@ -127,6 +127,13 @@ defmodule Fix.ReplayMembership do
     :pg.get_local_members(:team, :workers)
   end
 
+  def stays(peer) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = :pg.join(:team, :workers, self())
+    send(peer, :ready)
+    receive do: (:seen -> :ok)
+  end
+
   def reader(peer) do
     {:ok, _} = :pg.start_link(:team)
     receive do: (:ready -> :ok)

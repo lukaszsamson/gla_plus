@@ -79,7 +79,9 @@ defmodule GlaPlus.Step83TwoNodesBeamTest do
 
   for {name, left, right, opts} <- [
         {"monitor", :node_client, :node_worker, [clock: :quiet]},
-        {"pg", :pg_publisher, :pg_reader, []},
+        # (OTP 27 and 28: the publisher leaves while the scopes meet, and the
+        # reader's ends; docs/STEP41.md, step 220)
+        {"pg", :pg_publisher, :pg_reader, [allow_crash: true]},
         {"pg_reconnect", :pg_anchor, :pg_reconnect, []},
         {"lock_retry", :timed_lock_owner, :retry_lock, [clock: :quiet, bounds: %{max_int: 250}]},
         {"lock_wait", :timed_lock_owner, :wait_for_lock, []},

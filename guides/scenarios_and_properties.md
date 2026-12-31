@@ -43,7 +43,7 @@ order they are started.
 | `shared_ets` | `true`: ETS tables are used by processes other than their owner, and every use of a table that others can see is a step. Costs states. Even with this option off, claiming a name, finding it taken and releasing it by deleting the table are separate steps. This includes private tables. |
 | `nodes` | For example, `[left: [:alice], right: [:bob]]` places the initial processes on two connected nodes. New processes inherit their creator's node. Names, ETS and persistent terms are node-local. Remote sends can be in flight when a disconnect drops the connection. A remote process monitor receives `:noconnection`. Both nodes can reconnect. A send to the peer can return while its implicit connection is still pending. Scopes of `:pg` on the two nodes exchange membership updates. `:global` locks and transactions can cover one or both nodes. `:net_kernel.monitor_nodes(true)` tells a process `{:nodedown, node}` and `{:nodeup, node}`. A counterexample can be replayed on real nodes (`--replay`). Three nodes (`[a: [...], b: [...], c: [...]]`): every two of them have a link that is there or not; `Node.disconnect/1` and `Node.connect/1` take and make the link between the caller's node and the one named. With `connect_all: true`, `:global` can change other links too. By default the nodes are those of `-connect_all false`: no node is connected because a third one knows it, none is disconnected to keep partitions from overlapping. Locks can span all three nodes. Names are local by default. See the guide [Distributed scenarios](distributed_scenarios.md). |
 | `node_steps` | `:together` (with `nodes`): what a process does between two uses of a shared table is one step where no other process of its node can run before it has gone on, and a step that only the process or its node can tell (a new reference, a persistent term, a `:noreply` return, ...) goes before all others. So does the start of a sleep even beside a process of the node that can run (an idle server); what the step into the sleep read is looked at again afterwards. Fewer states, the same ends of runs; the states in between are not visited. Left apart by itself where a property looks at every state (`invariants`, `cover`, `props`, `refines`, `properties`), with `async_signals`, `lifecycle`, `replay`, `registry: :source` or a clock that is not `:quiet`; done again apart when a run has a `:global` name, a link between two nodes, a node that stops, or a sleep begun first whose step would have come to something else later. Default `:apart`. |
-| `ets_select` | `:both` (default) explores both endings of a full final batch in an unbound ETS hash table scan. Scanning *n* different keys separately can cost 2ⁿ combinations. For a cheaper exploratory run, `:continuation` keeps only the continuation in those batches. A pass is then marked non-exhaustive. |
+| `ets_select` | `:both` (default) explores both endings of a full final batch in an unbound ETS hash table scan. Scanning *n* different keys separately can cost 2ⁿ combinations. For a cheaper exploratory run, `:continuation` keeps only the continuation in those batches: a run in which such a batch comes with `:"$end_of_table"` at once is not explored. A pass is then marked non-exhaustive. |
 | `ets_steps` | `:owner`: a write of an ETS table by its owner ends a step when the table has an heir (insert, delete, update, `new`, `setopts`, `give_away`). By default such a write is no step, because no other process sees the table; a callback that writes two rows is then one step, and a process that is killed is never killed between the two rows. The heir is who can tell, so tables without an heir get no extra steps (they are gone with their owner). Costs states. With `shared_ets` the tables others can see have these steps already. |
 | `yield_after` | `[{Mod, :fun, arity}, ...]`: the return of each of these functions ends a step, in process code (reached inside a closure that was written without steps it stops the check as unsupported). For a server whose requests a stub does in the calling process: the place a caller can be killed is between two requests, not between two writes of one. Name the function as the code calls it; with a stub in its place the stub's return is meant. A function that is never called is an error. |
 | `extra_steps_in` | `:all` (default) or a list of process names: the processes that get the steps of `ets_steps` and `yield_after`. Only a process that can be killed needs them. |
@@ -110,6 +110,11 @@ A run that exceeds a bound ends as `inconclusive`, never as a pass.
 | `max_call_timeouts` | 0 | How many calls with a finite timeout may time out. With 0 such calls wait. |
 | `max_stack` | 16 | Return frames of one process. |
 | `max_spawns` | 3 | Processes started during the run. A `Registry` is two of them (its supervisor and its partition), a `:pg` scope one. |
+
+The model's integers are TLC's, of 32 bits. A comparison with a larger
+integer literal (`t <= 4_294_967_295`, as in some guards of OTP) is
+decided when the code is translated. Arithmetic with such a literal, or
+keeping it in a term, makes the check inconclusive.
 
 ## What is checked
 
@@ -548,6 +553,11 @@ process was killed is not. `allow:` takes kinds, or `{operation, kind}`, and
 that was told to end and has not yet is a leftover in `invariants:` and none in
 `finally:`.
 
+A late message is one that holds a reference the operation made, also
+inside the value of a reply or in what a function has kept, or the
+message of a timer the operation started. That is the timer's own
+message: an equal one that something else sent is not.
+
 For `no_stale_routing` an old owner is one that was the owner of the key and,
 when the operation **begins**, is dead or is not the owner any more. A request
 that began before that is in flight and may go anywhere. Between the end of a
@@ -619,8 +629,10 @@ the view also has `registered` (`%{name => pid}`), `states` (`%{pid => state}`)
 and `tables` (`%{table => rows}`); with `nodes:` the names are `{name, node}`.
 
 In `invariants:` the law asks when all owners are at rest, between two
-callbacks with nothing on its way to them. So the moment between the start of a child and
-its record breaks nothing (`grace: :none` asks then too). Owners that copy
+callbacks with nothing on its way to them, and not while the end of a dead owner is still
+being heard of or handled. So the moment between the start of a child and
+its record breaks nothing (`grace: :none` asks then too). A dead owner of the scenario
+owns nobody: its living workers are orphans. Owners that copy
 their records to each other are right after the copy: use `finally:` and let the
 scenario drive the copy.
 

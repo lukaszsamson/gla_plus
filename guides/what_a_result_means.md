@@ -9,11 +9,15 @@ without a condition attached.
 |---|---|---|
 | `COUNTEREXAMPLE property` | A schedule that violates the property, as a trace. | 1 |
 | `PASS (exhaustive ...)` | Every schedule of this scenario, within its bounds and under the assumptions listed, satisfies the properties, and at least one run finishes. | 0 |
-| `PASS (not exhaustive: ...)` | The same for the schedules that were explored; the line says what cut the exploration (a timer budget, a call-timeout budget, table uses that ran as one step). | 0 |
+| `PASS (not exhaustive: ...)` | The same for the schedules that were explored; the line says what cut the exploration (a timer budget, a call-timeout budget, table uses that ran as one step, `ets_select: :continuation`). | 0 |
 | `UNSUPPORTED text` | A run reached code or a library feature the model does not have. Nothing is said about the program. | 2 |
 | `INCONCLUSIVE text` | A bound was exceeded, TLC or the translation ran out of time or memory, or no run finishes (a pass would have been vacuous). | 2 |
 | `NO VIOLATION FOUND in N random runs of depth ≤ D (seed S): not a pass` | A random search (`search: {:random, ...}`, `--random`) made its N runs and none of them violated a property. Nothing is said about the runs it did not make: it is not a pass, and `GlaPlus.Laws.check!/2` does not take it (with `exhaustive: false` neither). A counterexample found by a random search is reported as `COUNTEREXAMPLE`, says so, and is as real as any other; with no run that reaches a successful end it is `INCONCLUSIVE` (vacuous). | 2 |
 | `NOT COVERED text: not a pass` | It would have been a pass, but an entry of `cover:` or `cover_finally:` (what the runs must reach) was reached by no run: the properties hold, and not in the situation the scenario is about. `text` names the entries; `(not exhaustive)` and "within the bounds" say that a bound cut the search. Not a pass, and `GlaPlus.Laws.check!/2` does not take it. With a counterexample, or any other result, the entries are listed as far as they are known (`result.cover`) and do not change it. | 2 |
+
+`result.exhaustive` is `true` only when a whole search ran with nothing
+cut: for such a pass, and for a `NOT COVERED` that came from one. It is
+`false` for a counterexample and for the other results.
 
 `mix gla.check --exhaustive` counts a pass that is not exhaustive as
 inconclusive. The status is 3 when the check could not be run at all
@@ -387,6 +391,22 @@ The trace is a sequence of steps of the model. Each step is one process
 running until its next effect: a send, a call, a receive, a process
 start. A counterexample is a witness in the model. It is a witness on
 the BEAM when the model's assumptions hold for the run.
+
+What ends a step is what others can see or change: sends, calls,
+receives, monitors, links, starts, names, `:persistent_term`,
+`GlaPlus.Model.choose/1`, and with `shared_ets` the uses of tables.
+Reading what others can change is such a step too: a lookup of a name
+(`Process.whereis/1`, `GenServer.whereis/1`), `Process.info(self(),
+:links)`, `Process.alive?/1`. So two lookups are two steps, and a name
+can change hands between them. Claiming the name of a named ETS table,
+finding it taken and deleting the table are steps also without
+`shared_ets`. Time passes only between steps: code that needs two clock
+readings in one step to differ is not explored.
+
+A call from outside a module finds its exported functions only, as on
+the BEAM: a private function reached by `Mod.f/1`, `apply/3`,
+`&Mod.f/1` or `spawn/3` gives `:undef`, and a private callback is no
+callback.
 
 `mix gla.check --replay` writes a script that runs the same processes
 on the BEAM in the order of the trace. One-node replay requires a

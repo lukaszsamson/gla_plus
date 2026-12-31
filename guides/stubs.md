@@ -95,8 +95,8 @@ shard handles a peer's message with two requests to another process,
 first and not the second, and the shard started in its place never
 sends the peer what it should. The scenarios of the earlier steps
 stubbed `GenServer.call/3` to Data by calling `Data.handle_call/3` in
-the shard itself (the shard owned the tables). An ETS operation of a
-table's owner is no step, so both requests, and everything up to the
+the shard itself (the shard owned the tables). A read or write of a
+table by its owner is no step, so both requests, and everything up to the
 shard's next send, were one step:
 
 - With that stub, a search in which another process kills the shard at

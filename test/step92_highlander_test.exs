@@ -318,10 +318,10 @@ defmodule GlaPlus.Step92HighlanderTest do
         ],
         nodes: [left: [:lcli], right: [:rcli], third: [:third]],
         connect_all: true,
-        # A reconnected name server can start the conflict resolver
-        # before the watcher starts its supervisor and child. Leave a
-        # slot for it in addition to the two trees.
-        bounds: %{max_spawns: 7},
+        # A lost connection can abort one exchange while its resolver
+        # is still alive. Another pair can then start a second resolver
+        # before the watcher finishes starting its child.
+        bounds: %{max_spawns: 8},
         # Identify resolver starts by parent, wherever they occur.
         lifecycle: true,
         # Check the shape of the failure at the very same end. Any

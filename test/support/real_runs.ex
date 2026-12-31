@@ -5,7 +5,7 @@ defmodule GlaPlus.RealRuns do
 
     * `two/5`, `three/4`: `TwoNodes.run/5` and `ThreeNodes.run/4`, made
       again when `:peer` gave up on a node of the run.
-    * `among/2`: every run is one of the model's outcomes.
+    * `among/2,3`: every run is one of the model's outcomes.
     * `shows/4`: the same, and one outcome is seen in a bounded number of
       runs. For a test that shows that real nodes can do something.
     * `counted/3`: makes a run again if it did not get to what the test is
@@ -96,23 +96,47 @@ defmodule GlaPlus.RealRuns do
   @doc "Says something about a run that passes: ExUnit prints only failures."
   def note(text), do: IO.puts(:stderr, ["\nreal runs: ", String.trim(text)])
 
-  @doc "Every one of `seen`, one run at least, is one of `outcomes`, the model's."
-  def among([_ | _] = seen, outcomes) do
+  @doc """
+  Every one of `seen`, one run at least, is one of `outcomes`, the model's.
+  Include the scenario and known scheduling choices in `context` when
+  several cases share one test. Trial indices are positions in `seen`:
+  concurrent trials can finish out of order.
+  """
+  def among([_ | _] = seen, outcomes, context \\ []) do
     case Enum.uniq(seen) -- outcomes do
       [] ->
         :ok
 
       outside ->
+        trials =
+          for {result, n} <- Enum.with_index(seen, 1), result in outside do
+            "trial #{n}: #{full(result)}"
+          end
+
         flunk("""
-        the real runs gave what the model has not:
-          #{lines(outside)}
+        the real runs gave what the model has not (Elixir #{System.version()}, OTP #{otp_version()}):
+          #{Enum.join(trials, "\n  ")}
+        run context: #{if context == [], do: "see the failing test", else: full(context)}
+        Trial numbers follow the input list. Process interleaving was not recorded.
         all #{length(seen)} runs, with their counts:
-          #{inspect(Enum.frequencies(seen), limit: :infinity)}
+          #{full(Enum.frequencies(seen))}
         the model has:
           #{lines(outcomes)}
         """)
     end
   end
+
+  defp otp_version do
+    release = System.otp_release()
+    path = Path.join([to_string(:code.root_dir()), "releases", release, "OTP_VERSION"])
+
+    case File.read(path) do
+      {:ok, version} -> String.trim(version)
+      _ -> release
+    end
+  end
+
+  defp full(term), do: inspect(term, limit: :infinity, printable_limit: :infinity)
 
   @doc """
   Calls `run` until it gives `wanted`, at most `tries` times. Each result
@@ -364,5 +388,5 @@ defmodule GlaPlus.RealRuns do
     %{s | late: [{what, late} | s.late]}
   end
 
-  defp lines(terms), do: Enum.map_join(terms, "\n  ", &inspect(&1, limit: :infinity))
+  defp lines(terms), do: Enum.map_join(terms, "\n  ", &full/1)
 end

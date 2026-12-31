@@ -98,34 +98,55 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     end
   end
 
-  # a run that did not finish, or one with an outcome the model lacks
-  defp among(seen, outcomes) do
-    outside = Enum.uniq(seen) -- outcomes
+  # Both runners send :go in side order. The processes can run in any order.
+  defp among(seen, outcomes, funs, tlc, opts) do
+    sides = if length(funs) == 2, do: [:left, :right], else: [:a, :b, :c]
 
-    assert outside == [], """
-    the real nodes gave what the model has not:
-      #{Enum.map_join(outside, "\n  ", &inspect(&1, limit: :infinity))}
-    all #{length(seen)} runs of the nodes, with their counts:
-      #{inspect(Enum.frequencies(seen), limit: :infinity)}
-    the model has:
-      #{Enum.map_join(outcomes, "\n  ", &inspect(&1, limit: :infinity))}
-    """
+    RealRuns.among(seen, outcomes,
+      scenario: Fix.LinksBetweenNodes,
+      go_sends: Enum.zip(sides, funs),
+      peer_options: [where: true] ++ opts,
+      tlc: tlc
+    )
   end
 
   # the same outcomes with and without the option, the nodes' among them
   defp same(dir, funs, outcomes, opts \\ []) do
+    peer_opts = Keyword.take(opts, [:auto_connect])
+
     {_, seen} =
       ModelCase.with_peers(
         fn -> both_models(funs, opts, outcomes) end,
-        fn -> real(dir, funs, Keyword.take(opts, [:auto_connect])) end
+        fn -> real(dir, funs, peer_opts) end
       )
 
-    among(seen, outcomes)
+    among(seen, outcomes, funs, :with_peers, peer_opts)
   end
 
   defp both_models(funs, opts, outcomes) do
     assert model(funs, opts) == outcomes
     assert model(funs, opts ++ @async) == outcomes
+  end
+
+  test "an unexpected relink outcome keeps the trial and the node assignments" do
+    funs = [:relinks, :passes, :ends_behind]
+    expected = {{:none, :shutdown}, :passed, :told}
+    unexpected = {{:shutdown, :shutdown}, :passed, :told}
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        among([expected, unexpected, unexpected], [expected], funs, :before_peers, [])
+      end
+
+    message = error.message
+    assert message =~ "Elixir #{System.version()}, OTP #{System.otp_release()}"
+    assert message =~ "scenario: Fix.LinksBetweenNodes"
+    assert message =~ "go_sends: [a: :relinks, b: :passes, c: :ends_behind]"
+    assert message =~ "tlc: :before_peers"
+    assert message =~ "Process interleaving was not recorded"
+    assert message =~ "trial 2: #{inspect(unexpected)}"
+    assert message =~ "trial 3: #{inspect(unexpected)}"
+    assert message =~ "the model has:\n  #{inspect(expected)}"
   end
 
   # ---- unlink/1 and the exit signal, in the two orders
@@ -154,7 +175,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     # Keep this three-node trial separate from TLC: under load it once
     # showed a result the model did not have (step 206).
     both_models(funs, [], outcomes)
-    among(real(dir, funs), outcomes)
+    among(real(dir, funs), outcomes, funs, :before_peers, [])
   end
 
   @tag :full
@@ -329,9 +350,8 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
     assert model([:exits_apart, :stopped], never) == [{:sent, {:shutdown, :lives}}]
     assert model([:exits_apart, :stopped], never ++ @async) == [{:sent, {:shutdown, :lives}}]
 
-    assert Enum.uniq(real(dir, [:exits_apart, :stopped], never)) == [
-             {:sent, {:shutdown, :lives}}
-           ]
+    funs = [:exits_apart, :stopped]
+    among(real(dir, funs, never), [{:sent, {:shutdown, :lives}}], funs, :before_peers, never)
   end
 
   test "to a process that is gone: nothing", %{dir: dir} do
@@ -363,7 +383,7 @@ defmodule GlaPlus.Step128LinksBetweenNodesTest do
 
       assert Enum.sort(together.terminals) == Enum.sort(apart.terminals)
       assert ends(apart, 2) == outcomes
-      among(real(dir, funs), outcomes)
+      among(real(dir, funs), outcomes, funs, :before_peers, [])
     end
   end
 

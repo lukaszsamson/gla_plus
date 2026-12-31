@@ -102,11 +102,14 @@ defmodule GlaPlus.Step76TimeoutsTest do
     """)
   end
 
+  # Leave time for the system reply even on a busy machine. A late
+  # reply can give proc_lib a negative remaining timeout (step 138).
+  # terminate/2 still cannot finish until the timed-out caller sends :go.
   test "stop: terminate/2 does not end in time; the caller exits, the server ends later" do
     same("""
     isolated(fn ->
       {:ok, p} = GenServer.start(Slow, {:block_term, self()})
-      r = try do GenServer.stop(p, :normal, 50) catch :exit, e -> e end
+      r = try do GenServer.stop(p, :normal, 500) catch :exit, e -> e end
       seen = receive do :in_terminate -> true after 0 -> false end
       alive = Process.alive?(p)
       ref = Process.monitor(p)

@@ -46,7 +46,12 @@ end
 defmodule Fix.DistributedCalls.Late do
   use GenServer
   def init(state), do: {:ok, state}
-  def handle_call(:defer, from, _), do: {:noreply, {:deferred, from}}
+
+  # (the caller cuts the link when the request is here, and not before)
+  def handle_call(:defer, from, alice) do
+    send(alice, :arrived)
+    {:noreply, {:deferred, from}}
+  end
 
   def handle_info(:answer, {:deferred, from}) do
     GenServer.reply(from, :late)
@@ -527,7 +532,7 @@ defmodule Fix.DistributedCalls do
 
   def late_reply(alice) do
     :ok = :net_kernel.monitor_nodes(true)
-    {:ok, pid} = GenServer.start(Fix.DistributedCalls.Late, :ok, name: :late)
+    {:ok, pid} = GenServer.start(Fix.DistributedCalls.Late, alice, name: :late)
     send(alice, {:ready, pid})
     receive do: ({:nodedown, _} -> :ok)
     send(pid, :answer)
@@ -536,7 +541,7 @@ defmodule Fix.DistributedCalls do
 
   def no_reply(alice) do
     :ok = :net_kernel.monitor_nodes(true)
-    {:ok, pid} = GenServer.start(Fix.DistributedCalls.Late, :ok, name: :late)
+    {:ok, pid} = GenServer.start(Fix.DistributedCalls.Late, alice, name: :late)
     send(alice, {:ready, pid})
     receive do: ({:nodedown, _} -> :ok)
     elem(:sys.get_state(pid), 0)
@@ -545,6 +550,7 @@ defmodule Fix.DistributedCalls do
   def give_up_and_cut(bob) do
     receive do: ({:ready, _} -> :ok)
     result = GenServer.multi_call([node(bob)], :late, :defer, 50)
+    receive do: (:arrived -> :ok)
     true = Node.disconnect(node(bob))
     await_link()
     {result, Node.list() != [], stray()}

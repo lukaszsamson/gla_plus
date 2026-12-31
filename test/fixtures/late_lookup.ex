@@ -177,12 +177,17 @@ defmodule Fix.LateLookup do
     hellos()
   end
 
+  # The time of a call that nobody answers. In the model a call that is
+  # answered is so before any time passes. A real answer has to come within
+  # it: a slow machine must not make a timeout of a call that was answered.
+  defp limit, do: if(node() in [:left, :right], do: 100, else: 10_000)
+
   # ---- the name goes from one server to another while a call is made.
   # The call has a time: a monitor that finds the first server and a
   # request that finds nobody is a call that waits until its time is up.
   def asks_moving(bob) do
     receive do: (:ready -> :ok)
-    reply = call({:counter, node(bob)}, :inc, 100)
+    reply = call({:counter, node(bob)}, :inc, limit())
     send(bob, {:values, self()})
     {reply, receive(do: ({:values, v} -> v))}
   end
@@ -205,7 +210,7 @@ defmodule Fix.LateLookup do
   # ---- the server ends and a new one takes the name
   def asks_restarted(bob) do
     receive do: (:ready -> :ok)
-    reply = call({:counter, node(bob)}, :inc, 100)
+    reply = call({:counter, node(bob)}, :inc, limit())
     send(bob, {:value, self()})
     {reply, receive(do: ({:value, v} -> v))}
   end

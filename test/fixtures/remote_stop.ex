@@ -200,6 +200,7 @@ defmodule Fix.RemoteStop do
     send(worker, :block)
     receive do: (:blocked -> :ok)
     send(alice, {:ready, worker})
+    Fix.RemoteStop.Arrived.tell(alice, worker)
     receive do: ({:nodedown, _} -> :ok)
     send(worker, :go)
     receive do: ({:terminated, :shutdown} -> :ok)
@@ -214,6 +215,7 @@ defmodule Fix.RemoteStop do
     receive do: (:blocked -> :ok)
     ref = Process.monitor(worker)
     send(alice, {:ready, worker})
+    Fix.RemoteStop.Arrived.tell(alice, worker)
     receive do: ({:nodedown, _} -> :ok)
     :erlang.exit(worker, :kill)
     receive do: ({:DOWN, ^ref, _, _, reason} -> reason)
@@ -229,6 +231,7 @@ defmodule Fix.RemoteStop do
         :exit, {:timeout, {GenServer, :stop, _}} -> :timeout
       end
 
+    Fix.RemoteStop.Arrived.wait(bob)
     true = Node.disconnect(node(bob))
     await_link()
     {result, Node.list() != []}
@@ -334,6 +337,30 @@ defmodule Fix.RemoteStop.Tree do
   def saved(view), do: elem(view.result.bob, 1)
 end
 
+# The caller gave up on a request to a busy server, and cuts the link when
+# the request is in the server's mailbox, however long that takes.
+defmodule Fix.RemoteStop.Arrived do
+  def wait(bob) do
+    send(bob, :gave_up)
+    receive do: (:arrived -> :ok)
+  end
+
+  def tell(alice, server) do
+    receive do: (:gave_up -> :ok)
+    await_request(server)
+    send(alice, :arrived)
+  end
+
+  # (in the model the request is there when the time of the call is up)
+  defp await_request(server) do
+    unless node() in [:left, :right] or
+             Process.info(server, :message_queue_len) != {:message_queue_len, 0} do
+      Process.sleep(1)
+      await_request(server)
+    end
+  end
+end
+
 # A server that is busy when a :sys.get_state request arrives: it answers
 # after the caller has given up and cut the link.
 defmodule Fix.RemoteStop.Busy do
@@ -355,6 +382,7 @@ defmodule Fix.RemoteStop.State do
     send(pid, :block)
     receive do: (:blocked -> :ok)
     send(alice, {:ready, pid})
+    Fix.RemoteStop.Arrived.tell(alice, pid)
     receive do: ({:nodedown, _} -> :ok)
     send(pid, :go)
     :ok
@@ -371,6 +399,7 @@ defmodule Fix.RemoteStop.State do
         :exit, {:timeout, _} -> :timeout
       end
 
+    Fix.RemoteStop.Arrived.wait(bob)
     true = Node.disconnect(node(bob))
     await_link()
     {r, Node.list() != []}

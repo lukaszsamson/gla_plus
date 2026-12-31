@@ -219,18 +219,28 @@ defmodule Fix.Step216.Pool do
     ref = Process.monitor(pool)
     pid = start_child(pool)
     worker = Process.monitor(pid)
+    {:links, links} = Process.info(pid, :links)
     if client == :kills, do: Process.exit(pool, :kill), else: GenServer.cast(pool, :stop)
     receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
 
-    gone =
-      receive do
-        {:DOWN, ^worker, _, _, _} -> true
-      after
-        20 -> false
+    # The end of the pool goes to a linked worker as a signal, and nothing
+    # says when: its own end is waited for. To one without a link nothing
+    # comes after the pool's end: it answers, or has ended before.
+    alive =
+      if pool in links do
+        receive do: ({:DOWN, ^worker, _, _, _} -> false)
+      else
+        answers?(pid)
       end
 
-    unless gone, do: Agent.stop(pid)
-    {Process.alive?(pool), not gone}
+    if alive, do: Agent.stop(pid)
+    {Process.alive?(pool), alive}
+  end
+
+  defp answers?(agent) do
+    Agent.get(agent, &(&1 == 0), :infinity)
+  catch
+    :exit, _ -> false
   end
 end
 

@@ -69,7 +69,7 @@ defmodule GlaPlus.Step114RandomSpeedTest do
       |> Enum.map(&Enum.at(&1, 1))
     end
 
-    assert actions(all) ++ ["PgDeliver"] == actions(sim)
+    assert actions(all) ++ ["PgDeliver", "PgSecond"] == actions(sim)
     assert names.(all) == names.(sim)
     # (the overflow of pg's mailboxes, as Next has it)
     assert sim =~ ~s{Halt(<<"overflow", "mailbox", q>>}

@@ -5,6 +5,18 @@
 - `own`, `owned`, `held`, `made`, `now`, `depth`, `back`, `at`, `of`, `gifts`,
   `heads`, `needed`, `erases` and `expr` are names a process can have. The
   model's TLA+ had taken them.
+- `:pg` members that come from another node no longer always have the order of
+  their joins. On OTP 27 and 28 a scope tells a new peer its members in the
+  order of their pids, so a check there explores every order of the members
+  that one node has in a group (also in the snapshots of monitors). A check
+  could pass, "exhaustive", on an order that real nodes do not have. OTP 29
+  keeps the order of the joins, and so does a check on it.
+- `:pg.monitor/2` and `:pg.monitor_scope/1`: joins from another node are told in
+  one message for each group, and a join that is taken back is not told, if
+  they come before the two scopes have met. On every OTP a check had one
+  message for each. An update with several joins no longer stops the check;
+  one that takes several members out of watched groups does.
+
 - A connection that ends while a custom resolver of a `:global` name conflict
   runs is modelled (three nodes): the exchange that lost its connection cancels
   its resolver, a resolver on a third node may finish what it does, and a lost

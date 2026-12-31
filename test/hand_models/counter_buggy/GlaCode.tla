@@ -70,6 +70,7 @@ GlaNodeSteps == FALSE
 GlaFarSteps == FALSE
 GlaHalts == FALSE
 GlaGlobal == FALSE
+GlaPgWatched == FALSE
 GlaCuts == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE

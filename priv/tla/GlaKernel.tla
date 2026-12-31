@@ -42,6 +42,7 @@ VARIABLES
   sys,      \* links, monitors, trap_exit flags, timers (see SysInit)
   halt,     \* <<>> or why exploration stopped (overflow / unsupported)
   pgNet,     \* per-scope membership view and incoming updates, per node they come from
+             \* (pg_meet: what the scopes know of each other, PgMeet)
   lifecycle, \* optional start and exit events
   gla_turn,  \* node_steps: how many steps in a row were taken before all others
   gla_doze,  \* node_steps: the sleeps begun before all others, to be looked at again (GlaDozeOk)
@@ -625,6 +626,7 @@ SysInit == [place |-> [p \in (IF GlaNodes = {} THEN {} ELSE Procs) |-> GlaInitia
             pgWatch |-> {}, \* subscriptions to a scope or one of its groups
             pgs |-> {},     \* pg scopes: <<scope, owner>>
             pg  |-> {},     \* local entries: <<scope pid, group, member, position>>
+            pg_order |-> {}, \* what is known of the order of pids (PgOrders)
             gl  |-> {},     \* global locks: [site, res, req, pid]
             glCalls |-> {},  \* requests and replies of a lock multi_call
             gn |-> {},       \* global name server rows: site, name, pid and resolver
@@ -1177,17 +1179,100 @@ PgNotify(r, scope, action, group, pids) ==
            first == PgSend(r, interested(TAtom("scope")), action, group, pids)
        IN PgSend(first, interested(TTup(<<TAtom("group"), group>>)), action, group, pids)
 
+\* The order of the members that come from another node.
+\*
+\* A scope that is asked by another one (`discover`: when a scope starts,
+\* when a link is made) answers with all its members. On OTP 27 and 28 it
+\* makes the list of each group from a map with the processes as keys
+\* (all_local_pids/1 of pg.erl), so the list has the order of the map: up
+\* to 32 processes the highest pid first, above that the order of a hash.
+\* How they joined does not matter. OTP 29 keeps the order of the joins.
+\* A join of which the other scope is told by itself has its own order.
+\*
+\* Nothing says which of two pids is the higher one: a number is used
+\* again. So each order is explored, but it is one order for the run: two
+\* groups of a node, and two nodes that are told of them, have the same.
+\* sys.pg_order has the part of it that made a difference so far: <<a, b>>
+\* if a comes before b in such a list. It is transitively closed.
+RECURSIVE PgLines(_, _)
+PgLines(S, ord) ==      \* the elements of S in each order that ord allows
+  IF S = {} THEN {<<>>}
+  ELSE UNION {{<<x>> \o rest : rest \in PgLines(S \ {x}, ord)} : x \in {x \in S : \A y \in S : <<y, x>> \notin ord}}
+PgPut(ord, line) ==
+  LET before(a) == {i \in 1..Len(line) : a = line[i] \/ <<a, line[i]>> \in ord}
+      after(b) == {i \in 1..Len(line) : b = line[i] \/ <<line[i], b>> \in ord}
+      who == {line[i] : i \in 1..Len(line)} \cup UNION {{e[1], e[2]} : e \in ord}
+  IN ord \cup {e \in who \X who : e[1] # e[2] /\ \E i \in before(e[1]), j \in after(e[2]) : i <= j}
+\* the processes of each group with more than one in rows (of one node)
+PgMany(rows) == {S \in {{f[3] : f \in {f \in rows : f[2] = e[2]}} : e \in rows} : Cardinality(S) > 1}
+RECURSIVE PgOrders(_, _)
+PgOrders(ord, many) ==
+  IF many = {} THEN {ord}
+  ELSE LET S == CHOOSE S \in many : TRUE
+       IN UNION {PgOrders(PgPut(ord, line), many \ {S}) : line \in PgLines(S, ord)}
+PgSorted(rows, ord) ==
+  {[e EXCEPT ![4] = Cardinality({f \in rows : f[2] = e[2] /\ <<e[3], f[3]>> \in ord})] : e \in rows}
+\* An answer is in the queue without an order: all positions are 0.
+PgAnswer(rows) == IF GlaOtp >= 29 THEN rows ELSE {[e EXCEPT ![4] = 0] : e \in rows}
+PgNoOrder(rows) == \E e, f \in rows : e[2] = f[2] /\ e[4] = f[4] /\ e[3] # f[3]
+
+\* What q's scope can make of the k-th news in its queue: [rows, ord].
+\* loose: it can be a join of which it is told as such, or the answer.
+PgNews(rows, k, loose) ==
+  LET many == IF GlaOtp >= 29 THEN {} ELSE PgMany(rows)
+      given == [rows |-> rows, ord |-> sys.pg_order]
+      answers(gla_any) == {[rows |-> PgSorted(rows, ord), ord |-> ord] : ord \in PgOrders(sys.pg_order, many)}
+  IN IF many = {} THEN {given}
+     ELSE IF k > 1 \/ PgNoOrder(rows) THEN answers(0)
+     ELSE IF loose THEN {given} \cup {x \in answers(0) : x.rows # rows}
+     ELSE {given}
+
+\* What two scopes know of each other counts for a subscriber only: until
+\* the scope of node n has heard of q's, q is not told of its joins and
+\* leaves one by one. The answer to q's `discover` has what they come to
+\* (two joins in one message, nothing of a join that was taken back).
+\* pgNet[q].pg_meet[n], in programs that subscribe:
+\*   met    q has had news of n's members
+\*   from, to   the news in the queue of n that can come as one answer
+\* (n's scope has heard of q's for certain if it has had news of the
+\* members of q's node. It can have without: the news are loose then.)
+PgMates(s, q, n) == LET name == (CHOOSE e \in s.pgs : e[2] = q)[1]
+                    IN {e[2] : e \in {e \in s.pgs : e[1] = name /\ s.place[e[2]] = n}}
+PgStrangers == [met |-> FALSE, from |-> 1, to |-> 0]
+PgMeet(s, q, n, old, pending) ==
+  LET born == q \notin PgOwners(sys)
+      linked(c) == {s.place[q], n} \in c
+      link == born \/ ~linked(sys.conn)
+      drop == linked(sys.conn) /\ ~linked(s.conn)
+      mates == PgMates(s, q, n)
+      other == ~born /\ PgMates(sys, q, n) # mates
+      knows == ~link /\ \E r \in mates : r \in DOMAIN pgNet /\ pgNet[r].pg_meet[s.place[q]].met
+      was == IF born THEN 0 ELSE Len(old.pending[n])
+      m == IF born THEN PgStrangers ELSE IF link THEN [met |-> FALSE, from |-> was + 1, to |-> was] ELSE old.pg_meet[n]
+  IN IF drop \/ (other /\ m.met) THEN [met |-> FALSE, from |-> Len(pending) + 1, to |-> Len(pending)]
+     ELSE IF Len(pending) > was /\ ~m.met /\ ~knows /\ m.to = was THEN [m EXCEPT !.to = was + 1]
+     ELSE m
+PgMetAfter(m, k, rows) ==
+  IF m.met THEN m
+  ELSE IF m.from > 1 THEN [m EXCEPT !.from = @ - 1, !.to = @ - 1]
+  ELSE IF rows # {} THEN [PgStrangers EXCEPT !.met = TRUE]
+  ELSE [m EXCEPT !.to = IF @ > k THEN @ - k ELSE 0]
+
 PgIdle(q) == \A n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] = <<>>
 PgNext(s, q) ==
   LET old == IF q \in DOMAIN pgNet THEN pgNet[q]
-             ELSE [seen |-> {}, pending |-> [n \in PgFar(s, q) |-> <<>>]]
+             ELSE [seen |-> {}, pending |-> [n \in PgFar(s, q) |-> <<>>], pg_meet |-> <<>>]
       from(n) ==
         LET before == IF q \in PgOwners(sys) THEN PgPeer(sys, q, n) ELSE {}
             after == PgPeer(s, q, n)
             drop == {s.place[q], n} \in sys.conn /\ {s.place[q], n} \notin s.conn
         IN IF drop THEN IF \E e \in old.seen : s.place[e[1]] = n THEN <<{}>> ELSE <<>>
-           ELSE IF before = after THEN old.pending[n] ELSE Append(old.pending[n], after)
-  IN [seen |-> PgMerge(old.seen, PgLocal(s, q), {q}), pending |-> [n \in PgFar(s, q) |-> from(n)]]
+           ELSE IF before = after THEN old.pending[n]
+           \* (q's scope or the link is new: what it is told is an answer)
+           ELSE Append(old.pending[n], IF q \in PgOwners(sys) /\ {s.place[q], n} \in sys.conn THEN after ELSE PgAnswer(after))
+      pending == [n \in PgFar(s, q) |-> from(n)]
+  IN [seen |-> PgMerge(old.seen, PgLocal(s, q), {q}), pending |-> pending,
+      pg_meet |-> IF GlaPgWatched THEN [n \in PgFar(s, q) |-> PgMeet(s, q, n, old, pending[n])] ELSE <<>>]
 
 \* start_timer(Time, Dest, Msg, [{abs, true}]): Time is a point in time
 \* (of several the last counts, anything else in the list is a badarg)
@@ -3659,7 +3744,7 @@ Init ==
   /\ result = [p \in Procs |-> NoneT]
   /\ refc   = GlaNoRefs
   /\ heap   = [p \in Procs |-> EmptyHeap]
-  /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>]]
+  /\ pgNet = [q \in {} |-> [seen |-> {}, pending |-> <<>>, pg_meet |-> <<>>]]
   /\ lifecycle = <<>>
   /\ gla_turn = 0 /\ gla_doze = {} /\ gla_far = GlaNoFar
   /\ sys    = SysInit
@@ -5789,35 +5874,82 @@ KernelStep(gla_any) ==
 \* What q's watchers are told of an update from another node. A watcher of
 \* a group is told of that group only, so the changes that count are those
 \* of the watched groups (of every group with a watcher of the scope). The
-\* real scope sends one message for each group of an update: with one
-\* change that counts there is one, with that process. With more than one
-\* (two processes in a group: their order in the list; two groups: the
-\* order of the messages) the check stops.
+\* real scope sends one message for each group of an update. Processes that
+\* join are in it in the order they have in the group after it. The order
+\* of the groups is that of the keys of a map: all are explored. Processes
+\* that leave together are not followed (one call that takes them out names
+\* them in the order of its list, a link that ends in that of the group).
+PgWatched(q, g) == \E w \in sys.pgWatch : w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), g>>))
+RECURSIVE PgTell(_, _, _, _)
+PgTell(r, q, rows, groups) ==
+  IF groups = <<>> THEN r
+  ELSE LET joined == PgSeq({e \in rows : e[2] = Head(groups)})
+       IN PgTell(PgNotify(r, q, "join", Head(groups), joined), q, rows, Tail(groups))
 PgChanges(q, before, after) ==
-  LET seen(k) == \E w \in sys.pgWatch :
-                   w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), k[2]>>))
-      added == {k \in {PgKey(e) : e \in after} \ {PgKey(e) : e \in before} : seen(k)}
-      gone == {k \in {PgKey(e) : e \in before} \ {PgKey(e) : e \in after} : seen(k)}
-      delta == added \cup gone
-  IN IF delta = {} THEN UNCHANGED <<mbox, halt>>
-     ELSE IF Cardinality(delta) > 1
+  LET old == {PgKey(e) : e \in before}
+      new == {PgKey(e) : e \in after}
+      added == {e \in after : PgKey(e) \notin old /\ PgWatched(q, e[2])}
+      gone == {e \in before : PgKey(e) \notin new /\ PgWatched(q, e[2])}
+  IN IF added = {} /\ gone = {} THEN UNCHANGED <<mbox, halt>>
+     ELSE IF gone = {}
+     THEN \E groups \in PgLines({e[2] : e \in added}, {}) :
+            PgMail(PgTell(SysOk(True, sys, mbox), q, added, groups))
+     ELSE IF added # {} \/ Cardinality(gone) > 1
      THEN /\ halt' = <<"unsupported", "pg monitor of a remote update with multiple membership changes">>
           /\ UNCHANGED mbox
-     ELSE LET e == CHOOSE x \in delta : TRUE
-          IN PgMail(PgNotify(SysOk(True, sys, mbox), q, IF added # {} THEN "join" ELSE "leave",
-                             e[2], <<TPid(e[3])>>))
+     ELSE LET e == CHOOSE x \in gone : TRUE
+          IN PgMail(PgNotify(SysOk(True, sys, mbox), q, "leave", e[2], <<TPid(e[3])>>))
 
 PgDeliver(q) ==
   /\ halt = <<>>
   /\ \E n \in {n \in DOMAIN pgNet[q].pending : pgNet[q].pending[n] # <<>>} :
-       pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, Head(pgNet[q].pending[n]), {x \in Procs : sys.place[x] = n}),
-                              ![q].pending[n] = Tail(@)]
-  /\ IF \E w \in sys.pgWatch : w.scope = q
-     THEN PgChanges(q, pgNet[q].seen, pgNet'[q].seen)
-     ELSE UNCHANGED <<mbox, halt>>
+       LET queue == pgNet[q].pending[n]
+           watched == \E w \in sys.pgWatch : w.scope = q
+           m == IF GlaPgWatched THEN pgNet[q].pg_meet[n] ELSE PgStrangers
+           loose == watched /\ ~m.met /\ m.from = 1 /\ m.to > 0
+       IN \E k \in (IF loose THEN 1..m.to ELSE {1}) :
+          \E news \in PgNews(queue[k], k, loose) :
+            /\ pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, news.rows, {x \in Procs : sys.place[x] = n}),
+                                     ![q].pending[n] = SubSeq(@, k + 1, Len(@)),
+                                     ![q].pg_meet = IF GlaPgWatched THEN [@ EXCEPT ![n] = PgMetAfter(@, k, news.rows)] ELSE @]
+            /\ sys' = IF news.ord = sys.pg_order THEN sys ELSE [sys EXCEPT !.pg_order = news.ord]
+            /\ IF watched
+               THEN PgChanges(q, pgNet[q].seen, pgNet'[q].seen)
+               ELSE UNCHANGED <<mbox, halt>>
   /\ last' = [act |-> "pg_sync", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
-  /\ UNCHANGED <<status, st, frame, result, refc, heap, sys, lifecycle, gla_doze, gla_far>>
+  /\ UNCHANGED <<status, st, frame, result, refc, heap, lifecycle, gla_doze, gla_far>>
+
+\* A scope can be asked twice by the same one: when both hear of a new
+\* link, or start at the same time, each asks by itself and once more when
+\* it is asked by a scope that it does not know yet. The second answer can
+\* come after joins that q's scope was told of as such. On OTP 27 and 28 it
+\* has the order of the pids, and where the members it has of a group are
+\* in another one, they are replaced by the answer, in front of all others
+\* (sync_groups/5). No subscriber is told. It may never come: no step of
+\* GlaFair. (When it can still come is not followed: after any join. In
+\* the order of the pids the members stay as they are, so this ends.)
+PgReplaced(old, rows, ord) ==
+  LET sorted == PgSorted(rows, ord)
+      groups == {e[2] : e \in {e \in rows : \E f \in rows : f[2] = e[2] /\ e[4] < f[4] /\ <<e[3], f[3]>> \in ord}}
+      others(g) == {e \in old : e[2] = g} \ rows
+  IN {e \in old : e[2] \notin groups} \cup
+     UNION {{[e EXCEPT ![4] = Cardinality({f \in others(g) : f[4] < e[4]})] : e \in others(g)} \cup
+            {[e EXCEPT ![4] = @ + Cardinality(others(g))] : e \in {e \in sorted : e[2] = g}} : g \in groups}
+PgSecond(q) ==
+  /\ GlaOtp < 29 /\ halt = <<>>
+  /\ \E n \in DOMAIN pgNet[q].pending :
+       LET rows == {e \in pgNet[q].seen : sys.place[e[1]] = n}
+           many == PgMany(rows)
+       IN /\ many # {} /\ ~Ended
+          /\ \E ord \in PgOrders(sys.pg_order, many) :
+               LET after == PgReplaced(pgNet[q].seen, rows, ord)
+               IN /\ after # pgNet[q].seen
+                  /\ pgNet' = [pgNet EXCEPT ![q].seen = after]
+                  /\ sys' = [sys EXCEPT !.pg_order = ord]
+  /\ last' = [act |-> "pg_again", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
+  /\ gla_turn' = 0
+  /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt, lifecycle, gla_doze, gla_far>>
 
 \* (what every local step writes after the kernel's step: pg's view
 \* of the nodes, the starts and ends of processes)
@@ -5853,7 +5985,7 @@ Next ==
      ELSE \/ /\ IF GlaNodeSteps THEN ViaStep(KernelStep)
                  ELSE ViaStep(GlaAllSteps) /\ GlaOrdinaryAfter
              /\ GlaStepAfter
-          \/ (\E q \in DOMAIN pgNet : PgDeliver(q))
+          \/ (\E q \in DOMAIN pgNet : PgDeliver(q) \/ PgSecond(q))
 
 (* Random search (step 114): Next written as a disjunction at the top, so  *)
 (* that TLC's simulation takes it apart into actions (one for each process *)
@@ -5902,7 +6034,7 @@ GlaSimNext(gla_any) ==
   \/ ~GlaSimFull /\ TimerStall /\ GlaSimAfter
   \/ ~GlaSimFull /\ CallStall /\ GlaSimAfter
   \/ ~GlaSimFull /\ Stutter /\ GlaSimAfter
-  \/ ~GlaSimFull /\ (\E q \in DOMAIN pgNet : PgDeliver(q))
+  \/ ~GlaSimFull /\ (\E q \in DOMAIN pgNet : PgDeliver(q) \/ PgSecond(q))
 (* The constraint of a random search: false in a state whose only step is  *)
 (* the stutter (a finished run, a halt), so that TLC ends the run there    *)
 (* instead of stuttering to the depth. TLC checks the invariants on a      *)

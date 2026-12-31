@@ -14,9 +14,13 @@ defmodule GlaPlus.Models.Pg do
   receive updates as the local scope applies them. `demonitor/1,2`
   flushes the corresponding notifications.
   Each subscriber can watch a group once and the
-  scope once. An update from another node with more than one change in
-  the groups that are watched (all of them with a monitor of the scope)
-  is unsupported.
+  scope once. An update from another node that takes more than one member
+  out of the groups that are watched (all of them with a monitor of the
+  scope) is unsupported.
+
+  The members that come from another node have the order of their joins
+  on OTP 29. Up to OTP 28 a scope that is asked for all its members
+  gives them in the order of their pids: every order is explored.
 
   Not meant to be called on the BEAM.
   """

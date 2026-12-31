@@ -11,6 +11,7 @@ defmodule GlaPlus.Emit do
   @cuts "@GLA_CUTS@"
   @halts "@GLA_HALTS@"
   @global "@GLA_GLOBAL@"
+  @pg_watch "@GLA_PG_WATCH@"
 
   # GnLateCut in the kernel: what is not followed where GlaGlobal is FALSE
   @late_nodes "connect_all: true and no use of :global -- a list of nodes that one name server has sent another before a cut, and that is handled after it, connects nothing. Real nodes can connect again because of it (a cut while a node joins), and the order of what they then do may be one that this check does not have"
@@ -189,6 +190,8 @@ defmodule GlaPlus.Emit do
     GlaHalts == #{@halts}
     \\* whether the code can use :global
     GlaGlobal == #{@global}
+    \\* whether the code can subscribe to a scope of :pg or a group of it
+    GlaPgWatched == #{@pg_watch}
 
     Resolve(t) ==
       IF IsPid(t) /\\ PidOf(t) \\in Procs THEN PidOf(t)
@@ -316,12 +319,14 @@ defmodule GlaPlus.Emit do
     cuts = if String.contains?(text, ~s[OSys("disconnect"]), do: "TRUE", else: "FALSE"
     halts = if String.contains?(text, ~s[OSys("node_stop"]), do: "TRUE", else: "FALSE"
     global = if global?(text), do: "TRUE", else: "FALSE"
+    pg_watch = if String.contains?(text, ~s[OSys("pg_watch"]), do: "TRUE", else: "FALSE"
 
     text =
       text
       |> String.replace(@cuts, cuts)
       |> String.replace(@halts, halts)
       |> String.replace(@global, global)
+      |> String.replace(@pg_watch, pg_watch)
 
     late =
       if scenario.connect_all and cuts == "TRUE" and global == "FALSE",

@@ -122,21 +122,29 @@ defmodule GlaPlus.Step167PgMonitorTest do
   end
 
   @tag :full
-  test "two changes that are watched in one update from another node: refused", %{dir: dir} do
-    for {left, right} <- [watch_two: :join_two, scope_cut: :join_both] do
-      r = two(left, right)
-      assert r.kind == :unsupported, Check.format(r)
-      assert r.reason =~ "remote update with multiple membership changes"
-    end
+  test "a process that leaves two groups in one update from another node: refused" do
+    r = two(:scope_cut, :join_both)
+    assert r.kind == :unsupported, Check.format(r)
+    assert r.reason =~ "remote update with multiple membership changes"
+  end
 
-    # What the nodes do, and why no one order would be right: one message
-    # with both processes. Bob's scope sends the join with the list as it
-    # is when it knows alice's scope. When it does not yet, it tells hers
-    # of all its members later, and up to OTP 28 it makes that list from
-    # a map of its processes, which turns the two round.
+  @tag :full
+  test "two processes that join in one update from another node", %{dir: dir} do
+    # One message with both processes. Bob's scope sends the join with the
+    # list as it is when it knows alice's scope. When it does not yet, it
+    # tells hers of all its members later, and up to OTP 28 it makes that
+    # list from a map of its processes: in the order of their pids.
+    r = two(:watch_two, :join_two)
+    by_pid = System.otp_release() < "29"
+    assert r.exhaustive and r.property == if(by_pid, do: "one_outcome"), Check.format(r)
+    ends = for t <- r.terminals, uniq: true, do: {t.alice, t.bob}
+    orders = if by_pid, do: [false, true], else: [true]
+    assert Enum.sort(ends) == for(o <- orders, do: {{:ok, {2, o}}, {:ok, :ok}})
+
     assert real(dir, :watch_two_known, :join_two_known, 1) == [{{:ok, {2, true}}, {:ok, :ok}}]
 
-    in_order = System.otp_release() >= "29"
-    assert real(dir, :watch_two_late, :join_two_late, 1) == [{{:ok, {2, in_order}}, {:ok, :ok}}]
+    assert real(dir, :watch_two_late, :join_two_late, 1) == [
+             {{:ok, {2, not by_pid}}, {:ok, :ok}}
+           ]
   end
 end

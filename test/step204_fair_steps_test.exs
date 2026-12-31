@@ -166,8 +166,9 @@ defmodule GlaPlus.Step204FairStepsTest do
   end
 
   # A new kind of step has to be put into GlaStepOf, or here with the reason why it
-  # is not certain (or is no step).
-  @not_certain ~w(init stall node_down node_up)
+  # is not certain (or is no step). pg_again: whether a scope of :pg is asked twice is
+  # up to the real ones.
+  @not_certain ~w(init stall node_down node_up pg_again)
 
   test "GlaStepOf knows each act of the kernel" do
     [kernel, live] = for f <- ~w(GlaKernel.tla GlaLive.inc), do: File.read!("priv/tla/#{f}")

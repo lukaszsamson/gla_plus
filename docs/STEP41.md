@@ -11392,3 +11392,183 @@ the others, one by one. Their expectations are unchanged.
 `scripts/compare_checks.sh` against `7be15e6`: 104 checks, 0 different. Step 186 (its
 mutants name `gla_erases`) and `test/process_names_test.exs` in the full tier: 15
 passed. The matrix and the slow upstream tests were not run.
+
+## Step 219: the order of `:pg` members from another node
+
+Step 218 left a check that passed, exhaustive, and was wrong: `:pg.get_members/2` of
+a node that hears of a peer's members at once. Two more of the same kind were found
+on the way, both about what a scope is told while the two have not met, or meet twice.
+
+### What `pg.erl` does
+
+OTP 27.3.4.21 and 28.5.0.11 have the same code. A scope that gets a `discover` answers
+with `sync` and `all_local_pids/1`: a fold over the map `pid => {ref, groups}` that puts
+each process in front of the list of its group. So the lists have the order of the map
+turned round, whatever the order of the joins:
+
+- up to 32 processes that are members of anything in the scope: the highest pid first;
+- more than 32: the order of a hash of the pid, turned round;
+- a process that joined twice is there twice, side by side.
+
+The order of two pids of a node is that of their start until the numbers are used
+again. A program cannot rely on that, and the kernel's `PidRank` (by declaration, for
+`<` on pids) is no reason to. A join is sent as it is, to the scopes that have asked or
+answered before.
+
+In `sync_groups/5` the list of a group that is there already is replaced if it is not the
+same, in front of all other members, and no monitor is told. That happens: two scopes
+that hear of a new link (`nodeup`), or start at the same time, each ask by themselves
+and once more when asked by a scope they do not know. The second answer can come after
+a join that was sent as it is, and turns it.
+
+OTP 29.2.1 (`data_publisher.erl`) keeps the members by group in the order of the joins and
+sends that; a second answer changes nothing (`data_diff/2`).
+
+### Real nodes and the model
+
+One run each in the tests with the moment held (`:sys.suspend/2`, or an order of
+messages), 5 of 5 before that on each release. A process is named by the order of the
+start, so `[1, 0]` is the order of the pids. "Before" is the kernel of step 218, where
+each `pass` was exhaustive.
+
+| what alice sees of bob's node | OTP 27, 28 | OTP 29 | model before | model now, OTP 27 and 28 |
+|---|---|---|---|---|
+| `[0, 1]` in one join | `[1, 0]` | `[0, 1]` | pass, `[0, 1]` | both |
+| 1 joins, then 0 (`[0, 1]` for bob) | `[1, 0]` | `[0, 1]` | pass, `[0, 1]` | both |
+| each joins itself, 0 last | `[1, 0]` | `[0, 1]` | pass, `[0, 1]` | both |
+| `[0, 1]`; 0 leaves and joins again | `[1, 0]` | `[0, 1]` | pass, `[0, 1]` | both |
+| `[1, 2, 0]` in one join | `[2, 1, 0]` | `[1, 2, 0]` | pass, `[1, 2, 0]` | all six |
+| two reads in a row | the same twice | the same twice | the same twice | the same twice |
+| `[0, 1]` in one group, `[1, 0]` in another | `[1, 0]` in both | as joined | as joined | both, the same in the two groups |
+| two other nodes read | `[1, 0]` on both | `[0, 1]` on both | not checked | both, the same on the two nodes |
+| snapshot of `monitor/2`, `monitor_scope/1` | `[1, 0]` | `[0, 1]` | pass, `[0, 1]` | both |
+| joined when the scopes had met | `[0, 1]` | `[0, 1]` | pass, `[0, 1]` | both |
+| the same, and a second answer (link made again) | `[0, 1]`, then `[1, 0]` | `[0, 1]` twice | pass, `[0, 1]` twice | `[0, 1]` twice, turned between, `[1, 0]` twice |
+| join message, one call | one, `[1, 0]` | one, `[0, 1]` | refused | one, both orders |
+| two joins, two calls, the scopes have not met | one message, `[1, 0]` | one message, `[0, 1]` | pass, two messages | one message in both orders, or two |
+| joins and leaves, the scopes have not met | nothing | nothing | pass, a join is told | nothing, or a join |
+| 0, 1, 0 (joined twice) | `[1, 0, 0]` | `[0, 1, 0]` | refused | refused |
+| 40 processes | neither order | as joined | | |
+
+`get_local_members/2` is that of the joins on every release (the bob column of the tests). The
+order of `which_groups/1` is that of an ETS table on every release: every order was
+explored already (step 85).
+
+The two rows about scopes that have not met are wrong passes on **every** release, OTP 29
+included.
+
+### The rule
+
+- The first news after a link or a start of the reader's scope is an answer. On OTP 27
+  and 28 it is in the queue without an order (`PgAnswer`), and the step that takes it
+  (`PgDeliver`) has a successor for each order of the members that one node has in one
+  group. `GlaOtp` decides.
+- It is one order for the run: `sys.pg_order` keeps the pairs that were decided. Two groups, two
+  readers and two reads cannot contradict each other, as on the BEAM. The set is closed,
+  so three processes are never put in a circle.
+- `PgSecond` is the second answer: at any time the members of one node, where they are not in
+  the decided order, are replaced by those in order, in front of the others. In that order it
+  has nothing to do, so it does not go round in circles. No monitor is told. It may never
+  come, so it is in no fairness condition. When it can still come is not followed: a second
+  answer is possible after any join. A program can so get a counterexample that needs a
+  second answer later than real scopes give one.
+- In programs that subscribe (`GlaPgWatched`, by the generated code), `pg_meet` says which of the
+  news in a queue the other scope can have had before it heard of this one. They can be
+  taken as one: one message for each group with those that joined, in every order of the
+  groups, and nothing for one who has left again. A scope has heard of another for certain
+  when it has had news of its members.
+
+Why it is sound: the orders of the BEAM are a map's, and any order of a map is one of the
+permutations. One order for the run is exact as long as at most 32 processes of a node are
+members: a scope that goes over that changes from one order to the other. `max_spawns` is far
+below that in every program here.
+
+A choice is made only where one node has two members in one group. For all others the step has
+the one successor it had: the orders are a set with one element, and `PgSecond` has none.
+
+**Cost.** A factor of up to n! for n members of one node in one group, whether or not the program
+reads the order. Alice reads the number of members only, bob has n in one join (OTP 28):
+
+| members | scopes met late: states before | now | scopes there from the start: before | now |
+|---|---|---|---|---|
+| 1 | 624 / 204 | 624 / 204 | 7,918 / 1,760 | 7,918 / 1,760 |
+| 2 | 1,436 / 404 | 2,029 / 564 | 23,147 / 4,616 | 55,983 / 10,440 |
+| 3 | 3,260 / 804 | 9,985 / 2,404 | 63,292 / 11,464 | 335,057 / 52,904 |
+| 4 | 7,308 / 1,604 | 76,515 / 16,324 | 165,229 / 27,432 | **no verdict**: over the 300 s that TLC has by default |
+| 5 | 16,204 / 3,204 | 808,387 / 155,524 | 416,942 / 63,912 | not run |
+
+(generated / distinct.) Five members told late took 280 s, where it was 4 s; four from
+the start had a verdict in 16 s and have none now. Three in one group are what fits, or OTP 29.
+
+Leaving the order open until somebody reads it would save the cases in which nobody
+does. `get_members` is a read, so programs like this one would not gain. Not done.
+
+**Still refused:** an update that takes two or more members out of watched groups. A `leave/3` of a list names
+the processes in the order of its list, a link that ends in that of the group, and the
+queue does not say which of the two it was.
+
+**Still open, by reading only.** On OTP 27 and 28 a join can be lost for a monitor.
+Bob's scope has a member, and hears of alice's from an answer of hers before it gets her
+`discover`, which she sends right behind it. Another process that joins between the two is
+told to her by itself. The answer to her `discover` then has both, and `sync_groups/5` replaces the
+list without a message: the first one is never announced. On OTP 29 it is announced, after
+the second. The model has the two in the order of the joins. The two messages are sent
+one after the other by one function, and no way to hold the second was found, so it was not
+seen on real nodes.
+
+A replay does not follow a second answer, and says so.
+
+### Tests
+
+`test/step219_pg_order_test.exs`, with `test/fixtures/pg_order.ex`. Each case compares one
+run on real nodes with the exact outcome for the release, and all ends of the model with a list.
+On the kernel of step 218 17 of the 19 fail on OTP 28 (all but the group of one and the one
+that runs on real nodes only), and 4 on OTP 29 (the two join messages, which were refused, and
+the two about scopes that have not met).
+
+
+| changed expectation | before | now | why |
+|---|---|---|---|
+| step 167, `watch_two` with `join_two` | refused | `{2, true}` and `{2, false}`, on OTP 29 `{2, true}` | modelled now; `scope_cut` stays refused |
+| step 114, the actions of the random search | `PgDeliver` | `PgDeliver`, `PgSecond` | a new action |
+| step 204, the kinds of step that are not certain | four | `pg_again` as well | the same action |
+
+### Assertions that leaned on a time
+
+The first four rows of the list at the end of step 218. The programs of steps 138 and 140 have two or
+three more messages, in the model as well; the expectations of all four are as they were.
+
+| where | before | now |
+|---|---|---|
+| step 140, `give_up_and_cut` with `late_reply` and `no_reply` | the request had to arrive within the 50 ms of the call | the server tells the caller that it has the request, and the caller cuts the link after that |
+| step 138, `give_up_and_cut` with `late_ack` and `no_ack`; `:sys.get_state` | the same | the server is busy, so bob looks for the request in its mailbox and tells the caller (real nodes; in the model it is there when the time is up) |
+| step 216, `Pool.real/2` | the worker had 20 ms to end after the pool | a worker that is linked to the pool is waited for without a limit. One that is not linked has to answer a call: nothing is sent to it when the pool ends |
+| step 119, `asks_moving` and `asks_restarted` | 100 ms for an answer | 10 s on real nodes. **Not held** |
+
+Step 119 is about a call that ends by its time because the request found nobody. No other
+event says so, and an answer that comes later than the limit looks the same from the
+caller's side. The limit is now a hundred times as long, in the fixture; a run in which the request is
+lost takes 10 s. The model has its 100 ms as before.
+
+### The comparison with step 218
+
+`scripts/compare_checks.sh` with the full tier on OTP 28: 613 checks on both sides, 103
+different. 61 of them differ in nothing but the two new parts of a state (`pg_order`, `pg_meet`).
+The other 42:
+
+| checks | what differs |
+|---|---|
+| 36, `fuzz_race_*` and `grown_*` | the temporary directory in the lines of a trace |
+| `pg_mon_watch_late`, `pg_mon_duplicate` | the line numbers of `models/pg.ex`; states equal |
+| `pg_mon_watch_cut`, `pg_mon_watch_stop` | 80 more generated, distinct and result equal: bob joins two groups before the scopes have met, and both can come as one answer. One group is watched, so that ends in states that were there |
+| `pg_mon_watch_two` | refused before, two ends now |
+| `pg_mon_scope_cut` | refused as before, 1,725 / 556 states and now 1,713 / 565 until then |
+
+No other check has another number of states.
+
+### Checks
+
+OTP 28, full tier, the 38 files with `:pg` in them and those that use the changed fixtures: 556 of 557
+passed; the one was step 204 (above), which passes since. The files of this step and of steps 114, 119,
+138, 140, 167, 204 and 216: 173 passed on Elixir 1.19.7 with OTP 27, 174 on 1.21.0-rc.0 with OTP 29.
+The changed tests with real nodes ten times on OTP 28: 27 passed each time.

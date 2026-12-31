@@ -3412,6 +3412,11 @@ defmodule GlaPlus.Check do
   defp describe_in("timeout", _), do: "receive times out"
   defp describe_in("killed", _), do: "killed by an exit signal"
   defp describe_in("pg_sync", _), do: "the scope receives a peer membership update"
+
+  defp describe_in("pg_again", _),
+    do:
+      "the scope receives a second answer of a peer, with the members in the order of their pids"
+
   defp describe_in("gn_write", _), do: "the name server processes a registration change"
   defp describe_in("gn_down", _), do: "the name server removes a monitored registration"
   defp describe_in("gn_lost", _), do: "a name server handles a report of a lost connection"

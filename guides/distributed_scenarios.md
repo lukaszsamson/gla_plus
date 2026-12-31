@@ -235,10 +235,18 @@ What the model has between nodes:
   has a link to; `get_members` and `which_groups` can lag behind a
   join, leave, death or disconnect on the other node. On three nodes a
   scope does not pass on what it knows of a third node's members.
+  Do not rely on the order of `get_members`. When two scopes meet, each
+  tells the other all its members, on OTP 27 and 28 in the order of their
+  pids and not in that of the joins. There a check explores every order of
+  the members that one node has in a group, the same order wherever it is
+  told. Members that joined later can be put in that order too. On OTP 29
+  the order of the joins is kept.
   `:pg.monitor/2` and `:pg.monitor_scope/1` return the snapshot and a
   reference for subsequent join and leave messages. The same observer
-  cannot monitor the same group or scope twice. The checker refuses
-  an update from another node with several changes of groups that are
+  cannot monitor the same group or scope twice. Until the two scopes
+  have met, joins come in one message for each group, and a process that
+  has left again is not mentioned. The checker refuses an update from
+  another node that takes several processes out of groups that are
   watched; changes of other groups do not count.
 - `:global` names, locks and transactions (below).
 
@@ -907,11 +915,11 @@ reached:
 - a second join of a `:pg` group by one process;
 - a second `:pg.monitor` of a group, or `:pg.monitor_scope` of a scope,
   by a process that has one already;
-- an update from another node with two or more changes that a `:pg`
-  monitor on this node is to be told of: two processes that join a
-  watched group in one call, or are cut off with it, or two watched
-  groups (with `monitor_scope` all are) of a process that is cut off.
-  Changes of groups that nobody watches do not count;
+- an update from another node that takes two or more members out of
+  groups that a `:pg` monitor on this node watches: two processes that
+  leave a watched group in one call, or are cut off with it, or two
+  watched groups (with `monitor_scope` all are) of a process that is cut
+  off. Changes of groups that nobody watches do not count;
 - `Node.list(:known)`, which can include disconnected nodes,
   `:net_kernel.monitor_nodes/2` with options beyond a single
   `node_type` keyword, a second
@@ -1535,9 +1543,9 @@ programs have one outcome in the model, which makes this an equality.
   of them were found.
 
 Not compared with real nodes, among others: the order of `Node.list/0`
-and of `:pg` members on different nodes (the tests sort them), a `:pg`
-member seen from a third node across a restart, timers of a stopped
-node, and a node that stops while a link to it is being made. The
+(the tests sort it), a `:pg` member seen from a third node across a
+restart, timers of a stopped node, and a node that stops while a link to
+it is being made. The
 development notes
 ([docs/STEP41.md](https://github.com/lukaszsamson/gla_plus/blob/main/docs/STEP41.md),
 steps 83 to 105) list what was compared and what was not.

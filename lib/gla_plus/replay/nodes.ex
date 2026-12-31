@@ -1399,6 +1399,12 @@ defmodule GlaPlus.Replay.Nodes do
         act == "pg_sync" ->
           {pg_sync(base, before, vars, last["p"]), w}
 
+        act == "pg_again" ->
+          cannot(
+            n,
+            "#{line.text}: whether a scope of :pg asks a second time, and when it is answered, is up to the real scopes"
+          )
+
         act in ~w(bury late) ->
           {base, w}
 

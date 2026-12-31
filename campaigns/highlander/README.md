@@ -66,6 +66,54 @@ shutdown and child-start race remains open. This argument is specific to
 these callbacks and this observation. It does not preserve event order,
 intermediate states or liveness and must not be used for those checks.
 
+## Which name-server actions can wait
+
+After the clients return and before the fifth birth, `HlRest` requires
+an idle watcher with an empty mailbox, no registration in flight and
+no exchange in its resolve phase. The left tree is idle. A monitor signal
+can end this interval. We make no assumption about what the watcher will
+do after receiving a DOWN. The two actions below can wait one step
+under their guards. Recheck the guards after every step.
+
+* **Releasing the exchange locks.** In the unlock phase the to-do list,
+  operations and decisions are empty. `GnUnlock` only clears the exchange
+  record. `HlHold` rules out another ready exchange, an in_sync for this
+  edge and a half-open session that could start a locker. It also excludes
+  any pending cut on a link in `GnExLocks`. Such a cut can make the locker
+  reconnect. A cut elsewhere cannot generate news or dials from this
+  finished exchange. Any change it makes to the exchange record disappears
+  on release. A loss report cannot drop an outstanding endpoint because
+  there are none. Late updates, reconnects and nodedowns need no release
+  and see no unfinished endpoint in either order.
+* **Deleting a gone row.** Only `GnDown` for an already marked row can
+  wait. `HlKeep` excludes its own pending nodedown, late updates and
+  erasure messages. Another cut can only mark the same row gone again.
+  Outside the apply phase, a link incident to the row's site must lack a
+  fresh direction before deletion can wait. Thus removing the row cannot
+  enable reconciliation at that site. During apply, no new exchange can
+  start. No application is pending at the site, and the guard checks the
+  reverse read too. An endpoint at the pid's home could consult the
+  site's row in `GnForgets` when generating an acknowledgement. Keep both
+  orders whenever the site occurs in that endpoint's `GnAdds`.
+
+Here is the finite-path argument. At a state, take all the deletions and
+the release excluded there. They commute with each other, each can occur
+only once without an intervening action, and together they cannot enable
+a new reader. In particular the fresh-direction test above also applies
+while a release is pending. Removing several rows and releasing together
+cannot make a previously blocked exchange ready. None of these actions
+changes monitor traffic or the watcher's mailbox. They leave a partition
+step, a reconnect or an unfinished apply outstanding, so a path to
+`Ended` cannot consist of them alone and the private timer still waits.
+
+In a finite path to an ending, move the first action outside that set to
+the front of the path. By the cases above it was already possible and
+gives the same state after the postponed steps, apart from the unused
+last-step label. This also covers a delivery that wakes the watcher.
+Apply the argument to the shorter suffix. Conversely every retained
+action is an original transition. This preserves the set of endings,
+without requiring the same depths or the same intermediate states.
+
 ## Which reconnect states can share a fingerprint
 
 The campaign compares states with `HlView` after the cutter returns. The

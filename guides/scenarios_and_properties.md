@@ -83,9 +83,11 @@ of the names. On two nodes a partition lets each node register the same
 name independently. After reconnect, `:global.sync/0` waits for the name
 servers to reconcile. The default resolver kills the owner on the larger
 node. A caller-supplied resolver runs on the owner's node and uses one
-process from `max_spawns` per invocation. If the exchange ends during
-the callback, its result is discarded. The name server kills a local
-resolver, but a callback running by RPC on a third node may still finish.
+process from `max_spawns` per invocation. The model starts the callback
+directly, without separate steps for the RPC request and reply. Once
+either name server abandons the exchange, the model always discards
+the answer. The name server kills a local resolver, but a callback
+running by RPC on a third node may still finish.
 If only the RPC connection breaks, the exchange continues with the other
 side's registration.
 

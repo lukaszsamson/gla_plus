@@ -274,25 +274,34 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     assert out =~ "No error has been found", String.slice(out, -2000, 2000)
   end
 
+  defp lookup(name) do
+    joins(name, :idle)
+    |> Map.delete(:clock)
+    |> Map.merge(%{
+      workers: 2,
+      clients: [
+        alice: {@fix, :knows_name, []},
+        bob: {@fix, :idle, [nil, nil]},
+        carol: {@fix, :idle, [nil, nil]}
+      ],
+      observe: {@fix, :answer}
+    })
+    |> Check.prepare!()
+  end
+
+  defp lookup_ends(dir, config) do
+    {:finished, raw} = TLC.run(dir, config: config)
+    result = GlaPlus.TLC.Output.parse(raw)
+    assert result.outcome == :no_error, raw
+    {MapSet.new(result.terminals), result.stats.distinct}
+  end
+
   # A late in_sync to a peer that is known and a DOWN for the same
   # name. The name can still be read until GnDown, even while the last
   # nodedown is waiting. The delayed in_sync can do nothing.
   @tag :full
   test "settled exchanges keep both orders of the lookup and the DOWN" do
-    scenario =
-      joins("settled", :idle)
-      |> Map.delete(:clock)
-      |> Map.merge(%{
-        workers: 2,
-        clients: [
-          alice: {@fix, :knows_name, []},
-          bob: {@fix, :idle, [nil, nil]},
-          carol: {@fix, :idle, [nil, nil]}
-        ],
-        observe: {@fix, :answer}
-      })
-
-    dir = Check.prepare!(scenario)
+    dir = lookup("settled")
 
     change(dir, "GlaKernel.tla", [
       {"sys    = SysInit\n",
@@ -306,22 +315,47 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
        """}
     ])
 
-    run = fn config ->
-      {:finished, raw} = TLC.run(dir, config: config)
-      result = GlaPlus.TLC.Output.parse(raw)
-      assert result.outcome == :no_error, raw
-      MapSet.new(result.terminals)
-    end
-
-    answers = run.("MC.cfg")
+    {answers, _} = lookup_ends(dir, "MC.cfg")
     assert MapSet.size(answers) == 2
-    assert run.("outcomes.cfg") == answers
+    assert {^answers, _} = lookup_ends(dir, "outcomes.cfg")
 
     change(dir, "GlaKernel.tla", [
       {"Remote(p, e.pid) \\/ Alive(e.pid)", "~e.gone /\\ (Remote(p, e.pid) \\/ Alive(e.pid))"}
     ])
 
-    assert MapSet.size(run.("outcomes.cfg")) == 1
+    {missing, _} = lookup_ends(dir, "outcomes.cfg")
+    assert MapSet.size(missing) == 1
+  end
+
+  # Start at a pending nodedown on a while b joins a and c. The order
+  # of the name exchange and the nodedown can leave different in_sync
+  # messages for the same settled session. Compare with GlaGather alone
+  # as well as with the ordinary search, so the saving has to be GnPack's.
+  @tag :full
+  test "packing settled exchanges merges states and preserves both ends" do
+    dir = lookup("pack")
+
+    change(dir, "GlaKernel.tla", [
+      {"sys    = SysInit\n",
+       ~S"""
+       sys    = [SysInit EXCEPT
+                 !.gnKnown = GnPairs({TAtom("a"), TAtom("c")}),
+                 !.gnFresh = GnPairs({TAtom("a"), TAtom("b")}) \cup GnPairs({TAtom("b"), TAtom("c")}),
+                 !.gnDowns = {<<TAtom("a"), TAtom("c")>>},
+                 !.gnRemoving = {<<TAtom("a"), TAtom("c")>>},
+                 !.gn = {[site |-> TAtom("a"), name |-> TAtom("n"), pid |-> carol,
+                          method |-> GnDefault, gone |-> TRUE]}]
+       """}
+    ])
+
+    File.cp!(Path.join(dir, "outcomes.cfg"), Path.join(dir, "gather.cfg"))
+    change(dir, "gather.cfg", [{"  GlaPack <- GlaPackOn\n", ""}])
+
+    {answers, _} = lookup_ends(dir, "MC.cfg")
+    assert MapSet.size(answers) == 2
+    {^answers, gathered} = lookup_ends(dir, "gather.cfg")
+    {^answers, packed} = lookup_ends(dir, "outcomes.cfg")
+    assert packed < gathered
   end
 
   @tag :full

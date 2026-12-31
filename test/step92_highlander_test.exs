@@ -106,7 +106,7 @@ defmodule GlaPlus.Step92HighlanderTest do
   @moduletag :upstream
   @moduletag :capture_log
   @moduletag timeout: 900_000
-  @compile {:no_warn_undefined, [Highlander, Fix.HlRun]}
+  @compile {:no_warn_undefined, [Highlander, Fix.HlRun, Fix.HlProps]}
 
   @client Fix.HlClient
   @props Fix.HlProps
@@ -318,10 +318,12 @@ defmodule GlaPlus.Step92HighlanderTest do
         ],
         nodes: [left: [:lcli], right: [:rcli], third: [:third]],
         connect_all: true,
-        # A reconnected name server can start the conflict resolver
-        # before the watcher starts its supervisor and child. Leave a
-        # slot for it in addition to the two trees.
-        bounds: %{max_spawns: 7},
+        # A lost connection can abort one exchange while its resolver
+        # is still alive. Another pair can then start a second resolver
+        # before the watcher finishes starting its child.
+        bounds: %{max_spawns: 8},
+        # Identify resolver starts by parent, wherever they occur.
+        lifecycle: true,
         # Check the shape of the failure at the very same end. Any
         # other violation of @one trips the first law instead. Asking
         # for all ends with observe: would start a second, full search.
@@ -362,6 +364,40 @@ defmodule GlaPlus.Step92HighlanderTest do
     end
 
     assert {{:ok, {true, []}}, {:ok, {true, []}}, {:ok, []}} in seen
+  end
+
+  test "a resolver can start before the second supervisor" do
+    GlaPlus.Loader.compile_file("test/fixtures/highlander.ex")
+
+    # The first tree is gone. The sixth process is the new supervisor,
+    # whose life says nothing about whether its child is still alive.
+    history = [
+      {:start, :left, :lcli},
+      {:start, :lsup, :left},
+      {:start, :first, :lsup},
+      {:start, :right, :rcli},
+      {:start, :resolver, :global_name_server},
+      {:exit, :resolver, :normal},
+      {:start, :rsup, :right},
+      {:start, :second, :rsup}
+    ]
+
+    started = [left: false, lsup: false, first: false, right: true, resolver: false, rsup: true]
+    view = %{history: history, started: started ++ [second: true]}
+    assert @props.one_child_at_the_end(view)
+    assert @props.never_both_children(view)
+    both = %{view | started: Keyword.replace!(view.started, :first, true)}
+    refute @props.never_both_children(both)
+    refute @props.one_child_at_the_end(both)
+
+    neither = %{view | started: started ++ [second: false]}
+    refute @props.one_child_at_the_end(neither)
+    refute @props.one_child_or_both_trees(neither)
+
+    assert @props.never_both_children(%{
+             neither
+             | started: Keyword.replace!(neither.started, :first, true)
+           })
   end
 
   describe "a partition and a heal" do

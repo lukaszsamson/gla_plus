@@ -5793,8 +5793,13 @@ defmodule GlaPlus.Compiler do
           )
         end
 
-        if op in ["gn_register", "gn_replace"] and Process.get(:gla_distributed),
-          do: Process.put(:gla_spawns, true)
+        if op in ["gn_register", "gn_replace"] and Process.get(:gla_distributed) do
+          Process.put(:gla_spawns, true)
+
+          assume(
+            "custom :global resolvers: a remote callback starts without a separate RPC request or reply in flight. Once either name server abandons the exchange, the model discards the answer even if the callback finishes"
+          )
+        end
 
         if op == "erpc" do
           Process.put(:gla_spawns, true)

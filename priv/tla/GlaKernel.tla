@@ -1210,6 +1210,14 @@ PgOrders(ord, many) ==
   IF many = {} THEN {ord}
   ELSE LET S == CHOOSE S \in many : TRUE
        IN UNION {PgOrders(PgPut(ord, line), many \ {S}) : line \in PgLines(S, ord)}
+\* pg_order: :by_start assumes one of the orders: who was started last has
+\* the highest pid, so it comes first. PidRank is the order of the starts:
+\* the processes of the scenario, then the Spares, which are taken in their
+\* order and never again. So there is nothing to keep in sys.pg_order.
+PgAnswerOrders(many) ==
+  IF GlaPgByStart THEN {{e \in (UNION many) \X (UNION many) : PidRank(e[1]) > PidRank(e[2])}}
+  ELSE PgOrders(sys.pg_order, many)
+PgKnown(ord) == IF GlaPgByStart \/ ord = sys.pg_order THEN sys ELSE [sys EXCEPT !.pg_order = ord]
 PgSorted(rows, ord) ==
   {[e EXCEPT ![4] = Cardinality({f \in rows : f[2] = e[2] /\ <<e[3], f[3]>> \in ord})] : e \in rows}
 \* An answer is in the queue without an order: all positions are 0.
@@ -1221,7 +1229,7 @@ PgNoOrder(rows) == \E e, f \in rows : e[2] = f[2] /\ e[4] = f[4] /\ e[3] # f[3]
 PgNews(rows, k, loose) ==
   LET many == IF GlaOtp >= 29 THEN {} ELSE PgMany(rows)
       given == [rows |-> rows, ord |-> sys.pg_order]
-      answers(gla_any) == {[rows |-> PgSorted(rows, ord), ord |-> ord] : ord \in PgOrders(sys.pg_order, many)}
+      answers(gla_any) == {[rows |-> PgSorted(rows, ord), ord |-> ord] : ord \in PgAnswerOrders(many)}
   IN IF many = {} THEN {given}
      ELSE IF k > 1 \/ PgNoOrder(rows) THEN answers(0)
      ELSE IF loose THEN {given} \cup {x \in answers(0) : x.rows # rows}
@@ -5912,7 +5920,7 @@ PgDeliver(q) ==
             /\ pgNet' = [pgNet EXCEPT ![q].seen = PgMerge(@, news.rows, {x \in Procs : sys.place[x] = n}),
                                      ![q].pending[n] = SubSeq(@, k + 1, Len(@)),
                                      ![q].pg_meet = IF GlaPgWatched THEN [@ EXCEPT ![n] = PgMetAfter(@, k, news.rows)] ELSE @]
-            /\ sys' = IF news.ord = sys.pg_order THEN sys ELSE [sys EXCEPT !.pg_order = news.ord]
+            /\ sys' = PgKnown(news.ord)
             /\ IF watched
                THEN PgChanges(q, pgNet[q].seen, pgNet'[q].seen)
                ELSE UNCHANGED <<mbox, halt>>
@@ -5942,11 +5950,11 @@ PgSecond(q) ==
        LET rows == {e \in pgNet[q].seen : sys.place[e[1]] = n}
            many == PgMany(rows)
        IN /\ many # {} /\ ~Ended
-          /\ \E ord \in PgOrders(sys.pg_order, many) :
+          /\ \E ord \in PgAnswerOrders(many) :
                LET after == PgReplaced(pgNet[q].seen, rows, ord)
                IN /\ after # pgNet[q].seen
                   /\ pgNet' = [pgNet EXCEPT ![q].seen = after]
-                  /\ sys' = [sys EXCEPT !.pg_order = ord]
+                  /\ sys' = PgKnown(ord)
   /\ last' = [act |-> "pg_again", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
   /\ UNCHANGED <<status, st, frame, mbox, result, refc, heap, halt, lifecycle, gla_doze, gla_far>>

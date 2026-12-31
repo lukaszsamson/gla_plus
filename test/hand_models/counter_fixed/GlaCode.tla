@@ -68,6 +68,7 @@ GlaFarSteps == FALSE
 GlaHalts == FALSE
 GlaGlobal == FALSE
 GlaPgWatched == FALSE
+GlaPgByStart == FALSE
 GlaCuts == FALSE
 GlaClock == FALSE
 GlaClockQuiet == FALSE

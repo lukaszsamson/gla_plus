@@ -33,10 +33,11 @@ defmodule GlaPlus.Step219PgOrderTest do
     }
   end
 
-  defp model(left, right) do
+  defp model(left, right, options \\ %{}) do
     clients = [{:alice, left, [{:pid, :bob}]}, {:bob, right, [{:pid, :alice}]}]
     nodes = [left: [:alice], right: [:bob]]
-    Check.run(scenario("#{left}_#{right}", clients, nodes), one_outcome_trace: false)
+    scenario = scenario("#{left}_#{right}", clients, nodes) |> Map.merge(options)
+    Check.run(scenario, one_outcome_trace: false)
   end
 
   # every end of the model, as {alice's, bob's}
@@ -103,6 +104,57 @@ defmodule GlaPlus.Step219PgOrderTest do
       assert real(dir, unquote(left), unquote(right)) == {beam, bobs}
       r = model(unquote(left), unquote(right))
       assert ends(r) == Enum.sort(for e <- expected, do: {e, bobs})
+    end
+  end
+
+  # `pg_order: :by_start`: the answer of a scope has one order, that of the
+  # real nodes above. (A second answer and the time when the scopes meet are
+  # explored as before.)
+  @by_start [
+    {:reads, :one_call, []},
+    {:reads, :two_calls, []},
+    {:reads, :each_itself, []},
+    {:reads, :again, []},
+    {:reads, :three, []},
+    {:reads_twice, :one_call, []},
+    {:reads_groups, :two_groups, []},
+    {:snapshot, :one_call, []},
+    {:scope_snapshot, :one_call, []},
+    {:reads_after, :joins_after, [[1, 0]]},
+    # (the orders of two joins that come one after the other are in both)
+    {:told_waits, :joins_unknown, [[[1], [0]]]}
+  ]
+  for {left, right, others} <- @by_start do
+    if {left, right} != {:reads, :three}, do: @tag(:full)
+
+    test "pg_order: :by_start, #{left} and #{right}: the order of the nodes" do
+      {_, _, bobs, by_pid, by_join, _, always} =
+        List.keyfind(
+          Enum.filter(unquote(Macro.escape(@cases)), &(elem(&1, 1) == unquote(right))),
+          unquote(left),
+          0
+        )
+
+      others = if @by_pid, do: unquote(Macro.escape(others)), else: always
+      expected = Enum.uniq([if(@by_pid, do: by_pid, else: by_join) | others])
+      r = model(unquote(left), unquote(right), %{pg_order: :by_start})
+      assert ends(r) == Enum.sort(for e <- expected, do: {e, bobs})
+      assert Enum.any?(r.assumptions, &(&1 =~ "pg_order: :by_start")) == @by_pid
+    end
+  end
+
+  test "pg_order: the default is :any, and no other value is taken" do
+    s =
+      scenario("option", [{:alice, :reads, [{:pid, :bob}]}, {:bob, :one, [{:pid, :alice}]}],
+        left: [:alice],
+        right: [:bob]
+      )
+
+    assert GlaPlus.Scenario.new(s).pg_order == :any
+    assert GlaPlus.Scenario.pg_order_assumptions(GlaPlus.Scenario.new(s)) == []
+
+    assert_raise ArgumentError, ~r/pg_order/, fn ->
+      GlaPlus.Scenario.new(Map.put(s, :pg_order, :by_pid))
     end
   end
 

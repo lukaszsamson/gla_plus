@@ -11498,7 +11498,28 @@ reads the order. Alice reads the number of members only, bob has n in one join (
 | 5 | 16,204 / 3,204 | 808,387 / 155,524 | 416,942 / 63,912 | not run |
 
 (generated / distinct.) Five members told late took 280 s, where it was 4 s; four from
-the start had a verdict in 16 s and have none now. Three in one group are what fits, or OTP 29.
+the start had a verdict in 16 s and have none now. Three in one
+group are what fits, or the option below.
+
+**`pg_order: :by_start`** (the default is `:any`) assumes one order for the answer of a scope: the last
+started process first, as in every run on real nodes up to 32 members. The kernel takes the processes
+of `Spares` in their order and never a second time, so `PidRank` is the order of the starts and
+the state has nothing more to keep. The second answer and the meeting of the scopes are as with `:any`.
+The result has it as an assumption and stays exhaustive: it is exact while no pid number of the node was
+used again and at most 32 processes of the node are members in the scope. The kernel has no bound that
+excludes more (`max_spawns` is free), so the text of the assumption says it. On OTP 29 there is no
+assumption, and nothing changes. The same program:
+
+| members | scopes met late | scopes there from the start |
+|---|---|---|
+| 1 | 624 / 204 | 7,918 / 1,760 |
+| 2 | 1,436 / 404 | 42,987 / 8,072 |
+| 3 | 3,260 / 804 | 117,212 / 20,104 |
+| 4 | 7,308 / 1,604 | 305,005 / 48,168 (20 s) |
+| 5 | 16,204 / 3,204 (2 s) | 767,278 / 112,296 (50 s) |
+
+The first column is that of step 218 to the state. The second has 1.7 to 1.8 times as many distinct
+states: that is the second answer.
 
 Leaving the order open until somebody reads it would save the cases in which nobody
 does. `get_members` is a read, so programs like this one would not gain. Not done.
@@ -11518,14 +11539,18 @@ seen on real nodes.
 
 A replay does not follow a second answer, and says so.
 
+Step 119 (below) still has a limit of time on real nodes, 10 s.
+
 ### Tests
 
 `test/step219_pg_order_test.exs`, with `test/fixtures/pg_order.ex`. Each case compares one
 run on real nodes with the exact outcome for the release, and all ends of the model with a list.
-On the kernel of step 218 17 of the 19 fail on OTP 28 (all but the group of one and the one
+On the kernel of step 218 17 of the first 19 fail on OTP 28 (all but the group of one and the one
 that runs on real nodes only), and 4 on OTP 29 (the two join messages, which were refused, and
 the two about scopes that have not met).
 
+
+Twelve more are about `pg_order:`, eleven of them runs of the model with `:by_start`.
 
 | changed expectation | before | now | why |
 |---|---|---|---|

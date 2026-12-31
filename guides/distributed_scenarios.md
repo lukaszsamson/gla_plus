@@ -241,6 +241,25 @@ What the model has between nodes:
   the members that one node has in a group, the same order wherever it is
   told. Members that joined later can be put in that order too. On OTP 29
   the order of the joins is kept.
+
+  This costs up to *n*! for *n* members, also when the program does not
+  look at the order. In a small program that only counts the members of
+  one group (distinct states on OTP 28; one scope starts when all have
+  joined, or both run from the start):
+
+  | members | late, `:any` | late, `:by_start` | from the start, `:any` | from the start, `:by_start` |
+  |---|---|---|---|---|
+  | 2 | 564 | 404 | 10,440 | 8,072 |
+  | 3 | 2,404 | 804 | 52,904 | 20,104 |
+  | 4 | 16,324 | 1,604 | no verdict in 300 s | 48,168 |
+  | 5 | 155,524 (280 s) | 3,204 (2 s) | not run | 112,296 (50 s) |
+
+  With `pg_order: :by_start` in the scenario a scope tells its members in
+  one order, the last started process first. That is what real nodes do
+  while no pid number has been used again and at most 32 processes of the
+  node are members in the scope. The result lists it as an assumption. Use
+  it when the members on one node are many and their order does not matter
+  to the program. On OTP 29 the option changes nothing.
   `:pg.monitor/2` and `:pg.monitor_scope/1` return the snapshot and a
   reference for subsequent join and leave messages. The same observer
   cannot monitor the same group or scope twice. Until the two scopes

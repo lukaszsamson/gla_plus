@@ -10,7 +10,9 @@
   order of their pids, so a check there explores every order of the members
   that one node has in a group (also in the snapshots of monitors). A check
   could pass, "exhaustive", on an order that real nodes do not have. OTP 29
-  keeps the order of the joins, and so does a check on it.
+  keeps the order of the joins, and so does a check on it. This costs up to
+  n! for n members. `pg_order: :by_start` assumes one order, that of pids
+  whose numbers have not been used again, and lists it as an assumption.
 - `:pg.monitor/2` and `:pg.monitor_scope/1`: joins from another node are told in
   one message for each group, and a join that is taken back is not told, if
   they come before the two scopes have met. On every OTP a check had one

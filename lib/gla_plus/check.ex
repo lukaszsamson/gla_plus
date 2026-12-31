@@ -3247,6 +3247,7 @@ defmodule GlaPlus.Check do
       remote_calls(scenario, compiled) ++
       lost_links(scenario, compiled) ++
       Scenario.ets_select_limits(scenario) ++
+      Scenario.pg_order_assumptions(scenario) ++
       tables_of_the_dead(scenario, compiled) ++ compiled.assumptions
   end
 

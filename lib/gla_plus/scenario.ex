@@ -54,6 +54,13 @@ defmodule GlaPlus.Scenario do
   states when scanning many keys separately. A pass with this setting
   is never exhaustive.
 
+  `pg_order: :any` (the default) explores every order in which a `:pg`
+  scope of OTP 27 or 28 can tell another node its members: n! for n
+  members of one group on one node. `pg_order: :by_start` assumes one
+  order, the last started process first. The result lists that among its
+  assumptions. On OTP 29 the order of the joins is kept, and the option
+  changes nothing.
+
   `ets_steps: :owner` and `yield_after: [{Mod, :fun, arity}]` put ends
   of steps where a process could be killed and there is none by itself
   (crash points). By default a row written by the owner of a table
@@ -168,6 +175,7 @@ defmodule GlaPlus.Scenario do
             shared_ets: false,
             # endings of full final batches of unbound hash table scans
             ets_select: :both,
+            pg_order: :any,
             # crash points (see the @moduledoc): :owner -- a write of a
             # table by its owner ends a step; the return of each of these
             # functions ends a step; in these processes only (:all, or names)
@@ -292,6 +300,7 @@ defmodule GlaPlus.Scenario do
           clock: boolean() | :quiet,
           shared_ets: boolean(),
           ets_select: :both | :continuation,
+          pg_order: :any | :by_start,
           ets_steps: nil | :owner,
           yield_after: [{module(), atom(), arity()}],
           extra_steps_in: :all | [name()],
@@ -391,6 +400,16 @@ defmodule GlaPlus.Scenario do
 
   def ets_select_limits(%__MODULE__{ets_select: :continuation}),
     do: ["ets_select: :continuation skips the immediate end of a full unbound hash table scan"]
+
+  # (up to 32 keys a map is in the order of its keys, here pids)
+  @doc false
+  def pg_order_assumptions(%__MODULE__{pg_order: order}) do
+    if order == :by_start and System.otp_release() < "29",
+      do: [
+        "pg_order: :by_start -- a scope of :pg that tells another node all its members names those of a group in one order, the last started process first: the order of their pids, where the processes of the scenario were started in the order servers, statems, clients and before those they start, no pid number of the node has been used again, and at most 32 processes of the node are members of groups of the scope. The other orders are not explored"
+      ],
+      else: []
+  end
 
   # the checks by name that look at the end of a run and at nothing else
   @end_checks [
@@ -820,6 +839,9 @@ defmodule GlaPlus.Scenario do
 
     unless s.ets_select in [:both, :continuation],
       do: raise(ArgumentError, "ets_select: expects :both or :continuation")
+
+    unless s.pg_order in [:any, :by_start],
+      do: raise(ArgumentError, "pg_order: expects :any or :by_start")
 
     unless s.ets_steps in [nil, :owner],
       do: raise(ArgumentError, "ets_steps: is nil or :owner, got #{inspect(s.ets_steps)}")

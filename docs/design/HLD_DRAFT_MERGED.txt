@@ -1698,7 +1698,7 @@ Done of section 21's plan
   - item 6 in part: view.started (the processes of the run, in order,
     with whether they are alive).
 
-The plan (30 December 2026)
+The plan (31 December 2026)
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
@@ -1710,7 +1710,7 @@ the generated campaigns (scripts/fuzz.sh) and the verification campaigns
 (campaigns/) are evidence gathered by choice. No push and no release
 waits for them, and none of them is a test.
 
-Done, through step 213 (docs/STEP41.md has each)
+Done, through step 217 (docs/STEP41.md has each)
   - beta.3 is tagged (77e502d). CHANGELOG.md, "Unreleased", has what
     came after it: eventually: and leads_to: (experimental),
     async_signals: :all, the laws on operations and owners, app_env:,
@@ -1718,25 +1718,32 @@ Done, through step 213 (docs/STEP41.md has each)
     mix gla.diff with option and argument sweeps.
   - Fairness predicates compared with the steps of Next (step 204).
   - Campaigns, listed with their findings in campaigns/README.md.
+  - The bug-fix round on the latest reviews (steps 214 to 217): calls,
+    replies, requests, stops and timers; lookups and private functions;
+    laws, the VIEW and timers beside processes that never rest; wait
+    cycles with a delegated reply; named tables; large integers in
+    comparisons.
+  - The fixes to the mix tools, replay and ETS from the review of the
+    pools branch.
+  - Cuts during a custom resolver of :global are modelled, and
+    ets_select: :continuation is there for exploratory scans.
 
 In work
-  - The bug-fix round on the latest reviews: steps 214 to 216, and the
-    fixes to the mix tools and ETS.
+  - The race on real nodes of test/step167_pg_monitor_test.exs ({2,
+    false} where the test wants {2, true}), seen in two full runs, one
+    of them on Elixir 1.19 and OTP 27.
 
 Open
   From the end of docs/STEP41.md
-  - From the review of the pools branch: mix gla.diff says INCOMPLETE
-    where the model deadlocks or crashes and the BEAM returns; an
-    exception in the middle of a sweep gives status 3 after a DIFFERENT;
-    a direct spawn option with a known key and a bad value is
-    unsupported where a start's spawn_opt: gives badarg; a follow-up
-    search that times out leaves its session open with GLA_SHARE_TLC=1;
-    step 60 does not print its seed when it fails.
-  - Step 92, "a third node disconnecting from the owner can start a
-    second child" (:upstream, in no gate) fails: the search that collects
-    the ends does not finish within 300 s.
+  - Step 92: the search that collects all ends of the three-node cut of
+    Highlander does not finish (6.3 million states and growing). It
+    needs fewer interleavings of :global, not faster ones. The test
+    checks the failing end directly.
   - Step 96 news_a_sends: a connection that send/2 asks for and that
     fails for want of a port is outside the model.
+  - The request of an rpc to a resolver of :global is no message of its
+    own, and the answer of a resolver is dropped once either end gives
+    up the exchange. Neither is among a result's assumptions.
 
   From the campaigns (each README's "not checked" section)
   - Horde: faults while replicas start, three nodes, the hash ring and
@@ -1746,10 +1753,6 @@ Open
   - gen_statem, supervisor, dynamic_supervisor: several nodes, names,
     code_change.
 
-  Seen outside them
-  - A trace shows a step that no process takes as ["noproc"] (the retry
-    example of the distributed guide).
-
   Limits
   - Three nodes with shared names: one exchange at a time; several former
     exhaustive passes are searches for each end.
@@ -1757,14 +1760,19 @@ Open
     a second with steps before it fires, no remote Node.spawn, no late
     registration; a kill before the VM reads the script exits 0 without a
     verdict.
+  - The lag of Node.stop/1 on real nodes is an assumption, not a step.
+  - A random search does not ask whether a wait cycle can be answered.
+  - What a scan of a hash table ended with is kept for each key: n keys
+    scanned one at a time can give 2^(n+1)+1 states.
+  - Code that needs two clock readings in one step to differ is not
+    explored.
   - TLC may report a different first violation with several workers. Use
     one worker for differential testing.
 
 Not understood
-  - Step 128 once gave an outcome outside the model's three; it did not
-    come again in 470 runs and then 400 more.
-  - Where the failure of step 92 above started: it fails the same way at
-    e0443fe and at 0b85838.
+  - Step 128 once gave an outcome outside the model's three. The result
+    was not recorded, and 19,962 runs on real nodes gave no fourth
+    outcome.
 
 Rules for branches
   A branch each, rebased before it merges; one merge to main at a time.

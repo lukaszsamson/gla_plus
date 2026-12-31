@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0-beta.4
+
 - `own`, `owned`, `held`, `made`, `now`, `depth`, `back`, `at`, `of`, `gifts`,
   `heads`, `needed`, `erases` and `expr` are names a process can have. The
   model's TLA+ had taken them.

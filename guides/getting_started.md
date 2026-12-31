@@ -185,7 +185,7 @@ beta to `deps/0` in `mix.exs` as a git dependency and run `mix deps.get`.
 
 ```elixir
 {:gla_plus,
- github: "lukaszsamson/gla_plus", tag: "v0.1.0-beta.3", only: [:dev, :test], runtime: false}
+ github: "lukaszsamson/gla_plus", tag: "v0.1.0-beta.4", only: [:dev, :test], runtime: false}
 ```
 
 A scenario names the modules to check with `modules:`; they are read

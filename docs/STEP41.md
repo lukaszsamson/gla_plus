@@ -11216,3 +11216,43 @@ different (36 generated programs by their temporary path, one trace), 2 only aft
   it needs fewer interleavings of `:global`, not faster ones.
 - Step 128's first failure stays unexplained: its result was not recorded, and
   19,962 runs on real nodes gave no fourth outcome.
+
+## The third batch of the review round: validation
+
+Merged onto `69db867`: `codex/scan-cost` (`924b0f2`: the cuts during a resolver
+of `:global`, the two reductions of the search for the ends, `ets_select:
+:continuation`, step 76's timeout) and `6a4dd0d`.
+
+**The first matrix, on `924b0f2`, had two failures on every pair**, both in the
+full tier, which had not run before the merge: step 183's seed 50 was refused
+for another reason, and step 187's mutant `not_busy` held. One cause, `997f040`:
+`~GlaGather \/ ...` in `GnErase` is a disjunction of an action, and TLC makes a
+successor for each part that is true, so an ordinary search generated some
+steps twice and a seeded random search took other runs. `6a4dd0d` writes the
+guard as `IF`; `three_nodes_global_heal` generates 294,092 states again (it was
+294,614), `three_nodes_global_pair_wait` 1,296,811 (1,305,019). `main` was put
+back to `69db867` meanwhile. A branch that changes the kernel runs the full
+tier before it is merged.
+
+**Comparison** against `69db867`, full tier: 612 checks; `global_races_resolver`
+goes from unsupported to a counterexample of `NoCrash`, as the branch says; the
+other differences are the two new fields of `sys` in the states of traces, and
+temporary paths.
+
+**Matrix on `6a4dd0d`:**
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,378 | 1 | 1,025 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,381 | 0 | 1,146 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,381 | 0 | 1,145 s |
+
+The one failure is `test/step167_pg_monitor_test.exs:125`, a race on real nodes
+(`{2, false}` where the test wants `{2, true}`): the file then passed four times
+of four on that pair. It failed once on `90c1491` as well. Open: hold the
+moment, as step 211 did for the others.
+
+**Open.** The request of an rpc to a resolver is no message of its own, and the
+answer of a resolver is dropped once either end gives up the exchange; both are
+in the notes above and not among a result's assumptions. Step 92's search of all
+ends still does not finish.

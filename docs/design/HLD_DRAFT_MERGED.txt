@@ -1698,7 +1698,7 @@ Done of section 21's plan
   - item 6 in part: view.started (the processes of the run, in order,
     with whether they are alive).
 
-The plan (31 December 2026)
+The plan (31 December 2026, after the review round)
 --------------------------------------------------------------------------------
 The checker targets one to three nodes. Four nodes are out of scope.
 
@@ -1710,65 +1710,120 @@ the generated campaigns (scripts/fuzz.sh) and the verification campaigns
 (campaigns/) are evidence gathered by choice. No push and no release
 waits for them, and none of them is a test.
 
-Done, through step 217 (docs/STEP41.md has each)
-  - beta.3 is tagged (77e502d). CHANGELOG.md, "Unreleased", has what
-    came after it: eventually: and leads_to: (experimental),
-    async_signals: :all, the laws on operations and owners, app_env:,
-    start options, {:via, module, name} for the scenario's modules,
-    mix gla.diff with option and argument sweeps.
-  - Fairness predicates compared with the steps of Next (step 204).
-  - Campaigns, listed with their findings in campaigns/README.md.
-  - The bug-fix round on the latest reviews (steps 214 to 217): calls,
-    replies, requests, stops and timers; lookups and private functions;
-    laws, the VIEW and timers beside processes that never rest; wait
-    cycles with a delegated reply; named tables; large integers in
-    comparisons.
-  - The fixes to the mix tools, replay and ETS from the review of the
-    pools branch.
-  - Cuts during a custom resolver of :global are modelled, and
-    ets_select: :continuation is there for exploratory scans.
+Where it stands (2e56f10; docs/STEP41.md has each step)
+  - Matrix: 3,416 tests on each pair, 18 to 25 minutes a pair. The tests
+    tagged :upstream pass (259), run by hand.
+  - Done through step 219: the bug-fix round on two reviews (calls,
+    replies, stops, lookups, private functions, laws, the VIEW, timers,
+    wait cycles with a delegated reply, named tables, large integers);
+    cuts during a custom resolver of :global, with its two limits among
+    a result's assumptions; both endings of a full scan of a hash table
+    and ets_select: :continuation; the order of the members of a :pg
+    group from another node and pg_order: :by_start; the assertions on
+    real nodes of steps 138, 140, 167 and 216 held, not timed; the plain
+    words the kernel had taken from process names since step 183 given
+    back, and a test that pins the rest.
+  - What the round said: most of what was fixed was a pass, "exhaustive",
+    of something the BEAM does otherwise, and each was found by somebody
+    writing variants by hand. The next round goes after those, by
+    machine where it can.
 
-  - Step 218: the test of step 167 holds both orders of a join of two
-    pids instead of waiting for one.
+The round, in two tracks. Track A holds priv/tla/GlaKernel.tla for the
+whole round; track B asks before it touches the kernel.
 
-In work
-  - The order of the members of a :pg group in the first news of a
-    peer: up to OTP 28 it is not the order of the joins, and
-    :pg.get_members/2 passes with one order only.
-  - The assertions on real nodes that still lean on a time: steps 119,
-    138, 140 and the linked pool of step 216.
+Track A: the model of :pg, a law, replay
+  A1. A join between the sync and the discover of two scopes. On real
+      nodes, with the discover held back, a monitor of the group hears
+      of the later member only (OTP 27, 28) or of the later one and then
+      the earlier (OTP 29); get_members has both. The model passes "the
+      first join told has the first member", exhaustively, on all three.
+      Model the two messages of the meeting; controls; hold the moment
+      without a debug hook of :sys if that can be done.
+  A2. What comes of A1 for OTP: a notification lost for good on 27 and
+      28 only is no report (29 has it). An order on 29 that its
+      documentation does not allow is one, with a script that runs alone.
+  A3. OTP 29's data_publisher.erl, in the same step: updates of two
+      nodes at once, whether a subscriber hears of every member, a link
+      that comes back.
+  A4. Readers of a group that cannot tell an order (the length, a
+      membership test, a sort, a set): no permutations for them. The
+      analysis errs to the permutations; controls compare with the BEAM.
+      pg_order: :any stays the default.
+  A5. The law membership_consistent: the snapshot a monitor got and the
+      news after it agree with the members once nothing is on its way.
+      With an implementation that breaks it, the repair, and a run on
+      real nodes.
+  A6. Replay of a trace of async_signals: :all on real nodes.
+  A7. Several members that leave watched groups in one update (refused
+      today).
 
-Open
-  From the end of docs/STEP41.md
-  - Step 92: the search that collects all ends of the three-node cut of
-    Highlander does not finish (6.3 million states and growing). It
-    needs fewer interleavings of :global, not faster ones. The test
-    checks the failing end directly.
+Track B: the compiler, the suite, tools, campaigns
+  B1. What a translation pulls in. `x in list` brings DynamicSupervisor
+      and Task streams into the generated module on OTP 28 and 29 (765 KB
+      against 131 KB with :lists.member/2, same verdict and states). Find
+      why it is reached and fix that, not the one expression.
+  B2. The time of the suite: weights for the 45 files that have none,
+      why OTP 28 took 1,470 s, the parameterised checks of steps 214 to
+      219 in fewer runs of TLC. Aim: one pair under ten minutes.
+  B3. mix gla.diff on two and three nodes, with the news of monitors as
+      a history. This is what finds a wrong pass without a reviewer.
+  B4. The stack bound: measure what uses it, say which calls did when it
+      is reached, then decide the default. The plain words still taken
+      from process names (job, item, group, state, first, last, ...).
+  B5. A run on real nodes that gives an outcome outside the model's keeps
+      what it saw, the release and the schedule (step 128 did not).
+  B6. Campaigns, outside the gates: the code server (a caller that dies
+      while queued, a loader that dies in on_load, requests during a
+      retry that failed), then the pool of Finch.
+  B7. The laws bounded_concurrency and waiters_released, as those
+      campaigns need them.
+
+First, for both
+  - Tag v0.1.0-beta.4 on 2e56f10 once the owner says so.
+
+Not in this round
+  - All ends of Highlander's three-node cut (step 92): six reductions
+    did not make the search end. It needs a general partial-order
+    reduction with an independence relation and a cycle proviso, as a
+    piece of research of its own. The counterexample is found in 10 s,
+    and the test checks its end.
+  - Horde's third round, Thousand Island and Bandit, Broadway, the Ecto
+    sandbox, Syn: after B6.
+  - Sharing TLC's start between checks, a parsed kernel kept between
+    runs: after B2 says where the time goes.
+
+Open, with no item above
+  - Step 119: an unanswered call ends by its time only; its limit on
+    real nodes is 10 s.
   - Step 96 news_a_sends: a connection that send/2 asks for and that
     fails for want of a port is outside the model.
-  - The request of an rpc to a resolver of :global is no message of its
-    own, and the answer of a resolver is dropped once either end gives
-    up the exchange. Neither is among a result's assumptions.
+  - Campaigns, each README's "not checked" section: Horde (faults while
+    replicas start, three nodes, the hash ring and quorum, restarted and
+    nested children); local_order and task_stream (sup_dies, some runs
+    with all ends); gen_statem, supervisor, dynamic_supervisor (several
+    nodes, names, code_change).
 
-  From the campaigns (each README's "not checked" section)
-  - Horde: faults while replicas start, three nodes, the hash ring and
-    quorum, restarted and nested children.
-  - local_order and task_stream: the sup_dies scenarios and some runs
-    with all ends did not finish.
-  - gen_statem, supervisor, dynamic_supervisor: several nodes, names,
-    code_change.
-
-  Limits
+Limits
   - Three nodes with shared names: one exchange at a time; several former
     exhaustive passes are searches for each end.
-  - Replay: none for async_signals: :all; no :pg monitors, no timer under
-    a second with steps before it fires, no remote Node.spawn, no late
-    registration; a kill before the VM reads the script exits 0 without a
-    verdict.
+  - A custom resolver of :global: the request of the rpc is no message of
+    its own, and the answer is dropped once either end gives up the
+    exchange. A result lists both.
+  - :pg: the same process joined twice in a group seen from another node
+    is refused; every order of the members of one node is explored, at
+    the cost of n! (pg_order: :by_start takes the BEAM's one, as an
+    assumption).
+  - Replay: none for async_signals: :all (A6); no :pg monitors, no timer
+    under a second with steps before it fires, no remote Node.spawn, no
+    late registration; a kill before the VM reads the script exits 0
+    without a verdict.
   - The lag of Node.stop/1 on real nodes is an assumption, not a step.
   - A random search does not ask whether a wait cycle can be answered.
   - What a scan of a hash table ended with is kept for each key: n keys
-    scanned one at a time can give 2^(n+1)+1 states.
+    scanned one at a time can give 2^(n+1)+1 states
+    (ets_select: :continuation leaves that out, and says so).
+  - max_stack is 16; code that calls a closure and reads a table is
+    process code since step 215 and reaches it sooner (B4).
   - Code that needs two clock readings in one step to differ is not
     explored.
   - TLC may report a different first violation with several workers. Use
@@ -1782,8 +1837,14 @@ Not understood
 Rules for branches
   A branch each, rebased before it merges; one merge to main at a time.
   Before a merge: scripts/check.sh, and scripts/compare_checks.sh for
-  anything said to keep behaviour. The matrix once for a merged batch. No
-  expectation or tag of an existing test changes without the commit
-  message saying so. A change to modelled behaviour comes with a run on
-  real nodes that confirms it. No test of another project's code in any
-  gate. priv/tla/GlaKernel.tla has one owner at a time.
+  anything said to keep behaviour. A branch that changes the kernel runs
+  the full tier before it merges, and its new test files on all three
+  pairs. The matrix once for a merged batch, and scripts/upstream.sh by
+  hand at the end of a round that changed the kernel. No expectation or
+  tag of an existing test changes without the commit message saying so.
+  A change to modelled behaviour comes with a run on real nodes that
+  confirms it. A guard in the kernel is no disjunction of an action (TLC
+  takes each true part as a step). No name in priv/tla takes a plain word
+  from process names (test/process_names_test.exs). No test of another
+  project's code in any gate. priv/tla/GlaKernel.tla has one owner at a
+  time.

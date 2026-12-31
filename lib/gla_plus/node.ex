@@ -13,7 +13,9 @@ defmodule GlaPlus.Node do
   its machine is switched off: its processes end and no `terminate/2`
   runs, its names, tables, timers and `:pg` scopes are gone, and the
   other nodes see what they see of a lost connection (`:noconnection`,
-  `nodedown`). `start/1` starts the processes the scenario lists for
+  `nodedown`). They see it at once; a real node can take a moment to
+  notice, and a result of a scenario that stops a node lists that among
+  its assumptions. `start/1` starts the processes the scenario lists for
   that start of the node (`restart:` of `GlaPlus.Scenario`). They are
   new processes: a pid of the node as it was is the pid of a process
   that is gone. No connection comes back by itself.

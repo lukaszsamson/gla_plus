@@ -279,6 +279,26 @@ after the caller was told `nodedown`, or after its timeout, is dropped
 (it goes to an alias that has ended), also when the nodes have a link
 again. `GenServer.cast` is a message on its way and nothing else.
 
+A reply is the message `{tag, reply}`, whoever sends it: a plain
+`send(pid, {tag, reply})` answers the call as `GenServer.reply/2`
+does, also from another process than the server and from another node.
+
+A node that is not in `nodes:` is a node that cannot be reached. A call
+to `{name, node}` there exits with `nodedown`, a stop exits with it
+too, and `Process.send/3` with `:noconnect` returns `:noconnect`. So it
+is with `:nonode@nohost` in a scenario with nodes. A term that names no
+server raises what the BEAM raises, not `noproc`:
+
+| term | `GenServer.call`, `GenServer.stop` | `:gen_server.call` | `:gen_server.stop` |
+|---|---|---|---|
+| `{:ok, pid}`, `"x"`, `{pid, node()}` | error `:function_clause` | exit with `:function_clause` | error `:function_clause` |
+| `{"x", node}`, a node with a name | error `:function_clause` | exit with `:badarg` | error `:badarg` |
+
+One case differs: on the BEAM a `Process.send/3` with `:noconnect` that
+comes right after a plain send to the same unreachable node returns
+`:ok` while the node is still trying to connect. The model says
+`:noconnect`.
+
 ## An example: asking again after `nodedown`
 
 `examples/retry/ledger.ex` has a ledger on the node `bank` and a payer
@@ -622,6 +642,14 @@ with `{:nodedown, node}`. If the answer has arrived but the exit signal
 has not, the caller can see `:noconnection` instead. A missing server
 gives `:noproc`. `GenServer.stop/3` wraps the exit with the call arguments.
 
+A process that stops itself exits with `:calling_self`. One form differs
+between releases: `:gen_server.stop(self(), :calling_self, timeout)`
+takes that exit for the reason it asked for and waits for its own end
+on OTP 28 and 29 (it exits with `:timeout` after the time, or waits for
+ever), and exits with `:calling_self` on OTP 27. The model follows the
+release it runs on. `:sys.terminate/3` gives up after its timeout on
+one node too.
+
 For graceful shutdown, stop the supervisor while its node is still up.
 If a child sends its remaining jobs to the caller during shutdown, wait
 for that message before halting the node.
@@ -840,7 +868,17 @@ drops again during a custom resolver callback, the name server cancels
 the resolver. The callback can still take steps before the kill arrives.
 An exchange after reconnection can start a fresh resolver, so allow a
 spawn slot for each invocation. A conflict between two processes of one
-node is unsupported. [The environment](scenarios_and_properties.md#the-environment)
+node is unsupported.
+
+On three nodes a custom resolver can be called by rpc, when the first
+of the two owners is on a third node. A cut of the link between the two
+name servers that exchange names then discards the answer and leaves
+the callback running. A cut between the caller and the callback instead
+takes the other side's name (the `badrpc` clause of OTP). Two limits,
+neither of which a result lists among its assumptions: the rpc request
+is no message of its own, so the callback starts in one step; and the
+answer of a resolver is dropped once either end gives up the exchange.
+ [The environment](scenarios_and_properties.md#the-environment)
 in the guide "Scenarios and properties" has the details.
 
 On either topology a node stop while names or locks are held, or a

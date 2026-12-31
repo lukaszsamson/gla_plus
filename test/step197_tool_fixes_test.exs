@@ -286,6 +286,9 @@ defmodule GlaPlus.Step197ToolFixesTest do
         |> String.replace(~r/\(\*.*?\*\)/s, " ")
         |> String.replace(~r/\\\*.*/, " ")
         |> String.replace(~r/"(?:[^"\\]|\\.)*"/, " ")
+        # A TLA+ operator such as \div cannot define a name. Keep a bare
+        # div, including one immediately after the conjunction /\.
+        |> String.replace(~r/(?<!\/)\\(?:cap|cup|div|notin|subseteq)\b/, " ")
         |> String.replace(~r/\.[a-z]\w*/, " ")
         |> String.replace(~r/\b[a-z]\w*\s*\|->/, " ")
 

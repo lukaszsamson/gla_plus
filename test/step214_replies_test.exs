@@ -129,7 +129,8 @@ defmodule GlaPlus.Step214RepliesTest do
           |> Enum.sort_by(fn {_, i} -> {rem(i, 19), i} end)
           |> Enum.map(&elem(&1, 0))
 
-  for group <- ModelBatch.indexed(@first ++ @spread, []), {i, fun, args} <- group do
+  for group <- ModelBatch.tiered(@first ++ @spread, length(@first), 32),
+      {i, fun, args} <- group do
     if i >= length(@first), do: @tag(:full)
 
     test "#{i} #{fun} #{inspect(args)}: one outcome, the BEAM's", %{batches: batches} do
@@ -143,20 +144,32 @@ defmodule GlaPlus.Step214RepliesTest do
     end
   end
 
-  defp model(fun, args, extra \\ %{}) do
-    {r, results} = ModelBatch.run(nil, Map.merge(@scenario, extra), Fix, [{fun, fun, args}], fun)
-    assert r.kind == :pass and r.exhaustive, Check.format(r)
-    results |> Enum.uniq() |> Enum.sort()
+  # Group only cases with the same bounds and delivery mode. Calls in
+  # the alias race have *two* expected ends, checked separately below.
+  defp models(batches, cases, extra \\ %{}) do
+    group = Enum.with_index(cases, fn {fun, args}, i -> {:"#{fun}_#{i}", fun, args} end)
+    spec = Map.merge(@scenario, extra)
+
+    Map.new(group, fn {id, fun, args} ->
+      {r, results} = ModelBatch.run(batches, spec, Fix, group, id)
+      assert r.kind == :pass and r.exhaustive, Check.format(r)
+      {{fun, args}, results |> Enum.uniq() |> Enum.sort()}
+    end)
   end
 
   # The alias of a call ends when the caller has taken the answer: what the
   # server sends through it right behind is there or is not.
   @tag :full
-  test "a second answer through the alias of the call: a race" do
-    for api <- [:call, :erl_call],
-        {more, n} <- [{[:reply], 1}, {[:alias], 1}, {[:erl_reply, :plain], 2}] do
-      args = [api, 5000, more]
-      outcomes = model(:server_call, args)
+  test "a second answer through the alias of the call: a race", %{batches: batches} do
+    cases =
+      for api <- [:call, :erl_call],
+          {more, n} <- [{[:reply], 1}, {[:alias], 1}, {[:erl_reply, :plain], 2}],
+          do: {[api, 5000, more], n}
+
+    results = models(batches, for({args, _} <- cases, do: {:server_call, args}))
+
+    for {args, n} <- cases do
+      outcomes = Map.fetch!(results, {:server_call, args})
       again = {[:alias | :ref], :again}
 
       assert outcomes == [
@@ -170,17 +183,22 @@ defmodule GlaPlus.Step214RepliesTest do
   end
 
   @tag :full
-  test "async_signals: a plain send that answers a call is on its way too" do
-    for args <- [[:call, 5000, :pid], [:call, 5000, :alias], [:erl_call, :infinity, :pid]] do
-      assert model(:bare_call, args, %{async_signals: :all}) == [beam(:bare_call, args)]
+  test "async_signals: a plain send that answers a call is on its way too", %{batches: batches} do
+    calls = [[:call, 5000, :pid], [:call, 5000, :alias], [:erl_call, :infinity, :pid]]
+    cases = for args <- calls, do: {:bare_call, args}
+    results = models(batches, cases, %{async_signals: :all})
+
+    for args <- calls do
+      assert Map.fetch!(results, {:bare_call, args}) == [beam(:bare_call, args)]
     end
   end
 
   @spawns %{bounds: %{@scenario.bounds | max_spawns: 16}}
   @tag :full
-  test "atoms with a dollar sign are names, states and messages like others" do
-    assert model(:atom_names, [], @spawns) == [beam(:atom_names, [])]
-    assert model(:atom_values, [], @spawns) == [beam(:atom_values, [])]
+  test "atoms with a dollar sign are names, states and messages like others", %{batches: batches} do
+    results = models(batches, [atom_names: [], atom_values: []], @spawns)
+    assert Map.fetch!(results, {:atom_names, []}) == [beam(:atom_names, [])]
+    assert Map.fetch!(results, {:atom_values, []}) == [beam(:atom_values, [])]
   end
 
   # (a law sees the state as it is, and nil before there is one)

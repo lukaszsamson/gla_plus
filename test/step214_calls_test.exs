@@ -53,7 +53,8 @@ defmodule GlaPlus.Step214CallsTest do
                ref <- [:pid, :name, :name_here, :pid_here, :name_nested],
                do: {:one, [op, ref]}
 
-  for group <- ModelBatch.indexed(@tables ++ @servers, []), {i, fun, args} <- group do
+  for group <- ModelBatch.tiered(@tables ++ @servers, length(@fast), 32),
+      {i, fun, args} <- group do
     if i >= length(@fast), do: @tag(:full)
 
     test "#{i} #{fun} #{inspect(args)}: one outcome, the BEAM's", %{batches: batches} do

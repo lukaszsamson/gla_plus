@@ -67,7 +67,18 @@ defmodule GlaPlus.ModelBatch do
   end
 
   def indexed(cases, separate) do
-    cases |> Enum.with_index(fn {fun, args}, i -> {i, fun, args} end) |> groups(separate)
+    groups(numbered(cases), separate)
+  end
+
+  # Keep the fast-tier prefix in its own search. Larger groups are useful
+  # for small, repetitive tables, but should not pull full rows into fast.
+  def tiered(cases, prefix, size) do
+    {fast, full} = Enum.split(numbered(cases), prefix)
+    [fast | Enum.chunk_every(full, size)]
+  end
+
+  defp numbered(cases) do
+    Enum.with_index(cases, fn {fun, args}, i -> {i, fun, args} end)
   end
 
   def groups(cases, separate) do

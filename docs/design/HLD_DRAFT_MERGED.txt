@@ -1728,10 +1728,15 @@ Done, through step 217 (docs/STEP41.md has each)
   - Cuts during a custom resolver of :global are modelled, and
     ets_select: :continuation is there for exploratory scans.
 
+  - Step 218: the test of step 167 holds both orders of a join of two
+    pids instead of waiting for one.
+
 In work
-  - The race on real nodes of test/step167_pg_monitor_test.exs ({2,
-    false} where the test wants {2, true}), seen in two full runs, one
-    of them on Elixir 1.19 and OTP 27.
+  - The order of the members of a :pg group in the first news of a
+    peer: up to OTP 28 it is not the order of the joins, and
+    :pg.get_members/2 passes with one order only.
+  - The assertions on real nodes that still lean on a time: steps 119,
+    138, 140 and the linked pool of step 216.
 
 Open
   From the end of docs/STEP41.md

@@ -11056,3 +11056,47 @@ requires the **second** law to fail. If the run had no child, or two
 children but a missing supervisor, it would fail the first law instead.
 The six live processes and the violation must now belong to the same run.
 The separate three-node BEAM test and the model bounds are unchanged.
+
+## The second batch of the review round: validation
+
+Merged onto `b071497`: `codex/explicit-reply` (`2b1518e`), `codex/ets-kept`
+(`8191908`), `codex/private-215` (`db428dd`), `codex/link-and-highlander`
+without its last commit, and a fix of `NoWaitCycle`.
+
+**`417cfc9` is reverted.** It was to keep behaviour (a table for the pairs of two
+nodes, a guard ahead of the steps of a process that has nothing to do, an empty
+mailbox as 0 in the view). With it the control of step 201, the VIEW alone
+(`test/step201_fewer_states_test.exs:104`, fast tier), ends with a property error
+where it ended with no error. It saved 8% of one search of step 92, which still
+does not end.
+
+**A reply tag in an exit reason** (`489816e`). A review of the merged tree found a
+false `NoWaitCycle`: a helper outside the cycle gets the tag back as the reason of
+a process that died (`init` that exits or stops, a call to a server that dies),
+and replies. `GlaHas` now reads the reason of the dead process a caller or a
+starter waits for, and `GlaComes` the reason on its way over a link. Twelve tests,
+all failing on the kernel before; the four deadlocks among them stay
+counterexamples.
+
+**Comparison** against `b071497`, full tier: 610 checks, no verdict changed, 37
+different (36 generated programs by their temporary path, one trace), 2 only after.
+
+**Matrix on `489816e`:**
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,372 | 0 | 1,024 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,374 | 0 | 1,061 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,374 | 0 | 1,047 s |
+
+**Open.**
+
+- What a scan of a hash table ended with is kept for each key as long as the
+  table lives: n keys scanned one at a time with limit 1 give 2^(n+1)+1 states
+  where there were 3.
+- A cycle that a process outside ends by killing a member is reported, now also
+  in a program that uses `reply/2`.
+- Step 92's search of all ends does not finish (6.3 million states and growing);
+  it needs fewer interleavings of `:global`, not faster ones.
+- Step 128's first failure stays unexplained: its result was not recorded, and
+  19,962 runs on real nodes gave no fourth outcome.

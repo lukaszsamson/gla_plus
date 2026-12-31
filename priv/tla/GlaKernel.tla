@@ -5966,6 +5966,12 @@ GlaHas(p, gla_x) ==
      \/ "ev" \in DOMAIN f.ctx /\ GlaInEvent(f.ctx.ev, gla_x)
      \/ "mfa" \in DOMAIN f.wait /\ GlaTermIn(f.wait.mfa, gla_x)
      \/ "args" \in DOMAIN f.wait /\ \E i \in 1..Len(f.wait.args) : GlaTermIn(f.wait.args[i], gla_x)
+     \* (the reason of the process it called or started, dead and maybe
+     \* buried: CallerDown and StartDone read it there. Between two nodes
+     \* the reason is in the DOWN message: GlaComes)
+     \/ /\ (Calling(p) /\ ~FarWait(p)) \/ Starting(p)
+        /\ f.wait.to \in Procs /\ ~Alive(f.wait.to)
+        /\ GlaTermIn(status[f.wait.to].reason, gla_x)
      \/ st[p] # NoneT /\ GlaTermIn(st[p], gla_x)
      \/ \E gla_k \in DOMAIN heap[p].pd : GlaTermIn(gla_k, gla_x) \/ GlaTermIn(heap[p].pd[gla_k], gla_x)
      \/ \E gla_t \in DOMAIN heap[p].tabs : \E i \in 1..Len(heap[p].tabs[gla_t].objs) : GlaTermIn(heap[p].tabs[gla_t].objs[i], gla_x)
@@ -5995,7 +6001,7 @@ GlaComes(gla_to, gla_x) ==
   \/ \E d \in sys.doomed :
        IF d[4] = "erpc" THEN GlaTermIn(d[2].job, gla_x)
        \* (a name can have another process when the message arrives)
-       ELSE /\ d[4] \in {"mail", "down", "cutdown", "exit", "farexit"} /\ (d[1] \in gla_to \/ Len(d) = 7)
+       ELSE /\ d[4] \in {"mail", "down", "cutdown", "exit", "link", "farexit"} /\ (d[1] \in gla_to \/ Len(d) = 7)
             /\ IF "k" \in DOMAIN d[2] THEN GlaInMsg(d[2], gla_x) ELSE GlaTermIn(d[2], gla_x)
   \/ \E t \in sys.timers :
        /\ ~t.done /\ ~t.gone

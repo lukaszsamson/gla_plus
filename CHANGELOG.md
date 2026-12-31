@@ -38,6 +38,9 @@
   after `{:noreply, state}`. It still reports a cycle when a helper holds
   the tag but has no way to answer. A bare reference cannot answer a
   call waiting for the full `[:alias | ref]` tag.
+- `NoWaitCycle` no longer reports a cycle too early when a helper gets the
+  reply tag back only in an exit reason: of a failed `start`, of a server that
+  died in a call, or over a link.
 - Creating a named ETS table, finding its name taken and deleting it are steps
   without `shared_ets` too, also for private tables. Before, a check could miss
   that another process claims the name in between.

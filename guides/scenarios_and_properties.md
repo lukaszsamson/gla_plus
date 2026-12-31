@@ -146,6 +146,8 @@ search finds no other violation, a second search asks whether an answer
 is reachable from each such state. A helper that keeps the tag and loops
 forever can leave the cycle stuck even though TLC sees a process that
 can keep running. A third search finds the trace to an unanswered cycle.
+A cycle that a process outside it ends by killing a member is still
+reported, now also in programs that use `reply/2`.
 
 Each search has the scenario's timeout. A timeout or more than 30,000
 steps starting in pending cycles makes the check inconclusive. A random

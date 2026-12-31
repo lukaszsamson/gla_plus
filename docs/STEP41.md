@@ -11256,3 +11256,86 @@ moment, as step 211 did for the others.
 answer of a resolver is dropped once either end gives up the exchange; both are
 in the notes above and not among a result's assumptions. Step 92's search of all
 ends still does not finish.
+
+## Step 218: the order of two joins in one `:pg` update
+
+`test/step167_pg_monitor_test.exs`, "two changes that are watched in one update
+from another node: refused", wanted `{2, true}` of one run on real nodes and got
+`{2, false}` now and then. Bob joins `[self(), other]` in one call; the result is
+how many processes alice's monitor is told of, and whether bob is the first.
+
+**Both are legal, and both are one message with both processes.** What differs is
+the way bob's scope tells alice's:
+
+- It knows her scope when he joins: it sends `{join, Peer, Group, Pids}` (OTP 29:
+  an `update`) with the list as it is. `{2, true}`.
+- It does not know her scope yet: nothing is sent for the join. It answers her
+  scope's `discover` later with all its members. In OTP 27 and 28 `all_local_pids/1`
+  of `pg.erl` folds over a map with the pids as keys and puts each in front, so
+  the two come in the other order: `{2, false}`. OTP 29 (`data_publisher.erl`) keeps
+  the members by group, in their order, and sends that: `{2, true}`.
+
+Bob joins when alice's `:ready` has come. That message and those of the scopes
+have different senders, so nothing orders them. If his function starts late,
+`:ready` is there already and he joins before the scopes have met. Counts of
+`{2, false}` on real nodes, at a load of 5 to 75:
+
+| program | OTP 27.3.4.21 | OTP 28.5.0.11 | OTP 29.2.1 |
+|---|---|---|---|
+| as the test had it | 3 of 300 | 0 of 300 | 0 of 300 |
+| bob starts 100 ms late | 40 of 40 | 40 of 40 | 0 of 40 |
+| `watch_two_known`: the scopes know each other | 0 of 50 | 0 of 50 | 0 of 50 |
+| `watch_two_late`: they meet after the join | 50 of 50 | 50 of 50 | 0 of 50 |
+
+**The model has neither.** What is refused is the check: `PgChanges` stops it as
+unsupported when a monitor is to be told of more than one change of an update,
+since it does not say in which order they are. The two real orders are the reason
+for that, and the refusal is asserted as before.
+
+**The test** ran the program once and wanted one order. It now runs one program for
+each case, with the moment held. In `watch_two_known` bob joins when his scope has
+told him of a member of hers. In `watch_two_late` he has joined before her scope
+starts, and his is suspended (`:sys.suspend/2`) until she has subscribed, so that
+she is told and does not find both in the snapshot. No time is involved and no
+run is made again. The second expects `{2, false}` up to OTP 28, `{2, true}` from 29.
+
+| before | after | why |
+|---|---|---|
+| `{2, true}` in one run of `watch_two` | `{2, true}` in `watch_two_known`; `{2, false}` (OTP 29: `{2, true}`) in `watch_two_late` | the order was left to chance |
+
+**Open: a gap in the model.** `:pg.get_members/2` (and the snapshot of a monitor)
+has the same two orders, and there nothing is refused. Bob joins `[self(), other]`
+and then alice's scope starts; when it has heard of them, she reads the group.
+The check passes, exhaustive, with bob first. Real nodes have `other` first in 20 of
+20 on OTP 27 and 28, and bob in 20 of 20 on 29. `PgMerge` keeps the order of the
+owner's joins (field 4 of an entry of `sys.pg`). On OTP 27 and 28 the first news of a
+peer after a link or a start would have to bring the members of each group in any
+order (the BEAM has them by descending pid up to 32 processes, the order of a small
+map, and in that of a hash above), and the news of a join as now.
+The kernel was not changed.
+
+### Other runs on real nodes that nothing holds
+
+Looked for again in the files that are not `:upstream`: one outcome is asserted of
+real nodes, and a time decides. By reading; none of them is known to have failed for
+this. Not changed.
+
+| where | what has to be in time |
+|---|---|
+| step 119, `asks_moving` and `asks_restarted` | a call to the other node is answered within 100 ms; if not, it is a `:timeout` with counts that the lists do not have |
+| step 140, `give_up_and_cut` with `late_reply` | the request of a `multi_call` of 50 ms is there before the link is cut |
+| step 138, `give_up_and_cut` with `late_ack`, and `:sys.get_state` that timed out | the same, 50 ms |
+| step 216, `Pool.real/2` with `:linked` (one node) | a linked worker is gone within 20 ms of its pool |
+| step 138, `shared_timeout` | 400 ms on each side; run alone (`:timing`) |
+| steps 99 (2 s, 3 s), 140 (`erpc_one_late`, `leftover`, `everyone_in_time`: 1 s), 216 (`Live`: 5 s) | margins of a second and more |
+
+The first four are worth holding, step 119 first. The rows of step 197 that end with
+`:silence` after a second cannot fail for being late, but a message that comes
+later than that would be missed.
+
+### Validation
+
+The file with `--include full`: 20 of 20 on Elixir 1.20.5 / OTP 28.5.0.11 (load up to
+75), 10 of 10 on 1.19.7 / 27.3.4.21 and 10 of 10 on 1.21.0-rc.0 / 29.2.1; no run on real
+nodes was made again. The test takes 3.3 s, 2.9 s before; the file 18 s, as before.
+`PARTS=4 scripts/check.sh`: 816 passed, 0 failed, 386 s. The matrix was not run.

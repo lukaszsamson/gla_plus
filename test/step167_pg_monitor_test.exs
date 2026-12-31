@@ -129,8 +129,14 @@ defmodule GlaPlus.Step167PgMonitorTest do
       assert r.reason =~ "remote update with multiple membership changes"
     end
 
-    # (what the nodes do: one message with both processes, in the order of
-    # the list, and one message for each group)
-    assert [{{:ok, {2, true}}, {:ok, :ok}}] = real(dir, :watch_two, :join_two, 1)
+    # What the nodes do, and why no one order would be right: one message
+    # with both processes. Bob's scope sends the join with the list as it
+    # is when it knows alice's scope. When it does not yet, it tells hers
+    # of all its members later, and up to OTP 28 it makes that list from
+    # a map of its processes, which turns the two round.
+    assert real(dir, :watch_two_known, :join_two_known, 1) == [{{:ok, {2, true}}, {:ok, :ok}}]
+
+    in_order = System.otp_release() >= "29"
+    assert real(dir, :watch_two_late, :join_two_late, 1) == [{{:ok, {2, in_order}}, {:ok, :ok}}]
   end
 end

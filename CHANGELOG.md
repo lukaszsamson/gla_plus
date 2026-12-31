@@ -376,6 +376,8 @@
   before a signal that is on its way, two ends of a cut that notice it at
   different moments (three nodes), and a table that is gone while its owner
   still has its name.
+- Tests: two joins of one `:pg` update from another node are held in each of the
+  two orders real nodes give (step 167); one run with the other order failed it.
 
 ## 0.1.0-beta.3
 

@@ -68,7 +68,9 @@ defmodule Fix.PgMonitor do
     :pg.join(:team, :red, self())
   end
 
-  # two processes in one call: one message with both, in that order
+  # Two processes in one call. The scope sends one message with both, and
+  # what is in it depends on whether bob's scope knew alice's when he
+  # joined: `known` and `late` below hold one case each.
   def watch_two(bob) do
     {:ok, _} = :pg.start_link(:team)
     {ref, []} = :pg.monitor(:team, :red)
@@ -79,8 +81,52 @@ defmodule Fix.PgMonitor do
   def join_two(_alice) do
     {:ok, _} = :pg.start_link(:team)
     receive do: (:ready -> :ok)
+    join_red_twice()
+  end
+
+  defp join_red_twice do
     other = spawn(fn -> receive do: (:never -> :ok) end)
     :pg.join(:team, :red, [self(), other])
+  end
+
+  # Bob joins when his scope has told him that alice is in :here, so it
+  # knows her scope: it sends her scope the join, with the list as it is.
+  def watch_two_known(bob) do
+    {:ok, _} = :pg.start_link(:team)
+    {ref, []} = :pg.monitor(:team, :red)
+    :ok = :pg.join(:team, :here, self())
+    receive do: ({^ref, :join, :red, pids} -> {length(pids), hd(pids) == bob})
+  end
+
+  def join_two_known(alice) do
+    {:ok, _} = :pg.start_link(:team)
+
+    case :pg.monitor(:team, :here) do
+      {_, [^alice]} -> :ok
+      {ref, []} -> receive do: ({^ref, :join, :here, [^alice]} -> :ok)
+    end
+
+    join_red_twice()
+  end
+
+  # For real nodes only (`:sys` on the scope). Bob has joined before
+  # alice's scope starts, and his is held until she has subscribed: it
+  # answers her scope's `discover` with all its members then.
+  def watch_two_late(bob) do
+    receive do: (:joined -> :ok)
+    {:ok, _} = :pg.start_link(:team)
+    {ref, []} = :pg.monitor(:team, :red)
+    send(bob, :subscribed)
+    receive do: ({^ref, :join, :red, pids} -> {length(pids), hd(pids) == bob})
+  end
+
+  def join_two_late(alice) do
+    {:ok, _} = :pg.start_link(:team)
+    :ok = join_red_twice()
+    :ok = :sys.suspend(:team, :infinity)
+    send(alice, :joined)
+    receive do: (:subscribed -> :ok)
+    :sys.resume(:team, :infinity)
   end
 
   # bob is in two groups, and one of them is watched

@@ -82,6 +82,9 @@ defmodule GlaPlus.Step27FramesTest do
 
     assert r.kind == :inconclusive, Check.format(r)
     assert r.reason =~ "stack bound exceeded"
+    assert %{limit: 3, frames: [site, site, site]} = r.return_stack
+    assert site =~ "Fix.Frames.count/1 at test/fixtures/tryfx.ex:"
+    assert Check.format(r) =~ "#{site} (3 frames)"
   end
 
   @tag :full

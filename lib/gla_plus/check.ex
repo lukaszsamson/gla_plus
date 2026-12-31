@@ -33,6 +33,7 @@ defmodule GlaPlus.Check do
             violated: nil,
             reason: nil,
             trace: [],
+            return_stack: nil,
             # of a counterexample that is a run without an end: the step of
             # the trace the run goes back to after the last one
             loop: nil,
@@ -79,6 +80,9 @@ defmodule GlaPlus.Check do
       (two laws of one function have one name): see `t:violated/0`
     * `reason` - for the others, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
+    * `return_stack` - at a stack overflow, the bound, the process's
+      position and its saved return frames **before** the last step,
+      innermost first. Frames pushed within that step are unavailable.
     * `loop` - for a counterexample of `eventually:` or `leads_to:` that is
       a run without an end: the `n` of the step the run goes back to after
       the last step of `trace`. The steps from that one to the last are
@@ -135,6 +139,8 @@ defmodule GlaPlus.Check do
           violated: violated() | nil,
           reason: String.t() | nil,
           trace: [map()] | nil,
+          return_stack:
+            %{limit: non_neg_integer(), position: String.t() | nil, frames: [String.t()]} | nil,
           loop: pos_integer() | nil,
           terminals: [term()] | nil,
           terminals_reason: String.t() | nil,
@@ -1274,6 +1280,21 @@ defmodule GlaPlus.Check do
               | kind: :inconclusive,
                 reason:
                   "#{Value.pid(who)} starts a process and all #{Map.get(scenario.bounds, :max_spawns, 3)} spare processes (max_spawns) are used",
+                trace: render(out.trace)
+            }
+
+          ["overflow", "stack", who] ->
+            %{
+              result
+              | kind: :inconclusive,
+                reason: "stack bound exceeded at #{Value.pid(who)}",
+                return_stack:
+                  return_stack(
+                    List.last(out.trace).vars,
+                    who,
+                    compiled,
+                    Map.get(scenario.bounds, :max_stack, 16)
+                  ),
                 trace: render(out.trace)
             }
 
@@ -3468,6 +3489,53 @@ defmodule GlaPlus.Check do
   # ------------------------------------------------------------------
   # Trace rendering: one line per action, from the `last` variable.
 
+  # ApplySettled halts with the previous frame intact. Its saved stack
+  # can be shorter than the bound when one step pushes several frames.
+  # Look up only the segment keys. Never print captured environments.
+  defp return_stack(vars, who, compiled, limit) do
+    frame = Value.get(vars["frame"], who)
+
+    position =
+      case compiled.segment_labels[Value.get(frame, "pc")] do
+        "continues after OSend at " <> site -> "after send at " <> site
+        "continues after OCallT at " <> site -> "after call at " <> site
+        other -> other
+      end
+
+    stack = Value.get(Value.get(frame, "ctx"), "stk") || []
+
+    frames =
+      for entry <- stack do
+        key = Value.get(entry, "k")
+
+        case compiled.segment_labels[key] do
+          "continues after the call of " <> site -> site
+          "continues after " <> site -> site
+          nil -> "internal return frame"
+          site -> site
+        end
+      end
+
+    %{limit: limit, position: position, frames: frames}
+  end
+
+  defp format_stack(nil), do: ""
+
+  defp format_stack(%{limit: limit, position: position, frames: frames}) do
+    where = if position, do: "\n    #{position}", else: ""
+
+    calls =
+      frames
+      |> Enum.chunk_by(& &1)
+      |> Enum.map_join("", fn
+        [site] -> "\n    #{site}"
+        [site | _] = same -> "\n    #{site} (#{length(same)} frames)"
+      end)
+
+    "\n  Return frames before the last step (#{length(frames)} of #{limit}, innermost first)" <>
+      where <> calls <> "\n  Frames pushed within the last step are unavailable."
+  end
+
   defp render(states) do
     GlaPlus.Profile.phase(:trace)
     trace = lines(states)
@@ -3791,7 +3859,7 @@ defmodule GlaPlus.Check do
           "UNSUPPORTED  #{r.reason}"
 
         :inconclusive ->
-          "INCONCLUSIVE  #{r.reason}"
+          "INCONCLUSIVE  #{r.reason}" <> format_stack(r.return_stack)
 
         :not_covered when r.exhaustive ->
           "NOT COVERED  #{r.reason}: not a pass"

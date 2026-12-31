@@ -574,6 +574,7 @@ defmodule GlaPlus.Compiler do
   defstruct defs: [],
             branches: nil,
             segments: [],
+            segment_labels: %{},
             diagnostics: [],
             assumptions: [],
             # closures: %{id, arity, ncap, op}
@@ -926,6 +927,7 @@ defmodule GlaPlus.Compiler do
       private_mfas: nil,
       defs: if(opts[:branches], do: [GlaPlus.Coverage.helpers()], else: []),
       segments: [],
+      segment_labels: %{},
       diags: [],
       assumptions: MapSet.new(),
       funs: [],
@@ -1011,6 +1013,7 @@ defmodule GlaPlus.Compiler do
          branches: st.branches,
          defs: Enum.reverse(st.defs),
          segments: Enum.reverse(st.segments),
+         segment_labels: st.segment_labels,
          diagnostics: Enum.reverse(st.diags),
          assumptions: Enum.sort(st.assumptions),
          funs: Enum.reverse(st.funs),
@@ -1462,7 +1465,15 @@ defmodule GlaPlus.Compiler do
     # Segments keep their own names in states. Their dispatcher follows
     # all definitions. Only the loop below also calls a segment directly.
     text = "\\* #{what}\n#{name}(self, e, #{r}, h) ==\n#{indent(lets <> body)}"
-    update(&%{&1 | defs: [text | &1.defs], segments: [name | &1.segments]})
+
+    update(fn st ->
+      %{
+        st
+        | defs: [text | st.defs],
+          segments: [name | st.segments],
+          segment_labels: Map.put(st.segment_labels, name, what)
+      }
+    end)
   end
 
   defp assume(text), do: update(&%{&1 | assumptions: MapSet.put(&1.assumptions, text)})

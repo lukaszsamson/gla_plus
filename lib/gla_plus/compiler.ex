@@ -414,23 +414,22 @@ defmodule GlaPlus.Compiler do
       else: MapSet.union(own, Process.get(:gla_lib_mods, MapSet.new()))
   end
 
+  @enumerable_impls [
+    Enumerable.List,
+    Enumerable.Map,
+    Enumerable.Range,
+    Enumerable.MapSet,
+    Enumerable.Function,
+    Enumerable.Stream
+  ]
+
   defp otp_callbacks(modules, beam_dirs) do
     atoms = modules |> Enum.flat_map(&module_atoms(&1, beam_dirs)) |> MapSet.new()
 
-    # (Supervisor.Default: what Supervisor.start_link/2 hands to :supervisor)
-    # (and the implementations of Enumerable: Enum calls reduce/3 of the
-    # module that Enumerable.count/1 or slice/1 names)
+    # Supervisor.start_link/2 hands Supervisor.Default to :supervisor.
     Enum.uniq(
-      [
-        Supervisor.Default,
-        Enumerable.List,
-        Enumerable.Map,
-        Enumerable.Range,
-        Enumerable.MapSet,
-        Enumerable.Function,
-        Enumerable.Stream,
-        GlaPlus.Models.TaskStream
-      ] ++ for({m, cbs} <- @otp_callbacks, m in atoms, cb <- cbs, do: cb)
+      [Supervisor.Default, GlaPlus.Models.TaskStream | @enumerable_impls] ++
+        for({m, cbs} <- @otp_callbacks, m in atoms, cb <- cbs, do: cb)
     )
   end
 
@@ -3500,6 +3499,10 @@ defmodule GlaPlus.Compiler do
     :cerl.c_let([fv], f, body)
   end
 
+  defp task_stream_impl? do
+    Process.get(:gla_task_stream) == true and not Process.get(:gla_source_stream)
+  end
+
   # Enumerable.fun(Value, ...) as a case on what Value is.
   defp enumerable_dispatch(fun, [value | rest]) do
     x = :cerl.c_var(:"gla$e")
@@ -3519,7 +3522,7 @@ defmodule GlaPlus.Compiler do
     # (what Task.async_stream returns in the model: only in a scenario that
     # has one)
     tasks =
-      if Process.get(:gla_task_stream) == true and not Process.get(:gla_source_stream),
+      if task_stream_impl?(),
         do: [
           :cerl.c_clause(
             [:cerl.c_alias(x, struct.(GlaPlus.Models.TaskStream))],
@@ -4980,6 +4983,26 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  # Enum calls module.reduce/3 on the {:error, module} returned by
+  # Enumerable.count, member? or slice. Only an implementation selected
+  # by enumerable_dispatch can give it that module. Including unrelated
+  # reducers here can pull in the whole task supervisor for a plain `in`.
+  # A stub of the protocol or an implementation can name another module.
+  defp callback_mods(Enum, :reduce, 3) do
+    impls =
+      if task_stream_impl?(),
+        do: [GlaPlus.Models.TaskStream | @enumerable_impls],
+        else: @enumerable_impls
+
+    if Enum.any?(Process.get(:gla_stubs), fn {{mod, _, _}, _} ->
+         mod == Enumerable or mod in impls
+       end),
+       do: value_mods(Enum),
+       else: impls
+  end
+
+  defp callback_mods(caller, _, _), do: value_mods(caller)
+
   # `mod.fun(args)` with the module held in a variable: how a behaviour
   # calls its callback module. The module is one of the scenario's modules
   # that define fun/arity, so the call becomes a choice among them on the
@@ -4989,7 +5012,7 @@ defmodule GlaPlus.Compiler do
     here = Process.get(:gla_loc)
 
     candidates =
-      value_mods(ctx.mod)
+      callback_mods(ctx.mod, fun, arity)
       |> Enum.filter(fn mod ->
         {mod, fun, arity} not in ctx.stack and
           (match?({:ok, _}, fun_def(mod, fun, arity)) or private?({mod, fun, arity}))

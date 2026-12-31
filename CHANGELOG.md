@@ -22,6 +22,18 @@
   `when:` or the link between the nodes was missing.
 - `states` of a result is there for every counterexample found with
   `async_signals: :all`, also without `nodes:`.
+- `:pg`: joins and leaves that come between the two messages with which two
+  scopes meet are modelled. A check passed, "exhaustive", a program that takes
+  for granted that the first join it is told of names the first member. On OTP 27
+  and 28 a monitor is never told of a member that was there before, and a leave
+  at that moment ends the other scope with `badkey` (reported as a crash). OTP 29
+  tells of the later member first, or of a leave without a join, and can keep a
+  group that has no members. Checks in which a scope starts while that of
+  another node runs have up to about twice the states, and can have more ends.
+- `:pg.monitor/2` and `:pg.monitor_scope/1`: an update from another node that
+  takes several members out of watched groups no longer stops the check.
+- The replay of a trace says that it cannot hold a scope of `:pg` between those
+  two messages.
 
 ## 0.1.0-beta.4
 

@@ -11751,3 +11751,132 @@ Tests: `test/step222_replay_test.exs`, `test/step222_vacuous_law_test.exs`.
 On step 221 24 of the 65 tests in the new and changed files fail. With ten runs of every script on OTP 28 all
 verdicts are the expected ones: 130 `REPRODUCED`, 130 `REPRODUCED WITH DELAYED MESSAGES`, 7 of a matched outcome, and 60
 `COULD NOT REPLAY`, from four scripts that the tests have spoilt and two whose property sees a signal on its way.
+## Step 220: what is told between the two messages with which two scopes of `:pg` meet
+
+A monitor of `:pg` on one node, a scope that starts on another, two joins there: "the first join that is
+told names the first member" passed, exhaustive, on the three releases. It is wrong on all three.
+
+### What OTP does
+
+`pg.erl` (the same in 27.3.4.21 and 28.5.0.11) and `data_publisher.erl` (29.2.1). A scope that starts sends
+`discover` to the scopes that are there. One that is asked answers with all its members (`sync`, on 29
+`local_data`) and, if it does not know who asks, sends a `discover` back: two messages, one behind the
+other. From the first on the new scope knows its peer and tells it of each join and leave. It answers with
+its own members at the second. A join or leave between the two arrives first, by itself, and the answer
+after it:
+
+- OTP 27 and 28, `sync_groups/5`: a group of which the scope has members of that peer already is replaced,
+  and nobody is told. **The member that was there before is never announced**, though `get_members` and later
+  snapshots have it. `leave_remote/3` calls `maps:get(Group, Map)`: **a leave from a group of which it has
+  nothing of that peer ends the scope** with `{badkey, Group}`.
+- OTP 29: the answer is compared with what is there, and the monitor is told of the earlier member after the
+  later one. A leave is told without a join before it, and if nobody is in the group,
+  `ets:insert(Scope, {Group, Add, []})` with `Add = []` **makes a group with no members**, which stays in
+  `which_groups/1` and in the snapshot of `monitor_scope/1` (a second such leave removes it).
+
+Real nodes; 0 has joined, then what the first column says between the two messages:
+
+| between | 27 and 28 | 29 | model before | model now |
+|---|---|---|---|---|
+| nothing | join 0 | join 0 | the same | the same |
+| 1 joins | join 1; both are members | join 1, join 0 | join 0, join 1; or one message with both | has the nodes' |
+| 1 and 2 join in one call | join 1,2 | join 1,2; join 0 | as above | has the nodes' |
+| 1 joins another group | join 0 and join 1 | the same | the same | the same |
+| 0 leaves | the scope ends, nothing told | leave 0, empty group | nothing; or join 0, leave 0 | has the nodes' |
+| 0 leaves, the reader's node has a member too | leave 0, then the scope ends | leave 0 | as above | has the nodes' |
+| 0 dies | the scope ends | leave 0, empty group | as above | has the nodes' |
+| 0 leaves and joins | the scope ends | leave 0, join 0 | join 0; or join, leave, join | has the nodes' |
+| 1 joins, 0 leaves | join 1, leave 0 | the same | not that one | has the nodes' |
+| 1 joins and leaves | join 1, leave 1, join 0 | the same | not that one | has the nodes' |
+| two groups, monitor of the scope, 1 joins `red` | join 1 in `red`, join 0 in `blue`; 0 in `red` never | the same, and join 0 in `red` | not those | has the nodes' |
+| no monitor: 1 joins `red`, `get_members` | `[1]` | `[1]` | never 1 alone | has the nodes' |
+| no monitor: 1 joins `blue`, `red` is read | `[]` | `[]` | always 0 | has the nodes' |
+
+"Has the nodes'": the ends of the model contain it. The other ends are the runs in which the join comes at
+another time. On three nodes each pair of scopes meets by itself (real nodes only: a third node that knew the
+new scope was told of both joins while the first missed one; the model did not finish within 300 s).
+
+There is no such time for the members of the older scope, which gets the question of the new one first, nor
+where a link is made between two scopes that run: each is told of the link before anything that comes over it
+(`net_kernel:monitor_nodes/1`), and its own question is the first message.
+
+**It needs no hook.** A scope that starts on a second node whose processes join at once, with no process
+suspended or traced: the join of the first member was never told in 192 of 1,000 rounds on OTP 27 and in 249 of
+1,000 on 28, with all members in `get_members`. On 29 all were told, the later first in 999.
+
+### The model
+
+The two messages are no steps. The queue of updates that a scope has from another node says of each update what
+is certain when it is made (the scope that sends it may not know this one; may not have been asked back; knows
+it), and `PgTakes` gives what it can have been when it is taken: part of an answer, a change between the two
+messages (`PgBetween`), the answer after those (`PgAfter`), or a change as such. In between the state has the
+members that the answer will have (`pg_held`). `GlaOtp` selects what each release makes of it. On OTP 27 and 28
+the scope can end (`pg_ends`), with its links and monitors.
+
+An update is only taken as one between the messages while nothing says that the other scope has answered: what is
+known by then is `met` and `pg_asks` of each pair of scopes. A new link gives no such update.
+
+**Several members that leave in one update** were refused. The rule is clear. A call: one message with the list as
+the caller gave it, also with processes that are no members. The end of a link, a node or a scope: one message for
+each group, on 27 and 28 in the order that the group has here, on 29 in that of the other scope's own list (they
+differ only after a meeting as above). The death of a process: one message for each group. The order of the
+groups is that of a map's keys, and all are explored.
+
+**More than OTP does.** The second answer of step 219 can still come at any time on 27 and 28 (one end more in
+`scope_cut`/`two_groups`). **Less.** On OTP 29 `pg:leave/3` looks for the member in the caller's process and the
+scope does not look again: two calls for one member at once both answer `ok`, the leave is told twice and the
+empty group stays, on one node. In the model the check and the leave are one step.
+
+The replay of a trace says at such a step that it cannot hold the scopes there.
+
+### Cost
+
+Generated / distinct states of step 219's program (no monitor; n members of one group):
+
+| program | 27, 28 before | now | 29 before | now |
+|---|---|---|---|---|
+| the scope starts when all have joined, 1 | 624 / 204 | same | 624 / 204 | same |
+| 2 | 2,029 / 564 | same | 1,436 / 404 | same |
+| 3 | 9,985 / 2,404 | same | 3,260 / 804 | same |
+| 4 | 76,515 / 16,324 | same | 7,308 / 1,604 | same |
+| both run from the start, 1 | 7,918 / 1,760 | 15,545 / 3,352 | 7,918 / 1,760 | 15,545 / 3,352 |
+| 2 | 55,983 / 10,440 | 89,597 / 16,344 | 23,147 / 4,616 | 42,035 / 8,216 |
+| 3 | 335,057 / 52,904 | 560,349 / 87,960 | 63,292 / 11,464 | 109,109 / 19,480 |
+
+The three programs in which both run from the start passed `:one_outcome` and are counterexamples now: they wait
+for a member of one group and count those of another, and the first can be told between the messages. That is why
+programs without a monitor and with one member in a group could not keep their counts: real nodes show it to
+them (the last line of the table above).
+
+### OTP 29 beside the model
+
+- Two nodes that meet again: a link that goes and comes back with joins on both sides, a scope that is killed and
+  starts again: the nodes do what the model has (the link: one end on 29, two orders on 27 and 28).
+- Random joins, leaves and deaths on three nodes, as such, with links cut and with scopes restarted, 80 rounds each,
+  no hook: at rest members, groups and the news of the monitors agreed, and no join was told twice. A leave was told of
+  a process whose join was not in 14, 2 and 8 rounds. In the rounds with restarts the
+  monitors were made while the other nodes joined and left: each had every member once, in its snapshot or in a
+  message.
+- The empty group is against the documentation: "Groups are automatically created when any process joins, and are
+  removed when all processes leave the group", and of `leave/3` "If the process is not a member of the group,
+  `not_joined` is returned". On one node it is new in OTP 29.
+
+**For upstream.** The join that is lost and the scope that ends are fixed in OTP 29: no report. The order in 29, later
+before earlier, is within the documentation: the views of the nodes "may temporarily diverge", and "may receive updates
+in a different order". The empty group has a draft.
+
+### Tests
+
+`test/step220_pg_meet_test.exs`. On real nodes bob's scope takes the genuine `discover` of alice's scope out of its
+mailbox (`:sys.replace_state/2`), and gets it again when he has done what comes between: no message is made up and
+none is lost, and no test waits for a time. Each case asserts the result of the nodes and all ends of the model.
+With the kernel before this step 17 of the 23 fail on OTP 28.
+
+Changed expectations:
+
+| test | before | now | why |
+|---|---|---|---|
+| 167, a process that leaves two groups in one update | refused | two ends, the two orders of the groups | modelled |
+| 219, `told_waits`/`joins_unknown`, 27 and 28 | the ends | the same ends and a `Deadlock` | alice waits for a join that is never told |
+| 219, the same, 29 | 2 ends | also `[[0], [1]]` | later before earlier |
+| 219, `told_nothing`/`joins_and_leaves` | 2 ends | also the end of her scope (27, 28), `:leave` (29); `allow_crash: true` | a leave between the messages |

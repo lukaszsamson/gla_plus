@@ -121,11 +121,16 @@ defmodule GlaPlus.Step167PgMonitorTest do
     end
   end
 
+  # (it was refused; one message for each group, and which one comes first is
+  # the order of a map: only the first is read here)
   @tag :full
-  test "a process that leaves two groups in one update from another node: refused" do
-    r = two(:scope_cut, :join_both)
-    assert r.kind == :unsupported, Check.format(r)
-    assert r.reason =~ "remote update with multiple membership changes"
+  test "a process that leaves two groups in one update from another node", %{dir: dir} do
+    r = two(:scope_cut, :join_both, bounds: %{max_spawns: 3, max_mailbox: 8})
+    assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
+    assert r.exhaustive, Check.format(r)
+    ends = for t <- r.terminals, uniq: true, do: TwoNodes.norm({t.alice, t.bob})
+    assert Enum.sort(ends) == [{{:ok, :blue}, {:ok, :joined}}, {{:ok, :red}, {:ok, :joined}}]
+    assert real(dir, :scope_cut, :join_both, 3) -- ends == []
   end
 
   @tag :full

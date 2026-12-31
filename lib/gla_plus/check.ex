@@ -3585,6 +3585,10 @@ defmodule GlaPlus.Check do
   defp describe_in("killed", _), do: "killed by an exit signal"
   defp describe_in("pg_sync", _), do: "the scope receives a peer membership update"
 
+  defp describe_in("pg_ends", _),
+    do:
+      "the scope ends with badkey: a peer tells it of a leave from a group of which it has not told it yet"
+
   defp describe_in("pg_again", _),
     do:
       "the scope receives a second answer of a peer, with the members in the order of their pids"

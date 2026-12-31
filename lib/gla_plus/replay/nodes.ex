@@ -1458,6 +1458,15 @@ defmodule GlaPlus.Replay.Nodes do
           NameServers.connects!(w.gn, n)
           {%{base | do: :connect} |> Map.put(:links, links(vars)), w}
 
+        # (nothing here holds a scope between the two messages, and a scope
+        # that ends takes its node's members with it)
+        act == "pg_ends" or
+            (act == "pg_sync" and (meeting?(before, last["p"]) or meeting?(vars, last["p"]))) ->
+          cannot(
+            n,
+            "#{line.text}: a scope of :pg is told something between the two messages with which it meets another one, and when those are handled is up to the real scopes"
+          )
+
         act == "pg_sync" ->
           {pg_sync(base, before, vars, last["p"]), w}
 
@@ -1899,6 +1908,13 @@ defmodule GlaPlus.Replay.Nodes do
   defp pg_scope?(vars, p) do
     {:set, scopes} = Value.get(vars["sys"], "pgs")
     Enum.any?(scopes, fn [_, pid] -> pid == p end)
+  end
+
+  defp meeting?(vars, p) do
+    case vars["pgNet"] |> Value.get(p) |> Value.get("pg_meet") do
+      {:fun, peers} -> Enum.any?(peers, fn {_, m} -> Value.get(m, "pg_held") != {:set, []} end)
+      _ -> false
+    end
   end
 
   defp pg_sync(base, before, vars, p) do

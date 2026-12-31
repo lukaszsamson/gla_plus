@@ -40,8 +40,19 @@ defmodule GlaPlus.Step219PgOrderTest do
     Check.run(scenario, one_outcome_trace: false)
   end
 
-  # every end of the model, as {alice's, bob's}
-  defp ends(r) do
+  # Every end of the model, as {alice's, bob's}. Two of the programs have a
+  # run in which the scopes meet between the joins (docs/STEP41.md, step
+  # 220): up to OTP 28 alice is never told of the first and waits for ever,
+  # or her scope ends, and she with it. OTP 29 tells her later, or of a leave
+  # alone (@met_between).
+  defp ends(r, left \\ nil)
+
+  defp ends(r, :told_waits) when @by_pid do
+    assert r.kind == :counterexample and r.property == "Deadlock", Check.format(r)
+    for %{alice: {:ok, a}, bob: {:ok, b}} <- r.terminals, uniq: true, do: {a, b}
+  end
+
+  defp ends(r, _) do
     assert r.exhaustive and r.property in [nil, "one_outcome"], Check.format(r)
     ends = r.terminals |> Enum.map(&{&1.alice, &1.bob}) |> Enum.uniq() |> Enum.sort()
     assert r.kind == if(length(ends) == 1, do: :pass, else: :counterexample), Check.format(r)
@@ -91,6 +102,8 @@ defmodule GlaPlus.Step219PgOrderTest do
     {:told_nothing, :joins_and_leaves, :ok, :nothing, :nothing, [], [:join]}
   ]
   @fast [{:reads, :one_call}, {:told_waits, :joins_unknown}]
+  # what the model has beside that on OTP 29 (step 220)
+  @met_between %{told_waits: [[[0], [1]]], told_nothing: [:leave]}
 
   for {left, right, bobs, by_pid, by_join, others, always} <- @cases do
     if {left, right} not in @fast, do: @tag(:full)
@@ -99,11 +112,12 @@ defmodule GlaPlus.Step219PgOrderTest do
       bobs = unquote(Macro.escape(bobs))
       others = if @by_pid, do: unquote(Macro.escape(others)), else: []
       beam = if @by_pid, do: unquote(Macro.escape(by_pid)), else: unquote(Macro.escape(by_join))
-      expected = Enum.uniq([beam | others ++ unquote(Macro.escape(always))])
+      between = if @by_pid, do: [], else: unquote(Macro.escape(@met_between[left] || []))
+      expected = Enum.uniq([beam | others ++ between ++ unquote(Macro.escape(always))])
 
       assert real(dir, unquote(left), unquote(right)) == {beam, bobs}
-      r = model(unquote(left), unquote(right))
-      assert ends(r) == Enum.sort(for e <- expected, do: {e, bobs})
+      r = model(unquote(left), unquote(right), %{allow_crash: unquote(left) == :told_nothing})
+      assert ends(r, unquote(left)) |> Enum.sort() == Enum.sort(for e <- expected, do: {e, bobs})
     end
   end
 
@@ -135,10 +149,11 @@ defmodule GlaPlus.Step219PgOrderTest do
           0
         )
 
-      others = if @by_pid, do: unquote(Macro.escape(others)), else: always
+      between = unquote(Macro.escape(@met_between[left] || []))
+      others = if @by_pid, do: unquote(Macro.escape(others)), else: always ++ between
       expected = Enum.uniq([if(@by_pid, do: by_pid, else: by_join) | others])
       r = model(unquote(left), unquote(right), %{pg_order: :by_start})
-      assert ends(r) == Enum.sort(for e <- expected, do: {e, bobs})
+      assert Enum.sort(ends(r, unquote(left))) == Enum.sort(for e <- expected, do: {e, bobs})
       assert Enum.any?(r.assumptions, &(&1 =~ "pg_order: :by_start")) == @by_pid
     end
   end

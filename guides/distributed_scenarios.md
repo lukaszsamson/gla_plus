@@ -264,9 +264,28 @@ What the model has between nodes:
   reference for subsequent join and leave messages. The same observer
   cannot monitor the same group or scope twice. Until the two scopes
   have met, joins come in one message for each group, and a process that
-  has left again is not mentioned. The checker refuses an update from
-  another node that takes several processes out of groups that are
-  watched; changes of other groups do not count.
+  has left again is not mentioned. Several processes that leave in one
+  call are in one message, as the call lists them. When a link, a node or
+  a scope ends there is one message for each group, in every order of the
+  groups.
+
+  Two scopes meet with two messages. A process of the scope that started
+  later can join or leave between them, and the other node is told of that
+  before it has the members that were there earlier. A check has these
+  runs, without a monitor too: a reader can see the later member alone, or
+  a group that was joined later and not the earlier one.
+
+  | between the two messages | OTP 27 and 28 | OTP 29 |
+  |---|---|---|
+  | a second process joins a group | the monitor is told of it, and never of the first | told of the second, then of the first |
+  | a process leaves a group of which the other scope has no member of that node | the other scope ends with `{:badkey, group}`, and so do the processes linked to it | told of the leave, without a join. If the group had nobody else, it stays in `which_groups` with no members |
+
+  So do not derive the members from the joins alone: after the first
+  message about a group, read `get_members`. A scope that ends with
+  `badkey` is reported as a crash (`NoCrash`); `allow_crash: true` lets
+  the check go on. In OTP 29 `:pg.leave` can also answer `:ok` twice when
+  two processes make the same member leave at once, which the model does
+  not have.
 - `:global` names, locks and transactions (below).
 
 `view.connected` is `true` while every node sees every other (always,
@@ -934,11 +953,6 @@ reached:
 - a second join of a `:pg` group by one process;
 - a second `:pg.monitor` of a group, or `:pg.monitor_scope` of a scope,
   by a process that has one already;
-- an update from another node that takes two or more members out of
-  groups that a `:pg` monitor on this node watches: two processes that
-  leave a watched group in one call, or are cut off with it, or two
-  watched groups (with `monitor_scope` all are) of a process that is cut
-  off. Changes of groups that nobody watches do not count;
 - `Node.list(:known)`, which can include disconnected nodes,
   `:net_kernel.monitor_nodes/2` with options beyond a single
   `node_type` keyword, a second

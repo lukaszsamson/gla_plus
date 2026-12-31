@@ -85,7 +85,7 @@ GlaStepOf(gla_any) ==
        [] a \in {"gn_sync", "gn_resolve", "gn_apply", "gn_erase", "gn_insync", "gn_stuck"} -> gla_if("exchange", TRUE)
        [] a \in {"gn_resolved", "gn_abort"} -> gla_if("resolved", TRUE)
        [] a = "gn_down" -> gla_if("namedown", TRUE)
-       [] a = "pg_sync" -> {<<"pg", p, NoProc>>}
+       [] a \in {"pg_sync", "pg_ends"} -> {<<"pg", p, NoProc>>}
        [] OTHER -> {}
 GlaConditions ==
   {<<k, NoProc, NoProc>> : k \in {"bury", "late", "timer", "tick", "pgforget", "rgforget", "unlock", "connect",

@@ -11602,3 +11602,27 @@ The changed tests with real nodes ten times on OTP 28: 27 passed each time.
 With `pg_order:` and on top of the step before: those files on OTP 28 with the full tier 607 passed; the
 file of this step 31 passed on each of the other two pairs; `scripts/check.sh` 823 passed. The default list
 of `scripts/compare_checks.sh` has 104 checks, and 22 differ, in the two new parts of a state only.
+
+## Steps 218 and 219 and what came with them: validation
+
+Merged onto `1c4f52b`: the guides after the review round, step 218,
+`codex/terminal-interleavings` (`8697c8f`), the names the kernel had taken from
+users, and step 219.
+
+**Matrix on `57ca73a`:**
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,414 | 0 | 1,058 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,416 | 0 | 1,470 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,416 | 0 | 1,093 s |
+
+**The tests tagged `:upstream`** (`SLOW=0 scripts/upstream.sh`, OTP 28), which no
+gate runs: 259 passed, 0 failed. They had 19 failures on `7be15e6`; a run of
+them by hand belongs to the end of a round that changes the kernel.
+
+**Open.** Step 119's limit of 10 s on real nodes; a join that a monitor of `:pg`
+may never hear of on OTP 27 and 28 (read in `pg.erl`, not seen); the plain
+words that the kernel took from users before step 183; `max_stack` of 16, which
+code that calls a closure and reads a table reaches sooner since step 215;
+step 92's search of all ends.

@@ -9,8 +9,8 @@ defmodule GlaPlus.Diff do
     def results(view), do: view.result
   end
 
-  # No distribution, even for the check. Load the scenario just once and
-  # run its compiled files unchanged in a fresh VM for each trial.
+  # Load the scenario once in an unnamed peer. Each trial gets a fresh
+  # VM or group of VMs and the very same compiled files.
   def run(path, trials, timeout, mode \\ :returns) do
     with {:ok, s, beams, ends} <- peer(&model(&1, path, mode)) do
       sample(s, beams, ends, trials, timeout, mode)
@@ -74,7 +74,7 @@ defmodule GlaPlus.Diff do
 
   defp sample(s, beams, ends, trials, timeout, mode) do
     Enum.reduce_while(1..trials, MapSet.new(), fn i, seen ->
-      case peer(&call(&1, :trial, [s, beams, i, mode], timeout)) do
+      case sample_once(s, beams, i, timeout, mode) do
         {:ok, outcome} ->
           if MapSet.member?(ends, outcome) do
             {:cont, MapSet.put(seen, outcome)}
@@ -91,6 +91,12 @@ defmodule GlaPlus.Diff do
       other -> other
     end
   end
+
+  defp sample_once(%{nodes: []} = s, beams, index, timeout, mode),
+    do: peer(&call(&1, :trial, [s, beams, index, mode], timeout))
+
+  defp sample_once(s, beams, index, timeout, mode),
+    do: GlaPlus.Diff.Nodes.run(s, beams, index, timeout, mode)
 
   @doc false
   def peer(fun, boot_timeout \\ 30_000, app_timeout \\ 15_000) do
@@ -131,8 +137,14 @@ defmodule GlaPlus.Diff do
     s = if is_struct(path, Scenario), do: path, else: Scenario.load(path)
 
     cond do
-      s.nodes != [] ->
-        {:incomplete, "only one node is supported"}
+      s.nodes != [] and s.restart != [] ->
+        {:incomplete, "cannot compare node restarts"}
+
+      s.nodes != [] and (s.servers != [] or s.statems != []) ->
+        {:incomplete, "distributed trials require a clients-only scenario"}
+
+      s.nodes != [] and mode not in [:returns, :exits] ->
+        {:incomplete, "--#{mode} is only supported on one node"}
 
       s.clients == [] ->
         {:incomplete, "no clients to observe"}
@@ -222,7 +234,13 @@ defmodule GlaPlus.Diff do
     case Check.run(projected) do
       %{kind: :pass, exhaustive: true, terminals: [_ | _] = ends, elixir_terminals: ^elixir} ->
         clients = Keyword.keys(s.clients)
-        projection = if mode == :resources, do: {:resources, clients}, else: mode
+
+        projection =
+          cond do
+            mode == :resources -> {:resources, clients}
+            mode == :returns and s.nodes != [] -> :distributed_returns
+            true -> mode
+          end
 
         outcomes =
           for results <- ends, into: MapSet.new() do
@@ -276,7 +294,7 @@ defmodule GlaPlus.Diff do
     do: outcome(name, Map.fetch!(results, name), mode, :model)
 
   @doc false
-  def trial(s, beams, index, mode \\ :returns) do
+  def trial(s, beams, index, mode \\ :returns, ready \\ &Function.identity/1) do
     for {m, bin} <- beams, do: {:module, ^m} = :code.load_binary(m, ~c"gla.diff", bin)
     ref = make_ref()
     parent = self()
@@ -289,7 +307,7 @@ defmodule GlaPlus.Diff do
         {name, pid, mon}
       end
 
-    pids = Map.new(clients, fn {name, pid, _} -> {name, pid} end)
+    pids = ready.(Map.new(clients, fn {name, pid, _} -> {name, pid} end))
     pids = start_servers(s.servers, GenServer, s.registered, pids)
     pids = start_servers(s.statems, :gen_statem, s.registered, pids)
 

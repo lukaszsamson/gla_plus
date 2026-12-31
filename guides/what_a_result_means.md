@@ -218,8 +218,8 @@ update. By default server state, mailboxes and the order of operations
 are outside the comparison.
 
 Run trusted code only. The scenario and its files are loaded in a fresh
-VM. Each trial starts another unnamed VM and uses the same compiled
-files. This isolates process names and tables. Files and other external
+VM. Each trial uses the same compiled files. On one node it starts
+another unnamed VM. This isolates process names and tables. Files and other external
 resources remain shared. The command starts clients waiting, then starts
 GenServers followed by state machines in list order before releasing the
 clients. The first client released rotates on each trial. A server can
@@ -266,10 +266,10 @@ name can change owners, so monitoring by name stops this comparison.
 It counts tables without comparing their contents or identity.
 A resource that disappeared before the snapshot is outside this check.
 
-Use a one-node scenario with an exhaustive search and no stubs,
-replacement `ebin` paths or disabled safety checks. Return plain data.
+Use an exhaustive search and no stubs, replacement `ebin` paths
+or disabled safety checks. Return plain data.
 The command cannot compare pids, references, ports or functions.
-By default each trial gets five seconds after boot.
+By default each trial gets five seconds after boot and link setup.
 Change that with `--timeout SECONDS`. Each peer has 30 seconds to boot
 and 15 seconds to start Elixir. A timeout in either phase makes the
 comparison incomplete. Loading the scenario and compiling its files
@@ -285,6 +285,50 @@ of overhead.
 - **2** means the comparison was incomplete. A model without exhaustive
   results, an unexpected client crash or a trial timeout can cause this.
 - **3** means the command could not run, for example a missing file.
+
+### Sampling on two or three nodes
+
+`mix gla.diff examples/accounting/batch.exs --trials 3` compares the joint
+returns of the requester and responder. As on one node, the command
+replaces the laws of the scenario. A message left in the requester's
+mailbox has no effect on a comparison of its return value.
+
+With `nodes:`, each trial starts fresh loopback peers. It checks the
+initial links before releasing any client. `links:`, `auto_connect:` and
+`connect_all:` have the same meanings as in the scenario. Each peer can
+run several clients. The first peer released rotates between trials.
+Peers report over standard I/O even after a disconnect. One timeout
+covers the whole trial after link setup.
+
+Pass a client as `{:pid, :bob}` and obtain its node with `node(bob)`.
+A literal `:right` in the program remains that atom on the BEAM.
+Actual node names in the results are mapped back to the scenario's
+names. Avoid comparing the spelling or order of node names, since
+the real names change with each trial.
+
+To compare a monitor history, return the notifications in receive
+order. For example, a subscriber that knows the member pid can record
+each change with a helper like this one.
+
+```elixir
+defp event(ref, member) do
+  receive do
+    {^ref, action, :red, [^member]} -> {action, node(member)}
+  end
+end
+```
+
+If the subscriber returns `[event(ref, bob), event(ref, bob)]`, a
+join followed by a leave differs from two joins. A missing notification
+that leaves the subscriber blocked makes the trial incomplete. No
+ordering between the observations of different clients is inferred.
+
+Use only `clients:` as the initial processes, with the default return
+comparison or `--exits`. Clients can start other processes themselves.
+Node stops and starts are outside this mode. A call to
+`GlaPlus.Node.stop/1` or `start/1` can leave a trial waiting until its
+timeout. The command refuses `restart:`, `servers:`, `statems:`,
+`--mailboxes` and `--resources` on multiple nodes.
 
 ### Checking arguments and option lists
 

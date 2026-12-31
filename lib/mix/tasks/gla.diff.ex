@@ -15,11 +15,18 @@ defmodule Mix.Tasks.Gla.Diff do
   difference if the BEAM returns. A later command error still leaves
   status 1 after a difference. Use `--case N` to run one case.
 
-  In scenario mode, compares the clients' joint return values on one node. The model
-  enumerates all such results in bounds, replacing the scenario's
-  properties and observation. Each real trial starts a fresh VM,
-  with the same compiled files. The default is ten trials, each
-  with up to five seconds once the VM is up.
+  In scenario mode, compares the clients' joint return values on one,
+  two or three nodes. The model enumerates all such results in bounds,
+  replacing the scenario's properties and observation. Each trial starts
+  fresh VMs with the same compiled files. The default is ten trials,
+  each with up to five seconds after VM and link setup.
+
+  With `nodes:`, use client processes only, optionally with `--exits`.
+  Trials start peers on loopback with the scenario's initial links.
+  Use `node(pid)` to address a peer. Node names in results become the
+  scenario names. To observe monitor notifications, have the client
+  return them in order using plain data. Node stops, restarts and
+  distributed mailbox and resource snapshots are outside this comparison.
 
   BEAM trials cannot enforce `timer_budgets:`. They also start servers
   one at a time. If a server after the first is in `registered:`, the

@@ -839,7 +839,16 @@ find each other the name servers resolve the conflict. If the connection
 drops again during a custom resolver callback, the name server cancels
 the resolver. The callback can still take steps before the kill arrives.
 An exchange after reconnection can start a fresh resolver, so allow a
-spawn slot for each invocation. A conflict between two processes of one
+spawn slot for each invocation.
+
+On three nodes the callback may run by RPC on the third node. The
+model starts it directly and does not schedule the RPC request and
+reply as separate messages. It therefore skips races with those messages
+in flight. Once either name server abandons the exchange, the model
+discards the answer, even if the worker goes on and finishes. If only
+the RPC connection breaks, the other side's registration wins.
+
+A conflict between two processes of one
 node is unsupported. [The environment](scenarios_and_properties.md#the-environment)
 in the guide "Scenarios and properties" has the details.
 

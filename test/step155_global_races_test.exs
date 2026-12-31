@@ -536,6 +536,11 @@ defmodule GlaPlus.Step155GlobalRacesTest do
     r = two("cut_resolver", :cut_resolver, :take_name, bounds: %{max_spawns: 2})
     assert r.kind == :counterexample and r.property == "one_outcome", Check.format(r)
 
+    assert Enum.any?(r.assumptions, fn text ->
+             text =~ "custom :global resolvers" and text =~ "separate RPC request" and
+               text =~ "discards the answer"
+           end)
+
     killed = %{alice: {:ok, :killed}, bob: {:ok, :yes}}
     taken = %{alice: {:ok, :no_conflict}, bob: {:ok, :taken}}
     assert ends(r) == Enum.sort([killed, taken])

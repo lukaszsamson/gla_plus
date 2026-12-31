@@ -267,7 +267,9 @@ defmodule GlaPlus.Step104GroupPublishedIssuesTest do
               min_int: -10_000_000,
               max_int: 10_000_000,
               max_spawns: 2,
-              max_timer_fires: 8
+              max_timer_fires: 8,
+              # 17 calls inside each other, of the shard's own code
+              max_stack: 32
             },
             timeout: 1300,
             workers: 4,

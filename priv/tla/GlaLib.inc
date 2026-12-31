@@ -55,8 +55,8 @@ GlaMergeSort(gla_s, i, j, gla_exact) ==
 SortTermSet(S) ==
   IF S = {} THEN <<>>
   ELSE IF Cardinality(S) > 8 THEN GlaMergeSort(GlaSetSeq(S, <<>>), 1, Cardinality(S), TRUE)
-  ELSE LET least == CHOOSE x \in S : \A y \in S : x = y \/ Less(x, y, TRUE)
-       IN  <<least>> \o SortTermSet(S \ {least})
+  ELSE LET gla_least == CHOOSE x \in S : \A y \in S : x = y \/ Less(x, y, TRUE)
+       IN  <<gla_least>> \o SortTermSet(S \ {gla_least})
 
 Less(a, b, gla_exact) ==
   IF TypeRank(a) # TypeRank(b) THEN TypeRank(a) < TypeRank(b)
@@ -79,27 +79,27 @@ Less(a, b, gla_exact) ==
               ConsLess(IF IsImp(a) THEN a.il ELSE a.l, IF IsImp(a) THEN a.it ELSE Nil,
                        IF IsImp(b) THEN b.il ELSE b.l, IF IsImp(b) THEN b.it ELSE Nil, gla_exact)
          [] IsMap(a)   ->
-              LET ka == SortTermSet(DOMAIN a.m)
-                  kb == SortTermSet(DOMAIN b.m)
-              IN  IF Len(ka) # Len(kb) THEN Len(ka) < Len(kb)
-                  ELSE IF ka # kb THEN SeqLess(ka, kb, TRUE)
-                  ELSE SeqLess([i \in 1..Len(ka) |-> a.m[ka[i]]],
-                               [i \in 1..Len(kb) |-> b.m[kb[i]]], gla_exact)
+              LET gla_ka == SortTermSet(DOMAIN a.m)
+                  gla_kb == SortTermSet(DOMAIN b.m)
+              IN  IF Len(gla_ka) # Len(gla_kb) THEN Len(gla_ka) < Len(gla_kb)
+                  ELSE IF gla_ka # gla_kb THEN SeqLess(gla_ka, gla_kb, TRUE)
+                  ELSE SeqLess([i \in 1..Len(gla_ka) |-> a.m[gla_ka[i]]],
+                               [i \in 1..Len(gla_kb) |-> b.m[gla_kb[i]]], gla_exact)
          [] Is(a, "b") -> BytesLess(a.b, b.b)
          [] OTHER -> Assert(FALSE, "GLA_UNSUPPORTED ordering of functions")
 
 \* Lists as cons cells: heads in order, then what is left of each.
-ConsLess(sa, ta, sb, tb, gla_exact) ==
+ConsLess(gla_sa, ta, gla_sb, gla_tb, gla_exact) ==
   LET rest(s, t) == IF s = <<>> THEN t ELSE IF t = Nil THEN TList(s) ELSE TImp(s, t)
   IN  \* ([] against a cell: [] is less.  Less would come back here with
       \* the same arguments when the cell belongs to an improper list.)
-      IF sa = <<>> /\ ta = Nil /\ sb # <<>> THEN TRUE
-      ELSE IF sb = <<>> /\ tb = Nil /\ sa # <<>> THEN FALSE
-      ELSE IF sa = <<>> \/ sb = <<>>
-      THEN rest(sa, ta) # rest(sb, tb) /\ Less(rest(sa, ta), rest(sb, tb), gla_exact)
-      ELSE IF Less(Head(sa), Head(sb), gla_exact) THEN TRUE
-      ELSE IF Less(Head(sb), Head(sa), gla_exact) THEN FALSE
-      ELSE ConsLess(Tail(sa), ta, Tail(sb), tb, gla_exact)
+      IF gla_sa = <<>> /\ ta = Nil /\ gla_sb # <<>> THEN TRUE
+      ELSE IF gla_sb = <<>> /\ gla_tb = Nil /\ gla_sa # <<>> THEN FALSE
+      ELSE IF gla_sa = <<>> \/ gla_sb = <<>>
+      THEN rest(gla_sa, ta) # rest(gla_sb, gla_tb) /\ Less(rest(gla_sa, ta), rest(gla_sb, gla_tb), gla_exact)
+      ELSE IF Less(Head(gla_sa), Head(gla_sb), gla_exact) THEN TRUE
+      ELSE IF Less(Head(gla_sb), Head(gla_sa), gla_exact) THEN FALSE
+      ELSE ConsLess(Tail(gla_sa), ta, Tail(gla_sb), gla_tb, gla_exact)
 
 TermLess(a, b) == Less(a, b, FALSE)
 
@@ -217,15 +217,15 @@ BinToExistingAtom(x) == IF ~Is(x, "b") THEN Err(TAtom("badarg"))
                         ELSE IF IsAtomName(x.b) THEN Ok(TAtom(BytesAtom(x.b)))
                         ELSE Err(Unsupported(-14))
 \* with an encoding given: utf8 as above, latin1 the same for ASCII names
-EncOk(enc) == enc \in {TAtom("utf8"), TAtom("unicode"), TAtom("latin1")}
-AtomToBinEnc(x, enc) == IF ~Is(x, "a") \/ ~EncOk(enc) THEN Err(TAtom("badarg"))
-                        ELSE IF enc = TAtom("latin1") /\ ~Ascii(AtomBytes(x.a)) THEN StrUnsup
+EncOk(gla_enc) == gla_enc \in {TAtom("utf8"), TAtom("unicode"), TAtom("latin1")}
+AtomToBinEnc(x, gla_enc) == IF ~Is(x, "a") \/ ~EncOk(gla_enc) THEN Err(TAtom("badarg"))
+                        ELSE IF gla_enc = TAtom("latin1") /\ ~Ascii(AtomBytes(x.a)) THEN StrUnsup
                         ELSE AtomToBin(x)
-BinToAtomEnc(x, enc) == IF ~Is(x, "b") \/ ~EncOk(enc) THEN Err(TAtom("badarg"))
-                        ELSE IF enc = TAtom("latin1") /\ ~Ascii(x.b) THEN StrUnsup
+BinToAtomEnc(x, gla_enc) == IF ~Is(x, "b") \/ ~EncOk(gla_enc) THEN Err(TAtom("badarg"))
+                        ELSE IF gla_enc = TAtom("latin1") /\ ~Ascii(x.b) THEN StrUnsup
                         ELSE BinToAtom(x)
-BinToExistingAtomEnc(x, enc) == IF ~Is(x, "b") \/ ~EncOk(enc) THEN Err(TAtom("badarg"))
-                                ELSE IF enc = TAtom("latin1") /\ ~Ascii(x.b) THEN StrUnsup
+BinToExistingAtomEnc(x, gla_enc) == IF ~Is(x, "b") \/ ~EncOk(gla_enc) THEN Err(TAtom("badarg"))
+                                ELSE IF gla_enc = TAtom("latin1") /\ ~Ascii(x.b) THEN StrUnsup
                                 ELSE BinToExistingAtom(x)
 \* inspect: as Elixir prints integers, atoms, strings, tuples, lists and
 \* maps (keys in term order); pids, references and functions by their
@@ -316,9 +316,9 @@ MapsValues(m)  == IF IsMap(m)
 \* A map iterator is an improper list with the map as its tail. Keep the
 \* remaining keys there, so map consumers can resume from maps:next/1.
 MapIt(ks, m) == TImp(<<TList(ks)>>, m)
-IsMapIt(it) == IsImp(it) /\ Len(it.il) = 1 /\ IsMap(it.it)
-               /\ (it.il[1] = TInt(0) \/ (IsList(it.il[1]) /\ \A k \in SeqSet(it.il[1].l) : HasKey(it.it, k)))
-ItKeys(it) == IF IsList(it.il[1]) THEN it.il[1].l ELSE MapKeysSeq(it.it)
+IsMapIt(gla_it) == IsImp(gla_it) /\ Len(gla_it.il) = 1 /\ IsMap(gla_it.it)
+               /\ (gla_it.il[1] = TInt(0) \/ (IsList(gla_it.il[1]) /\ \A k \in SeqSet(gla_it.il[1].l) : HasKey(gla_it.it, k)))
+ItKeys(gla_it) == IF IsList(gla_it.il[1]) THEN gla_it.il[1].l ELSE MapKeysSeq(gla_it.it)
 MapsIterator(m) == IF IsMap(m) THEN Ok(TImp(<<TInt(0)>>, m)) ELSE BadMap(m)
 MapsIteratorOrder(m, gla_order) ==
   IF ~IsMap(m) THEN BadMap(m)
@@ -335,8 +335,8 @@ MapsToList(m) == IF IsMap(m) THEN Ok(TList(MapPairsSeq(m)))
                  ELSE IF IsTup(m, 3) THEN LET r == MapsToList(Elem(m, 3)) IN
                    IF r.ok THEN Ok(TList(<<TTup(<<Elem(m, 1), Elem(m, 2)>>)>> \o r.v.l)) ELSE r
                  ELSE IF m = TAtom("none") THEN Ok(Nil) ELSE BadMap(m)
-MapsNext(it) == IF it = TAtom("none") \/ IsTup(it, 3) THEN Ok(it)
-                ELSE IF IsMapIt(it) THEN Ok(ItChain(ItKeys(it), it.it)) ELSE BadArg
+MapsNext(gla_it) == IF gla_it = TAtom("none") \/ IsTup(gla_it, 3) THEN Ok(gla_it)
+                ELSE IF IsMapIt(gla_it) THEN Ok(ItChain(ItKeys(gla_it), gla_it.it)) ELSE BadArg
 MapsRemove(k, m) == IF IsMap(m) THEN Ok(Restrict(m, DOMAIN m.m \ {k})) ELSE BadMap(m)
 MapsTake(k, m) == IF ~IsMap(m) THEN BadMap(m)
                   ELSE IF HasKey(m, k)
@@ -383,16 +383,16 @@ SetsIsSubset(a, b)    == IF IsMap(a) /\ IsMap(b) THEN Ok(Bool(DOMAIN a.m \subset
 \* process that has the key in that registry (h.rg: the entries)
 ViaReg(t) == IsTup(t, 3) /\ Elem(t, 1) = TAtom("via") /\ Elem(t, 2) = TAtom("Elixir.Registry")
              /\ IsTuple(Elem(t, 3)) /\ Len(Elem(t, 3).t) \in {2, 3}
-ViaIn(t, rg, alive) ==
-  LET hit == {e \in rg : e.reg = Elem(Elem(t, 3), 1) /\ e.key = Elem(Elem(t, 3), 2)
-                         /\ e.pid \in alive}
+ViaIn(t, gla_rg, gla_alive) ==
+  LET hit == {e \in gla_rg : e.reg = Elem(Elem(t, 3), 1) /\ e.key = Elem(Elem(t, 3), 2)
+                         /\ e.pid \in gla_alive}
   IN  IF hit = {} THEN "noproc" ELSE (CHOOSE e \in hit : TRUE).pid
 \* Such a name is for a registry that is started and has unique keys: of
 \* any other, Registry.whereis_name/1 raises ArgumentError (rgk: the
 \* registries, [name, kind, owner]).
-ViaBad(t, rgk, alive) ==
-  ViaReg(t) /\ ~\E e \in rgk : e.name = Elem(Elem(t, 3), 1) /\ e.kind = TAtom("unique")
-                                 /\ e.owner \in alive
+ViaBad(t, gla_rgk, gla_alive) ==
+  ViaReg(t) /\ ~\E e \in gla_rgk : e.name = Elem(Elem(t, 3), 1) /\ e.kind = TAtom("unique")
+                                 /\ e.owner \in gla_alive
 NameOf(x, h) == LET live == {e \in h.reg : e[1] = x /\ e[2] \in h.alive}
                 IN  IF ViaReg(x) THEN ViaIn(x, h.rg, h.alive)
                     ELSE IF live # {} THEN (CHOOSE e \in live : TRUE)[2] ELSE LET q == Resolve(x) IN IF q = "noproc" \/ GlaNodes = {} \/ h.sites[q] = h.site THEN q ELSE "noproc"
@@ -424,13 +424,13 @@ ModuleLoaded(x, gla_mods) ==
   ELSE Err(TTup(<<TAtom("$gla_unsupported"),
                   TAtom("erlang:module_loaded/1 of " \o x.a \o ", which is neither a module of the scenario nor of a library the model has: whether it is loaded is not known")>>))
 \* Process.whereis/1 (none = nil) and erlang:whereis/1 (undefined): atoms only
-WhereisA(x, none, h) == IF ~IsAtom(x) THEN BadArg
-                        ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(none)
+WhereisA(x, gla_noRegistration, h) == IF ~IsAtom(x) THEN BadArg
+                        ELSE IF Registered(x, h) THEN Ok(TPid(NameOf(x, h))) ELSE Ok(gla_noRegistration)
 
 \* process_info(pid, registered_name): `dead` for a process that is gone,
 \* `none` for one without a name (Erlang: undefined and []; Elixir: nil
 \* and {:registered_name, []})
-InfoRegName(x, dead, none, h) ==
+InfoRegName(x, dead, gla_noRegistration, h) ==
   IF ~IsPid(x) THEN BadArg
   ELSE LET q   == PidOf(x)
            dyn == {e \in h.reg : e[2] = q}
@@ -439,7 +439,7 @@ InfoRegName(x, dead, none, h) ==
            ELSE IF q \notin h.alive THEN Ok(dead)
            ELSE IF dyn # {} THEN tag((CHOOSE e \in dyn : TRUE)[1])
            ELSE IF StaticName(q) # Nil THEN tag(StaticName(q))
-           ELSE Ok(none)
+           ELSE Ok(gla_noRegistration)
 
 \* process_info(self(), links): the processes it is linked to (in the order
 \* of the scenario's processes; the BEAM's order is not specified). Of
@@ -490,17 +490,17 @@ FunN(f, n) == IsFun(f) /\ f.f[2] = n
 \* Each of these calls a closure, which may change the heap h, so the heap is
 \* passed along and returned: OkH(value, heap) or Err(reason).
 
-FoldSeq(self, s, acc, f, h) ==          \* f.(element, acc)
-  IF s = <<>> THEN OkH(acc, h)
-  ELSE CHOOSE gla_c \in {(IF r.ok THEN FoldSeq(self, Tail(s), r.v, f, r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(s), acc>>, h)}} : TRUE
+FoldSeq(self, s, gla_acc, f, h) ==          \* f.(element, acc)
+  IF s = <<>> THEN OkH(gla_acc, h)
+  ELSE CHOOSE gla_c \in {(IF r.ok THEN FoldSeq(self, Tail(s), r.v, f, r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(s), gla_acc>>, h)}} : TRUE
 
-FoldWhile(self, s, acc, f, h) ==        \* f returns {:cont, acc} or {:halt, acc}
-  IF s = <<>> THEN OkH(acc, h)
+FoldWhile(self, s, gla_acc, f, h) ==        \* f returns {:cont, acc} or {:halt, acc}
+  IF s = <<>> THEN OkH(gla_acc, h)
   ELSE CHOOSE gla_c \in {(IF ~r.ok THEN r
            ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) = TAtom("cont")
            THEN FoldWhile(self, Tail(s), Elem(r.v, 2), f, r.h)
            ELSE IF IsTup(r.v, 2) /\ Elem(r.v, 1) \in {TAtom("halt"), TAtom("suspend")} THEN OkH(Elem(r.v, 2), r.h)
-           ELSE ErrC(TAtom("error"), TAtom("function_clause"), r.h)) : r \in {ApplyFun(self, f, <<Head(s), acc>>, h)}} : TRUE
+           ELSE ErrC(TAtom("error"), TAtom("function_clause"), r.h)) : r \in {ApplyFun(self, f, <<Head(s), gla_acc>>, h)}} : TRUE
 
 MapSeq(self, s, f, done, h) ==
   IF s = <<>> THEN OkH(TList(done), h)
@@ -536,61 +536,61 @@ AnySeq(self, s, f, h) ==
            ELSE IF Truthy(r.v) THEN OkH(True, r.h) ELSE AnySeq(self, Tail(s), f, r.h)) : r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
 
 \* maps:fold/3: f.(key, value, acc), over keys in order
-FoldMap(self, ks, m, acc, f, h) ==
-  IF ks = <<>> THEN OkH(acc, h)
-  ELSE CHOOSE gla_c \in {(IF r.ok THEN FoldMap(self, Tail(ks), m, r.v, f, r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(ks), m.m[Head(ks)], acc>>, h)}} : TRUE
+FoldMap(self, ks, m, gla_acc, f, h) ==
+  IF ks = <<>> THEN OkH(gla_acc, h)
+  ELSE CHOOSE gla_c \in {(IF r.ok THEN FoldMap(self, Tail(ks), m, r.v, f, r.h) ELSE r) : r \in {ApplyFun(self, f, <<Head(ks), m.m[Head(ks)], gla_acc>>, h)}} : TRUE
 
-FoldIt(self, it, acc, f, h) ==
-  IF it = TAtom("none") THEN OkH(acc, h)
-  ELSE IF ~IsTup(it, 3) THEN BadMap(it)
-  ELSE CHOOSE c \in {(IF r.ok THEN FoldIt(self, Elem(it, 3), r.v, f, r.h) ELSE r) :
-                   r \in {ApplyFun(self, f, <<Elem(it, 1), Elem(it, 2), acc>>, h)}} : TRUE
+FoldIt(self, gla_it, gla_acc, f, h) ==
+  IF gla_it = TAtom("none") THEN OkH(gla_acc, h)
+  ELSE IF ~IsTup(gla_it, 3) THEN BadMap(gla_it)
+  ELSE CHOOSE c \in {(IF r.ok THEN FoldIt(self, Elem(gla_it, 3), r.v, f, r.h) ELSE r) :
+                   r \in {ApplyFun(self, f, <<Elem(gla_it, 1), Elem(gla_it, 2), gla_acc>>, h)}} : TRUE
 
 \* maps:merge_with/3: f.(key, value1, value2) for keys in both
-MergeWith(self, ks, a, acc, f, h) ==
-  IF ks = <<>> THEN OkH(acc, h)
+MergeWith(self, ks, a, gla_acc, f, h) ==
+  IF ks = <<>> THEN OkH(gla_acc, h)
   ELSE LET k == Head(ks)
-       IN  IF ~HasKey(a, k) THEN MergeWith(self, Tail(ks), a, acc, f, h)
-           ELSE CHOOSE gla_c \in {(IF r.ok THEN MergeWith(self, Tail(ks), a, MapPutRaw(acc, k, r.v), f, r.h)
-                    ELSE r) : r \in {ApplyFun(self, f, <<k, a.m[k], acc.m[k]>>, h)}} : TRUE
+       IN  IF ~HasKey(a, k) THEN MergeWith(self, Tail(ks), a, gla_acc, f, h)
+           ELSE CHOOSE gla_c \in {(IF r.ok THEN MergeWith(self, Tail(ks), a, MapPutRaw(gla_acc, k, r.v), f, r.h)
+                    ELSE r) : r \in {ApplyFun(self, f, <<k, a.m[k], gla_acc.m[k]>>, h)}} : TRUE
 
 \* Results are bound by ranging over a singleton set, not with LET: see the
 \* note on bind_result in the compiler (TLC's level analysis of lazy values).
 WithSeq(x, Op(_)) == CHOOSE gla_c \in {(IF s.ok THEN Op(s.v) ELSE s) : s \in {ToSeq(x)}} : TRUE
 
-EnumReduce(self, en, acc, f, h)      == IF en = Nil /\ ~FunN(f, 2) THEN Err(TAtom("function_clause"))
-                                        ELSE WithSeq(en, LAMBDA s : FoldSeq(self, s, acc, f, h))
-EnumReduceWhile(self, en, acc, f, h) == WithSeq(en, LAMBDA s : FoldWhile(self, s, acc, f, h))
-EnumMap(self, en, f, h)              == IF en = Nil /\ ~FunN(f, 1) THEN Err(TAtom("function_clause"))
-                                        ELSE WithSeq(en, LAMBDA s : MapSeq(self, s, f, <<>>, h))
-EnumFilter(self, en, f, h)           == WithSeq(en, LAMBDA s : FilterSeq(self, s, f, <<>>, h))
-EnumFind(self, en, f, h)             == WithSeq(en, LAMBDA s : FindSeq(self, s, TAtom("nil"), f, h))
-EnumAll(self, en, f, h)              == WithSeq(en, LAMBDA s : AllSeq(self, s, f, h))
-EnumAny(self, en, f, h)              == WithSeq(en, LAMBDA s : AnySeq(self, s, f, h))
-EnumEach(self, en, f, h) ==
-  IF en = Nil /\ ~FunN(f, 1) THEN Err(TAtom("function_clause")) ELSE
-  WithSeq(en, LAMBDA s :
+EnumReduce(self, gla_en, gla_acc, f, h)      == IF gla_en = Nil /\ ~FunN(f, 2) THEN Err(TAtom("function_clause"))
+                                        ELSE WithSeq(gla_en, LAMBDA s : FoldSeq(self, s, gla_acc, f, h))
+EnumReduceWhile(self, gla_en, gla_acc, f, h) == WithSeq(gla_en, LAMBDA s : FoldWhile(self, s, gla_acc, f, h))
+EnumMap(self, gla_en, f, h)              == IF gla_en = Nil /\ ~FunN(f, 1) THEN Err(TAtom("function_clause"))
+                                        ELSE WithSeq(gla_en, LAMBDA s : MapSeq(self, s, f, <<>>, h))
+EnumFilter(self, gla_en, f, h)           == WithSeq(gla_en, LAMBDA s : FilterSeq(self, s, f, <<>>, h))
+EnumFind(self, gla_en, f, h)             == WithSeq(gla_en, LAMBDA s : FindSeq(self, s, TAtom("nil"), f, h))
+EnumAll(self, gla_en, f, h)              == WithSeq(gla_en, LAMBDA s : AllSeq(self, s, f, h))
+EnumAny(self, gla_en, f, h)              == WithSeq(gla_en, LAMBDA s : AnySeq(self, s, f, h))
+EnumEach(self, gla_en, f, h) ==
+  IF gla_en = Nil /\ ~FunN(f, 1) THEN Err(TAtom("function_clause")) ELSE
+  WithSeq(gla_en, LAMBDA s :
     CHOOSE gla_c \in {(IF r.ok THEN OkH(TAtom("ok"), r.h) ELSE r) :
                        r \in {MapSeq(self, s, f, <<>>, h)}} : TRUE)
-EnumCount(en)   == WithSeq(en, LAMBDA s : Ok(TInt(Len(s))))
+EnumCount(gla_en)   == WithSeq(gla_en, LAMBDA s : Ok(TInt(Len(s))))
 \* the list of :lists.foreach/2 (gla_each), foldl/3 or map/2 with effects
 GlaListArg(x, gla_each) ==
   IF IsList(x) THEN Ok(x)
   ELSE IF IsImp(x) THEN Err(Unsupported(-15))   \* (its elements come first)
   ELSE IF gla_each THEN Err(TAtom("function_clause"))
   ELSE Err(TTup(<<TAtom("case_clause"), x>>))
-EnumToList(en)  == WithSeq(en, LAMBDA s : Ok(TList(s)))
-EnumReverse(en) == WithSeq(en, LAMBDA s : Ok(TList(Rev(s))))
-EnumSort(en)    == WithSeq(en, LAMBDA s : Ok(TList(SortTerms(s))))
-EnumMember(en, x) == WithSeq(en, LAMBDA s : Ok(Bool(\E i \in 1..Len(s) : s[i] = x)))
-EnumEmpty(en)   == WithSeq(en, LAMBDA s : Ok(Bool(s = <<>>)))
+EnumToList(gla_en)  == WithSeq(gla_en, LAMBDA s : Ok(TList(s)))
+EnumReverse(gla_en) == WithSeq(gla_en, LAMBDA s : Ok(TList(Rev(s))))
+EnumSort(gla_en)    == WithSeq(gla_en, LAMBDA s : Ok(TList(SortTerms(s))))
+EnumMember(gla_en, x) == WithSeq(gla_en, LAMBDA s : Ok(Bool(\E i \in 1..Len(s) : s[i] = x)))
+EnumEmpty(gla_en)   == WithSeq(gla_en, LAMBDA s : Ok(Bool(s = <<>>)))
 
 \* The functions of lists have `when is_function(F, N)`: what is no such
 \* function is a function_clause, also with an empty list. With something
 \* that is no list they end with a reason that differs between releases
 \* of OTP (case_clause, bad_generator, function_clause): not modelled.
-ListsFoldl(self, f, acc, l, h) == IF ~FunN(f, 2) THEN Err(TAtom("function_clause"))
-                                  ELSE IF IsList(l) THEN FoldSeq(self, l.l, acc, f, h)
+ListsFoldl(self, f, gla_acc, l, h) == IF ~FunN(f, 2) THEN Err(TAtom("function_clause"))
+                                  ELSE IF IsList(l) THEN FoldSeq(self, l.l, gla_acc, f, h)
                                   ELSE Err(Unsupported(-15))
 ListsMap(self, f, l, h)        == IF ~FunN(f, 1) THEN Err(TAtom("function_clause"))
                                   ELSE IF IsList(l) THEN MapSeq(self, l.l, f, <<>>, h)
@@ -599,10 +599,10 @@ ListsMap(self, f, l, h)        == IF ~FunN(f, 1) THEN Err(TAtom("function_clause
 ListsFilter(self, f, l, h)     == IF ~FunN(f, 1) THEN Err(TAtom("function_clause"))
                                   ELSE IF IsList(l) THEN FilterStrict(self, l.l, f, <<>>, h)
                                   ELSE Err(Unsupported(-15))
-MapsFold(self, f, acc, m, h)   == IF ~FunN(f, 3) THEN BadArg
-                                  ELSE IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), m, acc, f, h)
-                                  ELSE IF IsMapIt(m) THEN FoldMap(self, ItKeys(m), m.it, acc, f, h)
-                                  ELSE FoldIt(self, m, acc, f, h)
+MapsFold(self, f, gla_acc, m, h)   == IF ~FunN(f, 3) THEN BadArg
+                                  ELSE IF IsMap(m) THEN FoldMap(self, MapKeysSeq(m), m, gla_acc, f, h)
+                                  ELSE IF IsMapIt(m) THEN FoldMap(self, ItKeys(m), m.it, gla_acc, f, h)
+                                  ELSE FoldIt(self, m, gla_acc, f, h)
 MapsMergeWith(self, f, a, b, h) ==
   IF ~FunN(f, 3) THEN BadArg
   ELSE IF ~IsMap(a) THEN BadMap(a) ELSE IF ~IsMap(b) THEN BadMap(b)
@@ -668,15 +668,15 @@ EtsHeir(opts) ==
 
 \* what monotonic_time reads with the scenario's clock
 ClockNow(h) == Ok(TInt(h.now))
-ClockIn(h, unit) == ConvertTime(TInt(h.now), TAtom("native"), unit)
+ClockIn(h, gla_unit) == ConvertTime(TInt(h.now), TAtom("native"), gla_unit)
 
 \* The process dictionary: h.pd, a function from keys to values. `none` is
 \* what stands for "no value" (nil for Process, undefined for :erlang).
 \* (Process takes a stored undefined for no value; for :erlang it is `none`.)
 PdHas(h, k) == k \in DOMAIN h.pd /\ h.pd[k] # TAtom("undefined")
-PdGet(k, none, h) == OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none, h)
-PdPut(k, v, none, h) ==
-  OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
+PdGet(k, gla_noRegistration, h) == OkH(IF PdHas(h, k) THEN h.pd[k] ELSE gla_noRegistration, h)
+PdPut(k, v, gla_noRegistration, h) ==
+  OkH(IF PdHas(h, k) THEN h.pd[k] ELSE gla_noRegistration,
       [h EXCEPT !.pd = [x \in DOMAIN h.pd \cup {k} |-> IF x = k THEN v ELSE h.pd[x]]])
 \* get_keys/0, get_keys/1, get/0 (in term order; the BEAM's order is not
 \* specified)
@@ -684,8 +684,8 @@ PdKeys(h) == Ok(TList(SortTermSet(DOMAIN h.pd)))
 PdKeysOf(v, h) == Ok(TList(SortTermSet({k \in DOMAIN h.pd : h.pd[k] = v})))
 PdAll(h) == LET ks == SortTermSet(DOMAIN h.pd)
             IN  Ok(TList([i \in 1..Len(ks) |-> TTup(<<ks[i], h.pd[ks[i]]>>)]))
-PdErase(k, none, h) ==
-  OkH(IF PdHas(h, k) THEN h.pd[k] ELSE none,
+PdErase(k, gla_noRegistration, h) ==
+  OkH(IF PdHas(h, k) THEN h.pd[k] ELSE gla_noRegistration,
       [h EXCEPT !.pd = [x \in DOMAIN h.pd \ {k} |-> h.pd[x]]])
 
 HeapPut(tabs, t, tab) == [x \in DOMAIN tabs \cup {t} |-> IF x = t THEN tab ELSE tabs[x]]
@@ -708,17 +708,17 @@ GlaBadArgUsed(h) == ErrC(TAtom("error"), TAtom("badarg"), GlaUsed(h))
 EtsNew(self, name, opts, h) ==
   IF ~IsList(opts) \/ ~IsAtom(name) THEN BadArg
   ELSE IF \E i \in 1..Len(opts.l) : (~EtsOptOk(opts.l[i]) \/ ~LocalHeir(opts.l[i], h)) THEN BadArg
-  ELSE LET tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
+  ELSE LET gla_tid == IF EtsOpt(opts.l, "named_table") THEN name ELSE [e |-> <<self, h.next>>]
            tab == [type |-> EtsType(opts.l), keypos |-> EtsKeypos(opts.l), objs |-> <<>>,
                    owner |-> self, name |-> name, id |-> [e |-> <<self, h.next>>],
                    prot |-> EtsProt(opts.l),
                    heir |-> EtsHeir(opts.l), fixed |-> <<>>]
            \* The name is shared even when only the owner can use the table.
            \* Another process can claim it, or release it after a failed claim.
-           gla_seen == IsAtom(tid)
-       IN  IF HasTab(h, tid)               \* the name is taken
+           gla_seen == IsAtom(gla_tid)
+       IN  IF HasTab(h, gla_tid)               \* the name is taken
            THEN IF gla_seen THEN GlaBadArgUsed(h) ELSE BadArg
-           ELSE OkH(tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, tid, tab),
+           ELSE OkH(gla_tid, [h EXCEPT !.next = @ + 1, !.tabs = HeapPut(@, gla_tid, tab),
                                    !.uses = IF gla_seen \/ (GlaWriteStep(self) /\ tab.heir # NoHeir)
                                             THEN @ + 1 ELSE @])
 
@@ -794,11 +794,11 @@ InsertOne(tab, o) ==
   ELSE [tab EXCEPT !.objs = Append(@, o)]
 
 \* Keep the recursion shallow while applying the rows in input order.
-InsertAll(tab, os) ==
-  IF os = <<>> THEN tab
-  ELSE IF Len(os) = 1 THEN InsertOne(tab, Head(os))
-  ELSE LET m == Len(os) \div 2
-       IN  InsertAll(InsertAll(tab, SubSeq(os, 1, m)), SubSeq(os, m + 1, Len(os)))
+InsertAll(tab, gla_os) ==
+  IF gla_os = <<>> THEN tab
+  ELSE IF Len(gla_os) = 1 THEN InsertOne(tab, Head(gla_os))
+  ELSE LET m == Len(gla_os) \div 2
+       IN  InsertAll(InsertAll(tab, SubSeq(gla_os, 1, m)), SubSeq(gla_os, m + 1, Len(gla_os)))
 
 ObjSeq(x) == IF IsList(x) THEN x.l ELSE <<x>>
 HasKeyIn(tab, k) == \E i \in 1..Len(tab.objs) : KeyMatches(tab, tab.objs[i], k)
@@ -857,12 +857,12 @@ EtsLast(self, t, h) ==
 \* next/2 and prev/2, on the same order as first/1 and last/1 (which for a
 \* set is the order of the keys here, not the BEAM's). A key that is not
 \* in the table: the next greater one of an ordered_set, badarg of a set.
-EtsStep(self, t, k, h, fwd) ==
+EtsStep(self, t, k, h, gla_fwd) ==
   WithTab(self, t, h, LAMBDA tab :
     LET keys == [i \in 1..Len(tab.objs) |-> KeyOf(tab, tab.objs[i])]
-        past == {i \in 1..Len(keys) : IF fwd THEN TermLess(k, keys[i]) ELSE TermLess(keys[i], k)}
-        pick == IF fwd THEN CHOOSE i \in past : \A j \in past : i <= j
-                ELSE CHOOSE i \in past : \A j \in past : i >= j
+        gla_past == {i \in 1..Len(keys) : IF gla_fwd THEN TermLess(k, keys[i]) ELSE TermLess(keys[i], k)}
+        gla_pick == IF gla_fwd THEN CHOOSE i \in gla_past : \A j \in gla_past : i <= j
+                ELSE CHOOSE i \in gla_past : \A j \in gla_past : i >= j
     IN  IF ~Keyed(tab) THEN Err(Unsupported(-20))
         \* Hash tables treat a stored '$end_of_table' like any other key.
         ELSE IF tab.type = "ordered_set" /\ k = EndOfTable THEN BadArg
@@ -870,7 +870,7 @@ EtsStep(self, t, k, h, fwd) ==
         \* on the BEAM: which, depends on its order of the keys)
         ELSE IF tab.type = "set" /\ ~HasKeyIn(tab, k)
         THEN IF DOMAIN tab.fixed = {} THEN BadArg ELSE Err(Unsupported(-21))
-        ELSE OkH(IF past = {} THEN EndOfTable ELSE keys[pick], h))
+        ELSE OkH(IF gla_past = {} THEN EndOfTable ELSE keys[gla_pick], h))
 EtsNext(self, t, k, h) == EtsStep(self, t, k, h, TRUE)
 EtsPrev(self, t, k, h) ==
   \* (prev/2 of a table that is not an ordered_set is next/2)
@@ -883,12 +883,12 @@ EtsDeleteAllObjects(self, t, h) ==
 \* safe_fixtable/2: who has fixed the table and how often (it is fixed
 \* until each has released it as often; a process that ends stays). It matters to next/2 and prev/2 of a set
 \* only, see EtsStep.
-EtsSafeFixtable(self, t, flag, h) ==
+EtsSafeFixtable(self, t, gla_fixFlag, h) ==
   WithTab(self, t, h, LAMBDA tab :
-    IF ~IsBool(flag) THEN BadArg
+    IF ~IsBool(gla_fixFlag) THEN BadArg
     ELSE LET f == tab.fixed
              n == IF self \in DOMAIN f THEN f[self] ELSE 0
-             g == IF flag = True
+             g == IF gla_fixFlag = True
                   THEN [p \in DOMAIN f \cup {self} |-> IF p = self THEN n + 1 ELSE f[p]]
                   ELSE IF n <= 1 THEN [p \in DOMAIN f \ {self} |-> f[p]]
                   ELSE [f EXCEPT ![self] = n - 1]
@@ -900,19 +900,19 @@ EtsSafeFixtable(self, t, flag, h) ==
 CounterTuple(op) == IsTuple(op) /\ Len(op.t) \in {2, 4} /\ \A i \in 1..Len(op.t) : IsInt(op.t[i])
 CounterPos(tab, op) == IF IsInt(op) THEN tab.keypos + 1 ELSE op.t[1].i
 CounterNew(o, tab, op) ==
-  LET incr == IF IsInt(op) THEN op.i ELSE op.t[2].i
-      sum  == o.t[CounterPos(tab, op)].i + incr
-  IN  IF IsTuple(op) /\ Len(op.t) = 4 /\ ((incr >= 0 /\ sum > op.t[3].i) \/ (incr < 0 /\ sum < op.t[3].i))
-      THEN op.t[4].i ELSE sum
+  LET gla_incr == IF IsInt(op) THEN op.i ELSE op.t[2].i
+      gla_sum  == o.t[CounterPos(tab, op)].i + gla_incr
+  IN  IF IsTuple(op) /\ Len(op.t) = 4 /\ ((gla_incr >= 0 /\ gla_sum > op.t[3].i) \/ (gla_incr < 0 /\ gla_sum < op.t[3].i))
+      THEN op.t[4].i ELSE gla_sum
 RECURSIVE CounterRun(_, _, _, _)
-CounterRun(o, tab, ops, acc) ==
-  IF ops = <<>> THEN [ok |-> TRUE, over |-> FALSE, o |-> o, vals |-> acc]
+CounterRun(o, tab, ops, gla_acc) ==
+  IF ops = <<>> THEN [ok |-> TRUE, over |-> FALSE, o |-> o, vals |-> gla_acc]
   ELSE LET pos == CounterPos(tab, Head(ops))
        IN  IF pos < 1 \/ pos > Len(o.t) \/ pos = tab.keypos \/ ~IsInt(o.t[pos])
-           THEN [ok |-> FALSE, over |-> FALSE, o |-> o, vals |-> acc]
+           THEN [ok |-> FALSE, over |-> FALSE, o |-> o, vals |-> gla_acc]
            ELSE LET v == CounterNew(o, tab, Head(ops))
-                IN  IF v < MinInt \/ v > MaxInt THEN [ok |-> FALSE, over |-> TRUE, o |-> o, vals |-> acc]
-                    ELSE CounterRun(TTup([o.t EXCEPT ![pos] = TInt(v)]), tab, Tail(ops), Append(acc, TInt(v)))
+                IN  IF v < MinInt \/ v > MaxInt THEN [ok |-> FALSE, over |-> TRUE, o |-> o, vals |-> gla_acc]
+                    ELSE CounterRun(TTup([o.t EXCEPT ![pos] = TInt(v)]), tab, Tail(ops), Append(gla_acc, TInt(v)))
 \* Internal markers have their own fields, disjoint from all BEAM terms.
 NoDefault == [gla_no_default |-> TRUE]
 EtsUpdateCounter4(self, t, k, up, default, h) ==
@@ -974,9 +974,9 @@ EtsGiveAway(self, t, pid, data, h) ==
 \* {heir, Pid, Data} | {heir, Pid} | {heir, none} | {protection, P}
 GlaProtOpt(o) == IsTup(o, 2) /\ Elem(o, 1) = TAtom("protection")
                  /\ Elem(o, 2) \in {TAtom("public"), TAtom("protected"), TAtom("private")}
-EtsSetopts(self, t, opt, h) ==
+EtsSetopts(self, t, gla_opt, h) ==
   WithOwned(self, t, h, LAMBDA tab :
-    LET opts == ObjSeq(opt)
+    LET opts == ObjSeq(gla_opt)
         gla_heirs == {i \in 1..Len(opts) : HeirOpt(opts[i]) /\ LocalHeir(opts[i], h)}
         gla_prots == {i \in 1..Len(opts) : GlaProtOpt(opts[i])}
         gla_prot == IF gla_prots = {} THEN tab.prot ELSE Elem(opts[CHOOSE i \in gla_prots : TRUE], 2).a
@@ -991,16 +991,16 @@ EtsSetopts(self, t, opt, h) ==
 \* info(Tab, Item) for owner, size, type, protection, keypos, named_table;
 \* undefined for a table that does not exist. info(Tab) lists the same.
 NoneItem == [gla_no_item |-> TRUE]
-EtsInfoItem(tab, t, item) ==
-  CASE item = TAtom("owner") -> TPid(tab.owner)
-    [] item = TAtom("size") -> TInt(Len(tab.objs))
-    [] item = TAtom("name") -> tab.name
-    [] item = TAtom("id") -> tab.id
-    [] item = TAtom("heir") -> IF tab.heir = NoHeir THEN TAtom("none") ELSE TPid(tab.heir[1])
-    [] item = TAtom("type") -> TAtom(tab.type)
-    [] item = TAtom("protection") -> TAtom(tab.prot)
-    [] item = TAtom("keypos") -> TInt(tab.keypos)
-    [] item = TAtom("named_table") -> Bool(IsAtom(t))
+EtsInfoItem(tab, t, gla_item) ==
+  CASE gla_item = TAtom("owner") -> TPid(tab.owner)
+    [] gla_item = TAtom("size") -> TInt(Len(tab.objs))
+    [] gla_item = TAtom("name") -> tab.name
+    [] gla_item = TAtom("id") -> tab.id
+    [] gla_item = TAtom("heir") -> IF tab.heir = NoHeir THEN TAtom("none") ELSE TPid(tab.heir[1])
+    [] gla_item = TAtom("type") -> TAtom(tab.type)
+    [] gla_item = TAtom("protection") -> TAtom(tab.prot)
+    [] gla_item = TAtom("keypos") -> TInt(tab.keypos)
+    [] gla_item = TAtom("named_table") -> Bool(IsAtom(t))
     [] OTHER -> NoneItem
 \* Whoever asks about a table that others can see, or whether there is one,
 \* uses it (h.uses). The owner's writes of a private table are no uses, so
@@ -1014,12 +1014,12 @@ GlaInfo(self, t, gla_size, h, Val(_)) ==
   ELSE IF Val(h.tabs[t]) = NoneItem THEN MsUnknown
   ELSE OkH(Val(h.tabs[t]),
            IF GlaSharedEts /\ (h.tabs[t].owner # self \/ h.tabs[t].prot # "private") THEN GlaUsed(h) ELSE h)
-EtsInfo2(self, t, item, h) ==
-  GlaInfo(self, t, item = TAtom("size"), h, LAMBDA tab : EtsInfoItem(tab, t, item))
+EtsInfo2(self, t, gla_item, h) ==
+  GlaInfo(self, t, gla_item = TAtom("size"), h, LAMBDA tab : EtsInfoItem(tab, t, gla_item))
 EtsInfo1(self, t, h) ==
-  LET items == <<"owner", "size", "type", "protection", "keypos", "named_table", "name", "id", "heir">>
+  LET gla_items == <<"owner", "size", "type", "protection", "keypos", "named_table", "name", "id", "heir">>
   IN  GlaInfo(self, t, TRUE, h, LAMBDA tab :
-        TList([i \in 1..Len(items) |-> TTup(<<TAtom(items[i]), EtsInfoItem(tab, t, TAtom(items[i]))>>)]))
+        TList([i \in 1..Len(gla_items) |-> TTup(<<TAtom(gla_items[i]), EtsInfoItem(tab, t, TAtom(gla_items[i]))>>)]))
 \* whereis(Name): the reference of the table that has the name (the other
 \* operations take it as they take the name, TabKey), or undefined. A look at
 \* the name, like info/2.
@@ -1086,31 +1086,31 @@ MsBind(b, n, t) ==
   ELSE [ok |-> TRUE, b |-> [x \in DOMAIN b \cup {n} |-> IF x = n THEN t ELSE b[x]]]
 
 \* Match pattern against term; b maps the numbers of bound '$n' to terms.
-MsMatch(pat, t, b) ==
-  IF IsAtom(pat) /\ pat.a = "_" THEN [ok |-> TRUE, b |-> b]
-  ELSE IF IsAtom(pat) /\ MsVar(pat.a) > 0 THEN MsBind(b, MsVar(pat.a), t)
-  ELSE IF IsTuple(pat)
-  THEN (IF IsTuple(t) /\ Len(pat.t) = Len(t.t) THEN MsMatchSeq(pat.t, t.t, b) ELSE MsNo)
-  ELSE IF IsList(pat)
-  THEN (IF IsList(t) /\ Len(pat.l) = Len(t.l) THEN MsMatchSeq(pat.l, t.l, b) ELSE MsNo)
+MsMatch(gla_pat, t, b) ==
+  IF IsAtom(gla_pat) /\ gla_pat.a = "_" THEN [ok |-> TRUE, b |-> b]
+  ELSE IF IsAtom(gla_pat) /\ MsVar(gla_pat.a) > 0 THEN MsBind(b, MsVar(gla_pat.a), t)
+  ELSE IF IsTuple(gla_pat)
+  THEN (IF IsTuple(t) /\ Len(gla_pat.t) = Len(t.t) THEN MsMatchSeq(gla_pat.t, t.t, b) ELSE MsNo)
+  ELSE IF IsList(gla_pat)
+  THEN (IF IsList(t) /\ Len(gla_pat.l) = Len(t.l) THEN MsMatchSeq(gla_pat.l, t.l, b) ELSE MsNo)
   \* [a, b | rest]
-  ELSE IF IsImp(pat)
-  THEN (IF (IsList(t) /\ Len(t.l) >= Len(pat.il)) \/ (IsImp(t) /\ Len(t.il) >= Len(pat.il))
-        THEN LET r == MsMatchSeq(pat.il, IF IsList(t) THEN t.l ELSE t.il, b)
-             IN  IF r.ok THEN MsMatch(pat.it, MsRest(t, Len(pat.il)), r.b) ELSE MsNo
+  ELSE IF IsImp(gla_pat)
+  THEN (IF (IsList(t) /\ Len(t.l) >= Len(gla_pat.il)) \/ (IsImp(t) /\ Len(t.il) >= Len(gla_pat.il))
+        THEN LET r == MsMatchSeq(gla_pat.il, IF IsList(t) THEN t.l ELSE t.il, b)
+             IN  IF r.ok THEN MsMatch(gla_pat.it, MsRest(t, Len(gla_pat.il)), r.b) ELSE MsNo
         ELSE MsNo)
   \* a map pattern matches a map that has its keys, with values that match
-  ELSE IF IsMap(pat)
-  THEN (IF IsMap(t) /\ DOMAIN pat.m \subseteq DOMAIN t.m
-        THEN LET ks == MapKeysSeq(pat)
-             IN  MsMatchSeq([i \in 1..Len(ks) |-> pat.m[ks[i]]], [i \in 1..Len(ks) |-> t.m[ks[i]]], b)
+  ELSE IF IsMap(gla_pat)
+  THEN (IF IsMap(t) /\ DOMAIN gla_pat.m \subseteq DOMAIN t.m
+        THEN LET ks == MapKeysSeq(gla_pat)
+             IN  MsMatchSeq([i \in 1..Len(ks) |-> gla_pat.m[ks[i]]], [i \in 1..Len(ks) |-> t.m[ks[i]]], b)
         ELSE MsNo)
-  ELSE IF pat = t THEN [ok |-> TRUE, b |-> b] ELSE MsNo
+  ELSE IF gla_pat = t THEN [ok |-> TRUE, b |-> b] ELSE MsNo
 
-MsMatchSeq(ps, ts, b) ==   \* (ts may be longer: the rest is not looked at)
+MsMatchSeq(ps, gla_ts, b) ==   \* (ts may be longer: the rest is not looked at)
   IF ps = <<>> THEN [ok |-> TRUE, b |-> b]
-  ELSE LET r == MsMatch(Head(ps), Head(ts), b)
-       IN  IF r.ok THEN MsMatchSeq(Tail(ps), Tail(ts), r.b) ELSE MsNo
+  ELSE LET r == MsMatch(Head(ps), Head(gla_ts), b)
+       IN  IF r.ok THEN MsMatchSeq(Tail(ps), Tail(gla_ts), r.b) ELSE MsNo
 
 MsOp(op, a) ==
   CASE op = "=:=" /\ Len(a) = 2 -> Ok(Bool(a[1] = a[2]))
@@ -1137,12 +1137,12 @@ MsOp(op, a) ==
 \* andalso / orelse: operands left to right, stopping at the first that
 \* decides the result (`stop`), so a later operand that would fail is never
 \* evaluated. The last operand's value is the result as it is.
-MsShort(stop, es, b, obj, gla_body) ==
-  LET r == MsEval(Head(es), b, obj, gla_body)
-  IN  IF Len(es) = 1 \/ ~r.ok THEN r
-      ELSE IF r.v = stop THEN r
+MsShort(gla_shortCircuitValue, gla_es, b, obj, gla_body) ==
+  LET r == MsEval(Head(gla_es), b, obj, gla_body)
+  IN  IF Len(gla_es) = 1 \/ ~r.ok THEN r
+      ELSE IF r.v = gla_shortCircuitValue THEN r
       ELSE IF ~IsBool(r.v) THEN BadArg
-      ELSE MsShort(stop, Tail(es), b, obj, gla_body)
+      ELSE MsShort(gla_shortCircuitValue, Tail(gla_es), b, obj, gla_body)
 
 \* '$$': the values of all the variables, in the order of their numbers
 RECURSIVE MsAll(_, _)
@@ -1178,44 +1178,44 @@ MsEval(e, b, obj, gla_body) ==
   \* a map: its keys and its values are expressions
   ELSE IF IsMap(e)
   THEN LET ks == MapKeysSeq(e)
-           rk == MsEvalSeq(ks, b, obj, <<>>, gla_body)
-           rv == MsEvalSeq([i \in 1..Len(ks) |-> e.m[ks[i]]], b, obj, <<>>, gla_body)
-       IN  IF ~rk.ok THEN rk ELSE IF ~rv.ok THEN rv
-           ELSE PairsToMap([i \in 1..Len(ks) |-> TTup(<<rk.v[i], rv.v[i]>>)], EmptyMap)
+           gla_rk == MsEvalSeq(ks, b, obj, <<>>, gla_body)
+           gla_rv == MsEvalSeq([i \in 1..Len(ks) |-> e.m[ks[i]]], b, obj, <<>>, gla_body)
+       IN  IF ~gla_rk.ok THEN gla_rk ELSE IF ~gla_rv.ok THEN gla_rv
+           ELSE PairsToMap([i \in 1..Len(ks) |-> TTup(<<gla_rk.v[i], gla_rv.v[i]>>)], EmptyMap)
   ELSE Ok(e)
 
-MsEvalSeq(es, b, obj, done, gla_body) ==
-  IF es = <<>> THEN Ok(done)
-  ELSE LET r == MsEval(Head(es), b, obj, gla_body)
-       IN  IF r.ok THEN MsEvalSeq(Tail(es), b, obj, Append(done, r.v), gla_body) ELSE r
+MsEvalSeq(gla_es, b, obj, done, gla_body) ==
+  IF gla_es = <<>> THEN Ok(done)
+  ELSE LET r == MsEval(Head(gla_es), b, obj, gla_body)
+       IN  IF r.ok THEN MsEvalSeq(Tail(gla_es), b, obj, Append(done, r.v), gla_body) ELSE r
 
 \* First clause {pattern, guards, body} that accepts obj:
 \* [ok, m |-> matched?, v |-> result], or [ok |-> FALSE, v |-> reason].
-MsClauses(cs, obj) ==
-  IF cs = <<>> THEN [ok |-> TRUE, m |-> FALSE]
-  ELSE LET c == Head(cs)
+MsClauses(gla_cs, obj) ==
+  IF gla_cs = <<>> THEN [ok |-> TRUE, m |-> FALSE]
+  ELSE LET c == Head(gla_cs)
        IN  IF ~IsTup(c, 3) \/ ~IsList(Elem(c, 2)) \/ ~IsList(Elem(c, 3)) \/ Elem(c, 3).l = <<>>
            THEN BadArg
-           ELSE LET mt == MsMatch(Elem(c, 1), obj, <<>>)
-                IN  IF ~mt.ok THEN MsClauses(Tail(cs), obj)
-                    ELSE LET g == MsEvalSeq(Elem(c, 2).l, mt.b, obj, <<>>, FALSE)
+           ELSE LET gla_mt == MsMatch(Elem(c, 1), obj, <<>>)
+                IN  IF ~gla_mt.ok THEN MsClauses(Tail(gla_cs), obj)
+                    ELSE LET g == MsEvalSeq(Elem(c, 2).l, gla_mt.b, obj, <<>>, FALSE)
                          \* a guard that fails rejects the object, but leaving
                          \* the model's integer range is not a failure
                          IN  IF ~g.ok /\ (IsUnsupported(g.v) \/ g.v = IntOverflow) THEN g
                              ELSE IF g.ok /\ (\A i \in 1..Len(g.v) : g.v[i] = True)
-                             THEN LET body == Elem(c, 3).l
-                                      gla_rs == [i \in 1..Len(body) |-> MsEval(body[i], mt.b, obj, TRUE)]
+                             THEN LET gla_clauseBody == Elem(c, 3).l
+                                      gla_rs == [i \in 1..Len(gla_clauseBody) |-> MsEval(gla_clauseBody[i], gla_mt.b, obj, TRUE)]
                                       gla_unsupported == {i \in DOMAIN gla_rs : ~gla_rs[i].ok /\ Uncatchable(gla_rs[i].v)}
-                                      last == gla_rs[Len(body)]
+                                      last == gla_rs[Len(gla_clauseBody)]
                                   IN IF gla_unsupported # {} THEN gla_rs[CHOOSE i \in gla_unsupported : TRUE]
                                      ELSE [ok |-> TRUE, m |-> TRUE, v |-> IF last.ok THEN last.v ELSE TAtom("EXIT")]
-                             ELSE MsClauses(Tail(cs), obj)
+                             ELSE MsClauses(Tail(gla_cs), obj)
 
-MsSelect(objs, ms, acc) ==
-  IF objs = <<>> THEN Ok(acc)
+MsSelect(objs, ms, gla_acc) ==
+  IF objs = <<>> THEN Ok(gla_acc)
   ELSE LET r == MsClauses(ms, Head(objs))
        IN  IF ~r.ok THEN r
-           ELSE MsSelect(Tail(objs), ms, IF r.m THEN Append(acc, r.v) ELSE acc)
+           ELSE MsSelect(Tail(objs), ms, IF r.m THEN Append(gla_acc, r.v) ELSE gla_acc)
 
 \* select_delete: keep what the specification does not answer `true` for.
 MsKeep(objs, ms, kept, n) ==
@@ -1225,10 +1225,10 @@ MsKeep(objs, ms, kept, n) ==
            ELSE IF r.m /\ r.v = True THEN MsKeep(Tail(objs), ms, kept, n + 1)
            ELSE MsKeep(Tail(objs), ms, Append(kept, Head(objs)), n)
 
-EtsMatchObject(self, t, pat, h) ==
+EtsMatchObject(self, t, gla_pat, h) ==
   WithTab(self, t, h, LAMBDA tab :
-    IF ~GlaMsHeadOk(pat) THEN BadArg
-    ELSE OkH(TList(SelectSeq(tab.objs, LAMBDA o : MsMatch(pat, o, <<>>).ok)), h))
+    IF ~GlaMsHeadOk(gla_pat) THEN BadArg
+    ELSE OkH(TList(SelectSeq(tab.objs, LAMBDA o : MsMatch(gla_pat, o, <<>>).ok)), h))
 
 EtsSelect2(self, t, ms, h) ==
   WithTab(self, t, h, LAMBDA tab :
@@ -1286,14 +1286,14 @@ GlaHashBatch(tab, t, rows, more, done, h) ==
            missed |-> [known EXCEPT !.none = gla_absent],
            found |-> [known EXCEPT !.some = @ \cup {keys}]]
 GlaSelectBatch(tab, t, ms, n, gla_out, hits, h) ==
-  LET vals == TList([i \in 1..(IF n < Len(hits) THEN n ELSE Len(hits)) |-> hits[i][2]])
-      done == TTup(<<vals, EndOfTable>>)
+  LET gla_vals == TList([i \in 1..(IF n < Len(hits) THEN n ELSE Len(hits)) |-> hits[i][2]])
+      done == TTup(<<gla_vals, EndOfTable>>)
       gla_handed == gla_out \o GlaRows(SubSeq(hits, 1, n))
       rest == GlaRows(SubSeq(hits, n + 1, Len(hits)))
       cont == TTup(<<GlaSelectTag(tab.id), t, tab.id, TList(ms), TInt(n)>> \o
                    IF tab.type = "ordered_set" THEN <<KeyOf(tab, hits[n][1])>>
                    ELSE <<TList(gla_handed), TList(rest)>>)
-      more == TTup(<<vals, cont>>)
+      more == TTup(<<gla_vals, cont>>)
   IN  IF hits = <<>> THEN OkH(EndOfTable, h)
       ELSE IF Len(hits) < n \/ (Len(hits) = n /\ GlaBoundKeys(tab, ms))
       THEN OkH(done, h)
@@ -1354,8 +1354,8 @@ EtsSelectDelete(self, t, ms, h) ==
          IN  IF r.ok THEN OkH(TInt(r.v[2]), SetTab(h, t, [tab EXCEPT !.objs = r.v[1]])) ELSE r)
 
 \* ---- a few more list operations -------------------------------------------
-EnumWithIndex(en) ==
-  WithSeq(en, LAMBDA s : Ok(TList([i \in 1..Len(s) |-> TTup(<<s[i], TInt(i - 1)>>)])))
+EnumWithIndex(gla_en) ==
+  WithSeq(gla_en, LAMBDA s : Ok(TList([i \in 1..Len(s) |-> TTup(<<s[i], TInt(i - 1)>>)])))
 ListsDuplicate(n, x) ==
   IF IsInt(n) /\ n.i >= 0 THEN Ok(TList([i \in 1..n.i |-> x])) ELSE Err(TAtom("function_clause"))
 
@@ -1366,4 +1366,4 @@ RejectSeq(self, s, f, done, h) ==
            ELSE RejectSeq(self, Tail(s), f,
                           IF Truthy(r.v) THEN done ELSE Append(done, Head(s)), r.h)) :
                          r \in {ApplyFun(self, f, <<Head(s)>>, h)}} : TRUE
-EnumReject(self, en, f, h) == WithSeq(en, LAMBDA s : RejectSeq(self, s, f, <<>>, h))
+EnumReject(self, gla_en, f, h) == WithSeq(gla_en, LAMBDA s : RejectSeq(self, s, f, <<>>, h))

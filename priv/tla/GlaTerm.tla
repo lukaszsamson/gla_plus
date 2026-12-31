@@ -26,7 +26,7 @@ TPid(p)    == [p |-> p]
 TRef(p, n) == [r |-> <<p, n>>]
 TBin(s)    == [b |-> s]
 (* A closure: which fn it is, its arity, and the values it captured. *)
-TFun(id, arity, caps) == [f |-> <<id, arity, caps>>]
+TFun(id, gla_arity, gla_caps) == [f |-> <<id, gla_arity, gla_caps>>]
 
 Nil    == TList(<<>>)
 True   == TAtom("true")
@@ -61,8 +61,8 @@ WithTrace(r, t) == IF t = TList(<<>>) THEN r ELSE [gla_reason |-> r, gla_frames 
 \* the reason itself for an exit. The stacktrace is the empty list.
 \* (The model's own stops, an integer out of bounds and unsupported code,
 \* are not Erlang errors and stay as they are.)
-ExitReason(c, err) ==
-  LET r == RawReason(err) IN
+ExitReason(c, gla_err) ==
+  LET r == RawReason(gla_err) IN
   IF r = TAtom("$gla_int_overflow")
      \/ (DOMAIN r = {"t"} /\ Len(r.t) = 2 /\ r.t[1] = TAtom("$gla_unsupported"))
   THEN r
@@ -239,46 +239,46 @@ Uncatchable(r) == RawReason(r) = IntOverflow \/ IsUnsupported(RawReason(r))
 (* list of {field, value} is put into the struct, a field the struct does  *)
 (* not have is a KeyError (what __struct__/1 raises).                      *)
 RECURSIVE ExcFields(_, _)
-ExcFields(m, kv) ==
-  IF kv = <<>> THEN Ok(TMap(m))
-  ELSE IF ~(Is(Head(kv), "t") /\ Len(Head(kv).t) = 2) THEN Err(TAtom("function_clause"))
-  ELSE IF Head(kv).t[1] \notin DOMAIN m
+ExcFields(m, gla_kv) ==
+  IF gla_kv = <<>> THEN Ok(TMap(m))
+  ELSE IF ~(Is(Head(gla_kv), "t") /\ Len(Head(gla_kv).t) = 2) THEN Err(TAtom("function_clause"))
+  ELSE IF Head(gla_kv).t[1] \notin DOMAIN m
   THEN Err(TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("key"),
                         TAtom("term"), TAtom("message")} |->
                   IF k = TAtom("__struct__") THEN TAtom("Elixir.KeyError")
                   ELSE IF k = TAtom("__exception__") THEN True
-                  ELSE IF k = TAtom("key") THEN Head(kv).t[1]
+                  ELSE IF k = TAtom("key") THEN Head(gla_kv).t[1]
                   ELSE TAtom("nil")]))
-  ELSE ExcFields([m EXCEPT ![Head(kv).t[1]] = Head(kv).t[2]], Tail(kv))
-ExceptionOf(dflt, hasmsg, arg) ==
+  ELSE ExcFields([m EXCEPT ![Head(gla_kv).t[1]] = Head(gla_kv).t[2]], Tail(gla_kv))
+ExceptionOf(gla_dflt, gla_hasmsg, arg) ==
   IF Is(arg, "b")
-  THEN (IF hasmsg THEN Ok(TMap([dflt.m EXCEPT ![TAtom("message")] = arg]))
+  THEN (IF gla_hasmsg THEN Ok(TMap([gla_dflt.m EXCEPT ![TAtom("message")] = arg]))
         ELSE Err(TAtom("function_clause")))
-  ELSE IF Is(arg, "l") THEN ExcFields(dflt.m, arg.l)
+  ELSE IF Is(arg, "l") THEN ExcFields(gla_dflt.m, arg.l)
   ELSE Err(TAtom("function_clause"))
-Exc(mod, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
-                        IF k = TAtom("__struct__") THEN TAtom(mod)
+Exc(gla_moduleName, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception__"), TAtom("message")} |->
+                        IF k = TAtom("__struct__") THEN TAtom(gla_moduleName)
                         ELSE IF k = TAtom("__exception__") THEN True ELSE TBin(msg)])
 (* Exception.normalize/3: the struct that `rescue` sees for an error that   *)
 (* is not an exception yet (ErlangError.normalize/2 of Elixir). Fields     *)
 (* that the BEAM fills from the stack trace (the module, function and      *)
 (* arity of a FunctionClauseError or an UndefinedFunctionError) are nil:   *)
 (* only failed map BIFs provide frames.                                    *)
-ExcS(mod, names, vals) ==
+ExcS(gla_moduleName, names, gla_vals) ==
   TMap([k \in {TAtom("__struct__"), TAtom("__exception__")} \cup {TAtom(names[i]) : i \in 1..Len(names)} |->
-          IF k = TAtom("__struct__") THEN TAtom(mod)
+          IF k = TAtom("__struct__") THEN TAtom(gla_moduleName)
           ELSE IF k = TAtom("__exception__") THEN True
-          ELSE vals[CHOOSE i \in 1..Len(names) : TAtom(names[i]) = k]])
+          ELSE gla_vals[CHOOSE i \in 1..Len(names) : TAtom(names[i]) = k]])
 ExcTagged(x, tag, n) == Is(x, "t") /\ Len(x.t) = n /\ x.t[1] = TAtom(tag)
 KeyErrorTerm(t) ==
   IF ~IsList(t) \/ t.l = <<>> THEN TAtom("nil")
   ELSE LET f == Head(t.l) IN
        IF ~IsTup(f, 4) \/ ~IsList(f.t[3]) THEN TAtom("nil")
        ELSE LET args == f.t[3].l
-                mfa == <<f.t[1], f.t[2], Len(args)>>
-            IN CASE mfa \in {<<TAtom("erlang"), TAtom("map_get"), 2>>, <<TAtom("maps"), TAtom("get"), 2>>} -> args[2]
-                 [] mfa = <<TAtom("maps"), TAtom("update"), 3>> -> args[3]
-                 [] mfa \in {<<TAtom("Elixir.Map"), TAtom("update!"), 3>>, <<TAtom("Elixir.Map"), TAtom("get_and_update!"), 3>>} -> args[1]
+                gla_mfa == <<f.t[1], f.t[2], Len(args)>>
+            IN CASE gla_mfa \in {<<TAtom("erlang"), TAtom("map_get"), 2>>, <<TAtom("maps"), TAtom("get"), 2>>} -> args[2]
+                 [] gla_mfa = <<TAtom("maps"), TAtom("update"), 3>> -> args[3]
+                 [] gla_mfa \in {<<TAtom("Elixir.Map"), TAtom("update!"), 3>>, <<TAtom("Elixir.Map"), TAtom("get_and_update!"), 3>>} -> args[1]
                  [] OTHER -> TAtom("nil")
 ExcNormalize(kind, x, t) ==
   IF kind # TAtom("error") THEN Ok(x)
@@ -323,7 +323,7 @@ ExcNormalize(kind, x, t) ==
 (* Binaries: sequences of bytes. *)
 RECURSIVE CatSeq(_)
 CatSeq(s) == IF s = <<>> THEN <<>> ELSE Head(s).b \o CatSeq(Tail(s))
-BinCat(parts) == IF \A i \in 1..Len(parts) : Is(parts[i], "b") THEN Ok(TBin(CatSeq(parts)))
+BinCat(gla_parts) == IF \A i \in 1..Len(gla_parts) : Is(gla_parts[i], "b") THEN Ok(TBin(CatSeq(gla_parts)))
                  ELSE Err(TAtom("badarg"))
 \* iolist_to_binary: bytes, binaries, and lists of those, nested as deep
 \* as they like
@@ -352,44 +352,44 @@ BytesAcc(bs, v) ==
   ELSE IF v < -8388608 \/ v > 8388607 THEN Assert(FALSE, "GLA_OVERFLOW binary integer exceeds TLC's range")
   ELSE BytesAcc(Tail(bs), v * 256 + Head(bs))
 BytesInt(s) == BytesAcc(s, 0)
-BinHas(x, off, n) == n >= 0 /\ off + n <= Len(x.b)
-BinInt(x, off, n) == TInt(BytesInt(SubSeq(x.b, off + 1, off + n)))
+BinHas(x, gla_off, n) == n >= 0 /\ gla_off + n <= Len(x.b)
+BinInt(x, gla_off, n) == TInt(BytesInt(SubSeq(x.b, gla_off + 1, gla_off + n)))
 \* an integer of n bytes that is little-endian (the first byte the lowest)
 \* and / or signed (two's complement)
 RevSeq(s) == [i \in 1..Len(s) |-> s[Len(s) + 1 - i]]
-BinIntX(x, off, n, little, signed) ==
-  LET gla_field == SubSeq(x.b, off + 1, off + n)
-      bs == IF little THEN RevSeq(gla_field) ELSE gla_field
-  IN IF signed /\ n > 0 /\ Head(bs) >= 128 THEN TInt(BytesAcc(Tail(bs), Head(bs) - 256))
+BinIntX(x, gla_off, n, gla_little, gla_signed) ==
+  LET gla_field == SubSeq(x.b, gla_off + 1, gla_off + n)
+      bs == IF gla_little THEN RevSeq(gla_field) ELSE gla_field
+  IN IF gla_signed /\ n > 0 /\ Head(bs) >= 128 THEN TInt(BytesAcc(Tail(bs), Head(bs) - 256))
      ELSE TInt(BytesInt(bs))
 \* a field of `bits` bits inside the n bytes at off, `shift` bits from their end
-BinBits(x, off, n, shift, bits) ==
-  TInt((BytesInt(SubSeq(x.b, off + 1, off + n)) \div Pow2(shift)) % Pow2(bits))
-BinSub(x, off, n) == TBin(SubSeq(x.b, off + 1, off + n))
-BinRest(x, off)   == TBin(SubSeq(x.b, off + 1, Len(x.b)))
-BinIs(x, off, bs) == off + Len(bs) <= Len(x.b) /\ SubSeq(x.b, off + 1, off + Len(bs)) = bs
+BinBits(x, gla_off, n, gla_shift, gla_bits) ==
+  TInt((BytesInt(SubSeq(x.b, gla_off + 1, gla_off + n)) \div Pow2(gla_shift)) % Pow2(gla_bits))
+BinSub(x, gla_off, n) == TBin(SubSeq(x.b, gla_off + 1, gla_off + n))
+BinRest(x, gla_off)   == TBin(SubSeq(x.b, gla_off + 1, Len(x.b)))
+BinIs(x, gla_off, bs) == gla_off + Len(bs) <= Len(x.b) /\ SubSeq(x.b, gla_off + 1, gla_off + Len(bs)) = bs
 \* one UTF-8 code point
-Utf8Len(x, off) == LET c == x.b[off + 1]
+Utf8Len(x, gla_off) == LET c == x.b[gla_off + 1]
                    IN  IF c < 128 THEN 1 ELSE IF c < 224 THEN 2 ELSE IF c < 240 THEN 3 ELSE 4
 \* where the code point at off ends (compiled patterns name off once)
-GlaUtf8End(x, off) == off + Utf8Len(x, off)
-Utf8Ok(x, off) ==
-  /\ off < Len(x.b)
-  /\ LET c == x.b[off + 1]
-         n == Utf8Len(x, off)
+GlaUtf8End(x, gla_off) == gla_off + Utf8Len(x, gla_off)
+Utf8Ok(x, gla_off) ==
+  /\ gla_off < Len(x.b)
+  /\ LET c == x.b[gla_off + 1]
+         n == Utf8Len(x, gla_off)
      IN  /\ c < 128 \/ (c >= 194 /\ c <= 244)
-         /\ off + n <= Len(x.b)
-         /\ \A i \in 2..n : x.b[off + i] >= 128 /\ x.b[off + i] <= 191
+         /\ gla_off + n <= Len(x.b)
+         /\ \A i \in 2..n : x.b[gla_off + i] >= 128 /\ x.b[gla_off + i] <= 191
          \* not a longer form of a smaller code point, not a surrogate,
          \* not beyond U+10FFFF
-         /\ c = 224 => x.b[off + 2] >= 160
-         /\ c = 237 => x.b[off + 2] <= 159
-         /\ c = 240 => x.b[off + 2] >= 144
-         /\ c = 244 => x.b[off + 2] <= 143
-Utf8Val(x, off) ==
-  LET c == x.b[off + 1]
-      n == Utf8Len(x, off)
-      t(i) == x.b[off + i] - 128
+         /\ c = 224 => x.b[gla_off + 2] >= 160
+         /\ c = 237 => x.b[gla_off + 2] <= 159
+         /\ c = 240 => x.b[gla_off + 2] >= 144
+         /\ c = 244 => x.b[gla_off + 2] <= 143
+Utf8Val(x, gla_off) ==
+  LET c == x.b[gla_off + 1]
+      n == Utf8Len(x, gla_off)
+      t(i) == x.b[gla_off + i] - 128
   IN  TInt(IF n = 1 THEN c
            ELSE IF n = 2 THEN (c - 192) * 64 + t(2)
            ELSE IF n = 3 THEN (c - 224) * 4096 + t(2) * 64 + t(3)
@@ -403,20 +403,20 @@ BinOfInt(x, n) == IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 /\ x.i >= 0
                   ELSE IF Is(x, "i") /\ Is(n, "i") /\ n.i >= 0 THEN Err(Unsupported(-5))
                   ELSE Err(TAtom("badarg"))
 \* <<V:N/little>>, <<V:N/signed>>: the value modulo 2^(8n), as on the BEAM
-BinOfIntX(x, n, little) ==
+BinOfIntX(x, n, gla_little) ==
   IF ~Is(x, "i") THEN Err(TAtom("badarg"))
   ELSE LET bs == IntBytesN(x.i, n)
-       IN  Ok(TBin(IF little THEN RevSeq(bs) ELSE bs))
+       IN  Ok(TBin(IF gla_little THEN RevSeq(bs) ELSE bs))
 \* fields of sizes[i] bits, one after the other, that fill whole bytes
 RECURSIVE BitsSum(_, _)
-BitsSum(vs, sizes) ==
-  IF vs = <<>> THEN 0
-  ELSE (Head(vs).i % Pow2(Head(sizes))) + Pow2(Head(sizes)) * BitsSum(Tail(vs), Tail(sizes))
+BitsSum(gla_vs, gla_sizes) ==
+  IF gla_vs = <<>> THEN 0
+  ELSE (Head(gla_vs).i % Pow2(Head(gla_sizes))) + Pow2(Head(gla_sizes)) * BitsSum(Tail(gla_vs), Tail(gla_sizes))
 RECURSIVE SeqSum(_)
 SeqSum(s) == IF s = <<>> THEN 0 ELSE Head(s) + SeqSum(Tail(s))
-BinOfBits(vs, sizes) ==
-  IF \E i \in 1..Len(vs) : ~Is(vs[i], "i") THEN Err(TAtom("badarg"))
-  ELSE Ok(TBin(IntBytesN(BitsSum(RevSeq(vs), RevSeq(sizes)), SeqSum(sizes) \div 8)))
+BinOfBits(gla_vs, gla_sizes) ==
+  IF \E i \in 1..Len(gla_vs) : ~Is(gla_vs[i], "i") THEN Err(TAtom("badarg"))
+  ELSE Ok(TBin(IntBytesN(BitsSum(RevSeq(gla_vs), RevSeq(gla_sizes)), SeqSum(gla_sizes) \div 8)))
 BinOfUtf8(x) ==
   IF ~Is(x, "i") \/ x.i < 0 \/ x.i > 1114111 \/ (x.i >= 55296 /\ x.i <= 57343)
   THEN Err(TAtom("badarg"))
@@ -433,10 +433,10 @@ BinTake(x, n) == IF Is(x, "b") /\ Is(n, "i") /\ n.i >= 0 /\ n.i <= Len(x.b)
 BifByteSize(x) == IF Is(x, "b") THEN Ok(TInt(Len(x.b))) ELSE Err(TAtom("badarg"))
 BifBitSize(x)  == IF Is(x, "b") THEN Ok(TInt(8 * Len(x.b))) ELSE Err(TAtom("badarg"))
 \* (a negative length takes the bytes before the position)
-BifBinaryPart(x, pos, len) ==
-  IF ~(Is(x, "b") /\ Is(pos, "i") /\ Is(len, "i")) THEN Err(TAtom("badarg"))
-  ELSE LET from == IF len.i >= 0 THEN pos.i ELSE pos.i + len.i
-           to   == IF len.i >= 0 THEN pos.i + len.i ELSE pos.i
+BifBinaryPart(x, pos, gla_len) ==
+  IF ~(Is(x, "b") /\ Is(pos, "i") /\ Is(gla_len, "i")) THEN Err(TAtom("badarg"))
+  ELSE LET from == IF gla_len.i >= 0 THEN pos.i ELSE pos.i + gla_len.i
+           to   == IF gla_len.i >= 0 THEN pos.i + gla_len.i ELSE pos.i
        IN  IF from >= 0 /\ to <= Len(x.b) /\ pos.i >= 0 /\ pos.i <= Len(x.b)
            THEN Ok(TBin(SubSeq(x.b, from + 1, to))) ELSE Err(TAtom("badarg"))
 BifSplitBinary(x, pos) ==
@@ -453,9 +453,9 @@ RECURSIVE DigitsInt(_)
 DigitsInt(s) == IF s = <<>> THEN 0 ELSE DigitsInt(SubSeq(s, 1, Len(s) - 1)) * 10 + (s[Len(s)] - 48)
 BifBinaryToInteger(x) ==
   IF ~Is(x, "b") \/ x.b = <<>> THEN Err(TAtom("badarg"))
-  ELSE LET neg  == x.b[1] = 45
-           body == IF x.b[1] = 45 \/ x.b[1] = 43 THEN Tail(x.b) ELSE x.b
-       IN  IF IsDigits(body) THEN InRange(IF neg THEN 0 - DigitsInt(body) ELSE DigitsInt(body))
+  ELSE LET gla_neg  == x.b[1] = 45
+           gla_clauseBody == IF x.b[1] = 45 \/ x.b[1] = 43 THEN Tail(x.b) ELSE x.b
+       IN  IF IsDigits(gla_clauseBody) THEN InRange(IF gla_neg THEN 0 - DigitsInt(gla_clauseBody) ELSE DigitsInt(gla_clauseBody))
            ELSE Err(TAtom("badarg"))
 
 \* String functions, on the bytes. Case mapping is for ASCII; patterns are
@@ -479,7 +479,7 @@ IsPrefix(p, s) == Len(p) <= Len(s) /\ SubSeq(s, 1, Len(p)) = p
 IsSuffix(p, s) == Len(p) <= Len(s) /\ SubSeq(s, Len(s) - Len(p) + 1, Len(s)) = p
 StripL(s, p) == IF IsPrefix(p, s) THEN StripL(SubSeq(s, Len(p) + 1, Len(s)), p) ELSE s
 StripR(s, p) == IF IsSuffix(p, s) THEN StripR(SubSeq(s, 1, Len(s) - Len(p)), p) ELSE s
-BinList(seqs) == TList([i \in 1..Len(seqs) |-> TBin(seqs[i])])
+BinList(gla_seqs) == TList([i \in 1..Len(gla_seqs) |-> TBin(gla_seqs[i])])
 Pat(p) == Is(p, "b") /\ p.b # <<>>
 \* a pattern or a list of patterns, as a set of byte sequences
 PatsOk(p) == Is(p, "b") \/ (IsList(p) /\ \A i \in 1..Len(p.l) : Is(p.l[i], "b"))
@@ -505,10 +505,10 @@ StrDowncase2(x, mode) == IF mode \in {TAtom("default"), TAtom("ascii")} THEN Str
 StrUpcase2(x, mode)   == IF mode \in {TAtom("default"), TAtom("ascii")} THEN StrUpcase(x) ELSE StrUnsup
 \* String.split/1: the words between white space (ASCII text)
 RECURSIVE WordsOf(_, _)
-WordsOf(s, cur) ==
-  IF s = <<>> THEN (IF cur = <<>> THEN <<>> ELSE <<cur>>)
-  ELSE IF IsWs(Head(s)) THEN (IF cur = <<>> THEN <<>> ELSE <<cur>>) \o WordsOf(Tail(s), <<>>)
-  ELSE WordsOf(Tail(s), Append(cur, Head(s)))
+WordsOf(s, gla_cur) ==
+  IF s = <<>> THEN (IF gla_cur = <<>> THEN <<>> ELSE <<gla_cur>>)
+  ELSE IF IsWs(Head(s)) THEN (IF gla_cur = <<>> THEN <<>> ELSE <<gla_cur>>) \o WordsOf(Tail(s), <<>>)
+  ELSE WordsOf(Tail(s), Append(gla_cur, Head(s)))
 StrSplit1(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
                 ELSE IF ~Ascii(x.b) THEN StrUnsup
                 ELSE Ok(BinList(WordsOf(x.b, <<>>)))
@@ -545,12 +545,12 @@ StrFirst(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
 StrLast(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
               ELSE IF ~Plain(x.b) THEN StrUnsup
               ELSE Ok(IF x.b = <<>> THEN TAtom("nil") ELSE TBin(<<x.b[Len(x.b)]>>))
-StrSlice3(x, st, ln) ==
-  IF ~Is(x, "b") \/ ~Is(st, "i") \/ ~Is(ln, "i") \/ ln.i < 0 THEN Err(TAtom("function_clause"))
+StrSlice3(x, st, gla_ln) ==
+  IF ~Is(x, "b") \/ ~Is(st, "i") \/ ~Is(gla_ln, "i") \/ gla_ln.i < 0 THEN Err(TAtom("function_clause"))
   ELSE IF ~Plain(x.b) THEN StrUnsup
   ELSE LET n == Len(x.b)
            a == IF st.i >= 0 THEN st.i ELSE (IF n + st.i < 0 THEN 0 ELSE n + st.i)
-           e == IF a + ln.i > n THEN n ELSE a + ln.i
+           e == IF a + gla_ln.i > n THEN n ELSE a + gla_ln.i
        IN  Ok(TBin(IF a >= n THEN <<>> ELSE SubSeq(x.b, a + 1, e)))
 StrReverse(x) == IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
                  ELSE IF ~Plain(x.b) THEN StrUnsup
@@ -568,20 +568,20 @@ StrCapitalize(x) ==
                  IF i = 1 /\ x.b[i] >= 97 /\ x.b[i] <= 122 THEN x.b[i] - 32
                  ELSE IF i > 1 /\ x.b[i] >= 65 /\ x.b[i] <= 90 THEN x.b[i] + 32 ELSE x.b[i]]))
 \* padding: the graphemes of the padding, one after the other, as often as needed
-StrPadding(pad, k) == [i \in 1..k |-> pad[((i - 1) % Len(pad)) + 1]]
-StrPad(x, n, pad, leading) ==
-  IF IsList(pad) /\ pad.l # <<>> /\ IsBin(x) /\ IsInt(n) /\ n.i >= 0
+StrPadding(gla_pad, k) == [i \in 1..k |-> gla_pad[((i - 1) % Len(gla_pad)) + 1]]
+StrPad(x, n, gla_pad, gla_leading) ==
+  IF IsList(gla_pad) /\ gla_pad.l # <<>> /\ IsBin(x) /\ IsInt(n) /\ n.i >= 0
   THEN IF ~Plain(x.b) THEN StrUnsup
        ELSE IF n.i <= Len(x.b) THEN Ok(x)
-       ELSE LET fill == IoToBin(TList(StrPadding(pad.l, n.i - Len(x.b))))
-            IN IF ~fill.ok THEN fill ELSE Ok(TBin(IF leading THEN fill.v.b \o x.b ELSE x.b \o fill.v.b))
-  ELSE IF ~Is(x, "b") \/ ~Is(n, "i") \/ n.i < 0 \/ ~Is(pad, "b") \/ pad.b = <<>> THEN Err(TAtom("function_clause"))
-  ELSE IF ~Plain(x.b) \/ ~Plain(pad.b) THEN StrUnsup
+       ELSE LET gla_fill == IoToBin(TList(StrPadding(gla_pad.l, n.i - Len(x.b))))
+            IN IF ~gla_fill.ok THEN gla_fill ELSE Ok(TBin(IF gla_leading THEN gla_fill.v.b \o x.b ELSE x.b \o gla_fill.v.b))
+  ELSE IF ~Is(x, "b") \/ ~Is(n, "i") \/ n.i < 0 \/ ~Is(gla_pad, "b") \/ gla_pad.b = <<>> THEN Err(TAtom("function_clause"))
+  ELSE IF ~Plain(x.b) \/ ~Plain(gla_pad.b) THEN StrUnsup
   ELSE IF n.i <= Len(x.b) THEN Ok(x)
-  ELSE LET fill == StrPadding(pad.b, n.i - Len(x.b))
-       IN  Ok(TBin(IF leading THEN fill \o x.b ELSE x.b \o fill))
-StrPadLeading(x, n, pad)  == StrPad(x, n, pad, TRUE)
-StrPadTrailing(x, n, pad) == StrPad(x, n, pad, FALSE)
+  ELSE LET gla_fill == StrPadding(gla_pad.b, n.i - Len(x.b))
+       IN  Ok(TBin(IF gla_leading THEN gla_fill \o x.b ELSE x.b \o gla_fill))
+StrPadLeading(x, n, gla_pad)  == StrPad(x, n, gla_pad, TRUE)
+StrPadTrailing(x, n, gla_pad) == StrPad(x, n, gla_pad, FALSE)
 StrPadLeading2(x, n)  == StrPad(x, n, TBin(<<32>>), TRUE)
 StrPadTrailing2(x, n) == StrPad(x, n, TBin(<<32>>), FALSE)
 StrReplacePrefix(x, p, r) ==
@@ -634,10 +634,10 @@ StrContains(x, p)   == IF Is(x, "b") /\ PatsOk(p)
                        THEN Ok(Bool(\E q \in Pats(p) : q = <<>> \/ FindSub(x.b, q) > 0))
                        ELSE StrUnsup
 RECURSIVE Utf8Points(_, _)
-Utf8Points(x, off) == IF off = Len(x.b) THEN <<>>
-                      ELSE <<Utf8Val(x, off)>> \o Utf8Points(x, off + Utf8Len(x, off))
+Utf8Points(x, gla_off) == IF gla_off = Len(x.b) THEN <<>>
+                      ELSE <<Utf8Val(x, gla_off)>> \o Utf8Points(x, gla_off + Utf8Len(x, gla_off))
 RECURSIVE Utf8All(_, _)
-Utf8All(x, off) == off = Len(x.b) \/ (Utf8Ok(x, off) /\ Utf8All(x, off + Utf8Len(x, off)))
+Utf8All(x, gla_off) == gla_off = Len(x.b) \/ (Utf8Ok(x, gla_off) /\ Utf8All(x, gla_off + Utf8Len(x, gla_off)))
 StrValid(x) == IF Is(x, "b") THEN Ok(Bool(Utf8All(x, 0))) ELSE Err(TAtom("function_clause"))
 StrToCharlist(x) == IF Is(x, "b") /\ Utf8All(x, 0) THEN Ok(TList(Utf8Points(x, 0))) ELSE StrUnsup
 \* binary:at/2, binary:replace/3 (the first occurrence)
@@ -657,11 +657,11 @@ ToCharlist(x) == IF Is(x, "b") THEN StrToCharlist(x) ELSE IF IsList(x) THEN Ok(x
 \* binary:match/2 with one pattern that is a binary: {Start, Length} or nomatch
 \* binary:matches/2: every occurrence, none overlapping another
 RECURSIVE MatchesFrom(_, _, _)
-MatchesFrom(s, p, off) ==
+MatchesFrom(s, p, gla_off) ==
   LET i == FindSub(s, p)
   IN  IF i = 0 THEN <<>>
-      ELSE <<TTup(<<TInt(off + i - 1), TInt(Len(p))>>)>>
-           \o MatchesFrom(SubSeq(s, i + Len(p), Len(s)), p, off + i - 1 + Len(p))
+      ELSE <<TTup(<<TInt(gla_off + i - 1), TInt(Len(p))>>)>>
+           \o MatchesFrom(SubSeq(s, i + Len(p), Len(s)), p, gla_off + i - 1 + Len(p))
 BinMatches(x, p) ==
   IF ~Is(x, "b") THEN Err(TAtom("badarg"))
   ELSE IF ~Is(p, "b") THEN StrUnsup
@@ -679,14 +679,14 @@ RECURSIVE DigitRun(_)
 DigitRun(s) == IF s # <<>> /\ Head(s) >= 48 /\ Head(s) <= 57 THEN 1 + DigitRun(Tail(s)) ELSE 0
 IntegerParse(x) ==
   IF ~Is(x, "b") THEN Err(TAtom("function_clause"))
-  ELSE LET signed == x.b # <<>> /\ (x.b[1] = 45 \/ x.b[1] = 43)
-           body   == IF signed THEN Tail(x.b) ELSE x.b
-           n      == DigitRun(body)
-           v      == DigitsInt(SubSeq(body, 1, n))
-           val    == IF signed /\ x.b[1] = 45 THEN 0 - v ELSE v
+  ELSE LET gla_signed == x.b # <<>> /\ (x.b[1] = 45 \/ x.b[1] = 43)
+           gla_clauseBody   == IF gla_signed THEN Tail(x.b) ELSE x.b
+           n      == DigitRun(gla_clauseBody)
+           v      == DigitsInt(SubSeq(gla_clauseBody, 1, n))
+           val    == IF gla_signed /\ x.b[1] = 45 THEN 0 - v ELSE v
        IN  IF n = 0 THEN Ok(TAtom("error"))
            ELSE IF val < MinInt \/ val > MaxInt THEN Err(IntOverflow)
-           ELSE Ok(TTup(<<TInt(val), TBin(SubSeq(body, n + 1, Len(body)))>>))
+           ELSE Ok(TTup(<<TInt(val), TBin(SubSeq(gla_clauseBody, n + 1, Len(gla_clauseBody)))>>))
 
 \* Time units: parts per second. The native unit is the millisecond here.
 UnitPps(u) == CASE u = TAtom("second") -> 1
@@ -705,10 +705,10 @@ ScaleAdd(a, b, d, limit) ==
        IN IF a[1] > limit - b[1] - (IF gla_carry THEN 1 ELSE 0) THEN <<>>
           ELSE <<a[1] + b[1] + (IF gla_carry THEN 1 ELSE 0), gla_rem>>
 RECURSIVE ScaleTime(_, _, _, _, _)
-ScaleTime(n, a, acc, d, limit) ==
-  IF n = 0 THEN acc
+ScaleTime(n, a, gla_acc, d, limit) ==
+  IF n = 0 THEN gla_acc
   ELSE ScaleTime(n \div 2, ScaleAdd(a, a, d, limit),
-                 IF n % 2 = 1 THEN ScaleAdd(a, acc, d, limit) ELSE acc, d, limit)
+                 IF n % 2 = 1 THEN ScaleAdd(a, gla_acc, d, limit) ELSE gla_acc, d, limit)
 ConvertTime(v, from, to) ==
   IF ~IsInt(v) \/ UnitPps(from) = 0 \/ UnitPps(to) = 0 THEN Err(TAtom("badarg"))
   ELSE LET gla_src == UnitPps(from)
@@ -791,9 +791,9 @@ RECURSIVE Gcd(_, _)
 Gcd(a, b)  == IF b = 0 THEN a ELSE Gcd(b, a % b)
 FltFits(x) == IntAbs(NumN(x)) <= FltMax /\ NumD(x) <= FltMax
 Flt(n, d)  == LET g  == Gcd(IntAbs(n), IntAbs(d))
-                  nn == (IF d < 0 THEN 0 - n ELSE n) \div g
-                  dd == IntAbs(d) \div g
-              IN  IF IntAbs(nn) > FltMax \/ dd > FltMax THEN Err(IntOverflow) ELSE Ok(TFlt(nn, dd))
+                  gla_nn == (IF d < 0 THEN 0 - n ELSE n) \div g
+                  gla_dd == IntAbs(d) \div g
+              IN  IF IntAbs(gla_nn) > FltMax \/ gla_dd > FltMax THEN Err(IntOverflow) ELSE Ok(TFlt(gla_nn, gla_dd))
 FltOp(a, b, n, d) == IF ~IsNum(a) \/ ~IsNum(b) THEN Err(TAtom("badarith"))
                      ELSE IF ~FltFits(a) \/ ~FltFits(b) THEN Err(IntOverflow)
                      ELSE Flt(n, d)
@@ -880,8 +880,8 @@ BifIsFunction(a) == Ok(Bool(IsFun(a)))
 BifIsFunction2(a, n) == IF ~(IsInt(n) /\ n.i >= 0) THEN Err(TAtom("badarg"))
                         ELSE Ok(Bool(IsFun(a) /\ a.f[2] = n.i))
 \* fun_info(Fun, arity); the other items are not in the model
-BifFunInfo(f, item) == IF ~IsFun(f) THEN Err(TAtom("badarg"))
-                       ELSE IF item = TAtom("arity") THEN Ok(TTup(<<item, TInt(f.f[2])>>))
+BifFunInfo(f, gla_item) == IF ~IsFun(f) THEN Err(TAtom("badarg"))
+                       ELSE IF gla_item = TAtom("arity") THEN Ok(TTup(<<gla_item, TInt(f.f[2])>>))
                        ELSE Err(Unsupported(-10))
 
 BifElement(i, x) == IF IsInt(i) /\ IsTuple(x) /\ i.i >= 1 /\ i.i <= Len(x.t)
@@ -929,10 +929,10 @@ BitOp(op, a, b) ==
   IF a = 0 /\ b = 0 THEN 0
   ELSE LET x == a % 2
            y == b % 2
-           bit == IF op = "and" THEN x * y
+           gla_bit == IF op = "and" THEN x * y
                   ELSE IF op = "or" THEN (IF x + y > 0 THEN 1 ELSE 0)
                   ELSE (IF x # y THEN 1 ELSE 0)
-       IN  bit + 2 * BitOp(op, a \div 2, b \div 2)
+       IN  gla_bit + 2 * BitOp(op, a \div 2, b \div 2)
 BifBit(op, a, b) == IF ~IsInt(a) \/ ~IsInt(b) THEN Err(TAtom("badarith"))
                     ELSE IF a.i < 0 \/ b.i < 0 THEN Err(Unsupported(-9))
                     ELSE InRange(BitOp(op, a.i, b.i))
@@ -979,9 +979,9 @@ EmptyMap == TMap(<<>>)
 MapPutRaw(m, k, v) == TMap((k :> v) @@ m.m)
 BifMapPut(k, v, m) == IF IsMap(m) THEN Ok(MapPutRaw(m, k, v))
                       ELSE Err(TTup(<<TAtom("badmap"), m>>))
-BadKey(k, mod, op, args) ==
+BadKey(k, gla_moduleName, op, args) ==
   Err(WithTrace(TTup(<<TAtom("badkey"), k>>),
-        TList(<<TTup(<<TAtom(mod), TAtom(op), TList(args), Nil>>)>>)))
+        TList(<<TTup(<<TAtom(gla_moduleName), TAtom(op), TList(args), Nil>>)>>)))
 MapExactUpdate(k, v, m) == IF ~IsMap(m) THEN Err(TTup(<<TAtom("badmap"), m>>))
                          ELSE IF ~HasKey(m, k) THEN Err(TTup(<<TAtom("badkey"), k>>))
                          ELSE Ok(MapPutRaw(m, k, v))
@@ -1038,8 +1038,8 @@ RECURSIVE GlaGenTo(_, _)
 GlaGenTo(x, h) == IF IsTup(x, 2) /\ x.t[2] = h.site /\ ~IsAtom(x.t[1]) THEN GlaGenTo(x.t[1], h) ELSE x
 \* tmo: the call's timeout; mfa: what the exit reason of a failed call
 \* names, {Module, call, Args}
-OCallT(to, req, tmo, mfa, k, env, h, loc) ==
-  [tag |-> "call", to |-> IF IsTup(mfa, 3) /\ mfa.t[1] = TAtom("Elixir.GenServer") THEN to ELSE GlaGenTo(to, h), req |-> req, tmo |-> tmo, mfa |-> mfa,
+OCallT(to, req, tmo, gla_mfa, k, env, h, loc) ==
+  [tag |-> "call", to |-> IF IsTup(gla_mfa, 3) /\ gla_mfa.t[1] = TAtom("Elixir.GenServer") THEN to ELSE GlaGenTo(to, h), req |-> req, tmo |-> tmo, mfa |-> gla_mfa,
    k |-> k, env |-> env, h |-> h, loc |-> loc]
 OCall(to, req, k, env, h, loc)  ==
   OCallT(to, req, TAtom("infinity"), TAtom("call"), k, env, h, loc)

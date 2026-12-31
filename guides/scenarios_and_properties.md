@@ -25,9 +25,13 @@ for next to that file first.
 | `replay` | what a replay of a counterexample on the BEAM is expected to end with: `[client: {:ok, value} \| {:exit, reason} \| :waiting, server: {:state, value}]`; used by `mix gla.check --replay` for its verdict |
 
 `{:pid, name}` anywhere in an argument is that process's pid. A
-process name starts with a lower-case letter, has at least two
-characters, letters and digits only (`callerA`, not `caller_a`), and is
-not a word the kernel's TLA+ uses.
+process name starts with a lower-case ASCII letter and has at least
+two characters, all ASCII letters or digits. It becomes a TLA+ constant
+with the same spelling. For example, a client named `:item` can call a
+server named `:items` using `{:pid, :items}`, and a TLA+ property can
+read `Result(item)` and `State(items)`. The scenario rejects names that
+clash with the model's identifiers, including `state` and `last`, or with
+generated names such as `spawned1`.
 
 Processes can also be started while the scenario runs (`spawn`,
 `GenServer.start_link`, a supervisor's children). Each takes one of

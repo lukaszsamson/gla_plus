@@ -357,6 +357,8 @@ defmodule GlaPlus.Scenario do
             |> String.replace(~r/\(\*.*?\*\)/s, " ")
             |> String.replace(~r/\\\*.*/, " ")
             |> String.replace(~r/"(?:[^"\\]|\\.)*"/, " ")
+            # TLA+ operators such as \cup and \div are not names, either.
+            |> String.replace(~r/(?<!\/)\\(?:cap|cup|div|notin|subseteq)\b/, " ")
             # record fields (x.field, [field |-> v]) are not identifiers
             |> String.replace(~r/\.[a-z][a-zA-Z0-9]*/, " ")
             |> String.replace(~r/\b[a-z][a-zA-Z0-9]*\s*\|->/, " ")

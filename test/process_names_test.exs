@@ -19,28 +19,25 @@ defmodule GlaPlus.ProcessNamesTest do
   # that had worked (docs/STEP41.md, "Upstream-tagged tests after the
   # review round").
   @reserved ~w(
-    acc ack act action acts add added after alive all als ans apart arg args arity
-    armed asked async attempt bad base before behind bit bits body born both bs cancel
-    cap caps changed clashes class closed closer conns cont content cs ctx ctx0 cup
-    cur custom data dd dead decided default deliveries dest dflt dials died div
-    done down downs drop dropped ds dyn e1 earlier en enc ended enter entry ents env
-    err es ev ex exitOf exits extra f0 far fill first flag fr frame free from front
-    full fwd g1 g2 g3 g4 g5 g6 go gone group half halt halves hasmsg heap here hi
-    hidden hit hits hp id idle ids in inA inB incr inherit init ins interested
-    internal isUp it item items job ka kb keep kept kept0 key keys kind known ks kv
-    last lasts lastsN late leading least left len lifecycle limit line little live lk
-    ln lo loc locks lose lost lst lst0 m0 marked maybe mb mb0 mb1 mbox members method
-    mfa mine mineGl mod mode mon mons more moved moves ms msg mt nack name names neg
-    new news next nexts nm nn noExit none notify notin nx o0 obj objs off ok old
-    ondown one op ops opt opts os other others out over pad parts past pat pc peers
-    pending pgNet pick picked pid pids pos post1 posted prior ps pset pushed quiet
-    reach ready reason ref refc reg replies reps req res rest restq restq0 restq1
-    result rg rgk rk row rows rp runs rv sa sb scope scopes second seen segment self
-    sent seq seqs set shift signals signed site sites size sizes sm srck st stale
-    state status step stk stop strip sub subseteq sum sure sys sys0 sysA sysA0 sysB t0
-    ta tab tabs tag taken tb text tid time tm tmo to todo told top trapping ts type
-    types unit up upd ups val vals value vars via view visible vs was watchers what
-    who why win wires zero zs
+    ack act action acts add added after all als ans apart arg args armed asked
+    async attempt bad base before behind born both bs cancel changed clashes class
+    closed closer conns cont content ctx ctx0 custom data dead decided default
+    deliveries dest dials died done down downs drop dropped ds dyn e1 earlier
+    ended enter entry ents env ev ex exitOf exits extra f0 far first fr frame free
+    from front full g1 g2 g3 g4 g5 g6 go gone group half halt halves heap here hi
+    hidden hit hits hp id idle ids in inA inB inherit init ins interested internal
+    isUp job keep kept kept0 key keys kind known ks last lasts lastsN late left
+    lifecycle limit line live lk lo loc locks lose lost lst lst0 m0 marked maybe
+    mb mb0 mb1 mbox members method mine mineGl mode mon mons more moved moves ms
+    msg nack name names new news next nexts nm noExit notify nx o0 obj objs ok old
+    ondown one op ops opts other others out over pc peers pending pgNet picked pid
+    pids pos post1 posted prior ps pset pushed quiet reach ready reason ref refc
+    reg replies reps req res rest restq restq0 restq1 result row rows rp runs
+    scope scopes second seen segment self sent seq set signals site sites size sm
+    srck st stale state status step stk strip sub sure sys sys0 sysA sysA0 sysB t0
+    ta tab tabs tag taken text time tm tmo to todo told top trapping type types up
+    upd ups val value vars via view visible was watchers what who why win wires
+    zero zs
   )
 
   test "the TLA+ takes no more names from the users than these" do
@@ -61,6 +58,59 @@ defmodule GlaPlus.ProcessNamesTest do
       assert %Scenario{} =
                Scenario.new(%{name: "free", clients: [{name, {Fix.Diagnosis, :done, []}}]})
     end
+  end
+
+  # Every one must resolve as a process constant in a user property.
+  # Stop at the first return, before enumerating orders of the clients.
+  @tag :full
+  @tag :tmp_dir
+  test "process names freed from library locals and TLA+ operators", %{tmp_dir: dir} do
+    names = ~w(
+      acc alive arity bit bits body cap caps cs cup cur dd dflt div en enc err es
+      fill flag fwd hasmsg incr it item items ka kb kv leading least len little ln
+      mfa mod mt neg nn none notin off opt os pad parts past pat pick rg rgk rk rv
+      sa sb seqs shift signed sizes stop subseteq sum tb tid ts unit vals vs
+    )a
+
+    props = Path.join(dir, "client_names.tla")
+
+    File.write!(props, """
+    --------------------------- MODULE client_names -----------------------------
+    EXTENDS GlaKernel
+    NoClientDone == Clients = {#{Enum.join(names, ", ")}} => \\A c \\in Clients : ~Done(c)
+    =============================================================================
+    """)
+
+    r =
+      Check.run(%{
+        name: "client_names",
+        timeout: 15,
+        files: ["test/fixtures/diagnosis.ex"],
+        clients: for(name <- names, do: {name, {Fix.Diagnosis, :done, []}}),
+        props: props,
+        invariants: ["NoClientDone"]
+      })
+
+    assert r.kind == :counterexample and r.property == "NoClientDone", Check.format(r)
+  end
+
+  @tag :full
+  test "a registered name, a pid and a result keep their spelling" do
+    r =
+      Check.run(%{
+        name: "item_names",
+        files: ["test/fixtures/laws.ex"],
+        servers: [items: {Fix.Laws.Quiet, :item}],
+        registered: [:items],
+        clients: [
+          item: {Fix.Laws.Quiet, :talk, [:items, :read]},
+          it: {Fix.Laws.Quiet, :talk, [{:pid, :items}, :read]}
+        ],
+        observe: {GlaPlus.ModelCase, :results}
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert [%{items: :running, item: {:ok, :item}, it: {:ok, :item}}] = r.terminals
   end
 
   @tag :full

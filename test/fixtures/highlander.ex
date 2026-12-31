@@ -253,7 +253,18 @@ defmodule Fix.HlProps do
 
   ## Highlanders that a client starts, in the fixed order of
   ## Fix.HlClient: Highlander, supervisor, child, Highlander, supervisor,
-  ## child, and then what comes later. No `lifecycle:` needed.
+  ## child, and then what comes later. In the three-node cut only,
+  ## the name server may start a resolver between any two of these
+  ## starts. Remove it by parent before identifying the children.
+  defp trees(%{history: history, started: started}), do: without_resolvers(history, started)
+  defp trees(view), do: view.started
+
+  defp without_resolvers([], started), do: started
+
+  defp without_resolvers([{:start, pid, :global_name_server} | rest], started),
+    do: without_resolvers(rest, :lists.keydelete(pid, 1, started))
+
+  defp without_resolvers([_ | rest], started), do: without_resolvers(rest, started)
 
   defp alive_count([]), do: 0
   defp alive_count([{_pid, true} | rest]), do: 1 + alive_count(rest)
@@ -261,7 +272,7 @@ defmodule Fix.HlProps do
 
   # invariant: the first child and the second are not alive together
   def never_both_children(view) do
-    case view.started do
+    case trees(view) do
       [_, _, {_, true}, _, _, {_, true} | _] -> false
       _ -> true
     end
@@ -271,7 +282,7 @@ defmodule Fix.HlProps do
   # gone, so what is alive of the later ones are children that a
   # supervisor started again.
   def one_child_at_the_end(view) do
-    case view.started do
+    case trees(view) do
       [_, _, first, _, _, second | later] -> alive_count([first, second | later]) == 1
       [_, _, first | _] -> alive_count([first]) == 1
       _ -> false
@@ -287,7 +298,8 @@ defmodule Fix.HlProps do
   # For the three-node cut the only failure we are looking for is
   # both Highlanders, both supervisors and both children still alive.
   def one_child_or_both_trees(view) do
-    one_child_at_the_end(view) or alive(view) == [true, true, true, true, true, true]
+    one_child_at_the_end(view) or
+      (alive(view) == [true, true, true, true, true, true] and length(trees(view)) == 6)
   end
 
   # ... and what the clients were told

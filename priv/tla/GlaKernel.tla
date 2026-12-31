@@ -5031,16 +5031,19 @@ GnErase(gla_soon) ==
   LET gone(d) == [sys EXCEPT !.gn = @ \ GnOf(@, d[1], d[2]), !.gl = @ \ GnOf(@, d[1], d[2])]
       \* Without a name or lock to erase, this is another silent
       \* discard unless it leaves a new cancel for the other end.
+      \* (Below an IF, and not ~GlaGather \/ ...: of that TLC makes a step
+      \* for each part that is true, and the seed of a random search then
+      \* gives other runs.)
       erases(d) == GnOf(sys.gn, d[1], d[2]) # {} \/ GnOf(sys.gl, d[1], d[2]) # {}
   IN /\ \/ \E d \in sys.gn_ack :
               \* (it came before the names)
               \/ GnGoes(gla_soon) /\ sys' = [sys EXCEPT !.gn_ack = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
-              \/ /\ ~GlaGather \/ <<d[2], d[1]>> \notin sys.gn_cancel \/ erases(d)
+              \/ /\ IF GlaGather /\ <<d[2], d[1]>> \in sys.gn_cancel /\ ~erases(d) THEN FALSE ELSE TRUE
                  /\ sys' = [gone(d) EXCEPT !.gn_ack = @ \ {d}, !.gn_cancel = @ \cup {<<d[2], d[1]>>}]
                  /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
         \/ \E d \in sys.gn_cancel :
               \/ GnGoes(gla_soon) /\ sys' = [sys EXCEPT !.gn_cancel = @ \ {d}] /\ GnSays("gn_erase", <<"gn_none", d[1], d[2]>>)
-              \/ /\ ~GlaGather \/ erases(d)
+              \/ /\ IF GlaGather /\ ~erases(d) THEN FALSE ELSE TRUE
                  /\ sys' = [gone(d) EXCEPT !.gn_cancel = @ \ {d}]
                  /\ GnSays("gn_erase", <<"gn_erased", d[1], d[2]>>)
      /\ UNCHANGED <<mbox, status, frame, halt>>

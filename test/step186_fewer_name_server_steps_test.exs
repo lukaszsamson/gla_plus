@@ -172,36 +172,60 @@ defmodule GlaPlus.Step186FewerNameServerStepsTest do
     refute full =~ "GlaGather <-"
     assert ends =~ "GlaGather <-"
 
-    change(dir, "GlaKernel.tla", [
-      {"sys    = SysInit\n",
-       ~S"""
-       sys    = [SysInit EXCEPT
-                 !.gn = GnUpdate({}, GlaNodes, TAtom("n"), bob, GnDefault),
-                 !.gn_ack = {<<TAtom("a"), TAtom("b")>>, <<TAtom("b"), TAtom("c")>>},
-                 !.gn_cancel = {<<TAtom("c"), TAtom("b")>>},
-                 !.gn_in = {<<TAtom("a"), TAtom("c")>>, <<TAtom("a"), TAtom("b")>>}]
-       """}
-    ])
+    init = ~S"""
+    sys    = [SysInit EXCEPT
+              !.gn = GnUpdate({}, GlaNodes, TAtom("n"), bob, GnDefault),
+              !.gn_ack = {<<TAtom("a"), TAtom("b")>>, <<TAtom("b"), TAtom("c")>>},
+              !.gn_cancel = {<<TAtom("c"), TAtom("b")>>},
+              !.gn_in = {<<TAtom("a"), TAtom("c")>>, <<TAtom("a"), TAtom("b")>>}]
+    """
+
+    change(dir, "GlaKernel.tla", [{"sys    = SysInit\n", init}])
 
     run = fn config ->
       {:finished, raw} = TLC.run(dir, config: config)
       result = GlaPlus.TLC.Output.parse(raw)
       assert result.outcome == :no_error, raw
+      send(self(), {:generated, result.stats.generated})
       {MapSet.new(result.terminals), result.stats.distinct}
     end
 
     {answers, all} = run.("MC.cfg")
+    assert_received {:generated, generated}
     assert MapSet.size(answers) == 2
     {^answers, fewer} = run.("outcomes.cfg")
     assert fewer < all
 
-    change(dir, "GlaKernel.tla", [{"~GlaGather \\/ erases(d)", "TRUE"}])
+    change(dir, "GlaKernel.tla", [{"GlaGather /\\ ~erases(d)", "FALSE"}])
     {^answers, extra} = run.("outcomes.cfg")
     assert extra > fewer
 
     change(dir, "GlaKernel.tla", [{"GnErase(gla_soon) ==\n", "GnErase(gla_soon) == FALSE /\\\n"}])
     {missing, _} = run.("outcomes.cfg")
     assert MapSet.size(missing) == 1
+
+    # The ordinary search does not see the conditions of the reduction: no
+    # step twice either, which would change the runs of a random search.
+    ordinary = fn first, second ->
+      dir = Check.prepare!(scenario)
+      change(dir, "GlaKernel.tla", [{"sys    = SysInit\n", init}, first, second])
+      {:finished, raw} = TLC.run(dir, config: "MC.cfg")
+      result = GlaPlus.TLC.Output.parse(raw)
+      assert result.outcome == :no_error, raw
+      assert {MapSet.new(result.terminals), result.stats.distinct} == {answers, all}
+      result.stats.generated
+    end
+
+    acked =
+      "IF GlaGather /\\ <<d[2], d[1]>> \\in sys.gn_cancel /\\ ~erases(d) THEN FALSE ELSE TRUE"
+
+    cancelled = "IF GlaGather /\\ ~erases(d) THEN FALSE ELSE TRUE"
+    assert ordinary.({acked, "TRUE"}, {cancelled, "TRUE"}) == generated
+
+    assert ordinary.(
+             {acked, "~GlaGather \\/ <<d[2], d[1]>> \\notin sys.gn_cancel \\/ erases(d)"},
+             {cancelled, "~GlaGather \\/ erases(d)"}
+           ) > generated
   end
 
   # a and b are exchanging names. a calls the owner's resolver on c.

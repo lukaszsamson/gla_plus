@@ -8052,6 +8052,17 @@ answer leaves the cancellation the ordinary step would have added,
 and retains the original answer too. An answer that creates a new
 cancellation must still be explored, even if it erases nothing locally.
 
+These two conditions stand below an `IF` in `GnErase`. They were first
+written `~GlaGather \/ ...`, and TLC makes a step of an action for each
+part of a disjunction that is true. So the ordinary searches generated
+some steps twice (`three_nodes_global_heal` 294,614 states instead of
+294,092, `three_nodes_global_pair_wait` 1,305,019 instead of 1,296,811,
+with the same distinct states). A random search then picked other runs for
+some seeds: seed 50 of step 183 got another trace, and the 600 runs of
+step 187 no longer met the fault of its changed kernel. With the `IF` the
+counts and the runs of the seeds are again those from before the
+reduction.
+
 ### Step 92. Canonicalizing a settled exchange
 
 The separate search for ends can also forget some `in_sync` messages

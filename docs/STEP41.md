@@ -11339,3 +11339,56 @@ The file with `--include full`: 20 of 20 on Elixir 1.20.5 / OTP 28.5.0.11 (load 
 75), 10 of 10 on 1.19.7 / 27.3.4.21 and 10 of 10 on 1.21.0-rc.0 / 29.2.1; no run on real
 nodes was made again. The test takes 3.3 s, 2.9 s before; the file 18 s, as before.
 `PARTS=4 scripts/check.sh`: 816 passed, 0 failed, 386 s. The matrix was not run.
+
+## Upstream-tagged tests after the review round
+
+`SLOW=0 scripts/upstream.sh` is in no gate. After the review round it gave 240 passed,
+19 failed on OTP 28.5.0.11, twice, with the same 19. Three causes.
+
+**A process name taken from the users (17 tests of step 23).** A scenario refuses a
+process name that is an identifier of `priv/tla`. `GnApplyLate` got a LET named
+`own` in `68a8349` (step 183, 24 December, so before the review round), and
+`GlaInherited` a parameter in `ccdf2b6`; step 23 has a client `:own`. Since
+`68a8349` fourteen words had been taken this way, five of them in the round:
+
+| taken since | words |
+|---|---|
+| step 183 to `90c1491` | `own` `owned` `held` `made` `now` `depth` `back` `at` `of` |
+| the review round | `gifts` `heads` `expr` (`96835a1`), `erases` (`997f040`), `needed` (`8d8da18`) |
+
+All have the prefix `gla_` now (names with an underscore are refused to users anyway).
+The list of taken names is the one before `68a8349`, less four that were gone
+already. `test/process_names_test.exs` pins it in the fast tier, both ways: `own` had
+been free before and was taken again.
+
+**17 calls inside each other (step 104, issue 32, no kill).** Bisected to `c7699f5`
+(step 215). It is not a step too many, and not the steps of ETS names (`9ed6a59`),
+which came later: the commit before those fails in the same way. By the rule of step 215, code
+that calls a closure and reads a table always runs as process code in a program that
+has closures with effects, so `Data.cluster_nodes/2`, called 16 calls deep in the
+shard, has a return frame of its own.
+
+| | bound 16 | bound 32 |
+|---|---|---|
+| `34e9451` (the parent) | pass | pass, 34,814 states, 11,123 distinct, depth 197 |
+| `c7699f5` | inconclusive, "stack bound exceeded at rshard" | the same three numbers and the same outcome |
+
+17 is enough. The scenario has `max_stack: 32` now, as those of steps 98, 101, 102, 111
+and 125 have for the same code. The expectation is as before (pass, exhaustive, one
+outcome). The slow tests of issue 32 share the bound; they were not run.
+
+A scenario of a user that was just within the default of 16 can become inconclusive
+in the same way; the message names the bound.
+
+**Real nodes under load (step 98, `apart_conflict`).** No regression. The steps are at
+moments of a real clock, and a reads 500 ms after b has begun to connect to c: on a
+busy machine b's news is not there yet. Alone (load 13 to 17) it passed 5 of 5. Beside
+busy processes (load 90 and more) it failed in every run, 6 on this tree and 4 on
+`90c1491`. The ten tests on real nodes are `:timing` now, so the scripts run them after
+the others, one by one. Their expectations are unchanged.
+
+**Validation** (Elixir 1.20.5 / OTP 28.5.0.11). `SLOW=0 scripts/upstream.sh`: 259 passed,
+0 failed, 787 s. `PARTS=4 scripts/check.sh`: 818 passed, 0 failed.
+`scripts/compare_checks.sh` against `7be15e6`: 104 checks, 0 different. Step 186 (its
+mutants name `gla_erases`) and `test/process_names_test.exs` in the full tier: 15
+passed. The matrix and the slow upstream tests were not run.

@@ -240,3 +240,25 @@ defmodule Fix.ServerNodes do
     end
   end
 end
+
+# For the model only. The partner is identical across a function's rows.
+# Choose one row before the first operation, then tag its result so
+# that even two equal answers have to be reached independently.
+defmodule Fix.ServerNodes.Batch do
+  for {mod, funs} <- [
+        {Fix.ServerRefs, [:far, :far_unnamed]},
+        {Fix.ServerNodes,
+         [:demonitor_name, :demonitor_pid, :demonitor_connected, :demonitor_nowhere, :hand_reply]}
+      ],
+      fun <- funs do
+    def unquote(fun)(args, peer) do
+      [arg] = row = GlaPlus.Model.choose(args)
+      {row, unquote(mod).unquote(fun)(arg, peer)}
+    end
+  end
+
+  def hand_call(args, peer) do
+    [time, to] = row = GlaPlus.Model.choose(args)
+    {row, Fix.ServerNodes.hand_call(time, to, peer)}
+  end
+end

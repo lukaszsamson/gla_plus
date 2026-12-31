@@ -290,7 +290,7 @@ full,test/step210_start_options_test.exs,121884
 full,test/step212_orphans_test.exs,40188
 full,test/step213_via_modules_test.exs,195992
 full,test/step214_calls_test.exs,21738
-full,test/step214_nodes_test.exs,82375
+full,test/step214_nodes_test.exs,26845
 full,test/step214_replies_test.exs,30417
 full,test/step215_calls_test.exs,15923
 full,test/step215_lookup_step_test.exs,205359

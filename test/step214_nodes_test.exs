@@ -36,15 +36,12 @@ defmodule GlaPlus.Step214NodesTest do
     end)
   end
 
-  defp model({mod, fun, args, partner}) do
+  defp model(name, alice, bob) do
     r =
       Check.run(%{
-        name: "server_nodes_#{Enum.join([fun | List.flatten(args)], "_")}",
+        name: "server_nodes_#{name}",
         files: @fixtures,
-        clients: [
-          alice: {mod, fun, args ++ [{:pid, :bob}]},
-          bob: {mod, partner, [{:pid, :alice}]}
-        ],
+        clients: [alice: alice, bob: bob],
         nodes: [left: [:alice], right: [:bob]],
         keep_alive: [:alice, :bob],
         clock: :quiet,
@@ -59,13 +56,19 @@ defmodule GlaPlus.Step214NodesTest do
   # the rows with this function
   defp rows(table, fun), do: Enum.filter(real(table), fn {{_, f, _, _}, _} -> f == fun end)
 
-  defp compare(rows) do
-    rows
-    |> Task.async_stream(fn {row, got} -> {row, got, model(row)} end,
-      max_concurrency: 4,
-      timeout: :infinity
-    )
-    |> Enum.map(fn {:ok, result} -> result end)
+  defp compare([{{mod, fun, [], partner} = row, got}]) do
+    result = model(fun, {mod, fun, [{:pid, :bob}]}, {mod, partner, [{:pid, :alice}]})
+    [{row, got, result}]
+  end
+
+  defp compare([{{mod, fun, _, partner}, _} | _] = rows) do
+    args = Enum.map(rows, fn {{^mod, ^fun, args, ^partner}, _} -> args end)
+    alice = {Fix.ServerNodes.Batch, fun, [args, {:pid, :bob}]}
+    bob = {mod, partner, [{:pid, :alice}]}
+    outcomes = model(fun, alice, bob) |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    assert map_size(outcomes) == length(rows)
+
+    for {{_, _, key, _} = row, got} <- rows, do: {row, got, Map.fetch!(outcomes, key)}
   end
 
   # one outcome, and it is the one of real nodes

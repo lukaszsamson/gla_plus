@@ -695,6 +695,11 @@ With `ordered: true` the order of the members counts too (`:newest_first` for
 `:pg`), with `repeats: true` a member can be in more than once. `when:` takes
 a function of your own for "the two can be compared now".
 
+A check in which nothing was ever compared is `NOT COVERED` and no pass. The
+reason says what was missing: `news` returned `nil` for every watcher,
+`members` returned `nil`, `when:` was never true, or the nodes were apart at
+every end.
+
 To compare two recovery paths, run each scenario with the same
 `observe:` function. Include the logical inputs and repaired state in
 the observation. For example, return the acknowledged operations and

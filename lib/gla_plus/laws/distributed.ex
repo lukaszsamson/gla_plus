@@ -790,6 +790,33 @@ defmodule GlaPlus.Laws.Distributed do
     misfits_of(view, news, members, seen, ordered, repeats, settled?(view, mode))
   end
 
+  @doc false
+  # What membership_consistent/7 could compare in a state: `:compared`, a
+  # watcher's snapshot with a membership, or what was missing for that. It
+  # asks the functions for nothing that the law does not ask them for.
+  @spec membership_compared(view(), term(), term(), instances(), term(), boolean(), term()) ::
+          :compared | :no_members | :no_news | :unsettled | :down
+  def membership_compared(view, news, members, watchers, _ordered, _repeats, mode) do
+    if settled?(view, mode),
+      do: furthest(view, news, members, up(view, watchers), :down),
+      else: :unsettled
+  end
+
+  defp furthest(_view, _news, _members, [], found), do: found
+
+  defp furthest(view, news, members, [{_node, watcher} | rest], found) do
+    cond do
+      news_of(view, news, watcher) == nil ->
+        furthest(view, news, members, rest, if(found == :down, do: :no_news, else: found))
+
+      membership(view, members, watcher) == nil ->
+        furthest(view, news, members, rest, :no_members)
+
+      true ->
+        :compared
+    end
+  end
+
   @doc "For `cover:`: a watcher was told something after its snapshot, and is compared with the membership (`GlaPlus.Laws.covers_membership/4`)."
   @spec covers_membership(view(), term(), term(), instances(), term()) :: boolean()
   def covers_membership(view, news, members, watchers, mode),

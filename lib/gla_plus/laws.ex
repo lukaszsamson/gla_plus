@@ -800,6 +800,11 @@ defmodule GlaPlus.Laws do
       :alice was told in notification 2 that #PID<bob> joined, and had it already
       #PID<bob> is a member, and :alice has not heard of it: neither the snapshot nor a notification has it
 
+  A check in which no watcher was compared with a membership at any end of a run
+  (in `invariants:`: in any state) is no pass but `:not_covered`, and its reason
+  begins with `vacuous:` and says what was missing: `news` returned `nil`, or
+  `members` did, `when:` was never true, or the nodes were still apart.
+
   With this law the view also has `registered`, `states` and `tables`, as with
   `no_orphan_workers/3`.
 
@@ -808,8 +813,8 @@ defmodule GlaPlus.Laws do
     * a member that came and went without a word of either: the sum is right;
     * notifications that the watcher did not write down, or in another order than
       it got them;
-    * a watcher that has no snapshot at the end, or was told nothing: use
-      `covers_membership/4`;
+    * a watcher that has no snapshot at the end, beside another one that has, or
+      one that was told nothing: use `covers_membership/4`;
     * a program that repairs itself at a timer's turn: it is settled before the
       timer fires. Use `finally:`, or a `when:` of your own;
     * nodes that stay apart: add `ends_linked/1`.

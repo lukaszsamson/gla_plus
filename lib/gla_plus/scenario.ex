@@ -466,7 +466,9 @@ defmodule GlaPlus.Scenario do
   `:leads_to`: the two predicates of an entry of `leads_to:`; `:owners`:
   the function that `GlaPlus.Laws.no_stale_routing/2` is given; `:told`: what
   `GlaPlus.Laws.no_orphan_workers/3` or `membership_consistent/4` found, asked
-  for the reason of a counterexample only). The function is called with the view and then
+  for the reason of a counterexample only; `:compared` and `:compared_at_end`:
+  whether `membership_consistent/4` of `invariants:` or `finally:` had
+  something to compare). The function is called with the view and then
   `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
@@ -481,6 +483,8 @@ defmodule GlaPlus.Scenario do
              | :leads_to
              | :owners
              | :told
+             | :compared
+             | :compared_at_end
              | :observe, module(), atom(), [arg()]}
           ]
   def elixir_props(%__MODULE__{} = s) do
@@ -499,6 +503,7 @@ defmodule GlaPlus.Scenario do
       Enum.flat_map(s.leads_to, fn {p, q} -> [prop(:leads_from, p), prop(:leads_to, q)] end) ++
       owners_props(s) ++
       told_props(s) ++
+      compared_props(s) ++
       case s.observe do
         law when is_tuple(law) -> [prop(:observe, law)]
         _ -> []
@@ -519,6 +524,14 @@ defmodule GlaPlus.Scenario do
       do: {:told, GlaPlus.Laws.Distributed, found, args}
     )
     |> Enum.uniq()
+  end
+
+  # (for each entry of the law, what it could compare in a state)
+  defp compared_props(s) do
+    for {kind, laws} <- [compared: s.invariants, compared_at_end: s.finally],
+        {GlaPlus.Laws.Distributed, :membership_consistent, args} <- laws,
+        uniq: true,
+        do: {kind, GlaPlus.Laws.Distributed, :membership_compared, args}
   end
 
   # (one function: the model notes what it returned in the states before)
@@ -973,7 +986,8 @@ defmodule GlaPlus.Scenario do
     do: not (is_pid(t) or is_reference(t) or is_port(t) or is_function(t))
 
   defp check_law_names!(s) do
-    for {kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s), kind != :told do
+    for {kind, GlaPlus.Laws.Distributed, fun, args} <- elixir_props(s),
+        kind not in [:told, :compared, :compared_at_end] do
       case Map.get(@laws, fun) do
         arity when arity == length(args) ->
           :ok

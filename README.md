@@ -77,7 +77,7 @@ file, the replay and the repair.
 | `UNSUPPORTED` | A run reached code or a feature that the model does not have. Nothing is said about the program. |
 | `INCONCLUSIVE` | A bound or a time limit was exceeded, or no run finishes. Not a pass. |
 | `NO VIOLATION FOUND` | A random search found nothing. Not a pass. |
-| `NOT COVERED` | The properties held, but no run came to what `cover:` asks for. Not a pass. |
+| `NOT COVERED` | The properties held, but no run came to what `cover:` asks for, or a law had nothing to compare. Not a pass. |
 
 The details, the assumptions and the exit statuses are in
 [What a result means](guides/what_a_result_means.md).

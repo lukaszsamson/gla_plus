@@ -16,7 +16,9 @@ defmodule GlaPlus.Check do
     * `:no_violation_found` a random search (`search: {:random, ...}`) ran
                         its runs and none violated a property: not a pass,
                         always `exhaustive: false`
-    * `:not_covered`    what would have been a pass, but an entry of
+    * `:not_covered`    what would have been a pass, but
+                        `GlaPlus.Laws.membership_consistent/4` had nothing to
+                        compare in any run (the reason says why), or an entry of
                         `cover:` or `cover_finally:` was reached in no
                         run: the properties hold, and not in the
                         situation the scenario is about
@@ -67,7 +69,9 @@ defmodule GlaPlus.Check do
       `:no_violation_found` (a random search found nothing: not a pass)
       or `:not_covered` (it would have been a pass, but an entry of
       `cover:` or `cover_finally:`, or the first predicate of an entry of
-      `leads_to:`, was reached in no run: not a pass)
+      `leads_to:`, was reached in no run, or
+      `GlaPlus.Laws.membership_consistent/4` never had anything to compare:
+      not a pass)
     * `search` - `:exhaustive`, or `{:random, runs: n, depth: d, seed: s}`
       for a random search (TLC's simulation mode)
     * `property` - for a counterexample, the invariant or property
@@ -786,6 +790,7 @@ defmodule GlaPlus.Check do
     result =
       one_outcome(result, model, out.raw, options.one_outcome_trace)
       |> not_covered(never_held(out, scenario))
+      |> not_compared(out, scenario)
       |> ends_not_known(scenario)
 
     # (what an Elixir function observed is given as Elixir terms)
@@ -2319,6 +2324,9 @@ defmodule GlaPlus.Check do
              {{:leads_to, _mod, _fun, _args}, i} ->
                cover_text(:cover, i) <> leads_to_text(i - 1)
 
+             {{kind, _mod, _fun, _args}, i} when kind in [:compared, :compared_at_end] ->
+               compared_text(kind, i)
+
              # (asked where the law is false, and nowhere else)
              {{:told, _mod, _fun, _args}, i} ->
                pv_def(i)
@@ -2485,6 +2493,24 @@ defmodule GlaPlus.Check do
       GlaPropOk#{i} == #{at} \\/ LET gla_v == GlaPV#{i} IN IF gla_v.tag = "ret" /\\ gla_v.val \\in {TAtom("true"), TAtom("false")} THEN (TLCGet(#{10 + i}) \\/ gla_v.val = TAtom("false") \\/ (PrintT("GLA_COVER_#{i}") /\\ TLCSet(#{10 + i}, TRUE))) ELSE ~PrintT(<<"GLA_PROP", gla_v>>)
       GlaCoverNot#{i} == #{at} \\/ GlaPV#{i}.tag # "ret" \\/ GlaPV#{i}.val # TAtom("true")
       """
+  end
+
+  # What a law had to compare: each answer is printed when it is first given,
+  # and none is asked for once something was compared. (The register 10 + i has
+  # the answers that were printed.)
+  defp compared_text(kind, i) do
+    at = if kind == :compared, do: "halt # <<>>", else: "halt # <<>> \\/ ~Ended"
+
+    pv_def(i) <>
+      """
+      GlaPropOk#{i} == #{at} \\/ TAtom("compared") \\in TLCGet(#{10 + i}) \\/ LET gla_v == GlaPV#{i} IN IF gla_v.tag = "ret" THEN (gla_v.val \\in TLCGet(#{10 + i}) \\/ (PrintT(<<"GLA_COMPARED_#{i}", gla_v.val>>) /\\ TLCSet(#{10 + i}, TLCGet(#{10 + i}) \\cup {gla_v.val}))) ELSE ~PrintT(<<"GLA_PROP", gla_v>>)
+      """
+  end
+
+  defp compared_indices(scenario) do
+    for {{kind, _, _, _}, i} when kind in [:compared, :compared_at_end] <-
+          Enum.with_index(Scenario.elixir_props(scenario), 1),
+        do: i
   end
 
   # An entry of eventually: (the kernel's GlaFair says which runs are
@@ -2666,7 +2692,8 @@ defmodule GlaPlus.Check do
     do:
       for({_, _, i} <- cover_indices(scenario), do: i) ++
         eventually_indices(scenario) ++
-        Enum.flat_map(leads_to_indices(scenario), &[&1, &1 + 1])
+        Enum.flat_map(leads_to_indices(scenario), &[&1, &1 + 1]) ++
+        compared_indices(scenario)
 
   defp cover_init(scenario) do
     case marked_indices(scenario) do
@@ -2674,12 +2701,16 @@ defmodule GlaPlus.Check do
         ""
 
       marked ->
+        answers = compared_indices(scenario)
+
         "GlaCoverInit == #{cond do
           operations?(scenario) -> "GlaMarkedInit"
           calls?(scenario) -> "GlaOwedInit"
           true -> "Init"
         end}" <>
-          Enum.map_join(marked, "", fn i -> " /\\ TLCSet(#{10 + i}, FALSE)" end) <>
+          Enum.map_join(marked, "", fn i ->
+            " /\\ TLCSet(#{10 + i}, #{if i in answers, do: "{}", else: "FALSE"})"
+          end) <>
           "\n"
     end
   end
@@ -2792,6 +2823,77 @@ defmodule GlaPlus.Check do
   end
 
   defp not_covered(result, _never_held), do: result
+
+  # A pass of Laws.membership_consistent/4 in which nothing was ever
+  # compared is none either: vacuous, and the reason says what was missing.
+  defp not_compared(%{kind: kind} = result, out, scenario)
+       when kind in [:pass, :not_covered, :no_violation_found] do
+    texts =
+      for i <- compared_indices(scenario),
+          {at, _mod, _fun, args} = Enum.at(Scenario.elixir_props(scenario), i - 1),
+          answers =
+            for({v, _} <- Output.printed(out.raw, "GLA_COMPARED_#{i}"), do: Value.to_elixir(v)),
+          :compared not in answers,
+          do: not_compared_text(at, answers, args)
+
+    vacuous =
+      "vacuous: GlaPlus.Laws.membership_consistent/4 compared no watcher with a membership, " <>
+        Enum.join(texts, "; and ") <>
+        if(result.limits == [] or kind == :no_violation_found,
+          do: "",
+          else: " (the exploration was cut: #{Enum.join(result.limits, "; ")})"
+        )
+
+    case {texts, kind} do
+      {[], _} -> result
+      {_, :pass} -> %{result | kind: :not_covered, reason: vacuous}
+      {_, :not_covered} -> %{result | reason: result.reason <> "; " <> vacuous}
+      # (its runs are not all there are)
+      {_, _} -> %{result | limits: result.limits ++ [vacuous <> " in these random runs"]}
+    end
+  end
+
+  defp not_compared(result, _out, _scenario), do: result
+
+  # (in `invariants:` nearly every run has states in which something is
+  # missing: what counts is the one that was nearest to a comparison)
+  defp not_compared_text(at, answers, [news, members, _watchers, _ordered, _repeats, mode]) do
+    nearest = Enum.filter([:no_members, :no_news, :down, :unsettled], &(&1 in answers))
+    nearest = if at == :compared, do: Enum.take(nearest, 1), else: nearest
+
+    where =
+      if at == :compared, do: "in any state (invariants:)", else: "at any end of a run (finally:)"
+
+    text = fn
+      :no_members ->
+        "#{fun(members)} returned nil, no membership, for a watcher that had a snapshot"
+
+      :no_news ->
+        "#{fun(news)} returned nil, no snapshot, for every watcher"
+
+      :down ->
+        "the nodes of all watchers were stopped"
+
+      :unsettled when mode != :settled ->
+        "when: #{fun(mode)} was false"
+
+      :unsettled when at == :compared ->
+        "nothing was settled (a process not at rest, a message on its way, or nodes that are not linked)"
+
+      :unsettled ->
+        "nodes were still apart (Laws.ends_linked/1 asks that they are not)"
+    end
+
+    where <>
+      ": " <>
+      case nearest do
+        [] -> "it was not asked"
+        [one] -> text.(one)
+        several -> Enum.map_join(several, "; ", &("in some " <> text.(&1)))
+      end
+  end
+
+  defp fun({mod, fun}), do: "#{inspect(mod)}.#{fun}"
 
   defp cover_label(%{name: name, at: :any}), do: "#{name} (cover:, in any state)"
   defp cover_label(%{name: name, at: :end}), do: "#{name} (cover_finally:, at an end of a run)"
@@ -2992,7 +3094,9 @@ defmodule GlaPlus.Check do
                :cover_finally,
                :eventually,
                :leads_from,
-               :leads_to
+               :leads_to,
+               :compared,
+               :compared_at_end
              ] ->
           ["GlaPropOk#{i}"]
 

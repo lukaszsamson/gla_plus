@@ -83,8 +83,9 @@ defmodule GlaPlus.Check do
     * `reason` - for the others, why
     * `trace` - the steps of the counterexample: `%{n, proc, text, loc}`
     * `return_stack` - at a stack overflow, the bound, the process's
-      position and its saved return frames **before** the last step,
-      innermost first. Frames pushed within that step are unavailable.
+      position at the start of the last step and the pending returns
+      at overflow, innermost first. With an older kernel, `at_overflow?`
+      is false and only the frames before that step are available.
     * `loop` - for a counterexample of `eventually:` or `leads_to:` that is
       a run without an end: the `n` of the step the run goes back to after
       the last step of `trace`. The steps from that one to the last are
@@ -142,7 +143,13 @@ defmodule GlaPlus.Check do
           reason: String.t() | nil,
           trace: [map()] | nil,
           return_stack:
-            %{limit: non_neg_integer(), position: String.t() | nil, frames: [String.t()]} | nil,
+            %{
+              limit: non_neg_integer(),
+              position: String.t() | nil,
+              frames: [String.t()],
+              at_overflow?: boolean()
+            }
+            | nil,
           loop: pos_integer() | nil,
           terminals: [term()] | nil,
           terminals_reason: String.t() | nil,
@@ -3512,9 +3519,6 @@ defmodule GlaPlus.Check do
   # ------------------------------------------------------------------
   # Trace rendering: one line per action, from the `last` variable.
 
-  # ApplySettled halts with the previous frame intact. Its saved stack
-  # can be shorter than the bound when one step pushes several frames.
-  # Look up only the segment keys. Never print captured environments.
   defp return_stack(vars, who, compiled, limit) do
     frame = Value.get(vars["frame"], who)
 
@@ -3525,12 +3529,13 @@ defmodule GlaPlus.Check do
         other -> other
       end
 
-    stack = Value.get(Value.get(frame, "ctx"), "stk") || []
+    # A custom GLA_PRIV may still supply a kernel that only retained the
+    # state before the step. Do not present that as the stack at overflow.
+    keys = Value.get(vars["last"], "gla_stack")
+    saved = keys || Enum.map(Value.get(Value.get(frame, "ctx"), "stk") || [], &Value.get(&1, "k"))
 
     frames =
-      for entry <- stack do
-        key = Value.get(entry, "k")
-
+      for key <- saved do
         case compiled.segment_labels[key] do
           "continues after the call of " <> site -> site
           "continues after " <> site -> site
@@ -3539,14 +3544,12 @@ defmodule GlaPlus.Check do
         end
       end
 
-    %{limit: limit, position: position, frames: frames}
+    %{limit: limit, position: position, frames: frames, at_overflow?: is_list(keys)}
   end
 
   defp format_stack(nil), do: ""
 
-  defp format_stack(%{limit: limit, position: position, frames: frames}) do
-    where = if position, do: "\n    #{position}", else: ""
-
+  defp format_stack(%{limit: limit, position: position, frames: frames, at_overflow?: exact}) do
     calls =
       frames
       |> Enum.chunk_by(& &1)
@@ -3555,8 +3558,10 @@ defmodule GlaPlus.Check do
         [site | _] = same -> "\n    #{site} (#{length(same)} frames)"
       end)
 
-    "\n  Return frames before the last step (#{length(frames)} of #{limit}, innermost first)" <>
-      where <> calls <> "\n  Frames pushed within the last step are unavailable."
+    label = if exact, do: "at overflow", else: "before the last step"
+
+    "\n  Return stack #{label} (#{length(frames)} frames, limit #{limit}, innermost first)" <>
+      calls <> if(position, do: "\n  Step began in #{position}", else: "")
   end
 
   defp render(states) do

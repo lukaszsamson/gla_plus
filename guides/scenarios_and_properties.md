@@ -122,9 +122,10 @@ Each process keeps a return frame when it has work left after a call.
 For example, mapping a function that sends a message over a list can
 hold a frame per element. A tail-recursive loop can process the same
 list in constant space. On a stack overflow the check is inconclusive.
-The report lists the process's saved calls before the last step,
-innermost first. It groups consecutive calls at the same site. A single
-step can push several frames that the trace does not retain. Increase
+The report lists pending returns at overflow, innermost first, including
+calls made in the step that crossed the bound. Consecutive calls at the
+same site are grouped. An older kernel supplied with `GLA_PRIV` may
+only show the frames before that step. Increase
 `bounds.max_stack` for a known finite chain. For repeated calls, check
 that the recursion makes progress.
 

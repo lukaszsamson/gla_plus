@@ -3726,7 +3726,13 @@ GlaMailed(o, mb) ==
 ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* recursion deeper than the bound stops the exploration (inconclusive)
   IF Len(gla_s.stk) > MaxStack
-  THEN Halt(<<"overflow", "stack", p>>, lst0) /\ UNCHANGED <<heap, sys>>
+  \* The process frame still describes the beginning of this step. Only
+  \* the settled stack has all the pending returns, including several
+  \* pushed in one step. Record their segment keys without the environments.
+  THEN /\ Halt(<<"overflow", "stack", p>>,
+               [act |-> lst0.act, p |-> p, in |-> lst0.in, out |-> lst0.out, loc |-> lst0.loc,
+                gla_stack |-> [gla_i \in 1..Len(gla_s.stk) |-> gla_s.stk[gla_i].k]])
+       /\ UNCHANGED <<heap, sys>>
   ELSE
   \* These are used throughout the action. Bind their values once rather
   \* than rebuilding the context and trace record at each field lookup.

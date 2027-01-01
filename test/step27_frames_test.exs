@@ -82,9 +82,26 @@ defmodule GlaPlus.Step27FramesTest do
 
     assert r.kind == :inconclusive, Check.format(r)
     assert r.reason =~ "stack bound exceeded"
-    assert %{limit: 3, frames: [site, site, site]} = r.return_stack
+    assert %{limit: 3, at_overflow?: true, frames: [site, site, site, site]} = r.return_stack
     assert site =~ "Fix.Frames.count/1 at test/fixtures/tryfx.ex:"
-    assert Check.format(r) =~ "#{site} (3 frames)"
+    assert Check.format(r) =~ "#{site} (4 frames)"
+  end
+
+  @tag :full
+  test "the first step can push several return frames before it reaches a send" do
+    {r, _} =
+      run("burst",
+        clients: [c1: {Fix.StackBurst, :start, [:captured_secret]}],
+        bounds: %{max_stack: 3}
+      )
+
+    assert r.kind == :inconclusive, Check.format(r)
+    assert %{limit: 3, frames: [inner, inner, inner, inner, outer]} = r.return_stack
+    assert inner =~ "Fix.StackBurst.nest/2 at test/fixtures/tryfx.ex:"
+    assert outer =~ "Fix.StackBurst.nest/2 at test/fixtures/tryfx.ex:"
+    refute inner == outer
+    assert Check.format(r) =~ "5 frames, limit 3"
+    refute Check.format(r) =~ "captured_secret"
   end
 
   @tag :full

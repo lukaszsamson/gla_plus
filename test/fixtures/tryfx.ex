@@ -472,3 +472,10 @@ defmodule Fix.Hof do
     end)
   end
 end
+
+defmodule Fix.StackBurst do
+  # The first scheduling point is inside the innermost call.
+  def start(secret), do: {:ok, nest(4, secret)}
+  defp nest(0, _secret), do: send(self(), :reached)
+  defp nest(n, secret), do: {nest(n - 1, secret), secret}
+end

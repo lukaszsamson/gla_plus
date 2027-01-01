@@ -12103,3 +12103,18 @@ bob's two join one by one, alice's own member comes in front of them, and a seco
 `{[0, 2, 1], [2, 1, 0]}` and `{[2, 1, 0], [2, 1, 0]}`: bob's members moved to the front by an answer that has them in the order they were in. `watches`: a monitor that is made in another module, the
 `length` of another group, and a link that is cut. It has 4 ends, and without the choice `{true, [1, 0], 2, [1, 0]}` is lost: told of the join, in
 the other order. On OTP 29 nobody chooses an order: 1 end and 2 ends, the same without the choices. Neither was run on real nodes.
+
+## Step 223: validation
+
+**Matrix on `4877777`** (the two tests of `9d6059e` came after; their file
+ran on the three pairs, 35 passed each):
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,526 | 0 | 1,438 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,528 | 0 | 1,463 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,528 | 0 | 1,372 s |
+
+The stage of the tests tagged `:timing` ran on all three this time.
+**The tests tagged `:upstream`** (OTP 28, by hand, on `4877777`): 259
+passed, 0 failed. Track A of the plan is done with this step.

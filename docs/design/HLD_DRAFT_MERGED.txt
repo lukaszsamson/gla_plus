@@ -1732,6 +1732,14 @@ The round, in two tracks. Track A holds priv/tla/GlaKernel.tla for the
 whole round; track B asks before it touches the kernel.
 
 Track A: the model of :pg, a law, replay
+  Done, 1 January 2027 (steps 220 to 223, docs/STEP41.md): A1 to A7.
+  Left from it: OTP 29's two leave/3 of one member on one node is not in
+  the model (a draft is there); the meeting of three scopes has no search
+  that ends; a reader that looks at the order pays up to n! from the read
+  on (hd needs n); watched groups save nothing; replay of async_signals:
+  :all is on one node, with timers refused. The kernel is free: track B
+  may ask for it, and 417cfc9 can come again (step 201's control was a
+  draw of the fingerprint function).
   A1. A join between the sync and the discover of two scopes. On real
       nodes, with the discover held back, a monitor of the group hears
       of the later member only (OTP 27, 28) or of the later one and then

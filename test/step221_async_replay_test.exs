@@ -15,6 +15,7 @@ defmodule GlaPlus.Step221AsyncReplayTest do
 
   @file_ "test/fixtures/replay221.ex"
   Code.require_file("fixtures/replay221.ex", __DIR__)
+  Code.require_file("fixtures/replay222.ex", __DIR__)
   Code.require_file("fixtures/local_messages.ex", __DIR__)
   Code.require_file("fixtures/membership221.ex", __DIR__)
 
@@ -34,6 +35,8 @@ defmodule GlaPlus.Step221AsyncReplayTest do
 
   defp script(scenario), do: replay_script(__MODULE__, scenario)
   defp ran(scenario), do: scenario |> script() |> reproduced()
+  # (with a message that the script has kept: step 222)
+  defp ran_late(scenario), do: scenario |> script() |> delayed()
 
   defp refused(scenario, reason) do
     {r, s} = replay_case(__MODULE__, scenario)
@@ -41,16 +44,17 @@ defmodule GlaPlus.Step221AsyncReplayTest do
   end
 
   test "a message that arrives after a later one of another process" do
-    out = ran(program(:relay, [:send], :direct_first))
+    out = ran_late(program(:relay, [:send], :direct_first))
     assert out =~ "alice: {:ok, [:relayed, :direct]}"
-    assert out =~ ~r/\d messages were kept by the script/
+    assert out =~ "1 message was kept by the script and delayed"
     refute out =~ "not in its place"
   end
 
   @tag :full
   test "the same for a message to a name, a cast and a GenServer.reply" do
     for how <- [:name, :cast, :reply] do
-      assert ran(program(:relay, [how], :direct_first)) =~ "alice: {:ok, [:relayed, :direct]}"
+      assert ran_late(program(:relay, [how], :direct_first)) =~
+               "alice: {:ok, [:relayed, :direct]}"
     end
   end
 
@@ -70,7 +74,7 @@ defmodule GlaPlus.Step221AsyncReplayTest do
 
   @tag :full
   test "the exit signal of a link before an earlier message" do
-    assert ran(program(:answer_exit, [], :answer_first)) =~ "alice: {:ok, [:exit, :answer]}"
+    assert ran_late(program(:answer_exit, [], :answer_first)) =~ "alice: {:ok, [:exit, :answer]}"
   end
 
   @tag :full
@@ -89,13 +93,13 @@ defmodule GlaPlus.Step221AsyncReplayTest do
   # says that the run is the trace's, and no more.
   @tag :full
   test "the counterexamples of step 200" do
-    for {m, fun} <- [
-          {Fix.LocalMessages, :relay},
-          {Fix.LocalMessages, :relay_named},
-          {Fix.LocalMessages, :exit_other},
-          {Fix.LocalMessages, :reply_down},
-          {Fix.LocalMessages, :two_senders},
-          {Fix.LocalMessages.Server, :worker_call}
+    for {m, fun, verdict} <- [
+          {Fix.LocalMessages, :relay, "OUTCOME MATCHED WITH DELAYED MESSAGES"},
+          {Fix.LocalMessages, :relay_named, "OUTCOME MATCHED WITH DELAYED MESSAGES"},
+          {Fix.LocalMessages, :exit_other, "OUTCOME MATCHED WITH DELAYED MESSAGES"},
+          {Fix.LocalMessages, :reply_down, "OUTCOME MATCHED WITH DELAYED MESSAGES"},
+          {Fix.LocalMessages, :two_senders, "OUTCOME MATCHED"},
+          {Fix.LocalMessages.Server, :worker_call, "OUTCOME MATCHED"}
         ] do
       path =
         script(%{
@@ -109,7 +113,7 @@ defmodule GlaPlus.Step221AsyncReplayTest do
         })
 
       {out, status} = elixir(path)
-      assert {status, last(out)} == {0, "OUTCOME MATCHED"}, out
+      assert {status, last(out)} == {0, verdict}, out
     end
   end
 
@@ -166,15 +170,25 @@ defmodule GlaPlus.Step221AsyncReplayTest do
   # ---- traces that are none of the model's: the order of one sender
 
   @sent [
-    hold: ~r/\[spawned1\] sends :direct to alice/,
-    first: ~r/a message from spawned1 arrives: :direct/,
-    second: ~r/a message from spawned1 arrives: :relayed/
+    hold: ~r/\[spawned2\] sends :first to alice/,
+    first: ~r/a message from spawned2 arrives: :first/,
+    second: ~r/a message from spawned2 arrives: :second/
   ]
 
   @tag :full
   test "two messages of one process in the wrong order are not given" do
-    path = script(program(:one_sender, [], :direct_first))
-    assert reproduced(path) =~ "alice: {:ok, [:relayed, :direct]}"
+    # (a third one overtakes them, so that the script has to keep both)
+    path =
+      script(%{
+        name: "step221_replay_one_sender",
+        files: ["test/fixtures/replay222.ex"],
+        async_signals: :all,
+        clients: [alice: {Fix.Replay222, :one_sender, []}],
+        bounds: %{max_spawns: 3},
+        finally: [{Fix.Replay222, :never, [[:relayed, :first, :second, :down]]}]
+      })
+
+    assert delayed(path) =~ "alice: {:ok, [:relayed, :first, :second, :down]}"
 
     controls([
       fn ->
@@ -191,12 +205,12 @@ defmodule GlaPlus.Step221AsyncReplayTest do
       end,
       # (the DOWN of the sender is one of its signals, too)
       fn ->
-        ended = move_before(path, "early.exs", ~r/spawned1\] returns/, @sent[:second])
+        ended = move_before(path, "early.exs", ~r/spawned2\] returns/, @sent[:second])
         early = move_before(ended, "early_down.exs", ~r/receives a down signal/, @sent[:second])
 
         could_not(
           early,
-          ~r/a signal of step \d+ cannot arrive: the message of step \d+, which spawned1 sent alice before it, has not/
+          ~r/a signal of step \d+ cannot arrive: the message of step \d+, which spawned2 sent alice before it, has not/
         )
       end,
       # (a message that nobody has sent)
@@ -275,8 +289,11 @@ defmodule GlaPlus.Step221AsyncReplayTest do
       )
     end
 
-    assert [%{hold: true}, %{hold: true}, %{do: :release, sent: 1}, %{do: :release, sent: 2}] =
+    # (nothing is in between that needs a delay: neither is kept, step 222)
+    assert {[%{n: 1} = one, %{do: :came, sent: 1}, %{n: 2} = two, %{do: :came, sent: 2}], []} =
              order.(1, 2)
+
+    refute Map.has_key?(one, :hold) or Map.has_key?(two, :hold)
 
     assert_raise ArgumentError, ~r/step 3: .* arrives before .*, which was sent first/, fn ->
       order.(2, 1)

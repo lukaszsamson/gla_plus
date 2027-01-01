@@ -13,7 +13,7 @@ without a condition attached.
 | `UNSUPPORTED text` | A run reached code or a library feature the model does not have. Nothing is said about the program. | 2 |
 | `INCONCLUSIVE text` | A bound was exceeded, TLC or the translation ran out of time or memory, or no run finishes (a pass would have been vacuous). | 2 |
 | `NO VIOLATION FOUND in N random runs of depth ≤ D (seed S): not a pass` | A random search (`search: {:random, ...}`, `--random`) made its N runs and none of them violated a property. Nothing is said about the runs it did not make: it is not a pass, and `GlaPlus.Laws.check!/2` does not take it (with `exhaustive: false` neither). A counterexample found by a random search is reported as `COUNTEREXAMPLE`, says so, and is as real as any other; with no run that reaches a successful end it is `INCONCLUSIVE` (vacuous). | 2 |
-| `NOT COVERED text: not a pass` | It would have been a pass, but an entry of `cover:` or `cover_finally:` (what the runs must reach) was reached by no run: the properties hold, and not in the situation the scenario is about. `text` names the entries; `(not exhaustive)` and "within the bounds" say that a bound cut the search. Not a pass, and `GlaPlus.Laws.check!/2` does not take it. With a counterexample, or any other result, the entries are listed as far as they are known (`result.cover`) and do not change it. | 2 |
+| `NOT COVERED text: not a pass` | It would have been a pass, but an entry of `cover:` or `cover_finally:` (what the runs must reach) was reached by no run: the properties hold, and not in the situation the scenario is about. Or `Laws.membership_consistent/4` never had a watcher and a membership to compare: then `text` begins with `vacuous:` and says what was missing. `text` names the entries; `(not exhaustive)` and "within the bounds" say that a bound cut the search. Not a pass, and `GlaPlus.Laws.check!/2` does not take it. With a counterexample, or any other result, the entries are listed as far as they are known (`result.cover`) and do not change it. | 2 |
 
 `result.exhaustive` is `true` only when a whole search ran with nothing
 cut: for such a pass, and for a `NOT COVERED` that came from one. It is
@@ -428,17 +428,45 @@ trace a message arrives later than it was sent, and on a real
 node it is with its receiver at once. The script gets the order in one of two
 ways, and says for which steps:
 
-- it keeps a message that the program sends with `send`, `GenServer.cast` or
-  `GenServer.reply`, and sends it at the step in which it arrives. It
-  never lets one overtake an earlier message or signal of the same process to the same receiver,
-  which the BEAM does not do either;
-- everything else cannot be kept (an exit signal, a `DOWN`, the reply that a
-  callback returns, the request of a call): the script takes the step that sends it
-  later, when no process can tell.
+- it takes the step that sends a message or a signal later, where no process can
+  tell. That is a run that the program has on the BEAM without any help, and the
+  verdict is `REPRODUCED`;
+- where that is not enough it keeps a message that the program sends with `send`
+  (to a pid, a name or an alias), `GenServer.cast` or `GenServer.reply`, and
+  sends it at the step in which it arrives. It never lets one overtake an earlier
+  message or signal of the same process to the same receiver, which the BEAM does
+  not do either. Then the verdict is `REPRODUCED WITH DELAYED MESSAGES`. An exit
+  signal, a `DOWN`, the reply that a callback returns and the request of a call
+  cannot be kept.
+
+`REPRODUCED WITH DELAYED MESSAGES` says that Erlang allows the violation, not that
+your node shows it. Erlang guarantees that the signals of one process to
+another arrive in the order in which they were sent, and nothing more. A
+current OTP gives more on one node: a message is in the queue of its receiver when
+`send` returns. So this program may do its bad run rarely or never:
+
+```elixir
+# bob
+send(alice, :m)
+:ets.insert(table, {:sent, true})
+
+# alice: sees the row, and has no message
+[_] = :ets.lookup(table, :sent)
+receive do :m -> :ok after 0 -> :nothing end
+```
+
+A receiver with `message_queue_data: :off_heap` has been seen to get the
+messages of two senders in another order than that in which they were sent.
+Code that relies on the message being there relies on this implementation and not on the
+guarantee.
 
 A trace in which neither is possible is refused with the step, for instance a `DOWN`
 that arrives after the message of another process that had its own `DOWN`
 of the same death. The BEAM may have that order; the script cannot force it.
+A signal that is still on its way when the trace ends is in a mailbox on a real
+node. If the property is an Elixir function the script asks it for the
+mailboxes without the signal and with it, and ends with `COULD NOT REPLAY` if the
+violation is gone with it.
 With `nodes:` and `async_signals: :all` together there is no script.
 
 `REPRODUCED` does not say that every transition of the trace was

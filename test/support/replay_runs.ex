@@ -10,8 +10,8 @@ defmodule GlaPlus.ReplayRuns do
   Set `GLA_REPLAY_SOURCE=1` for the standalone script every time.
 
   With `GLA_REPLAY_LOG` set to a file, every run adds a line to it: what
-  the script's last line says (`REPRODUCED`, `OUTCOME MATCHED`, `NOT
-  REPRODUCED`, `COULD NOT REPLAY`, or `OTHER`), its exit status and the
+  the script's last line says (`REPRODUCED`, `OUTCOME MATCHED`, each also `WITH
+  DELAYED MESSAGES`, `NOT REPRODUCED`, `COULD NOT REPLAY`, or `OTHER`), its exit status and the
   script. So the number of runs for each can be counted:
 
       cut -f1 "$GLA_REPLAY_LOG" | sort | uniq -c
@@ -69,7 +69,15 @@ defmodule GlaPlus.ReplayRuns do
     Path.expand(path)
   end
 
-  @verdicts ["REPRODUCED", "OUTCOME MATCHED", "NOT REPRODUCED", "COULD NOT REPLAY"]
+  # (the longer ones first)
+  @verdicts [
+    "REPRODUCED WITH DELAYED MESSAGES",
+    "OUTCOME MATCHED WITH DELAYED MESSAGES",
+    "REPRODUCED",
+    "OUTCOME MATCHED",
+    "NOT REPRODUCED",
+    "COULD NOT REPLAY"
+  ]
 
   def runs, do: String.to_integer(System.get_env("GLA_REPLAY_RUNS", "1"))
 
@@ -223,10 +231,15 @@ defmodule GlaPlus.ReplayRuns do
   end
 
   @doc "Each run ends with `REPRODUCED` and status 0. The output of the first."
-  def reproduced(path) do
+  def reproduced(path), do: ends_with(path, "REPRODUCED")
+
+  @doc "The same for `REPRODUCED WITH DELAYED MESSAGES`."
+  def delayed(path), do: ends_with(path, "REPRODUCED WITH DELAYED MESSAGES")
+
+  defp ends_with(path, verdict) do
     each_run(fn ->
       {out, status} = elixir(path)
-      assert {status, last(out)} == {0, "REPRODUCED"}, out
+      assert {status, last(out)} == {0, verdict}, out
       out
     end)
   end

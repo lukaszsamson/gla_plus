@@ -284,7 +284,7 @@ defmodule GlaReplay.Gate do
   # (a message that the script keeps until the trace says that it arrives)
   def effect(op, m, f, args, loc) when op in ["send", "cast", "reply"] do
     case stop({:before, op, args, loc}) do
-      :hold -> kept(op, m, f, args)
+      {:hold, receiver} -> kept(op, m, f, args, receiver)
       go -> gated(go, nil, fn -> apply(m, f, args) end)
     end
   end
@@ -295,7 +295,10 @@ defmodule GlaReplay.Gate do
     end)
   end
 
-  defp kept(op, m, f, args) do
+  # (`receiver`: whose message it is in the trace. An alias does not say
+  # whose it is. The message goes to the alias in the end, and is lost if that
+  # has been taken away.)
+  defp kept(op, m, f, args, receiver) do
     {to, message, result} =
       case {op, args} do
         {"send", [to, message]} -> {to, message, message}
@@ -309,6 +312,7 @@ defmodule GlaReplay.Gate do
       case {op, args} do
         {"reply", [{_, [:alias | ref]}, _]} when is_reference(ref) -> ref
         {"reply", [{_, [[:alias | ref] | _]}, _]} when is_reference(ref) -> ref
+        {"send", [ref | _]} when is_reference(ref) -> ref
         _ -> nil
       end
 
@@ -316,6 +320,7 @@ defmodule GlaReplay.Gate do
       cond do
         is_pid(to) -> to
         is_atom(to) -> Process.whereis(to)
+        is_reference(to) -> receiver
         match?({name, site} when is_atom(name) and site == node(), to) -> Process.whereis(elem(to, 0))
         true -> nil
       end
@@ -730,6 +735,12 @@ defmodule GlaReplay.Agent do
       [] ->
         {:missing, s}
     end
+  end
+
+  # a message that is kept to the end
+  defp handle({:held, at}, s) do
+    [{_, _, _, _, message}] = :ets.lookup(:gla_gates, {:held, at})
+    {message, s}
   end
 
   # which messages of one process to another are still kept (for one that
@@ -3096,7 +3107,7 @@ defmodule GlaReplay.Main do
       {at, held} ->
         case ask(s, s.where[p], {:release, at}) do
           :ok ->
-            %{s | held: held, kept: s.kept + 1}
+            %{s | held: held}
 
           :behind ->
             cannot(
@@ -3922,7 +3933,7 @@ defmodule GlaReplay.Main do
         "choose" -> {:value, args(step.answer, s)}
         "stop" when not s.c.auto_connect -> :never
         op when op in ["node_stop", "node_start"] -> {:value, :ok}
-        _ when is_map_key(step, :hold) -> :hold
+        _ when is_map_key(step, :hold) -> {:hold, s.pids[step.receiver]}
         _ when is_map_key(step.ends_now, p) -> :ending
         _ -> nil
       end
@@ -3931,7 +3942,7 @@ defmodule GlaReplay.Main do
 
     s =
       case go(step, p, value, s, can_wait) do
-        {{:stop, {:held, at}}, s} -> put_in(%{s | held: Map.put(s.held, step.n, at)}.at[p], :after)
+        {{:stop, {:held, at}}, s} -> put_in(%{s | held: Map.put(s.held, step.n, at), kept: s.kept + 1}.at[p], :after)
         {{:stop, :after}, s} when is_map_key(step, :hold) -> cannot(s, "the script could not keep this message: its receiver was not found")
         {{:stop, :after}, s} -> put_in(s.at[p], :after)
         {:waiting, s} -> %{s | at: Map.delete(s.at, p)}
@@ -4446,12 +4457,6 @@ defmodule GlaReplay.Main do
         )
     )
 
-    if s.kept > 0 do
-      IO.puts(
-        "#{if s.kept == 1, do: "1 message was", else: "#{s.kept} messages were"} kept by the script between the step that sends and the one in which it arrives. The BEAM keeps an order for the signals of one process to another only, and none was overtaken by a later one of its sender"
-      )
-    end
-
     if s.moved != [] do
       IO.puts(
         "Not in their place in the trace: step #{s.moved |> Enum.reverse() |> Enum.join(", step ")}. No process can see that: what it looked at had come in the order of the trace"
@@ -4475,14 +4480,56 @@ defmodule GlaReplay.Main do
           claim(c.claim, c, s, Map.drop(ends, answered))
       end
 
-    IO.puts(level)
-    if level == "NOT REPRODUCED", do: 1, else: 0
+    {level, more} = if is_tuple(level), do: level, else: {level, 0}
+    kept = s.kept + more
+
+    if kept > 0 do
+      IO.puts(
+        "#{if kept == 1, do: "1 message was", else: "#{kept} messages were"} kept by the script and delayed: the program sent #{if kept == 1, do: "it", else: "them"}, and before it arrived the receiver looked into its mailbox, or got something else, or the trace ended and the property looked there. Erlang guarantees the order of the signals of one process to another and no more, so it allows this delay (none was overtaken by a later signal of its sender)"
+      )
+
+      IO.puts(
+        "So this is a run that is allowed, and not one that the BEAM has made by itself. A current OTP may show it rarely or never on one node: a message is in the queue of its receiver when the send returns, and only a receiver with message_queue_data: :off_heap has been seen to get the messages of two senders in another order"
+      )
+    end
+
+    if level == "NOT REPRODUCED" do
+      IO.puts(level)
+      1
+    else
+      IO.puts(if kept > 0, do: level <> " WITH DELAYED MESSAGES", else: level)
+      0
+    end
   end
 
   # The property itself, where the script can ask the nodes for it. (The
   # others are not confirmed by a run that matches: OUTCOME MATCHED.)
-  defp claim({:law, law}, c, s, _ends),
-    do: if(law(law, c, s), do: "REPRODUCED", else: "NOT REPRODUCED")
+  #
+  # A signal that is on its way at the end of the trace (`pending`) is not in
+  # the view's `messages`. On a real node it is there, unless the script keeps
+  # it: if the function has another answer then, the violation is one of a
+  # moment that only a delay of that signal gives.
+  defp claim({:law, law}, c, s, _ends) do
+    pending = Map.get(c, :pending, [])
+
+    cond do
+      not law(law, c, s) ->
+        "NOT REPRODUCED"
+
+      pending == [] or law(law, c, s, true) ->
+        # (what is kept for this question alone makes no difference: no delay)
+        {"REPRODUCED", -Enum.count(pending, & &1.quiet)}
+
+      late = Enum.find(pending, &(not &1.kept)) ->
+        cannot(
+          s,
+          "#{late.what} (step #{late.step}) is still on its way when the trace ends, and the property is violated only as long as nothing that is on its way is in a mailbox. On a real node it is in the mailbox of #{late.to}; the script cannot keep it"
+        )
+
+      true ->
+        "REPRODUCED"
+    end
+  end
 
   defp claim(:stuck, c, _s, _ends) do
     # (stuck/2 has looked, or the script has ended there)
@@ -4559,7 +4606,9 @@ defmodule GlaReplay.Main do
   end
 
   # The law of the scenario, asked of what the nodes have.
-  defp law({m, f, args}, c, s) do
+  # `all?`: with the signals that are on their way in the trace, and says
+  # nothing.
+  defp law({m, f, args}, c, s, all? \\ false) do
     info = for name <- Map.keys(s.pids), into: %{}, do: {name, info(s, name)}
     all = Keyword.keys(c.servers) ++ Keyword.keys(c.clients)
     alive = fn name -> match?({:alive, _}, info[name]) end
@@ -4595,6 +4644,13 @@ defmodule GlaReplay.Main do
               _ -> list
             end
 
+          pending = for p <- Map.get(c, :pending, []), p.to == name, do: p
+
+          list =
+            if all?,
+              do: list ++ for(%{kept: true} = p <- pending, do: held(p, s)),
+              else: Enum.reduce(Enum.reverse(pending), list, &without(&1, &2, s))
+
           {name,
            Enum.map(list, fn
              {:"$gen_cast", r} -> {:cast, short.(r)}
@@ -4618,7 +4674,19 @@ defmodule GlaReplay.Main do
     given = if args == [], do: "", else: "; it was given #{inspect(args)}"
     name = "#{inspect(m)}.#{f}/#{1 + length(args)}"
 
-    case apply(m, f, [view | args |> args(s) |> nodes(s)]) do
+    all = [view | args |> args(s) |> nodes(s)]
+
+    if all?, do: violated?(m, f, all), else: said(apply(m, f, all), name, given)
+  end
+
+  defp violated?(m, f, args) do
+    apply(m, f, args) == false
+  catch
+    _, _ -> false
+  end
+
+  defp said(answer, name, given) do
+    case answer do
       false ->
         IO.puts("#{name} is false for what the nodes have#{given}")
         true
@@ -4626,6 +4694,38 @@ defmodule GlaReplay.Main do
       other ->
         IO.puts("#{name} is #{inspect(other)} for what the nodes have#{given}")
         false
+    end
+  end
+
+  # the message of a step that the script keeps to the end
+  defp held(%{step: n, from: p}, s) do
+    ask(s, s.where[p], {:held, s.held[n]})
+  end
+
+  # The mailbox without a signal that is on its way in the trace: the last such
+  # message, for the process does not look any more after it has come.
+  defp without(%{kept: true}, list, _s), do: list
+
+  defp without(%{message: like, from: p}, list, s) do
+    same? = fn message ->
+      case {like, message} do
+        {:down, {_, ref, :process, pid, _}} when is_reference(ref) and is_pid(pid) ->
+          s.names[pid] == p
+
+        {:down, {_, ref, :process, {name, _}, _}} when is_reference(ref) and is_atom(name) ->
+          true
+
+        {kind, {:EXIT, pid, _}} when kind in [:exit, :farexit, :link] ->
+          s.names[pid] == p
+
+        _ ->
+          norm(message, s) == like
+      end
+    end
+
+    case Enum.find_index(Enum.reverse(list), same?) do
+      nil -> list
+      i -> List.delete_at(list, length(list) - 1 - i)
     end
   end
 

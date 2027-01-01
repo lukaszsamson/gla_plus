@@ -57,11 +57,17 @@ defmodule GlaPlus.Replay do
   Without `nodes:` such a counterexample is replayed as below, on one
   started node: step by step, each compared, and with the property asked.
   A message inside a node is with its receiver when it is sent. Where the
-  trace has it arrive later, the script keeps the message of a `send`, a
-  `GenServer.cast/2` or a `GenServer.reply/2` until then, or takes the step
-  that sends any other signal later. A trace that needs more than that
+  trace has it arrive later, the script takes the step that sends it later, or,
+  if that does not do, keeps the message of a `send`, a `GenServer.cast/2` or a
+  `GenServer.reply/2` until then. A trace that needs more than that
   is refused; so is a scenario that has `nodes:` too. See
   `GlaPlus.Replay.Local`.
+
+  A run in which a message was kept ends with `REPRODUCED WITH DELAYED
+  MESSAGES` (or `OUTCOME MATCHED WITH DELAYED MESSAGES`): Erlang guarantees the
+  order of the signals of one process to another and no more, so it allows the
+  delay, and a current OTP may show it rarely or never on one node. Without
+  these words the run is one that the program has on the BEAM by itself.
 
   ## Scenarios with `nodes:`
 

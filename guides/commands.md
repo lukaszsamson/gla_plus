@@ -37,7 +37,7 @@ toolchain.
 
 Runs a script written by `mix gla.check --replay`, with a deadline.
 Exit status: 0 the script's last line is `REPRODUCED` or `OUTCOME
-MATCHED`; 1 `NOT REPRODUCED`; 2 the script ended with status 0 and no
+MATCHED`, or one of them `WITH DELAYED MESSAGES`; 1 `NOT REPRODUCED`; 2 the script ended with status 0 and no
 verdict; 4 it failed; 124 the deadline passed. The script can also be
 run directly with `elixir`.
 

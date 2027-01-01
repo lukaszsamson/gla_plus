@@ -12,6 +12,14 @@
   that sends a signal later, and compares every step. A trace whose order it cannot
   force is refused with the step and the reason; so is every trace of
   a scenario with `nodes:` and `async_signals: :all`.
+  Replays that had to keep a message end with `REPRODUCED WITH DELAYED
+  MESSAGES` (or `OUTCOME MATCHED WITH DELAYED MESSAGES`), status 0. The signal
+  order that Erlang guarantees allows such a delay. A current OTP may show it
+  rarely or never on one node. Plain `REPRODUCED` is for runs in which nothing
+  was kept.
+- `Laws.membership_consistent/4` with nothing to compare in any run is `NOT
+  COVERED` and no pass. The reason says whether the snapshot, the membership,
+  `when:` or the link between the nodes was missing.
 - `states` of a result is there for every counterexample found with
   `async_signals: :all`, also without `nodes:`.
 

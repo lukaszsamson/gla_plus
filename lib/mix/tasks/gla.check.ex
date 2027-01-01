@@ -25,7 +25,8 @@ defmodule Mix.Tasks.Gla.Check do
       stubs are refused. Without an expectation the script reports and
       gives no verdict. With `nodes:` it starts real nodes, is not
       written for a trace it could not follow, and says `REPRODUCED` only
-      for a property that it asks of the nodes; see `GlaPlus.Replay`.)
+      for a property that it asks of the nodes, with ` WITH DELAYED MESSAGES`
+      if it had to keep messages back; see `GlaPlus.Replay`.)
     * `--exhaustive` - for continuous integration: a pass counts only if
       every state within the bounds was explored. A pass that says "not
       exhaustive" (a timer that was never allowed to fire, a call

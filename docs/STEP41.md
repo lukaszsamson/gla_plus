@@ -11691,3 +11691,60 @@ the trace (17 `REPRODUCED`, a deadlock each; 16 `OUTCOME MATCHED`, for `:one_out
 
 `Fix.LocalMessages` of step 200 has a script now; its test asserted the refusal. Tests:
 `test/step221_async_replay_test.exs`.
+
+## Step 222: what the review of step 221 found
+
+### The verdict of a replay with delayed messages
+
+In this program alice finds the row and then nothing in her mailbox, and the script said `REPRODUCED`:
+
+```elixir
+send(alice, :m)                    # bob
+:ets.insert(table, {:sent, true})
+
+[_] = :ets.lookup(table, :sent)    # alice
+receive do :m -> :ok after 0 -> :nothing end
+```
+
+The program alone gave it in none of 2000 runs, `on_heap` and `off_heap`. A local send is in
+the receiver's queue before `send` returns. The script had kept the message. That is a delay that the documentation
+of signals allows, and no run that the BEAM has shown.
+
+- A run in which the script kept a message ends with `REPRODUCED WITH DELAYED MESSAGES`, or `OUTCOME MATCHED WITH
+  DELAYED MESSAGES`, status 0, and two lines before it say what that means. `mix gla.replay` takes both.
+- The script keeps a message only if it has to. It kept every message of a `send`, a cast or a
+  `GenServer.reply`, so nearly every trace would have had the new verdict, also that of two senders whose messages come
+  in one order or the other. Now `GlaPlus.Replay.Local` first tries, for one message after the other, whether there is an
+  order of the steps in which it goes straight to the mailbox, by the rules for a signal that cannot be kept.
+  A plain `REPRODUCED` is a run in which the program sent everything itself.
+- Not built: a mechanism by which the BEAM itself shows a kept order. One candidate is a receiver with
+  `message_queue_data: :off_heap`, for the order of two senders: in the review's plain runs
+  `moved` gave the other order in 2 of 2000. That does not help the program above, in which the receiver finds nothing at all.
+
+### Other replays
+
+- **An alias.** A message sent to a reference ended the script with `its receiver was not found`. The trace says
+  whose the alias is. The script sends to the alias itself: if that has been taken away in
+  between the BEAM drops the message, where the trace says that it is dropped.
+- **`statems:`** were refused with "a gen_statem must be assigned to a node". The check came before the scenario had its one node. A cast that
+  arrives late and one that does not are replayed. A state timeout is refused as a timer that fires, and the
+  reason now names it.
+- **A signal on its way when the trace ends** was refused if the property is an Elixir function. The script now
+  asks the function twice, for the mailboxes without the signal and with it. If both answers are the same, the signal
+  does not matter. If not, the run ends with `COULD NOT REPLAY` and the signal. An exit signal that would
+  have ended its receiver is refused as before. For a message, two answers make a delay.
+- **A monitor that arrives when both have ended.** alice monitors a helper, takes its word and returns; the helper ends, and the monitor
+  arrives last. The rule put the helper's end before the monitor, for a `DOWN` with `:noproc`. There is no such message in the trace, for alice has
+  ended. On a real node the `DOWN` is in her mailbox from the helper's end on. Only alice can see it,
+  by looking: her looks come before that end, and nothing else is asked.
+- `Agent.start` is refused as before.
+
+### A law that compared nothing
+
+`membership_consistent/4` passed, exhaustive, if `news` or `members` was always `nil`, `when:` never true, or the nodes apart at every end. Such a check is now
+`NOT COVERED`, with a reason that begins with `vacuous:` and names which of these it was. For an entry of `finally:`
+the ends count, for one of `invariants:` all states, and the reason is what came nearest to a comparison. In a random search it is one of the limits.
+The kernel is as it was: an invariant in `MC.tla`, of a scenario with this law only, prints what was missing and is
+not evaluated any more once something was compared. It adds no states.
+
+Tests: `test/step222_replay_test.exs`, `test/step222_vacuous_law_test.exs`.

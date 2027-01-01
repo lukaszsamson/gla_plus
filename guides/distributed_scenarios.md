@@ -1085,6 +1085,10 @@ shown, and its last line is the most that it has shown:
   asked of the nodes; the line before says why.
 - `REPRODUCED` (0): and the property was asked of the nodes, and is
   violated there.
+- `REPRODUCED WITH DELAYED MESSAGES`, `OUTCOME MATCHED WITH DELAYED MESSAGES`
+  (0): the same in a run on one node (`async_signals: :all`) in which the
+  script had to keep messages back. Erlang's order of signals allows that, and a
+  current OTP may never do it (see [What a result means](what_a_result_means.md)).
 - `NOT REPRODUCED` (1): all steps were taken, and the end was another,
   or the property holds for what the nodes have.
 - `COULD NOT REPLAY: step N: ...` (3): the first difference.
@@ -1111,6 +1115,7 @@ does not mean that every transition of the trace was confirmed.
 |---|---|---|---|
 | `REPRODUCED` | the order of the steps, what `GlaPlus.Model.choose/1` gives, when packets arrive and when nodes connect, stop and start | the steps and the end as below, and the property, violated on the nodes | the list below |
 | `OUTCOME MATCHED` | the same | the steps and the end | the same list, and the property |
+| `... WITH DELAYED MESSAGES` | also when messages inside the node arrive | as without it | that the BEAM delays these messages by itself |
 | `NOT REPRODUCED` | the same | the steps matched; the end, or the property, did not | that the violation cannot happen in another run |
 | `COULD NOT REPLAY` | the steps before the one it names | those steps | anything about the violation |
 
@@ -1161,8 +1166,8 @@ the view is given the real terms.
 On Unix, `mix gla.replay REPLAY.exs` runs a generated script in the
 current directory and prints its output. It accepts exit status 0 only
 when the script ends with a complete `REPRODUCED` or `OUTCOME MATCHED`
-line. A script that exits with status 0 without that line makes the
-launcher exit with 2. Only standard output counts. Status 1 requires a
+line (or one of these with ` WITH DELAYED MESSAGES`). A script that
+exits with status 0 without that line makes the launcher exit with 2. Only standard output counts. Status 1 requires a
 final `NOT REPRODUCED` line. A missing file, syntax error or other exit 1
 without that verdict gives status 4. Other statuses pass through.
 The default deadline is the generated distributed script's own limit

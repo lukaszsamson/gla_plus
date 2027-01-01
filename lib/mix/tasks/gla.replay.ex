@@ -16,7 +16,8 @@ defmodule Mix.Tasks.Gla.Replay do
 
   Status 1 requires a final `NOT REPRODUCED` line. A launch or script
   error with status 1 exits with 4. Status 0 requires a final
-  `REPRODUCED` or `OUTCOME MATCHED` line. The launcher exits with 2 if the
+  `REPRODUCED` or `OUTCOME MATCHED` line, with or without ` WITH DELAYED
+  MESSAGES` (see `GlaPlus.Replay`). The launcher exits with 2 if the
   script returns 0 without that line, or with 124 if the deadline expires.
   """
   use Mix.Task

@@ -35,7 +35,7 @@ defmodule GlaPlus.Replay.Launcher do
   """
   @cleanup_timeout 3_000
   @max_receive_timeout 4_294_967_295
-  @success_line ~r/(?:\A|\n)(?:REPRODUCED|OUTCOME MATCHED)\r?\n\z/
+  @success_line ~r/(?:\A|\n)(?:REPRODUCED|OUTCOME MATCHED)(?: WITH DELAYED MESSAGES)?\r?\n\z/
 
   # Allow startup and cleanup outside the distributed script's own limit.
   def timeout(path) do

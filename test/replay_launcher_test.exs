@@ -11,7 +11,12 @@ defmodule GlaPlus.ReplayLauncherTest do
   @enough 120_000
 
   test "status 0 requires an exact final success verdict", %{tmp_dir: dir} do
-    for verdict <- ["REPRODUCED", "OUTCOME MATCHED"] do
+    for verdict <- [
+          "REPRODUCED",
+          "OUTCOME MATCHED",
+          "REPRODUCED WITH DELAYED MESSAGES",
+          "OUTCOME MATCHED WITH DELAYED MESSAGES"
+        ] do
       output = "TRACE MATCHED\n#{verdict}\n"
       assert {^output, 0} = Launcher.run(script(dir, "IO.write(#{inspect(output)})"), @enough)
     end
@@ -21,6 +26,7 @@ defmodule GlaPlus.ReplayLauncherTest do
           "TRACE MATCHED\n",
           "NOT REPRODUCED\n",
           "REPRODUCED by another run\n",
+          "NOT REPRODUCED WITH DELAYED MESSAGES\n",
           "REPRODUCED\nadditional output\n",
           "REPRODUCED"
         ] do

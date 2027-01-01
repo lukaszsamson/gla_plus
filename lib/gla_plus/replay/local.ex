@@ -13,12 +13,17 @@ defmodule GlaPlus.Replay.Local do
 
     * **The script keeps the message** (`hold`). A `send`, a
       `GenServer.cast/2` or a `GenServer.reply/2` in the code of the program
-      gives its message to the script, which sends it to the receiver at the
-      step of the arrival. Nobody can tell: a message does not say who sent
-      it. What this makes is a delay that the BEAM allows, because it
-      promises an order for the signals of one sender to one receiver and
-      no other; the script refuses to let a message overtake an earlier one
-      of the same sender to the same receiver.
+      gives its message to the script, which sends it to the receiver (or to
+      the alias) at the step of the arrival. The program cannot tell: a
+      message does not say who sent it. What this makes is a delay that the
+      documentation of signals allows, because it promises an order for the
+      signals of one sender to one receiver and no other; the script refuses to
+      let a message overtake an earlier one of the same sender to the same
+      receiver. It is not what a current OTP does: there a message inside a
+      node is in the queue of its receiver when `send` returns. So a run with
+      such a message has a verdict of its own, `REPRODUCED WITH DELAYED
+      MESSAGES`. A message is kept only if there is no order of the steps in
+      which it can go to its receiver when it is sent.
 
     * **The sender takes its step later.** All else cannot be kept without
       being seen: an exit signal and a `DOWN` have their sender's pid in them, a
@@ -51,6 +56,12 @@ defmodule GlaPlus.Replay.Local do
   the script compares what it always does (`GlaPlus.Replay.Nodes`), at the
   moment it takes them: the operation, the message, the mailbox. A schedule
   that is wrong ends with `COULD NOT REPLAY`.
+
+  A signal that is still on its way when the trace ends is with its receiver
+  on a real node, where a function of the view can see it (`messages`). The
+  script asks the function twice, for the mailboxes without it and with it
+  (`pending`). Two different answers end a run with `COULD NOT REPLAY`, or, for a
+  message that the script keeps, count as a delay.
   """
 
   import GlaPlus.Replay.Nodes, only: [cannot: 2, what: 1]
@@ -77,9 +88,11 @@ defmodule GlaPlus.Replay.Local do
   The steps in the order in which the script takes them. `signals`: every
   signal of the trace (`GlaPlus.Replay.Nodes`); `last`: what is asked of
   the last state, `:law` for a function of the view, and whether a process
-  is alive in it (`alive`) and traps exits (`trap`).
+  is alive in it (`alive`) and traps exits (`trap`). With the signals that a
+  function of the view would see in a mailbox at the end, where the model
+  has them on their way.
   """
-  @spec schedule([map()], [signal()], map()) :: [map()]
+  @spec schedule([map()], [signal()], map()) :: {[map()], [map()]}
   def schedule(steps, signals, last) do
     by_n = Map.new(steps, &{&1.n, &1})
     ends = for step <- steps, {p, _} <- step.died, into: %{}, do: {p, step.n}
@@ -88,7 +101,7 @@ defmodule GlaPlus.Replay.Local do
     pairs!(all)
     all = Enum.map(all ++ untold(all, steps, ends), &fatal(&1, by_n))
     for e <- all, do: link!(e, by_n, ends)
-    for e <- all, do: left!(e, last)
+    pending = Enum.flat_map(all, &left!(&1, last))
     arrivals = for %{gone: m, how: :arrived} = e <- all, into: %{}, do: {m, e}
     nodes = Enum.map(steps, &node(&1, arrivals))
     deps = deps(nodes, all, ends)
@@ -99,18 +112,43 @@ defmodule GlaPlus.Replay.Local do
         :cycle -> refuse(all, deps, by_n, looks(nodes))
       end
 
-    # (one that never arrives is kept, too, and not given to anybody)
-    kept = for %{held: true} = e <- all, into: MapSet.new(), do: e.cause
+    # (one that never arrives can be kept, too, and is not given to anybody)
+    {all, order} = kept(all, order, nodes, ends, for(%{id: id} <- pending, do: id))
+    quiet = for %{quiet: true, id: id} <- all, do: id
+    pending = for p <- pending, do: p |> Map.put(:quiet, p.id in quiet) |> Map.delete(:id)
+    arrivals = for %{gone: m, how: :arrived} = e <- all, into: %{}, do: {m, e}
+    kept = for %{held: true} = e <- all, into: %{}, do: {e.cause, e.to}
 
     {steps, _} =
       Enum.map_reduce(order, 0, fn n, latest ->
         step = by_n[n] |> Map.delete(:meta)
-        step = if n in kept, do: Map.put(step, :hold, true), else: step
+        step = if to = kept[n], do: Map.merge(step, %{hold: true, receiver: to}), else: step
         step = if n < latest and step.do != :nothing, do: Map.put(step, :moved, true), else: step
         {arrival(step, arrivals[n]), max(latest, n)}
       end)
 
-    steps
+    {steps, pending}
+  end
+
+  # Which messages the script has to keep: those for which there is no order of
+  # the steps in which they can go straight to the mailbox. One after the
+  # other is tried as a signal that cannot be kept (`signal/5`): all that its
+  # receiver looks at or gets before it comes before the step that sends it.
+  # What the script does not keep is sent by the program itself, and a script
+  # that keeps nothing makes a run that the program has by itself. `asked`: those
+  # that the property is asked about at the end, which are kept for that
+  # (`quiet`: for that alone).
+  defp kept(signals, order, nodes, ends, asked) do
+    for %{held: true} = m <- signals, reduce: {signals, order} do
+      {signals, order} ->
+        change = if m.id in asked, do: %{quiet: true}, else: %{held: false}
+        less = Enum.map(signals, &if(&1.id == m.id, do: Map.merge(&1, change), else: &1))
+
+        case sort(Enum.map(nodes, & &1.n), deps(nodes, less, ends)) do
+          {:ok, order} -> {less, order}
+          :cycle -> {signals, order}
+        end
+    end
   end
 
   defp arrival(step, nil), do: step
@@ -136,7 +174,13 @@ defmodule GlaPlus.Replay.Local do
       end
 
     held = e.kind == :mail and step.do == :turn and step.op in @held and step.proc == e.from
-    Map.put(signals, e.id, Map.merge(e, %{cause: cause, held: held, nobody: nobody}))
+    alias? = e.kind == :mail and match?({_, {:rec, %{"al" => _}}, _, _, _}, e.key)
+
+    Map.put(
+      signals,
+      e.id,
+      Map.merge(e, %{cause: cause, held: held, nobody: nobody, alias: alias?, quiet: false})
+    )
   end
 
   # Whom the end of a process tells on a real node, where the model has not
@@ -161,7 +205,9 @@ defmodule GlaPlus.Replay.Local do
         gone: ends[q] || :infinity,
         how: if(ends[q], do: :void),
         held: false,
-        nobody: false
+        nobody: false,
+        alias: false,
+        quiet: false
       }
     end
   end
@@ -222,14 +268,12 @@ defmodule GlaPlus.Replay.Local do
   end
 
   # A signal that is still on its way in the last state is with its
-  # receiver on a real node, unless the script keeps it.
-  defp left!(%{how: nil, held: false} = e, last) do
+  # receiver on a real node, unless the script keeps it. What a function of
+  # the view would see of it is asked when the script runs.
+  defp left!(%{how: nil} = e, last) do
     cond do
-      e.idle ->
-        :ok
-
-      e.kind in [:monitor, :linkreq, :unlinkreq] or not last.alive.(e.to) ->
-        :ok
+      e.idle or e.kind in [:monitor, :linkreq, :unlinkreq] or not last.alive.(e.to) ->
+        []
 
       e.fatal ->
         cannot(
@@ -238,17 +282,24 @@ defmodule GlaPlus.Replay.Local do
         )
 
       last.law ->
-        cannot(
-          e.cause,
-          "#{what(e)} is still on its way when the trace ends. On a real node it is in the mailbox of #{e.to}, which the property can look at; the script cannot keep it"
-        )
+        [
+          %{
+            id: e.id,
+            step: e.cause,
+            from: e.from,
+            to: e.to,
+            kept: e.held,
+            what: what(e),
+            message: if(e.kind == :mail, do: Nodes.message(elem(e.key, 1)), else: e.kind)
+          }
+        ]
 
       true ->
-        :ok
+        []
     end
   end
 
-  defp left!(_e, _last), do: :ok
+  defp left!(_e, _last), do: []
 
   # ---- what has to come before what
 
@@ -357,10 +408,54 @@ defmodule GlaPlus.Replay.Local do
         do: {m, made}
   end
 
+  # A monitor that arrives, or would, when both have ended, the one that made it
+  # after the one it is for: on a real node it is there at once and its DOWN
+  # in the mailbox of who made it from the moment of that end on. The model has
+  # no DOWN, for there is nobody to be told. The only one who can see the
+  # difference is who made the monitor, by a look into its mailbox behind that
+  # end: all its looks have to come before it. (The mailbox is gone with the
+  # process, and no other process sees a monitor.)
+  defp signal(%{kind: :monitor} = e, looks, _turns, ends, around) do
+    died = ends[e.to]
+
+    if died != nil and died > e.cause and died <= e.gone and ends[e.from] != nil and
+         ends[e.from] <= e.gone do
+      seen = for n <- Map.get(looks, e.from, []), n > e.cause, n != died, do: {n, died}
+      arrived = if e.how == :arrived, do: [{e.cause, e.gone}], else: []
+      around.(e.cause, e.to) ++ arrived ++ seen
+    else
+      request(e, ends, around)
+    end
+  end
+
+  defp signal(%{kind: kind} = e, _looks, _turns, ends, around)
+       when kind in [:linkreq, :unlinkreq],
+       do: request(e, ends, around)
+
+  defp signal(%{held: true, quiet: false, how: :arrived} = e, _looks, _turns, _ends, _around),
+    do: [{e.cause, e.gone}]
+
+  defp signal(%{held: true, quiet: false}, _looks, _turns, _ends, _around), do: []
+
+  # (an exit with :normal, of which nobody hears)
+  defp signal(%{idle: true} = e, _looks, _turns, _ends, _around),
+    do: if(e.how == :arrived, do: [{e.cause, e.gone}], else: [])
+
+  defp signal(e, looks, turns, ends, _around) do
+    # (one that is of no use any more: its receiver has ended, or has taken
+    # its monitor away. What is sent to an alias is lost if that ends first, by
+    # a step of its owner that does not look.)
+    all? = e.fatal or e.alias
+    seen = Map.get(looks, e.to, []) ++ if(all?, do: Map.get(turns, e.to, []), else: [])
+    # (a receiver that has ended before it by something else)
+    seen = if e.fatal and ends[e.to], do: [ends[e.to] | seen], else: seen
+    before = for n <- seen, n < e.gone or (n == e.gone and e.how != :arrived), do: {n, e.cause}
+    if e.how == :arrived, do: [{e.cause, e.gone} | before], else: before
+  end
+
   # (nobody sees when a monitor or a link is there, but by the end of the
   # process that it is for)
-  defp signal(%{kind: kind} = e, _looks, _turns, ends, around)
-       when kind in [:monitor, :linkreq, :unlinkreq] do
+  defp request(e, ends, around) do
     arrived = if e.how == :arrived, do: [{e.cause, e.gone}], else: []
 
     case ends[e.to] do
@@ -376,25 +471,6 @@ defmodule GlaPlus.Replay.Local do
       _ ->
         around.(e.cause, e.to) ++ arrived
     end
-  end
-
-  defp signal(%{held: true, how: :arrived} = e, _looks, _turns, _ends, _around),
-    do: [{e.cause, e.gone}]
-
-  defp signal(%{held: true}, _looks, _turns, _ends, _around), do: []
-
-  # (an exit with :normal, of which nobody hears)
-  defp signal(%{idle: true} = e, _looks, _turns, _ends, _around),
-    do: if(e.how == :arrived, do: [{e.cause, e.gone}], else: [])
-
-  defp signal(e, looks, turns, ends, _around) do
-    # (one that is of no use any more: its receiver has ended, or has taken
-    # its monitor away)
-    seen = Map.get(looks, e.to, []) ++ if(e.fatal, do: Map.get(turns, e.to, []), else: [])
-    # (a receiver that has ended before it by something else)
-    seen = if e.fatal and ends[e.to], do: [ends[e.to] | seen], else: seen
-    before = for n <- seen, n < e.gone or (n == e.gone and e.how != :arrived), do: {n, e.cause}
-    if e.how == :arrived, do: [{e.cause, e.gone} | before], else: before
   end
 
   # ---- an order

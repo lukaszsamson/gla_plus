@@ -215,7 +215,9 @@ mutants = [
     {"ELSE SmBadR(\"bad_return_from_init\", v))", "ELSE SmStop(TAtom(\"normal\"), SmKeep, Nil))"}
   ],
   # start_link does not hear that init/1 raised, only of the death
-  init_error_untold: [{"ELSE IF ctx.k = \"sminit\" /\\ arg # reason", "ELSE IF FALSE"}],
+  init_error_untold: [
+    {"ELSE IF ctx.k = \"sminit\" /\\ ~GlaViaPhase(ctx) /\\ arg # reason", "ELSE IF FALSE"}
+  ],
   # ... nor the reason of an exit, nor what init/1 returned
   init_exit_untold: [
     {"go(TTup(<<TAtom(\"error\"), status[q].reason>>),",

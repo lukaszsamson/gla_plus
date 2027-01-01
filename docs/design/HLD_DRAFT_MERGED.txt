@@ -1766,6 +1766,11 @@ Track A: the model of :pg, a law, replay
       today).
 
 Track B: the compiler, the suite, tools, campaigns
+  Merged, 1 January 2027 (docs/STEP41.md, "Track B"): B1, B3, B5, B6,
+  B7, and of B4 the report of saved return sites and 68 names. Open: B2
+  (one pair takes 24 to 29 minutes; TLC's start shared among checks is
+  next), the default of max_stack, the names job, group, state, first,
+  last.
   B1. What a translation pulls in. `x in list` brings DynamicSupervisor
       and Task streams into the generated module on OTP 28 and 29 (765 KB
       against 131 KB with :lists.member/2, same verdict and states). Find

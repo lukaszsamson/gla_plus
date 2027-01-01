@@ -12148,3 +12148,27 @@ check, and it is not asked again once it had. The kernel is as it was, and there
 - The control of `waiters_released` on the BEAM asks the law about the reader's mailbox. Before, it only looked for the message.
 
 Tests: `test/vacuous_capacity_test.exs`, `test/process_names_test.exs`, `test/capacity_laws_test.exs`.
+
+## Track B: validation
+
+The fifteen commits of track B, taken onto step 223 (`528c7c4`), then the
+two of the review fixes.
+
+**Matrix on `528c7c4`:**
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,545 | 0 | 1,598 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,547 | 0 | 1,737 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,547 | 0 | 1,448 s |
+
+(a review and a second agent ran beside it; the times say little.)
+
+**The comparison with step 223, full tier:** 613 checks, 44 different, in
+the recorded states (44) and the trace (36) only: names that were freed,
+and process slots that are gone. No verdict, reason, count or end differs.
+
+**The tests tagged `:upstream`** (OTP 28, by hand): 259 passed, 0 failed.
+
+The review fixes change `lib/` and tests: their files ran on the three
+pairs, the fast check and the default comparison (0 different).

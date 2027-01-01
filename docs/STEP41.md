@@ -11914,3 +11914,7 @@ equal counts. One has another verdict, `pg_mon_scope_cut`, which was refused. Th
 | `three_nodes_pg_line` | 41,216 | 114,560 |
 
 No program without `:pg` has another count.
+
+OTP 28: the full tier 3,440 passed, 0 failed; `PARTS=4 scripts/check.sh` 824 passed; `SLOW=0 scripts/upstream.sh` 259 passed; the file
+of this step ten times, 24 passed each time. The seven test files that are new or changed, full tier: 144 passed on Elixir 1.19.7 with
+OTP 27 and 144 on 1.21.0-rc.0 with OTP 29.

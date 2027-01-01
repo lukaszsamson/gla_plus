@@ -242,24 +242,34 @@ What the model has between nodes:
   told. Members that joined later can be put in that order too. On OTP 29
   the order of the joins is kept.
 
-  This costs up to *n*! for *n* members, also when the program does not
-  look at the order. In a small program that only counts the members of
-  one group (distinct states on OTP 28; one scope starts when all have
-  joined, or both run from the start):
+  A program that looks at the order pays up to *n*! for *n* members of one
+  node, from the read on; for a group with a monitor, from the moment the
+  members are told. A program that cannot tell the order pays nothing. That
+  is so if the list of each `:pg.get_members` goes straight into `length`,
+  `Enum.count`, `Enum.empty?`, `in` (`Enum.member?`, `:lists.member`),
+  `Enum.sort/1` (`:lists.sort`, `:lists.usort`), `MapSet.new/1`, a comparison
+  with `[]` or `[pid]`, or a `case` that asks only whether it is `[]`. It can
+  be in a variable, if that is used once and not inside a `fn`. Any other
+  use counts as one that tells the order, so write
+  `Enum.sort(:pg.get_members(scope, group))` and go on with that where the
+  order does not matter. (A sorted list has one order in the model, that of
+  the processes in the scenario.) Distinct states on OTP 28 of a small
+  program in which one scope starts when all have joined, or both run from
+  the start:
 
-  | members | late, `:any` | late, `:by_start` | from the start, `:any` | from the start, `:by_start` |
-  |---|---|---|---|---|
-  | 2 | 564 | 404 | 10,440 | 8,072 |
-  | 3 | 2,404 | 804 | 52,904 | 20,104 |
-  | 4 | 16,324 | 1,604 | no verdict in 300 s | 48,168 |
-  | 5 | 155,524 (280 s) | 3,204 (2 s) | not run | 112,296 (50 s) |
+  | members | late, number only | late, `hd` | from the start, number only | from the start, `hd` | `hd` with `:by_start` |
+  |---|---|---|---|---|---|
+  | 2 | 404 | 468 | 8,984 | 14,552 | 404, 12,952 |
+  | 3 | 804 | 1,444 | 21,400 | 50,424 | 804, 31,096 |
+  | 4 | 1,604 | 7,492 | 49,688 | 284,824 (137 s) | 1,604, 72,600 (36 s) |
+  | 5 | 3,204 | 64,132 (38 s) | 113,176 (51 s) | not run | 3,204, 166,040 (82 s) |
 
   With `pg_order: :by_start` in the scenario a scope tells its members in
   one order, the last started process first. That is what real nodes do
   while no pid number has been used again and at most 32 processes of the
   node are members in the scope. The result lists it as an assumption. Use
-  it when the members on one node are many and their order does not matter
-  to the program. On OTP 29 the option changes nothing.
+  it when the members on one node are many and the program looks at their
+  order. On OTP 29 the option changes nothing.
   `:pg.monitor/2` and `:pg.monitor_scope/1` return the snapshot and a
   reference for subsequent join and leave messages. The same observer
   cannot monitor the same group or scope twice. Until the two scopes

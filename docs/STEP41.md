@@ -11949,3 +11949,137 @@ alone. It can come again.
 (a draft is there, the model does not have it); the meeting of three scopes
 has no search that ends; a program of three nodes with `:pg` has up to 3.7
 times the states.
+
+## Step 223: readers of a `:pg` group that cannot tell the order of its members
+
+Plan item A4. Since step 219 each order of the members that one node has in a group was a state of its own from
+the moment an answer came (OTP 27 and 28), also in a program that only counts them: n! for n members.
+
+### Two designs, and what was built
+
+- **The order is chosen late** (D1). An answer leaves its members in a *tie*: one position in `seen`. A tie means "in
+  the order of the pids, whatever that is". The order is chosen when somebody can tell it, and kept in `sys.pg_order`
+  as before, so that it holds for all groups, readers and nodes.
+- **Reads that cannot tell it** (D2). The compiler sees where the list of `get_members` goes. If the value is the same for every
+  order, the read is another operation of the kernel (`pg_members_any`), which chooses nothing.
+
+Neither is enough alone. With D1 alone a program that counts still has n! results of its read. With D2 alone nothing is
+gained at all: the choice was made when the answer came, not at the read. So both are there, and one thing that follows from them:
+in a program whose code has no other read and no monitor nobody can tell an order, `GlaPgOrdered` is FALSE, and the
+kernel keeps no order in `seen` (`PgKeep`): no second answer, no difference between a join told as such and
+one in an answer. On OTP 29 nobody chooses an order; there only the
+last of these takes states away, and only in a group with members of two nodes.
+
+What chooses an order, in all other programs:
+
+- a process that gets the list: `get_members` outside the list below, the snapshot of `monitor/2` and `monitor_scope/1`. One
+  successor for each order of the ties in the list;
+- an answer with members of a group that is **watched**. The message to the watcher is a list, and its receiver can match on
+  it; when the link ends the members leave in the order they have here. So with monitors nothing is saved for the watched
+  groups. The analysis of the reads does not apply there: what a receive does with the list is not at one place in the code;
+- an answer that replaces a list only if it has another order (the second answer of step 219, the answer of step 220), where that
+  moves the members in front of those of another node (`PgUnsure`). Where nobody is in front of them the result is a tie, which
+  has the case "the same order" in it.
+
+### What the compiler recognises
+
+`pg_readers/1`, on the Core Erlang of every module that is not a library: a call of `:pg.get_members/1,2` whose value is an argument of one of these, directly or through a
+variable that is there **once** and not inside a function:
+
+- `length/1`, `Enum.count/1`, `Enum.empty?/1`;
+- `Enum.member?/2`, `:lists.member/2`, and `x in list` (since Elixir 1.20 it is compiled to `Enum.__in__/2`);
+- `Enum.sort/1`, `:lists.sort/1`, `:lists.usort/1`, `MapSet.new/1`;
+- `==`, `===`, `!=`, `!==` with a list of at most one element that is written out (`== []`, `== [pid]`);
+- a `case` whose clauses are `[]` or a variable that is not used.
+
+Everything else is the read that explores all orders: a variable used twice, a function that has the list in it, `hd`, `[h | t]`,
+`List.first`, `Enum.at`, `Enum.map`, `for`, `==` with a longer list, a list that is returned, sent, or given to another
+function, a call by `apply/3` with a computed name. Also `length(Enum.reverse(list))`, and `Enum.any?` with a function: nobody looks into
+those. With a stub for `get_members` nothing is rewritten, and a stub for one of the functions above takes it out of the list.
+
+`Enum.sort/1` is what it was: the model sorts pids by their rank in the scenario, whatever `sys.pg_order` says (step 219).
+
+### Why it is sound
+
+- A read by `pg_members_any` gives one permutation of the list. Its value goes into one call, and that has the same value, and the
+  same error, for every permutation: so every state after the call is one that the other read has too, and for each order the
+  other read chooses there is this one. Between the read and the call the list is in the frame of the process only, which no
+  other process can see.
+- A tie stands for all linear extensions of `sys.pg_order` on its members. The joins, leaves and merges of `seen` only compare
+  positions of different entries; they put a tie as a whole before or behind others, as they did with each of its orders. Each place that looks inside
+  a tie is in the list above, and chooses from `PgOrders`, the set that the answer chose from before.
+- A tie is written in one way: once `sys.pg_order` has the order of all its members it is replaced by that, in all
+  scopes at once (`PgSettle`). So there are not more states than with the order chosen first.
+
+### Replay
+
+A trace has members whose order it does not know. The script compares who is there (`ties` of a step in which the scope takes an update,
+`any_order` of a read), and the order of the others as before. So a trace of such a program no longer ends with `COULD NOT REPLAY` because
+the model had taken another order than the nodes have. A read that tells the order is compared with it.
+
+### Controls
+
+`GLA_PG_ORDER=eager` in the environment gives the kernel of step 220 back (`GlaPgEager`): same counts as on `main` in the programs
+of the cost table below, `:any`, with 2 to 4 members (late) and 2 and 3 (from the start).
+
+`test/step223_pg_readers_test.exs`, `test/fixtures/pg_readers.ex`: each shape of the list, three that cannot tell the order and are not
+recognised, and seven that can tell it, in a program that reads before and after an answer. Each is checked with and without the option, and the ends are equal
+on OTP 27, 28 and 29. Three more have a member of the reader's own in the group, so that the second answer moves
+the others, and one of them reads one group by length and another one in order.
+
+Distinct states with the order chosen late / with the option, and the number of ends (the same set in every row but the last):
+
+| reader | OTP 27, 28 | ends | OTP 29 | ends |
+|---|---|---|---|---|
+| `length`, `Enum.count`, `Enum.empty?`, `== []`, `[] ===`, `!= []`, `in`, `:lists.member`, `Enum.sort`, `:lists.sort`, `:lists.usort`, `MapSet.new`, `case` with `[]` and `_`, `in` with a variable (14 programs, each) | 1,220 / 2,036 | 2 | 1,220 / 1,220 | 2 |
+| `== [pid]` | 900 / 1,396 | 1 | 900 / 900 | 1 |
+| not recognised: a variable used twice, in a function, `length(Enum.reverse(...))` (each) | 1,732 / 2,036 | 2 | 1,220 / 1,220 | 2 |
+| `hd` (`[pid \| _]`), `List.first`, `Enum.at`, the whole list, `[h \| t]` in a `case` (each) | 1,732 / 2,036 | 4 | 1,220 / 1,220 | 2 |
+| `==` with a list of two | 1,572 / 1,716 | 3 | 1,220 / 1,220 | 2 |
+| sent in a message | 2,628 / 2,996 | 4 | 1,732 / 1,732 | 2 |
+| `for` that sends to each | 3,396 / 3,764 | 4 | 2,116 / 2,116 | 2 |
+| a member of the reader's own, the whole list | 20,664 / 25,144 | 5 | 11,640 / 11,640 | 3 |
+| the same, `length` and `in` | 13,304 / 29,240 | 2 | 12,408 / 13,432 | 2 |
+| the same, `length` of one group and the whole list of another | 36,296 / 44,232 | 5 | 18,888 / 18,888 | 3 |
+| the wrong classification of `hd` | 1,220 / 2,036 | 2 of 4 | 1,220 / 1,220 | 2 |
+
+Generated programs, by hand on OTP 28: one to three joins and leaves of up to three processes in one or two groups, a reader with reads in order or by length, with and
+without a member of its own, a monitor, and a link that is cut at the end. Of 60 programs 54 finished within
+300 s with the option and without it, 15 of them with a monitor: the ends are the same in all 54, 42 have fewer states and none has more. The
+other 6 all run both scopes from the start: two finish only without the option, four do not finish in either.
+
+**Real nodes**, each release, with bob's scope suspended until alice has read once: `length` `{0, 2}`, `in` `{false, true}`, `Enum.sort`
+`{[], [0, 1]}`, the `case` `{:nobody, :somebody}`, `hd` `{:nobody, 1}` on OTP 27 and 28 and `{:nobody, 0}` on 29. Each is an end of the model, whose ends are in the test as a list.
+
+**The wrong classification.** `wrong_first` is the reader with `hd` and the read that chooses no order. It has 2 of the 4 ends, and with the option all 4.
+
+### Cost
+
+Step 219's program (alice reads once; bob has n in one join), OTP 28, distinct states and seconds for the whole check, `main` of step 222 and now:
+
+| members | `length`, `:any`: before | now | `length`, `:by_start`: before | now | `hd`, `:any`: before | now |
+|---|---|---|---|---|---|---|
+| scopes met late, 2 | 564 (1.6 s) | 404 (1.4 s) | 404 (1.4 s) | 404 | 564 (1.6 s) | 468 (1.4 s) |
+| 3 | 2,404 (2.4 s) | 804 (1.4 s) | 804 (1.5 s) | 804 | 2,404 (2.3 s) | 1,444 (1.8 s) |
+| 4 | 16,324 (9.4 s) | 1,604 (1.9 s) | 1,604 (1.9 s) | 1,604 | 16,324 (8.9 s) | 7,492 (4.6 s) |
+| 5 | 155,524 (182 s) | 3,204 (2.5 s) | 3,204 (2.6 s) | 3,204 | 155,524 (183 s) | 64,132 (38 s) |
+| both from the start, 2 | 16,344 (7.1 s) | 8,984 (4.2 s) | 12,056 (5.4 s) | 8,984 | 17,560 (7.3 s) | 14,552 (6.3 s) |
+| 3 | 87,960 (38 s) | 21,400 (8.9 s) | 28,888 (12 s) | 21,400 | 96,984 (42 s) | 50,424 (20 s) |
+| 4 | no verdict in 300 s | 49,688 (21 s) | 67,352 (31 s) | 49,688 | no verdict in 300 s | 284,824 (137 s) |
+| 5 | no verdict in 300 s | 113,176 (51 s) | 153,880 (79 s) | 113,176 (52 s) | not run | not run |
+
+A program that counts has the same states with `:any` as with `:by_start` now, from the start fewer than `:by_start` had before. `hd` with `:by_start` has the
+states that it had (1,604 late and 72,600 from the start with four members).
+
+What is left is the n! of a program that looks at the order, from the read on.
+Not done: `hd` needs the first only, n choices and not n!.
+
+### Checks
+
+- OTP 28.5.0.11, every test file that mentions `:pg`, full tier: 621 passed, 0 failed. Fast tier of all files: 869 passed, 0 failed. Upstream
+  checks without the slow ones: 259 passed, 0 failed.
+- OTP 27.3.4.21 and 29.2.1, the tests of this step and of steps 147, 167, 219 and 220, with the names in the kernel: 133 passed, 0 failed on each.
+- The tests of this step that start real nodes, 10 times on OTP 28: 10 times 6 passed.
+- All checks of the full tier against `main` of step 222: 613 on both sides, the same verdicts, reasons and ends. 45 differ. In 43 only the
+  trace does, by line numbers in the kernel (in one of them also by the name `pg_members_any`). Two have fewer states, both with `:pg`:
+  `three_nodes_pg` 314,688 for 535,744 and `three_nodes_pg_line` 91,584 for 114,560.

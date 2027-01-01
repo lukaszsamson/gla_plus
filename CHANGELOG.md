@@ -34,6 +34,12 @@
   takes several members out of watched groups no longer stops the check.
 - The replay of a trace says that it cannot hold a scope of `:pg` between those
   two messages.
+- `:pg`: a check on OTP 27 and 28 explores the orders of a group's members only
+  from the moment the program can tell them. A program that uses `get_members`
+  for nothing but the number of members, `in`, a sort, a `MapSet` or a
+  comparison with `[]` or `[pid]` no longer pays up to n! for n members. Others
+  pay from the read on; groups with a monitor as before. The ends of the runs
+  are the same.
 
 ## 0.1.0-beta.4
 

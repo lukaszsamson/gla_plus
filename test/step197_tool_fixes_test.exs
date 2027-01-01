@@ -8,7 +8,7 @@ defmodule GlaPlus.Step197ToolFixesTest do
   """
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
-  alias GlaPlus.{Check, Diagnosis, Loader, RealRuns, Replay, Scenario, TLC, TwoNodes}
+  alias GlaPlus.{Check, Diagnosis, Loader, RealRuns, Replay, Scenario, TlaNames, TLC, TwoNodes}
 
   @moduletag :tlc
   @moduletag :capture_log
@@ -283,35 +283,18 @@ defmodule GlaPlus.Step197ToolFixesTest do
 
       text =
         Enum.map_join(~w(GlaCode.tla MC.tla), "\n", &File.read!(Path.join(r.dir, &1)))
-        |> String.replace(~r/\(\*.*?\*\)/s, " ")
-        |> String.replace(~r/\\\*.*/, " ")
-        |> String.replace(~r/"(?:[^"\\]|\\.)*"/, " ")
-        # A TLA+ operator such as \div cannot define a name. Keep a bare
-        # div, including one immediately after the conjunction /\.
-        |> String.replace(~r/(?<!\/)\\(?:cap|cup|div|notin|subseteq)\b/, " ")
-        |> String.replace(~r/\.[a-z]\w*/, " ")
-        |> String.replace(~r/\b[a-z]\w*\s*\|->/, " ")
 
-      names =
-        Regex.scan(~r/\b[a-z][a-zA-Z0-9]+\b/, text) |> List.flatten() |> Enum.uniq()
-
+      names = TlaNames.names(text)
       assert "pc" in names
       taken = names -- ours
 
       free =
         for name <- taken ++ ~w(content type attempt glaK),
-            refused?(String.to_atom(name)) == false,
+            TlaNames.refused?(name) == false,
             do: name
 
       assert free == []
-      refute refused?(:glacier)
-    end
-
-    defp refused?(name) do
-      Scenario.new(scenario(:names, :same, [1], clients: [{name, {@fix, :same, [1]}}]))
-      false
-    rescue
-      e in ArgumentError -> Exception.message(e) =~ "is a name the model's own TLA+ uses"
+      refute TlaNames.refused?("glacier")
     end
   end
 

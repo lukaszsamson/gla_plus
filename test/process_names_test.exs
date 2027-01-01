@@ -1,6 +1,6 @@
 defmodule GlaPlus.ProcessNamesTest do
   use ExUnit.Case, async: false
-  alias GlaPlus.{Check, Diagnosis, Scenario}
+  alias GlaPlus.{Check, Diagnosis, Laws, Scenario, TlaNames}
   alias Fix.Laws.{Client, Counter, Props}
 
   @moduletag :tlc
@@ -58,6 +58,156 @@ defmodule GlaPlus.ProcessNamesTest do
       assert %Scenario{} =
                Scenario.new(%{name: "free", clients: [{name, {Fix.Diagnosis, :done, []}}]})
     end
+  end
+
+  # A name that only text in lib/ has is not among the reserved ones, which are
+  # read from priv/tla: a process of that name would be defined twice.
+  test "no TLA+ written in lib/ has a name that a process can have" do
+    found =
+      for path <- Path.wildcard("lib/**/*.ex"),
+          {line, text} <- TlaNames.written(File.read!(path)),
+          name <- TlaNames.free(text),
+          do: {name, "#{path}:#{line}"}
+
+    assert found == [], "give these the prefix gla_ (gla_own, not own): #{inspect(found)}"
+  end
+
+  test "the scan of lib/ finds a name in a definition, a LET, a quantifier and a parameter" do
+    source = ~S'''
+    @doc "LET undoc == 1 IN undoc"
+    def text(x), do: "LET binder == s.field IN \\E quantified \\in #{x} : binder"
+    def more, do: """
+      GlaOp(param) == [field |-> "text", other \\in {1} |-> param] \\* remark
+      """
+    def raw, do: ~S"LAMBDA lambda : lambda"
+    def prose, do: "a let and a binder"
+    '''
+
+    names = for {_line, text} <- TlaNames.written(source), name <- TlaNames.names(text), do: name
+    assert Enum.sort(names -- ["in", "in"]) == ~w(binder lambda other param quantified)
+  end
+
+  # The text as it is generated, with every check by name and every law: the
+  # names that the compiler puts together are in it too.
+  describe "the generated modules have no name that a process can have:" do
+    @f {Fix.LawNames, :f}
+    @base %{
+      files: ["test/fixtures/law_names.ex"],
+      servers: [alice: {Fix.LawNames, 0}],
+      clients: [bob: {Fix.LawNames, :run, []}],
+      keep_alive: [:bob],
+      clock: :quiet
+    }
+
+    test "every check by name" do
+      generated("checks", checks: Scenario.checks())
+      generated("checks_any", checks: Scenario.checks() -- [:one_outcome], search: {:random, []})
+    end
+
+    test "every law, as an entry of each kind" do
+      instances = [left: :alice, right: :bob]
+
+      always = [
+        Laws.converges(@f, instances),
+        Laws.at_most_one(@f, instances),
+        Laws.exactly_one(@f, instances),
+        Laws.ends_linked([:left, :right]),
+        Laws.live_owner_kept(@f, @f, instances),
+        Laws.holders_alive(@f, instances),
+        Laws.agreed_owner(@f, [:alice], instances),
+        Laws.at_most_once(@f, @f),
+        Laws.at_most_once_per_request(@f, @f),
+        Laws.exclusive_execution(@f),
+        Laws.bounded_concurrency(@f, 1),
+        Laws.waiters_released(@f, @f),
+        Laws.resources_released(),
+        Laws.no_orphan_workers(@f, instances),
+        Laws.membership_consistent(@f, @f, instances),
+        Laws.no_stale_routing(@f),
+        Laws.requests_accounted_for(@f, @f),
+        Laws.result_in(:bob, [:running]),
+        Laws.live_workers(0..2),
+        Laws.cleanup_on_return(:bob, [:monitors, :timers]),
+        Laws.quiescent_mailboxes([:bob]),
+        Laws.acknowledged_writes_survive(@f, @f),
+        Laws.no_resurrection(@f, @f),
+        Laws.monotonic_reads(@f),
+        Laws.demand_respected(@f),
+        Laws.no_events_after_cancel(@f),
+        Laws.delivery_accounted_for(@f, @f, @f),
+        Laws.read_your_writes(@f),
+        Laws.causal_delivery(@f),
+        Laws.eventually_recovered(@f, 1),
+        Laws.linearizable(@f, 0, @f),
+        Laws.clean_handoff(@f, @f, @f),
+        Laws.fenced_writes(@f),
+        Laws.fenced_in_order(@f),
+        Laws.answered_agrees(@f, @f, [:bob])
+      ]
+
+      covers = [
+        workers: Laws.covers_workers(@f, instances),
+        membership: Laws.covers_membership(@f, @f, instances),
+        operation: Laws.covers_operation(:any),
+        unanswered: Laws.covers_unanswered(@f, @f, [:bob], @f),
+        partition: Laws.covers_partition(:left, :right),
+        node_down: Laws.covers_node_down(:left),
+        resources: Laws.resources_in_use(:bob, [:monitors])
+      ]
+
+      # (a law that is added has to be added here)
+      other = %{
+        released: :resources_released,
+        routed: :no_stale_routing,
+        completed: :covers_operation
+      }
+
+      given = for {_, law, _} <- always ++ Keyword.values(covers), do: Map.get(other, law, law)
+      no_entries = ~w(run check! repair_equivalent? owners partition_heals answered)a
+      all = Enum.uniq(Keyword.keys(Laws.__info__(:functions)))
+      assert Enum.sort(given) == Enum.sort(all -- no_entries)
+
+      nodes = [left: [:alice], right: [:bob]]
+      at_end = Enum.reject(always, &match?({_, :bounded_concurrency, _}, &1))
+
+      generated("laws_always", nodes: nodes, invariants: always, cover: covers)
+      generated("laws_at_end", nodes: nodes, finally: at_end, cover_finally: covers)
+
+      generated("laws_in_time",
+        leads_to: Laws.answered(alice: [:bob]),
+        eventually: [@f],
+        observe: @f,
+        async_signals: :all
+      )
+    end
+
+    defp generated(name, more) do
+      dir = Check.prepare!(Map.merge(@base, Map.new([name: "names_#{name}"] ++ more)))
+
+      text =
+        Path.wildcard(Path.join(dir, "*.tla"))
+        |> Enum.reject(&File.exists?(Path.join("priv/tla", Path.basename(&1))))
+        |> Enum.map_join("\n", &File.read!/1)
+
+      assert "pc" in TlaNames.names(text)
+      assert TlaNames.free(text) -- ~w(alice bob) == []
+    end
+  end
+
+  # A supervisor's children were `cs` in the text of this check.
+  @tag :full
+  test "the check of a DynamicSupervisor's children allows a client named cs" do
+    r =
+      Check.run(
+        Map.merge(@base, %{
+          name: "children_names",
+          clients: [cs: {Fix.LawNames, :run, []}],
+          keep_alive: [],
+          checks: [:permanent_children_alive]
+        })
+      )
+
+    assert r.kind == :pass, Check.format(r)
   end
 
   # Every one must resolve as a process constant in a user property.

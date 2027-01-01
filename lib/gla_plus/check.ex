@@ -3062,11 +3062,11 @@ defmodule GlaPlus.Check do
                   (\\A pid \\in DOMAIN Elem(Elem(s, 5), 2).m : GlaChildUp(pid))
            ELSE \\A id \\in DOMAIN gla_specs : gla_permanent(gla_specs[id]) => up(gla_specs[id])
       GlaDynChildren(s) ==
-        LET cs == s.m[TAtom("children")].m
-        IN \\A pid \\in DOMAIN cs :
-             IF IsTagged(cs[pid], 2, "restarting")
-             THEN Elem(Elem(cs[pid], 2), 2) # TAtom("permanent")
-             ELSE Elem(cs[pid], 2) = TAtom("permanent") => GlaChildUp(pid)
+        LET gla_cs == s.m[TAtom("children")].m
+        IN \\A pid \\in DOMAIN gla_cs :
+             IF IsTagged(gla_cs[pid], 2, "restarting")
+             THEN Elem(Elem(gla_cs[pid], 2), 2) # TAtom("permanent")
+             ELSE Elem(gla_cs[pid], 2) = TAtom("permanent") => GlaChildUp(pid)
       GlaRestartLimit(gla_times, gla_limit, gla_period) ==
         gla_times = Nil \\/ Cardinality({i \\in DOMAIN gla_times.l :
           Head(gla_times.l).i - gla_times.l[i].i <= gla_period.i}) <= gla_limit.i

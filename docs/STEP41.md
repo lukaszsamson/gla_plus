@@ -11748,3 +11748,6 @@ The kernel is as it was: an invariant in `MC.tla`, of a scenario with this law o
 not evaluated any more once something was compared. It adds no states.
 
 Tests: `test/step222_replay_test.exs`, `test/step222_vacuous_law_test.exs`.
+On step 221 24 of the 65 tests in the new and changed files fail. With ten runs of every script on OTP 28 all
+verdicts are the expected ones: 130 `REPRODUCED`, 130 `REPRODUCED WITH DELAYED MESSAGES`, 7 of a matched outcome, and 60
+`COULD NOT REPLAY`, from four scripts that the tests have spoilt and two whose property sees a signal on its way.

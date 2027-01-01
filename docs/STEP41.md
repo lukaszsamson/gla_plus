@@ -12242,3 +12242,31 @@ directory with the same modules changes nothing. A BIF stays what it is.
 
 For a part of the model there is no code to run: another `GenServer`, `:gen_server`, ... stops the check at the call, and another `Registry` (without `registry: :source`), `:pg` or
 `:global` before the translation.
+
+## Track B follow-ups and step 224: validation
+
+The seven commits after track B (two wrong passes of step 223, the report
+at a stack limit, four more names, weights), then step 224 and the text of
+the stubs a check did not use.
+
+**Matrix on `81fe4ee`** (nothing else ran beside it):
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,597 | 0 | 1,173 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,599 | 0 | 1,228 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,599 | 0 | 1,189 s |
+
+**The tests tagged `:upstream`** (OTP 28, by hand): 259 passed, 0 failed.
+
+**The comparisons, full tier.** The seven commits against track B: 613
+checks, 37 different, in the recorded states and the trace only. Step 224
+against those: 0 of 613 different once the name of a temporary directory
+in generated programs is taken out.
+
+**Load.** The matrix of the seven commits alone, run beside an agent's
+searches, had one failure on OTP 27 (step 215, the probe that waits 40 s
+for a race on the BEAM) and two in the tests tagged `:upstream` (step 101,
+real nodes, "none followed the scenario's timeline"). Alone, the step 215
+file passed on OTP 27 and the step 101 file three times. Real-node tests
+say nothing when something else runs.

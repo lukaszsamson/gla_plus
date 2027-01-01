@@ -300,7 +300,7 @@ defmodule GlaPlus.Emit do
       #{dispatch(server_parts ++ started, :cast, "req, s, h")}
     HandleInfo(p, msg, s, h) ==
       #{dispatch(server_parts ++ started, :info, "msg, s, h")}
-    HandleEvent(p, type, content, state, data, h) ==
+    HandleEvent(p, type, content, gla_state, data, h) ==
       #{cases(Enum.map(statem_parts ++ started_sm, &"#{who(&1)} -> #{&1.event}"))}
     \\* handle_continue/2; a module without one fails as the BEAM does
     HandleContinue(p, arg, s, h) ==
@@ -813,11 +813,11 @@ defmodule GlaPlus.Emit do
         else: raise(ArgumentError, "#{inspect(mod)} is not loaded or has no callback_mode/0")
 
     if :handle_event_function in modes do
-      "#{Compiler.entry_operator(mod, :handle_event, 4)}(p, type, content, state, data, h)"
+      "#{Compiler.entry_operator(mod, :handle_event, 4)}(p, type, content, gla_state, data, h)"
     else
       arms =
         for {fun, 3} <- mod.module_info(:exports) do
-          "state = TAtom(#{Compiler.str(Atom.to_string(fun))}) -> " <>
+          "gla_state = TAtom(#{Compiler.str(Atom.to_string(fun))}) -> " <>
             "#{Compiler.entry_operator(mod, fun, 3)}(p, type, content, data, h)"
         end
 
@@ -825,7 +825,7 @@ defmodule GlaPlus.Emit do
         Enum.join(
           arms ++
             [
-              "OTHER -> ORaise(TAtom(\"error\"), IF IsAtom(state) THEN TAtom(\"undef\") ELSE TAtom(\"badarg\"), h, \"\")"
+              "OTHER -> ORaise(TAtom(\"error\"), IF IsAtom(gla_state) THEN TAtom(\"undef\") ELSE TAtom(\"badarg\"), h, \"\")"
             ],
           "\n       [] "
         ) <> ")"

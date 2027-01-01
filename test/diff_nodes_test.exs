@@ -112,7 +112,7 @@ defmodule GlaPlus.DiffNodesTest do
     assert MapSet.size(unseen) == 0
 
     # A model sending a second join instead of the leave must disagree.
-    fixed = "w.ref, TAtom(action), group, TList(pids)"
+    fixed = "w.ref, TAtom(action), gla_group, TList(pids)"
     change = {String.replace(fixed, "TAtom(action)", ~s[TAtom("join")]), fixed}
 
     GlaPlus.Fuzz.Race.with_kernel(change, fn ->

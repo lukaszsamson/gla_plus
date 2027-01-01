@@ -5,8 +5,8 @@ defmodule GlaPlus.ProcessNamesTest do
 
   @moduletag :tlc
 
-  test "parameters of the hand-written TLA+ are still reserved" do
-    for name <- [:limit, :msg, :old, :val, :ans] do
+  test "parameters and variables of the hand-written TLA+ are still reserved" do
+    for name <- [:limit, :msg, :old, :val, :ans, :last] do
       assert_raise ArgumentError, ~r/is a name the model's own TLA\+ uses/, fn ->
         Scenario.new(%{name: "reserved", clients: [{name, {Fix.Diagnosis, :done, []}}]})
       end
@@ -23,10 +23,10 @@ defmodule GlaPlus.ProcessNamesTest do
     async attempt bad base before behind born both bs cancel changed clashes class
     closed closer conns cont content ctx ctx0 custom data dead decided default
     deliveries dest dials died done down downs drop dropped ds dyn e1 earlier
-    ended enter entry ents env ev ex exitOf exits extra f0 far first fr frame free
-    from front full g1 g2 g3 g4 g5 g6 go gone group half halt halves heap here hi
+    ended enter entry ents env ev ex exitOf exits extra f0 far fr frame free
+    from front full g1 g2 g3 g4 g5 g6 go gone half halt halves heap here hi
     hidden hit hits hp id idle ids in inA inB inherit init ins interested internal
-    isUp job keep kept kept0 key keys kind known ks last lasts lastsN late left
+    isUp keep kept kept0 key keys kind known ks last lasts lastsN late left
     lifecycle limit line live lk lo loc locks lose lost lst lst0 m0 marked maybe
     mb mb0 mb1 mbox members method mine mineGl mode mon mons more moved moves ms
     msg nack name names new news next nexts nm noExit notify nx o0 obj objs ok old
@@ -34,7 +34,7 @@ defmodule GlaPlus.ProcessNamesTest do
     pids pos post1 posted prior ps pset pushed quiet reach ready reason ref refc
     reg replies reps req res rest restq restq0 restq1 result row rows rp runs
     scope scopes second seen segment self sent seq set signals site sites size sm
-    srck st stale state status step stk strip sub sure sys sys0 sysA sysA0 sysB t0
+    srck st stale status step stk strip sub sure sys sys0 sysA sysA0 sysB t0
     ta tab tabs tag taken text time tm tmo to todo told top trapping type types up
     upd ups val value vars via view visible was watchers what who why win wires
     zero zs
@@ -217,9 +217,9 @@ defmodule GlaPlus.ProcessNamesTest do
   test "process names freed from library locals and TLA+ operators", %{tmp_dir: dir} do
     names = ~w(
       acc alive arity bit bits body cap caps cs cup cur dd dflt div en enc err es
-      fill flag fwd hasmsg incr it item items ka kb kv leading least len little ln
+      fill first flag fwd group hasmsg incr it item items job ka kb kv leading least len little ln
       mfa mod mt neg nn none notin off opt os pad parts past pat pick rg rgk rk rv
-      sa sb seqs shift signed sizes stop subseteq sum tb tid ts unit vals vs
+      sa sb seqs shift signed sizes state stop subseteq sum tb tid ts unit vals vs
     )a
 
     props = Path.join(dir, "client_names.tla")
@@ -242,6 +242,21 @@ defmodule GlaPlus.ProcessNamesTest do
       })
 
     assert r.kind == :counterexample and r.property == "NoClientDone", Check.format(r)
+  end
+
+  @tag :full
+  test "a machine named state still dispatches state functions" do
+    r =
+      Check.run(%{
+        name: "state_name",
+        files: ["test/fixtures/statem.ex"],
+        statems: [state: {Fix.Door, 42}],
+        clients: [first: {Fix.StatemClient, :unlock, [{:pid, :state}]}],
+        observe: {GlaPlus.ModelCase, :results}
+      })
+
+    assert r.kind == :pass and r.exhaustive, Check.format(r)
+    assert [%{state: :running, first: {:ok, :ok}}] = r.terminals
   end
 
   @tag :full

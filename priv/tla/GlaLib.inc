@@ -167,14 +167,14 @@ ListsKeydelete(k, n, a) ==
   IF IsImp(a) /\ IsInt(n) /\ n.i >= 1
   THEN LET hits == KeyHits(k, n.i, a.il)
        IN IF hits = {} THEN Err(TAtom("function_clause"))
-          ELSE LET first == CHOOSE i \in hits : \A j \in hits : i <= j
-                   rest == SubSeq(a.il, 1, first - 1) \o SubSeq(a.il, first + 1, Len(a.il))
+          ELSE LET gla_first == CHOOSE i \in hits : \A j \in hits : i <= j
+                   rest == SubSeq(a.il, 1, gla_first - 1) \o SubSeq(a.il, gla_first + 1, Len(a.il))
                IN Ok(IF rest = <<>> THEN a.it ELSE TImp(rest, a.it))
   ELSE IF ~KeyArgs(n, a) THEN Err(TAtom("function_clause"))
   ELSE LET hits == KeyHits(k, n.i, a.l)
        IN  IF hits = {} THEN Ok(a)
-           ELSE LET first == CHOOSE i \in hits : \A j \in hits : i <= j
-                IN  Ok(TList(SubSeq(a.l, 1, first - 1) \o SubSeq(a.l, first + 1, Len(a.l))))
+           ELSE LET gla_first == CHOOSE i \in hits : \A j \in hits : i <= j
+                IN  Ok(TList(SubSeq(a.l, 1, gla_first - 1) \o SubSeq(a.l, gla_first + 1, Len(a.l))))
 ListsSort(a)        == IF IsList(a) THEN Ok(TList(SortTerms(a.l))) ELSE Err(TAtom("function_clause"))
 
 \* ---- maps ------------------------------------------------------------------

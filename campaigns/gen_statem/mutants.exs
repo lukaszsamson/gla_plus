@@ -43,8 +43,8 @@ mutants = [
   ],
   # the event is retried also when the state stays
   retried_in_same: [
-    {"changed == state # old /\\ ~init",
-     "changed == (state # old \\/ sys.sm[p].post # <<>>) /\\ ~init"}
+    {"changed == gla_state # old /\\ ~init",
+     "changed == (gla_state # old \\/ sys.sm[p].post # <<>>) /\\ ~init"}
   ],
   # postpone is not taken back
   unpost_ignored: [

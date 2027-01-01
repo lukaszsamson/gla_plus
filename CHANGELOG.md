@@ -4,8 +4,8 @@
 
 - `mix gla.diff` can compare client returns and exits on two or three
   nodes. Return a list of notifications to compare their receive order.
-- A process can use 69 more names, including `item`, `items`, `stop` and
-  `cs`.
+- A process can use 72 more names, including `cs`, `item`, `job`, `group`,
+  `first` and `state`.
 - A membership check such as `x in list` no longer pulls the task
   supervisor into an ordinary translation through `Enum`'s fallback.
 - `Laws.bounded_concurrency/2` checks the number of active operations

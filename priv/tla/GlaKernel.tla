@@ -1169,17 +1169,17 @@ PgWatch(p, scope, rows, gla_hollow, what, mb) ==
 \* A scope sends to its scope monitors before the monitors of the group.
 \* With at most one of each per subscriber the order within a set is immaterial.
 RECURSIVE PgSend(_, _, _, _, _)
-PgSend(r, watchers, action, group, pids) ==
+PgSend(r, watchers, action, gla_group, pids) ==
   IF watchers = {} \/ r.over # <<>> THEN r
   ELSE LET w == CHOOSE x \in watchers : TRUE
-           msg == Info(TTup(<<w.ref, TAtom(action), group, TList(pids)>>))
+           msg == Info(TTup(<<w.ref, TAtom(action), gla_group, TList(pids)>>))
            next == SysEnq(r.val, r.sys, r.mb, w.by, msg)
-       IN PgSend(next, watchers \ {w}, action, group, pids)
-PgNotify(r, scope, action, group, pids) ==
+       IN PgSend(next, watchers \ {w}, action, gla_group, pids)
+PgNotify(r, scope, action, gla_group, pids) ==
   IF sys.pgWatch = {} THEN r
   ELSE LET interested(what) == {w \in sys.pgWatch : w.scope = scope /\ Alive(w.by) /\ w.what = what}
-           first == PgSend(r, interested(TAtom("scope")), action, group, pids)
-       IN PgSend(first, interested(TTup(<<TAtom("group"), group>>)), action, group, pids)
+           gla_first == PgSend(r, interested(TAtom("scope")), action, gla_group, pids)
+       IN PgSend(gla_first, interested(TTup(<<TAtom("group"), gla_group>>)), action, gla_group, pids)
 
 \* does somebody watch the group g of q's scope?
 PgWatched(q, g) == \E w \in sys.pgWatch : w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), g>>))
@@ -1469,14 +1469,14 @@ GnCancel(s) ==
      ELSE [s EXCEPT !.gnResolver = [worker |-> NoProc],
                     !.gn_abort = IF Alive(q) /\ NodeAt(q) = GnLo(s.gnEx.edge) THEN @ \cup {q} ELSE @]
 GnBreak(lk) ==
-  LET job == sys.gnResolver
-  IN IF job.worker = NoProc THEN sys
+  LET gla_job == sys.gnResolver
+  IN IF gla_job.worker = NoProc THEN sys
      ELSE IF lk = sys.gnEx.edge THEN GnCancel(sys)
-     ELSE IF lk = {GnLo(sys.gnEx.edge), NodeAt(job.worker)}
+     ELSE IF lk = {GnLo(sys.gnEx.edge), NodeAt(gla_job.worker)}
      THEN \* The RPC failed but the exchange continues: the badrpc
           \* clause of exchange_names takes the other side's name.
           [sys EXCEPT !.gnResolver = [worker |-> NoProc],
-                      !.gnEx.dec = @ \cup {[name |-> job.name, pid |-> job.hi.pid, method |-> job.hi.method]}]
+                      !.gnEx.dec = @ \cup {[name |-> gla_job.name, pid |-> gla_job.hi.pid, method |-> gla_job.hi.method]}]
      ELSE sys
 
 CutLink(gla_lk, closer) ==
@@ -1645,7 +1645,7 @@ GnBusy(p, op, args) ==
    the arrival of the request that starts the worker and installs the
    monitor. The carrier only identifies the destination node. *)
 RpcMon(p, q, ref) == [ref |-> ref, by |-> p, of |-> q, obj |-> TPid(q), rpc |-> TRUE]
-RpcRequest(p, site, job, mode, mb) ==
+RpcRequest(p, site, gla_job, mode, mb) ==
   LET ref == <<p, refc[p]>>
       \* (erpc:multicall: {monitor, [{tag, Tag}]}, here {tag, Tag})
       gla_tagged == IsTup(mode, 2) /\ Elem(mode, 1) = TAtom("tag")
@@ -1658,7 +1658,7 @@ RpcRequest(p, site, job, mode, mb) ==
       THEN IF FreeSpares = {} THEN [kind |-> "full"]
            ELSE LET q == FirstSpare
                     s == IF gla_watch THEN [gla_sys EXCEPT !.mons = @ \cup {RpcMon(p, q, ref)}, !.rpcw = @ \cup {q}] ELSE gla_sys
-                IN [ok(s) EXCEPT !.born = q, !.bfr = SpawnFrame(job)]
+                IN [ok(s) EXCEPT !.born = q, !.bfr = SpawnFrame(gla_job)]
       ELSE IF site \notin GlaNodes \/ Apart(p, site)
       THEN ok(IF gla_watch THEN [gla_sys EXCEPT !.doomed = @ \cup
                   {Signal(p, p, DownMsgT(gla_tag, ref, site, TAtom("noconnection")), "cutdown")}] ELSE gla_sys)
@@ -1667,7 +1667,7 @@ RpcRequest(p, site, job, mode, mb) ==
       ELSE IF base = {} THEN SysUnsup(":erpc to a node without a carrier")
       ELSE LET dest == TPid(CHOOSE q \in base : TRUE)
                \* Giving up the monitor changes watch, but the worker still returns by exiting.
-               req == [r |-> ref, job |-> job, call |-> gla_watch,
+               req == [r |-> ref, job |-> gla_job, call |-> gla_watch,
                        watch |-> gla_watch, leader |-> Leader(p)]
            IN ok([Dial(gla_sys, NodeAt(p), site) EXCEPT
                     !.doomed = @ \cup {NamedSignal(sys, p, dest, req, "erpc")}])
@@ -2534,7 +2534,7 @@ SmResult(p, v, ctx, mb) ==
       enter == "enter" \in DOMAIN ctx
       init == ctx.k = "sminit"
       gla_prior == IF init THEN TTup(<<NoneT, NoneT>>) ELSE st[p]
-      state == IF f.state = SmKeep THEN Elem(gla_prior, 1) ELSE f.state
+      gla_state == IF f.state = SmKeep THEN Elem(gla_prior, 1) ELSE f.state
       data == IF f.data = SmKeep THEN Elem(gla_prior, 2) ELSE f.data
       bad(a) == CASE f.kind = "stop" /\ ~ActReply(a) -> "bad_reply_action_from_state_function"
                   \* (a state enter call may insert no event, of whatever type.
@@ -2561,11 +2561,11 @@ SmResult(p, v, ctx, mb) ==
                why == bad(f.acts[n])
            IN IF why = "unsupported" THEN SmUnsup("a gen_statem action that is not modelled")
               ELSE [kind |-> "bad", why |-> TTup(<<TAtom(why), f0.acts[n]>>),
-                    pre |-> replies(SubSeq(f.acts, 1, n - 1)), state |-> TTup(<<state, data>>)]
+                    pre |-> replies(SubSeq(f.acts, 1, n - 1)), state |-> TTup(<<gla_state, data>>)]
       ELSE
         LET acts    == f.acts
             old     == IF init THEN NoneT ELSE Elem(st[p], 1)
-            changed == state # old /\ ~init
+            changed == gla_state # old /\ ~init
             sm      == sys.sm[p]
             gla_unposted == \E i \in 1..Len(acts) : ActUnpost(acts[i])
             restq0  == IF enter /\ ctx.posted > 0 /\ gla_unposted
@@ -2646,7 +2646,7 @@ SmResult(p, v, ctx, mb) ==
                             \/ \E u \in news : t.ref = u.ref /\ t.nm = u.nm}
             kept    == {[t EXCEPT !.msg = Upd(t.ref, t.nm, @)] : t \in kept0}
             armed   == {t \in news : IsInt(t.time) /\ t.time.i > 0}
-        IN  [kind |-> f.kind, reason |-> f.reason, state |-> state, data |-> data,
+        IN  [kind |-> f.kind, reason |-> f.reason, state |-> gla_state, data |-> data,
              gla_enters |-> gla_enters,
              posted |-> IF enter THEN IF gla_unposted THEN 0 ELSE ctx.posted
                         ELSE IF ~posted \/ init THEN 0 ELSE IF changed THEN Len(nexts) + Len(post1) ELSE -Len(post1),
@@ -4515,9 +4515,9 @@ GlaBuried(p) ==
          ended    == {m.ref : m \in {m \in sys.mons : m.of = p /\ (GlaAsyncSignals \/ ~Remote(p, m.by))}}
          \* (async_signals: :all: the alias ends when the DOWN message arrives, behind those, Reap)
          strip(m) == IF ~GlaMailTravels /\ "al" \in DOMAIN m /\ m.al \in ended THEN Info(m.msg) ELSE m
-         first    == EnqSeq(mbox, moves)
-         second   == IF first.over # <<>> THEN first ELSE EnqSet(first.mb, exits)
-         gla_delivery == IF GlaAsyncSignals THEN first ELSE IF second.over # <<>> THEN second
+         gla_first == EnqSeq(mbox, moves)
+         second   == IF gla_first.over # <<>> THEN gla_first ELSE EnqSet(gla_first.mb, exits)
+         gla_delivery == IF GlaAsyncSignals THEN gla_first ELSE IF second.over # <<>> THEN second
                          ELSE LET gla_seq == GlaMonSeq(downs \ ondown)
                               IN  EnqSeq(second.mb, [i \in 1..Len(gla_seq) |-> down(gla_seq[i])])
          lst      == [act |-> "bury", p |-> p, in |-> <<>>,
@@ -5177,9 +5177,9 @@ GnReconcile(ex) ==
           ELSE IF method # GnDefault /\ ~notify /\ ~both
           THEN IF FreeSpares = {} THEN Halt(<<"overflow", "spawn", lo.pid>>, lst) /\ UNCHANGED sys
                ELSE LET q == FirstSpare
-                        job == [worker |-> q, name |-> n, lo |-> lo, hi |-> hi]
+                        gla_job == [worker |-> q, name |-> n, lo |-> lo, hi |-> hi]
                         env == [f |-> Elem(lo.method, 2), args |-> <<n, TPid(hi.pid), TPid(lo.pid)>>]
-                    IN /\ sys' = [sys EXCEPT !.gnReach = reach, !.gn_dial = GnNotIts(@, ex.edge), !.gnResolver = job, !.gnEx = ex, !.place[q] = NodeAt(lo.pid)]
+                    IN /\ sys' = [sys EXCEPT !.gnReach = reach, !.gn_dial = GnNotIts(@, ex.edge), !.gnResolver = gla_job, !.gnEx = ex, !.place[q] = NodeAt(lo.pid)]
                        /\ status' = [status EXCEPT ![q] = [alive |-> TRUE]]
                        /\ frame' = [frame EXCEPT ![q] = [pc |-> "gla_resolver", env |-> env, wait |-> NoWait, ctx |-> [k |-> "script"]]]
                        /\ last' = [lst EXCEPT !.act = "gn_resolve"]
@@ -5401,12 +5401,12 @@ GnAbort ==
 
 GnAnswer ==
   /\ halt = <<>> /\ sys.gnResolver.worker # NoProc
-  /\ LET job == sys.gnResolver
-         q == job.worker
-         picked == IF status[q].reason = TAtom("normal") THEN result[q] ELSE TPid(job.hi.pid)
-         row == IF picked = TPid(job.lo.pid) THEN job.lo ELSE job.hi
-         decided == [name |-> job.name, method |-> row.method,
-                     pid |-> IF picked \in {TPid(job.lo.pid), TPid(job.hi.pid)} THEN row.pid ELSE NoProc]
+  /\ LET gla_job == sys.gnResolver
+         q == gla_job.worker
+         picked == IF status[q].reason = TAtom("normal") THEN result[q] ELSE TPid(gla_job.hi.pid)
+         row == IF picked = TPid(gla_job.lo.pid) THEN gla_job.lo ELSE gla_job.hi
+         decided == [name |-> gla_job.name, method |-> row.method,
+                     pid |-> IF picked \in {TPid(gla_job.lo.pid), TPid(gla_job.hi.pid)} THEN row.pid ELSE NoProc]
      IN /\ ~Alive(q)
         /\ sys' = [sys EXCEPT !.gnResolver = [worker |-> NoProc],
                    !.gnEx = IF @.on THEN [@ EXCEPT !.dec = @ \cup {decided}] ELSE @]

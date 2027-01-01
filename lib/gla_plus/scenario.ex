@@ -348,7 +348,7 @@ defmodule GlaPlus.Scenario do
 
   # For new locals in optional checks use gla_ instead of reserving
   # another process name for every scenario.
-  @written ~w(ans arg args attempt bs content data from limit msg old pc reason req state type val)
+  @written ~w(ans arg args attempt bs content data from limit msg old pc reason req type val)
   @generated ~r/^((x|spawned)\d+|gla[A-Z0-9].*)$/
 
   @reserved @tla_files

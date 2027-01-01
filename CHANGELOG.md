@@ -6,14 +6,21 @@
   nodes. Return a list of notifications to compare their receive order.
 - A process can use 72 more names, including `cs`, `item`, `job`, `group`,
   `first` and `state`.
+- Stack overflows show the pending calls at the point of overflow,
+  including frames pushed together in the last step.
+- Scenarios with stubs preserve the order of `:pg.get_members` results.
+  A stub inside a library call can inspect the first member even when
+  the original function ignores order.
 - A membership check such as `x in list` no longer pulls the task
   supervisor into an ordinary translation through `Enum`'s fallback.
 - `Laws.bounded_concurrency/2` checks the number of active operations
   against a shared limit. `Laws.waiters_released/2` checks that each
-  queued attempt in a finished run has one outcome, in any order. If no
-  operation was ever active, or nobody ever waited, the check is `NOT COVERED`
-  with a reason that begins with `vacuous:`. `bounded_concurrency` is
-  refused in `finally:` and `cover_finally:`.
+  queued attempt in a finished run has one outcome, in any order.
+  No activity under a positive limit or no waiters for the release law
+  gives `NOT COVERED` with a reason that begins with `vacuous:`.
+  A limit of zero explicitly requires no activity. Use
+  `bounded_concurrency` in `invariants:`. It is refused in `finally:`
+  and `cover_finally:`.
 - `Laws.membership_consistent/4`: what a watcher was told of a membership (a
   snapshot and the joins and leaves after it) is the membership once all is
   settled, nobody is told as joined twice, and nobody as left that was not in.

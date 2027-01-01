@@ -12173,3 +12173,71 @@ and process slots that are gone. No verdict, reason, count or end differs.
 
 The review fixes change `lib/` and tests: their files ran on the three
 pairs, the fast check and the default comparison (0 different).
+
+## Step 224: what a library module exports, and what an operator hides
+
+A review of track B found three wrong results that were called exhaustive. All three held. Each comes from something the compiler
+took for granted about a library module.
+
+### Calls of functions that are not exported
+
+Step 215 made a call of a private function the error `undef`, for the scenario's own modules. Of a library module the function ran.
+Now a remote call of whatever a module does not export is that error: written out, `apply/2,3`, `:erlang.apply`, `&Mod.fun/n`, `Function.capture/3`, `spawn/3`, and with the
+function or the list of arguments a value of the run.
+
+- The exports are read from the module's BEAM file (`Loader.exports/2`), from `ebin:` if it has one. For `Registry`, `:pg` and
+  `:global` this is the real module, not the model's. `function_exported?/3` asks the same.
+- Only a call that is a remote one in the source is looked at. A library function that calls a private function of its module does so by
+  a local call. Where the model has a version of its own for such a function (`Regex.do_run/3`), the compiler marks the call it writes.
+- The error has one frame, `{Mod, :fun, args, []}`. `rescue` takes the fields of the `UndefinedFunctionError` from it, as on the BEAM.
+  They were nil, for the scenario's modules too.
+- With the function computed and the module written out, everything that is not among the exports is the error. With the module itself a value, a library module
+  stops the check, as an exported function of it does.
+- A function that a module of the scenario does not have at all still stops the check, as in step 215.
+- Of a module that cannot be read nothing is known: the check stops.
+
+`test/step224_not_exported_test.exs` has 27 functions that are there and private on all three pairs, and 6 that are nowhere, each in
+five forms. The BEAM gives `{:undef, Mod, :fun, n}` for all 165, and so does the model. Before, by function (OTP 28):
+
+| | written out | with the name computed |
+|---|---|---|
+| exhaustive pass with what the private function returns | 18 of 27 | 0 |
+| the private function ran and failed in another way | 5 | 0 |
+| unsupported | 4, and the 6 that are nowhere | 33 |
+| now | `undef`, as the BEAM | `undef`, as the BEAM |
+
+| function of the module itself | now |
+|---|---|
+| `Mod.module_info/0,1` | unsupported, as before |
+| `Mod.__info__/1` | runs for an Elixir module, `undef` for an Erlang one |
+| `Mod.behaviour_info/1` | unsupported for a behaviour, `undef` for any other module |
+
+### Stubs that an operator hid
+
+`Enum.sort/1` is an operator of the model and calls nothing. With a stub of `:lists.sort/1` the check went on without the stub and did not say so.
+
+The choice was between translating the library's code and refusing. Translating was chosen wherever there is code to translate,
+since what cannot be translated refuses by itself:
+
+- `GlaPlus.LibraryCalls` reads which functions a library function reaches in the installed code. `hidden/1` in the compiler
+  asks it for stubbed functions, for each function that the compiler answers itself: the operators, the functions of `GlaPlus.Prelude`, `Process`, the
+  loops and the lists made of maps.
+- If there is one, the operator is not used (`from_source?/1`). The library's code is compiled, and the same question is asked for the calls in it.
+- Not looked into: logging, `inspect/1` in the text of an error, and a BIF. `module.fun()` with the module a value is followed for `Enumerable`, `String.Chars` and `List.Chars`.
+- `GenServer`, `:gen_statem`, `:erpc`, `:ets`, `Task.async_stream` and the other parts that are the kernel's have no code to put in their place. Refusing them
+  would stop most scenarios with a stub of `:erlang.monotonic_time/0`. The assumptions name the stub and the function in which it is not used.
+- Every stub that was used nowhere is named in the assumptions too.
+
+Three more places did not ask for a stub at all, and do now: a callback or the first function of a client, a call whose module or function is a value, and a loop
+with an effect in its function (`Enum.each/2` itself stubbed).
+
+A scenario without stubs, and without a library module of its own, does not ask any of this.
+
+### Library modules in `ebin:`
+
+Step 223's rewrite of the readers of `:pg` was off with any stub and on with a `MapSet` of the scenario's own. It is `hidden/1` that decides now: the rewrite is off for
+a consumer that is, or reaches, a module which is not the installed one. The same holds for every operator. "Not the installed one" is by the MD5 of the code, so a
+directory with the same modules changes nothing. A BIF stays what it is.
+
+For a part of the model there is no code to run: another `GenServer`, `:gen_server`, ... stops the check at the call, and another `Registry` (without `registry: :source`), `:pg` or
+`:global` before the translation.

@@ -38,7 +38,8 @@ assumptions ("System.system_time/1 is replaced by the scenario's stub
 MyStubs.system_time/1"). A key that names no function of its module (a
 misspelt name, a wrong arity) would replace nothing, so the check
 refuses it with an `ArgumentError`; a stub of a function that the
-scenario's code does not call is allowed and is not listed.
+scenario's code does not call is allowed, and the assumptions name it under
+"stubs that replace nothing".
 
 ```elixir
 defmodule MyStubs do
@@ -54,6 +55,39 @@ checker: `GlaPlus.Model.choose(options)` makes one run for each option.
 Private functions can be replaced too: `{MyApp.Worker, :fresh_id, 0}`
 replaces the private `fresh_id/0` wherever the module calls it
 (`test/step12_stubs_test.exs` in the repository).
+
+A stub applies to every call in the code that the model translates: to
+callbacks, to the function a client starts in, and to calls whose module
+or function is a value.
+
+## A stub of a function that the library calls
+
+`Enum.sort/1` calls `:lists.sort/1`. With a stub of `:lists.sort/1`, a
+check uses it for both. The model normally has an operator of its own for
+`Enum.sort/1`, which calls nothing. When the library's code for such a
+function can reach a stubbed function, GLA+ translates that code instead of
+using the operator. That takes more time and gives a longer trace,
+and if the code has something the model cannot translate, the check
+stops there as `UNSUPPORTED`. It does not go on without the stub.
+
+Three things to know:
+
+- The compiled code decides. Elixir computes `String.length("abc")`
+  when it compiles and puts some functions into their callers, so there
+  may be no call left to replace. This is the same on the BEAM.
+- Processes, messages and tables are parts of the model: `GenServer.call/3`
+  and the other functions of `GenServer`, `:gen_server` and `:gen_statem`,
+  `:erpc`, `Task.async_stream`, `:ets` and the like have no
+  code to translate. A stub that only their real code would reach is not
+  used there, and the assumptions say so: "the stub of :erlang.monitor/2 is not
+  used inside GenServer.call/2: the model has a part of its own for that".
+- Logging and the text of an error message (`inspect/1` in it) are not
+  looked into.
+
+The same holds for a library module that the scenario brings itself, in
+`ebin:` or `files:`: its code runs, also where the installed library calls it.
+Another version of a part of the model (`GenServer`, `:pg`, `:global`,
+or `Registry` without `registry: :source`) is refused.
 
 ## Logging, telemetry and the clock
 

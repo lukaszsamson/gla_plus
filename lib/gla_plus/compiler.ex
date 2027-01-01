@@ -20,7 +20,7 @@ defmodule GlaPlus.Compiler do
   that is reached is decided by the model checker, not here.
   """
 
-  alias GlaPlus.Loader
+  alias GlaPlus.{LibraryCalls, Loader}
 
   @no_floats "a float (floats are not modelled; with floats: :fractions in the scenario they are exact fractions, which is not what a double is)"
 
@@ -376,6 +376,21 @@ defmodule GlaPlus.Compiler do
     end
   end
 
+  @doc """
+  A module that the model has code of its own for (Registry, :pg, :global),
+  that one of `modules` mentions, and that the scenario brings in another
+  version (`ebin:`, `files:`): the model would not run that version.
+  """
+  def other_version(modules, beam_dirs, registry) do
+    replaced = for mod <- Map.keys(@models), Loader.replaced?(mod, beam_dirs), do: mod
+    replaced = if registry == :source, do: replaced -- [Registry], else: replaced
+
+    if replaced != [] do
+      atoms = modules |> Enum.flat_map(&module_atoms(&1, beam_dirs)) |> MapSet.new()
+      Enum.find(replaced, &(&1 in atoms))
+    end
+  end
+
   defp source_module(Registry) do
     if Process.get(:gla_registry) == :source, do: Registry, else: Map.fetch!(@models, Registry)
   end
@@ -600,6 +615,52 @@ defmodule GlaPlus.Compiler do
             # of the scenario: the operators of via_register/3 and
             # via_unregister/2 of GlaPlus.Prelude
             via: nil
+
+  # More library functions, outside of :erlang, that the compiler answers
+  # itself and that are in none of the tables above.
+  @answered [
+    {String.Chars, :to_string, 1},
+    {System, :convert_time_unit, 3},
+    {Kernel, :inspect, 1},
+    {Kernel, :inspect, 2},
+    {Kernel.Utils, :raise, 1},
+    {Exception, :normalize, 3},
+    {Exception, :format_exit, 1},
+    {Process, :info, 2},
+    {Process, :whereis, 1},
+    {Process, :get, 0},
+    {Process, :get_keys, 0},
+    {Process, :get_keys, 1},
+    {Process, :send, 3},
+    {Code, :ensure_loaded, 1},
+    {:maps, :map, 2},
+    {:maps, :filter, 2},
+    {:maps, :foreach, 2}
+  ]
+
+  # Modules whose processes, messages and tables are the kernel's or the
+  # model's own code. What the compiler has for a function of these cannot be
+  # exchanged for the function's source.
+  @own_parts [
+    GenServer,
+    :gen_server,
+    :gen_statem,
+    :gen,
+    :sys,
+    :proc_lib,
+    :erpc,
+    :rpc,
+    :net_kernel,
+    Node,
+    :timer,
+    Task,
+    Task.Supervisor,
+    :ets,
+    :counters,
+    :atomics,
+    :persistent_term,
+    :erlang
+  ]
 
   @doc """
   Whether a call node whose target is decided when it runs is translated:
@@ -905,6 +966,9 @@ defmodule GlaPlus.Compiler do
     Process.put(:gla_spawns, false)
     Process.delete(:gla_via_ops)
     Process.delete(:gla_via_mods)
+    for {{:gla_hidden, _} = key, _} <- Process.get(), do: Process.delete(key)
+    for {{:gla_replaced, _} = key, _} <- Process.get(), do: Process.delete(key)
+    Process.put(:gla_own_exports, %{})
     for {{:gla_dyn_effect, _, _, _, _, _} = key, _} <- Process.get(), do: Process.delete(key)
     Process.delete(:gla_named)
     Process.delete(:gla_named_starts)
@@ -925,6 +989,7 @@ defmodule GlaPlus.Compiler do
       n: 0,
       tables: %{},
       private_mfas: nil,
+      exported: %{},
       defs: if(opts[:branches], do: [GlaPlus.Coverage.helpers()], else: []),
       segments: [],
       segment_labels: %{},
@@ -1015,7 +1080,7 @@ defmodule GlaPlus.Compiler do
          segments: Enum.reverse(st.segments),
          segment_labels: st.segment_labels,
          diagnostics: Enum.reverse(st.diags),
-         assumptions: Enum.sort(st.assumptions),
+         assumptions: Enum.sort(st.assumptions) ++ unused_stubs(stubs, st.assumptions),
          funs: Enum.reverse(st.funs),
          receives: Enum.reverse(st.receives),
          ops: Enum.reverse(st.ops),
@@ -1170,6 +1235,7 @@ defmodule GlaPlus.Compiler do
   defp compile_entry_segment(mod, fun, arity) do
     args = List.duplicate(nil, arity)
     name = fresh("S")
+    {mod, fun} = entry_stub(mod, fun, arity)
 
     case public_def(mod, fun, length(args)) do
       {:ok, def} ->
@@ -1203,12 +1269,19 @@ defmodule GlaPlus.Compiler do
     frames = Keyword.get(opts, :frames, true)
     name = fresh("E")
     params = for _ <- 1..arity//1, do: fresh("x")
+    {mod, fun} = entry_stub(mod, fun, arity)
 
     body =
       case public_def(mod, fun, arity) do
         {:ok, def} ->
-          if default_callback?(def),
-            do: throw({:gla_default, {name, params, default_body(fun, params)}})
+          if default_callback?(def) do
+            note_hidden(
+              hits(LibraryCalls.reach_of(:cerl.fun_body(def), mod)),
+              "#{fun}/#{arity} of `use GenServer`"
+            )
+
+            throw({:gla_default, {name, params, default_body(fun, params)}})
+          end
 
           env = bind_params(:cerl.fun_vars(def), params)
           set_loc(def, mod)
@@ -1249,6 +1322,18 @@ defmodule GlaPlus.Compiler do
       )
 
       name
+  end
+
+  # A process that starts in a stubbed function, a stubbed callback.
+  defp entry_stub(mod, fun, arity) do
+    case stub(mod, fun, arity) do
+      nil ->
+        {mod, fun}
+
+      target ->
+        assume_stub(target, {mod, fun, arity})
+        target
+    end
   end
 
   @doc """
@@ -1527,6 +1612,10 @@ defmodule GlaPlus.Compiler do
     {MapSet, :new, 1} => 0
   }
 
+  # (Of another module in the place of one of these, or of one that they
+  # call, nothing is known: hidden/1.)
+  defp any_order(mfa), do: if(hidden(mfa) == [], do: @any_order[mfa])
+
   # :pg.get_members/1,2 whose list goes only into one of these, into a
   # comparison with a list of at most one element that is written out, or
   # into a `case` that asks no more than whether it is []: the read that
@@ -1640,7 +1729,7 @@ defmodule GlaPlus.Compiler do
           short_list?(Enum.at(:cerl.call_args(node), 1 - i))
 
         {_, _, _} = mfa ->
-          @any_order[mfa] == i
+          any_order(mfa) == i
 
         nil ->
           false
@@ -1720,6 +1809,210 @@ defmodule GlaPlus.Compiler do
     MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), mod) and
       stub(mod, fun, arity) == nil and not is_map_key(@prelude, mfa) and
       {fun, arity} in private_functions(mod)
+  end
+
+  # The function that a call from outside its module does not find: the call
+  # is the error undef. Of the scenario's modules, one that is there and not
+  # exported (private?/1). Of any other module that can be read, whatever it
+  # does not export; the real module decides, also where the model has code
+  # of its own for it.
+  defp unexported?({mod, fun, arity} = mfa) do
+    private?(mfa) or
+      (is_atom(mod) and is_atom(fun) and not own_module?(mod) and
+         stub(mod, fun, arity) == nil and not :erlang.is_builtin(mod, fun, arity) and
+         not (mod == :erlang and is_map_key(@bifs, {fun, arity})) and
+         not (real_exports(mod) == nil or {fun, arity} in real_exports(mod)))
+  end
+
+  # the scenario's, and those of the model itself
+  defp own_module?(mod) do
+    MapSet.member?(Process.get(:gla_user_mods, MapSet.new()), mod) or
+      mod == GlaPlus.Model or mod == GlaPlus.Prelude or mod == GlaPlus.Node or
+      String.starts_with?(Atom.to_string(mod), "Elixir.GlaPlus.Models.")
+  end
+
+  defp real_exports(mod) do
+    case Process.get(:gla_own_exports, %{}) do
+      %{^mod => set} ->
+        set
+
+      known ->
+        set = Loader.exports(mod, Process.get(:gla_beam_dirs, []))
+        Process.put(:gla_own_exports, Map.put(known, mod, set))
+        set
+    end
+  end
+
+  # The error of such a call. Its frame names the function: that is where
+  # `rescue` takes the fields of an UndefinedFunctionError from.
+  defp undef(mod, fun, args, ctx) do
+    frame = "TTup(<<#{str_atom(mod)}, #{str_atom(fun)}, #{args}, Nil>>)"
+    on_err(ctx, {"WithTrace(TAtom(\"undef\"), TList(<<#{frame}>>))", no_fv()})
+  end
+
+  # ---------------------------------------------------------------------
+  # What stands for a library function, and what its source would call
+  #
+  # An operator for Enum.sort/1 does not call :lists.sort/1. If the scenario
+  # has a stub of that, or another :lists in ebin:, the operator is not what
+  # the program does. hidden/1 is what an operator would hide: the stubbed
+  # functions that the library's own code reaches from there, and the
+  # modules on the way that are not the installed ones. Where there is
+  # something, the library's code is translated instead (or the check stops
+  # at what it cannot translate); for the parts that have no source to
+  # translate, a stub is named in the assumptions and another module stops
+  # the check.
+
+  defp hidden({mod, fun, arity} = mfa) do
+    if map_size(Process.get(:gla_stubs, %{})) == 0 and not other_code?() do
+      []
+    else
+      case Process.get({:gla_hidden, mfa}) do
+        nil ->
+          found =
+            cond do
+              not is_atom(mod) or :erlang.is_builtin(mod, fun, arity) -> []
+              known_mod?(mod) and replaced?(mod) -> [mod]
+              not answered?(mfa) -> []
+              true -> hits(LibraryCalls.reach(mfa) ++ stand_in(mfa))
+            end
+
+          Process.put({:gla_hidden, mfa}, found)
+          found
+
+        found ->
+          found
+      end
+    end
+  end
+
+  # Is the library's own code to run in place of what the compiler has?
+  defp from_source?({mod, _, _} = mfa), do: mod not in @own_parts and hidden(mfa) != []
+
+  # (what the function in the model's place calls: a stub of that would
+  # be used where the library does not call it)
+  defp stand_in({mod, _, arity} = mfa) do
+    case @prelude[mfa] do
+      {fun, defaults} when mod not in @own_parts ->
+        LibraryCalls.reach({GlaPlus.Prelude, fun, arity + length(defaults)})
+
+      _
+      when mfa in [{:maps, :fold, 3}, {:maps, :map, 2}, {:maps, :filter, 2}] or
+             mfa == {:maps, :foreach, 2} ->
+        # (maps_over_list)
+        [
+          {:maps, :to_list, 1},
+          {:maps, :from_list, 1},
+          {:lists, :foldl, 3},
+          {:lists, :foreach, 2},
+          {:lists, :map, 2},
+          {:lists, :filter, 2}
+        ]
+
+      _ ->
+        []
+    end
+  end
+
+  defp hits(called) do
+    stubbed = for {m, f, a} = mfa <- called, stub(m, f, a) != nil, do: mfa
+
+    mods =
+      if other_code?(),
+        do:
+          for(
+            {m, f, a} <- called,
+            not :erlang.is_builtin(m, f, a),
+            replaced?(m),
+            uniq: true,
+            do: m
+          ),
+        else: []
+
+    Enum.uniq(stubbed) ++ mods
+  end
+
+  # Does the compiler have something of its own for the function?
+  defp answered?({mod, fun, arity} = mfa) do
+    is_map_key(@intrinsics, mfa) or is_map_key(@prelude, mfa) or sys_call?(mfa) or
+      is_map_key(@pdict, mfa) or (mod == :maps and is_map_key(@maps_bifs, {fun, arity})) or
+      mfa in @app_env or mfa in @answered or mfa in @starts or mfa in @erpc_mfa or
+      (mod != :erlang and mfa in @spawn3) or
+      (mod in [GenServer, :gen_server, :gen_statem] and
+         {fun, arity} in [{:call, 2}, {:call, 3}, {:cast, 2}, {:reply, 2}, {:whereis, 1}]) or
+      (mod == System and fun == :monotonic_time and Process.get(:gla_clock) == true)
+  end
+
+  # A module of which the compiler has something of its own, or that it
+  # translates without being told to.
+  defp known_mod?(mod) do
+    mod in @library or mod in @otp_process or mod in @own_parts or
+      Enum.any?([@intrinsics, @prelude, @pdict], fn known ->
+        Enum.any?(known, &(table_mod(&1) == mod))
+      end) or Enum.any?(@app_env ++ @answered, &(elem(&1, 0) == mod))
+  end
+
+  defp table_mod({{mod, _, _}, _}), do: mod
+
+  defp replaced?(mod) do
+    case Process.get({:gla_replaced, mod}) do
+      nil ->
+        r = other_code?() and Loader.replaced?(mod, Process.get(:gla_beam_dirs, []))
+        Process.put({:gla_replaced, mod}, r)
+        r
+
+      r ->
+        r
+    end
+  end
+
+  # (code of an installed module can only come from ebin: or from files:,
+  # and is then one of the scenario's modules)
+  defp other_code? do
+    case Process.get({:gla_replaced, :any}) do
+      nil ->
+        r =
+          Process.get(:gla_beam_dirs, []) != [] or
+            Enum.any?(Process.get(:gla_user_mods, MapSet.new()), &Loader.replaced?/1)
+
+        Process.put({:gla_replaced, :any}, r)
+        r
+
+      r ->
+        r
+    end
+  end
+
+  defp note_hidden(hidden, where) do
+    for {m, f, a} <- hidden do
+      assume(
+        "the stub of #{inspect(m)}.#{f}/#{a} is not used inside #{where}: the model has a part of its own for that, which does not call it"
+      )
+    end
+  end
+
+  # The operator for a library function, unless its source is to run.
+  defp intrinsic(mfa) do
+    case @intrinsics do
+      %{^mfa => op} -> if from_source?(mfa), do: nil, else: op
+      _ -> nil
+    end
+  end
+
+  # A stub that is not used: said in the result, since the check is then one
+  # without it.
+  defp unused_stubs(stubs, assumptions) do
+    unused =
+      for {{m, f, a} = mfa, target} <- Enum.sort(stubs),
+          stub_text(target, mfa) not in assumptions,
+          do: "#{inspect(m)}.#{f}/#{a}"
+
+    if unused == [],
+      do: [],
+      else: [
+        "stubs that replace nothing, because no code that was translated calls the function: " <>
+          Enum.join(unused, ", ")
+      ]
   end
 
   defp private_functions(mod) do
@@ -2157,7 +2450,7 @@ defmodule GlaPlus.Compiler do
                  env[{:gla_letrec, f, a}] == nil and
                  stub(ctx.mod, f, a) == nil do
           comp_call(
-            :cerl.c_call(:cerl.c_atom(ctx.mod), :cerl.c_atom(f), :cerl.apply_args(node)),
+            inner_call(ctx.mod, f, :cerl.apply_args(node)),
             env,
             ctx,
             k
@@ -3864,6 +4157,13 @@ defmodule GlaPlus.Compiler do
       :cerl.concrete(hd(:cerl.tuple_es(node))) == key
   end
 
+  # A call of a function of the module at hand, written as a remote one
+  # because the model has another version of it.
+  defp inner_call(mod, fun, args),
+    do: :cerl.ann_c_call([:gla_inner], :cerl.c_atom(mod), :cerl.c_atom(fun), args)
+
+  defp inner_call?(node), do: :gla_inner in :cerl.get_ann(node)
+
   defp comp_call(node, env, ctx, k) do
     m = :cerl.call_module(node)
     f = :cerl.call_name(node)
@@ -3874,13 +4174,26 @@ defmodule GlaPlus.Compiler do
     cond do
       # Mod.fun(...) and what stands for it (apply/3, &Mod.fun/1, spawn/3),
       # with a function that only the module itself can call
-      lit? and private?(mfa) ->
+      lit? and not inner_call?(node) and unexported?(mfa) ->
         comp_list(args, env, ctx, fn vs ->
-          {code, fv} = on_err(ctx, {"TAtom(\"undef\")", no_fv()})
+          {code, fv} = undef(elem(mfa, 0), elem(mfa, 1), "TList(<<#{codes(vs)}>>)", ctx)
           {code, MapSet.union(fv, fvs(vs))}
         end)
 
+      # another GenServer, :erpc, ... in ebin: (or a module that the real one
+      # calls): the model's own part is not that
+      lit? and elem(mfa, 0) in @own_parts and not stubbed?(mfa) and
+          Enum.any?(hidden(mfa), &is_atom/1) ->
+        {mod, fun, arity} = mfa
+        others = for m <- hidden(mfa), is_atom(m), do: inspect(m)
+
+        unsup(
+          "call to #{inspect(mod)}.#{fun}/#{arity}, which is a part of the model, with other code for #{Enum.join(others, ", ")} in ebin: or files:",
+          ctx
+        )
+
       mfa in @erpc_mfa and stub(elem(mfa, 0), elem(mfa, 1), length(args)) == nil ->
+        note_part(mfa)
         comp(erpc_fun(mfa, args), env, ctx, k)
 
       # apply(Mod, Fun, [A, B]) and apply(Fun, [A, B]) with the arguments
@@ -3921,13 +4234,15 @@ defmodule GlaPlus.Compiler do
 
       # maps:fold/3 and maps:foreach/2 with a closure that has (or may
       # have) effects: over the list of the map's pairs
-      mfa == {:maps, :foreach, 2} or
-          (mfa == {:maps, :fold, 3} and hof_plan(mfa, args, env, ctx) != :normal) ->
+      (mfa == {:maps, :foreach, 2} or
+         (mfa == {:maps, :fold, 3} and hof_plan(mfa, args, env, ctx) != :normal)) and
+        stub(:maps, elem(mfa, 1), elem(mfa, 2)) == nil and not from_source?(mfa) ->
         comp(maps_over_list(mfa, args), env, ctx, k)
 
       # maps:map/2 and maps:filter/2 (their own source walks an iterator
       # of the VM): over the list of the map's pairs too
-      mfa in [{:maps, :map, 2}, {:maps, :filter, 2}] and stub(:maps, elem(mfa, 1), 2) == nil ->
+      mfa in [{:maps, :map, 2}, {:maps, :filter, 2}] and stub(:maps, elem(mfa, 1), 2) == nil and
+          not from_source?(mfa) ->
         comp(maps_over_list(mfa, args), env, ctx, k)
 
       # GlaPlus.Prelude.unsupported(what): a library feature the model
@@ -3989,7 +4304,7 @@ defmodule GlaPlus.Compiler do
       # its own source.
       lit? and elem(mfa, 0) == Enumerable and
         elem(mfa, 1) in [:reduce, :count, :member?, :slice] and
-          stub(Enumerable, elem(mfa, 1), elem(mfa, 2)) == nil ->
+        stub(Enumerable, elem(mfa, 1), elem(mfa, 2)) == nil and not replaced?(Enumerable) ->
         comp(enumerable_dispatch(elem(mfa, 1), args), env, ctx, k)
 
       # A regular expression written in the code: `:re.import(Exported)`
@@ -4003,7 +4318,8 @@ defmodule GlaPlus.Compiler do
       # spawn_opt with {monitor, Options}: the list is read here, so that
       # the message can name an option the model does not have
       mfa in [{:erlang, :spawn_opt, 2}, {Process, :spawn, 2}] and
-        stub(elem(mfa, 0), elem(mfa, 1), 2) == nil and spawn_options(args) != :none ->
+        stub(elem(mfa, 0), elem(mfa, 1), 2) == nil and not from_source?(mfa) and
+          spawn_options(args) != :none ->
         case spawn_options(args) do
           {:ok, call} ->
             comp_call(call, env, ctx, k)
@@ -4029,7 +4345,8 @@ defmodule GlaPlus.Compiler do
             comp(:cerl.c_seq(fun, check), env, ctx, big(fn _ -> unsup(what, ctx) end))
         end
 
-      lit? and mfa in @app_env and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil ->
+      lit? and mfa in @app_env and stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil and
+          not from_source?(mfa) ->
         comp_app_env(mfa, args, env, ctx, k)
 
       # The hash is the same on every node and release (documented for
@@ -4041,9 +4358,10 @@ defmodule GlaPlus.Compiler do
       # (not inside the prelude's own function for it: there the call
       # means the function it replaces)
       lit? and is_map_key(@prelude, mfa) and not source_stream?(mfa) and
-        stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil and
+        stub(elem(mfa, 0), elem(mfa, 1), elem(mfa, 2)) == nil and not from_source?(mfa) and
           {GlaPlus.Prelude, elem(@prelude[mfa], 0), length(args) + length(elem(@prelude[mfa], 1))} not in ctx.stack ->
         {pf, defaults} = @prelude[mfa]
+        note_part(mfa)
 
         if pf in [:stop, :gen_stop, :sys_terminate],
           do:
@@ -4288,16 +4606,60 @@ defmodule GlaPlus.Compiler do
     end
   end
 
-  defp private_or_other(mod, fun, arity, ctx, message) do
+  # (`known`: the module, when it is written out. Of one that is not the
+  # scenario's all exports are known, and whatever is not among them is the
+  # error; the function that a stub replaces is not there for the model.)
+  defp private_or_other(mod, fun, arity, args, known, ctx, message) do
     {other, ofv} = unsup(message, ctx)
 
-    if private_mfas?() do
-      {error, efv} = on_err(ctx, {"TAtom(\"undef\")", no_fv()})
+    frame = "TTup(<<#{mod}, #{fun}, #{args}, Nil>>)"
+    error = {"WithTrace(TAtom(\"undef\"), TList(<<#{frame}>>))", no_fv()}
 
-      {"IF <<#{mod}, #{fun}, #{arity}>> \\in GlaPrivate\nTHEN #{error}\nELSE #{other}",
-       MapSet.union(ofv, efv)}
-    else
-      {other, ofv}
+    cond do
+      closed?(known) ->
+        {error, efv} = on_err(ctx, error)
+
+        {"IF IsAtom(#{fun}) /\\ <<#{fun}, #{arity}>> \\notin #{exported_names(known)}\nTHEN #{error}\nELSE #{other}",
+         MapSet.union(ofv, efv)}
+
+      private_mfas?() ->
+        {error, efv} = on_err(ctx, error)
+
+        {"IF <<#{mod}, #{fun}, #{arity}>> \\in GlaPrivate\nTHEN #{error}\nELSE #{other}",
+         MapSet.union(ofv, efv)}
+
+      true ->
+        {other, ofv}
+    end
+  end
+
+  # a module outside the scenario whose exports are known
+  defp closed?(mod), do: mod != nil and not own_module?(mod) and real_exports(mod) != nil
+
+  # The name and arity of each function that a call can find in such a
+  # module, as a definition that is written once.
+  defp exported_names(mod) do
+    case Process.get(:gla_state).exported do
+      %{^mod => name} ->
+        name
+
+      known ->
+        name = "GlaExports#{map_size(known) + 1}"
+        stubs = for {{^mod, fun, arity}, _} <- Process.get(:gla_stubs, %{}), do: {fun, arity}
+        bifs = if mod == :erlang, do: Map.keys(@bifs), else: []
+
+        entries =
+          for {fun, arity} <-
+                Enum.uniq(Enum.sort(Enum.to_list(real_exports(mod)) ++ stubs ++ bifs)),
+              do: "<<#{atom_literal(fun)}, #{arity}>>"
+
+        add_def(
+          name,
+          "\\* what #{inspect(mod)} exports\n#{name} == {#{Enum.join(entries, ", ")}}"
+        )
+
+        update(&%{&1 | exported: Map.put(&1.exported, mod, name)})
+        name
     end
   end
 
@@ -4343,7 +4705,7 @@ defmodule GlaPlus.Compiler do
     closure? = known.(m) in [nil, :erlang] and known.(f) in [nil, :apply]
 
     cond do
-      candidates == [] and not closure? and not private_mfas?() ->
+      candidates == [] and not closure? and not closed?(known.(m)) and not private_mfas?() ->
         unsup("apply/3: no exported function of the scenario can be meant", ctx)
 
       length(candidates) > @max_computed ->
@@ -4362,6 +4724,8 @@ defmodule GlaPlus.Compiler do
                 mc,
                 fc,
                 "Len(#{lc}.l)",
+                lc,
+                known.(m),
                 ctx,
                 "apply/3 of something that is not an exported function of the scenario, or whose name is not written next to a module in its code"
               )
@@ -4444,7 +4808,7 @@ defmodule GlaPlus.Compiler do
   #
   # Where a closure may be among the arguments of a call:
   defp closure_positions({mod, fun, arity} = mfa) do
-    case @intrinsics[mfa] do
+    case intrinsic(mfa) do
       {_, true, _} ->
         if match?({:ok, _}, fun_def(mod, fun, arity)),
           do: [if(mod == Enum, do: arity - 1, else: 0)],
@@ -4472,7 +4836,7 @@ defmodule GlaPlus.Compiler do
       # runs as process code. (Those with an operator of their own test
       # the value, see comp_call.)
       Process.get(:gla_task_stream) == true and mod == Enum and arity >= 1 and
-        not is_map_key(@intrinsics, mfa) and not :cerl.is_c_list(hd(args)) and
+        intrinsic(mfa) == nil and not :cerl.is_c_list(hd(args)) and
           match?({:ok, _}, fun_def(mod, fun, arity)) ->
         :force
 
@@ -4563,7 +4927,7 @@ defmodule GlaPlus.Compiler do
       )
     end
 
-    if mod == Enum and is_map_key(@intrinsics, {mod, fun, arity}),
+    if mod == Enum and intrinsic(mfa) != nil,
       do: bif("EnumToList", [hd(vs)], ctx, big(fn list -> call.([list | tl(vs)]) end)),
       else: call.(vs)
   end
@@ -4752,8 +5116,8 @@ defmodule GlaPlus.Compiler do
   # of the scenario that the variable can hold.
   defp comp_exported([m, f, a], env, ctx, {_, kf} = k) do
     answer = fn mod, fun, arity ->
-      case exports(mod) do
-        nil -> Code.ensure_loaded?(mod) and function_exported?(mod, fun, arity)
+      case real_exports(mod) do
+        nil -> false
         set -> MapSet.member?(set, {fun, arity})
       end
     end
@@ -4789,11 +5153,7 @@ defmodule GlaPlus.Compiler do
 
         triples =
           for mod <- mods,
-              {fun, arity} <-
-                (case exports(mod) do
-                   nil -> if(Code.ensure_loaded?(mod), do: mod.module_info(:exports), else: [])
-                   set -> Enum.sort(set)
-                 end) do
+              {fun, arity} <- Enum.sort(real_exports(mod) || []) do
             "<<#{str_atom(mod)}, #{str_atom(fun)}, TInt(#{arity})>>"
           end
 
@@ -4918,9 +5278,10 @@ defmodule GlaPlus.Compiler do
 
   # The functions of `mod` that such a capture can name.
   defp capturable(mod, {:ok, fun}, {:ok, arity}) do
-    if is_atom(fun) and is_integer(arity) and match?({:ok, _}, fun_def(mod, fun, arity)),
-      do: [{fun, arity}],
-      else: []
+    if is_atom(fun) and is_integer(arity) and
+         (match?({:ok, _}, fun_def(mod, fun, arity)) or unexported?({mod, fun, arity})),
+       do: [{fun, arity}],
+       else: []
   end
 
   defp capturable(mod, fun, arity) do
@@ -4956,8 +5317,10 @@ defmodule GlaPlus.Compiler do
             (:cerl.is_literal(m) and recursive?({mod, fun, arity})),
           do: {mod, fun}
 
+    known = if :cerl.is_literal(m), do: :cerl.concrete(m)
+
     cond do
-      candidates == [] and not private_mfas?() ->
+      candidates == [] and not closed?(known) and not private_mfas?() ->
         unsup(
           "call of a function held in a variable (no exported function of arity #{arity} in the scenario)",
           ctx
@@ -4979,6 +5342,8 @@ defmodule GlaPlus.Compiler do
                 mc,
                 fc,
                 arity,
+                "TList(<<#{codes(vs)}>>)",
+                known,
                 ctx,
                 "call of a function held in a variable that is not an exported function of the scenario"
               )
@@ -5058,8 +5423,8 @@ defmodule GlaPlus.Compiler do
             Process.put(:gla_loc, here)
 
             {code, cfv} =
-              if private?({mod, fun, arity}),
-                do: on_err(ctx, {"TAtom(\"undef\")", no_fv()}),
+              if unexported?({mod, fun, arity}),
+                do: undef(mod, fun, "TList(<<#{codes(vs)}>>)", ctx),
                 else: inline_one_of(length(candidates), mod, fun, arity, vs, ctx, k)
 
             {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",
@@ -5272,6 +5637,8 @@ defmodule GlaPlus.Compiler do
          true <- function_exported?(mod, :__struct__, 0),
          {:ok, def} <- fun_def(mod, :exception, 1),
          true <- Enum.all?(calls_of(def), &(&1 in allowed)),
+         # (a stub of one of them, or of Kernel.struct!/2 inside)
+         true <- Enum.all?(calls_of(def), &plain_call?(&1, mod)),
          struct = mod.__struct__(),
          {:ok, code} <- lit(struct) do
       {code, is_map_key(struct, :message)}
@@ -5279,6 +5646,9 @@ defmodule GlaPlus.Compiler do
       _ -> nil
     end
   end
+
+  defp plain_call?({:local, fun, arity}, mod), do: stub(mod, fun, arity) == nil
+  defp plain_call?(mfa, _mod), do: not stubbed?(mfa)
 
   defp calls_of(tree) do
     :cerl_trees.fold(
@@ -5388,7 +5758,10 @@ defmodule GlaPlus.Compiler do
   end
 
   defp loop_shape(mod, fun, args, env, %{mode: :code} = ctx) do
-    with {kind, roles} <- @loops[{mod, fun, length(args)}],
+    mfa = {mod, fun, length(args)}
+
+    with {kind, roles} <- @loops[mfa],
+         false <- stubbed?(mfa) or from_source?(mfa),
          parts = Map.new(Enum.zip(roles, args)),
          node when node != nil <- known_fun(parts.fun, env),
          parts = %{parts | fun: node},
@@ -5474,7 +5847,7 @@ defmodule GlaPlus.Compiler do
               if :cerl.is_literal(m) and :cerl.is_literal(f) do
                 mfa = {:cerl.concrete(m), :cerl.concrete(f), length(args)}
 
-                case {mfa, @intrinsics[mfa]} do
+                case {mfa, intrinsic(mfa)} do
                   {{:erlang, :apply, 2}, _} ->
                     given?.(hd(args))
 
@@ -5530,14 +5903,14 @@ defmodule GlaPlus.Compiler do
       mod == Enumerable or mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] ->
         true
 
-      is_map_key(@intrinsics, mfa) ->
-        elem(@intrinsics[mfa], 1) or (mod == Enum and Process.get(:gla_lazy_enum) == true)
+      intrinsic(mfa) != nil ->
+        elem(intrinsic(mfa), 1) or (mod == Enum and Process.get(:gla_lazy_enum) == true)
 
       # (what starts a process with a closure does not call it)
       sys_call?(mfa) or mfa in @erpc_mfa or mfa in @spawn3 or mfa in @starts ->
         false
 
-      is_map_key(@prelude, mfa) ->
+      is_map_key(@prelude, mfa) and not from_source?(mfa) ->
         {pf, defaults} = @prelude[mfa]
         calls_closure_in?({GlaPlus.Prelude, pf, arity + length(defaults)}, seen)
 
@@ -5856,7 +6229,7 @@ defmodule GlaPlus.Compiler do
       mod == Enumerable and Process.get(:gla_task_stream) == true ->
         effect_target?({GlaPlus.Models.TaskStream, fun, a}, seen)
 
-      not MapSet.member?(Process.get(:gla_mods), mod) ->
+      not MapSet.member?(Process.get(:gla_mods), mod) and not from_source?(mfa) ->
         false
 
       true ->
@@ -5982,11 +6355,17 @@ defmodule GlaPlus.Compiler do
 
   defp dispatch(mod, fun, vs, ctx, {_, kf} = k) do
     arity = length(vs)
+    note_part({mod, fun, arity})
 
     cond do
       # The scenario replaces this function by one written for the model.
       stub(mod, fun, arity) != nil ->
         stubbed(stub(mod, fun, arity), {mod, fun, arity}, vs, ctx, k)
+
+      # The compiler has an operator for this function, which would hide a
+      # stub or a module of the scenario (see hidden/1).
+      from_source?({mod, fun, arity}) ->
+        inline(mod, fun, arity, vs, ctx, k)
 
       # links, monitors, timers, references: the kernel's SysCall
       is_map_key(@sys, {mod, fun, arity}) ->
@@ -6103,8 +6482,8 @@ defmodule GlaPlus.Compiler do
       mod == :maps and is_map_key(@maps_bifs, {fun, arity}) ->
         bif(@maps_bifs[{fun, arity}], vs, ctx, k)
 
-      is_map_key(@intrinsics, {mod, fun, arity}) ->
-        {op, self?, take} = @intrinsics[{mod, fun, arity}]
+      intrinsic({mod, fun, arity}) != nil ->
+        {op, self?, take} = intrinsic({mod, fun, arity})
 
         # (not only Enum: whatever lists a map lists it in this order)
         if mod == Enum or
@@ -7141,9 +7520,17 @@ defmodule GlaPlus.Compiler do
 
   # Calls that are compiled from the callee's own Core Erlang.
   defp translated?(mod, fun, arity) do
-    not is_map_key(@intrinsics, {mod, fun, arity}) and
-      (MapSet.member?(Process.get(:gla_mods), mod) or mod in @library)
+    intrinsic({mod, fun, arity}) == nil and
+      (MapSet.member?(Process.get(:gla_mods), mod) or mod in @library or
+         from_source?({mod, fun, arity}))
   end
+
+  defp note_part({mod, fun, arity} = mfa) do
+    if mod in @own_parts and not stubbed?(mfa),
+      do: note_hidden(hidden(mfa), "#{inspect(mod)}.#{fun}/#{arity}")
+  end
+
+  defp stubbed?({mod, fun, arity}), do: stub(mod, fun, arity) != nil
 
   # An effect ends the current action. The continuation becomes a segment;
   # `value` is what the effect evaluates to there (`:result` = resumed value).
@@ -7248,13 +7635,16 @@ defmodule GlaPlus.Compiler do
 
   defp stub(mod, fun, arity), do: Map.get(Process.get(:gla_stubs, %{}), {mod, fun, arity})
 
-  defp stubbed({smod, sfun}, {mod, fun, arity}, vs, ctx, k) do
-    assume(
-      "#{inspect(mod)}.#{fun}/#{arity} is replaced by the scenario's stub #{inspect(smod)}.#{sfun}/#{arity}"
-    )
-
+  defp stubbed({smod, sfun} = target, {_, _, arity} = mfa, vs, ctx, k) do
+    assume_stub(target, mfa)
     inline(smod, sfun, arity, vs, ctx, k)
   end
+
+  defp assume_stub(target, mfa), do: assume(stub_text(target, mfa))
+
+  defp stub_text({smod, sfun}, {mod, fun, arity}),
+    do:
+      "#{inspect(mod)}.#{fun}/#{arity} is replaced by the scenario's stub #{inspect(smod)}.#{sfun}/#{arity}"
 
   # One of several functions a computed call can mean. Written out at the
   # call, every candidate with effects would be there once per call site
@@ -7263,6 +7653,9 @@ defmodule GlaPlus.Compiler do
   # once and called through a return frame; the return is taken in the
   # same step, so nothing changes in what can interleave.
   defp inline_one_of(n, mod, fun, arity, vs, ctx, k) do
+    target = stub(mod, fun, arity)
+    if target, do: assume_stub(target, {mod, fun, arity})
+    {mod, fun} = target || {mod, fun}
     mfa = {mod, fun, arity}
 
     # (A recursive candidate too, unless this is a call from inside its own
@@ -7637,8 +8030,8 @@ defmodule GlaPlus.Compiler do
       mod in @library ->
         false
 
-      is_map_key(@intrinsics, mfa) ->
-        not elem(@intrinsics[mfa], 1)
+      intrinsic(mfa) != nil ->
+        not elem(intrinsic(mfa), 1)
 
       mfa in @erpc_mfa or is_map_key(@prelude, mfa) or
           mfa in [{:erlang, :apply, 2}, {:erlang, :apply, 3}] ->

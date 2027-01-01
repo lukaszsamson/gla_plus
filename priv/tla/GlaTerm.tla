@@ -261,9 +261,9 @@ Exc(gla_moduleName, msg) == TMap([k \in {TAtom("__struct__"), TAtom("__exception
                         ELSE IF k = TAtom("__exception__") THEN True ELSE TBin(msg)])
 (* Exception.normalize/3: the struct that `rescue` sees for an error that   *)
 (* is not an exception yet (ErlangError.normalize/2 of Elixir). Fields     *)
-(* that the BEAM fills from the stack trace (the module, function and      *)
-(* arity of a FunctionClauseError or an UndefinedFunctionError) are nil:   *)
-(* only failed map BIFs provide frames.                                    *)
+(* that the BEAM fills from the stack trace are nil (the module, function  *)
+(* and arity of a FunctionClauseError), unless the failure has a frame:    *)
+(* failed map BIFs and calls of a function that is not exported have one.  *)
 ExcS(gla_moduleName, names, gla_vals) ==
   TMap([k \in {TAtom("__struct__"), TAtom("__exception__")} \cup {TAtom(names[i]) : i \in 1..Len(names)} |->
           IF k = TAtom("__struct__") THEN TAtom(gla_moduleName)
@@ -280,6 +280,12 @@ KeyErrorTerm(t) ==
                  [] gla_mfa = <<TAtom("maps"), TAtom("update"), 3>> -> args[3]
                  [] gla_mfa \in {<<TAtom("Elixir.Map"), TAtom("update!"), 3>>, <<TAtom("Elixir.Map"), TAtom("get_and_update!"), 3>>} -> args[1]
                  [] OTHER -> TAtom("nil")
+\* module, function and arity of the call that found no function: the first
+\* frame, where the call has written one (nil otherwise)
+UndefFields(t) ==
+  IF IsList(t) /\ t.l # <<>> /\ IsTup(t.l[1], 4) /\ IsList(t.l[1].t[3])
+  THEN <<t.l[1].t[1], t.l[1].t[2], TInt(Len(t.l[1].t[3].l))>>
+  ELSE <<TAtom("nil"), TAtom("nil"), TAtom("nil")>>
 ExcNormalize(kind, x, t) ==
   IF kind # TAtom("error") THEN Ok(x)
   ELSE IF Is(x, "m") /\ TAtom("__exception__") \in DOMAIN x.m /\ x.m[TAtom("__exception__")] = True
@@ -304,7 +310,7 @@ ExcNormalize(kind, x, t) ==
   ELSE IF x = TAtom("undef")
   THEN Ok(ExcS("Elixir.UndefinedFunctionError",
                <<"module", "function", "arity", "reason", "message">>,
-               <<TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil"), TAtom("nil")>>))
+               UndefFields(t) \o <<TAtom("nil"), TAtom("nil")>>))
   ELSE IF ExcTagged(x, "badmatch", 2) THEN Ok(ExcS("Elixir.MatchError", <<"term">>, <<x.t[2]>>))
   ELSE IF ExcTagged(x, "case_clause", 2) THEN Ok(ExcS("Elixir.CaseClauseError", <<"term">>, <<x.t[2]>>))
   ELSE IF ExcTagged(x, "else_clause", 2) THEN Ok(ExcS("Elixir.WithClauseError", <<"term">>, <<x.t[2]>>))

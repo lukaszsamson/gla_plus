@@ -164,6 +164,38 @@ defmodule GlaPlus.Loader do
     end
   end
 
+  @doc """
+  The functions a module exports, by the BEAM file that `beam/2` gives, or
+  nil when there is none. (Of a module of the library this is the real one,
+  also where the model has code of its own in its place.)
+  """
+  @spec exports(module(), [Path.t()]) :: MapSet.t({atom(), arity()}) | nil
+  def exports(module, dirs \\ []) do
+    with {:ok, bin} <- beam(module, dirs),
+         {:ok, {^module, [exports: exports]}} <- :beam_lib.chunks(bin, [:exports]) do
+      MapSet.new(exports)
+    else
+      # (erlang, which the VM has without a file on the code path)
+      _ ->
+        if Code.ensure_loaded?(module), do: MapSet.new(module.module_info(:exports))
+    end
+  end
+
+  @doc """
+  Whether the scenario has code of its own for a module that is installed:
+  in a directory of `ebin:` or compiled from `files:`. The same code as the
+  installed one (by its MD5, which leaves out debug information) is none.
+  """
+  @spec replaced?(module(), [Path.t()]) :: boolean()
+  def replaced?(module, dirs \\ []) do
+    with {^module, installed, _file} <- :code.get_object_code(module),
+         {:ok, bin} when bin != installed <- beam(module, dirs) do
+      :beam_lib.md5(bin) != :beam_lib.md5(installed)
+    else
+      _ -> false
+    end
+  end
+
   @doc "SHA-256 of the BEAM binary that `core/2` reads, or \"unknown\"."
   @spec beam_digest(module(), [Path.t()]) :: String.t()
   def beam_digest(module, dirs \\ []) do

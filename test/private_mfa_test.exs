@@ -36,7 +36,8 @@ defmodule GlaPlus.PrivateMfaTest do
     init_machine: undef,
     init_agent: undef,
     get_agent: undef,
-    task: undef
+    # (Task ends with the error and its stack: the call that failed is in it)
+    task: [spawned1: {:undef, [{Fix, :args, [1], []}]}]
   ]
 
   for {fun, group} <- ModelBatch.functions(cases, nil) do

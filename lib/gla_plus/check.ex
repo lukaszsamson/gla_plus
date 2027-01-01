@@ -594,7 +594,17 @@ defmodule GlaPlus.Check do
         true ->
           "#{inspect(mod)} is not available: no such module on the code path or in the scenario's ebin: directories"
       end
-    end)
+    end) || other_version(scenario)
+  end
+
+  # (a module that the model stands for, as it is in this installation)
+  defp other_version(scenario) do
+    mod = Compiler.other_version(scenario.modules, scenario.ebin, scenario.registry)
+
+    if mod do
+      "#{inspect(mod)} in the scenario's ebin: or files: is not the installed one, and the model has code of its own in the place of #{inspect(mod)}: the version given would not be run" <>
+        if(mod == Registry, do: " (with registry: :source it is)", else: "")
+    end
   end
 
   defp translated(scenario, t0, opts) do

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A call of a library function that its module does not export
+  (`Enum.drop_list/2`, `:lists.sum/2`) is the error `:undef`, as on the BEAM.
+  Written out, by `apply`, as a capture or with a computed name. It ran
+  the private function before. An `UndefinedFunctionError` that is rescued
+  has the module, the function and the arity, for the scenario's modules too.
+- A stub of a function that the library calls inside another one takes
+  effect: with `:lists.sort/1` stubbed, `Enum.sort/1` uses the stub. What the
+  model cannot translate then stops the check. A part of the model itself
+  (`GenServer.call/3`, `:erpc`) does not use such a stub, and the result says so.
+- A stub applies to callbacks, to the first function of a client and to a
+  call whose module or function is a value.
+- The assumptions of a result name the stubs that replace nothing.
+- A library module given in `ebin:` or `files:` runs in place of the operators
+  for the installed one, also where the library calls it, and a reader of a
+  `:pg` group that reaches one gets every order. Another `GenServer`,
+  `Registry`, `:pg` or `:global` is refused.
 - `mix gla.diff` can compare client returns and exits on two or three
   nodes. Return a list of notifications to compare their receive order.
 - A process can use 72 more names, including `cs`, `item`, `job`, `group`,

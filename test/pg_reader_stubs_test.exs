@@ -35,6 +35,7 @@ defmodule GlaPlus.PgReaderStubsTest do
   test "the internal read adds no public function to :pg" do
     assert_raise UndefinedFunctionError, &PgReaderStub.unavailable/0
     r = model(:unavailable, [], %{})
-    assert r.kind == :unsupported and r.reason =~ "get_members_any_order", Check.format(r)
+    assert r.kind == :counterexample and r.property == "NoCrash", Check.format(r)
+    assert Check.format(r) =~ ":undef"
   end
 end

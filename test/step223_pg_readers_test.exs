@@ -9,6 +9,7 @@ defmodule GlaPlus.Step223PgReadersTest do
   """
   use ExUnit.Case, async: false
   alias GlaPlus.{Check, ModelCase, RealRuns, ReplayRuns, TwoNodes}
+  alias GlaPlus.Fuzz.Race
   @moduletag :tlc
   @moduletag timeout: 240_000
   @file_ "test/fixtures/pg_readers.ex"
@@ -165,6 +166,63 @@ defmodule GlaPlus.Step223PgReadersTest do
       if @by_pid,
         do: assert(r.stats.distinct < e.stats.distinct),
         else: assert(r.stats.distinct <= e.stats.distinct)
+    end
+  end
+
+  # Two choices of the kernel that no program above needs: {the ends up to
+  # OTP 28, on OTP 29, the kernel without the choice (as with_kernel/2 takes
+  # it), its ends up to OTP 28}. On OTP 29 nobody chooses an order, so there
+  # the ends are fewer, and the same without the choice.
+  #
+  # own_in_front: [0, 2, 1] is alice's own member before bob's two, the last
+  # that joined first. A second answer puts them before hers only if it has
+  # the other order, [1, 2, 0]. So [2, 1, 0] is impossible: that is what
+  # comes of PgUnsure left out.
+  # watches: the watcher is told a list, so the order is chosen with it.
+  @choices [
+    {:own_in_front, :one_by_one,
+     [
+       {[0, 1, 2], [0, 1, 2]},
+       {[0, 2, 1], [0, 2, 1]},
+       {[0, 2, 1], [1, 2, 0]},
+       {[1, 2, 0], [1, 2, 0]}
+     ], [{[0, 2, 1], [0, 2, 1]}],
+     {"PgUnsure(old, rows) ==\n  /\\ FALSE\n",
+      "PgUnsure(old, rows) ==\n  /\\ \\E e, f \\in rows : e[4] # f[4]\n"},
+     [
+       {[0, 1, 2], [0, 1, 2]},
+       {[0, 2, 1], [0, 2, 1]},
+       {[0, 2, 1], [1, 2, 0]},
+       {[0, 2, 1], [2, 1, 0]},
+       {[1, 2, 0], [1, 2, 0]},
+       {[2, 1, 0], [2, 1, 0]}
+     ]},
+    {:watches, :both_groups,
+     [
+       {false, [0, 1], 2, [0, 1]},
+       {false, [1, 0], 2, [1, 0]},
+       {true, [0, 1], 2, [0, 1]},
+       {true, [1, 0], 2, [1, 0]}
+     ], [{false, [0, 1], 2, [0, 1]}, {true, [0, 1], 2, [0, 1]}],
+     {"gla_told(g) == FALSE\n", "gla_told(g) == PgWatched(q, g)\n"},
+     [
+       {false, [0, 1], 2, [0, 1]},
+       {false, [1, 0], 2, [1, 0]},
+       {true, [0, 1], 2, [0, 1]}
+     ]}
+  ]
+  for {left, right, old, new, mutation, wrong} <- @choices do
+    @tag :full
+    test "#{left} and #{right}: the ends, and others without a choice of the kernel" do
+      {left, right} = {unquote(left), unquote(right)}
+      {old, new} = {unquote(Macro.escape(old)), unquote(Macro.escape(new))}
+      wrong = if @by_pid, do: unquote(Macro.escape(wrong)), else: new
+      r = model(left, right)
+      assert ends(r) == if(@by_pid, do: old, else: new)
+      assert ends(eager(left, right)) == ends(r)
+      assert ordered?(r)
+
+      Race.with_kernel(unquote(mutation), fn -> assert ends(model(left, right)) == wrong end)
     end
   end
 

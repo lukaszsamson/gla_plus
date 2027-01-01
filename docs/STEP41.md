@@ -12009,7 +12009,9 @@ those. With a stub for `get_members` nothing is rewritten, and a stub for one of
   positions of different entries; they put a tie as a whole before or behind others, as they did with each of its orders. Each place that looks inside
   a tie is in the list above, and chooses from `PgOrders`, the set that the answer chose from before.
 - A tie is written in one way: once `sys.pg_order` has the order of all its members it is replaced by that, in all
-  scopes at once (`PgSettle`). So there are not more states than with the order chosen first.
+  scopes at once (`PgSettle`). That does not mean that there are never more states than with the order chosen first: a
+  state with a tie is there beside those in which its order is known. Most programs have fewer, but `own_in_front` (see the review below) has
+  3,652 distinct states for 3,300 with `GLA_PG_ORDER=eager`. The ends are equal.
 
 ### Replay
 
@@ -12083,3 +12085,21 @@ Not done: `hd` needs the first only, n choices and not n!.
 - All checks of the full tier against `main` of step 222: 613 on both sides, the same verdicts, reasons and ends. 45 differ. In 43 only the
   trace does, by line numbers in the kernel (in one of them also by the name `pg_members_any`). Two have fewer states, both with `:pg`:
   `three_nodes_pg` 314,688 for 535,744 and `three_nodes_pg_line` 91,584 for 114,560.
+
+### The review, and two more tests
+
+A review of this step compared 21 programs of its own with and without `GLA_PG_ORDER=eager`: no lost end. It also took single choices out of
+the kernel, and ran the tests of steps 219 and 223 (64) and programs of its own on that (OTP 28):
+
+| taken out of the kernel | the 64 tests | a program, ends for the right ones |
+|---|---|---|
+| a read chooses no order (`PgReadOrders`) | 26 fail | 1 for 6 |
+| the order that a read chose is not kept (`PgRead`) | not run | 24 for 6 |
+| `PgUnsure` is FALSE | **none fails** | 6 for 4, two of them impossible |
+| news of a watched group chooses no order (`PgNews`) | 3 fail, all of step 219 | 3 for 4 |
+
+So the last two have a test in `test/step223_pg_readers_test.exs` now, with the ends as a list, and the ends of the kernel without the choice as the control. `own_in_front`:
+bob's two join one by one, alice's own member comes in front of them, and a second answer may come. It has 4 ends. Without `PgUnsure` there are also
+`{[0, 2, 1], [2, 1, 0]}` and `{[2, 1, 0], [2, 1, 0]}`: bob's members moved to the front by an answer that has them in the order they were in. `watches`: a monitor that is made in another module, the
+`length` of another group, and a link that is cut. It has 4 ends, and without the choice `{true, [1, 0], 2, [1, 0]}` is lost: told of the join, in
+the other order. On OTP 29 nobody chooses an order: 1 end and 2 ends, the same without the choices. Neither was run on real nodes.

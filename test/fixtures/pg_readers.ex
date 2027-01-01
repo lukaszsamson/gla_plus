@@ -2,6 +2,12 @@
 # is named by its place in the list that bob sends: 0 is the process that was
 # started first, so it has the lowest pid. Two of bob's are in the group
 # :red. On real nodes his scope is suspended until alice has read once.
+
+# (a monitor that is made in another module than the one that reads)
+defmodule Fix.PgReaders.Watch do
+  def red, do: :pg.monitor(:team, :red)
+end
+
 defmodule Fix.PgReaders do
   # (the read that the compiler puts in place of get_members/2 where it
   # sees that the order makes no difference: `wrong_hd` has it where it does)
@@ -188,5 +194,52 @@ defmodule Fix.PgReaders do
     :ok = :pg.join(:team, :here, self())
     send(alice, {:joined, pids})
     :ok
+  end
+
+  # ---- bob's two are told one by one, and alice's own member (0) comes in
+  # front of them: an answer that comes once more moves them before it only
+  # if it has another order than the joins (PgUnsure of the kernel)
+
+  def own_in_front(bob) do
+    pids = receive do: ({:joined, pids} -> pids)
+    start()
+    here(bob)
+    send(bob, :more)
+    until_there(List.last(pids))
+    mine = idle()
+    :ok = :pg.join(:team, :red, mine)
+    before = places(:pg.get_members(:team, :red), [mine | pids])
+    {before, places(:pg.get_members(:team, :red), [mine | pids])}
+  end
+
+  defp until_there(pid),
+    do: if(pid in :pg.get_members(:team, :red), do: :ok, else: until_there(pid))
+
+  def one_by_one(alice) do
+    start()
+    [first | _] = pids = [idle(), idle()]
+    :ok = :pg.join(:team, :blue, [first])
+    :ok = :pg.join(:team, :here, self())
+    send(alice, {:joined, pids})
+    receive do: (:more -> :ok)
+    for pid <- pids, do: :ok = :pg.join(:team, :red, pid)
+    :ok
+  end
+
+  # ---- alice watches :red and reads the length of :blue only. {was she told
+  # of the members (or were they in the snapshot), in which order, how many
+  # are in :blue, the order in which they leave when the link is cut}
+
+  def watches(bob) do
+    pids = receive do: ({:joined, pids} -> pids)
+    start()
+    {ref, snapshot} = Fix.PgReaders.Watch.red()
+    told? = snapshot == []
+    got = if told?, do: receive(do: ({^ref, :join, :red, new} -> new)), else: snapshot
+    here(bob)
+    blue = length(:pg.get_members(:team, :blue))
+    true = Node.disconnect(node(bob))
+    left = receive do: ({^ref, :leave, :red, gone} -> gone)
+    {told?, places(got, pids), blue, places(left, pids)}
   end
 end

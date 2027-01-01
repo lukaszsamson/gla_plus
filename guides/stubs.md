@@ -228,6 +228,9 @@ intensity). `:erpc`, `GenServer.multi_call` and `:global` are parts of
 the model itself, which reads no clock there: the script's copies of
 those modules keep the real clock and timers, as do dynamic calls
 (`apply/3`) and all other code. The script prints the stubs.
+The script does not replace a call that the library makes: a stub of
+`:erlang.send_after/3` is used inside `Process.send_after/3` by the model
+and not by the script. Stub the function that your code calls.
 A successful replay is evidence under those replacements. Replay can
 also wait for a real `:erlang.start_timer/3` message sent to self within
 two seconds, including the timer used by `GenServer.multi_call`. Other

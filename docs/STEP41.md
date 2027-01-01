@@ -11848,6 +11848,12 @@ for a member of one group and count those of another, and the first can be told 
 programs without a monitor and with one member in a group could not keep their counts: real nodes show it to
 them (the last line of the table above).
 
+In the comparison below, the programs with two scopes that run at once have 1.1 to 3.7 times the distinct states; the worst is a
+program without a monitor on three nodes (`three_nodes_pg`, 146,464 and now 535,744): each of six pairs of scopes has two
+facts more, what it knows and whether it may still be asked back. Taking the kind of the first update in a queue for
+0 or 3 where that is all it says did not take away a state. Not done: a program whose groups cannot change any more
+does not need them.
+
 ### OTP 29 beside the model
 
 - Two nodes that meet again: a link that goes and comes back with joins on both sides, a scope that is killed and
@@ -11870,8 +11876,7 @@ in a different order". The empty group has a draft.
 `test/step220_pg_meet_test.exs`. On real nodes bob's scope takes the genuine `discover` of alice's scope out of its
 mailbox (`:sys.replace_state/2`), and gets it again when he has done what comes between: no message is made up and
 none is lost, and no test waits for a time. Each case asserts the result of the nodes and all ends of the model.
-With the kernel before this step 17 of the 23 with a model or real nodes fail on OTP 28 (the 24th is that of the
-replay).
+With the kernel before this step 18 of the 24 fail, on each release.
 
 Changed expectations:
 
@@ -11889,3 +11894,23 @@ Changed expectations:
 two steps into one state TLC keeps depends on the order of the fingerprints, so on every field of the kernel's state. With
 functions 0 to 11 of `-fp`, 8 of 12 passed on the kernel before this step and 10 of 12 do now, and function 0, the one the tests
 use, is among the 2. The test asks for one of eight. (`417cfc9` was reverted for this very test.)
+
+### Checks
+
+`GLA_TIER=full scripts/compare_checks.sh` against `247cf98` (beta.4), OTP 28: 613 checks, 106 different; 45 of them without the
+changed fields of the state (`pg_said` and `pgNet`). 36 of these are the generated programs, by the temporary path in their traces, with
+equal counts. One has another verdict, `pg_mon_scope_cut`, which was refused. The rest have the same verdict:
+
+| check | distinct before | now |
+|---|---|---|
+| `pg_mon_watch` | 420 | 676 |
+| `pg_mon_watch_late` | 504 | 856 |
+| `pg_mon_watch_cut` | 940 | 1,660 |
+| `pg_mon_watch_stop` | 636 | 1,284 |
+| `pg_mon_watch_two` | 596 | 1,076 |
+| `pg_mon_scope_cut` | 565, refused | 13,460 |
+| `node_restart_pg` | 776 | 888 |
+| `three_nodes_pg` | 146,464 | 535,744 |
+| `three_nodes_pg_line` | 41,216 | 114,560 |
+
+No program without `:pg` has another count.

@@ -142,6 +142,8 @@ fi
 # settings and runs with their own formatter get one VM as before.
 short_checks() {
   case "$1" in
+    # The long two-scope searches and eager order controls run only in full.
+    test/step220_pg_meet_*|test/step223_pg_readers_*) [ "$TIER" != full ] ;;
     test/step57_*|test/step67_*|test/step75_registry_*|test/step81_*|test/step83_*|\
     test/step88_*|test/step89_*|test/step96_*|test/step105_*|test/step107_*|\
     test/step117_*|test/step127_*|test/step137_*|test/step138_*|test/step155_*|\

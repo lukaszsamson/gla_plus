@@ -12118,3 +12118,33 @@ ran on the three pairs, 35 passed each):
 The stage of the tests tagged `:timing` ran on all three this time.
 **The tests tagged `:upstream`** (OTP 28, by hand, on `4877777`): 259
 passed, 0 failed. Track A of the plan is done with this step.
+
+## Track B: review fixes
+
+### A client named `cs`
+
+Since 68 names were freed, a process could be called `cs`. The text of `checks: [:permanent_children_alive]` had a
+`LET cs` for the children of a `DynamicSupervisor`, so TLC stopped with `Multiply-defined symbol 'cs'`. It is `gla_cs` now.
+
+The reserved names are read from `priv/tla`, and the text in `lib/` was not looked at. Freeing a name there could open such a hole without a sign
+of it. Two tests in `test/process_names_test.exs` close it:
+
+- Every string in `lib/` that looks like TLA+ is scanned, without running anything, for names that a process can have. `cs` was the
+  only one. The other plain words there (`old`, `new`, `size`, `extra`, `up`, `id`, `keys`, ...) are reserved, so a process with such a
+  name is refused. If one is freed in `priv/tla`, the test names the line in `lib/` that still has it.
+- The modules are generated, without TLC, for every check by name and for every law in `Laws`, and scanned. This sees the names that the
+  compiler puts together. A new law has to be added to the list, or the test fails.
+
+### Two laws that had nothing to check
+
+`bounded_concurrency/2` passed if `active` was `[]` in every state, and `waiters_released/2` if nobody was ever listed as a waiter. Both are now `NOT COVERED`
+with a reason that begins with `vacuous:`, in the way of step 222: one function for each law says whether a state had something to
+check, and it is not asked again once it had. The kernel is as it was, and there are no more states. In a random search the reason is one of the limits.
+
+- A limit of 0 is left out. It asks that nothing is ever active, so an empty list is what it is about.
+- A limit that was never reached is not reported. That is what `cover:` is for.
+- `bounded_concurrency` in `finally:` and `cover_finally:` is refused with an `ArgumentError` when the scenario is made. At the end of a run the
+  operations are over, and the law would hold for any program that gives everything back.
+- The control of `waiters_released` on the BEAM asks the law about the reader's mailbox. Before, it only looked for the message.
+
+Tests: `test/vacuous_capacity_test.exs`, `test/process_names_test.exs`, `test/capacity_laws_test.exs`.

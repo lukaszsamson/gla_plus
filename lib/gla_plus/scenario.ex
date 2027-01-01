@@ -469,8 +469,9 @@ defmodule GlaPlus.Scenario do
   the function that `GlaPlus.Laws.no_stale_routing/2` is given; `:told`: what
   `GlaPlus.Laws.no_orphan_workers/3` or `membership_consistent/4` found, asked
   for the reason of a counterexample only; `:compared` and `:compared_at_end`:
-  whether `membership_consistent/4` of `invariants:` or `finally:` had
-  something to compare). The function is called with the view and then
+  whether `membership_consistent/4`, `bounded_concurrency/2` or
+  `waiters_released/2` of `invariants:` or `finally:` had
+  something to check). The function is called with the view and then
   `args`. `:observe` is the last.
   """
   @spec elixir_props(t()) ::
@@ -528,12 +529,24 @@ defmodule GlaPlus.Scenario do
     |> Enum.uniq()
   end
 
-  # (for each entry of the law, what it could compare in a state)
+  # The laws that hold where there is nothing to check, and the function
+  # that says whether there was: a pass in which it never said `:compared`
+  # is vacuous.
+  @compared %{
+    membership_consistent: :membership_compared,
+    bounded_concurrency: :concurrency_compared,
+    waiters_released: :waiters_compared
+  }
+
+  # (one for each entry of such a law, with the same arguments)
   defp compared_props(s) do
     for {kind, laws} <- [compared: s.invariants, compared_at_end: s.finally],
-        {GlaPlus.Laws.Distributed, :membership_consistent, args} <- laws,
+        {GlaPlus.Laws.Distributed, law, args} <- laws,
+        probe = @compared[law],
+        # (a limit of 0 asks that nothing is ever active)
+        not match?({:bounded_concurrency, [_, 0]}, {law, args}),
         uniq: true,
-        do: {kind, GlaPlus.Laws.Distributed, :membership_compared, args}
+        do: {kind, GlaPlus.Laws.Distributed, probe, args}
   end
 
   # (one function: the model notes what it returned in the states before)
@@ -1018,6 +1031,11 @@ defmodule GlaPlus.Scenario do
 
         {:bounded_concurrency, [active, limit]} ->
           GlaPlus.Laws.bounded_concurrency(active, limit)
+
+          if kind in [:finally, :cover_finally] do
+            raise ArgumentError,
+                  "GlaPlus.Laws.bounded_concurrency: use it in invariants:, not in #{kind}: -- the limit holds while operations run, and at the end of a run they are over. To ask that nothing is active at the end, give finally: a function of your own"
+          end
 
         {:eventually_recovered, [_, bound]} when not is_integer(bound) or bound < 1 ->
           raise ArgumentError, "expected a positive probe bound"

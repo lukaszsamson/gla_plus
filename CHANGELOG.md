@@ -4,12 +4,16 @@
 
 - `mix gla.diff` can compare client returns and exits on two or three
   nodes. Return a list of notifications to compare their receive order.
-- A process can use 68 more names, including `item`, `items` and `stop`.
+- A process can use 69 more names, including `item`, `items`, `stop` and
+  `cs`.
 - A membership check such as `x in list` no longer pulls the task
   supervisor into an ordinary translation through `Enum`'s fallback.
 - `Laws.bounded_concurrency/2` checks the number of active operations
   against a shared limit. `Laws.waiters_released/2` checks that each
-  queued attempt in a finished run has one outcome, in any order.
+  queued attempt in a finished run has one outcome, in any order. If no
+  operation was ever active, or nobody ever waited, the check is `NOT COVERED`
+  with a reason that begins with `vacuous:`. `bounded_concurrency` is
+  refused in `finally:` and `cover_finally:`.
 - `Laws.membership_consistent/4`: what a watcher was told of a membership (a
   snapshot and the joins and leaves after it) is the membership once all is
   settled, nobody is told as joined twice, and nobody as left that was not in.

@@ -565,8 +565,15 @@ defmodule GlaPlus.Laws do
   each living server by pid, including servers started during the run.
 
   This checks the recorded activity at each step. An operation that
-  enters and leaves inside one step cannot be seen. Use a cover that
-  reaches capacity to check the observer.
+  enters and leaves inside one step cannot be seen.
+
+  If `active` returned `[]` in every state, the check is no pass but
+  `:not_covered`, and its reason begins with `vacuous:`. (Not with the limit
+  0, which asks for just that.) A pass does not say that the limit was ever
+  reached: use a cover that reaches capacity.
+
+  In `finally:` the law is refused with an `ArgumentError`. The operations
+  are over by then.
   """
   @spec bounded_concurrency({module(), atom()}, non_neg_integer()) :: GlaPlus.Scenario.law()
   def bounded_concurrency(active, limit) when is_integer(limit) and limit >= 0,
@@ -591,6 +598,9 @@ defmodule GlaPlus.Laws do
   release and cover a real wait. The law requires no FIFO order, says
   nothing about infinite runs and cannot detect leftover queue entries
   unless the scenario checks them separately.
+
+  If `waiters` returned `[]` at every end of a run, the check is no pass but
+  `:not_covered`, and its reason begins with `vacuous:`.
   """
   @spec waiters_released({module(), atom()}, {module(), atom()}) :: GlaPlus.Scenario.law()
   def waiters_released(waiters, outcomes),

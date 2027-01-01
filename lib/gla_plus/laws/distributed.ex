@@ -205,12 +205,24 @@ defmodule GlaPlus.Laws.Distributed do
   @spec bounded_concurrency(view(), term(), non_neg_integer()) :: boolean()
   def bounded_concurrency(view, active, limit), do: length(entries(view, active)) <= limit
 
+  @doc false
+  # Whether bounded_concurrency/3 had an operation to count in a state.
+  @spec concurrency_compared(view(), term(), non_neg_integer()) :: :compared | :none
+  def concurrency_compared(view, active, _limit), do: any_entry(view, active)
+
   @doc "Each waiter has exactly one observed reply, confirmed cancellation or death."
   @spec waiters_released(view(), term(), term()) :: boolean()
   def waiters_released(view, waiters, outcomes) do
     ids = entries(view, waiters)
     length(keys_of(ids, [])) == length(ids) and released?(ids, entries(view, outcomes))
   end
+
+  @doc false
+  # Whether waiters_released/3 had a waiter to look for in a state.
+  @spec waiters_compared(view(), term(), term()) :: :compared | :none
+  def waiters_compared(view, waiters, _outcomes), do: any_entry(view, waiters)
+
+  defp any_entry(view, fun), do: if(entries(view, fun) == [], do: :none, else: :compared)
 
   defp released?([], []), do: true
 

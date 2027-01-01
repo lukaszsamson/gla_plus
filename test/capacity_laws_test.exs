@@ -140,6 +140,11 @@ defmodule GlaPlus.CapacityLawsTest do
       false = GenServer.call(gate, :ready)
       :ok = Task.await(Task.async(fn -> WaiterRelease.open(gate) end))
       :ok = GenServer.call(gate, :subscribe)
+
+      # the law of the model, on what this reader has in its mailbox
+      {:messages, messages} = Process.info(self(), :messages)
+      law = Laws.waiters_released({WaiterRelease, :requests}, {WaiterRelease, :outcomes})
+      assert holds?(law, %{messages: %{reader: messages}}) == recheck
       if recheck, do: assert_received(:ready), else: refute_received(:ready)
       :ok = GenServer.stop(gate)
     end

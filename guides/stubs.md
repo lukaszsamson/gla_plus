@@ -84,6 +84,9 @@ Three things to know:
 - Logging and the text of an error message (`inspect/1` in it) are not
   looked into.
 
+The text of a result (`mix gla.check`) has one line for each stub that is not
+used in such a part, and for each stub that replaces nothing.
+
 The same holds for a library module that the scenario brings itself, in
 `ebin:` or `files:`: its code runs, also where the installed library calls it.
 Another version of a part of the model (`GenServer`, `:pg`, `:global`,

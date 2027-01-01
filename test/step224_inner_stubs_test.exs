@@ -88,6 +88,40 @@ defmodule GlaPlus.Step224InnerStubsTest do
            )
   end
 
+  defp lines(r, mfa),
+    do: r |> Check.format() |> String.split("\n") |> Enum.filter(&(&1 =~ "the stub of " <> mfa))
+
+  test "the text of a pass names a stub that replaces nothing" do
+    r = run(:set, stub({:lists, :max, 1}, :zero))
+    assert r.kind == :pass, Check.format(r)
+
+    assert lines(r, ":lists.max/1") ==
+             ["  the stub of :lists.max/1 replaces nothing: no translated code calls it"]
+  end
+
+  @tag :full
+  test "the text of a counterexample names a stub that replaces nothing" do
+    r = run(:set, [finally: [{InnerStubs, :never}]] ++ stub({:lists, :max, 1}, :zero))
+    assert r.kind == :counterexample, Check.format(r)
+    assert [_] = lines(r, ":lists.max/1")
+  end
+
+  @tag :full
+  test "the text names a stub that a part of the model does not use" do
+    for {more, kind} <- [{[], :pass}, {[finally: [{InnerStubs, :never}]], :counterexample}] do
+      r = run(:called, more ++ stub({:erlang, :monitor, 2}, :seven))
+      assert r.kind == kind, Check.format(r)
+      assert [line] = lines(r, ":erlang.monitor/2")
+      assert line =~ ~r"^  the stub of :erlang.monitor/2 is not used inside .*GenServer.call/2"
+    end
+  end
+
+  test "the text has no line for a stub that is used" do
+    r = run(:sort, stub({:lists, :sort, 1}, :same))
+    assert r.kind == :pass, Check.format(r)
+    refute Check.format(r) =~ "the stub of"
+  end
+
   # The modules are compiled to files and not loaded: they would replace
   # the library of this VM.
   defp ebin(name, source) do

@@ -1,6 +1,7 @@
 defmodule Fix.InnerStubs do
   @moduledoc false
   def result(v), do: v.result.c1
+  def never(_), do: false
 
   # --- the functions put in the place of the library's
   def same(l), do: l

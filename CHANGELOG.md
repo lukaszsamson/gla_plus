@@ -13,7 +13,9 @@
   (`GenServer.call/3`, `:erpc`) does not use such a stub, and the result says so.
 - A stub applies to callbacks, to the first function of a client and to a
   call whose module or function is a value.
-- The assumptions of a result name the stubs that replace nothing.
+- The assumptions of a result name the stubs that replace nothing. The text of
+  a result has a line for each such stub and for each stub that a part of the
+  model does not use.
 - A library module given in `ebin:` or `files:` runs in place of the operators
   for the installed one, also where the library calls it, and a reader of a
   `:pg` group that reaches one gets every order. Another `GenServer`,

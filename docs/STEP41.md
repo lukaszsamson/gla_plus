@@ -12227,6 +12227,7 @@ since what cannot be translated refuses by itself:
 - `GenServer`, `:gen_statem`, `:erpc`, `:ets`, `Task.async_stream` and the other parts that are the kernel's have no code to put in their place. Refusing them
   would stop most scenarios with a stub of `:erlang.monotonic_time/0`. The assumptions name the stub and the function in which it is not used.
 - Every stub that was used nowhere is named in the assumptions too.
+- The text of a result (`Check.format/1`) has one line for each stub that either of the two names.
 
 Three more places did not ask for a stub at all, and do now: a callback or the first function of a client, a call whose module or function is a value, and a loop
 with an effect in its function (`Enum.each/2` itself stubbed).

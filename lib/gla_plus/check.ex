@@ -3935,6 +3935,8 @@ defmodule GlaPlus.Check do
             "\n  with floats as exact fractions (floats: :fractions): not what the BEAM computes where a double is rounded",
         else: head
 
+    head = head <> Enum.map_join(stub_lines(r.assumptions), "", &("\n  " <> &1))
+
     head = if r.stats[:cache_hit], do: head <> "\n  cache hit (reused TLC output)", else: head
 
     width = r.trace |> Enum.map(&String.length(process_label(&1.proc))) |> Enum.max(fn -> 0 end)
@@ -3988,6 +3990,31 @@ defmodule GlaPlus.Check do
       |> Enum.filter(& &1)
 
     Enum.join([head] ++ steps ++ tail, "\n")
+  end
+
+  # One line for each stub that the check did not use, from the assumptions
+  # that name it (GlaPlus.Compiler).
+  defp stub_lines(assumptions) do
+    inside =
+      for text <- assumptions,
+          [_, mfa, where] <- [Regex.run(~r/^the stub of (.+?) is not used inside (.+?): /, text)],
+          reduce: %{} do
+        acc -> Map.update(acc, mfa, [where], &(&1 ++ [where]))
+      end
+
+    nowhere =
+      for "stubs that replace nothing" <> text <- assumptions,
+          [_, list] = String.split(text, "calls the function: ", parts: 2),
+          mfa <- String.split(list, ~r/(?<=\d), /),
+          do: mfa
+
+    Enum.map(Enum.sort(inside), fn {mfa, wheres} ->
+      also = if mfa in nowhere, do: ", and nothing else calls it", else: ""
+      "the stub of #{mfa} is not used inside #{Enum.join(wheres, ", ")}#{also}"
+    end) ++
+      for mfa <- nowhere, not is_map_key(inside, mfa) do
+        "the stub of #{mfa} replaces nothing: no translated code calls it"
+      end
   end
 
   defp cover_line(c, r) do

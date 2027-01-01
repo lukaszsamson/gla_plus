@@ -1845,10 +1845,13 @@ defmodule GlaPlus.Compiler do
 
   # The error of such a call. Its frame names the function: that is where
   # `rescue` takes the fields of an UndefinedFunctionError from.
-  defp undef(mod, fun, args, ctx) do
-    frame = "TTup(<<#{str_atom(mod)}, #{str_atom(fun)}, #{args}, Nil>>)"
-    on_err(ctx, {"WithTrace(TAtom(\"undef\"), TList(<<#{frame}>>))", no_fv()})
-  end
+  defp undef(mod, fun, vs, ctx),
+    do: on_err(ctx, undef_reason(str_atom(mod), str_atom(fun), arg_list(vs)))
+
+  defp undef_reason(mod, fun, {args, fv}),
+    do: {"WithTrace(TAtom(\"undef\"), TList(<<TTup(<<#{mod}, #{fun}, #{args}, Nil>>)>>))", fv}
+
+  defp arg_list(vs), do: {"TList(<<#{codes(vs)}>>)", fvs(vs)}
 
   # ---------------------------------------------------------------------
   # What stands for a library function, and what its source would call
@@ -4176,8 +4179,7 @@ defmodule GlaPlus.Compiler do
       # with a function that only the module itself can call
       lit? and not inner_call?(node) and unexported?(mfa) ->
         comp_list(args, env, ctx, fn vs ->
-          {code, fv} = undef(elem(mfa, 0), elem(mfa, 1), "TList(<<#{codes(vs)}>>)", ctx)
-          {code, MapSet.union(fv, fvs(vs))}
+          undef(elem(mfa, 0), elem(mfa, 1), vs, ctx)
         end)
 
       # another GenServer, :erpc, ... in ebin: (or a module that the real one
@@ -4611,9 +4613,7 @@ defmodule GlaPlus.Compiler do
   # error; the function that a stub replaces is not there for the model.)
   defp private_or_other(mod, fun, arity, args, known, ctx, message) do
     {other, ofv} = unsup(message, ctx)
-
-    frame = "TTup(<<#{mod}, #{fun}, #{args}, Nil>>)"
-    error = {"WithTrace(TAtom(\"undef\"), TList(<<#{frame}>>))", no_fv()}
+    error = undef_reason(mod, fun, args)
 
     cond do
       closed?(known) ->
@@ -4724,7 +4724,7 @@ defmodule GlaPlus.Compiler do
                 mc,
                 fc,
                 "Len(#{lc}.l)",
-                lc,
+                {lc, lfv},
                 known.(m),
                 ctx,
                 "apply/3 of something that is not an exported function of the scenario, or whose name is not written next to a module in its code"
@@ -5342,7 +5342,7 @@ defmodule GlaPlus.Compiler do
                 mc,
                 fc,
                 arity,
-                "TList(<<#{codes(vs)}>>)",
+                arg_list(vs),
                 known,
                 ctx,
                 "call of a function held in a variable that is not an exported function of the scenario"
@@ -5424,7 +5424,7 @@ defmodule GlaPlus.Compiler do
 
             {code, cfv} =
               if unexported?({mod, fun, arity}),
-                do: undef(mod, fun, "TList(<<#{codes(vs)}>>)", ctx),
+                do: undef(mod, fun, vs, ctx),
                 else: inline_one_of(length(candidates), mod, fun, arity, vs, ctx, k)
 
             {"IF #{mc} = #{str_atom(mod)}\nTHEN #{code}\nELSE #{else_code}",

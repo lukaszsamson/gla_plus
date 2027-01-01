@@ -1,5 +1,7 @@
 # A :via call can exit with :noproc immediately after a successful start on one node
 
+> **Dropped, 1 January 2027: not to be filed.** It is fixed on main (adb6a25): 20,000 rounds of `local_registration.exs` against that commit gave `lookup: %{visible: 20000}` and `via: %{up: 20000}` on Elixir 1.20.5 / OTP 28. Only the release 0.10.0 has the window.
+
 On Horde 0.10.0, a process started with a Horde.Registry name can be
 alive and responsive by PID while the first call by name fails. This
 happens on one node with a single registry, one caller, a fresh key

@@ -219,6 +219,7 @@ fast,test/witness/counter_witness_test.exs,0
 fast,test/witness/ping_pong_witness_test.exs,62
 full,test/atom_tables_test.exs,4420
 full,test/branch_coverage_test.exs,17924
+full,test/capacity_laws_test.exs,11473
 full,test/check_advice_test.exs,914
 full,test/check_cache_test.exs,2267
 full,test/check_tools_test.exs,11680
@@ -228,6 +229,7 @@ full,test/delegated_call_test.exs,36856
 full,test/diagnosis_test.exs,50992
 full,test/diff_arguments_test.exs,5982
 full,test/diff_failures_test.exs,8066
+full,test/diff_nodes_test.exs,17022
 full,test/diff_options_test.exs,35028
 full,test/diff_resources_test.exs,7520
 full,test/diff_startup_test.exs,447
@@ -235,6 +237,7 @@ full,test/diff_storage_test.exs,215
 full,test/diff_test.exs,35965
 full,test/differential_test.exs,31879
 full,test/ends_not_known_test.exs,6147
+full,test/enumerable_callbacks_test.exs,4518
 full,test/erpc_abandon_test.exs,4427
 full,test/erpc_deadlines_test.exs,10855
 full,test/ets_batches_test.exs,10420
@@ -377,6 +380,11 @@ full,test/step217_big_literals_test.exs,15298
 full,test/step217_wait_cycle_test.exs,118862
 full,test/step219_pg_order_test.exs,88673
 full,test/step21_libs_test.exs,11220
+full,test/step220_pg_meet_test.exs,251465
+full,test/step221_async_replay_test.exs,70539
+full,test/step221_membership_law_test.exs,179896
+full,test/step222_replay_test.exs,40430
+full,test/step222_vacuous_law_test.exs,15953
 full,test/step22_shared_ets_test.exs,6898
 full,test/step24_review4_test.exs,12212
 full,test/step25_effect_loops_test.exs,6961

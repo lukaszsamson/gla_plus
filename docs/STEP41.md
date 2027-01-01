@@ -11918,3 +11918,34 @@ No program without `:pg` has another count.
 OTP 28: the full tier 3,440 passed, 0 failed; `PARTS=4 scripts/check.sh` 824 passed; `SLOW=0 scripts/upstream.sh` 259 passed; the file
 of this step ten times, 24 passed each time. The seven test files that are new or changed, full tier: 144 passed on Elixir 1.19.7 with
 OTP 27 and 144 on 1.21.0-rc.0 with OTP 29.
+
+## Steps 220 to 222: validation
+
+Merged onto `247cf98` (beta.4): step 221, step 222, step 220.
+
+**Matrix on `a8756c3`:**
+
+| Pair | Passed | Failed | Time |
+|---|---|---|---|
+| Elixir 1.19.7, OTP 27.3.4.21 | 3,493 | 0 | 1,263 s |
+| Elixir 1.20.5, OTP 28.5.0.11 | 3,495 | 0 | 1,253 s |
+| Elixir 1.21.0-rc.0, OTP 29.2.1 | 3,472 | 0 | 1,129 s |
+
+On OTP 29 the stage that runs the tests tagged `:timing` one by one did not
+start: mix asked to install Hex and found no SCM for `:ex_doc` (exit 1 after
+0 s), so 23 tests did not run and the pair is marked failed. The five files
+that hold those tests then ran on that pair: 71 passed, 0 failed. Why the
+archive was not found is not known.
+
+**The tests tagged `:upstream`** (OTP 28, by hand): 259 passed, 0 failed.
+
+**Step 201's controls and `417cfc9`.** Step 220 found that the two controls
+of a wrong check pass with some of TLC's fingerprint functions and not with
+others, and that a change of the kernel's state is another draw; they ask
+for one of eight now. `417cfc9` was reverted for the first of those controls
+alone. It can come again.
+
+**Open.** OTP 29: two `leave/3` of one member on one node both say `ok`
+(a draft is there, the model does not have it); the meeting of three scopes
+has no search that ends; a program of three nodes with `:pg` has up to 3.7
+times the states.

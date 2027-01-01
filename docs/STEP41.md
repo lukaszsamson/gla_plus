@@ -11995,7 +11995,8 @@ variable that is there **once** and not inside a function:
 Everything else is the read that explores all orders: a variable used twice, a function that has the list in it, `hd`, `[h | t]`,
 `List.first`, `Enum.at`, `Enum.map`, `for`, `==` with a longer list, a list that is returned, sent, or given to another
 function, a call by `apply/3` with a computed name. Also `length(Enum.reverse(list))`, and `Enum.any?` with a function: nobody looks into
-those. With a stub for `get_members` nothing is rewritten, and a stub for one of the functions above takes it out of the list.
+those. A scenario with stubs does not use this rewrite. A stub may see
+the list inside one of the functions above, for instance `Enum.to_list/1` inside `MapSet.new/1`.
 
 `Enum.sort/1` is what it was: the model sorts pids by their rank in the scenario, whatever `sys.pg_order` says (step 219).
 

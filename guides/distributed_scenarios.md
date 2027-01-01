@@ -244,8 +244,10 @@ What the model has between nodes:
 
   A program that looks at the order pays up to *n*! for *n* members of one
   node, from the read on; for a group with a monitor, from the moment the
-  members are told. A program that cannot tell the order pays nothing. That
-  is so if the list of each `:pg.get_members` goes straight into `length`,
+  members are told. A stub can inspect the list inside a library call, so
+  scenarios with stubs keep the ordinary read. Without stubs or a monitor,
+  the check skips the permutations if each list from `:pg.get_members`
+  goes straight into `length`,
   `Enum.count`, `Enum.empty?`, `in` (`Enum.member?`, `:lists.member`),
   `Enum.sort/1` (`:lists.sort`, `:lists.usort`), `MapSet.new/1`, a comparison
   with `[]` or `[pid]`, or a `case` that asks only whether it is `[]`. It can

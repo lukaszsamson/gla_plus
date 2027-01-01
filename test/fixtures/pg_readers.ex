@@ -9,10 +9,6 @@ defmodule Fix.PgReaders.Watch do
 end
 
 defmodule Fix.PgReaders do
-  # (the read that the compiler puts in place of get_members/2 where it
-  # sees that the order makes no difference: `wrong_hd` has it where it does)
-  @compile {:no_warn_undefined, {:pg, :get_members_any_order, 2}}
-
   defp model?, do: node() in [:left, :right]
   defp start, do: {:ok, _} = :pg.start_link(:team)
   defp idle, do: spawn(fn -> receive do: (:never -> :ok) end)
@@ -111,7 +107,7 @@ defmodule Fix.PgReaders do
        end, true, false},
     wrong_first:
       {quote do
-         named(:pg.get_members_any_order(:team, :red), var!(pids))
+         named(GlaPlus.Prelude.pg_members_any(:team, :red), var!(pids))
        end, true, true}
   ]
 
@@ -241,5 +237,44 @@ defmodule Fix.PgReaders do
     true = Node.disconnect(node(bob))
     left = receive do: ({^ref, :leave, :red, gone} -> gone)
     {told?, places(got, pids), blue, places(left, pids)}
+  end
+end
+
+defmodule Fix.PgReaderStub do
+  @compile {:no_warn_undefined, {:pg, :get_members_any_order, 2}}
+  def unavailable, do: :pg.get_members_any_order(:team, :red)
+  def result(view), do: view.result.alice
+
+  # The first member is the younger process. A replacement for Enum.to_list/1
+  # inside MapSet.new/1 or :lists.member/2 inside Enum.__in__/2 can tell.
+  def first([p | _]), do: [p]
+  def is_first(p, [q | _]), do: p == q
+
+  def read(how) do
+    {:ok, scope} = :pg.start_link(:gla_pg_reader)
+    other = spawn(fn -> receive do: (:done -> :ok) end)
+    :ok = :pg.join(:gla_pg_reader, :red, [other, self()])
+
+    result =
+      case how do
+        :set ->
+          MapSet.member?(MapSet.new(:pg.get_members(:gla_pg_reader, :red)), self())
+
+        :in ->
+          self() in :pg.get_members(:gla_pg_reader, :red)
+
+        :beam ->
+          members = :pg.get_members(:gla_pg_reader, :red)
+          {MapSet.member?(MapSet.new(first(members)), self()), is_first(self(), members)}
+      end
+
+    send(other, :done)
+
+    if how == :beam do
+      Process.unlink(scope)
+      Process.exit(scope, :kill)
+    end
+
+    result
   end
 end

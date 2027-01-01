@@ -1535,7 +1535,9 @@ defmodule GlaPlus.Compiler do
   # once and not inside a function. Of any other use nothing is known here,
   # and it is the read that explores every order.
   defp pg_readers(def) do
-    if Enum.any?([1, 2], &stub(:pg, :get_members, &1)),
+    # A stub can see the list several calls later. For instance MapSet.new/1
+    # calls Enum.to_list/1, and Enum.__in__/2 calls :lists.member/2.
+    if map_size(Process.get(:gla_stubs, %{})) > 0,
       do: def,
       else: :cerl_trees.map(&pg_reader/1, def)
   end
@@ -1606,8 +1608,11 @@ defmodule GlaPlus.Compiler do
   end
 
   defp any_order_read(node, scope, group) do
-    name = :cerl.c_atom(:get_members_any_order)
-    :cerl.update_c_call(node, :cerl.call_module(node), name, [scope, group])
+    # Keep compiler-only reads out of the public interface of :pg.
+    :cerl.update_c_call(node, :cerl.c_atom(GlaPlus.Prelude), :cerl.c_atom(:pg_members_any), [
+      scope,
+      group
+    ])
   end
 
   defp core_mfa(node) do
@@ -1634,8 +1639,8 @@ defmodule GlaPlus.Compiler do
         {:erlang, op, 2} when op in [:==, :"=:=", :"/=", :"=/="] ->
           short_list?(Enum.at(:cerl.call_args(node), 1 - i))
 
-        {m, f, a} = mfa ->
-          @any_order[mfa] == i and stub(m, f, a) == nil
+        {_, _, _} = mfa ->
+          @any_order[mfa] == i
 
         nil ->
           false

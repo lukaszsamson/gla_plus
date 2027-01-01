@@ -13,6 +13,8 @@ defmodule GlaPlus.Step224NotExportedTest do
 
   setup_all do
     GlaPlus.Loader.compile_file(@fixture)
+    # (function_exported?/3 is false for a module that is not loaded yet)
+    Code.ensure_all_loaded!([Enum, :lists, :pg, Registry])
     :ok
   end
 

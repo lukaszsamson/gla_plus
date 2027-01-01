@@ -443,6 +443,7 @@ defmodule GlaPlus.Prelude do
         pg_join: 3,
         pg_leave: 3,
         pg_members: 2,
+        pg_members_any: 2,
         pg_local: 2,
         pg_leave_strict: 3,
         pg_watch: 2,

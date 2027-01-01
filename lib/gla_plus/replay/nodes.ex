@@ -1935,7 +1935,18 @@ defmodule GlaPlus.Replay.Nodes do
         fn [_, _, pid, _] -> term(pid) end
       )
 
-    Map.merge(base, %{do: :pg_sync, scope: term(scope), groups: groups, from: term(peer)})
+    step = Map.merge(base, %{do: :pg_sync, scope: term(scope), groups: groups, from: term(peer)})
+
+    # Members in one position have an order that the trace does not know
+    # (PgSettle): how many there are in each position, newest first.
+    ties =
+      for {group, rows} <- Enum.group_by(rows, &term(Enum.at(&1, 1))),
+          sizes = rows |> Enum.frequencies_by(&List.last/1) |> Enum.sort(:desc),
+          Enum.any?(sizes, fn {_, n} -> n > 1 end),
+          into: %{},
+          do: {group, Enum.map(sizes, &elem(&1, 1))}
+
+    if ties == %{}, do: step, else: Map.put(step, :ties, ties)
   end
 
   defp choice(vars, p) do
@@ -1973,6 +1984,10 @@ defmodule GlaPlus.Replay.Nodes do
 
     args =
       if out == "sys" and hd(args) == "pg_leave_strict", do: ["pg_leave" | tl(args)], else: args
+
+    # (the same call of get_members: the trace has the members and no order)
+    any_order? = out == "sys" and hd(args) == "pg_members_any"
+    args = if any_order?, do: ["pg_members" | tl(args)], else: args
 
     request = w.requests[n]
 
@@ -2223,6 +2238,8 @@ defmodule GlaPlus.Replay.Nodes do
         _ ->
           step
       end
+
+    step = if any_order?, do: Map.put(step, :any_order, true), else: step
 
     step =
       if match?("pg_" <> _, op) or match?("gn_" <> _, op) do

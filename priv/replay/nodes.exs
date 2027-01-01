@@ -3910,11 +3910,17 @@ defmodule GlaReplay.Main do
 
     case go(step, p, nil, s) do
       {{:stop, {:pg, result}}, s} ->
-        if op == "pg_groups" do
-          if Enum.sort(norm(result, s)) != Enum.sort(step.answer),
-            do: cannot(s, "#{p} saw different pg groups")
-        else
-          same(s, "#{p}, #{op}:", step.answer, result)
+        cond do
+          op == "pg_groups" ->
+            if Enum.sort(norm(result, s)) != Enum.sort(step.answer),
+              do: cannot(s, "#{p} saw different pg groups")
+
+          # (the program does not see the order, and the trace has none)
+          step[:any_order] && Enum.sort(norm(result, s)) == Enum.sort(step.answer) ->
+            :ok
+
+          true ->
+            same(s, "#{p}, #{op}:", step.answer, result)
         end
 
         put_in(s.at[p], :after)
@@ -4015,6 +4021,26 @@ defmodule GlaReplay.Main do
     s
   end
 
+  # The members of a group with those whose order the trace does not know
+  # in one order.
+  defp untied(groups, step) do
+    for {group, sizes} <- step[:ties] || %{}, reduce: groups do
+      groups ->
+        with %{^group => members} <- groups,
+             true <- length(members) == Enum.sum(sizes) do
+          {[], sorted} =
+            Enum.reduce(sizes, {members, []}, fn n, {rest, done} ->
+              {tie, rest} = Enum.split(rest, n)
+              {rest, done ++ Enum.sort(tie)}
+            end)
+
+          Map.put(groups, group, sorted)
+        else
+          _ -> groups
+        end
+    end
+  end
+
   # Advance only the peer queue consumed by PgDeliver. Discovery can
   # still be on its way, and a disconnect can remove members without
   # any packet at all.
@@ -4023,7 +4049,7 @@ defmodule GlaReplay.Main do
     result = ask(s, site, {:membership, step.scope})
     groups = norm(result, s)
 
-    if groups == step.groups do
+    if untied(groups, step) == untied(step.groups, step) do
       s
     else
       # pg.join is synchronous and only accepts local pids. No local

@@ -1181,6 +1181,9 @@ PgNotify(r, scope, action, group, pids) ==
            first == PgSend(r, interested(TAtom("scope")), action, group, pids)
        IN PgSend(first, interested(TTup(<<TAtom("group"), group>>)), action, group, pids)
 
+\* does somebody watch the group g of q's scope?
+PgWatched(q, g) == \E w \in sys.pgWatch : w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), g>>))
+
 \* The order of the members that come from another node.
 \*
 \* A scope that is asked by another one (`discover`: when a scope starts,
@@ -1196,6 +1199,22 @@ PgNotify(r, scope, action, group, pids) ==
 \* groups of a node, and two nodes that are told of them, have the same.
 \* sys.pg_order has the part of it that made a difference so far: <<a, b>>
 \* if a comes before b in such a list. It is transitively closed.
+\*
+\* The order is chosen when somebody can tell it, and no sooner. Until then
+\* the members of an answer have one position in `seen`, a tie: they stand
+\* in the order of the pids, whatever that is. What chooses it:
+\*   - a process that gets the list (pg_members, the snapshot of pg_watch),
+\*   - an answer with members of a group that is watched: the watcher is
+\*     told a list, now or when the other node is gone,
+\*   - an answer that replaces a list if it has another order, where that
+\*     moves the members before those of other nodes (PgUnsure).
+\* A call of get_members whose list goes only into something that gives the
+\* same for every order (its length, a sort: the compiler's pg_readers)
+\* is pg_members_any. In code that has no other, nobody can tell an order at all:
+\* GlaPgOrdered is FALSE, and `seen` does not keep that of the joins of
+\* another node either (PgKeep).
+\* (GlaPgEager, for tests: each order is chosen when the answer comes, and
+\* pg_members_any is pg_members.)
 RECURSIVE PgLines(_, _)
 PgLines(S, gla_ord) ==      \* the elements of S in each order that gla_ord allows
   IF S = {} THEN {<<>>}
@@ -1203,8 +1222,11 @@ PgLines(S, gla_ord) ==      \* the elements of S in each order that gla_ord allo
 PgPut(gla_ord, line) ==
   LET before(a) == {i \in 1..Len(line) : a = line[i] \/ <<a, line[i]>> \in gla_ord}
       after(b) == {i \in 1..Len(line) : b = line[i] \/ <<line[i], b>> \in gla_ord}
-      who == {line[i] : i \in 1..Len(line)} \cup UNION {{e[1], e[2]} : e \in gla_ord}
-  IN gla_ord \cup {e \in who \X who : e[1] # e[2] /\ \E i \in before(e[1]), j \in after(e[2]) : i <= j}
+      gla_line == {line[i] : i \in 1..Len(line)}
+      who == gla_line \cup UNION {{e[1], e[2]} : e \in gla_ord}
+  IN \* (no others: the order of the line is all there is)
+     IF who = gla_line THEN UNION {{<<line[i], line[j]>> : j \in (i + 1)..Len(line)} : i \in 1..Len(line)}
+     ELSE gla_ord \cup {e \in who \X who : e[1] # e[2] /\ \E i \in before(e[1]), j \in after(e[2]) : i <= j}
 \* the processes of each group with more than one in rows (of one node)
 PgMany(rows) == {S \in {{f[3] : f \in {f \in rows : f[2] = e[2]}} : e \in rows} : Cardinality(S) > 1}
 RECURSIVE PgOrders(_, _)
@@ -1226,13 +1248,54 @@ PgSorted(rows, gla_ord) ==
 PgAnswer(rows) == IF GlaOtp >= 29 THEN rows ELSE {[e EXCEPT ![4] = 0] : e \in rows}
 PgNoOrder(rows) == \E e, f \in rows : e[2] = f[2] /\ e[4] = f[4] /\ e[3] # f[3]
 
+GlaPgFlat == ~GlaPgOrdered /\ ~GlaPgEager
+GlaPgLazy == GlaPgOrdered /\ ~GlaPgEager /\ ~GlaPgByStart
+\* rows, with the ties in order that gla_ord decides. (One that it decides in
+\* part stays: so what is known of the order is written in one way.)
+PgTie(rows, e) == {f \in rows : f[2] = e[2] /\ f[4] = e[4]}
+PgSettle(rows, gla_ord) ==
+  {LET gla_tie == PgTie(rows, e)
+   IN IF \A x, y \in gla_tie : x[3] = y[3] \/ <<x[3], y[3]>> \in gla_ord \/ <<y[3], x[3]>> \in gla_ord
+      THEN [e EXCEPT ![4] = @ + Cardinality({f \in gla_tie : <<e[3], f[3]>> \in gla_ord})]
+      ELSE e : e \in rows}
+\* `seen`, where nobody can tell an order, is one tie for each group. (That of
+\* the scope's own members is in sys.pg: get_local_members has it from there.)
+PgKeep(rows, gla_ord) ==
+  IF GlaPgFlat THEN {[e EXCEPT ![4] = 0] : e \in rows} ELSE IF GlaPgLazy THEN PgSettle(rows, gla_ord) ELSE rows
+PgReordered(rows, gla_ord) == IF GlaPgLazy THEN PgSettle(PgAnswer(rows), gla_ord) ELSE PgSorted(rows, gla_ord)
+\* for which processes an answer chooses the order when it is taken: those
+\* of the groups with gla_now(group)
+PgChosen(rows, gla_now(_)) ==
+  IF GlaPgFlat THEN {} ELSE IF GlaPgLazy THEN PgMany({e \in rows : gla_now(e[2])}) ELSE PgMany(rows)
+
+\* pg_members and pg_watch: one result for each order of the ties in the
+\* list. The choice holds for the run (sys.pg_order).
+PgAnySeq(rows) == [i \in 1..Cardinality(rows) |->
+                     TPid(CHOOSE p \in {e[3] : e \in rows} : Cardinality({e \in rows : PidRank(e[3]) < PidRank(p)}) = i - 1)]
+PgSeen(scope) == IF GlaNodes = {} THEN PgLocal(sys, scope) ELSE pgNet[scope].seen
+PgReadOrders(p, op, g2) ==
+  IF ~GlaPgLazy \/ GlaNodes = {} \/ op \notin {"pg_members", "pg_watch"} THEN {sys.pg_order}
+  ELSE LET scope == PgScope(p, g2[1])
+           gla_all == op = "pg_watch" /\ g2[2] = TAtom("scope")
+           rows == IF scope = NoProc THEN {}
+                   ELSE {e \in PgSeen(scope) : gla_all \/ e[2] = (IF op = "pg_watch" THEN Elem(g2[2], 2) ELSE g2[2])}
+       IN PgOrders(sys.pg_order, {S \in {{f[3] : f \in PgTie(rows, e)} : e \in rows} : Cardinality(S) > 1})
+PgRead(p, op, g2, mb, gla_ord) ==
+  LET scope == PgScope(p, g2[1])
+      rows == PgSettle(PgSeen(scope), gla_ord)
+      r == IF op = "pg_watch" THEN PgWatch(p, scope, rows, pgNet[scope].pg_hollow, g2[2], mb)
+           ELSE SysOk(TList(PgSeq({e \in rows : e[2] = g2[2]})), sys, mb)
+  IN IF r.kind = "ok" THEN [r EXCEPT !.sys.pg_order = gla_ord] ELSE r
+
 \* What q's scope can make of the k-th news in its queue: [rows, gla_ord].
 \* gla_loose: it can be a join of which it is told as such, or the answer.
-PgNews(rows, k, gla_loose) ==
+PgNews(q, rows, k, gla_loose) ==
   LET gla_many == IF GlaOtp >= 29 THEN {} ELSE PgMany(rows)
       gla_given == [rows |-> rows, gla_ord |-> sys.pg_order]
-      gla_answers(gla_any) == {[rows |-> PgSorted(rows, gla_ord), gla_ord |-> gla_ord] : gla_ord \in PgAnswerOrders(gla_many)}
-  IN IF gla_many = {} THEN {gla_given}
+      gla_told(g) == PgWatched(q, g)
+      gla_answers(gla_any) == {[rows |-> PgReordered(rows, gla_ord), gla_ord |-> gla_ord] :
+                                 gla_ord \in PgAnswerOrders(PgChosen(rows, gla_told))}
+  IN IF gla_many = {} \/ GlaPgFlat THEN {gla_given}
      ELSE IF k > 1 \/ PgNoOrder(rows) THEN gla_answers(0)
      ELSE IF gla_loose THEN {gla_given} \cup {x \in gla_answers(0) : x.rows # rows}
      ELSE {gla_given}
@@ -1312,7 +1375,7 @@ PgNext(s, q) ==
            ELSE Append(old.pending[n], <<PgKind(s, q, n, m),
                                          IF q \in PgOwners(sys) /\ {s.place[q], n} \in sys.conn THEN after ELSE PgAnswer(after),
                                          PgSaid(s, before, after)>>)
-  IN [seen |-> PgMerge(old.seen, PgLocal(s, q), {q}), pending |-> [n \in PgFar(s, q) |-> from(n)],
+  IN [seen |-> PgKeep(PgMerge(old.seen, PgLocal(s, q), {q}), s.pg_order), pending |-> [n \in PgFar(s, q) |-> from(n)],
       pg_meet |-> [n \in PgFar(s, q) |-> PgMeet(s, q, n, old.pg_meet[n])],
       pg_hollow |-> old.pg_hollow \ {e[2] : e \in PgLocal(s, q)}]
 
@@ -2246,12 +2309,13 @@ SysCall(p, op, g2, mb, loc) ==
          IN IF scope = NoProc THEN SysOk(TAtom("noproc"), sys, mb)
             ELSE IF op = "pg_watch" THEN PgWatch(p, scope, rows, gla_hollow, g2[2], mb)
             ELSE SysOk(IF gone = {} THEN False ELSE True, [sys EXCEPT !.pgWatch = @ \ gone], mb)
-    [] op \in {"pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_local", "pg_groups"} ->
+    \* (pg_members_any: get_members where the order of the list makes no difference)
+    [] op \in {"pg_join", "pg_leave", "pg_leave_strict", "pg_members", "pg_members_any", "pg_local", "pg_groups"} ->
          \* no such scope: the members of a group are nobody; join and leave
          \* are calls to a server that is not there
          LET scope == PgScope(p, g2[1])
              rows == IF scope = NoProc THEN {} ELSE IF GlaNodes = {} THEN PgLocal(sys, scope) ELSE pgNet[scope].seen
-         IN IF scope = NoProc /\ op \in {"pg_members", "pg_local"}
+         IN IF scope = NoProc /\ op \in {"pg_members", "pg_members_any", "pg_local"}
          THEN SysOk(Nil, sys, mb)
          ELSE IF scope = NoProc /\ op \in {"pg_join", "pg_leave"}
          THEN SysRaise(TAtom("exit"),
@@ -2266,8 +2330,10 @@ SysCall(p, op, g2, mb, loc) ==
                                                          g2[2], g2[3]>>),
                                              TAtom("infinity")>>)>>)>>))
          ELSE IF scope = NoProc THEN SysBad
-         ELSE IF op \in {"pg_members", "pg_local"}
-         THEN SysOk(TList(PgSeq({e \in rows : e[2] = g2[2] /\ (op = "pg_members" \/ e[1] = scope)})), sys, mb)
+         ELSE IF op = "pg_members_any" /\ ~GlaPgEager
+         THEN SysOk(TList(PgAnySeq({e \in rows : e[2] = g2[2]})), sys, mb)
+         ELSE IF op \in {"pg_members", "pg_members_any", "pg_local"}
+         THEN SysOk(TList(PgSeq({e \in (IF op = "pg_local" THEN PgLocal(sys, scope) ELSE rows) : e[2] = g2[2]})), sys, mb)
          ELSE IF op = "pg_groups"
          THEN SysOk(TList(SortTermSet({e[2] : e \in rows} \cup (IF GlaNodes = {} THEN {} ELSE pgNet[scope].pg_hollow))),
                     sys, mb)
@@ -3652,6 +3718,11 @@ GlaAsked(p, o) ==
   IF ~GlaMailTravels THEN {}
   ELSE {Signal(p, ServerAt(p, o.to), [k |-> "call", from |-> p, ref |-> <<p, refc[p]>>, req |-> o.req], "mail")}
 
+\* the mailboxes with what the step has sent before it ends
+GlaMailed(o, mb) ==
+  IF GlaMailTravels \/ "h" \notin DOMAIN o \/ o.h.out = <<>> THEN mb
+  ELSE EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>]).mb
+
 ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* recursion deeper than the bound stops the exploration (inconclusive)
   IF Len(gla_s.stk) > MaxStack
@@ -3668,8 +3739,12 @@ ApplySettled(p, gla_s, mb, ctx0, lst0) ==
   \* The outcome, heap and system updates can share the same call only
   \* when they see the same mailbox. If the step sent a transfer message,
   \* keep the original evaluations: the outcome sees it, the others do not.
-  /\ \E gla_call \in {IF o.tag = "sys" /\ ("h" \notin DOMAIN o \/ o.h.out = <<>>)
-                      THEN SysCall(p, o.op, o.args, mb, o.loc) ELSE <<>>} :
+  \* (A read of a :pg group has one result for each order of the members.)
+  /\ \E gla_ords \in {IF o.tag = "sys" /\ o.op \in {"pg_members", "pg_watch"} THEN PgReadOrders(p, o.op, o.args) ELSE {}} :
+     \E gla_call \in (IF gla_ords \notin {{}, {sys.pg_order}}
+                      THEN {PgRead(p, o.op, o.args, GlaMailed(o, mb), gla_ord) : gla_ord \in gla_ords}
+                      ELSE {IF o.tag = "sys" /\ ("h" \notin DOMAIN o \/ o.h.out = <<>>)
+                            THEN SysCall(p, o.op, o.args, mb, o.loc) ELSE <<>>}) :
      /\ LET sent == IF ~GlaMailTravels /\ "h" \in DOMAIN o /\ o.h.out # <<>>
                     THEN EnqSeq(mb, [i \in 1..Len(o.h.out) |-> <<o.h.out[i][1], Info(o.h.out[i][2])>>])
                     ELSE [mb |-> mb, over |-> <<>>]
@@ -5934,7 +6009,6 @@ GlaLifeAfter ==
 \* the call's list, or, where the scope or the link has ended, in that of
 \* the group. The order of the groups is that of the keys of a map: all are
 \* explored.
-PgWatched(q, g) == \E w \in sys.pgWatch : w.scope = q /\ (w.what = TAtom("scope") \/ w.what = TTup(<<TAtom("group"), g>>))
 RECURSIVE PgTell(_, _, _, _)
 PgTell(r, q, gla_what, gla_news) ==
   IF gla_news = <<>> THEN r
@@ -5952,6 +6026,17 @@ PgFront(old, rows, gla_groups) ==
   IN {e \in old : e[2] \notin gla_groups} \cup
      UNION {{[e EXCEPT ![4] = Cardinality({f \in others(g) : f[4] < e[4]})] : e \in others(g)} \cup
             {[e EXCEPT ![4] = @ + Cardinality(others(g))] : e \in {e \in rows : e[2] = g}} : g \in gla_groups}
+
+\* The members of n that a scope has of a group, and the answer with the same
+\* ones: do they stay as they are, or are they replaced?
+PgStays(rows, others) ==
+  \A e, f \in rows : e[2] = f[2] /\ e[4] < f[4] => \E x, y \in others : PgKey(x) = PgKey(e) /\ PgKey(y) = PgKey(f) /\ x[4] < y[4]
+\* Does it make a difference beside the order of these (rows, of one
+\* group)? Only if members of others are in front of one of them. Ties are
+\* in the order of the answer already.
+PgUnsure(old, rows) ==
+  /\ \E e, f \in rows : e[4] # f[4]
+  /\ \E e \in rows : \E f \in PgLess({f \in old : f[2] = e[2]}, rows) : f[4] > e[4]
 
 \* What q's scope can do next with the news of node n: a set of
 \*   pg_seen, pg_hollow  what it has then
@@ -6012,17 +6097,20 @@ PgAfter(q, n) ==
       late == PgMerge(old, m.pg_held, PgUp(n))
       gla_groups == {e[2] : e \in m.pg_held}
       gla_new == {g \in gla_groups : ~\E e \in mine : e[2] = g}
+      gla_now(g) == \/ PgWatched(q, g)
+                    \/ /\ g \notin gla_new /\ PgLess({e \in m.pg_held : e[2] = g}, mine) = {}
+                       /\ PgUnsure(old, {e \in mine : e[2] = g})
   IN IF GlaOtp >= 29
      THEN {[PgOne(q, n) EXCEPT !.pg_seen = late, !.pg_hollow = @ \ gla_groups, !.pg_news = PgTold(PgLess(late, old)),
                               !.pg_list = IF GlaPgWatched /\ PgTurned({e \in late : e[1] \in PgUp(n)}, m.pg_held) THEN m.pg_held ELSE {}]}
-     ELSE {LET gla_sorted == PgSorted(m.pg_held, gla_ord)
+     ELSE {LET gla_sorted == PgReordered(m.pg_held, gla_ord)
                gla_kept == {g \in gla_groups \ gla_new :
                               LET gla_has == {e \in mine : e[2] = g}
                                   gla_gets == {e \in gla_sorted : e[2] = g}
-                              IN PgLess(gla_gets, gla_has) = {} /\ ~PgTurned(gla_has, gla_gets)}
+                              IN PgLess(gla_gets, gla_has) = {} /\ PgStays(gla_has, gla_gets)}
                seen == PgFront(old, gla_sorted, gla_groups \ gla_kept)
            IN [PgOne(q, n) EXCEPT !.pg_seen = seen, !.pg_news = PgTold({e \in gla_sorted : e[2] \in gla_new}), !.gla_ord = gla_ord] :
-             gla_ord \in PgAnswerOrders(PgMany(m.pg_held))}
+             gla_ord \in PgAnswerOrders(PgChosen(m.pg_held, gla_now))}
 \* the other scope, or the link to it, has ended
 PgDown(q, n, k) ==
   LET m == pgNet[q].pg_meet[n]
@@ -6045,7 +6133,7 @@ PgTakes(q, n) ==
            ELSE {})
      ELSE IF gla_queue = <<>> THEN {}
      ELSE IF gla_queue[1][1] = 4 THEN {PgDown(q, n, 1)}
-     ELSE UNION {{PgPlain(q, n, k, news, gla_queue[k]) : news \in PgNews(gla_queue[k][2], k, gla_any)} :
+     ELSE UNION {{PgPlain(q, n, k, news, gla_queue[k]) : news \in PgNews(q, gla_queue[k][2], k, gla_any)} :
                    k \in (IF gla_any THEN gla_loose ELSE {1})}
           \cup (IF gla_any /\ gla_len < Len(gla_queue) /\ gla_queue[gla_len + 1][1] = 4 THEN {PgDown(q, n, gla_len + 1)} ELSE {})
           \cup {PgBetween(q, n, i + 1, gla_queue[i][2], gla_queue[i + 1]) :
@@ -6060,13 +6148,16 @@ PgTook(q, n, x) ==
       m == pgNet[q].pg_meet[n]
       gla_met == m.met \/ (x.met /\ gla_ends = {})
       gla_over == IF gla_met /\ x.pg_held = {} THEN PgMates(sys, q, n) ELSE {}
+      \* (an order that is chosen here is that of all lists)
+      gla_all == IF x.gla_ord = sys.pg_order \/ ~GlaPgLazy THEN pgNet
+                 ELSE [r \in DOMAIN pgNet |-> [pgNet[r] EXCEPT !.seen = PgKeep(@, x.gla_ord)]]
   IN [r \in DOMAIN pgNet |->
-        IF r = q THEN [seen |-> x.pg_seen, pg_hollow |-> x.pg_hollow,
+        IF r = q THEN [seen |-> PgKeep(x.pg_seen, x.gla_ord), pg_hollow |-> x.pg_hollow,
                        pending |-> [pgNet[q].pending EXCEPT ![n] = [i \in 1..Len(gla_rest) |-> gla_sure(i)]],
                        pg_meet |-> [pgNet[q].pg_meet EXCEPT ![n] =
                                       [met |-> gla_met, pg_asks |-> m.pg_asks /\ ~x.pg_heard, pg_held |-> x.pg_held, pg_list |-> x.pg_list]]]
-        ELSE IF r \in gla_over THEN [pgNet[r] EXCEPT !.pg_meet[sys.place[q]].pg_asks = FALSE]
-        ELSE pgNet[r]]
+        ELSE IF r \in gla_over THEN [gla_all[r] EXCEPT !.pg_meet[sys.place[q]].pg_asks = FALSE]
+        ELSE gla_all[r]]
 PgDeliver(q) ==
   /\ halt = <<>>
   /\ \E n \in DOMAIN pgNet[q].pending : \E x \in PgTakes(q, n) :
@@ -6104,18 +6195,19 @@ PgDeliver(q) ==
 \* GlaFair. (When it can still come is not followed: after any join. In
 \* the order of the pids the members stay as they are, so this ends.)
 PgReplaced(old, rows, gla_ord) ==
-  PgFront(old, PgSorted(rows, gla_ord),
-          {e[2] : e \in {e \in rows : \E f \in rows : f[2] = e[2] /\ e[4] < f[4] /\ <<e[3], f[3]>> \in gla_ord}})
+  LET gla_sorted == PgReordered(rows, gla_ord)
+      gla_of(S, g) == {e \in S : e[2] = g}
+  IN PgFront(old, gla_sorted, {g \in {e[2] : e \in rows} : ~PgStays(gla_of(rows, g), gla_of(gla_sorted, g))})
 PgSecond(q) ==
-  /\ GlaOtp < 29 /\ halt = <<>>
+  /\ GlaOtp < 29 /\ halt = <<>> /\ ~GlaPgFlat
   /\ \E n \in {n \in DOMAIN pgNet[q].pending : pgNet[q].pg_meet[n].pg_held = {}} :
        LET rows == {e \in pgNet[q].seen : sys.place[e[1]] = n}
-           gla_many == PgMany(rows)
-       IN /\ gla_many # {} /\ ~Ended
-          /\ \E gla_ord \in PgAnswerOrders(gla_many) :
+           gla_now(g) == PgWatched(q, g) \/ PgUnsure(pgNet[q].seen, {e \in rows : e[2] = g})
+       IN /\ PgMany(rows) # {} /\ ~Ended
+          /\ \E gla_ord \in PgAnswerOrders(PgChosen(rows, gla_now)) :
                LET after == PgReplaced(pgNet[q].seen, rows, gla_ord)
                IN /\ after # pgNet[q].seen
-                  /\ pgNet' = [pgNet EXCEPT ![q].seen = after]
+                  /\ pgNet' = [r \in DOMAIN pgNet |-> [pgNet[r] EXCEPT !.seen = PgKeep(IF r = q THEN after ELSE @, gla_ord)]]
                   /\ sys' = PgKnown(gla_ord)
   /\ last' = [act |-> "pg_again", p |-> q, in |-> <<>>, out |-> <<>>, loc |-> ""]
   /\ gla_turn' = 0
@@ -6127,7 +6219,7 @@ GlaStepAfter ==
   \* With no old view and no new scope, PgOwners would give the
   \* same empty function even if a link changed.
   /\ pgNet' = IF GlaNodes = {} \/ (pgNet = <<>> /\ sys'.pgs = {})
-                 \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn)
+                 \/ (sys.pg = sys'.pg /\ sys.pgs = sys'.pgs /\ sys.conn = sys'.conn /\ sys.pg_order = sys'.pg_order)
               THEN pgNet ELSE [q \in PgOwners(sys') |-> PgNext(sys', q)]
   /\ GlaLifeAfter
 

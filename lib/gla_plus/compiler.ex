@@ -1486,7 +1486,8 @@ defmodule GlaPlus.Compiler do
 
                 Map.new(:cerl.module_defs(core), fn {name, def} ->
                   key = {:cerl.fname_id(name), :cerl.fname_arity(name)}
-                  {key, if(cover, do: GlaPlus.Coverage.annotate(mod, key, def), else: def)}
+                  def = if cover, do: GlaPlus.Coverage.annotate(mod, key, def), else: def
+                  {key, if(mod in @library, do: def, else: pg_readers(def))}
                 end)
 
               :error ->
@@ -1498,6 +1499,183 @@ defmodule GlaPlus.Compiler do
       end
 
     Map.fetch(defs, {fun, arity})
+  end
+
+  # Calls whose value is the same for every order of a list, by the place of
+  # the list among the arguments.
+  @any_order %{
+    {:erlang, :length, 1} => 0,
+    {Enum, :count, 1} => 0,
+    {Enum, :empty?, 1} => 0,
+    {Enum, :member?, 2} => 0,
+    # (`x in list` since Elixir 1.20)
+    {Enum, :__in__, 2} => 1,
+    {:lists, :member, 2} => 1,
+    {Enum, :sort, 1} => 0,
+    {:lists, :sort, 1} => 0,
+    {:lists, :usort, 1} => 0,
+    {MapSet, :new, 1} => 0
+  }
+
+  # :pg.get_members/1,2 whose list goes only into one of these, into a
+  # comparison with a list of at most one element that is written out, or
+  # into a `case` that asks no more than whether it is []: the read that
+  # does not choose an order (pg_members_any in the kernel; docs/STEP41.md, step
+  # 223). The list is an argument of the call, or a variable that is there
+  # once and not inside a function. Of any other use nothing is known here,
+  # and it is the read that explores every order.
+  defp pg_readers(def) do
+    if Enum.any?([1, 2], &stub(:pg, :get_members, &1)),
+      do: def,
+      else: :cerl_trees.map(&pg_reader/1, def)
+  end
+
+  defp pg_reader(node) do
+    case :cerl.type(node) do
+      :let ->
+        with [var] <- :cerl.let_vars(node),
+             {:ok, read} <- any_order_read(:cerl.let_arg(node)),
+             name = :cerl.var_name(var),
+             true <- order_unseen?(:cerl.let_body(node), name) do
+          :cerl.update_c_let(node, [var], read, :cerl.let_body(node))
+        else
+          _ -> node
+        end
+
+      type when type in [:call, :case] ->
+        args = if type == :call, do: :cerl.call_args(node), else: [:cerl.case_arg(node)]
+
+        new =
+          for {arg, i} <- Enum.with_index(args) do
+            with {:ok, read} <- any_order_read(arg),
+                 true <- any_order?(node, i) do
+              read
+            else
+              _ -> arg
+            end
+          end
+
+        cond do
+          new == args ->
+            node
+
+          type == :call ->
+            :cerl.update_c_call(node, :cerl.call_module(node), :cerl.call_name(node), new)
+
+          true ->
+            :cerl.update_c_case(node, hd(new), :cerl.case_clauses(node))
+        end
+
+      _ ->
+        node
+    end
+  end
+
+  # a call of get_members (after what its arguments need), as the other read
+  defp any_order_read(node) do
+    case :cerl.type(node) do
+      :let ->
+        with {:ok, body} <- any_order_read(:cerl.let_body(node)),
+             do: {:ok, :cerl.update_c_let(node, :cerl.let_vars(node), :cerl.let_arg(node), body)}
+
+      :call ->
+        case {core_mfa(node), :cerl.call_args(node)} do
+          {{:pg, :get_members, 1}, [group]} ->
+            {:ok, any_order_read(node, :cerl.c_atom(:pg), group)}
+
+          {{:pg, :get_members, 2}, [scope, group]} ->
+            {:ok, any_order_read(node, scope, group)}
+
+          _ ->
+            :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp any_order_read(node, scope, group) do
+    name = :cerl.c_atom(:get_members_any_order)
+    :cerl.update_c_call(node, :cerl.call_module(node), name, [scope, group])
+  end
+
+  defp core_mfa(node) do
+    {m, f} = {:cerl.call_module(node), :cerl.call_name(node)}
+
+    if :cerl.is_literal(m) and :cerl.is_literal(f),
+      do: {:cerl.concrete(m), :cerl.concrete(f), length(:cerl.call_args(node))}
+  end
+
+  # Is the i-th argument of this call, or what this `case` looks at, a list
+  # whose order makes no difference?
+  defp any_order?(node, i) do
+    if :cerl.type(node) == :case do
+      Enum.all?(:cerl.case_clauses(node), fn clause ->
+        [pat] = :cerl.clause_pats(clause)
+        rest = [:cerl.clause_guard(clause), :cerl.clause_body(clause)]
+
+        :cerl.is_c_nil(pat) or
+          (:cerl.type(pat) == :var and
+             Enum.all?(rest, &(var_count(&1, :cerl.var_name(pat)) == 0)))
+      end)
+    else
+      case core_mfa(node) do
+        {:erlang, op, 2} when op in [:==, :"=:=", :"/=", :"=/="] ->
+          short_list?(Enum.at(:cerl.call_args(node), 1 - i))
+
+        {m, f, a} = mfa ->
+          @any_order[mfa] == i and stub(m, f, a) == nil
+
+        nil ->
+          false
+      end
+    end
+  end
+
+  defp short_list?(node) do
+    :cerl.is_c_nil(node) or
+      (:cerl.is_c_cons(node) and :cerl.is_c_nil(:cerl.cons_tl(node)))
+  end
+
+  # The variable is there once, as such an argument, and not in a function
+  # (which would keep the list).
+  defp order_unseen?(body, name) do
+    var_count(body, name) == 1 and
+      :cerl_trees.fold(
+        fn node, found ->
+          found or
+            case :cerl.type(node) do
+              :call -> list_at(node, :cerl.call_args(node), name)
+              :case -> list_at(node, [:cerl.case_arg(node)], name)
+              _ -> false
+            end
+        end,
+        false,
+        body
+      ) and
+      not :cerl_trees.fold(
+        fn node, found ->
+          found or (:cerl.type(node) in [:fun, :letrec] and var_count(node, name) > 0)
+        end,
+        false,
+        body
+      )
+  end
+
+  defp list_at(node, args, name) do
+    i = Enum.find_index(args, &(:cerl.type(&1) == :var and :cerl.var_name(&1) == name))
+    i != nil and any_order?(node, i)
+  end
+
+  defp var_count(tree, name) do
+    :cerl_trees.fold(
+      fn node, n ->
+        if :cerl.type(node) == :var and :cerl.var_name(node) == name, do: n + 1, else: n
+      end,
+      0,
+      tree
+    )
   end
 
   # The function as a call from outside its module finds it: exported.
@@ -5000,6 +5178,7 @@ defmodule GlaPlus.Compiler do
     {GlaPlus.Prelude, :pg_join, 3} => {"pg_join", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_leave, 3} => {"pg_leave", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_members, 2} => {"pg_members", [0, 1]},
+    {GlaPlus.Prelude, :pg_members_any, 2} => {"pg_members_any", [0, 1]},
     {GlaPlus.Prelude, :pg_local, 2} => {"pg_local", [0, 1]},
     {GlaPlus.Prelude, :pg_leave_strict, 3} => {"pg_leave_strict", [0, 1, 2]},
     {GlaPlus.Prelude, :pg_watch, 2} => {"pg_watch", [0, 1]},

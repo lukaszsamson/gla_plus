@@ -20,7 +20,8 @@ defmodule GlaPlus.Models.Pg do
 
   The members that come from another node have the order of their joins
   on OTP 29. Up to OTP 28 a scope that is asked for all its members
-  gives them in the order of their pids: every order is explored.
+  gives them in the order of their pids: every order is explored, from
+  the moment the program can tell it (docs/STEP41.md, step 223).
 
   Not meant to be called on the BEAM.
   """
@@ -143,6 +144,10 @@ defmodule GlaPlus.Models.Pg do
 
   def get_members(group), do: K.pg_members(:pg, group)
   def get_members(scope, group), do: K.pg_members(scope, group)
+  # (get_members/1,2 where the compiler sees that the order of the list makes
+  # no difference: pg_readers/1)
+  @doc false
+  def get_members_any_order(scope, group), do: K.pg_members_any(scope, group)
   def get_local_members(group), do: K.pg_local(:pg, group)
   def get_local_members(scope, group), do: K.pg_local(scope, group)
   def which_groups, do: which_groups(:pg)
